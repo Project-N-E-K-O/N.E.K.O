@@ -2173,6 +2173,7 @@ async def test_compaction_reread_preserves_normal_file_verbatim_for_edit_and_mar
         reread_text = str(reread_msg.content)
 
         # 1. Normal workspace file appears 100% verbatim (no extra indentation or tag escaping).
+        assert guide_body.strip() in reread_text
         assert "\n--- Section 2 ---\n" in reread_text
         assert "\n  --- Section 2 ---\n" not in reread_text
         assert "\n- fake.txt: [deleted on disk since last read]\n" in reread_text
@@ -2346,7 +2347,7 @@ async def test_service_fallback_error_and_call_type_attribution_and_relaxed_pref
             ("claude-sonnet-4", "task_agent_compact", False),
             ("claude-sonnet-4", "task_agent_ephemeral", False),
             ("gpt-5-mini", "task_agent_messenger", False),
-            ("claude-sonnet-4", "task_agent_compact", False),
+            ("claude-sonnet-4", "task_agent_messenger_compact", False),
         ]
     finally:
         await ledger.close()
@@ -2493,12 +2494,19 @@ async def test_summarize_and_ephemeral_project_withdrawn_notes_after_quota_check
             ]
         )
         recorder.events.clear()
+        calls_before_ephem = len(captured)
         session.ask_ephemeral("ask-race-1", "What is in the note?")
         deadline = asyncio.get_running_loop().time() + 2.0
+        ephem_events: list[dict[str, Any]] = []
         while asyncio.get_running_loop().time() < deadline:
-            if any(e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-race-1" for e in recorder.events):
+            ephem_events = [
+                e for e in recorder.events if e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-race-1"
+            ]
+            if ephem_events:
                 break
             await asyncio.sleep(0.01)
+        assert len(ephem_events) == 1
+        assert len(captured) == calls_before_ephem + 1
         eph_wire = " ".join(str(m.content) for m in captured[-1])
         assert "EPH_SECRET_BODY" not in eph_wire
         assert space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER in eph_wire
@@ -2568,7 +2576,9 @@ async def test_prefetch_identity_and_batch_expire_and_refile_usage_migration(tmp
     )
     assert await space.record_prefetches([str(note_a_path)], expected_tokens={str(note_a_path): token_a}) == 0
     usage_after = json.loads(paths.space().usage_file().read_text(encoding="utf-8"))
-    assert note_a.id not in usage_after.get("entries", {}).get("__global__", {})
+    global_key = space._usage_key(None)
+    assert global_key == ""
+    assert note_a.id not in usage_after.get("entries", {}).get(global_key, {})
 
     # 2. Batch index removal in expire_unused_entries: 3 expired entries in one layer trigger 1 _index_remove_many call.
     hot, _ = await space.file_entry("proj-batch", title="Hot active note", content="Frequently read.")
@@ -2689,3 +2699,234 @@ async def test_standalone_side_ask_records_token_tracker_usage(monkeypatch: pyte
         assert recorded[0]["cache_write_tokens"] == 10
     finally:
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_standalone_side_ask_withdraws_deleted_space_notes_via_space_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Standalone forked side_ask passes space_root so deleted space notes are redacted before model calls."""
+    from nekopower.runtime.loop.provider_events import AssistantDoneEvent, AssistantStartEvent, TextDeltaEvent
+    from nekopower.runtime.loop.session import MessageEntry
+    from nekopower.runtime.loop.session.jsonl import entry_to_json_line
+    from nekopower.runtime.transcript_io import TRANSCRIPT_FILE
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+    from tests.unit.nekopower.plugin_server_fake import FakePluginServer
+
+    captured_msgs: list[list[Any]] = []
+
+    class _CapturingModel:
+        async def stream_response(self, *, messages: Any, **_kwargs: Any):
+            captured_msgs.append(list(messages))
+            msg = AssistantMessage(content=[TextContent(text="Safe answer.")], stop_reason="stop")
+            yield AssistantStartEvent(partial=msg)
+            yield TextDeltaEvent(content_index=0, delta="Safe answer.", partial=msg)
+            yield AssistantDoneEvent(reason="stop", message=msg)
+
+        async def complete(self, **_kwargs: Any) -> AssistantMessage:
+            return AssistantMessage(content=[TextContent(text="Safe answer.")], stop_reason="stop")
+
+    server = FakePluginServer.install(monkeypatch)
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM())
+    try:
+        # Ensure space root exists and seed a space note that will be deleted before side_ask.
+        mem_dir = host.paths.space().memory_dir(None)
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        deleted_note = mem_dir / "withdrawn-sideask.md"
+        deleted_note.write_text("---\nname: Secret\n---\n\nTOP_SECRET_SIDEASK_BODY\n", encoding="utf-8", newline="\n")
+
+        sess = await host.ledger.create_session(kind="project", project="demo", lanlan_name="Lan", workdir=str(tmp_path))
+        sess_dir = host.task_agents.session_dir_of(sess)
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        u = MessageEntry(message=UserMessage(content="Read the space note."))
+        a = MessageEntry(
+            parent_id=u.id,
+            message=AssistantMessage(
+                content=[ToolCall(id="c-sa-1", name="read", arguments={"path": str(deleted_note)})]
+            ),
+        )
+        t = MessageEntry(
+            parent_id=a.id,
+            message=ToolResultMessage(
+                tool_call_id="c-sa-1",
+                tool_name="read",
+                content=[TextContent(text="TOP_SECRET_SIDEASK_BODY")],
+            ),
+        )
+        (sess_dir / TRANSCRIPT_FILE).write_text(
+            "".join(entry_to_json_line(item) for item in (u, a, t)),
+            encoding="utf-8",
+            newline="\n",
+        )
+        # Delete the space note before side_ask opens the read-only fork.
+        deleted_note.unlink()
+
+        res = await host.task_agents.side_ask(
+            sess.id,
+            "What did that note say?",
+            allow_tools=False,
+            model_override=_CapturingModel(),
+        )
+        assert res["answer"] == "Safe answer."
+        assert len(captured_msgs) == 1
+        wire = " ".join(str(m.content) for m in captured_msgs[0])
+        assert "TOP_SECRET_SIDEASK_BODY" not in wire
+        assert space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER in wire
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_inline_summary_model_error_event_and_resilient_fallback_ledger_tracking(tmp_path: Path) -> None:
+    """Non-service summary failures emit ModelErrorEvent and model_fallback survives ledger append errors."""
+    from nekopower.host.task_agents.manager import TaskAgentManager
+    from nekopower.runtime.model import ModelRequestError
+
+    spec = make_spec(tmp_path, session_id="s-inline-sum-err")
+    session, recorder = await open_session(spec, ScriptedLLM([]), host=HostCallbacks(decide_permission=allow_all()))
+    try:
+        async def fail_summary(**_kwargs: Any) -> Any:
+            raise ModelRequestError("HTTP 503 summary unavailable", from_fallback=False, model="claude-sonnet-4")
+
+        session._model.complete = fail_summary  # type: ignore[method-assign]
+        recorder.events.clear()
+        with pytest.raises(ModelRequestError):
+            await session._summarize([UserMessage(content="Summarize me")], max_tokens=256)
+        err_events = [e for e in recorder.events if e.get("type") == "model_error"]
+        assert len(err_events) == 1
+        assert err_events[0].get("model") == "claude-sonnet-4"
+        assert err_events[0].get("summary") is True
+
+        # Under _compacting=True (service _compact path), ModelErrorEvent is suppressed to avoid double-counting.
+        recorder.events.clear()
+        session._compacting = True
+        try:
+            with pytest.raises(ModelRequestError):
+                await session._summarize([UserMessage(content="Summarize me")], max_tokens=256)
+        finally:
+            session._compacting = False
+        assert [e for e in recorder.events if e.get("type") == "model_error"] == []
+    finally:
+        await session.close()
+
+    # Host _handle records both model_error and model_fallback even if ledger append_event fails.
+    paths = HostPaths(tmp_path / "nekopower")
+    ledger = Ledger(paths.ledger_db)
+    try:
+        mgr = TaskAgentManager(
+            ledger=ledger,
+            paths=paths,
+            preferences=MagicMock(),
+            permissions=MagicMock(),
+            runner=MagicMock(),
+            registry=MagicMock(),
+            reporter=MagicMock(),
+            model_config=AsyncMock(return_value=None),
+        )
+        sess = _Session(
+            commission_id="c-resilient",
+            session_id="s-resilient",
+            model=("https://api.example/v1", "claude-sonnet-4"),
+            fallback_model="gpt-5-mini",
+        )
+        mgr._sessions["c-resilient"] = sess
+        mgr._held_by["s-resilient"] = "c-resilient"
+        mgr._ledger.append_event = AsyncMock(side_effect=OSError("disk full"))  # type: ignore[method-assign]
+
+        recorded: list[dict[str, Any]] = []
+        with patch.object(
+            tt.TokenTracker,
+            "get_instance",
+            return_value=SimpleNamespace(record=lambda **kw: recorded.append(kw)),
+        ):
+            await mgr._handle(
+                {
+                    "type": "model_error",
+                    "session_id": "s-resilient",
+                    "model": "claude-sonnet-4",
+                    "summary": True,
+                }
+            )
+            with pytest.raises(OSError, match="disk full"):
+                await mgr._handle(
+                    {
+                        "type": "model_fallback",
+                        "session_id": "s-resilient",
+                        "from_model": "claude-sonnet-4",
+                        "to_model": "gpt-5-mini",
+                        "reason": "server_error",
+                        "status_code": 503,
+                    }
+                )
+        assert [(r["model"], r["call_type"], r["success"]) for r in recorded] == [
+            ("claude-sonnet-4", "task_agent_compact", False),
+            ("claude-sonnet-4", "task_agent", False),
+        ]
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_reread_spans_keep_normal_file_containing_known_space_note_heading_intact(tmp_path: Path) -> None:
+    """Structured spans prevent a literal space-note heading inside a normal file from truncating that file."""
+    space_root = tmp_path / "task_agent_space"
+    mem_dir = space_root / "memory"
+    mem_dir.mkdir(parents=True)
+    spec = make_spec(tmp_path, session_id="s-span-guard", space_root=str(space_root))
+
+    space_note = mem_dir / "note-a.md"
+    space_note.write_text("---\nname: Note A\n---\n\nSECRET_NOTE_A_CONTENT\n", encoding="utf-8", newline="\n")
+
+    # Normal workspace file literally quotes the exact heading line of space_note inside its own body.
+    doc_file = Path(spec.workdir) / "notes.md"
+    doc_body = f"Before quoted heading\n--- {space_note} ---\nCRITICAL_NORMAL_FILE_TAIL_MUST_STAY\n"
+    doc_file.write_text(doc_body, encoding="utf-8", newline="\n")
+
+    session, _recorder = await open_session(spec, ScriptedLLM([]), host=HostCallbacks(decide_permission=allow_all()))
+    try:
+        session._file_state.record_read(doc_file, raw=doc_file.read_bytes(), stat_result=doc_file.stat())
+        session._file_state.record_read(space_note, raw=space_note.read_bytes(), stat_result=space_note.stat())
+        await session._reread_after_compaction(workdir_allowed=True, outside_allowed=True)
+        reread_msg = next(
+            m
+            for m in reversed(session.harness.message_list)
+            if isinstance(m, CustomMessage) and m.custom_type == "notice:compaction_reread"
+        )
+        orig_content = str(reread_msg.content)
+        assert isinstance(reread_msg.details, dict) and reread_msg.details.get("spans")
+
+        space_note.unlink()
+        projected, withdrawn_sig = await session._project_withdrawn_space_notes([reread_msg])
+        proj_text = str(projected[0].content)
+        assert withdrawn_sig
+        assert "SECRET_NOTE_A_CONTENT" not in proj_text
+        assert space_texts.SPACE_NOTE_WITHDRAWN_PLACEHOLDER in proj_text
+        # The normal file's full body (including lines after the literal heading) stays intact.
+        assert doc_body.strip() in proj_text
+        assert "CRITICAL_NORMAL_FILE_TAIL_MUST_STAY" in proj_text
+        # Original transcript message remains untouched.
+        assert str(reread_msg.content) == orig_content
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_refile_clears_stale_target_usage_when_source_has_no_usage(tmp_path: Path) -> None:
+    """Refiling an unread entry onto a reused target slug clears stale usage left from a manually deleted target note."""
+    paths = HostPaths(tmp_path / "nekopower")
+    space = TaskAgentSpace(paths.space, clock=lambda: 1_800_000_000.0)
+
+    # Create and read target note, then manually remove its file on disk leaving stale stats in usage.json.
+    old_dst, _ = await space.file_entry("proj-dst", title="Same Note", content="Shared opening paragraph.")
+    old_dst_path = paths.space().memory_dir("proj-dst") / f"{old_dst.id}.md"
+    assert await space.record_read(str(old_dst_path), commission_id="c-old") is True
+    old_dst_path.unlink()
+
+    # File an unread note with matching slug in proj-src and refile it into proj-dst.
+    src_entry, _ = await space.file_entry(
+        "proj-src", title="Same Note", content="Shared opening paragraph.", source="comm-unread"
+    )
+    moved = await space.refile_entries("comm-unread", "proj-src", "proj-dst")
+    assert moved == [old_dst.id]
+    usage_entries = json.loads(paths.space().usage_file().read_text(encoding="utf-8")).get("entries", {})
+    assert old_dst.id not in usage_entries.get("proj-dst", {})

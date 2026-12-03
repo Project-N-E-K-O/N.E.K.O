@@ -2289,9 +2289,58 @@ class TaskAgentSession(SessionInbox):
         *,
         known_paths: frozenset[str] | None = None,
         deleted_paths: frozenset[str] | None = None,
+        spans: Sequence[Mapping[str, Any]] | None = None,
     ) -> tuple[str, bool, set[str]]:
         """Replace only withdrawn space-note excerpts inside a compaction reread notice."""
         from config.prompts import prompts_nekopower_space as space_texts
+
+        if spans:
+            validated: list[tuple[int, int, str]] = []
+            prev_end = 0
+            valid_spans = True
+            for item in spans:
+                if not isinstance(item, Mapping):
+                    valid_spans = False
+                    break
+                raw_path = item.get("path")
+                start = item.get("start")
+                end = item.get("end")
+                if (
+                    not isinstance(raw_path, str)
+                    or isinstance(start, bool)
+                    or isinstance(end, bool)
+                    or not isinstance(start, int)
+                    or not isinstance(end, int)
+                    or start < prev_end
+                    or start >= end
+                    or end > len(text)
+                    or not text.startswith(f"--- {raw_path} ---", start)
+                ):
+                    valid_spans = False
+                    break
+                validated.append((start, end, raw_path))
+                prev_end = end
+            if valid_spans and validated:
+                out_parts: list[str] = []
+                cursor = 0
+                changed = False
+                used: set[str] = set()
+                for start, end, raw_target in validated:
+                    note_path = self._space_memory_note_path(raw_target)
+                    if note_path is None:
+                        continue
+                    key = os.path.normcase(str(note_path))
+                    if key not in missing_keys:
+                        continue
+                    out_parts.append(text[cursor:start])
+                    out_parts.append(f"--- {raw_target} ---\n{placeholder}")
+                    cursor = end
+                    used.add(key)
+                    changed = True
+                if not changed:
+                    return text, False, set()
+                out_parts.append(text[cursor:])
+                return "".join(out_parts), True, used
 
         def redact_span(span_text: str) -> tuple[str, bool, set[str]]:
             matches = [
@@ -2566,6 +2615,8 @@ class TaskAgentSession(SessionInbox):
                     if isinstance(raw_deleted, list)
                     else None
                 )
+                raw_spans = msg.details.get("spans") if isinstance(msg.details, dict) else None
+                spans = raw_spans if isinstance(raw_spans, list) else None
                 if isinstance(msg.content, str):
                     redacted, msg_changed, msg_used = self._redact_withdrawn_reread_text(
                         msg.content,
@@ -2573,6 +2624,7 @@ class TaskAgentSession(SessionInbox):
                         placeholder,
                         known_paths=known_paths,
                         deleted_paths=deleted_paths,
+                        spans=spans,
                     )
                     if msg_changed:
                         projected.append(msg.model_copy(update={"content": redacted}))
@@ -3922,8 +3974,9 @@ class TaskAgentSession(SessionInbox):
         if not ordered:
             return
 
-        def collect() -> tuple[str, list[str], list[str]]:
+        def collect() -> tuple[str, list[str], list[str], list[dict[str, Any]]]:
             blocks: list[str] = []
+            block_paths: list[str | None] = []
             reread_paths: list[str] = []
             deleted_paths: list[str] = []
             used = overhead
@@ -3937,6 +3990,7 @@ class TaskAgentSession(SessionInbox):
                         cost = count_tokens(line) + 2
                         if used + cost <= available:
                             blocks.append(line)
+                            block_paths.append(None)
                             deleted_paths.append(str(path))
                             used += cost
                         file_state.mark_deleted(path)
@@ -3961,6 +4015,7 @@ class TaskAgentSession(SessionInbox):
                     cost = count_tokens(line) + 2
                     if used + cost <= available:
                         blocks.append(line)
+                        block_paths.append(None)
                         deleted_paths.append(str(path))
                         used += cost
                     file_state.mark_deleted(path)
@@ -4011,6 +4066,7 @@ class TaskAgentSession(SessionInbox):
                 if used + cost > available:
                     continue
                 blocks.append(block)
+                block_paths.append(str(path))
                 reread_paths.append(str(path))
                 used += cost
                 if whole_file:
@@ -4020,20 +4076,29 @@ class TaskAgentSession(SessionInbox):
                 # For files larger than max_read_bytes, preserve the prior snapshot
                 # rather than triggering a full-file hash scan on disk.
             if not blocks:
-                return "", [], []
-            return (
-                "\n\n".join([space_texts.COMPACTION_REREAD_HEADER, *blocks, space_texts.COMPACTION_REREAD_FOOTER]),
-                reread_paths,
-                deleted_paths,
-            )
+                return "", [], [], []
+            parts: list[str] = [space_texts.COMPACTION_REREAD_HEADER]
+            reread_spans: list[dict[str, Any]] = []
+            offset = len(space_texts.COMPACTION_REREAD_HEADER)
+            for block, bpath in zip(blocks, block_paths, strict=True):
+                offset += 2  # "\n\n" separator
+                start = offset
+                offset += len(block)
+                if bpath is not None:
+                    reread_spans.append({"path": bpath, "start": start, "end": offset})
+                parts.append(block)
+            parts.append(space_texts.COMPACTION_REREAD_FOOTER)
+            return "\n\n".join(parts), reread_paths, deleted_paths, reread_spans
 
-        text, reread_paths, deleted_paths = await asyncio.to_thread(collect)
+        text, reread_paths, deleted_paths, reread_spans = await asyncio.to_thread(collect)
         if not text:
             return
         reread_details: dict[str, Any] = {"managed": bool(managed_host)}
         if reread_paths:
             reread_details["paths"] = reread_paths
         reread_details["deleted_paths"] = deleted_paths
+        if reread_spans:
+            reread_details["spans"] = reread_spans
         message = CustomMessage(
             custom_type="notice:compaction_reread",
             content=text,
@@ -4167,6 +4232,19 @@ class TaskAgentSession(SessionInbox):
                 raise asyncio.CancelledError from None
             self._last_summary_model_error = True
             self._last_summary_error_model = self._failed_model_name(exc)
+            if not self._compacting:
+                # Non-service summary paths (inline auto-compaction, active
+                # precompute sidecar, standalone side-ask) do not pass through
+                # ``_compact()``'s terminal ``EndedEvent``; emit a scoped model
+                # error event so TokenTracker still counts the failed request.
+                self._emit(
+                    protocol.ModelErrorEvent(
+                        session_id=self.session_id,
+                        model=self._last_summary_error_model or self.spec.model.model,
+                        summary=True,
+                        error_kind=classify_model_error(exc),
+                    )
+                )
             if isinstance(exc, ContextOverflowError) and exc.from_fallback:
                 # Never let a fallback summary overflow trigger on_summary_overflow
                 # and overwrite the primary model's learned context window.

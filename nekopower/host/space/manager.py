@@ -4491,7 +4491,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 _brief_text, _shown_by_scope, overflow_map, _fp = self._compose_brief_blocking(
                     project, rules_only=False
                 )
-            raw_candidates: list[tuple[str, Path, str | None, Entry]] = []
+            raw_candidates: list[tuple[str, Path, str | None, Entry, str, int]] = []
             for scope_project in (None, name):
                 overflow_ids = overflow_map.get(scope_project)
                 if not overflow_ids:
@@ -4508,10 +4508,19 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     except ValueError:
                         continue
                     path = mem_dir / f"{safe_id}.md"
-                    entry = self._entry_from(path, scope_project, with_content=False)
-                    if entry is None or entry.status != ENTRY_ACTIVE:
+                    gen_before = self._usage_gen.get((scope_project, path.stem), 0)
+                    raw_text = self._read_text(path)
+                    if raw_text is None:
                         continue
-                    raw_candidates.append((dedup_key, path, scope_project, entry))
+                    document = _parse_document(raw_text)
+                    try:
+                        modified = path.stat().st_mtime
+                    except OSError:
+                        modified = self._clock()
+                    entry = self._entry_of(document, path.stem, scope_project, modified, with_content=True)
+                    if entry.status != ENTRY_ACTIVE:
+                        continue
+                    raw_candidates.append((dedup_key, path, scope_project, entry, raw_text, gen_before))
             if not raw_candidates:
                 return "", [], [], {}
             scores = score_overflow_entries(
@@ -4519,9 +4528,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 [(item[3].title, item[3].description) for item in raw_candidates],
                 min_coverage=SPACE_PREFETCH_MIN_SIMILARITY,
             )
-            candidates: list[tuple[float, str, Path, str | None, Entry]] = [
-                (score, dedup_key, path, scope_project, entry)
-                for score, (dedup_key, path, scope_project, entry) in zip(scores, raw_candidates, strict=True)
+            candidates: list[tuple[float, str, Path, str | None, Entry, str, int]] = [
+                (score, dedup_key, path, scope_project, entry, raw_text, gen_before)
+                for score, (dedup_key, path, scope_project, entry, raw_text, gen_before) in zip(
+                    scores, raw_candidates, strict=True
+                )
                 if score > 0.0
             ]
             if not candidates:
@@ -4546,21 +4557,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 escaped = sanitize_prefetch_tags(text)
                 return re.sub(r"(?m)^(?=-\s*\[)", "  ", escaped)
 
-            for _score, dedup_key, path, scope_project, _meta_entry in candidates:
+            for _score, dedup_key, path, scope_project, full_entry, raw_text, gen_before in candidates:
                 if len(picked_keys) >= SPACE_PREFETCH_MAX_ENTRIES:
                     break
-                gen_before = self._usage_gen.get((scope_project, path.stem), 0)
-                raw_text = self._read_text(path)
-                if raw_text is None:
-                    continue
-                document = _parse_document(raw_text)
-                try:
-                    modified = path.stat().st_mtime
-                except OSError:
-                    modified = self._clock()
-                full_entry = self._entry_of(document, path.stem, scope_project, modified, with_content=True)
-                if full_entry.status != ENTRY_ACTIVE:
-                    continue
                 body = full_entry.content.strip()
                 preview = truncate_to_tokens(body, SPACE_PREFETCH_ENTRY_MAX_TOKENS)
                 if len(preview) < len(body):

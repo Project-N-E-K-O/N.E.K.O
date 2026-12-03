@@ -1059,6 +1059,11 @@ class ChannelService:
                                 record_err(model=fb_from, summary=True)
                             else:
                                 record_err(model=fb_from)
+                    elif ev_type == "model_error":
+                        record_err = getattr(self._task_agents, "record_dialogue_error", None)
+                        if callable(record_err):
+                            err_model = str(ev.get("model") or getattr(model_cfg, "model", "") or "")
+                            record_err(model=err_model, summary=bool(ev.get("summary")))
                     elif ev_type == "usage":
                         in_tok = int(ev.get("input") or 0)
                         out_tok = int(ev.get("output") or 0)

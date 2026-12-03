@@ -907,27 +907,42 @@ class StorageMixin:
             return
         self._purge_usage_tombstones(data)
         src_key = self._usage_key(source_project)
+        target_key = self._usage_key(target_project)
+        target_bucket_existing = data.get(target_key)
+        cleared_target = False
+        if isinstance(target_bucket_existing, dict) and new_entry_id in target_bucket_existing:
+            target_bucket_existing.pop(new_entry_id, None)
+            if not target_bucket_existing:
+                data.pop(target_key, None)
+            cleared_target = True
         src_bucket = data.get(src_key)
-        if not isinstance(src_bucket, dict) or old_entry_id not in src_bucket:
+        old_stats = None
+        removed_source = False
+        if isinstance(src_bucket, dict) and old_entry_id in src_bucket:
+            old_stats = src_bucket.pop(old_entry_id)
+            if not src_bucket:
+                data.pop(src_key, None)
+            removed_source = True
+        if not removed_source and not cleared_target:
             return
-        old_stats = src_bucket.pop(old_entry_id)
-        if not src_bucket:
-            data.pop(src_key, None)
         migrated = False
         if isinstance(old_stats, dict):
             expected_id = old_stats.get("identity")
             moved_tag = self._entry_usage_tag(moved_text) if moved_text is not None else None
             if not expected_id or moved_tag is None or expected_id == moved_tag:
-                target_bucket = data.setdefault(self._usage_key(target_project), {})
+                target_bucket = data.setdefault(target_key, {})
                 target_bucket[new_entry_id] = dict(old_stats)
                 migrated = True
         try:
-            if migrated or usage_path.exists():
+            if migrated or cleared_target or usage_path.exists():
                 usage_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(usage_path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
             self._usage_tombstone.clear()
         except OSError:
-            self._usage_tombstone.add((source_project, old_entry_id))
+            if removed_source:
+                self._usage_tombstone.add((source_project, old_entry_id))
+            if cleared_target:
+                self._usage_tombstone.add((target_project, new_entry_id))
             logger.debug("persisting migrated usage stats for moved entry %s failed", old_entry_id, exc_info=True)
 
     @staticmethod

@@ -677,6 +677,16 @@ class ModelFallbackEvent(_SessionEvent):
     ephemeral: bool = False
 
 
+class ModelErrorEvent(_SessionEvent):
+    """A non-terminal model request failed (for example inline or precompute summary)."""
+
+    type: Literal["model_error"] = "model_error"
+    model: str
+    summary: bool = False
+    ephemeral: bool = False
+    error_kind: ErrorKind | None = None
+
+
 class CompactedEvent(_SessionEvent):
     """The conversation was summed up; the session goes on from the summary."""
 
@@ -812,6 +822,7 @@ SessionEvent = Union[
     EphemeralAnswerEvent,
     ModelCapabilityEvent,
     ModelFallbackEvent,
+    ModelErrorEvent,
     CompactedEvent,
     TakenEvent,
     ForkedEvent,
@@ -831,6 +842,7 @@ RuntimeEvent = Annotated[
         EphemeralAnswerEvent,
         ModelCapabilityEvent,
         ModelFallbackEvent,
+        ModelErrorEvent,
         CompactedEvent,
         TakenEvent,
         ForkedEvent,

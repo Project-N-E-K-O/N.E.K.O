@@ -1294,7 +1294,7 @@ class TaskAgentManager(
         """Forward a failed dialogue-channel model request into the host ``TokenTracker``."""
         self._record_token_tracker_error(
             model=model or "task_agent_messenger",
-            call_type="task_agent_compact" if summary else "task_agent_messenger",
+            call_type="task_agent_messenger_compact" if summary else "task_agent_messenger",
         )
 
     async def record_dialogue_usage(
@@ -4108,6 +4108,15 @@ class TaskAgentManager(
                     event.get("status_code"),
                 )
                 return
+            if kind == "model_error":
+                tracker_meta = getattr(self, "_service_tracker_meta", {}).get(spoken_of)
+                if tracker_meta is not None:
+                    svc_primary_model, _svc_fallback_model, svc_call_type = tracker_meta
+                else:
+                    svc_primary_model, svc_call_type = "", "task_agent_precompact"
+                err_model = str(event.get("model") or svc_primary_model or "task_agent")
+                self._record_token_tracker_error(model=err_model, call_type=svc_call_type)
+                return
             service.put_nowait(event)
             return
         # A runtime speaks of sessions; what it says is about the commission
@@ -4273,6 +4282,29 @@ class TaskAgentManager(
             finally:
                 await self._on_usage(session, event)
             return
+        if kind == "model_error":
+            err_model = str(
+                event.get("model")
+                or (session.model[1] if session.model is not None and len(session.model) >= 2 else "")
+                or "task_agent"
+            )
+            if event.get("ephemeral"):
+                err_call_type = "task_agent_ephemeral"
+            elif event.get("summary"):
+                err_call_type = "task_agent_compact"
+            else:
+                err_call_type = "task_agent"
+            self._record_token_tracker_error(model=err_model, call_type=err_call_type)
+            return
+        if kind == "model_fallback":
+            try:
+                if at_work:
+                    await self._note_opened(session)
+                await self._flush(session)
+                await self._ledger.append_event(session.commission_id, str(kind), self._compact(event))
+            finally:
+                await self._on_model_fallback(session, event)
+            return
         if at_work:
             try:
                 await self._note_opened(session)
@@ -4327,8 +4359,6 @@ class TaskAgentManager(
                     self._spawn(self._wake_closed_parent(session.commission_id, envelope))
         elif kind == "model_capability":
             await self._on_model_capability(session, event)
-        elif kind == "model_fallback":
-            await self._on_model_fallback(session, event)
         elif kind == "compacted":
             # A summary made in the course of a commission ends the count
             # of failed ones while idle (``_idle_compact_failures``).
@@ -7291,6 +7321,13 @@ class TaskAgentManager(
             if not kept.workdir and not resolved_workdir.is_dir():
                 resolved_workdir = source_dir
 
+            space_root: str | None = None
+            if self._space is not None:
+                try:
+                    space_root = str(self._paths.space().root)
+                except Exception:  # noqa: BLE001 - optional hint must not block side-ask
+                    space_root = None
+
             spec = TaskAgentSpec(
                 session_id=f"sideask-{ask_id[:12]}",
                 workdir=str(resolved_workdir),
@@ -7300,6 +7337,7 @@ class TaskAgentManager(
                 top_level=False,
                 limits=RuntimeLimits(max_turns=turn_limit),
                 disabled_tools=disabled,
+                space_root=space_root,
             )
 
             chunks: list[str] = []
@@ -7349,6 +7387,10 @@ class TaskAgentManager(
                     from_model = str(_ev_get(event, "from_model", "") or "") or side_ask_primary_model
                     fb_call_type = "task_agent_compact" if bool(_ev_get(event, "summary", False)) else "task_agent_side_ask"
                     self._record_token_tracker_error(model=from_model, call_type=fb_call_type)
+                elif kind == "model_error":
+                    err_model = str(_ev_get(event, "model", "") or "") or side_ask_primary_model
+                    err_call_type = "task_agent_compact" if bool(_ev_get(event, "summary", False)) else "task_agent_side_ask"
+                    self._record_token_tracker_error(model=err_model, call_type=err_call_type)
                 elif kind == "ended":
                     if bool(_ev_get(event, "model_error", False)):
                         failed_model = str(_ev_get(event, "error_model", "") or "") or side_ask_primary_model
