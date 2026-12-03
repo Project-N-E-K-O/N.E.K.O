@@ -217,9 +217,12 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
                 return;
             }
             if (isYuiGuideFloatingToolbarSuppressed()) {
-                lockIcon.dataset.yuiGuideForcedHidden = 'true';
-                lockIcon.style.visibility = 'hidden';
-                lockIcon.style.opacity = '0';
+                // 引导态每次都写同样的三个值，纯 CSSOM 抖动；只在进入引导时写一次。
+                if (lockIcon.dataset.yuiGuideForcedHidden !== 'true') {
+                    lockIcon.dataset.yuiGuideForcedHidden = 'true';
+                    lockIcon.style.visibility = 'hidden';
+                    lockIcon.style.opacity = '0';
+                }
                 return;
             }
             if (lockIcon.dataset.yuiGuideForcedHidden === 'true') {
@@ -279,25 +282,25 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
                 right: clampedLeft + actualLockIconSize,
                 bottom: clampedTop + actualLockIconSize
             };
-            const popupUi = window.AvatarPopupUI || null;
-            const isPointerOverlapped = popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
-                ? popupUi.isRectOverlappedByVisibleOverlay(lockRect, 'live2d')
-                : Array.from(document.querySelectorAll('[id^="live2d-popup-"], [data-neko-sidepanel-owner^="live2d-popup-"]')).some(element => {
-                    const style = window.getComputedStyle(element);
-                    const computedOpacity = Number.parseFloat(style.opacity || '1');
-                    const targetOpacity = Number.parseFloat(element.style.opacity || style.opacity || '1');
-                    if (style.display === 'none' || style.visibility === 'hidden' ||
-                        (computedOpacity <= 0 && targetOpacity <= 0)) return false;
-                    const overlayRect = element.getBoundingClientRect();
-                    return lockRect.right > overlayRect.left && lockRect.left < overlayRect.right &&
-                        lockRect.bottom > overlayRect.top && lockRect.top < overlayRect.bottom;
-                });
-
             const nowTs = performance.now();
             let isOverlapped = this._lockIconLastOverlapped === true;
             if (!this._lockIconLastOverlapScanAt || nowTs - this._lockIconLastOverlapScanAt >= 250) {
                 this._lockIconLastOverlapScanAt = nowTs;
-                isOverlapped = isPointerOverlapped;
+                // The result is only consumed by this throttled scan, so the overlay
+                // rects are read here instead of on every animation frame.
+                const popupUi = window.AvatarPopupUI || null;
+                isOverlapped = popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
+                    ? popupUi.isRectOverlappedByVisibleOverlay(lockRect, 'live2d')
+                    : Array.from(document.querySelectorAll('[id^="live2d-popup-"], [data-neko-sidepanel-owner^="live2d-popup-"]')).some(element => {
+                        const style = window.getComputedStyle(element);
+                        const computedOpacity = Number.parseFloat(style.opacity || '1');
+                        const targetOpacity = Number.parseFloat(element.style.opacity || style.opacity || '1');
+                        if (style.display === 'none' || style.visibility === 'hidden' ||
+                            (computedOpacity <= 0 && targetOpacity <= 0)) return false;
+                        const overlayRect = element.getBoundingClientRect();
+                        return lockRect.right > overlayRect.left && lockRect.left < overlayRect.right &&
+                            lockRect.bottom > overlayRect.top && lockRect.top < overlayRect.bottom;
+                    });
                 this._lockIconLastOverlapped = isOverlapped;
             }
             // 与角色形象半透明状态完全同步：容器加了 locked-hover-fade 类(opacity 0.12)时，锁图标也淡到同一透明度
@@ -872,7 +875,11 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
 
 /**
  * 设置返回按钮拖拽（Live2D 特定）
+ * 真正的拖拽实现位于 static/avatar/avatar-ui-drag.js（同名原型方法，后加载生效）；
+ * 这里只保留兜底版本，用存在性判断避免加载顺序变化时反向覆盖真实现（P2-6）。
  */
-Live2DManager.prototype.setupReturnButtonContainerDrag = function(container) {
-    this._addReturnButtonBreathingAnimation();
-};
+if (!Live2DManager.prototype.setupReturnButtonContainerDrag) {
+    Live2DManager.prototype.setupReturnButtonContainerDrag = function(container) {
+        this._addReturnButtonBreathingAnimation();
+    };
+}

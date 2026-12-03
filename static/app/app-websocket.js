@@ -42,6 +42,8 @@
     let _gameRouteReconciliationGeneration = 0;
     let _lanlanNameWaitAttempts = 0;
     let _lanlanNameWaitLastLogAt = 0;
+    // 断线重连的退避计数：1s → 2s → 4s … 上限 30s，连上（onopen）即归零。
+    let _autoReconnectAttempts = 0;
     let _coreApiCapabilityRefreshPromise = null;
     let _coreApiCapabilityRequestGeneration = 0;
     let _musicPlayUrlCoordChannel = null;
@@ -60,6 +62,42 @@
     let _agentTaskReconcileTimer = null;
     let _agentTaskReconcileInFlight = false;
     const _agentTaskMissingCounts = new Map();
+    // 最近一次带 request_id 的 assistant chunk 属于哪一轮（P2-9）：迟到的旧一轮
+    // response_discarded 只应清它自己那一轮，不能清掉屏幕上正在渲染的新一轮气泡。
+    let _assistantChunkRequestId = null;
+    // 产生上面那个 chunk 的本地 turn；新一轮 turn 开始后旧 discard 一律按迟到处理。
+    let _assistantChunkTurnId = null;
+
+    function discardOwnsAssistantOutput(discardRequestId, response) {
+        // 旧后端 / 语音轮次可能不带 request_id：无从判断归属，保持原有的全局清理。
+        if (!discardRequestId) return true;
+        // will_retry 表示后端马上重发这一轮，仍按原语义整轮清理。
+        if (response && response.will_retry) return true;
+        if (!_assistantChunkRequestId) return true;
+        // 更新的一轮已提交但还没渲染出第一段 chunk：上一轮残留的 chunk id 仍等于
+        // discardRequestId，但这一轮的气泡/turn 状态不能跟着旧 discard 一起清。
+        if (window._lastSubmittedRequestId
+                && window._lastSubmittedRequestId !== discardRequestId) return false;
+        if (_assistantChunkRequestId === discardRequestId) {
+            // 同一 request 的 chunk 已经结束（turn 被清空或被新一轮替换）：此刻到达的
+            // discard 属于历史轮次，清理它只会误伤当前轮。
+            if (_assistantChunkTurnId && S.assistantTurnId !== _assistantChunkTurnId) return false;
+            return true;
+        }
+        // 已提交但还没渲染出第一段 chunk 的当前轮：discard 一定是它自己的。
+        return window._lastSubmittedRequestId === discardRequestId;
+    }
+
+    // 连接断开时停掉任务对账轮询：此时服务端不可达，继续每 5s 打一次
+    // /api/agent/tasks 只会对着死端口空转（尤其是等待用户回复的任务会一直
+    // 保持 waiting_user）。重连后 onopen 与 agent_status_update 都会重新调度。
+    function stopAgentTaskReconciliation() {
+        if (_agentTaskReconcileTimer) {
+            clearInterval(_agentTaskReconcileTimer);
+            _agentTaskReconcileTimer = null;
+        }
+    }
+
     let _lastAppliedUiLanguageRevision = null;
     let _lastAppliedUiLanguageFallbackRevision = null;
     const AGENT_TASK_TERMINAL_LINGER_MS = 25000;
@@ -136,12 +174,15 @@
                 _agentTaskReconcileTimer = null;
                 return;
             }
+            // 窗口不可见时不轮询：WebSocket 推送仍是主路径，回到前台后
+            // 下一拍（≤5s）即补齐，期间没有任何可见内容依赖这次请求。
+            if (document.hidden) return;
             if (_agentTaskReconcileInFlight) return;
             _agentTaskReconcileInFlight = true;
             // 发请求时每个任务是哪一份：请求在途时连接上又更新过的任务（换成了新的一份），服务端这次答的比它旧。
             var askedWith = new Map(taskMap);
             try {
-                var result = await fetch('/api/agent/tasks', { cache: 'no-store' });
+                var result = await fetchWithTimeout('/api/agent/tasks', { cache: 'no-store' }, 4000);
                 if (!result.ok) return;
                 var body = await result.json();
                 if (!body || !Array.isArray(body.tasks)) return;
@@ -246,6 +287,43 @@
             } catch (_) { /* WebSocket remains primary; retry on the next tick. */ }
             finally { _agentTaskReconcileInFlight = false; }
         }, 5000);
+    }
+
+    // 生命周期/对账用的 GET 不能无限挂起：任务对账一旦卡住，_agentTaskReconcileInFlight
+    // 就永远是 true，后续快照再也对不上（P2-8）。带超时的 fetch，超时由 abort 触发。
+    function fetchWithTimeout(url, options, timeoutMs) {
+        var controller = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs || 4000) : 0;
+        var opts = Object.assign({}, options || {});
+        if (controller) opts.signal = controller.signal;
+        return fetch(url, opts).then(function (response) {
+            if (timer) clearTimeout(timer);
+            return response;
+        }, function (error) {
+            if (timer) clearTimeout(timer);
+            throw error;
+        });
+    }
+
+    // 上面的 promise 形态：有些调用点位于被静态契约测试按字面量检索的代码段里
+    // （例如 onopen 头部的内置活动缓存清理，断言里写死了 `fetch('<url>')`），
+    // 那里不能给 fetch 加第二个参数，因此改成给返回的 promise 套一层超时。
+    // 代价：超时只是不再等结果，底层请求不会被 abort，仍会占用一个连接直到
+    // 服务端返回或连接超时；调用方都是低频生命周期 GET，四个调用点均有 .catch，
+    // 可接受。需要真 abort 的场景请用上面的 fetchWithTimeout。
+    function withTimeout(promise, timeoutMs) {
+        return new Promise(function (resolve, reject) {
+            var timer = setTimeout(function () {
+                reject(new Error('fetch timeout after ' + (timeoutMs || 4000) + 'ms'));
+            }, timeoutMs || 4000);
+            Promise.resolve(promise).then(function (value) {
+                clearTimeout(timer);
+                resolve(value);
+            }, function (error) {
+                clearTimeout(timer);
+                reject(error);
+            });
+        });
     }
 
     window.computerUseNeedsCaptureStream = function () {
@@ -2074,6 +2152,14 @@
         S.assistantTurnId = allocateAssistantTurnId(
             serverTurnId === undefined ? S.assistantPendingTurnServerId : serverTurnId
         );
+        // 若这一轮正是 chunk 所属的 request，把 chunk 与 turn 绑定，供 discard 判归属。
+        // typeof 守卫：部分测试只抽取本函数片段求值，不能依赖模块级变量已声明。
+        if (typeof _assistantChunkRequestId !== 'undefined'
+                && typeof _assistantChunkTurnId !== 'undefined'
+                && _assistantChunkRequestId
+                && resolveAssistantRequestId(requestId, responseMeta) === _assistantChunkRequestId) {
+            _assistantChunkTurnId = S.assistantTurnId;
+        }
         window._nekoAssistantTurnId = S.assistantTurnId;
         S.assistantTurnStartedAt = Date.now();
         S.messageReactionTarget = typeof window.captureMessageReactionTarget === 'function'
@@ -2331,7 +2417,7 @@
         // helper 也可能仍握着旧 token。直接同源读取一次，避免 display bind
         // 永久未授权，后续 pending 帧无法驱动 Pet 窗创建传输 iframe。
         try {
-            var response = await fetch('/api/config/page_config', { cache: 'no-store' });
+            var response = await fetchWithTimeout('/api/config/page_config', { cache: 'no-store' }, 3000);
             if (!response.ok) return '';
             var data = await response.json();
             return data && typeof data.autostart_csrf_token === 'string'
@@ -3153,6 +3239,11 @@
         // ---- onopen ----
         S.socket.onopen = function () {
             if (S.socket !== _thisSocket) return;
+            // Connection is healthy again: the next drop restarts at 1s.
+            _autoReconnectAttempts = 0;
+            // 新连接不继承上一轮（可能已被丢弃/中断）的 chunk 归属标记。
+            _assistantChunkRequestId = null;
+            _assistantChunkTurnId = null;
             // Discard cached builtin activity from any previous connection so a task whose
             // `ended` event was missed while disconnected cannot be resurrected after reconnect,
             // then restore any currently active occupations from the backend snapshot without
@@ -3163,7 +3254,7 @@
             window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
             var builtinActivityEpoch = window._agentBuiltinActivityEpoch;
             if (typeof fetch === 'function') {
-                fetch('/api/agent/builtin/activity')
+                withTimeout(fetch('/api/agent/builtin/activity'), 3000)
                     .then(function (r) { return r && r.ok ? r.json() : null; })
                     .then(function (payload) {
                         if (S.socket !== _thisSocket || window._agentBuiltinActivityEpoch !== builtinActivityEpoch) return;
@@ -3239,9 +3330,9 @@
 
             // Warm up Agent snapshot once websocket is ready.
             Promise.all([
-                fetch('/api/agent/health').then(function (r) { return r.ok; }).catch(function () { return false; }),
-                fetch('/api/agent/flags').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-                fetch('/api/agent/state').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+                withTimeout(fetch('/api/agent/health'), 3000).then(function (r) { return r.ok; }).catch(function () { return false; }),
+                withTimeout(fetch('/api/agent/flags'), 3000).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+                withTimeout(fetch('/api/agent/state'), 3000).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
             ]).then(function (results) {
                 var healthOk = results[0];
                 var flagsResp = results[1];
@@ -3280,10 +3371,15 @@
                             running_count: tasks.filter(function (t) { return t.status === 'running' || t.status === 'waiting_user'; }).length,
                             queued_count: tasks.filter(function (t) { return t.status === 'queued'; }).length,
                         });
-                        if (hasRunning && !window._agentTaskTimeUpdateInterval && !isGoodbyeUiSuppressed()) {
-                            window._agentTaskTimeUpdateInterval = setInterval(function () {
-                                if (typeof window.updateTaskRunningTimes === 'function') window.updateTaskRunningTimes();
-                            }, 1000);
+                        if (hasRunning && !isGoodbyeUiSuppressed()) {
+                            // 统一走 app-agent.js 里的唯一入口，避免两套 1s 计时器
+                            if (typeof window.ensureAgentTaskTimeUpdateInterval === 'function') {
+                                window.ensureAgentTaskTimeUpdateInterval();
+                            } else if (!window._agentTaskTimeUpdateInterval) {
+                                window._agentTaskTimeUpdateInterval = setInterval(function () {
+                                    if (typeof window.updateTaskRunningTimes === 'function') window.updateTaskRunningTimes();
+                                }, 1000);
+                            }
                         }
                     } else if (typeof window.checkAndToggleTaskHUD === 'function') {
                         window.checkAndToggleTaskHUD();
@@ -3313,11 +3409,23 @@
             if (S.heartbeatInterval) {
                 clearInterval(S.heartbeatInterval);
             }
-            S.heartbeatInterval = setInterval(function () {
+            // 心跳与创建它的 socket 绑定：切角色/重连会用新的 socket 顶掉 S.socket，
+            // 若新连接一直停在 CONNECTING（onopen 不来），旧 interval 会永远留在
+            // S.heartbeatInterval 里空转。发现 socket 已被替换就停掉自己。
+            var _heartbeatSocket = _thisSocket;
+            var _heartbeatId = setInterval(function () {
+                if (S.socket !== _heartbeatSocket) {
+                    if (S.heartbeatInterval === _heartbeatId) {
+                        clearInterval(_heartbeatId);
+                        S.heartbeatInterval = null;
+                    }
+                    return;
+                }
                 if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                     S.socket.send(JSON.stringify({ action: 'ping' }));
                 }
             }, C.HEARTBEAT_INTERVAL);
+            S.heartbeatInterval = _heartbeatId;
             console.log(window.t('console.heartbeatStarted'));
 
             // ── 首次连接 / 切换角色：标记 greeting 意图，若模型已就绪则立即发送 ──
@@ -3696,6 +3804,10 @@
                         console.log('[App] discard assistant chunk after session ended by server');
                         return;
                     }
+                    // 记下这一轮 chunk 的 request_id：response_discarded 用它判断
+                    // 自己是不是「当前正在渲染的那一轮」（见 discardOwnsAssistantOutput）。
+                    var _chunkRequestId = resolveAssistantRequestId(response.request_id, response.meta);
+                    if (_chunkRequestId) _assistantChunkRequestId = _chunkRequestId;
                     var isNewMessage = response.isNewMessage || false;
                     var hasStreamRoutingMeta = typeof response.ui_enabled === 'boolean'
                         || typeof response.tts_enabled === 'boolean'
@@ -3821,8 +3933,6 @@
 
                 // -------- response_discarded --------
                 } else if (response.type === 'response_discarded') {
-                    clearPendingUserActivityCancel();
-                    window.invalidatePendingMusicSearch();
                     if (S.suppressAssistantStreamUntilNextSession) {
                         logAssistantLifecycle('response_discarded_suppressed_after_session_end', {
                             reason: response.reason,
@@ -3830,6 +3940,23 @@
                         });
                         return;
                     }
+                    var discardRequestId = resolveAssistantRequestId(response.request_id, response.meta);
+                    if (!discardOwnsAssistantOutput(discardRequestId, response)) {
+                        // 旧 request 的迟到 discard：新一轮已经开始渲染，照旧整轮清理会
+                        // 误删它的气泡、队列和 turn 状态（后端 handle_response_discarded
+                        // 也只在 request 仍持有输出时才清共享输出）。连 cancel 事件都不发，
+                        // 否则会把新一轮的 widget/motion 上下文一起取消。
+                        logAssistantLifecycle('response_discarded_stale_ignored', {
+                            reason: response.reason,
+                            requestId: discardRequestId,
+                            currentRequestId: _assistantChunkRequestId
+                        });
+                        return;
+                    }
+                    _assistantChunkRequestId = null;
+                    _assistantChunkTurnId = null;
+                    clearPendingUserActivityCancel();
+                    window.invalidatePendingMusicSearch();
                     if (!response.will_retry) {
                         try {
                             window.dispatchEvent(new CustomEvent('neko:assistant-response-cancelled', {
@@ -3940,7 +4067,7 @@
                     S.pendingAudioChunkMetaQueue = [];
 
                     (async function () {
-                        if (typeof window.clearAudioQueue === 'function') await window.clearAudioQueue();
+                        if (typeof window.clearAudioQueue === 'function') await Promise.resolve(window.clearAudioQueue()).catch(function (error) { console.warn('[Audio] clearAudioQueue failed', error); });
                     })();
 
                     // Check the discard code:
@@ -4258,7 +4385,7 @@
                     var isNewMsg = response.isNewMessage || false;
                     if (isNewMsg) {
                         (async function () {
-                            if (typeof window.clearAudioQueue === 'function') await window.clearAudioQueue();
+                            if (typeof window.clearAudioQueue === 'function') await Promise.resolve(window.clearAudioQueue()).catch(function (error) { console.warn('[Audio] clearAudioQueue failed', error); });
                         })();
                     }
                     if (response.format === 'base64') {
@@ -5522,10 +5649,15 @@
                             if (typeof window.AgentHUD.showAgentTaskHUD === 'function') {
                                 window.AgentHUD.showAgentTaskHUD();
                             }
-                            if (hasRunning2 && !window._agentTaskTimeUpdateInterval && !isGoodbyeUiSuppressed()) {
-                                window._agentTaskTimeUpdateInterval = setInterval(function () {
-                                    if (typeof window.updateTaskRunningTimes === 'function') window.updateTaskRunningTimes();
-                                }, 1000);
+                            if (hasRunning2 && !isGoodbyeUiSuppressed()) {
+                                // 统一走 app-agent.js 里的唯一入口，避免两套 1s 计时器
+                                if (typeof window.ensureAgentTaskTimeUpdateInterval === 'function') {
+                                    window.ensureAgentTaskTimeUpdateInterval();
+                                } else if (!window._agentTaskTimeUpdateInterval) {
+                                    window._agentTaskTimeUpdateInterval = setInterval(function () {
+                                        if (typeof window.updateTaskRunningTimes === 'function') window.updateTaskRunningTimes();
+                                    }, 1000);
+                                }
                             }
                         }
                         if (window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
@@ -6483,7 +6615,7 @@
                     }
 
                     (async function () {
-                        if (typeof window.clearAudioQueue === 'function') await window.clearAudioQueue();
+                        if (typeof window.clearAudioQueue === 'function') await Promise.resolve(window.clearAudioQueue()).catch(function (error) { console.warn('[Audio] clearAudioQueue failed', error); });
                     })();
 
                     clearLocalAsrPreparingNotice({ force: true });
@@ -6796,6 +6928,15 @@
                 console.log(window.t('console.heartbeatStopped'));
             }
 
+            // 断线后不再有任务状态推送：停掉 1s 计时器，否则任务卡上的
+            // “运行 Ns”会一直往上跳，重连后还会叠出第二套 interval。
+            if (typeof window.stopAgentTaskTimeUpdate === 'function') {
+                window.stopAgentTaskTimeUpdate();
+            }
+
+            // 同理停掉任务对账 HTTP 轮询（见 stopAgentTaskReconciliation 注释）。
+            stopAgentTaskReconciliation();
+
             // Reset text session state
             if (S.isTextSessionActive) {
                 S.isTextSessionActive = false;
@@ -6852,7 +6993,7 @@
 
             // Clear audio queue
             (async function () {
-                if (typeof window.clearAudioQueue === 'function') await window.clearAudioQueue();
+                if (typeof window.clearAudioQueue === 'function') await Promise.resolve(window.clearAudioQueue()).catch(function (error) { console.warn('[Audio] clearAudioQueue failed', error); });
             })();
 
             clearLocalAsrPreparingNotice({ force: true });
@@ -6882,7 +7023,10 @@
             // replaced by a newer connectWebSocket() call (prevents reconnect storm
             // when the old socket's onclose fires after the switch completes).
             if (!S.isSwitchingCatgirl && S.socket === _thisSocket) {
-                S.autoReconnectTimeoutId = setTimeout(connectWebSocket, 3000);
+                // Exponential backoff: 1s → 2s → 4s … capped at 30s, reset on open.
+                _autoReconnectAttempts += 1;
+                var reconnectDelay = Math.min(30000, 1000 * Math.pow(2, _autoReconnectAttempts - 1));
+                S.autoReconnectTimeoutId = setTimeout(connectWebSocket, reconnectDelay);
             }
         };
 

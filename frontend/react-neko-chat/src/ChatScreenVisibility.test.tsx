@@ -265,7 +265,7 @@ describe('visual-only chat clearing', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('resumes bottom-following after clearing a scrolled-up full history', () => {
+  it('resumes bottom-following after clearing a scrolled-up full history', async () => {
     const {container, rerender} = render(<App chatSurfaceMode="full" messages={[message('old','Old')]} />);
     const list = container.querySelector('.message-list') as HTMLElement;
     Object.defineProperty(list, 'scrollHeight', {configurable:true, get:()=>1000});
@@ -274,6 +274,10 @@ describe('visual-only chat clearing', () => {
     fireEvent.scroll(list);
     fireEvent.click(screen.getByRole('button', {name:'Clear screen'}));
     rerender(<App chatSurfaceMode="full" messages={[message('old','Old'), message('new','New')]} />);
+    // Scrolling is coalesced into an animation frame now, so wait one frame.
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
     expect(list.scrollTop).toBe(1000);
   });
 

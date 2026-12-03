@@ -2468,6 +2468,49 @@ def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_chan
     assert "compactSurfaceAnchorSnapshot = '';" not in listener_block
 
 
+def test_pointer_moves_are_folded_into_one_update_per_frame():
+    # A 1000 Hz mouse delivers several moves per frame, and every updateDrag used to
+    # read the shell's rect twice and write left/top: one forced layout per event.
+    # The moves now collapse into a single update per frame, and the release still
+    # flushes the last position so the window lands exactly under the pointer.
+    script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+
+    assert "var pendingPointerMove = null;" in script
+    assert "function schedulePointerMove(kind, clientX, clientY) {" in script
+    assert "pendingPointerMoveFrame = window.requestAnimationFrame(applyPendingPointerMove);" in script
+    assert "function flushPendingPointerMove() {" in script
+    assert "window.cancelAnimationFrame(pendingPointerMoveFrame);" in script
+
+    drag_listener = script.split("document.addEventListener('mousemove', function (event)", 1)[1].split(
+        "});",
+        1,
+    )[0]
+    assert "if (!dragState) return;" in drag_listener
+    assert "schedulePointerMove('drag', event.clientX, event.clientY);" in drag_listener
+    assert "updateDrag(event.clientX, event.clientY);" not in drag_listener
+
+    # updateResize itself also opens with a state guard, so look at the whole file
+    # for the resize side: the direct call must be gone, the scheduled one present.
+    assert "schedulePointerMove('resize', event.clientX, event.clientY);" in script
+    assert "updateResize(event.clientX, event.clientY);" not in script
+
+    stop_drag_block = script.split("stopDrag = function stopDrag(options) {", 1)[1].split(
+        "var opts = options || {};",
+        1,
+    )[0]
+    assert "flushPendingPointerMove();" in stop_drag_block
+
+    stop_resize_block = script.split("function stopResize() {", 1)[1].split(
+        "var shell = getShell();",
+        1,
+    )[0]
+    assert "flushPendingPointerMove();" in stop_resize_block
+
+    # applyPosition already clamps to the viewport; clamping twice meant a second rect read.
+    assert "var clamped = clampPosition(left, top);" not in script
+    assert "applyPosition(left, top);" in script
+
+
 def test_compact_surface_tracking_stops_idle_raf_but_keeps_active_sessions():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
@@ -3474,3 +3517,132 @@ def test_special_enter_submission_paths_request_auto_collapse_only_after_accepta
     assert icebreaker_block.index("dispatchHostEvent('icebreaker-free-text-submit'") < icebreaker_block.index(
         "requestAutoCollapseAfterAcceptedEnter(detail)"
     )
+
+
+def test_streaming_updates_coalesce_into_one_render_per_frame():
+    # read_js_parts() strips the "I." promotion prefix, so contracts are written
+    # against the bare names.
+    script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+    assert "scheduleRenderWindow = function scheduleRenderWindow()" in script
+    assert "cancelScheduledRender = function cancelScheduledRender()" in script
+    assert "window.requestAnimationFrame(function () {" in script
+    assert "cancelScheduledRender();" in script
+
+    update_block = script.split("updateMessage = function updateMessage", 1)[1].split(
+        "removeMessage = function removeMessage",
+        1,
+    )[0]
+    # 流式 chunk 走帧合并；其它补丁保持同步语义。
+    assert "patch?.status === 'streaming'" in update_block
+    assert "scheduleRenderWindow();" in update_block
+    # 排序只在补丁触及排序字段时才跑，逐 token 不再重建顺序。
+    assert (
+        "var resort = !!patch && ('sortKey' in patch || 'createdAt' in patch || 'id' in patch);"
+        in update_block
+    )
+    assert "if (resort) state.messages = sortMessages(state.messages);" in update_block
+
+
+def test_a_shrinking_viewport_pulls_the_expanded_window_back_inside():
+    # 窄屏下 CSS 会把聊天窗改成满屏宽度，但内联 left/top 还是旧视口的值，
+    # 于是窗口挂在右边缘之外（430 宽的视口里只看得见一角）。resize 收尾必须再夹一次。
+    parts = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+    helper_at = parts.index(
+        "clampExpandedShellIntoViewport = function clampExpandedShellIntoViewport()"
+    )
+    helper = parts[helper_at:helper_at + 1400]
+    assert "if (minimized) return false;" in helper
+    assert "if (getCurrentChatSurfaceMode() !== 'full') return false;" in helper
+    assert "window.innerWidth - rect.width" in helper
+    assert "window.innerHeight - rect.height" in helper
+    # 没越界时不写 left/top：正常窗口靠 CSS 居中，夹一次就会把它固定死。
+    assert "Math.abs(nextLeft - rect.left) < 1" in helper
+    assert "Math.abs(nextTop - rect.top) < 1" in helper
+
+    resize_at = parts.index("window.addEventListener('resize', function () {", helper_at)
+    resize_block = parts[resize_at:resize_at + 4000]
+    restore_at = resize_block.index("restoreFullPosition();")
+    clamp_at = resize_block.index("clampExpandedShellIntoViewport();")
+    assert restore_at < clamp_at, "clamp must run after the position restore"
+
+
+def test_a_shell_that_grows_after_the_resize_pass_is_clamped_again():
+    # resize 回调里量到的 shell 尺寸可能还是旧的（CSS 的 100dvh 要等布局稳定），
+    # 窗口「变高」后下边缘会贴出视口 2px，而那次测量已经错过了。所以：
+    # 1) 监听 shell 自身的尺寸变化，布局稳定后按 rAF 再夹一次；
+    # 2) resize 收尾也补一帧，防止观察器那时还没挂上；
+    # 3) 页面加载完就挂上观察器，首次 resize 之前也覆盖。
+    parts = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+
+    observer_at = parts.index("function observeExpandedShellBounds(shell) {")
+    observer = parts[observer_at:observer_at + 700]
+    assert "new ResizeObserver(function () {" in observer
+    assert "expandedShellResizeObserver.observe(shell);" in observer
+    assert "window.requestAnimationFrame(run)" in observer
+
+    helper_at = parts.index(
+        "clampExpandedShellIntoViewport = function clampExpandedShellIntoViewport()"
+    )
+    helper = parts[helper_at:helper_at + 600]
+    shell_at = helper.index("var shell = getShell();")
+    observe_at = helper.index("observeExpandedShellBounds(shell);")
+    minimized_at = helper.index("if (minimized) return false;")
+    assert shell_at < observe_at < minimized_at, (
+        "observer must be installed before the state guards so it is armed in every mode"
+    )
+
+    scheduler_at = parts.index("function scheduleExpandedShellClamp() {")
+    scheduler = parts[scheduler_at:scheduler_at + 400]
+    assert "window.requestAnimationFrame(function () {" in scheduler
+    assert "clampExpandedShellIntoViewport();" in scheduler
+
+    resize_at = parts.index("window.addEventListener('resize', function () {", helper_at)
+    resize_block = parts[resize_at:resize_at + 4000]
+    clamp_at = resize_block.index("clampExpandedShellIntoViewport();")
+    schedule_at = resize_block.index("scheduleExpandedShellClamp();")
+    assert clamp_at < schedule_at, "the deferred clamp comes after the immediate one"
+
+    load_at = parts.index("window.addEventListener('load', function () {")
+    load_block = parts[load_at:load_at + 400]
+    assert "observeExpandedShellBounds(bootShell);" in load_block
+    assert "{ once: true }" in load_block
+
+
+def test_a_window_size_remembered_on_a_bigger_screen_is_fitted_again():
+    # 记住的尺寸不按视口夹取，会在大屏 → 小屏时把整块输入行与工具行推出屏外
+    # （记住的是 900×800，视口 800×600），而位置夹取只动 left/top，永远拉不回来。
+    parts = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+
+    fit_at = parts.index("function fitStoredSizeToViewport(size) {")
+    fit = parts[fit_at:fit_at + 600]
+    assert "window.innerWidth - 22" in fit
+    assert "window.innerHeight - 22" in fit
+    assert "Math.min(size.width, maxWidth)" in fit
+    assert "Math.min(size.height, maxHeight)" in fit
+
+    restore_at = parts.index("function restoreSize() {")
+    restore = parts[restore_at:restore_at + 700]
+    assert "var fitted = fitStoredSizeToViewport(stored);" in restore
+    assert "shell.style.width = fitted.width + 'px';" in restore
+    assert "shell.style.height = fitted.height + 'px';" in restore
+    assert "stored.width + 'px'" not in restore, "the remembered size must go through the fit"
+    # 只夹显示尺寸，绝不写回 localStorage：回到大屏要恢复用户原来的大小。
+    assert "persistSize" not in restore
+
+    # 位置夹取默认只保证标题栏在屏内；还原时必须用 fullHeight，否则大尺寸 + 小视口
+    # 时窗口底部（输入行、工具行）会落在屏外。
+    assert parts.count("{ fullHeight: true }") >= 2
+    restore_full_at = parts.index(
+        "restoreFullPosition = function restoreFullPosition()"
+    )
+    restore_full = parts[restore_full_at:restore_full_at + 900]
+    assert "applyPosition(stored.left, stored.top, { fullHeight: true });" in restore_full
+
+    # 最小化 / 停靠回来时恢复的旧尺寸同样要过这道夹取。
+    saved_at = parts.index("function applySavedShellSize(shell) {")
+    saved = parts[saved_at:saved_at + 700]
+    assert "fitStoredSizeToViewport({" in saved
+    assert "target.style.width = fitted.width + 'px';" in saved
+    assert "target.style.height = fitted.height + 'px';" in saved
+    assert parts.count("applySavedShellSize(shell);") == 3
+    assert "shell.style.width = I.savedShellSize.width;" not in parts

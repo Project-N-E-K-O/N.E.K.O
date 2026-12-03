@@ -307,6 +307,7 @@ class Live2DManager {
                     window.removeEventListener('electron-display-changed', this._displayChangeHandler);
                     this._displayChangeHandler = null;
                 }
+                this._cancelCoalescedResize();
                 try {
                     this.pixi_app.destroy(true);
                 } catch (e) {
@@ -437,6 +438,10 @@ class Live2DManager {
                 //     （在 Electron 里 window.screen.width/height 不会随 BrowserWindow 跨屏而变，
                 //      所以单靠 screen 比较无法感知跨屏，canvas 会保持主屏初始尺寸被窗口边界裁切）
                 // 任务栏、DevTools、输入法等视口变化不会触发（幂等判定跳过）
+                // 这段 resize 接线属于当前这个 pixi_app：销毁/重建后（尤其是同一帧内
+                // 重新 init）残留的排帧不能再去 resize 新实例。
+                const ownedPixiApp = this.pixi_app;
+                const isOwnerAlive = () => !!this.pixi_app && this.pixi_app === ownedPixiApp;
                 let lastScreenW = window.screen.width;
                 let lastScreenH = window.screen.height;
                 let lastViewportW = window.innerWidth;
@@ -520,6 +525,23 @@ class Live2DManager {
                     console.log('[Live2D Core] renderer 已 resize:', { reason, prevW, prevH, newW, newH });
                 };
 
+                // resize 合帧：拖动改窗口尺寸时 resize 事件会在同一帧内多次到达，
+                // 合并到下一帧只跑一次 doResize，避免重复 renderer.resize()；
+                // 最后一个事件必然排到一次尾帧，所以最终尺寸仍然正确。
+                let resizeFrameHandle = 0;
+                let pendingResizeReason = 'window.screen/devicePixelRatio changed';
+                const scheduleCoalescedResize = (reason) => {
+                    pendingResizeReason = reason;
+                    if (resizeFrameHandle) return;
+                    resizeFrameHandle = requestAnimationFrame(() => {
+                        resizeFrameHandle = 0;
+                        this._coalescedResizeFrameHandle = 0;
+                        if (!isOwnerAlive()) return;
+                        doResize(pendingResizeReason);
+                    });
+                    this._coalescedResizeFrameHandle = resizeFrameHandle;
+                };
+
                 this._screenChangeHandler = () => {
                     const sw = window.screen.width;
                     const sh = window.screen.height;
@@ -539,17 +561,18 @@ class Live2DManager {
                     lastViewportW = vw;
                     lastViewportH = vh;
                     lastDevicePixelRatio = dpr;
-                    doResize(shouldRecoverReturnBallRenderer
+                    scheduleCoalescedResize(shouldRecoverReturnBallRenderer
                         ? 'window.resize:return-ball-renderer-recovery'
                         : 'window.screen/devicePixelRatio changed');
                 };
                 // 跨屏切换信号：主进程 setBounds 后广播；这里等一帧让 innerWidth/Height 落地再 resize
                 this._displayChangeHandler = () => {
                     requestAnimationFrame(() => {
+                        if (!isOwnerAlive()) return;
                         lastDevicePixelRatio = window.devicePixelRatio || 1;
                         doResize('electron-display-changed');
-                        requestAnimationFrame(() => doResize('electron-display-changed:settled'));
-                        setTimeout(() => doResize('electron-display-changed:delayed'), 120);
+                        requestAnimationFrame(() => { if (isOwnerAlive()) doResize('electron-display-changed:settled'); });
+                        setTimeout(() => { if (isOwnerAlive()) doResize('electron-display-changed:delayed'); }, 120);
                     });
                 };
 
@@ -595,6 +618,7 @@ class Live2DManager {
                 window.removeEventListener('resize', this._screenChangeHandler);
                 this._screenChangeHandler = null;
             }
+            this._cancelCoalescedResize();
             if (this._displayChangeHandler) {
                 window.removeEventListener('electron-display-changed', this._displayChangeHandler);
                 this._displayChangeHandler = null;
@@ -639,6 +663,7 @@ class Live2DManager {
             window.removeEventListener('electron-display-changed', this._displayChangeHandler);
             this._displayChangeHandler = null;
         }
+        this._cancelCoalescedResize();
         if (this.pixi_app && this.pixi_app.destroy) {
             this._stopIdleFpsGovernor();
             try {
@@ -650,6 +675,20 @@ class Live2DManager {
         this.pixi_app = null;
         this.isInitialized = false;
         return await this.initPIXI(canvasId, containerId, options);
+    }
+
+    /**
+     * Cancel a queued coalesced resize. The frame also checks that the PIXI app
+     * it was scheduled for is still current, but cancelling on teardown keeps a
+     * destroyed/rebuilding instance from doing any work at all.
+     */
+    _cancelCoalescedResize() {
+        const handle = this._coalescedResizeFrameHandle;
+        this._coalescedResizeFrameHandle = 0;
+        if (!handle) return;
+        try {
+            cancelAnimationFrame(handle);
+        } catch (_) {}
     }
 
     _isModelInputRegionInteractive() {
@@ -739,6 +778,10 @@ class Live2DManager {
      * 暂停渲染循环（用于节省资源，例如进入模型管理界面时）
      */
     pauseRendering() {
+        // 注意：这里不能清 _lipSyncOwner。语音会话的 owner 由 LanLan1 桥持有，
+        // 暂停期间当前句子的写入仍按 owner 校验；清掉会让本句剩余部分被静默丢弃
+        // （LanLan1.setMouth 仍返回 true，不会触发回退）。残留授权在 removeModel /
+        // destroy 时复位，覆盖换模型与销毁两类真正的泄漏场景。
         if (this.pixi_app && this.pixi_app.ticker) {
             this.pixi_app.ticker.stop();
             console.log('[Live2D Core] 渲染循环已暂停');
@@ -1217,7 +1260,10 @@ class Live2DManager {
             return Math.max(0.75, Math.min(deviceRatio * 0.75, 1));
         }
         if (quality === 'high') {
-            return deviceRatio;
+            // 与 medium 共用上限：高 DPR 屏上 3x 后备缓冲只增加填充率开销，观感几乎无差别。
+            // 需要更高清晰度时可用 window.live2dHighQualityMaxDpr 覆盖（上限仍受 deviceRatio 约束）。
+            const highRatioCap = Number(window.live2dHighQualityMaxDpr);
+            return Math.max(1, Math.min(deviceRatio, highRatioCap > 0 ? highRatioCap : 1.5));
         }
         return Math.max(1, Math.min(deviceRatio, 1.5));
     }

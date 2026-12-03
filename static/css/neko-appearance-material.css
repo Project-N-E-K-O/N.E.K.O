@@ -1,0 +1,384 @@
+/* ===== Neko appearance material layer =====
+   Optional glass/metal finish published through the private appearance channel
+   (`material` in the snapshot). Everything is gated on `:root[data-neko-material]`,
+   which the host sets only while an approved package publishes a material, so a
+   page without it matches nothing and keeps its stock look byte for byte.
+
+   The layer only writes background / border / box-shadow / backdrop-filter /
+   border-radius / animation. It never touches color / display / position /
+   width / height / overflow / z-index / transform, so text contrast, layout and
+   hit areas stay under host control.
+
+   Values arrive as `--neko-material-*` custom properties from
+   `static/js/host-appearance.js` (validated by the plugin host: name pattern,
+   length and declaration-closing characters are rejected there). Missing
+   properties fall back to the neutral defaults declared below, so a partial
+   material still renders instead of flashing unstyled borders.
+   ============================================ */
+:root[data-neko-material] {
+  --neko-material-mx: 50%;
+  --neko-material-my: 50%;
+  --neko-material-light-angle: 162deg;
+}
+
+/* ---- 组件级变量绑定（先查组件专属值，缺失则回退全局） ---- */
+:root[data-neko-material] .compact-chat-surface-frame,
+:root[data-neko-material] .chat-window,
+:root[data-neko-material] #react-chat-window-shell {
+  --neko-material-bg-c: var(--neko-material-c-bg-chat, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-chat, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-chat, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-chat, var(--neko-material-radius-card));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-chat, var(--neko-material-shadow));
+}
+:root[data-neko-material] .message-bubble-user,
+:root[data-neko-material] .message-bubble-assistant,
+:root[data-neko-material] .message-bubble-tool,
+:root[data-neko-material] .message-bubble-system,
+:root[data-neko-material] .compact-export-history-bubble {
+  --neko-material-bg-c: var(--neko-material-c-bg-bubble, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-bubble, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-bubble, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-bubble, var(--neko-material-radius));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-bubble, var(--neko-material-shadow));
+}
+:root[data-neko-material] .composer-input-shell,
+:root[data-neko-material] .composer-input,
+:root[data-neko-material] .composer-panel {
+  --neko-material-bg-c: var(--neko-material-c-bg-input, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-input, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-input, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-input, var(--neko-material-radius-input));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-input, var(--neko-material-shadow));
+}
+:root[data-neko-material] .message-list {
+  --neko-material-bg-c: var(--neko-material-c-bg-sidebar, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-sidebar, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-sidebar, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-sidebar, var(--neko-material-radius-card));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-sidebar, var(--neko-material-shadow));
+}
+:root[data-neko-material] .window-topbar {
+  --neko-material-bg-c: var(--neko-material-c-bg-topbar, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-topbar, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-topbar, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-topbar, var(--neko-material-radius-card));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-topbar, var(--neko-material-shadow));
+}
+:root[data-neko-material] body.api-key-settings-page #main-content {
+  --neko-material-bg-c: var(--neko-material-c-bg-settings, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-settings, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-settings, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-settings, var(--neko-material-radius-dialog));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-settings, var(--neko-material-shadow));
+}
+:root[data-neko-material] .modal-overlay,
+:root[data-neko-material] .modal-dialog,
+:root[data-neko-material] .modal-content {
+  --neko-material-bg-c: var(--neko-material-c-bg-dialog, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-dialog, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-dialog, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-dialog, var(--neko-material-radius-dialog));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-dialog, var(--neko-material-shadow));
+}
+:root[data-neko-material] .agent-plugin-view {
+  --neko-material-bg-c: var(--neko-material-c-bg-plugin, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-plugin, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-plugin, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-plugin, var(--neko-material-radius-card));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-plugin, var(--neko-material-shadow));
+}
+:root[data-neko-material] .composer-overflow-popover,
+:root[data-neko-material] .composer-overflow-menu,
+:root[data-neko-material] .composer-icon-popover {
+  --neko-material-bg-c: var(--neko-material-c-bg-menu, var(--neko-material-bg));
+  --neko-material-blur-c: var(--neko-material-c-blur-menu, var(--neko-material-blur));
+  --neko-material-bw-c: var(--neko-material-c-border-width-menu, var(--neko-material-border-width));
+  --neko-material-radius-c: var(--neko-material-c-radius-menu, var(--neko-material-radius-card));
+  --neko-material-shadow-c: var(--neko-material-c-shadow-menu, var(--neko-material-shadow));
+}
+
+/* ---- 基础面：一次声明，全部走 -c 变量 ---- */
+:root[data-neko-material] body .compact-chat-surface-frame,
+:root[data-neko-material] body .chat-window,
+:root[data-neko-material] body #react-chat-window-shell,
+:root[data-neko-material] body .message-bubble-user,
+:root[data-neko-material] body .message-bubble-assistant,
+:root[data-neko-material] body .message-bubble-tool,
+:root[data-neko-material] body .message-bubble-system,
+:root[data-neko-material] body .compact-export-history-bubble,
+:root[data-neko-material] body .composer-input-shell,
+:root[data-neko-material] body .composer-panel,
+:root[data-neko-material] body .message-list,
+:root[data-neko-material] body .window-topbar,
+:root[data-neko-material] body .modal-dialog,
+:root[data-neko-material] body .modal-overlay,
+:root[data-neko-material] body .agent-plugin-view,
+:root[data-neko-material] body .composer-overflow-popover,
+:root[data-neko-material] body.api-key-settings-page #main-content,
+:root[data-neko-material] body.api-key-settings-page .container,
+:root[data-neko-material] body .composer-icon-popover {
+  background-color: var(--neko-material-bg-c) !important;
+  background-image:
+    var(--neko-material-inner-img),
+    var(--neko-material-inner2),
+    var(--neko-material-rim-img),
+    var(--neko-material-sheen-img),
+    var(--neko-material-spot),
+    var(--neko-material-noise-img),
+    var(--neko-material-ambient-img),
+    linear-gradient(var(--neko-material-refract-tint), var(--neko-material-refract-tint)),
+    var(--neko-material-underlay, none),
+    var(--neko-material-dye) !important;
+  background-size: auto, auto, auto, auto, auto, auto, var(--neko-material-ambient-size) var(--neko-material-ambient-size),
+    var(--neko-material-refract-size) var(--neko-material-refract-size), cover, var(--neko-material-drift-size) !important;
+  background-repeat: no-repeat !important;
+  background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, center, 0% 50% !important;
+  /* The rim is an inset shadow, never a border: a border would take 2px out of
+     every surface (host sizes the window with width/height:100%), which reflows
+     text the moment a theme is applied. Host border-width is left intact and
+     only its colour is neutralised. */
+  border-color: transparent !important;
+  border-radius: var(--neko-material-radius-c) !important;
+  box-shadow:
+    inset 0 0 0 var(--neko-material-bw-c) var(--neko-material-border),
+    var(--neko-material-shadow-c),
+    var(--neko-material-inset),
+    inset 0 var(--neko-material-edge-width) 0 var(--neko-material-edge-t),
+    inset 0 calc(-1 * var(--neko-material-edge-width)) 0 var(--neko-material-edge-b),
+    inset var(--neko-material-edge-width) 0 0 var(--neko-material-edge-l),
+    inset calc(-1 * var(--neko-material-edge-width)) 0 0 var(--neko-material-edge-r),
+    inset 0 0 var(--neko-material-lens-blur) var(--neko-material-lens-glow),
+    inset 0 0 calc(var(--neko-material-edge-width) * 6) var(--neko-material-rim-shade),
+    inset 0 calc(var(--neko-material-edge-width) * -1.2) calc(var(--neko-material-edge-width) * 1.8) var(--neko-material-under-glow),
+    inset 0 calc(var(--neko-material-lens) * -1.4) calc(var(--neko-material-lens) * 2.8) calc(var(--neko-material-lens) * -1) var(--neko-material-heel),
+    inset var(--neko-material-disp-shift) 0 var(--neko-material-disp-blur) var(--neko-material-disp-warm),
+    inset calc(var(--neko-material-disp-shift) * -1) 0 var(--neko-material-disp-blur) var(--neko-material-disp-cool),
+    inset 0 calc(-1 * var(--neko-material-liquid-amp)) calc(var(--neko-material-liquid-amp) * 2) var(--neko-material-refract-tint) !important;
+  transition: background-color var(--neko-material-exit-duration) var(--neko-material-easing),
+              box-shadow var(--neko-material-hover-duration) var(--neko-material-easing) !important;
+}
+/* 主题自带的渐变画在哪一层：窗口拿 ``surface``，消息板拿 ``panel``，气泡各拿自己的。
+   宿主把结构化色标编译成 ``--neko-appearance-<slot>_gradient``（纯数据，包里没有宿主
+   变量名），这里只把它塞进材质堆里「染料之上、高光之下」那一条，玻璃的半透明洗色
+   仍然盖在渐变上，所以液态玻璃的质感不变，只是底下的颜色不再是单色。 */
+:root[data-neko-material] body .chat-window,
+:root[data-neko-material] body #react-chat-window-shell,
+:root[data-neko-material] body .compact-chat-surface-frame {
+  --neko-material-underlay: var(--neko-appearance-surface_gradient, none);
+}
+:root[data-neko-material] body .message-list {
+  --neko-material-underlay: var(--neko-appearance-panel_gradient, none);
+}
+:root[data-neko-material] body .message-bubble-user {
+  --neko-material-underlay: var(--neko-appearance-user_bubble_gradient, none);
+}
+:root[data-neko-material] body .message-bubble-assistant {
+  --neko-material-underlay: var(--neko-appearance-assistant_bubble_gradient, none);
+}
+
+/* 主题背景图铺在消息区的底板上，和主题作者原本的意图一致（``--nts-chat-bg-image``
+   是「聊天背板背景」的图片层，纯色仍在下面兜底）。插件把 ``backgrounds/<name>`` 上传到
+   宿主临时图床，palette 发来 ``background_image_id``，host-appearance.js 写成
+   ``url("/media/<id>")``（主服务代理到插件端口）。这里只覆盖 ``.message-list``：
+   气泡、输入框、对话框都不该被照片穿透，设置页也不承载主题照片。
+   照片垫在该面板自己的染色/折射/高光层之下，所以玻璃仍然叠在照片上；把照片放到窗口层
+   实测可见度只有这里的 48%（同一张棋盘贴图，振幅 0.271 vs 0.569），因为窗口那层还压着
+   消息区自己的整叠材质。 */
+:root[data-neko-material] body .message-list {
+  background-image:
+    var(--neko-material-inner-img),
+    var(--neko-material-inner2),
+    var(--neko-material-rim-img),
+    var(--neko-material-sheen-img),
+    var(--neko-material-spot),
+    var(--neko-material-noise-img),
+    var(--neko-material-ambient-img),
+    linear-gradient(var(--neko-material-refract-tint), var(--neko-material-refract-tint)),
+    var(--neko-material-underlay, none),
+    var(--neko-material-dye),
+    var(--neko-appearance-background_image_id, none) !important;
+  background-size: auto, auto, auto, auto, auto, auto,
+    var(--neko-material-ambient-size) var(--neko-material-ambient-size),
+    var(--neko-material-refract-size) var(--neko-material-refract-size),
+    cover,
+    var(--neko-material-drift-size),
+    cover !important;
+  background-repeat: no-repeat !important;
+  background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, center, 0% 50%, center !important;
+}
+
+/* 背景模糊只给真正压在页面内容上的面：外壳、三块主内容面、模态与弹出层。
+   内层（消息气泡 / 图标按钮 / 发送键 / 顶栏）背后已经是父级模糊过、且本身半透明的
+   图像，再叠一层 backdrop-filter 在 56px 半径下只把父级那层再平滑一点点：逐层关掉
+   实测 ΔE76 = 0.09–0.47（1/255 量级），但每层都要独立做一次背景捕获 + 模糊，一屏
+   22 条消息就是 22 层、连同按钮共 27 层，且背后 Live2D 逐帧动画让它们每帧全部重算。
+   .message-list / .composer-panel / .composer-input-shell 是例外：它们的边缘直接切在
+   动效背景上，去掉后整窗 ΔE 从 0.40 涨到 1.15（p95 越过 2.3 的人眼可辨阈值），而实测
+   GPU 占用与去掉它们时几乎相同（19.5% vs 19.1%），所以保留；把 27 层内层模糊全部去掉
+   只换来 0.4 个百分点的 GPU，不值得拿画质换。 */
+:root[data-neko-material] body .compact-chat-surface-frame,
+:root[data-neko-material] body .chat-window,
+:root[data-neko-material] body .modal-dialog,
+:root[data-neko-material] body .modal-overlay,
+:root[data-neko-material] body .composer-overflow-popover,
+:root[data-neko-material] body .message-list,
+:root[data-neko-material] body .composer-panel,
+:root[data-neko-material] body .composer-input-shell,
+:root[data-neko-material] body.api-key-settings-page #main-content,
+:root[data-neko-material] body.api-key-settings-page .container {
+  -webkit-backdrop-filter: blur(var(--neko-material-blur-c)) saturate(var(--neko-material-saturation)) brightness(var(--neko-material-brightness)) contrast(1.03) !important;
+  backdrop-filter: blur(var(--neko-material-blur-c)) saturate(var(--neko-material-saturation)) brightness(var(--neko-material-brightness)) contrast(1.03) !important;
+}
+/* 聊天窗真正承载底色的是内层 root（调色板层用 !important 给它上实色），
+   材质启用时让它让位，玻璃才能从外壳透出来。 */
+:root[data-neko-material] body #react-chat-window-root {
+  background-color: var(--neko-material-bg-c, var(--neko-material-bg)) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+/* 外壳 / 内层 / 弹出层 / 导出气泡自身带 transform、filter 或 will-change：
+   Chromium 在这些祖先上做 backdrop-filter 时容易整块不绘制，模糊一律撤掉，
+   玻璃改成靠底色 / 多层背景 / 内描边 / 阴影表达。 */
+:root[data-neko-material] body #react-chat-window-shell,
+:root[data-neko-material] body .composer-icon-popover,
+:root[data-neko-material] body .compact-export-history-bubble {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* ---- 设置窗口（api_key_settings.html）：面板里「设置」组件的落点 ----
+   它已并入上面的基础面规则（同一套 9 层背景 + 完整 box-shadow），
+   这样设置窗口与聊天窗才是同一块玻璃。只有圆角要单独收掉 ——
+   全屏窗口加圆角会把内容裁掉；.container 仍从基础面拿 radius-c。 */
+:root[data-neko-material] body.api-key-settings-page #main-content {
+  border-radius: 0 !important;
+}
+/* 设置页内部：宿主把内容区与配置卡片写死成 #fff，只换外壳还是白，
+   所以内层也要跟随。暗色主题下宿主 dark-mode.css 已有专门规则，这里不抢。 */
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .container-content {
+  background-color: transparent !important;
+}
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .model-config-container,
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .nested-model-config-container,
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .custom-api-container {
+  background-color: var(--neko-material-bg-c) !important;
+  border-color: transparent !important;
+  border-radius: var(--neko-material-radius-c) !important;
+  box-shadow:
+    inset 0 0 0 var(--neko-material-bw-c) var(--neko-material-border),
+    var(--neko-material-shadow-c) !important;
+}
+  :root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .field-row input:focus,
+  :root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .field-row select:focus,
+  :root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .api-provider-dropdown-trigger:focus-visible {
+  border-color: var(--neko-appearance-accent, #40C5F1) !important;
+  box-shadow: 0 0 0 3px rgba(64, 197, 241, 0.18) !important;
+}
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .field-row input,
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .field-row select,
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page #current-api-key,
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .api-key-info,
+:root[data-neko-material]:not([data-theme="dark"]) body.api-key-settings-page .api-provider-dropdown-trigger {
+  background-color: var(--neko-material-bg-c) !important;
+  border-color: transparent !important;
+  border-radius: var(--neko-material-radius-input) !important;
+  box-shadow: inset 0 0 0 var(--neko-material-bw-c) var(--neko-material-border) !important;
+}
+
+/* ---- 省电模式 ----
+   内层在任何档位都不再做背景模糊（见上方基础面规则），所以省电档与其它档的差别
+   只来自插件发布的变量（更小的模糊半径 / 更弱的饱和 / 不声明动画），这里不再需要
+   单独的降级选择器。 */
+/* ---- 按钮：体量小，不做噪点/追光，只保留底色/描边/圆角/阴影 ---- */
+:root[data-neko-material] body .composer-icon-button,
+:root[data-neko-material] body .composer-tool-btn,
+:root[data-neko-material] body .send-button-circle,
+:root[data-neko-material] body #sendButton {
+  background-color: var(--neko-material-c-bg-button, var(--neko-material-bg)) !important;
+  border-color: transparent !important;
+  border-radius: var(--neko-material-c-radius-button, var(--neko-material-radius-button, var(--neko-material-radius))) !important;
+  box-shadow: inset 0 0 0 var(--neko-material-c-border-width-button, var(--neko-material-border-width)) var(--neko-material-border),
+    var(--neko-material-c-shadow-button, var(--neko-material-shadow)),
+    inset 0 1px 0 var(--neko-material-sheen),
+    inset 0 0 var(--neko-material-lens-blur) var(--neko-material-lens-glow) !important;
+  transition: box-shadow var(--neko-material-hover-duration) var(--neko-material-easing) !important;
+}
+
+/* ---- 动态：染料缓慢流动 + 环境反射扫过（--neko-material-anim 关闭时是 none） ---- */
+@keyframes neko-material-drift {
+  0%   { background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, 0% 50%; }
+  50%  { background-position: 0 0, 0 0, 3% 3%, 0 0, center, 0 0, 0 0, 0 0, 100% 50%; }
+  100% { background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, 0% 50%; }
+}
+:root[data-neko-material] .compact-chat-surface-frame,
+:root[data-neko-material] .chat-window {
+  animation: var(--neko-material-anim) !important;
+}
+
+/* ---- 交互动效：进入 / 展开 / 悬停 / 按压 ---- */
+@keyframes neko-material-enter { from { opacity: .01; } to { opacity: 1; } }
+@keyframes neko-material-expand { from { opacity: .01; } to { opacity: 1; } }
+:root[data-neko-material] .message-bubble-user,
+:root[data-neko-material] .message-bubble-assistant {
+  animation: neko-material-enter var(--neko-material-enter-duration) var(--neko-material-easing) both !important;
+}
+:root[data-neko-material] .composer-overflow-popover,
+:root[data-neko-material] .composer-overflow-menu,
+:root[data-neko-material] .composer-icon-popover,
+:root[data-neko-material] .modal-dialog {
+  animation: neko-material-expand var(--neko-material-expand-duration) var(--neko-material-easing) both !important;
+}
+:root[data-neko-material] body .composer-icon-button:hover,
+:root[data-neko-material] body .composer-tool-btn:hover,
+:root[data-neko-material] body .send-button-circle:hover,
+:root[data-neko-material] body .message-bubble-assistant:hover,
+:root[data-neko-material] body .composer-overflow-popover:hover,
+:root[data-neko-material] body .modal-dialog:hover {
+  box-shadow:
+    var(--neko-material-shadow-c),
+    var(--neko-material-inset),
+    inset 0 0 0 1px rgba(255, 255, 255, var(--neko-material-hover)),
+    inset 0 var(--neko-material-edge-width) 0 var(--neko-material-edge-t),
+    inset 0 0 var(--neko-material-lens-blur) var(--neko-material-lens-glow),
+    inset 0 0 calc(var(--neko-material-edge-width) * 6) var(--neko-material-rim-shade),
+    inset 0 calc(var(--neko-material-edge-width) * -1.2) calc(var(--neko-material-edge-width) * 1.8) var(--neko-material-under-glow),
+    inset 0 calc(var(--neko-material-lens) * -1.4) calc(var(--neko-material-lens) * 2.8) calc(var(--neko-material-lens) * -1) var(--neko-material-heel) !important;
+}
+:root[data-neko-material] body .composer-icon-button:active,
+:root[data-neko-material] body .composer-tool-btn:active,
+:root[data-neko-material] body .send-button-circle:active,
+:root[data-neko-material] body #sendButton:active {
+  box-shadow: var(--neko-material-shadow-c), inset 0 2px 8px rgba(0, 0, 0, var(--neko-material-press)) !important;
+  transition-duration: var(--neko-material-press-duration) !important;
+}
+
+/* ---- 降级：内核不支持背景模糊时，用更实的底色换可读性（不假装有玻璃） ---- */
+@supports not ((-webkit-backdrop-filter: blur(2px)) or (backdrop-filter: blur(2px))) {
+  :root[data-neko-material] body .compact-chat-surface-frame,
+  :root[data-neko-material] body .message-bubble-user,
+  :root[data-neko-material] body .message-bubble-assistant,
+  :root[data-neko-material] body .composer-input-shell,
+  :root[data-neko-material] body .modal-dialog,
+  :root[data-neko-material] body .agent-plugin-view {
+    background-image: linear-gradient(var(--neko-material-bg-c), var(--neko-material-bg-c)),
+      linear-gradient(var(--neko-material-bg-c), var(--neko-material-bg-c)),
+      var(--neko-material-inner2), var(--neko-material-sheen-img), var(--neko-material-rim-img), var(--neko-material-spot), var(--neko-material-noise-img),
+      var(--neko-material-dye) !important;
+    background-size: auto, auto, auto, auto, auto, auto, auto, var(--neko-material-drift-size) !important;
+    background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0% 50% !important;
+  }
+}
+
+/* ---- 系统级减弱动效：材质不做任何流动/进入动画 ---- */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-neko-material] .compact-chat-surface-frame,
+  :root[data-neko-material] .chat-window,
+  :root[data-neko-material] .composer-overflow-menu,
+  :root[data-neko-material] .message-bubble-user,
+  :root[data-neko-material] .message-bubble-assistant,
+  :root[data-neko-material] .composer-overflow-popover,
+  :root[data-neko-material] .composer-icon-popover,
+  :root[data-neko-material] .modal-dialog { animation: none !important; }
+}

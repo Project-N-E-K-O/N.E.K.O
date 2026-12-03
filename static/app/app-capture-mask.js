@@ -854,6 +854,9 @@
         // does not bubble from inner scroll containers).
         doc.addEventListener('scroll', schedule, true);
         // Low-frequency recheck; only sends when the payload changed.
+        // 兜底重扫：上面的钩子覆盖 DOM 变化/滚动/过渡结束，但 CSS 动画进行中
+        // 掩膜区域每帧移动而没有任何事件（animationend 只在结束时触发），
+        // 这里的 1s 重扫就是动画期间的掩膜位置追踪，不能放宽。
         setInterval(schedule, REPORT_RECHECK_MS);
         schedule();
         return { flush: flush };

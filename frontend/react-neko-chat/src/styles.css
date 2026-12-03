@@ -1,8 +1,16 @@
 @import 'katex/dist/katex.min.css';
 
+/* 首屏字体：Yozai-Medium 是完整中文字体（未做子集），任何用到 "Neko Chat Hand"
+   的界面都会把整份字体拉下来。这里声明 woff2 优先、truetype 兜底：Chromium 只取
+   第一份受支持的源，因此实际传输的是 assets/Yozai-Medium.woff2（7.3 MB），
+   而不是 15.2 MB 的 ttf（ttf 仍保留在同目录作为不支持 woff2 的浏览器的备份）。
+   font-display: swap 保证文字先用 --neko-ui-font 的系统栈渲染、不阻塞首屏。
+   若后续换成按常用字表切出的子集文件，把下面的 src 指向它即可，并请同步更新
+   static/react/neko-chat/neko-chat-window.css（该文件是构建产物，由 npm run sync-css 生成）。 */
 @font-face {
   font-family: "Neko Chat Hand";
-  src: url("/static/react/neko-chat/assets/Yozai-Medium.ttf") format("truetype");
+  src: url("/static/react/neko-chat/assets/Yozai-Medium.woff2") format("woff2"),
+       url("/static/react/neko-chat/assets/Yozai-Medium.ttf") format("truetype");
   font-style: normal;
   font-weight: 500;
   font-display: swap;

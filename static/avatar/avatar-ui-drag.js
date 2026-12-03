@@ -104,7 +104,28 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
     let dragStartY = 0;
     let containerStartX = 0;
     let containerStartY = 0;
+    // 容器尺寸在按下时量一次即可：拖动期间它不变，而每次 move 里读
+    // offsetWidth/offsetHeight 都会强制同步布局（写 left/top 之后紧接着读）。
+    let dragContainerWidth = 64;
+    let dragContainerHeight = 64;
     let isClick = false; // 标记是否为点击操作
+
+    // P2-13：document 级监听在重复 setup（切模型/重建按钮）时必须先摘掉，否则旧闭包
+    // 会一直持有旧容器。注册表记录本次挂上的处理器，destroy 时同样按它清理。
+    const previousDocumentHandlers = this._returnButtonDragDocHandlers;
+    if (previousDocumentHandlers) {
+        Object.keys(previousDocumentHandlers).forEach((eventName) => {
+            const previousHandler = previousDocumentHandlers[eventName];
+            if (typeof previousHandler === 'function') {
+                document.removeEventListener(eventName, previousHandler);
+            }
+        });
+    }
+    this._returnButtonDragDocHandlers = {};
+    const addDocumentHandler = (eventName, handler) => {
+        document.addEventListener(eventName, handler);
+        this._returnButtonDragDocHandlers[eventName] = handler;
+    };
 
     const isEdgePeekLocked = () => {
         const edgeButton = (returnButtonContainer.classList && returnButtonContainer.classList.contains('neko-idle-return-btn'))
@@ -138,6 +159,8 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
             const rect = returnButtonContainer.getBoundingClientRect();
             containerStartX = rect.left;
             containerStartY = rect.top;
+            dragContainerWidth = returnButtonContainer.offsetWidth || 64;
+            dragContainerHeight = returnButtonContainer.offsetHeight || 64;
             returnButtonContainer.style.right = '';
             returnButtonContainer.style.bottom = '';
             returnButtonContainer.style.left = `${containerStartX}px`;
@@ -150,7 +173,7 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
     });
 
     // 鼠标移动事件
-    document.addEventListener('mousemove', (e) => {
+    addDocumentHandler('mousemove', (e) => {
         if (isDragging) {
             const deltaX = e.clientX - dragStartX;
             const deltaY = e.clientY - dragStartY;
@@ -165,8 +188,8 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
             const newY = containerStartY + deltaY;
 
             // 边界检查 - 使用窗口尺寸（窗口只覆盖当前屏幕）
-            const containerWidth = returnButtonContainer.offsetWidth || 64;
-            const containerHeight = returnButtonContainer.offsetHeight || 64;
+            const containerWidth = dragContainerWidth;
+            const containerHeight = dragContainerHeight;
 
             const boundedX = Math.max(0, Math.min(newX, window.innerWidth - containerWidth));
             const boundedY = Math.max(0, Math.min(newY, window.innerHeight - containerHeight));
@@ -177,7 +200,7 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
     });
 
     // 鼠标释放事件
-    document.addEventListener('mouseup', (e) => {
+    addDocumentHandler('mouseup', (e) => {
         if (isDragging) {
             setTimeout(() => {
                 returnButtonContainer.setAttribute('data-dragging', 'false');
@@ -209,6 +232,8 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
             const rect = returnButtonContainer.getBoundingClientRect();
             containerStartX = rect.left;
             containerStartY = rect.top;
+            dragContainerWidth = returnButtonContainer.offsetWidth || 64;
+            dragContainerHeight = returnButtonContainer.offsetHeight || 64;
             returnButtonContainer.style.right = '';
             returnButtonContainer.style.bottom = '';
             returnButtonContainer.style.left = `${containerStartX}px`;
@@ -219,7 +244,7 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
         }
     });
 
-    document.addEventListener('touchmove', (e) => {
+    addDocumentHandler('touchmove', (e) => {
         if (isDragging) {
             const touch = e.touches[0];
             const deltaX = touch.clientX - dragStartX;
@@ -235,8 +260,8 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
             const newY = containerStartY + deltaY;
 
             // 边界检查 - 使用窗口尺寸
-            const containerWidth = returnButtonContainer.offsetWidth || 64;
-            const containerHeight = returnButtonContainer.offsetHeight || 64;
+            const containerWidth = dragContainerWidth;
+            const containerHeight = dragContainerHeight;
 
             const boundedX = Math.max(0, Math.min(newX, window.innerWidth - containerWidth));
             const boundedY = Math.max(0, Math.min(newY, window.innerHeight - containerHeight));
@@ -247,7 +272,7 @@ Live2DManager.prototype.setupReturnButtonContainerDrag = function (returnButtonC
         }
     });
 
-    document.addEventListener('touchend', (e) => {
+    addDocumentHandler('touchend', (e) => {
         if (isDragging) {
             setTimeout(() => {
                 returnButtonContainer.setAttribute('data-dragging', 'false');

@@ -52,6 +52,85 @@ describe('message-schema', () => {
     })).toThrow(ZodError);
   });
 
+  it('drops only malformed messages instead of failing the whole window', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const props = parseChatWindowProps({
+        title: 'Neko',
+        messages: [
+          { id: 'ok', role: 'assistant', author: 'Neko', time: '10:00', blocks: [{ type: 'text', text: 'Hi' }] },
+          { id: 'bad', role: 'assistant', author: 'Neko', time: '10:01', blocks: [{ type: 'unknown', text: 'oops' }] },
+        ],
+      });
+
+      expect(props.title).toBe('Neko');
+      expect(props.messages?.map(message => message.id)).toEqual(['ok']);
+      expect(warn).toHaveBeenCalledWith(
+        '[neko-chat] skipped invalid chat message data',
+        expect.objectContaining({ index: 1, action: 'dropped_message' }),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reuses the unchanged message prefix while a reply streams', () => {
+    const settled = {
+      id: 'settled', role: 'assistant', author: 'Neko', time: '10:00',
+      status: 'sent', blocks: [{ type: 'text', text: 'Hi' }],
+    };
+    const chunkOne = {
+      ...settled, id: 'streaming', status: 'streaming',
+      blocks: [{ type: 'text', text: 'a' }],
+    };
+    const first = parseChatWindowProps({ messages: [settled, chunkOne] });
+    const chunkTwo = { ...chunkOne, blocks: [{ type: 'text', text: 'ab' }] };
+
+    const second = parseChatWindowProps({ messages: [settled, chunkOne, chunkTwo] });
+
+    // The streaming message bypasses the parse cache, so identity here proves
+    // the unchanged prefix was reused instead of being re-validated.
+    expect(second.messages?.[0]).toBe(first.messages?.[0]);
+    expect(second.messages?.[1]).toBe(first.messages?.[1]);
+    expect(second.messages).toHaveLength(3);
+
+    const unchanged = parseChatWindowProps({ messages: [settled, chunkOne, chunkTwo] });
+    expect(unchanged.messages).toBe(second.messages);
+  });
+
+  it('keeps reusing the prefix when the window contains an invalid message', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const settled = {
+        id: 'settled-2', role: 'assistant', author: 'Neko', time: '10:00',
+        status: 'sent', blocks: [{ type: 'text', text: 'Hi' }],
+      };
+      const bad = {
+        id: 'bad-2', role: 'assistant', author: 'Neko', time: '10:01',
+        blocks: [{ type: 'unknown', text: 'oops' }],
+      };
+      const chunkOne = {
+        ...settled, id: 'streaming-2', status: 'streaming',
+        blocks: [{ type: 'text', text: 'a' }],
+      };
+      const first = parseChatWindowProps({ messages: [settled, bad, chunkOne] });
+      const chunkTwo = { ...chunkOne, blocks: [{ type: 'text', text: 'ab' }] };
+      warn.mockClear();
+
+      const second = parseChatWindowProps({ messages: [settled, bad, chunkOne, chunkTwo] });
+
+      // The invalid entry stays dropped, but the settled messages around it keep
+      // their identity instead of being re-validated on every streamed token.
+      expect(second.messages?.map(message => message.id)).toEqual(['settled-2', 'streaming-2', 'streaming-2']);
+      expect(second.messages?.[0]).toBe(first.messages?.[0]);
+      expect(second.messages?.[1]).toBe(first.messages?.[1]);
+      // A reused invalid entry is not reported again, so streaming cannot spam.
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('normalizes empty props through the window props schema', () => {
     const props = parseChatWindowProps(undefined);
 

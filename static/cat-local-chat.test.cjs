@@ -373,3 +373,27 @@ test('the existing goodbye clear event also closes temporary cat chat', () => {
   assert.equal(runtime.pendingTimerCount(), 0);
   assert.equal(runtime.publishedReasons.includes('goodbye-state-cleared'), true);
 });
+
+test('a mirror left stale by a missed sync does not keep the composer in text-only mode', () => {
+  const runtime = createRuntime({ active: false, tier: 'none', enteredAt: 0 });
+  const internals = runtime.window.__appReactChatWindowParts;
+  assert.equal(internals.isCatLocalChatActive(), false);
+
+  runtime.catMindState.active = true;
+  runtime.catMindState.tier = 'cat1';
+  runtime.catMindState.enteredAt = 4000;
+  runtime.window.dispatchEvent({ type: 'neko:cat-local-active-change' });
+  assert.equal(internals.isCatLocalChatActive(), true);
+  assert.equal(runtime.window.nekoCatLocalChatManager.isActive(), true);
+
+  // The pet leaves the cycle without dispatching an event: the composer still asks this
+  // getter on the next render, and answering from the stale mirror used to drop the
+  // whole tool row (import / screenshot / extras) until the page was reloaded.
+  runtime.catMindState.active = false;
+  runtime.catMindState.tier = 'none';
+  runtime.catMindState.enteredAt = 0;
+  assert.equal(internals.isCatLocalChatActive(), false);
+  // The renderer calls the public manager entry, because the internal parts registry is
+  // deleted at the end of boot.
+  assert.equal(runtime.window.nekoCatLocalChatManager.isActive(), false);
+});

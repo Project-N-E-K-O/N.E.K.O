@@ -84,11 +84,15 @@ function loadVRMPathsConfig() {
     if (window.VRM_PATHS && window.VRM_PATHS.isLoaded) {
         handleVRMPathsLoaded({ detail: { paths: window.VRM_PATHS } });
     } else {
-        // 超时保护：如果 5 秒后仍未加载，使用默认值
+        // 5 秒只是提示阈值：vrm-init.js 要等 pageConfigReady、存储位置启动屏障与
+        // 悬浮引导状态，冷启动时经常超过 5 秒，甚至因为跳过用户模型启动而整轮不拉取。
+        // 因此超时只提示、不摘监听器——配置晚到时仍然要覆盖默认值，否则自定义路径
+        // 会永远停在 /user_vrm、/static/vrm。非 VRM 模型下连提示都不必打。
         setTimeout(() => {
-            if (!window.VRM_PATHS?.isLoaded) {
-                console.warn('[主页] VRM 路径配置加载超时，使用默认值');
-                window.removeEventListener('vrm-paths-loaded', handleVRMPathsLoaded);
+            if (window.VRM_PATHS?.isLoaded) return;
+            const modelType = window.lanlan_config?.model_type || '';
+            if (modelType === 'vrm') {
+                console.warn('[主页] VRM 路径配置尚未返回，先用默认值，收到后会自动覆盖');
             }
         }, 5000);
     }
@@ -506,6 +510,12 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             window.master_nickname = lanlan_config.master_nickname;
             window.master_display_name = lanlan_config.master_display_name;
             window.lanlan_config = lanlan_config;
+            // three.js 内核按需加载：只有 3D 模型（VRM/MMD/3D 预设）才需要，
+            // Live2D 与 PNGTuber 页面不下载这 2 MB，也不连带拉 VRM/MMD 模块。
+            if ((modelType === 'live3d' || modelType === 'vrm' || modelType === 'mmd')
+                && typeof window.__nekoLoadThreeModule === 'function') {
+                window.__nekoLoadThreeModule();
+            }
             if (expected) {
                 window.cubism4Model = cubism4Model = "";
                 window.vrmModel = vrmModel = "";

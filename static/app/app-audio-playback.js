@@ -412,8 +412,23 @@
     const SPEECH_PLAYBACK_STATE_KEY = 'neko_speech_playback_state';
     const SPEECH_PLAYBACK_CHANNEL_NAME = 'neko_speech_playback_channel';
     const SPEECH_PLAYBACK_STATE_HEARTBEAT_MS = 200;
+    // localStorage 是同步写盘：心跳只做口型/播放态广播，落盘降为“状态转换即写，
+    // 否则最多 1s 一次”。
+    const SPEECH_PLAYBACK_STATE_PERSIST_MS = 1000;
     let _speechPlaybackChannel = null;
     let _speechPlaybackStateHeartbeatTimer = 0;
+    let _speechPlaybackStatePersistAt = 0;
+    let _speechPlaybackStatePersistKey = '';
+    let _lastSpeechPlaybackState = null;
+
+    // pagehide/隐藏时同步补写一次，避免 1Hz 节流把最后一段状态丢掉。
+    function flushSpeechPlaybackState() {
+        if (!_lastSpeechPlaybackState) return;
+        try {
+            localStorage.setItem(SPEECH_PLAYBACK_STATE_KEY, JSON.stringify(_lastSpeechPlaybackState));
+            _speechPlaybackStatePersistAt = Date.now();
+        } catch (_) { /* noop */ }
+    }
     let _speechMouthBins = null;
     let _speechMouthWave = null;
 
@@ -521,10 +536,23 @@
         state.mouthFrame = captureSpeechMouthFrame(state);
 
         window.NekoSpeechPlaybackState = state;
-        try {
-            localStorage.setItem(SPEECH_PLAYBACK_STATE_KEY, JSON.stringify(state));
-        } catch (_) { /* noop */ }
+        var persistKey = (state.active ? '1' : '0') + '|' + (state.speechId || '')
+            + '|' + (state.correlationId || '') + '|' + (state.turnId || '');
+        var persistAt = Date.now();
+        // 系统时间被往回拨（NTP/手动改时间）时 persistAt - last 会是负数，
+        // 只按时间差判断会让落盘冻结到时钟追上来为止，所以回拨也要立即写一次。
+        var clockWentBackwards = persistAt < _speechPlaybackStatePersistAt;
+        if (persistKey !== _speechPlaybackStatePersistKey
+            || clockWentBackwards
+            || persistAt - _speechPlaybackStatePersistAt >= SPEECH_PLAYBACK_STATE_PERSIST_MS) {
+            _speechPlaybackStatePersistKey = persistKey;
+            _speechPlaybackStatePersistAt = persistAt;
+            try {
+                localStorage.setItem(SPEECH_PLAYBACK_STATE_KEY, JSON.stringify(state));
+            } catch (_) { /* noop */ }
+        }
 
+        _lastSpeechPlaybackState = state;
         var channel = getSpeechPlaybackChannel();
         if (channel) {
             try { channel.postMessage(state); } catch (_) { /* noop */ }
@@ -1396,8 +1424,16 @@
         _assistantSpeechLifecycleEventsBound = true;
 
         window.addEventListener('pagehide', function () {
+            // 节流到 1s 一次落盘：关窗时补写最后一份，否则重开读到的口型帧最多陈旧 1s。
+            flushSpeechPlaybackState();
             if (_live2dLipSyncSession) {
                 stopLipSync(_live2dLipSyncSession.model, _live2dLipSyncSession.owner);
+            }
+        });
+
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'hidden') {
+                flushSpeechPlaybackState();
             }
         });
 

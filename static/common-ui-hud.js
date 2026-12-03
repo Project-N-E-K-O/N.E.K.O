@@ -1450,7 +1450,6 @@ window.AgentHUD._setupCollapseFunctionality = function (emptyState, collapseButt
 window.AgentHUD.showAgentTaskHUD = function (options = {}) {
     if (suppressAgentHudInChatMirror()) return;
     const ignoreVisibilityPreference = options.ignoreVisibilityPreference === true;
-    console.log('[AgentHUD][TimeoutTrace] showAgentTaskHUD called. Current timeout ID:', this._hideTimeout);
     const taskHiddenByPreference = (!ignoreVisibilityPreference && !isAgentTaskHudVisiblePreferenceEnabled());
     const hasPluginContent = !!(window.NekoPluginViews && window.NekoPluginViews.hasContent());
     if (isAgentHudSuppressedByGoodbye() || isPetPowerSaveCropActive() || (taskHiddenByPreference && !hasPluginContent)) {
@@ -1460,7 +1459,6 @@ window.AgentHUD.showAgentTaskHUD = function (options = {}) {
     
     // 清除任何正在进行的隐藏动画定时器，防止闪现后立刻消失
     if (this._hideTimeout) {
-        console.log('[AgentHUD][TimeoutTrace] Clearing timeout ID:', this._hideTimeout);
         clearTimeout(this._hideTimeout);
         this._hideTimeout = null;
     }
@@ -1469,9 +1467,20 @@ window.AgentHUD.showAgentTaskHUD = function (options = {}) {
     if (!hud) {
         hud = this.createAgentTaskHUD();
     }
+    // 已经是可见状态：位置/变换在首次显示时应用过，拖动时也是直接写 style。
+    // 这里再读一次 localStorage 并 clamp（getBoundingClientRect + 强制布局 + 存储写）
+    // 只是重复劳动——任务更新每秒都会重显一次 HUD。
+    const hudWasVisible = hud.style.display === 'flex' && hud.style.opacity === '1';
     hud.style.display = 'flex';
     hud.style.opacity = '1';
+    // HUD（重）显示后重新拉起 1s 计时器：updateTaskRunningTimes 在任务列表
+    // 不在 DOM 上时会自行停表（防空转），非 WebSocket 的显示路径需要在这里补挂，
+    // 否则重建后的“运行 Ns”文案会冻结到下一条任务更新为止。
+    if (typeof window.ensureAgentTaskTimeUpdateInterval === 'function') {
+        try { window.ensureAgentTaskTimeUpdateInterval(); } catch (_) { /* ignore */ }
+    }
     const standaloneAgentHud = isStandaloneAgentHudPage();
+    if (hudWasVisible) return;
     const savedPos = standaloneAgentHud ? null : localStorage.getItem('agent-task-hud-position');
     if (standaloneAgentHud) {
         hud.style.left = STANDALONE_HUD_POSITION.left;

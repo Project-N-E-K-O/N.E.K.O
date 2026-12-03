@@ -1689,6 +1689,10 @@
         requestAnimationFrame(monitorInputVolume);
     }
 
+    // 每帧 new Uint8Array(fftSize) 是纯热路径分配（analyser 的 fftSize 运行期不变），
+    // 按 fftSize 复用同一个时域缓冲。
+    let _volumeTimeDomainBuffer = null;
+
     // 监测音频输入音量
     function monitorInputVolume() {
         if (!S.inputAnalyser || !S.isRecording) {
@@ -1705,7 +1709,11 @@
             return;
         }
 
-        const dataArray = new Uint8Array(S.inputAnalyser.fftSize);
+        const fftSize = S.inputAnalyser.fftSize;
+        if (!_volumeTimeDomainBuffer || _volumeTimeDomainBuffer.length !== fftSize) {
+            _volumeTimeDomainBuffer = new Uint8Array(fftSize);
+        }
+        const dataArray = _volumeTimeDomainBuffer;
         S.inputAnalyser.getByteTimeDomainData(dataArray);
 
         // 计算音量(RMS)

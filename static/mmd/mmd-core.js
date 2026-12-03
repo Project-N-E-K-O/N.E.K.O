@@ -103,7 +103,11 @@ class MMDCore {
         const devicePixelRatio = window.devicePixelRatio || 1;
         if (quality === 'low') return Math.min(0.8, devicePixelRatio);
         if (quality === 'medium') return Math.min(1.0, devicePixelRatio);
-        return this._getPerformancePixelRatio();
+        // 与 Live2D/VRM high 一致钳到 1.5：高 DPR 屏的填充率成本高于清晰度收益。
+        // 可用 window.mmdHighQualityMaxDpr 覆盖；只影响 renderQuality，不动 performanceMode。
+        const highRatioCap = Number(window.mmdHighQualityMaxDpr);
+        const cappedHighRatio = highRatioCap > 0 ? Math.max(1, highRatioCap) : 1.5;
+        return Math.min(this._getPerformancePixelRatio(), cappedHighRatio);
     }
 
     applyPerformanceSettings() {
@@ -159,7 +163,11 @@ class MMDCore {
             this.manager.renderer.setPixelRatio(Math.min(1.0, devicePixelRatio));
             this.manager.enablePhysics = true;
         } else {
-            this.applyPerformanceSettings();
+            // 高画质也必须走 _getQualityPixelRatio：applyPerformanceSettings() 在
+            // performanceMode === 'high'（>4 核机器自动判定）时直接返回完整 devicePixelRatio，
+            // 会绕过上面 high 档的 1.5 上限；而 resize/切模型时 syncRendererPixelRatio()
+            // 又会把比值再钳回去，结果就是 2x/3x 与 1.5 之间来回重分配画布缓冲区。
+            this.manager.renderer.setPixelRatio(this._getQualityPixelRatio('high'));
             this.manager.enablePhysics = true;
             if (!this.manager._userForcedOutline) {
                 this.manager.useOutlineEffect = true;

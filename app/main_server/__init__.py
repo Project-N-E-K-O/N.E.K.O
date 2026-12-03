@@ -711,6 +711,16 @@ app.add_middleware(
     max_multipart_body_bytes=EMOTE_MAX_MULTIPART_BODY_BYTES,
     multipart_preflight=_emote_template_multipart_preflight,
 )
+# Text assets (JS/CSS/JSON) leave the server gzipped: a cold page load used to
+# ship ~36 MB of compressible text uncompressed. Registered before the instance
+# guards so those keep running outermost.
+from .compression import StaticCachePolicyMiddleware, StaticCompressionMiddleware
+app.add_middleware(StaticCompressionMiddleware)
+
+# Versioned static URLs (`?v=` tokens the templates already emit) are marked
+# immutable so a reload revalidates only the handful of unversioned files.
+app.add_middleware(StaticCachePolicyMiddleware)
+
 # Registered after the body guard so it is the outermost ASGI middleware and
 # rejects DNS-rebinding Host values before any HTTP or WebSocket route runs.
 from utils.instance_access import InstanceAccessMiddleware

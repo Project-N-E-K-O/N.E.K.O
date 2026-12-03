@@ -109,3 +109,19 @@ def test_crop_clipboard_copy_is_opt_out_and_defaults_to_existing_behavior():
     assert "copyCropToClipboard = !(opts && opts.copyToClipboard === false);" in APP_CROP
     assert "if (result && copyCropToClipboard)" in APP_CROP
     assert "copyCropToClipboard = true;" in APP_CROP
+
+
+def test_a_busy_capture_is_not_reported_as_a_failure():
+    handler = APP_BUTTONS.split(
+        "mod.captureScreenshotToPendingList = async function captureScreenshotToPendingList()",
+        1,
+    )[1]
+    catch_block = handler[handler.index("} catch (err) {") :][:900]
+
+    busy_check = catch_block.index("if (err.message === 'SCREENSHOT_BUSY')")
+    console_error = catch_block.index("console.error(window.t('console.screenshotFailed'), err);")
+    assert busy_check < console_error, "忙碌守卫必须先于失败日志"
+
+    busy_arm = catch_block[busy_check:console_error]
+    assert "return;" in busy_arm
+    assert "console.error" not in busy_arm

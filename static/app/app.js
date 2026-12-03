@@ -175,6 +175,112 @@ function init_app() {
 
 // ======================== 启动序列 ========================
 
+// 存储位置闸门抛错或返回 canContinue:false 时，启动序列不能永久停在 return 上
+// （否则整页没有 WS、没有任何按钮，只能刷新）。闸门语义不变——没拿到
+// canContinue:true 就绝不进入 init_app()，只是有限次退避重试并给出可见提示
+// （overlay 自己的“重试”按钮仍是另一条独立入口）。
+// 两类失败区别对待：抛错（闸门自身没跑完，可恢复）退避重试 3 次；
+// canContinue:false 是用户/哨兵明确选择“暂不继续”，只重试 1 次确认不是
+// 时序抖动，避免反复把用户刚关掉的存储位置 overlay 又弹出来。
+const STORAGE_GATE_RETRY_DELAYS_MS = [1000, 2000, 5000];
+// 哨兵返回的 promise 在异常路径上可能既不 resolve 也不 reject（beginSentinelFlow 里
+// showError 之后不再落定），ready() 就会永久 await、启动界面连提示都没有。
+// 超时只用来区分"真的卡死"和"overlay 正在等用户操作"：overlay 在屏上就继续等。
+const STORAGE_GATE_INIT_TIMEOUT_MS = 30000;
+
+function isStorageGateUiVisible() {
+    var overlay = document.getElementById('storage-location-overlay');
+    if (!overlay || overlay.hidden) return false;
+    if (typeof overlay.getBoundingClientRect !== 'function') return false;
+    var rect = overlay.getBoundingClientRect();
+    return !!rect && rect.width > 0 && rect.height > 0;
+}
+
+function awaitStorageGateInit() {
+    var gate = window.appStorageLocation.init();
+    return new Promise(function (resolve) {
+        var settled = false;
+        var timer = setTimeout(function () {
+            if (settled) return;
+            settled = true;
+            resolve({ timedOut: true, gate: gate });
+        }, STORAGE_GATE_INIT_TIMEOUT_MS);
+        gate.then(function (decision) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ decision: decision, gate: gate });
+        }, function (error) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ error: error, gate: gate });
+        });
+    });
+}
+// 重试也用尽后，给一个常驻的可见提示 + 可点重试入口（overlay 已关闭时唯一入口）。
+// 注意：appStorageLocation.init() 缓存的是 resolve-once 的 startupDecision.promise，
+// 软重试只能拿到同一个已经落定的决策，无法重新检测。所以提示里的按钮是整页重载
+// （见 showReadyGateNotice 的点击处理），不是再调一次 ready()。
+const STORAGE_GATE_NOTICE_ID = 'neko-startup-gate-notice';
+
+function hideReadyGateNotice() {
+    var existing = document.getElementById(STORAGE_GATE_NOTICE_ID);
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+}
+
+function showReadyGateNotice(reason) {
+    if (document.getElementById(STORAGE_GATE_NOTICE_ID)) return;
+    var notice = document.createElement('div');
+    notice.id = STORAGE_GATE_NOTICE_ID;
+    notice.setAttribute('role', 'status');
+    notice.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);'
+        + 'z-index:2147483000;display:flex;align-items:center;gap:12px;max-width:min(92vw,560px);'
+        + 'padding:12px 16px;border-radius:12px;background:rgba(28,28,32,0.94);color:#fff;'
+        + 'font-size:13px;line-height:1.5;box-shadow:0 8px 24px rgba(0,0,0,0.35);';
+    var text = document.createElement('span');
+    text.textContent = reason === 'canContinue_false'
+        ? '初始化未完成：存储位置尚未就绪。请在存储位置设置中处理，或点击右侧按钮重新加载后重试。'
+        : '初始化未完成：页面启动失败。请检查存储位置设置，点击右侧按钮重新加载后重试。';
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '重新加载';
+    button.style.cssText = 'flex:0 0 auto;padding:6px 12px;border-radius:8px;'
+        + 'border:1px solid rgba(255,255,255,0.35);background:transparent;color:inherit;'
+        + 'font-size:13px;cursor:pointer;';
+    button.addEventListener('click', function () {
+        hideReadyGateNotice();
+        // 启动决策是 resolve-once 的：再调一次 ready() 只会立刻拿到同一个
+        // canContinue:false，然后重新弹出这条提示。重新检测必须整页重载。
+        window.location.reload();
+    });
+    notice.appendChild(text);
+    notice.appendChild(button);
+    (document.body || document.documentElement).appendChild(notice);
+}
+
+function scheduleReadyRetry(reason, maxAttempts) {
+    if (ready._called) return;
+    var attempt = ready._retryAttempt || 0;
+    var limit = Math.min(maxAttempts || STORAGE_GATE_RETRY_DELAYS_MS.length, STORAGE_GATE_RETRY_DELAYS_MS.length);
+    if (attempt >= limit) {
+        console.warn('[Init] storage location gate still blocking startup:', reason);
+        if (typeof window.showStatusToast === 'function') {
+            window.showStatusToast('初始化未完成：存储位置尚未就绪，请按页面提示处理后再试', 6000);
+        }
+        showReadyGateNotice(reason);
+        return;
+    }
+    ready._retryAttempt = attempt + 1;
+    if (ready._retryTimer !== null && ready._retryTimer !== undefined) {
+        clearTimeout(ready._retryTimer);
+    }
+    ready._retryTimer = setTimeout(function () {
+        ready._retryTimer = null;
+        ready();
+    }, STORAGE_GATE_RETRY_DELAYS_MS[attempt]);
+}
+
 const ready = async () => {
     if (ready._called) return;
     if (ready._inProgress) return;
@@ -184,20 +290,41 @@ const ready = async () => {
         try {
             // 先经过网页端“存储位置哨兵”闸门，只有确认允许继续当前会话后，
             // 才继续 pageConfig 和主业务初始化。
-            var storageDecision = await window.appStorageLocation.init();
+            var gateOutcome = await awaitStorageGateInit();
+            if (gateOutcome.error) {
+                throw gateOutcome.error;
+            }
+            var storageDecision = gateOutcome.decision;
+            if (gateOutcome.timedOut) {
+                // overlay 在屏上说明哨兵正在等用户选存储位置，继续等是正确行为；
+                // 什么都看不见才是真卡死，交给下面的 catch + 退避重试 + 常驻提示。
+                if (!isStorageGateUiVisible()) {
+                    throw new Error('storage gate init timed out');
+                }
+                storageDecision = await gateOutcome.gate;
+            }
             if (storageDecision && storageDecision.canContinue === false) {
                 ready._inProgress = false;
+                showReadyGateNotice('canContinue_false');
+                scheduleReadyRetry('canContinue_false', 1);
                 return;
             }
         } catch (error) {
             console.warn('[Init] storage location overlay init failed', error);
             ready._inProgress = false;
+            scheduleReadyRetry('init_threw');
             return;
         }
     }
 
     ready._called = true;
     ready._inProgress = false;
+    ready._retryAttempt = 0;
+    hideReadyGateNotice();
+    if (ready._retryTimer !== null && ready._retryTimer !== undefined) {
+        clearTimeout(ready._retryTimer);
+        ready._retryTimer = null;
+    }
 
     // 存储位置闸门放行后，才允许 pageConfig 开始加载。
     if (typeof window.startPageConfigLoad === 'function') {
@@ -412,13 +539,19 @@ window.addEventListener('load', async () => {
                 ? window.i18next.language : '';
             return live || localStorage.getItem('i18nextLng') || '';
         };
+        // 启动通知的 GET 不能无限挂起（P2-11）：后端卡住时整个通知队列会一直等着。
+        // 老环境没有 AbortSignal.timeout 就退化为不设超时，行为与改动前一致。
+        const _noticeSignal = (ms) => (typeof AbortSignal !== 'undefined'
+            && typeof AbortSignal.timeout === 'function') ? AbortSignal.timeout(ms) : undefined;
         await _ensureI18nReady();
 
         // 1) 版本更新日志（先讲背景）
         try {
             const lastVer = localStorage.getItem('neko_last_notified_version') || '';
             const lang = _resolveUiLang();
-            const cr = await fetch(`/api/changelog?since=${encodeURIComponent(lastVer)}&lang=${encodeURIComponent(lang)}`);
+            const cr = await fetch(`/api/changelog?since=${encodeURIComponent(lastVer)}&lang=${encodeURIComponent(lang)}`, {
+                signal: _noticeSignal(5000),
+            });
             const cdata = await cr.json();
             let entries = cdata.entries || [];
             // 问卷资格：在 step 1 改写 neko_last_notified_version 之前，把"本次是从旧版
@@ -469,7 +602,9 @@ window.addEventListener('load', async () => {
             const _surveyEligibleFor = localStorage.getItem('neko_survey_eligible_for') || '';
             if (_surveyEligibleFor && typeof window.showSurveyModal === 'function') {
                 const surveyLang = _resolveUiLang();
-                const sr = await fetch(`/api/survey?lang=${encodeURIComponent(surveyLang)}`);
+                const sr = await fetch(`/api/survey?lang=${encodeURIComponent(surveyLang)}`, {
+                    signal: _noticeSignal(5000),
+                });
                 const sdata = await sr.json();
                 if (sdata && sdata.has_survey && sdata.survey) {
                     const surveyVer = sdata.survey_version || sdata.survey.survey_version || '';
@@ -518,7 +653,9 @@ window.addEventListener('load', async () => {
 
         // 2) 常规 prominent notices（行动召唤）
         try {
-            const r = await fetch('/api/pending-notices');
+            const r = await fetch('/api/pending-notices', {
+                signal: _noticeSignal(4000),
+            });
             const data = await r.json();
             const notices = Array.isArray(data) ? data : (data.notices || []);
             const cursor = (data && typeof data.cursor === 'number') ? data.cursor : 0;

@@ -1901,7 +1901,17 @@ def test_layered_pngtuber_draw_order_uses_imported_effective_z_index():
     assert "const layersBySpriteId = this._fallbackLayersBySpriteId;" in helper_block
     assert "const layersBySpriteId = new Map();" not in helper_block
     assert "currentState.z_as_relative ?? current.z_as_relative" in helper_block
-    assert "this.compareLayerRenderOrder(a, b, stateName)" in draw_block
+    # 逐帧绘制走缓存过的排序结果：比较器只在 layeredStateIndex 或图层数组
+    # 变化时重跑一次，绘制循环本身只做可见性过滤。
+    order_cache_block = source[
+        source.index("        sortedLayersForRender(layers, stateName) {"):
+        source.index("        layerStateForRender(layer, stateName")
+    ]
+    assert "this.compareLayerRenderOrder(a, b, stateName)" in order_cache_block
+    assert "layers.slice()" in order_cache_block
+    assert "cache.stateIndex === this.layeredStateIndex" in order_cache_block
+    assert "this.sortedLayersForRender(layers, stateName)" in draw_block
+    assert ".sort((a, b) => this.compareLayerRenderOrder(a, b, stateName))" not in draw_block
     assert "this.compareLayerRenderOrder(a, b, stateName)" in debug_block
 
 

@@ -16,6 +16,27 @@
     const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     var CLICK_THRESHOLD = 5; // px – 移动距离低于此值视为点击
 
+    // 视口变高时 CSS 的 height: min(860px, 100dvh - 22px) 要等下一帧才生效，
+    // 只在 resize 回调里夹一次会漏掉「窗口长高后下边缘又贴出视口」的情况，
+    // 因此额外盯住 shell 自身尺寸变化，布局稳定后再夹一次。
+    var expandedShellResizeObserver = null;
+    var expandedShellClampPending = false;
+
+    function observeExpandedShellBounds(shell) {
+        if (expandedShellResizeObserver || typeof ResizeObserver !== 'function') return;
+        expandedShellResizeObserver = new ResizeObserver(function () {
+            if (expandedShellClampPending) return;
+            expandedShellClampPending = true;
+            var run = function () {
+                expandedShellClampPending = false;
+                I.clampExpandedShellIntoViewport();
+            };
+            if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(run);
+            else run();
+        });
+        expandedShellResizeObserver.observe(shell);
+    }
+
     function getCurrentIdleChatLifecycleSequence() {
         var sequence = Number(window.__nekoIdleChatLifecycleSequence);
         return Number.isSafeInteger(sequence) && sequence > 0 ? sequence : 0;
@@ -48,6 +69,45 @@
         if (!target || typeof target.closest !== 'function') return false;
         if (target.closest('[data-compact-no-drag="true"]')) return false;
         return !!target.closest('[data-compact-drag-surface="true"]');
+    }
+
+    // 指针事件可以比帧密得多（高回报率鼠标 125–1000 Hz），而 updateDrag/updateResize
+    // 每次都要读 shell 的 rect 再写样式：一次挪动就换来一次强制布局。合并到一帧一次，
+    // 落点仍取最后一次事件，抬手前先 flush，保证停在指针真实的位置。
+    var pendingPointerMove = null;
+    var pendingPointerMoveKind = '';
+    var pendingPointerMoveFrame = 0;
+
+    function applyPendingPointerMove() {
+        pendingPointerMoveFrame = 0;
+        var point = pendingPointerMove;
+        var kind = pendingPointerMoveKind;
+        pendingPointerMove = null;
+        pendingPointerMoveKind = '';
+        if (!point) return;
+        if (kind === 'resize') {
+            updateResize(point.clientX, point.clientY);
+        } else {
+            updateDrag(point.clientX, point.clientY);
+        }
+    }
+
+    function flushPendingPointerMove() {
+        if (pendingPointerMoveFrame && typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(pendingPointerMoveFrame);
+        }
+        applyPendingPointerMove();
+    }
+
+    function schedulePointerMove(kind, clientX, clientY) {
+        pendingPointerMove = { clientX: clientX, clientY: clientY };
+        pendingPointerMoveKind = kind;
+        if (pendingPointerMoveFrame) return;
+        if (typeof window.requestAnimationFrame !== 'function') {
+            applyPendingPointerMove();
+            return;
+        }
+        pendingPointerMoveFrame = window.requestAnimationFrame(applyPendingPointerMove);
     }
 
     function startDrag(clientX, clientY, options) {
@@ -100,13 +160,15 @@
             I.applyCompactSurfacePosition(left, top);
             return;
         }
-        var clamped = I.clampPosition(left, top);
-        I.applyPosition(clamped.left, clamped.top);
+        // applyPosition 内部已按视口夹取，这里不再先夹一次（每次都要读 rect = 一次强制布局）。
+        I.applyPosition(left, top);
         dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
     }
 
     I.stopDrag = function stopDrag(options) {
         if (!I.dragState) return;
+        // 落点必须精确：先把这一帧里攒下的最后位置应用掉，再读 rect 持久化。
+        flushPendingPointerMove();
         var opts = options || {};
         var changedTouch = opts.changedTouches && opts.changedTouches.length > 0 ? opts.changedTouches[0] : null;
 
@@ -213,14 +275,14 @@
 
         document.addEventListener('mousemove', function (event) {
             if (!I.dragState) return;
-            updateDrag(event.clientX, event.clientY);
+            schedulePointerMove('drag', event.clientX, event.clientY);
         });
 
         document.addEventListener('touchmove', function (event) {
             if (!I.dragState || !event.touches || event.touches.length === 0) return;
             // chat.html 不走 mobile 路径，保留原 passive: true 语义，不吞原生滚动。
             if (!I.isElectronChatWindow()) event.preventDefault();
-            updateDrag(event.touches[0].clientX, event.touches[0].clientY);
+            schedulePointerMove('drag', event.touches[0].clientX, event.touches[0].clientY);
         }, { passive: false });
 
         document.addEventListener('mouseup', I.stopDrag);
@@ -372,6 +434,8 @@
 
     function stopResize() {
         if (!I.resizeState) return;
+        // 尺寸/位置以最后一次指针位置为准，不能被丢掉的那半帧拖住。
+        flushPendingPointerMove();
 
         var shell = I.getShell();
         if (shell) {
@@ -419,13 +483,13 @@
 
         document.addEventListener('mousemove', function (event) {
             if (!I.resizeState) return;
-            updateResize(event.clientX, event.clientY);
+            schedulePointerMove('resize', event.clientX, event.clientY);
         });
 
         document.addEventListener('touchmove', function (event) {
             if (!I.resizeState || !event.touches || event.touches.length === 0) return;
             if (!I.isElectronChatWindow()) event.preventDefault();
-            updateResize(event.touches[0].clientX, event.touches[0].clientY);
+            schedulePointerMove('resize', event.touches[0].clientX, event.touches[0].clientY);
         }, { passive: false });
 
         document.addEventListener('mouseup', stopResize);
@@ -715,6 +779,40 @@
             }
         });
 
+        // 视口缩短时 CSS 会把聊天窗改成满屏宽度，但内联的 left/top 仍是旧视口算出来的值，
+        // 窗口于是挂在右边缘之外（430 宽的视口里只看得见一角）。这里按当前 rect 重新夹一次，
+        // 只在真的超出时才写 left/top，所以正常窗口的 CSS 居中不会被固定住。
+        I.clampExpandedShellIntoViewport = function clampExpandedShellIntoViewport() {
+            var shell = I.getShell();
+            if (!shell) return false;
+            observeExpandedShellBounds(shell);
+            if (I.minimized) return false;
+            if (I.getCurrentChatSurfaceMode() !== 'full') return false;
+            var rect = shell.getBoundingClientRect();
+            if (!rect.width || !rect.height) return false;
+            var maxLeft = Math.max(0, window.innerWidth - rect.width);
+            var maxTop = Math.max(0, window.innerHeight - rect.height);
+            var nextLeft = Math.max(0, Math.min(maxLeft, rect.left));
+            var nextTop = Math.max(0, Math.min(maxTop, rect.top));
+            if (Math.abs(nextLeft - rect.left) < 1 && Math.abs(nextTop - rect.top) < 1) return false;
+            shell.style.left = nextLeft + 'px';
+            shell.style.top = nextTop + 'px';
+            shell.style.transform = 'none';
+            return true;
+        };
+
+        // resize 回调里读到的 shell 尺寸可能还是旧的（CSS 的 100dvh 在事件之后才结算），
+        // 所以布局稳定后再夹一次，避免「窗口变高后下边缘贴出视口」。
+        function scheduleExpandedShellClamp() {
+            if (typeof window.requestAnimationFrame !== 'function') {
+                I.clampExpandedShellIntoViewport();
+                return;
+            }
+            window.requestAnimationFrame(function () {
+                I.clampExpandedShellIntoViewport();
+            });
+        }
+
         window.addEventListener('resize', function () {
             I.scheduleCompactMinimizeBallTracking();
             var overlay = I.getOverlay();
@@ -747,6 +845,9 @@
                     // 不能像 compact/minimized 那样走 restorePosition() → 被甩回左中。
                     if (I.getCurrentChatSurfaceMode() === 'full') {
                         I.restoreFullPosition();
+                        // restoreFullPosition() 在窄屏布局下会提前返回，收尾再夹一次才能保证不越界。
+                        I.clampExpandedShellIntoViewport();
+                        scheduleExpandedShellClamp();
                     } else {
                         I.restorePosition();
                     }
@@ -755,6 +856,15 @@
                 }
             }
         });
+
+        // 首次 resize 之前也可能因为布局变化（主题切换、动态视口）而长出视口，
+        // 所以页面加载完就把观察器挂上。
+        if (typeof window.addEventListener === 'function') {
+            window.addEventListener('load', function () {
+                var bootShell = I.getShell();
+                if (bootShell) observeExpandedShellBounds(bootShell);
+            }, { once: true });
+        }
 
         window.addEventListener('localechange', function () {
             var currentProps = I.ensureViewProps();

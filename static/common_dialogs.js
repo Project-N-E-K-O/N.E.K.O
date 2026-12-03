@@ -9,6 +9,10 @@
 
     const _decisionPromptQueue = [];
     let _decisionPromptActive = false;
+    let _activeDecisionPromptClose = null;
+    let _activeDecisionPromptOverlay = null;
+    let _activeDecisionPromptEntry = null;
+    let _decisionPromptWatchdogTimer = 0;
     const NO_IMPLICIT_CLOSE = Symbol('NO_IMPLICIT_CLOSE');
 
     function safeT(key, fallback) {
@@ -22,6 +26,179 @@
             }
         }
         return typeof fallback === 'string' ? fallback : key;
+    }
+
+    // 弹窗打开时锁住背景滚动。多层弹窗叠加时用计数控制，最后关闭的一个才恢复原值。
+    let _modalScrollLockCount = 0;
+    let _modalScrollLockPrevOverflow = null;
+
+    function lockBodyScrollForModal() {
+        const body = document.body;
+        if (!body) {
+            return;
+        }
+        if (_modalScrollLockCount === 0) {
+            _modalScrollLockPrevOverflow = body.style ? body.style.overflow : '';
+            if (body.style) {
+                body.style.overflow = 'hidden';
+            }
+            if (body.classList && typeof body.classList.add === 'function') {
+                body.classList.add('modal-scroll-locked');
+            }
+        }
+        _modalScrollLockCount += 1;
+    }
+
+    function unlockBodyScrollForModal() {
+        if (_modalScrollLockCount <= 0) {
+            return;
+        }
+        _modalScrollLockCount -= 1;
+        if (_modalScrollLockCount > 0) {
+            return;
+        }
+        const body = document.body;
+        if (body && body.style) {
+            body.style.overflow = _modalScrollLockPrevOverflow || '';
+        }
+        if (body && body.classList && typeof body.classList.remove === 'function') {
+            body.classList.remove('modal-scroll-locked');
+        }
+        _modalScrollLockPrevOverflow = null;
+    }
+
+    // 只锁滚动挡不住 Tab 与读屏：弹窗打开时把背景兄弟节点设为 inert + aria-hidden，
+    // 多弹窗叠加用计数，最后一个关闭才恢复（与滚动锁一一对应）。
+    let _modalBackgroundHideCount = 0;
+    let _modalBackgroundHiddenNodes = [];
+
+    function hideModalBackground() {
+        _modalBackgroundHideCount += 1;
+        if (_modalBackgroundHideCount > 1) {
+            return;
+        }
+        const body = document.body;
+        if (!body || !body.children) {
+            return;
+        }
+        _modalBackgroundHiddenNodes = [];
+        for (let i = 0; i < body.children.length; i += 1) {
+            const node = body.children[i];
+            if (!node) continue;
+            const className = typeof node.className === 'string' ? node.className : '';
+            if (className.indexOf('modal-overlay') !== -1) continue;
+            const tagName = String(node.tagName || '').toUpperCase();
+            if (tagName === 'SCRIPT' || tagName === 'STYLE' || tagName === 'LINK' || tagName === 'TEMPLATE') {
+                continue;
+            }
+            const record = {
+                node: node,
+                ariaHidden: readModalAttribute(node, 'aria-hidden'),
+                inert: node.inert === true
+            };
+            if (typeof node.setAttribute === 'function') {
+                node.setAttribute('aria-hidden', 'true');
+            }
+            try {
+                node.inert = true;
+            } catch (error) {
+                // 老浏览器不支持 inert 时仅保留 aria-hidden。
+            }
+            _modalBackgroundHiddenNodes.push(record);
+        }
+    }
+
+    function restoreModalBackground() {
+        if (_modalBackgroundHideCount <= 0) {
+            return;
+        }
+        _modalBackgroundHideCount -= 1;
+        if (_modalBackgroundHideCount > 0) {
+            return;
+        }
+        _modalBackgroundHiddenNodes.forEach((record) => {
+            const node = record.node;
+            if (!node) return;
+            if (typeof node.setAttribute === 'function') {
+                if (record.ariaHidden === null) {
+                    if (typeof node.removeAttribute === 'function') {
+                        node.removeAttribute('aria-hidden');
+                    } else if (node.attributes && typeof node.attributes === 'object') {
+                        delete node.attributes['aria-hidden'];
+                    }
+                } else {
+                    node.setAttribute('aria-hidden', record.ariaHidden);
+                }
+            }
+            if (!record.inert) {
+                try {
+                    node.inert = false;
+                } catch (error) {
+                    // ignore
+                }
+            }
+        });
+        _modalBackgroundHiddenNodes = [];
+    }
+
+    const MODAL_FOCUSABLE_TAGS = { A: true, BUTTON: true, INPUT: true, SELECT: true, TEXTAREA: true };
+
+    function readModalAttribute(element, name) {
+        if (!element) {
+            return null;
+        }
+        if (typeof element.getAttribute === 'function') {
+            const value = element.getAttribute(name);
+            return value === undefined ? null : value;
+        }
+        if (element.attributes && Object.prototype.hasOwnProperty.call(element.attributes, name)) {
+            return element.attributes[name];
+        }
+        return null;
+    }
+
+    // 与 modalFocusables 配套：按标签/属性判断可聚焦控件，
+    // 不依赖复杂 CSS 选择器（部分轻量 DOM 实现只支持类选择器）。
+    function isModalFocusableControl(element) {
+        if (!element || typeof element.focus !== 'function') {
+            return false;
+        }
+        const tagName = String(element.tagName || '').toUpperCase();
+        if (element.disabled === true || readModalAttribute(element, 'disabled') !== null) {
+            return false;
+        }
+        if (tagName === 'A') {
+            return readModalAttribute(element, 'href') !== null;
+        }
+        if (MODAL_FOCUSABLE_TAGS[tagName]) {
+            if (tagName === 'INPUT') {
+                const inputType = String(readModalAttribute(element, 'type') || element.type || '').toLowerCase();
+                if (inputType === 'hidden') {
+                    return false;
+                }
+            }
+            const tabIndex = readModalAttribute(element, 'tabindex');
+            return tabIndex === null || String(tabIndex) !== '-1';
+        }
+        const explicitTabIndex = readModalAttribute(element, 'tabindex');
+        return explicitTabIndex !== null && String(explicitTabIndex) !== '-1';
+    }
+
+    function isModalControlVisible(element) {
+        if (!element || element.hidden === true) {
+            return false;
+        }
+        if (readModalAttribute(element, 'aria-hidden') === 'true') {
+            return false;
+        }
+        // 真实 DOM 中 display:none 的控件没有布局盒；轻量测试桩无该 API 时视为可见。
+        if (typeof element.getClientRects === 'function') {
+            const rects = element.getClientRects();
+            if ((!rects || rects.length === 0) && element.offsetParent === null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     function renderMiniMarkdown(text) {
@@ -73,9 +250,18 @@
             display: flex;
             align-items: center;
             justify-content: center;
+            /* 应用层约定见 css/index.css：悬浮按钮/状态提示 99999 < 对话框 100000
+               < 点歌台/管理器 100010 < 导出预览 100020 < tooltip 100030 < 少数置顶 100050。
+               但 1000xx 只是"应用层"这一段，上面还有一整段 2147483xxx 的全屏遮罩：
+               #prominent-notice-overlay / #survey-modal-overlay（app-ui/bootstrap-goodbye-and-toasts.js、
+               templates/toast.html）和 character_personality_onboarding.css 的
+               pointer-events:auto 全屏遮罩。遮罩一旦低于它们，弹窗会被那层不透明遮罩盖住、
+               按钮点不到、promise 永久挂起（启动时公告未关 + 上下文询问就是这条路）。
+               因此这里取最大整数层级：与 toast 容器同值，靠 DOM 顺序压在同值层之上。 */
             z-index: 2147483647;
             animation: fadeIn 0.2s ease-out;
             pointer-events: auto !important;
+            overscroll-behavior: contain;
         }
 
         @keyframes fadeIn {
@@ -96,6 +282,7 @@
             max-width: 500px;
             max-height: 80vh;
             overflow: hidden;
+            position: relative;
             animation: slideIn 0.3s ease-out;
             pointer-events: auto !important;
         }
@@ -121,8 +308,34 @@
             line-height: 1.6;
             max-height: 60vh;
             overflow-y: auto;
+            overscroll-behavior: contain;
             white-space: pre-wrap;
             pointer-events: auto !important;
+        }
+
+        .modal-close {
+            position: absolute;
+            top: 8px;
+            right: 10px;
+            width: 30px;
+            height: 30px;
+            padding: 0;
+            border: none;
+            border-radius: 50%;
+            background: transparent;
+            color: #666;
+            font-size: 20px;
+            line-height: 28px;
+            text-align: center;
+            cursor: pointer;
+            z-index: 1;
+            pointer-events: auto !important;
+        }
+
+        .modal-close:hover,
+        .modal-close:focus-visible {
+            background: rgba(0, 0, 0, 0.08);
+            color: #222;
         }
 
         .modal-body-markdown {
@@ -955,7 +1168,9 @@
     }
 
     function createModal(config) {
-        return new Promise((resolve) => {
+        let requestClose = null;
+        let createdOverlay = null;
+        const modalPromise = new Promise((resolve) => {
             const modalConfig = config || {};
             const returnFocus = document.activeElement;
             const isAutostartRetentionSkin = modalConfig.skin === 'autostart-retention';
@@ -963,6 +1178,7 @@
             const isDecisionPrompt = modalConfig.type === 'decision';
             const restoreObscuredUi = temporarilyHideReactChatOverlayForModal(modalConfig);
             let settled = false;
+            let watchdogTimer = 0;
             const dismissValue = Object.prototype.hasOwnProperty.call(modalConfig, 'dismissValue')
                 ? modalConfig.dismissValue
                 : (modalConfig.type === 'prompt'
@@ -971,6 +1187,7 @@
 
             // 创建遮罩层
             const overlay = document.createElement('div');
+            createdOverlay = overlay;
             overlay.className = 'modal-overlay';
             if (isAutostartRetentionSkin) {
                 overlay.classList.add('modal-overlay-autostart-retention');
@@ -988,9 +1205,9 @@
                 // 公共弹窗位于 React 根节点之外，必须单独登记为透明桌面窗口的原生命中岛。
                 dialog.setAttribute('data-compact-geometry-owner', 'surface');
                 dialog.setAttribute('data-compact-geometry-item', 'theaterModal');
-                // 弹窗打开时先聚焦容器，避免程序焦点让第一个按钮误显示成已选择状态。
-                dialog.tabIndex = -1;
             }
+            // 容器必须可聚焦：无可用控件时焦点要有落点，否则 Tab 会逃出模态框。
+            dialog.tabIndex = -1;
             dialog.setAttribute('role', 'dialog');
             dialog.setAttribute('aria-modal', 'true');
             dialog.setAttribute('aria-label', modalConfig.ariaLabel || modalConfig.title || modalConfig.message || 'Dialog');
@@ -1058,6 +1275,28 @@
                 title.textContent = modalConfig.title;
                 header.appendChild(title);
                 dialog.appendChild(header);
+            }
+
+            // 不可隐式关闭的弹窗（decision 默认语义）必须保留一条显式退出路径，
+            // 否则调用方只给业务按钮时弹窗无处可退，串行队列会被永久占住。
+            if (dismissValue === NO_IMPLICIT_CLOSE && !isAutostartRetentionSkin && !isTheaterSkin) {
+                const closeButton = document.createElement('button');
+                closeButton.type = 'button';
+                closeButton.className = 'modal-close';
+                closeButton.setAttribute('data-modal-dismiss', 'true');
+                const closeLabel = safeT('common.close', '关闭');
+                closeButton.setAttribute('aria-label', closeLabel);
+                closeButton.title = closeLabel;
+                closeButton.textContent = '\u00d7';
+                closeButton.onclick = () => finish(null);
+                if (header) {
+                    header.style.paddingRight = '48px';
+                } else {
+                    // 没有标题栏时，绝对定位的 X（top:8px; right:10px; 30x30）会压住正文第一行，
+                    // 给它留一条 34px 的顶带。
+                    dialog.style.paddingTop = '34px';
+                }
+                dialog.appendChild(closeButton);
             }
 
             // 创建内容
@@ -1152,6 +1391,10 @@
             function finish(value) {
                 if (settled) return;
                 settled = true;
+                if (watchdogTimer) {
+                    clearTimeout(watchdogTimer);
+                    watchdogTimer = 0;
+                }
                 if (typeof modalConfig.onResolve === 'function') {
                     try {
                         modalConfig.onResolve(value, {
@@ -1166,32 +1409,47 @@
                 // 动画与 DOM 清理均为 200ms；保持末帧，避免两者调度错开时闪回可见状态。
                 overlay.style.animation = 'fadeOut 0.2s ease-out forwards';
                 setTimeout(() => {
-                    const active = document.activeElement;
-                    const shouldRestoreFocus = !active || active === document.body
-                        || (typeof dialog.contains === 'function' && dialog.contains(active))
-                        || modalFocusables().includes(active);
-                    if (overlay.parentNode) {
-                        overlay.parentNode.removeChild(overlay);
-                    }
-                    if (isTheaterSkin) refreshCompactInteractionGeometry();
-                    if (isDecisionPrompt) {
-                        emitDecisionPromptLifecycleEvent('neko:decision-prompt-closed', {
-                            skin: modalConfig.skin || '',
-                            type: modalConfig.type || ''
-                        });
-                    }
-                    restoreObscuredUi();
-                    if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
-                        && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
-                        try {
-                            returnFocus.focus({ preventScroll: true });
-                        } catch (error) {
-                            // The opener may have been removed while the modal was open.
+                    let shouldRestoreFocus = false;
+                    try {
+                        const active = document.activeElement;
+                        shouldRestoreFocus = !active || active === document.body
+                            || (typeof dialog.contains === 'function' && dialog.contains(active))
+                            || modalFocusables().includes(active);
+                        if (overlay.parentNode) {
+                            overlay.parentNode.removeChild(overlay);
                         }
+                        if (isTheaterSkin) refreshCompactInteractionGeometry();
+                        if (isDecisionPrompt) {
+                            emitDecisionPromptLifecycleEvent('neko:decision-prompt-closed', {
+                                skin: modalConfig.skin || '',
+                                type: modalConfig.type || ''
+                            });
+                        }
+                        restoreObscuredUi();
+                    } catch (error) {
+                        console.warn('[Dialog] cleanup failed:', error);
+                    } finally {
+                        // 清理阶段任何一步抛错都不能漏减：否则滚动锁计数会永久偏移，后续弹窗再也解不开背景。
+                        unlockBodyScrollForModal();
+                        restoreModalBackground();
+                        if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
+                            && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
+                            try {
+                                returnFocus.focus({ preventScroll: true });
+                            } catch (error) {
+                                // The opener may have been removed while the modal was open.
+                            }
+                        }
+                        resolve(value);
                     }
-                    resolve(value);
                 }, 200);
             }
+
+            // 供调用方或上层逻辑主动关闭（返回的 Promise 上暴露 close()），
+            // 保证任何路径都不会把串行队列永久占住；未传值时按取消处理。
+            requestClose = function (value) {
+                finish(arguments.length > 0 ? value : null);
+            };
 
             function dismissIfAllowed() {
                 if (dismissValue === NO_IMPLICIT_CLOSE) {
@@ -1327,10 +1585,18 @@
 
             function modalFocusables() {
                 const controls = [];
-                if (input && !input.disabled && typeof input.focus === 'function') controls.push(input);
-                footer.querySelectorAll('.modal-btn').forEach((button) => {
-                    if (!button.disabled && typeof button.focus === 'function') controls.push(button);
-                });
+                const collect = (node) => {
+                    const children = node && node.children ? node.children : [];
+                    for (let i = 0; i < children.length; i += 1) {
+                        const child = children[i];
+                        if (!child) continue;
+                        if (isModalFocusableControl(child) && isModalControlVisible(child)) {
+                            controls.push(child);
+                        }
+                        collect(child);
+                    }
+                };
+                collect(dialog);
                 return controls;
             }
 
@@ -1375,6 +1641,8 @@
 
             // 添加到页面
             document.body.appendChild(overlay);
+            lockBodyScrollForModal();
+            hideModalBackground();
             if (isTheaterSkin) {
                 refreshCompactInteractionGeometry();
                 // 弹入动画使用 transform；动画结束后再上报一次最终命中区域，避免透明窗口沿用起始位置。
@@ -1426,7 +1694,26 @@
                     }
                 }
             }, 100);
+
+            // 可选的超时看门狗：调用方显式给出 timeoutMs 时才启用，
+            // 避免不可隐式关闭的弹窗在异常场景下永久占住队列。
+            const timeoutMs = Number(modalConfig.timeoutMs);
+            if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+                watchdogTimer = setTimeout(() => {
+                    if (settled) return;
+                    console.warn('[Dialog] 弹窗超过 ' + timeoutMs + 'ms 未响应，按取消关闭');
+                    finish(null);
+                }, timeoutMs);
+            }
         });
+
+        // 返回的 Promise 上暴露 close()，方便调用方/上层逻辑主动收口；
+        // 同时暴露 overlay，供 decision prompt 的孤儿检查确认"自己的那层"还在文档里。
+        if (typeof requestClose === 'function') {
+            modalPromise.close = requestClose;
+        }
+        modalPromise.overlay = createdOverlay;
+        return modalPromise;
     }
 
     /**
@@ -1496,33 +1783,126 @@
         });
     };
 
+    // active 弹窗的遮罩已脱离文档（页面被整体替换、bfcache 恢复等）却没有 settle 时，
+    // 会把队列永久焊死；强制收口（close 内部有恰好一次的 settled 守卫）。
+    function checkActiveDecisionPromptOrphan() {
+        if (!_decisionPromptActive || typeof _activeDecisionPromptClose !== 'function') {
+            return;
+        }
+        let stillAttached = true;
+        try {
+            const overlay = _activeDecisionPromptOverlay;
+            // 只认"自己这一层"是否还在文档里：别的 .modal-overlay（调查问卷、访问人格面板、
+            // 页面自带的静态遮罩）在场并不能证明本弹窗还活着。
+            if (!overlay || overlay.isConnected === false || !overlay.parentNode) {
+                stillAttached = false;
+            }
+        } catch (error) {
+            stillAttached = true;
+        }
+        if (!stillAttached) {
+            console.warn('[Dialog] decision prompt 遮罩已脱离文档，强制关闭以释放队列');
+            _activeDecisionPromptClose(null);
+        }
+    }
+
+    // 低频兜底：不依赖"有新 prompt 入队"才检查。5s 一次 querySelectorAll，成本可忽略；
+    // node 下 unref，避免测试/进程因这个定时器无法退出。
+    const DECISION_PROMPT_WATCHDOG_INTERVAL_MS = 5000;
+
+    function stopDecisionPromptWatchdog() {
+        if (_decisionPromptWatchdogTimer) {
+            window.clearInterval(_decisionPromptWatchdogTimer);
+            _decisionPromptWatchdogTimer = 0;
+        }
+    }
+
+    function startDecisionPromptWatchdog() {
+        stopDecisionPromptWatchdog();
+        const timer = window.setInterval(checkActiveDecisionPromptOrphan, DECISION_PROMPT_WATCHDOG_INTERVAL_MS);
+        if (timer && typeof timer.unref === 'function') {
+            timer.unref();
+        }
+        _decisionPromptWatchdogTimer = timer;
+    }
+
+    function drainDecisionPromptQueue() {
+        if (_decisionPromptActive) {
+            checkActiveDecisionPromptOrphan();
+            return;
+        }
+        if (_decisionPromptQueue.length === 0) {
+            return;
+        }
+
+        const nextPrompt = _decisionPromptQueue.shift();
+        _decisionPromptActive = true;
+        _activeDecisionPromptEntry = nextPrompt;
+        let activeModal = null;
+        try {
+            activeModal = createModal(Object.assign({}, nextPrompt.config, { type: 'decision' }));
+        } catch (error) {
+            // 构造弹窗本身失败时也要释放队列，否则后续 decision prompt 永远排不上。
+            _activeDecisionPromptEntry = null;
+            _decisionPromptActive = false;
+            stopDecisionPromptWatchdog();
+            nextPrompt.reject(error);
+            drainDecisionPromptQueue();
+            return;
+        }
+        _activeDecisionPromptClose = typeof activeModal.close === 'function' ? activeModal.close : null;
+        _activeDecisionPromptOverlay = activeModal.overlay || null;
+        startDecisionPromptWatchdog();
+        activeModal
+            .then((value) => {
+                nextPrompt.resolve(value);
+            })
+            .catch((error) => {
+                nextPrompt.reject(error);
+            })
+            .finally(() => {
+                stopDecisionPromptWatchdog();
+                _activeDecisionPromptClose = null;
+                _activeDecisionPromptOverlay = null;
+                _activeDecisionPromptEntry = null;
+                _decisionPromptActive = false;
+                drainDecisionPromptQueue();
+            });
+    }
+
     window.showDecisionPrompt = function(config = {}) {
-        return new Promise((resolve, reject) => {
-            _decisionPromptQueue.push({ config, resolve, reject });
-
-            const drainDecisionPromptQueue = () => {
-                if (_decisionPromptActive || _decisionPromptQueue.length === 0) {
-                    return;
-                }
-
-                const nextPrompt = _decisionPromptQueue.shift();
-                _decisionPromptActive = true;
-                createModal(Object.assign({}, nextPrompt.config, { type: 'decision' }))
-                    .then((value) => {
-                        nextPrompt.resolve(value);
-                    })
-                    .catch((error) => {
-                        nextPrompt.reject(error);
-                    })
-                    .finally(() => {
-                        _decisionPromptActive = false;
-                        drainDecisionPromptQueue();
-                    });
-            };
-
+        let queueEntry = null;
+        const promptPromise = new Promise((resolve, reject) => {
+            queueEntry = { config, resolve, reject };
+            _decisionPromptQueue.push(queueEntry);
             drainDecisionPromptQueue();
         });
+
+        // 可取消路径：调用方/上层逻辑可以主动关闭尚未回答的询问，
+        // 保证任何异常路径都能释放全局串行队列（close 内部恰好一次 settle）。
+        promptPromise.close = function(value) {
+            const closeValue = arguments.length > 0 ? value : null;
+            if (queueEntry && _activeDecisionPromptEntry === queueEntry
+                && typeof _activeDecisionPromptClose === 'function') {
+                _activeDecisionPromptClose(closeValue);
+                return true;
+            }
+            const queuedIndex = queueEntry ? _decisionPromptQueue.indexOf(queueEntry) : -1;
+            if (queuedIndex >= 0) {
+                _decisionPromptQueue.splice(queuedIndex, 1);
+                queueEntry.resolve(closeValue);
+                return true;
+            }
+            return false;
+        };
+
+        return promptPromise;
     };
+
+    // 页面从 bfcache 恢复时，DOM 可能已被浏览器重建，队列状态需要重新对账。
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('pageshow', checkActiveDecisionPromptOrphan);
+    }
 
     // 添加 fadeOut 动画
     const fadeOutStyle = document.createElement('style');

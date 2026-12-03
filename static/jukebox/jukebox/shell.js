@@ -1059,6 +1059,9 @@ Object.assign(window.Jukebox, {
 
       .jukebox-container {
         width: ${Jukebox.Config.width};
+        /* 窗口比面板窄时（例如 430px 宽的停靠窗口）面板贴着右边缘会把左侧整列切在屏外，
+           这里让宽度跟着视口收；max-width 优先于拖拽缩放写入的内联 width。 */
+        max-width: calc(100vw - 24px);
         height: calc(100vh - 40px);
         max-height: calc(100vh - 40px);
         background: ${Jukebox.Config.container.background};

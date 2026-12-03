@@ -2,9 +2,9 @@ import HtmlCardBlock from './HtmlCardBlock';
 import MusicRecommendationBlock from './MusicRecommendationBlock';
 import NekoPowerAskBlock from './NekoPowerAskBlock';
 import ProactiveRecommendationBlock from './ProactiveRecommendationBlock';
+import { memo, type SyntheticEvent } from 'react';
 import TaskOutcomeBlock from './TaskOutcomeBlock';
 import type { OpenPowerDetailHandler } from './PowerDetailContext';
-import type { SyntheticEvent } from 'react';
 import SmartTextBlock from './SmartTextBlock';
 import MessageImageBlock from './MessageImageBlock';
 import AudioMessageBlockView from './AudioMessageBlockView';
@@ -43,7 +43,7 @@ export function isGuideMessage(message: ChatMessage) {
   return typeof message.id === 'string' && message.id.startsWith('yui-guide-');
 }
 
-export default function MessageBlockView({
+function MessageBlockView({
   block,
   message,
   isStreaming,
@@ -172,3 +172,5 @@ export default function MessageBlockView({
 
   return null;
 }
+
+export default memo(MessageBlockView);

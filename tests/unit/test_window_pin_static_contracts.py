@@ -557,3 +557,14 @@ def test_pin_labels_exist_in_all_main_and_plugin_locales():
         source = read_text(f"frontend/plugin-manager/src/i18n/locales/{locale_name}.ts")
         assert re.search(r"\bpinWindow\s*:\s*['\"].+['\"]", source), locale_name
         assert re.search(r"\bunpinWindow\s*:\s*['\"].+['\"]", source), locale_name
+
+
+def test_the_jukebox_panel_never_widens_past_the_viewport():
+    # 面板默认 500px 宽并贴右边缘（right: 20px）：视口窄到 430px 时左半边整列
+    # 会被切在屏幕外，所以上限必须跟着视口走。max-width 同时压过拖拽写入的内联宽度。
+    shell = read_text("static/jukebox/jukebox/shell.js")
+    start = shell.index("      .jukebox-container {")
+    block = shell[start:start + 900]
+    width_at = block.index("width: ${Jukebox.Config.width};")
+    max_at = block.index("max-width: calc(100vw - 24px);")
+    assert width_at < max_at, "the viewport cap must follow the configured width"

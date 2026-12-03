@@ -683,6 +683,30 @@
         }
     }
 
+    // 跟随循环 60fps 调用，而容器可见性只在用户切换模型/最小化时变化。给它一个
+    // 短 TTL，把每秒 ~180 次强制布局探测（getComputedStyle + getClientRects）
+    // 压到每秒 15 次以内；头部锚点与几何仍逐帧实时计算，只有"容器现在是否显示"
+    // 被缓存。命中测试用的 getActiveAvatarContainer 不走缓存，点击判定不迟钝。
+    var CONTAINER_VISIBILITY_TTL_MS = 200;
+    var containerVisibilityProbe = { at: -Infinity, values: {} };
+
+    function isContainerVisibleCached(containerId) {
+        var now = (typeof performance !== 'undefined' && performance && typeof performance.now === 'function')
+            ? performance.now()
+            : Date.now();
+        if (now - containerVisibilityProbe.at > CONTAINER_VISIBILITY_TTL_MS) {
+            containerVisibilityProbe.at = now;
+            containerVisibilityProbe.values = {};
+        }
+        if (Object.prototype.hasOwnProperty.call(containerVisibilityProbe.values, containerId)) {
+            return containerVisibilityProbe.values[containerId];
+        }
+        var visible = isContainerVisible(containerId);
+        containerVisibilityProbe.values[containerId] = visible;
+        return visible;
+    }
+
+
     function isContainerVisible(containerId) {
         var el = document.getElementById(containerId);
         if (!el) {
@@ -1439,9 +1463,10 @@
         var mmdManager = window.mmdManager;
         var vrmManager = window.vrmManager;
         var live2dManager = window.live2dManager;
-        var mmdContainerVisible = isContainerVisible('mmd-container');
-        var vrmContainerVisible = isContainerVisible('vrm-container');
-        var live2dContainerVisible = isContainerVisible('live2d-container');
+        // 容器可见性探测代价高（getComputedStyle + getClientRects，强制布局），
+        // 而这是 60fps 跟随循环里的调用。按命中顺序惰性求值：命中 mmd 时不再
+        // 为永远用不到的 vrm / live2d 付探测成本，语义与原先完全一致。
+        var mmdContainerVisible = isContainerVisibleCached('mmd-container');
 
         var mmdDetectionInfo = mmdContainerVisible
             ? getBoundsFromManager(mmdManager, 'getHeadDetectionGeometryInfo')
@@ -1459,6 +1484,7 @@
             };
         }
 
+        var vrmContainerVisible = isContainerVisibleCached('vrm-container');
         var vrmDetectionInfo = vrmContainerVisible
             ? getBoundsFromManager(vrmManager, 'getHeadDetectionGeometryInfo')
             : null;
@@ -1475,6 +1501,7 @@
             };
         }
 
+        var live2dContainerVisible = isContainerVisibleCached('live2d-container');
         var live2dBounds = live2dContainerVisible
             ? getBoundsFromManager(live2dManager, 'getModelScreenBounds')
             : null;

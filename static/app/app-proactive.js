@@ -107,17 +107,30 @@
     let _chatInputSlowdownUntil = 0;
     const _homeTutorialSuppressionSources = new Set();
 
+    // 每拍（视觉心跳里甚至逐帧）都要看一两个开关，旧实现每次都把整块
+    // project_neko_settings 重新 JSON.parse 一遍。按原文缓存：同一份存储文本
+    // 只解析一次，任何窗口保存后原文变了自然失效。
+    let _savedSettingsRaw = null;
+    let _savedSettingsValue = null;
+    function readSavedSettingsNow() {
+        let raw = null;
+        try { raw = localStorage.getItem('project_neko_settings'); } catch (_) { return null; }
+        if (!raw) return null;
+        if (raw !== _savedSettingsRaw) {
+            let parsed = null;
+            try { parsed = JSON.parse(raw); } catch (_) { parsed = null; }
+            _savedSettingsRaw = raw;
+            _savedSettingsValue = parsed;
+        }
+        return _savedSettingsValue;
+    }
+
     function isProactiveVisionEnabledNow() {
         // 跨窗口时 leader 可能还没收到 storage 事件；以 localStorage 的最新保存值兜底。
-        try {
-            const raw = localStorage.getItem('project_neko_settings');
-            if (raw) {
-                const settings = JSON.parse(raw);
-                if (settings && typeof settings.proactiveVisionEnabled === 'boolean') {
-                    return settings.proactiveVisionEnabled;
-                }
-            }
-        } catch (_) { }
+        const settings = readSavedSettingsNow();
+        if (settings && typeof settings.proactiveVisionEnabled === 'boolean') {
+            return settings.proactiveVisionEnabled;
+        }
 
         if (typeof window.proactiveVisionEnabled !== 'undefined') {
             return !!window.proactiveVisionEnabled;
@@ -142,13 +155,8 @@
 
     function isSwitchOnNow(key) {
         if (!S[key]) return false;
-        try {
-            var raw = localStorage.getItem('project_neko_settings');
-            if (raw) {
-                var saved = JSON.parse(raw);
-                if (saved && saved[key] === false) return false;
-            }
-        } catch (_) { }
+        var saved = readSavedSettingsNow();
+        if (saved && saved[key] === false) return false;
         return true;
     }
 

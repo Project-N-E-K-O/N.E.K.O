@@ -440,6 +440,17 @@
             return;
         }
 
+        // 收起态下 mousemove 每帧都会走到这里，而 getBounds 是一次跨进程 IPC：
+        // 拖动过程中的指针采样最多每秒一次，位移交给 500ms 的 poll（fullRate 窗口内
+        // 每跳都跑）去发现。注意 mouseup 走的是 'pointer-final' 而不是 'pointer'——
+        // 松手必须立刻取值，否则宠物/折叠球会停在拖动前的位置（最多 500ms，空闲退避后更久）。
+        if (reason === 'pointer') {
+            var lastPointerBoundsRequestAt = Number(I.electronChatMinimizedStatePointerBoundsRequestAt) || 0;
+            if (now - lastPointerBoundsRequestAt < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
+                return;
+            }
+            I.electronChatMinimizedStatePointerBoundsRequestAt = now;
+        }
         var requestAvailabilityEpoch = getElectronChatIdleTargetAvailabilityEpoch(bridge);
         bridge.getBounds().then(function (bounds) {
             // getBounds 是异步 IPC。托盘关闭或展开可能发生在请求与回调之间；
@@ -463,8 +474,9 @@
             if (!yarnRect) return;
             var now = Date.now();
             var signature = getElectronChatMinimizedStateSignature(true, yarnRect);
+            // 与 !collapsed 分支同款：几何（left/top/width/height）没变就不重发，
+            // 只保留心跳级的续期，避免指针每帧都推一条 CustomEvent 给宠物侧。
             if (signature === I.electronChatMinimizedStateSignature &&
-                reason === 'poll' &&
                 now - I.electronChatMinimizedStatePublishedAt < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
                 return;
             }
@@ -523,7 +535,8 @@
             scheduleElectronChatMinimizedState('pointer');
         }, { passive: true });
         window.addEventListener('mouseup', function () {
-            scheduleElectronChatMinimizedState('pointer');
+            // 拖拽结束的几何必须立即发布，不能跟 mousemove 共用 1Hz 节流。
+            scheduleElectronChatMinimizedState('pointer-final');
         }, { passive: true });
         document.addEventListener('visibilitychange', function () {
             var bridge = window.nekoChatWindow;
@@ -1188,10 +1201,8 @@
             if (shell) {
                 shell.classList.remove('is-minimized', 'is-collapsing', 'is-idle-docked');
                 shell.style.transform = 'none';
-                if (I.savedShellSize) {
-                    if (I.savedShellSize.width) shell.style.width = I.savedShellSize.width;
-                    if (I.savedShellSize.height) shell.style.height = I.savedShellSize.height;
-                }
+                // 展开时按当前视口夹一次：停靠/最小化期间窗口可能已变窄。
+                I.applySavedShellSize(shell);
                 if (I.savedShellPosition) {
                     shell.style.left = I.savedShellPosition.left + 'px';
                     shell.style.top = I.savedShellPosition.top + 'px';
@@ -2513,9 +2524,9 @@
                     restoreHeight = mobileMaxH;
                 }
                 if (restoreHeight > 0) shell.style.height = restoreHeight + 'px';
-            } else if (I.savedShellSize) {
-                if (I.savedShellSize.width) shell.style.width = I.savedShellSize.width;
-                if (I.savedShellSize.height) shell.style.height = I.savedShellSize.height;
+            } else {
+                // 展开时按当前视口夹一次：停靠/最小化期间窗口可能已变窄。
+                I.applySavedShellSize(shell);
             }
 
             // 以球的位置为展开后对话框的左下角来计算展开位置
@@ -2855,10 +2866,8 @@
             var shell = I.getShell();
             if (shell) {
                 shell.classList.remove('is-minimized');
-                if (I.savedShellSize) {
-                    if (I.savedShellSize.width) shell.style.width = I.savedShellSize.width;
-                    if (I.savedShellSize.height) shell.style.height = I.savedShellSize.height;
-                }
+                // 展开时按当前视口夹一次：停靠/最小化期间窗口可能已变窄。
+                I.applySavedShellSize(shell);
                 if (I.savedShellPosition) {
                     shell.style.left = I.savedShellPosition.left + 'px';
                     shell.style.top = I.savedShellPosition.top + 'px';

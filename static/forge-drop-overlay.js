@@ -88,6 +88,61 @@
     });
   }
 
+  // 券面与音效合计约 1.9 MB，但在实战里掉落是很稀疏的事件。启动时立刻拉取会
+  // 与首屏模型/字体抢带宽和内存，所以推迟到 load 之后的空闲帧（或最迟 4 秒后）
+  // 再预热；真正掉落时会再补一次（请求命中缓存，不会重复下载）。
+  var forgeAssetsWarmed = false;
+
+  // 资源完成事件（PerformanceResourceTiming）会随每个下载结束而到达，所以
+  // 「2 秒没有新条目」等价于「网络已经安静」，比 load 事件贴合真实情况。
+  function whenNetworkingQuiet(run) {
+    var IDLE_MS = 2000;
+    var MAX_WAIT_MS = 12000;
+    var started = Date.now();
+    var last = started;
+    var observer = null;
+    var done = false;
+    try {
+      if (typeof PerformanceObserver === 'function') {
+        observer = new PerformanceObserver(function (list) {
+          var entries = list.getEntries ? list.getEntries() : [];
+          if (entries && entries.length > 0) last = Date.now();
+        });
+        observer.observe({ type: 'resource', buffered: false });
+      }
+    } catch (_) {
+      observer = null;
+    }
+    var finish = function () {
+      if (done) return;
+      done = true;
+      try { if (observer) observer.disconnect(); } catch (_) {}
+      try { run(); } catch (_) {}
+    };
+    var timer = window.setInterval(function () {
+      var now = Date.now();
+      var loaded = document.readyState === 'complete';
+      if (!loaded) { last = now; return; }
+      if (now - last < IDLE_MS && now - started < MAX_WAIT_MS) return;
+      window.clearInterval(timer);
+      finish();
+    }, 250);
+  }
+
+  function warmForgeAssets() {
+    if (forgeAssetsWarmed) return;
+    forgeAssetsWarmed = true;
+    preloadTicketArt();
+    preloadDropSounds();
+  }
+
+  function scheduleForgeAssetWarmup() {
+    // 「隐藏态」资产不必抢首屏：等页面真的空下来（2 秒内没有新的资源请求，
+    // 且文档已 load；最迟 12 秒）再预热。首屏的模型贴图往往在 load 之后才
+    // 开始下载，所以不能只看 load 事件。
+    whenNetworkingQuiet(function () { warmForgeAssets(); });
+  }
+
   function playDropSound(rarity) {
     try {
       if (window.forgeDropEffectsEnabled === false) return;
@@ -678,6 +733,7 @@
       cachedCredits = Math.max(0, detail.active_count - 1);
     }
     // 关闭效果时仍经 playOne 的 disabled 分支，以便立即派发动画完成 ACK。
+    warmForgeAssets();
     play(queuedDetail);
   }
 
@@ -722,8 +778,7 @@
 
   function boot() {
     ensureStyles();
-    preloadTicketArt();
-    preloadDropSounds();
+    scheduleForgeAssetWarmup();
     startForgeBadgeObserver();
     renderForgeBadge(cachedCredits || 0, false);
     window.addEventListener('neko-forge-credit-drop', onCreditDropEvent);

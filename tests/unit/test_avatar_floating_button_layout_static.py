@@ -276,11 +276,11 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
         ),
         (
             "static/vrm/vrm-ui-buttons.js",
-            "lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';",
+            "setStyleIfChanged(lockIcon, 'pointerEvents', isLockOverlapped ? 'none' : 'auto');",
         ),
         (
             "static/mmd/mmd-ui-buttons.js",
-            "lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';",
+            "setStyleIfChanged(lockIcon, 'pointerEvents', isLockOverlapped ? 'none' : 'auto');",
         ),
         (
             "static/pngtuber-core.js",
@@ -295,16 +295,24 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
     live2d_source = (PROJECT_ROOT / renderer_contracts[0][0]).read_text(encoding="utf-8")
     assert "const nextPointerEvents = isPointerOverlapped ? 'none' : 'auto';" in live2d_source
     assert "this._lockIconLastPointerEvents = undefined;" in live2d_source
-    assert live2d_source.index("const isPointerOverlapped =") < live2d_source.index(
-        "if (!this._lockIconLastOverlapScanAt"
+    # 弹层矩形只在 250ms 的扫描窗口里读：结果只被该节流分支消费，
+    # 因此命中检测必须落在节流守卫之后，不能每帧扫一遍弹层矩形。
+    throttle_index = live2d_source.index("if (!this._lockIconLastOverlapScanAt")
+    assert throttle_index < live2d_source.index(
+        "isRectOverlappedByVisibleOverlay(lockRect, 'live2d')"
     )
 
     popup_common_source = (
         PROJECT_ROOT / "static/avatar/avatar-popup-common.js"
     ).read_text(encoding="utf-8")
+    # 弹层命中检测按共享元素缓存工作：一次 querySelectorAll 收集所有候选
+    # （id 含 -popup- 的元素、侧栏、社交中枢层），再按 ownerPrefix 过滤；
+    # MutationObserver 纪元失效保证弹层出现/移除后缓存立即失效。
     assert "isRectOverlappedByVisibleOverlay" in popup_common_source
-    assert '`[id^="${ownerPrefix}-popup-"]`' in popup_common_source
-    assert '`[data-neko-sidepanel-owner^="${ownerPrefix}-popup-"]`' in popup_common_source
+    assert '[id*="-popup-"]' in popup_common_source
+    assert '[data-neko-sidepanel-owner]' in popup_common_source
+    assert "_overlayMatchesOwner" in popup_common_source
+    assert "_ensureOverlayObserver" in popup_common_source
 
     for renderer, prefix in (("vrm", "vrm"), ("mmd", "mmd")):
         source = (
@@ -321,7 +329,7 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
         )
         assert common_visibility_guard > source.index("} else {", mobile_branch)
         assert shared_guard < source.index(
-            "buttonsContainer.style.transform = `scale(${scale})`;", shared_guard
+            "setStyleIfChanged(buttonsContainer, 'transform', `scale(${scale})`);", shared_guard
         )
         assert f'[data-neko-sidepanel-owner^="{prefix}-popup-"]' in source
 
@@ -359,42 +367,59 @@ def test_shared_avatar_overlay_overlap_detects_owned_sidepanels_by_geometry():
 const assert = require('node:assert/strict');
 const source = {json.dumps(source)};
 const lockRect = {{ left: 10, top: 10, right: 42, bottom: 42 }};
-const vrmPopup = {{
+
+// 真实元素有 id / hasAttribute / classList；共享选择器一次扫回所有弹层，
+// 归属前缀改由 JS 侧判断，所以桩元素必须带这些面。
+function makeOverlay({{ id = '', owner = null, style, rect }}) {{
+  return {{
+    id,
+    nodeType: 1,
+    style,
+    classList: {{ contains: () => false }},
+    hasAttribute(name) {{ return name === 'data-neko-sidepanel-owner' ? Boolean(owner) : false; }},
+    getAttribute(name) {{ return name === 'data-neko-sidepanel-owner' ? owner : null; }},
+    closest() {{ return null; }},
+    matches() {{ return false; }},
+    querySelector() {{ return null; }},
+    getBoundingClientRect: () => rect
+  }};
+}}
+
+const vrmPopup = makeOverlay({{
+  id: 'vrm-popup-menu',
   style: {{ display: 'flex', visibility: 'visible', opacity: '0' }},
-  computedStyle: {{ display: 'flex', visibility: 'visible', opacity: '0' }},
-  getBoundingClientRect: () => ({{ left: 0, top: 0, right: 50, bottom: 50, width: 50, height: 50 }})
-}};
-const vrmSidePanel = {{
+  rect: {{ left: 0, top: 0, right: 50, bottom: 50, width: 50, height: 50 }}
+}});
+const vrmSidePanel = makeOverlay({{
+  owner: 'vrm-popup-menu',
   style: {{ display: 'flex', visibility: 'visible', opacity: '1' }},
-  computedStyle: {{ display: 'flex', visibility: 'visible', opacity: '1' }},
-  getBoundingClientRect: () => ({{ left: 30, top: 30, right: 80, bottom: 80, width: 50, height: 50 }})
-}};
-const overlaysByPrefix = {{ vrm: [vrmPopup, vrmSidePanel], mmd: [] }};
+  rect: {{ left: 30, top: 30, right: 80, bottom: 80, width: 50, height: 50 }}
+}});
+const overlays = [vrmPopup, vrmSidePanel];
 const queriedSelectors = [];
 global.document = {{
   querySelectorAll(selector) {{
     queriedSelectors.push(selector);
-    if (selector.includes('vrm-popup-')) return overlaysByPrefix.vrm;
-    if (selector.includes('mmd-popup-')) return overlaysByPrefix.mmd;
-    return [];
+    return overlays;
   }},
   getElementById() {{ return null; }},
   querySelector() {{ return null; }}
 }};
 global.window = {{
-  getComputedStyle(element) {{ return element.computedStyle || element.style; }},
+  getComputedStyle(element) {{ return element.style; }},
   innerWidth: 1920,
   innerHeight: 1080
 }};
 eval(source);
 assert.equal(window.AvatarPopupUI.isRectOverlappedByVisibleOverlay(lockRect, 'vrm'), true);
 assert.equal(window.AvatarPopupUI.isRectOverlappedByVisibleOverlay(lockRect, 'mmd'), false);
-assert.match(queriedSelectors[0], /\[id\^="vrm-popup-"\]/);
-assert.match(queriedSelectors[0], /data-neko-sidepanel-owner\^="vrm-popup-"/);
+// 一次共享扫描即可，不再按前缀拼多个选择器
+assert.match(queriedSelectors[0], /\[id\*="-popup-"\]/);
+assert.match(queriedSelectors[0], /\[data-neko-sidepanel-owner\]/);
+assert.equal(queriedSelectors.length, 1);
+// 目标 opacity 变化时命中判定实时跟随（缓存只缓存元素集合，不缓存可见性）
 vrmSidePanel.style.opacity = '0';
-vrmSidePanel.computedStyle.opacity = '1';
-assert.equal(window.AvatarPopupUI.isRectOverlappedByVisibleOverlay(lockRect, 'vrm'), true);
-vrmSidePanel.computedStyle.opacity = '0';
+vrmSidePanel.style.display = 'none';
 assert.equal(window.AvatarPopupUI.isRectOverlappedByVisibleOverlay(lockRect, 'vrm'), false);
 """
     result = _run_node_harness(script)
@@ -445,3 +470,24 @@ def test_css_fallback_keeps_visible_floating_button_containers_as_flex():
     assert "display: flex;" in fallback_block
     assert "flex-direction: column;" in fallback_block
     assert "gap: 12px;" in fallback_block
+
+def test_return_art_waits_for_its_hidden_button():
+    """The come-back button is display:none by default, yet its cat animation is 5 MB.
+
+    The first paint should not compete for bandwidth with it: the img must carry
+    loading="lazy" (Chromium does not fetch for hidden elements) and warm the same
+    URL into the cache once the page has gone quiet, so the button is instant when
+    it appears.
+    """
+    source = (AVATAR_UI_BUTTONS_DIR / "methods-return.js").read_text(encoding="utf-8")
+    art_block = source[source.index("const returnArt = document.createElement('img');"):]
+    art_block = art_block[: art_block.index("returnArt.alt =")]
+    assert "returnArt.loading = 'lazy';" in art_block
+    assert "returnArt.decoding = 'async';" in art_block
+    assert "_scheduleNekoIdleReturnArtWarmup(initialReturnArtUrl);" in art_block
+
+    helper = source[source.index("function _scheduleNekoIdleReturnArtWarmup("):]
+    helper = helper[: helper.index("Object.assign(AvatarButtonMixin.methods")]
+    assert "PerformanceObserver" in helper
+    assert "readyState === 'complete'" in helper
+    assert "warm.src = url;" in helper

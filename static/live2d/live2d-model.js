@@ -563,6 +563,8 @@ Live2DManager.prototype.removeModel = async function(options = {}) {
     }
 
     this._reinstallAttempts = 0;
+    this._reinstallDegradedWarned = false;
+    this._reinstallGaveUpWarned = false;
     if (typeof this.teardownPersistentExpressions === 'function') {
         try {
             this.teardownPersistentExpressions();
@@ -1515,6 +1517,9 @@ Live2DManager.prototype._fadeInModel = function(model, loadToken, duration = 200
 
         const animate = () => {
             if (!model || model.destroyed || !this._isLoadTokenActive(loadToken)) {
+                // 加载令牌失效时淡入被中止：活着的旧模型不能停在中间 alpha 上
+                // 以半透明状态留在场景里（P2-3），隐藏后交给调用方销毁。
+                if (model && !model.destroyed) model.visible = false;
                 resolve(false);
                 return;
             }
@@ -2949,8 +2954,15 @@ Live2DManager.prototype._applyTextureQuality = function (model) {
 
 // 延迟重新安装覆盖的默认超时时间（毫秒）
 const REINSTALL_OVERRIDE_DELAY_MS = 100;
-// 最大重装尝试次数
+// 指数退避阶段的最大尝试次数：超过后不再放弃，转入低频重试
 const MAX_REINSTALL_ATTEMPTS = 3;
+// 连续失败后的低频重试间隔（毫秒），之后逐次翻倍
+const REINSTALL_OVERRIDE_RETRY_DELAY_MS = 5000;
+// 低频重试的上限间隔（毫秒）：失败越久间隔越大，避免每秒级的无谓开销
+const REINSTALL_OVERRIDE_RETRY_MAX_DELAY_MS = 60000;
+// 总尝试次数上限：真正无救的模型（update 每帧都抛）不能无限重装，否则每次
+// 重装都会重建覆盖并刷控制台，一直持续到进程退出
+const REINSTALL_OVERRIDE_MAX_TOTAL_ATTEMPTS = 20;
 
 // 延迟重新安装覆盖（当 update 调用失败时自动重试）
 Live2DManager.prototype._scheduleReinstallOverride = function() {
@@ -2964,12 +2976,29 @@ Live2DManager.prototype._scheduleReinstallOverride = function() {
         this._maxReinstallAttempts = MAX_REINSTALL_ATTEMPTS;
     }
     
-    // 检查是否超过最大重装次数
-    if (this._reinstallAttempts >= this._maxReinstallAttempts) {
-        console.error('覆盖重装已达最大尝试次数，放弃重装');
+    const attempts = Math.max(0, Number(this._reinstallAttempts) || 0);
+    const retryThreshold = Math.max(1, Number(this._maxReinstallAttempts) || MAX_REINSTALL_ATTEMPTS);
+    if (attempts >= REINSTALL_OVERRIDE_MAX_TOTAL_ATTEMPTS) {
+        // 重装本身也救不回来：明确停手，切模型/重新加载时计数会归零再试。
+        if (!this._reinstallGaveUpWarned) {
+            this._reinstallGaveUpWarned = true;
+            console.warn('覆盖重装已连续失败 ' + attempts + ' 次，停止重试（切换模型后重新开始）');
+        }
         return;
     }
-    
+    // 前几次指数退避（100/200/400ms）尽快自愈；连续失败到阈值后转入低频重试，
+    // 而不是永久放弃 —— 否则一次瞬时失败会让口型覆盖一直缺位到下次切模型。
+    const delay = attempts < retryThreshold
+        ? REINSTALL_OVERRIDE_DELAY_MS * Math.pow(2, attempts)
+        : Math.min(
+            REINSTALL_OVERRIDE_RETRY_DELAY_MS * Math.pow(2, attempts - retryThreshold),
+            REINSTALL_OVERRIDE_RETRY_MAX_DELAY_MS
+        );
+    if (attempts >= retryThreshold && !this._reinstallDegradedWarned) {
+        this._reinstallDegradedWarned = true;
+        console.warn('覆盖重装连续失败 ' + attempts + ' 次，转为低频重试');
+    }
+
     this._reinstallScheduled = true;
 
     // 【新增】快照记录当前的 coreModel，防止定时器触发时模型已被切换
@@ -2993,7 +3022,7 @@ Live2DManager.prototype._scheduleReinstallOverride = function() {
                 console.warn('延迟重新安装覆盖失败:', reinstallError);
             }
         }
-    }, REINSTALL_OVERRIDE_DELAY_MS);
+    }, delay);
 };
 
 // 安装口型同步覆盖（拦截 motionManager.update 和 coreModel.update 以实现口型、眨眼、视线微动）
@@ -3457,7 +3486,7 @@ Live2DManager.prototype.installMouthOverride = function() {
     this._origCoreModelUpdate = origCoreModelUpdate;
     // 同时保存 coreModel 引用，用于验证
     this._coreModelRef = coreModel;
-    
+
     // 覆盖 coreModel.update，确保在调用原始方法前写入参数
     coreModel.update = () => {
         // 旧包装函数可能已被 ticker 捕获；必须按安装身份拒绝，不能污染接管的新模型。
@@ -3598,6 +3627,8 @@ Live2DManager.prototype.installMouthOverride = function() {
     this._mouthOverrideInstalled = true;
     // 重置重装计数（安装成功时）
     this._reinstallAttempts = 0;
+    this._reinstallDegradedWarned = false;
+    this._reinstallGaveUpWarned = false;
     console.log('已安装双重参数覆盖（motionManager.update 后 + coreModel.update 前）');
 };
 

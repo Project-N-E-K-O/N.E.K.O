@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import App, { type ChatWindowProps } from './App';
 import AvatarToolStandaloneEditor from './AvatarToolStandaloneEditor';
 import ChatErrorBoundary from './ChatErrorBoundary';
-import { parseChatWindowProps } from './message-schema';
+import { safeParseChatWindowProps } from './message-schema';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
 
@@ -11,7 +11,7 @@ const roots = new WeakMap<HTMLElement, ReactDOM.Root>();
 let chatRenderSeq = 0;
 
 export function mount(container: HTMLElement, props: ChatWindowProps = {}) {
-  const normalizedProps = parseChatWindowProps(props);
+  const normalizedProps = safeParseChatWindowProps(props);
   const existingRoot = roots.get(container);
   chatRenderSeq += 1;
   const tree = (

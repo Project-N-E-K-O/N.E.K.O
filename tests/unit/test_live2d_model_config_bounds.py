@@ -558,6 +558,10 @@ def test_listing_walk_stops_reading_at_entry_limit(monkeypatch, model_dir):
         def __init__(self, name: str) -> None:
             self.name = name
 
+        # The listing walk asks for this first: plain entries skip the real-path check.
+        def is_symlink(self) -> bool:
+            return False
+
     class _EndlessScan:
         def __enter__(self):
             return self
@@ -581,6 +585,64 @@ def test_listing_walk_stops_reading_at_entry_limit(monkeypatch, model_dir):
     with pytest.raises(live2d_router._ModelScanLimitExceeded):
         live2d_router._search_model_files(os.path.realpath(model_dir), str(model_dir), ".motion3.json")
     assert yielded == 51
+
+
+def test_one_walk_answers_the_motion_and_expression_listings(monkeypatch, model_dir):
+    """Both listings come out of a single traversal of the model folder."""
+    (model_dir / "motions").mkdir()
+    (model_dir / "motions" / "a.motion3.json").write_text("{}", encoding="utf-8")
+    (model_dir / "expressions").mkdir()
+    (model_dir / "expressions" / "b.exp3.json").write_text("{}", encoding="utf-8")
+
+    real_scandir = os.scandir
+    walked: list[str] = []
+
+    def counting_scandir(path="."):
+        walked.append(os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(live2d_router.os, "scandir", counting_scandir)
+    lists = live2d_router._search_model_file_lists(
+        os.path.realpath(model_dir), str(model_dir), (".motion3.json", ".exp3.json")
+    )
+
+    assert lists[".motion3.json"] == ["motions/a.motion3.json"]
+    assert lists[".exp3.json"] == ["expressions/b.exp3.json"]
+    # One visit per directory; a second walk would list each folder twice.
+    assert sorted(walked) == sorted([
+        str(model_dir),
+        str(model_dir / "motions"),
+        str(model_dir / "expressions"),
+    ])
+
+
+def test_only_links_are_checked_against_the_model_root(monkeypatch, model_dir, outside):
+    """Plain entries cannot leave an already-verified folder, so they skip the real-path call."""
+    (model_dir / "a.motion3.json").write_text("{}", encoding="utf-8")
+    (model_dir / "b.exp3.json").write_text("{}", encoding="utf-8")
+    (outside / "escape.motion3.json").write_text("{}", encoding="utf-8")
+    _link(outside / "escape.motion3.json", model_dir / "escape.motion3.json")
+    (outside / "escape.exp3.json").write_text("{}", encoding="utf-8")
+    _link(outside / "escape.exp3.json", model_dir / "escape.exp3.json")
+
+    checked: list[str] = []
+    real_check = live2d_router._is_inside_model_dir
+
+    def counting_check(root, path):
+        checked.append(path)
+        return real_check(root, path)
+
+    monkeypatch.setattr(live2d_router, "_is_inside_model_dir", counting_check)
+    lists = live2d_router._search_model_file_lists(
+        os.path.realpath(model_dir), str(model_dir), (".motion3.json", ".exp3.json")
+    )
+
+    assert lists[".motion3.json"] == ["a.motion3.json"]
+    assert lists[".exp3.json"] == ["b.exp3.json"]
+    assert sorted(checked) == sorted([
+        str(model_dir / "escape.motion3.json"),
+        str(model_dir / "escape.exp3.json"),
+    ])
 
 
 # --- GET -> edit -> POST round trip of emotion_mapping -----------------------------

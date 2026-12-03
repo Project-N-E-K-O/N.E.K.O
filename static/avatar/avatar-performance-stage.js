@@ -262,6 +262,8 @@
             this.tweens = new Map();
             this.temporaryParamSnapshots = new Map();
             this.destroyed = false;
+            // 在途的 Live2D context 等待（rAF 轮询）登记表：destroy 时逐个取消（P2-4）
+            this._pendingContextWaits = new Set();
             this.reducedMotion = prefersReducedMotion();
         }
 
@@ -1149,6 +1151,13 @@
             if (this.destroyed) {
                 return;
             }
+            // 取消所有在途的 Live2D context 等待，避免 destroy 后还有 rAF 轮询（P2-4）
+            if (this._pendingContextWaits && this._pendingContextWaits.size) {
+                Array.from(this._pendingContextWaits).forEach((waiter) => {
+                    try { waiter.cancel(); } catch (_) {}
+                });
+                this._pendingContextWaits.clear();
+            }
             const sessionId = this.getActiveSessionId();
             if (sessionId) {
                 this.release(sessionId, reason || 'destroy');
@@ -1578,20 +1587,75 @@
                 return Promise.resolve(null);
             }
             return new Promise((resolve) => {
-                const startedAt = now();
-                const check = () => {
-                    const context = this.getLive2DContext();
-                    if (context) {
-                        resolve(context);
-                        return;
+                let startedAt = now();
+                let settled = false;
+                let waitFrameId = 0;
+                let waiter = null;
+                // 隐藏期间墙钟继续走，若不把超时窗口一起暂停，隐藏超过 maxWait 后
+                // 恢复可见的第一帧就会立刻 finish(null)——调用方（教程/舞台）会以为
+                // 模型没加载好而静默跳过绑定。这里在 visibilitychange 时把 startedAt
+                // 平移掉不可见的那段时间，恢复后仍按原 maxWait 继续。
+                let pausedAt = (typeof document !== 'undefined' && document.hidden) ? now() : 0;
+                const onVisibilityChange = () => {
+                    if (typeof document === 'undefined') return;
+                    if (document.hidden) {
+                        if (!pausedAt) pausedAt = now();
+                    } else if (pausedAt) {
+                        startedAt += now() - pausedAt;
+                        pausedAt = 0;
                     }
-                    if (now() - startedAt >= maxWait) {
-                        resolve(null);
-                        return;
-                    }
-                    window.requestAnimationFrame(check);
                 };
-                window.requestAnimationFrame(check);
+                if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+                    document.addEventListener('visibilitychange', onVisibilityChange);
+                }
+                const finish = (context) => {
+                    if (settled) return;
+                    settled = true;
+                    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                        document.removeEventListener('visibilitychange', onVisibilityChange);
+                    }
+                    if (this._pendingContextWaits) this._pendingContextWaits.delete(waiter);
+                    resolve(context);
+                };
+                // 有界短轮询：隐藏时只保留排帧不再做探测工作（恢复可见后按原 maxWait 继续）；
+                // 销毁时由 destroy() 通过 waiter.cancel() 取消并收敛，避免 destroy 后仍在轮询（P2-4）。
+                const check = () => {
+                    if (this.destroyed) {
+                        finish(null);
+                        return;
+                    }
+                    // 不可见时不做探测；超时判定用平移过的 startedAt（见上）。
+                    if (!(typeof document !== 'undefined' && document.hidden)) {
+                        const context = this.getLive2DContext();
+                        if (context) {
+                            finish(context);
+                            return;
+                        }
+                        if (now() - startedAt >= maxWait) {
+                            finish(null);
+                            return;
+                        }
+                    }
+                    waitFrameId = window.requestAnimationFrame(check);
+                };
+                waiter = {
+                    cancel: () => {
+                        if (settled) return;
+                        settled = true;
+                        if (waitFrameId) {
+                            try { window.cancelAnimationFrame(waitFrameId); } catch (_) {}
+                            waitFrameId = 0;
+                        }
+                        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                            document.removeEventListener('visibilitychange', onVisibilityChange);
+                        }
+                        if (this._pendingContextWaits) this._pendingContextWaits.delete(waiter);
+                        resolve(null);
+                    }
+                };
+                if (!this._pendingContextWaits) this._pendingContextWaits = new Set();
+                this._pendingContextWaits.add(waiter);
+                waitFrameId = window.requestAnimationFrame(check);
             });
         }
 

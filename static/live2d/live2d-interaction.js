@@ -4234,6 +4234,31 @@ Live2DManager.prototype.setupUnloadCleanup = function () {
 Live2DManager.prototype.destroy = function () {
     console.log('[Live2D] 正在销毁 Live2DManager 实例...');
 
+    // 销毁前退休口型写入授权：避免实例/新模型继承残留 owner 与嘴型值（P2-1）
+    this._lipSyncOwner = null;
+    this.mouthValue = 0;
+
+    // 返回按钮拖拽挂在 document 上的监听不随 DOM 移除而消失，销毁时一并摘除（P2-13）
+    if (this._returnButtonDragDocHandlers) {
+        Object.keys(this._returnButtonDragDocHandlers).forEach((eventName) => {
+            const handler = this._returnButtonDragDocHandlers[eventName];
+            if (typeof handler === 'function') {
+                document.removeEventListener(eventName, handler);
+            }
+        });
+        this._returnButtonDragDocHandlers = null;
+    }
+
+    // 浮动按钮（含返回按钮拖拽）同样是 document/window 级监听，
+    // 与 MMD/PNGTuber 的销毁路径对齐，否则 Live2D destroy 后监听仍会残留
+    if (typeof this.cleanupFloatingButtons === 'function') {
+        try {
+            this.cleanupFloatingButtons();
+        } catch (error) {
+            console.warn('[Live2D] 销毁时清理浮动按钮失败:', error);
+        }
+    }
+
     // 首先清理所有事件监听器与自适应帧率守护
     this.cleanupEventListeners();
     this._stopIdleFpsGovernor();

@@ -1221,6 +1221,9 @@ class VRMManager {
         // 启动/加载视为活动：先满帧，随后自动衰减
         this._boostInteractiveFPS();
         this._idleFpsGovernorTimer = setInterval(() => {
+            // 页面隐藏时跳过活动探测/降频决策（渲染 tick 在 hidden 下已短路）；
+            // 回前台后的下一拍再恢复判断，避免后台无意义的工作
+            if (typeof document !== 'undefined' && document.hidden) return;
             // 自终止：dispose / 场景销毁后自动停摆并释放闭包引用
             if (!this.renderer || !this.scene || !this.camera) { this._stopIdleFpsGovernor(); return; }
             // 外部暂停（rAF 链与空闲模式都不存在）：不接管，resume 会重启 governor

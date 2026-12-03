@@ -232,6 +232,50 @@ class DesktopSyncState:
         with closing(self._connect()) as conn:
             return {row[0]: bool(row[1]) for row in conn.execute("SELECT character_uid,enabled FROM sync_choices")}
 
+    def projection(self, epoch) -> dict:
+        """Read every consent field the UI poll needs from one checked connection.
+
+        Each ``_connect()`` re-verifies installation authority against every
+        managed database, which costs a handful of read-only sqlite opens. The
+        status projection needs settings, bindings, choices, both new-role
+        diagnostics and the pending choices, so reading them one connection at a
+        time paid that verification six times per poll.
+        """
+        with closing(self._connect()) as conn:
+            settings = dict(conn.execute("SELECT device_id, service_url FROM sync_settings").fetchone())
+            settings["service_url"] = settings["service_url"] or _BUILTIN_SERVICE_URL
+            bindings = {row["character_uid"]: dict(row) for row in conn.execute("SELECT * FROM sync_bindings")}
+            choices = {row[0]: bool(row[1]) for row in conn.execute("SELECT character_uid,enabled FROM sync_choices")}
+            errors = {}
+            diagnostics = {}
+            for uid, raw in conn.execute("SELECT character_uid,request FROM sync_new_roles"):
+                request = json.loads(raw)
+                if request.get("error"):
+                    errors[uid] = request["error"]
+                elif request.get("lastError"):
+                    diagnostics[uid] = request["lastError"]
+            pending = {}
+            for uid, raw in conn.execute(
+                    "SELECT r.character_uid,r.request FROM sync_new_roles r JOIN sync_choices c "
+                    "ON c.character_uid=r.character_uid WHERE c.enabled=1"):
+                request = json.loads(raw)
+                if tuple(request["epoch"]) != epoch:
+                    continue
+                binding = bindings.get(uid)
+                if not self.choice_matches_binding(request, binding):
+                    continue
+                if binding and binding["enabled"] and request.get("resumeGeneration") == binding["generation"]:
+                    continue
+                pending[uid] = True
+            return {
+                "settings": settings,
+                "bindings": [bindings[uid] for uid in sorted(bindings)],
+                "choices": choices,
+                "errors": errors,
+                "diagnostics": diagnostics,
+                "pending": pending,
+            }
+
     def save_choice(self, uid, enabled):
         with closing(self._connect()) as conn, conn:
             conn.execute("INSERT OR REPLACE INTO sync_choices VALUES (?,?)", (uid, int(enabled)))
@@ -1151,36 +1195,47 @@ class DesktopChatSyncRuntime:
         from services.chat_sync.writer import WriterQuarantined
         from services.chat_sync.recovery import role_pending
         try:
-            await asyncio.to_thread(self.writer.check)
-            settings, bindings = await asyncio.gather(
-                asyncio.to_thread(self._service_settings), asyncio.to_thread(self.state.bindings),
-            )
+            # One authority check pins the epoch, the second is the connection
+            # guard inside projection(); the previous shape paid six of them.
+            epoch = await asyncio.to_thread(self.writer.epoch)
+            state = await asyncio.to_thread(self.state.projection, epoch)
+            settings, bindings = state["settings"], state["bindings"]
+            # Same policy _service_settings() enforces, without a second read.
+            if self._fixed_service_url and settings["service_url"] != self._fixed_service_url:
+                return await asyncio.to_thread(self._quarantined_status)
         except WriterQuarantined:
             return await asyncio.to_thread(self._quarantined_status)
+        # Every item below opens its own short-lived read connection inside the
+        # worker thread, so the per-role lookups run concurrently instead of
+        # paying one thread round-trip after another: this projection is polled
+        # by the local UI, and serializing eight hops per role cost ~80 ms.
         for binding in bindings:
-            binding["writerRecoveryRequired"] = await asyncio.to_thread(role_pending, self, binding["character_uid"])
-            binding.update(await asyncio.to_thread(
-                self._remaining, ChatDomain(binding["owner_id"], binding["character_uid"]),
-            ))
-            binding["lastSyncError"] = await asyncio.to_thread(
-                self.scheduler.last_error, ChatDomain(binding["owner_id"], binding["character_uid"]).key(),
-            )
-            binding["channelStatus"] = await asyncio.to_thread(
-                self.scheduler.channel_status, ChatDomain(binding["owner_id"], binding["character_uid"]).key(),
-            )
+            domain = ChatDomain(binding["owner_id"], binding["character_uid"])
             recent_name = await self._recent_diagnostic_name(binding)
-            binding["localMemoryDiagnostics"] = await asyncio.to_thread(self._local_memory_diagnostics, binding, recent_name)
-            profile = await asyncio.to_thread(self.profiles.store.status, ChatDomain(binding["owner_id"], binding["character_uid"]).key())
+            writer_recovery, remaining, last_error, channel_status, diagnostics, profile = await asyncio.gather(
+                asyncio.to_thread(role_pending, self, binding["character_uid"]),
+                asyncio.to_thread(self._remaining, domain),
+                asyncio.to_thread(self.scheduler.last_error, domain.key()),
+                asyncio.to_thread(self.scheduler.channel_status, domain.key()),
+                asyncio.to_thread(self._local_memory_diagnostics, binding, recent_name),
+                asyncio.to_thread(self.profiles.store.status, domain.key()),
+            )
+            binding["writerRecoveryRequired"] = writer_recovery
+            binding.update(remaining)
+            binding["lastSyncError"] = last_error
+            binding["channelStatus"] = channel_status
+            binding["localMemoryDiagnostics"] = diagnostics
             # Local UI polling sees only revision flags; full retained candidates
             # are returned by the explicit per-character profile controls.
             binding["profile"] = None if profile is None else {
                 key: profile[key] for key in ("local_hash", "head_revision", "head_hash", "dirty", "pending", "conflict", "renameRequired", "apply_pending")
             }
+
         return {"serviceUrl": settings["service_url"], "deviceId": settings["device_id"], "bindings": bindings,
-                "syncSetupErrors": await asyncio.to_thread(self.state.new_role_errors),
-                "syncSetupDiagnostics": await asyncio.to_thread(self.state.new_role_diagnostics),
-                "syncPendingChoices": await asyncio.to_thread(self.state.pending_choices, await asyncio.to_thread(self.writer.epoch)),
-                "syncChoices": await asyncio.to_thread(self.state.choices), "writerRecoveryRequired": False}
+                "syncSetupErrors": state["errors"],
+                "syncSetupDiagnostics": state["diagnostics"],
+                "syncPendingChoices": state["pending"],
+                "syncChoices": state["choices"], "writerRecoveryRequired": False}
 
     async def _recent_diagnostic_name(self, binding):
         """A role that cannot be resolved simply has no recent-file diagnostic."""

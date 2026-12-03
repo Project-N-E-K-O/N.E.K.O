@@ -98,6 +98,41 @@ def _locked_preferences_store(*, attribute=True, audit_origin="user"):
 # User-preferences file path from the configuration manager
 PREFERENCES_FILE = _get_active_preferences_path()
 
+# A single conversation turn reads the preferences file three to five times
+# (privacy gate, tracker, slop filter, conversation settings). The decoded
+# payload only changes when the file does, so cache it behind its
+# ``(mtime_ns, size)`` stamp: a warm read is a stat plus a projection instead of
+# an open, a read and a JSON parse. Every consumer projects into fresh objects
+# (``_without_settings_journal`` deep-copies), so the cached payload is never
+# handed out directly.
+_PREFERENCES_JSON_CACHE: Dict[str, tuple] = {}
+_PREFERENCES_JSON_CACHE_MAX_ENTRIES = 8
+
+
+def _preferences_file_stamp(path: str):
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _read_preferences_json(path: str):
+    """Return the decoded payload for ``path``, reusing it while the file is unchanged."""
+    stamp = _preferences_file_stamp(path)
+    if stamp is None:
+        _PREFERENCES_JSON_CACHE.pop(path, None)
+        return None
+    cached = _PREFERENCES_JSON_CACHE.get(path)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    with open(path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    if len(_PREFERENCES_JSON_CACHE) >= _PREFERENCES_JSON_CACHE_MAX_ENTRIES:
+        _PREFERENCES_JSON_CACHE.clear()
+    _PREFERENCES_JSON_CACHE[path] = (stamp, data)
+    return data
+
 
 def load_user_preferences() -> List[Dict[str, Any]]:
     """
@@ -114,19 +149,18 @@ def load_user_preferences() -> List[Dict[str, Any]]:
     try:
         global PREFERENCES_FILE
         PREFERENCES_FILE = _get_active_preferences_path()
-        if os.path.exists(PREFERENCES_FILE):
-            with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                # Legacy compatibility: convert dictionary format to list format
-                if isinstance(data, dict):
-                    if 'model_path' in data and 'position' in data and 'scale' in data:
-                        return _sanitize_preferences_entries(_without_settings_journal([data]))
-                    else:
-                        return []
-                elif isinstance(data, list):
-                    return _sanitize_preferences_entries(_without_settings_journal(data))
+        data = _read_preferences_json(PREFERENCES_FILE)
+        if data is not None:
+            # Legacy compatibility: convert dictionary format to list format
+            if isinstance(data, dict):
+                if 'model_path' in data and 'position' in data and 'scale' in data:
+                    return _sanitize_preferences_entries(_without_settings_journal([data]))
                 else:
                     return []
+            elif isinstance(data, list):
+                return _sanitize_preferences_entries(_without_settings_journal(data))
+            else:
+                return []
     except Exception as e:
         print(f"加载用户偏好失败: {e}")
     return []
@@ -691,9 +725,9 @@ def load_global_conversation_settings_snapshot(
     try:
         global PREFERENCES_FILE
         PREFERENCES_FILE = _get_active_preferences_path()
-        if os.path.exists(PREFERENCES_FILE):
-            with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
-                return _snapshot_from_preferences_data(json.load(f))
+        data = _read_preferences_json(PREFERENCES_FILE)
+        if data is not None:
+            return _snapshot_from_preferences_data(data)
     except Exception as e:
         if strict:
             raise

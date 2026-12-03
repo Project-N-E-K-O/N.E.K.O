@@ -584,10 +584,11 @@
 
         if (isLikelyJpegBlob(blob) && blob.size <= PENDING_IMAGE_MAX_JPEG_BYTES) {
             var originalDataUrl = await readBlobAsDataUrl(blob, 'image/jpeg');
-            var originalImage = await loadImageFromSource(originalDataUrl);
+            // 预算检查只看 data URL 长度，先判再解码：已在预算内就不必走一次 <img> 解码。
             if (isPendingImageWithinTransportBudget(originalDataUrl)) {
                 return originalDataUrl;
             }
+            var originalImage = await loadImageFromSource(originalDataUrl);
             return compressLoadedImageToPendingDataUrl(originalImage);
         }
 
@@ -604,11 +605,13 @@
         var isBase64Jpeg = /^data:image\/jpe?g;base64,/i.test(src);
         if (isBase64Jpeg) {
             src = canonicalizeBase64DataUrl(src);
+            // 截图入列前已压成 720p JPEG 且满足运输预算。发送时**先判预算再决定是否解码**：
+            // 旧实现无条件 loadImageFromSource()，等于每次发送都把每张缩略图重新解码一遍。
+            if (isPendingImageWithinTransportBudget(src)) {
+                return src;
+            }
         }
         var image = await loadImageFromSource(src);
-        if (isBase64Jpeg && isPendingImageWithinTransportBudget(src)) {
-            return src;
-        }
         return compressLoadedImageToPendingDataUrl(image);
     };
 
@@ -2334,14 +2337,31 @@
     }
 
     // 只有当前线路能离线转写时才把目标角色交给聊天窗（聊天窗据此显示麦克风按钮）
+    // 每次 alt-tab 回前台都会走这里，而服务端一次状态查询要读偏好文件并探测
+    // 离线转写器（线程池跳转 + 磁盘读）。请求在途或刚查过就跳过，避免切窗口
+    // 抖动时堆叠请求；2s 内的结果与当前麦克风按钮状态等价。
+    var _audioAvailabilityInFlight = false;
+    var _audioAvailabilityLastTarget = '';
+    var _audioAvailabilityLastAt = 0;
+    // vm-based node tests evaluate this file in a sandbox without the
+    // performance global; Date.now() is an equivalent clock there.
+    function audioAvailabilityNow() {
+        return (typeof performance !== 'undefined' && performance && typeof performance.now === 'function')
+            ? performance.now()
+            : Date.now();
+    }
     async function refreshAudioMessageAvailability() {
         var host = window.reactChatWindowHost;
         if (!host || typeof host.setAudioMessageTarget !== 'function') return;
         var target = currentAudioMessageTarget();
+        if (_audioAvailabilityInFlight) return;
+        if (target === _audioAvailabilityLastTarget
+                && audioAvailabilityNow() - _audioAvailabilityLastAt < 2000) return;
         var seq = ++audioMessageAvailabilitySeq;
         audioMessageCheckedTarget = target;
         var supported = false;
         if (target) {
+            _audioAvailabilityInFlight = true;
             try {
                 var response = await fetch(
                     AUDIO_MESSAGE_API + '/status?target=' + encodeURIComponent(target),
@@ -2351,6 +2371,10 @@
                 supported = !!(data && data.supported === true);
             } catch (error) {
                 console.warn('[AudioMessage] 查询可用性失败:', error);
+            } finally {
+                _audioAvailabilityInFlight = false;
+                _audioAvailabilityLastTarget = target;
+                _audioAvailabilityLastAt = audioAvailabilityNow();
             }
         }
         if (seq !== audioMessageAvailabilitySeq) return;
@@ -2369,7 +2393,8 @@
         mod._audioMessageWatchBound = true;
         // 切换角色、开关实时语音都不发事件：每秒本地比对一次，角色名变了才去查状态；
         // 回到窗口时也查一次，覆盖在设置页刚填好 key 的情况
-        window.setInterval(function () {
+        // 句柄存到 mod 上，避免出现无法定位、无法取消的匿名 interval。
+        mod._audioMessageWatchTimerId = window.setInterval(function () {
             if (currentAudioMessageTarget() !== audioMessageCheckedTarget) {
                 refreshAudioMessageAvailability();
             } else if (isRealtimeVoiceBusy() !== audioMessageRealtimeBusy) {
@@ -5005,11 +5030,14 @@
                     return false;
                 }
             } catch (err) {
-                console.error(window.t('console.screenshotFailed'), err);
-
                 if (err.message === 'SCREENSHOT_BUSY') {
+                    // 抢在一次截图流程中的第二次点击不是失败：第一次照样会入列，
+                    // 所以这里不能发布失败态，也不能按错误级别记录。
+                    console.warn('[截图] 截图流程进行中，已忽略本次重复请求');
                     return;
                 }
+                console.error(window.t('console.screenshotFailed'), err);
+
                 var errorMsg = window.t ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25';
                 if (err.message === 'UNSUPPORTED_API') {
                     errorMsg = window.t ? window.t('app.screenshotUnsupported') : '\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u5C4F\u5E55\u622A\u56FE\u529F\u80FD';

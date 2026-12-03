@@ -455,7 +455,10 @@ def test_open_hub_keeps_every_avatar_toolbar_visible():
         encoding="utf-8"
     )
     assert "function hasVisibleSocialHub()" in source
-    assert ".neko-social-hub-layer:not([hidden])" in source
+    # 社交中枢元素进入共享弹层缓存（.neko-social-hub-layer 等），可见性按
+    # 最近未 hidden 的层判定——语义与原 :not([hidden]) 选择器一致。
+    assert ".neko-social-hub-layer" in source
+    assert "closest('.neko-social-hub-layer')" in source
     assert "hasVisibleSidePanel(ownerPrefix) || hasVisibleSocialHub()" in source
     assert "hasVisibleSocialHub," in source
 

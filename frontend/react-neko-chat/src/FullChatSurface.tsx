@@ -642,11 +642,15 @@ export default function FullChatSurface({
   useEffect(() => {
     if (rollbackDraft && _rollbackKey && _rollbackKey !== lastRollbackKeyRef.current) {
       lastRollbackKeyRef.current = _rollbackKey;
-      if (!draft || draft.trim() === '') {
-        setDraft(rollbackDraft);
-      }
+      // Merge instead of overwrite: the user may have typed something new
+      // while the failed request was in flight, and neither text may be lost.
+      setDraft(current => {
+        if (!current || current.trim() === '') return rollbackDraft;
+        if (current.includes(rollbackDraft)) return current;
+        return `${current}\n${rollbackDraft}`;
+      });
     }
-  }, [rollbackDraft, _rollbackKey, draft]);
+  }, [rollbackDraft, _rollbackKey]);
 
   useEffect(() => {
     const restore = theaterPresentation?.ordinaryDraftRestore;

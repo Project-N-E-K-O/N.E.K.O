@@ -265,26 +265,44 @@
         return !(combo && combo.id === result.comboId && combo.count > result.count);
     }
 
-    if (typeof global.addEventListener === 'function') {
-        global.addEventListener('react-chat-window:avatar-tool-state', (event) => {
-            avatarToolActive = !!(event && event.detail && event.detail.active);
-            if (avatarToolActive) resetCombo();
-        });
-        global.addEventListener('neko:deactivate-avatar-tool', () => {
-            avatarToolActive = false;
-        });
-        // 切角色/换模型都会重新加载模型：旧角色的连点和生气冷却一并作废（A→B→A 也不会接着冷却）
+    // 监听回调具名化：匿名函数无法 removeEventListener，重复加载/销毁时会叠加（P2-4 类泄漏）
+    const handleAvatarToolState = (event) => {
+        avatarToolActive = !!(event && event.detail && event.detail.active);
+        if (avatarToolActive) resetCombo();
+    };
+    const handleDeactivateAvatarTool = () => {
+        avatarToolActive = false;
+    };
+    // 切角色/换模型都会重新加载模型：旧角色的连点和生气冷却一并作废（A→B→A 也不会接着冷却）
+    const handleModelReady = () => {
+        resetCombo();
+        angryUntil = 0;
+        angryCharacter = '';
+    };
+    function disposeAvatarClickShakeListeners() {
+        if (typeof global.removeEventListener !== 'function') return;
+        global.removeEventListener('react-chat-window:avatar-tool-state', handleAvatarToolState);
+        global.removeEventListener('neko:deactivate-avatar-tool', handleDeactivateAvatarTool);
         MODEL_READY_EVENTS.forEach((name) => {
-            global.addEventListener(name, () => {
-                resetCombo();
-                angryUntil = 0;
-                angryCharacter = '';
-            });
+            global.removeEventListener(name, handleModelReady);
         });
     }
+    // 双载守卫：该脚本既可能被页面模板直接引入，也可能被运行时加载器动态注入，
+    // 重复执行时先摘掉上一份实例的监听，避免监听叠加
+    if (typeof global.__nekoAvatarClickShakeDispose === 'function') {
+        try { global.__nekoAvatarClickShakeDispose(); } catch (_) {}
+    }
+    if (typeof global.addEventListener === 'function') {
+        global.addEventListener('react-chat-window:avatar-tool-state', handleAvatarToolState);
+        global.addEventListener('neko:deactivate-avatar-tool', handleDeactivateAvatarTool);
+        MODEL_READY_EVENTS.forEach((name) => {
+            global.addEventListener(name, handleModelReady);
+        });
+    }
+    global.__nekoAvatarClickShakeDispose = disposeAvatarClickShakeListeners;
 
     global.NekoAvatarClickShake = Object.freeze({
-        isEnabled, tapStart, isTap, play, tap, stillAllowsTouchSet,
+        isEnabled, tapStart, isTap, play, tap, stillAllowsTouchSet, dispose: disposeAvatarClickShakeListeners,
         COMBO_WINDOW_MS, COMBO_ANGRY_COUNT, ANGRY_COOLDOWN_MS, COMBO_EMOTION_EVENT
     });
 })(window);

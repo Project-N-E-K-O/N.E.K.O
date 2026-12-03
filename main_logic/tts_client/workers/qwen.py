@@ -82,6 +82,16 @@ def _resolve_qwen_realtime_tts_url() -> str:
         model = _QWEN_REALTIME_TTS_MODEL
     return f"{base_ws_url}?model={quote(model, safe='')}"
 
+class _QwenTtsAuthRejected(RuntimeError):
+    """The realtime endpoint rejected our API key (HTTP 401/403).
+
+    Permanent until the user edits the key, so it must not fall into the generic
+    worker-restart path: that path respawns every TTS_RESPAWN_DELAY_SECONDS and
+    reprints a full traceback each time, which is what a missing key used to look
+    like in the log (a "worker failed to start" loop forever).
+    """
+
+
 def qwen_realtime_tts_worker(request_queue, response_queue, audio_api_key, voice_id):
     """
     Qwen realtime TTS worker (for default voices)
@@ -98,6 +108,19 @@ def qwen_realtime_tts_worker(request_queue, response_queue, audio_api_key, voice
         voice_id = "Momo"
 
     from utils.language_utils import detect_tts_language_hint, TTS_LANG_DETECT_MIN_CHARS
+
+    if not str(audio_api_key or '').strip():
+        # No key means the handshake can only fail with 401. Report it as the
+        # non-retryable API_KEY_REJECTED up front so core stops the respawn loop
+        # on the first attempt and the frontend gets one clear reason, instead of
+        # an "Worker启动失败" traceback every 13 seconds.
+        logger.warning("Qwen实时TTS Worker 未启动：未配置 API Key，TTS 已禁用（不再自动重试）")
+        _enqueue_error(
+            response_queue,
+            {"code": "API_KEY_REJECTED", "details": {"msg": "missing api key"}},
+        )
+        response_queue.put(("__ready__", False))
+        return
 
     async def async_worker():
         """Async TTS worker main loop"""
@@ -403,9 +426,22 @@ def qwen_realtime_tts_worker(request_queue, response_queue, audio_api_key, voice
                 defer_control=_defer_queued_work_until_control,
             )
 
-            ws = await websockets.connect(
-                tts_url, additional_headers=headers, close_timeout=_QWEN_CLOSE_TIMEOUT_SECONDS,
-            )
+            try:
+                ws = await websockets.connect(
+                    tts_url, additional_headers=headers, close_timeout=_QWEN_CLOSE_TIMEOUT_SECONDS,
+                )
+            except websockets.exceptions.InvalidStatus as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", 0)
+                if status in (401, 403):
+                    # Auth is decided before any frame: classify it here so core
+                    # records API_KEY_REJECTED (NO_RETRY_TTS_CODES) instead of
+                    # treating a bare handshake failure as a transient outage.
+                    _enqueue_error(
+                        response_queue,
+                        {"code": "API_KEY_REJECTED", "details": {"msg": f"HTTP {status}"}},
+                    )
+                    raise _QwenTtsAuthRejected(f"HTTP {status}") from None
+                raise
 
             # Await and handle initial messages
             async def wait_for_session_ready():
@@ -893,6 +929,12 @@ def qwen_realtime_tts_worker(request_queue, response_queue, audio_api_key, voice
                             err=e,
                         )
         
+        except _QwenTtsAuthRejected as exc:
+            # Already reported as API_KEY_REJECTED; stay quiet (no traceback) and
+            # leave __ready__ False so core's NO_RETRY_TTS_CODES path skips the
+            # 13s respawn loop until the user fixes the key.
+            logger.warning("Qwen实时TTS Worker 未启动：API Key 被拒绝（%s），已停止自动重试", exc)
+            response_queue.put(("__ready__", False))
         except Exception as e:
             logger.error(f"Qwen实时TTS Worker错误: {type(e).__name__}: {e!r}", exc_info=True)
             if 'HTTP 503' in str(e):

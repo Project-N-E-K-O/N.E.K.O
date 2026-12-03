@@ -36,7 +36,24 @@
     const PNGTUBER_BREATHING_IDLE_FPS = 20;
     const PNGTUBER_ANIMATION_IDLE_FPS = 30;
     const PNGTUBER_FULL_RATE_HOLD_MS = 900;
+    // 定时器驱动（frame-pacing）时的假帧号：保留既有的真值判断（口型/动画循环在不在跑），
+    // 真正的取消句柄另存在 this._<name>PacedCancel；cancelAnimationFrame(负数) 是空操作。
+    const PNGTUBER_PACED_FRAME_SENTINEL = -1;
+    // 说话口型的 RMS 采样间隔：口型平滑仍逐帧推进，只把全量 RMS 计算降到约 25Hz。
+    const PNGTUBER_LIP_SYNC_RMS_INTERVAL_MS = 40;
     let pngtuberLoadSequence = 0;
+
+    // 取消 frame-pacing 定时器驱动的动画帧；rAF 驱动时没有取消句柄，直接返回。
+    function cancelPacedFrame(owner, handleName) {
+        const cancel = owner[handleName];
+        if (typeof cancel !== 'function') return;
+        owner[handleName] = null;
+        try {
+            cancel();
+        } catch (_) {
+            /* 定时器已触发或已取消 */
+        }
+    }
 
     function clampNumber(value, min, max, fallback) {
         const parsed = Number(value);
@@ -228,6 +245,10 @@
             this.talkingHopStart = 0;
             this.talkingHopAmplitude = 0;
             this.talkingHopPeriodMs = 0;
+            this._lipSyncPacedCancel = null;
+            this._speakingBouncePacedCancel = null;
+            this._talkingHopPacedCancel = null;
+            this._resumeDeferredForVisibility = false;
             this.lastOverlayPositionUpdateAt = 0;
             this.lastAnimationTransformAt = 0;
             this.clickTimer = null;
@@ -463,6 +484,7 @@
             // Extend deadlines only for hidden time before rendering was paused.
             this.settleReviewedHiddenTime();
             this._renderingPaused = true;
+            this._resumeDeferredForVisibility = false;
             const queued = this.hasReviewedActions() ? this._reviewedQueued : null;
             const recovery = this.hasReviewedActions() ? this._reviewedRecovery : null;
             this.cancelReviewedRequests();
@@ -483,6 +505,7 @@
                 this.clickTimer = null;
             }
             this.clearLayeredTransientSlot('click');
+            cancelPacedFrame(this, '_lipSyncPacedCancel');
             if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
@@ -498,15 +521,28 @@
         }
 
         resumeRendering() {
-            if (!this._renderingPaused) return;
-            this._renderingPaused = false;
-            if (this._reviewedHidden && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
-            this.thawReviewedBodyClock();
+            if (!this._renderingPaused && !this._resumeDeferredForVisibility) return;
             const container = this.container || document.getElementById(this.containerId);
-            if (!container || container.style.display === 'none' ||
-                (container.classList && container.classList.contains('hidden'))) {
+            const containerHidden = !container || container.style.display === 'none' ||
+                (container.classList && container.classList.contains('hidden'));
+            // Clock contract (kept identical to the original): a resume while the
+            // container is hidden still ends the pause and starts hidden-time
+            // accounting, so the next show() thaws the frozen body clock and the
+            // return deadlines absorb only the unpaused hidden span.
+            if (this._renderingPaused) {
+                this._renderingPaused = false;
+                if (this._reviewedHidden && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
+                this.thawReviewedBodyClock();
+            }
+            if (containerHidden) {
+                // The DOM restart stays deferred: remember it so a later
+                // resumeRendering() (when something makes the container visible
+                // without going through show()) still restarts the blink, layered
+                // and mouth loops instead of no-op'ing because the flag is gone.
+                this._resumeDeferredForVisibility = true;
                 return;
             }
+            this._resumeDeferredForVisibility = false;
             this.flushReviewedSlotSync();
             this.flushReviewedEmotionClear();
             if (this.pendingEmotion?.metadata && !this.isSpeaking) this.flushPendingEmotion();
@@ -519,7 +555,14 @@
                 this.startLayeredAnimationLoop({ preserveTimeline: true });
             }
             if (this.isSpeaking) {
-                this.startSpeakingMouthAnimation();
+                // 暂停前若是 analyser 驱动的口型会话，恢复时用同一 analyser 续上；
+                // 没有 analyser 时才回到原有的脉冲动画（P2-8）。保留
+                // startSpeakingMouthAnimation() 这条原路径，静态契约测试按字面量检索它。
+                if (this._lipSyncAnalyser) {
+                    this.startLipSync(this._lipSyncAnalyser);
+                } else {
+                    this.startSpeakingMouthAnimation();
+                }
             }
         }
 
@@ -1213,6 +1256,18 @@
 
         layerStateHasTalkingMouth(layerState) {
             return !!(layerState && (layerState.effective_should_talk ?? layerState.should_talk));
+        }
+
+        sortedLayersForRender(layers, stateName) {
+            // Draw order depends only on the layer metadata and the selected state
+            // index, so keep the sorted copy and just re-filter it per frame.
+            const cache = this._sortedLayersCache;
+            if (cache && cache.source === layers && cache.stateIndex === this.layeredStateIndex) {
+                return cache.sorted;
+            }
+            const sorted = layers.slice().sort((a, b) => this.compareLayerRenderOrder(a, b, stateName));
+            this._sortedLayersCache = { source: layers, stateIndex: this.layeredStateIndex, sorted };
+            return sorted;
         }
 
         layerStateForRender(layer, stateName = this.state || 'idle') {
@@ -3755,9 +3810,8 @@
             const modelMotion = this.modelMotionTransform(stateName, timestamp);
             const layerMotionEnabled = this.layeredRuntimeFeatureEnabled('layer_motion');
             const canvasPadding = Number(this.layeredCanvasPadding) || 0;
-            layers
+            this.sortedLayersForRender(layers, stateName)
                 .filter((layer) => this.shouldRenderLayer(layer, stateName))
-                .sort((a, b) => this.compareLayerRenderOrder(a, b, stateName))
                 .forEach((layer) => {
                     const img = this.layeredImages.get(layer._imageIndex);
                     if (!img) return;
@@ -6061,6 +6115,7 @@
         }
 
         stopSpeakingBounceAnimation() {
+            cancelPacedFrame(this, '_speakingBouncePacedCancel');
             if (this.speakingBounceFrame) {
                 cancelAnimationFrame(this.speakingBounceFrame);
                 this.speakingBounceFrame = null;
@@ -6083,10 +6138,23 @@
             this.speakingBounceDuration = config.duration;
             this.speakingBounceAmplitude = config.amplitude;
             this.speakingBounceSquish = config.squish;
+            cancelPacedFrame(this, '_speakingBouncePacedCancel');
             if (this.speakingBounceFrame) {
                 cancelAnimationFrame(this.speakingBounceFrame);
                 this.speakingBounceFrame = null;
             }
+            const scheduleTick = () => {
+                const pacing = window.nekoFramePacing;
+                if (pacing && typeof pacing.requestPacedFrame === 'function'
+                    && typeof pacing.currentTimerTickFps === 'function'
+                    && pacing.currentTimerTickFps() != null) {
+                    this._speakingBouncePacedCancel = pacing.requestPacedFrame(tick);
+                    this.speakingBounceFrame = PNGTUBER_PACED_FRAME_SENTINEL;
+                    return;
+                }
+                this._speakingBouncePacedCancel = null;
+                this.speakingBounceFrame = requestAnimationFrame(tick);
+            };
             const tick = (timestamp = performance.now()) => {
                 const progress = (timestamp - this.speakingBounceStart) / this.speakingBounceDuration;
                 if (progress >= 1 || !this.container || this.container.style.display === 'none') {
@@ -6095,11 +6163,15 @@
                     this.applyTransform();
                     return;
                 }
+                if (document.hidden) {
+                    scheduleTick();
+                    return;
+                }
                 this.applyAnimationTransform(timestamp);
                 this.updateOverlayPositionsForAnimation(timestamp);
-                this.speakingBounceFrame = requestAnimationFrame(tick);
+                scheduleTick();
             };
-            this.speakingBounceFrame = requestAnimationFrame(tick);
+            scheduleTick();
         }
 
         currentTalkingHopTransform(timestamp = performance.now()) {
@@ -6119,23 +6191,41 @@
         startTalkingHopAnimation() {
             if (this._trackedPlayback) return;
             if (this._renderingPaused) return;
+            if (this._talkingHopPacedCancel) return;
             if (this.talkingHopFrame || !this.isSpeaking || !this.isLayeredActive()) return;
             this.talkingHopStart = performance.now();
             this.talkingHopAmplitude = 4.5;
             this.talkingHopPeriodMs = 260;
+            const scheduleTick = () => {
+                const pacing = window.nekoFramePacing;
+                if (pacing && typeof pacing.requestPacedFrame === 'function'
+                    && typeof pacing.currentTimerTickFps === 'function'
+                    && pacing.currentTimerTickFps() != null) {
+                    this._talkingHopPacedCancel = pacing.requestPacedFrame(tick);
+                    this.talkingHopFrame = PNGTUBER_PACED_FRAME_SENTINEL;
+                    return;
+                }
+                this._talkingHopPacedCancel = null;
+                this.talkingHopFrame = requestAnimationFrame(tick);
+            };
             const tick = (timestamp = performance.now()) => {
                 if (!this.isSpeaking || !this.container || this.container.style.display === 'none') {
                     this.stopTalkingHopAnimation();
                     return;
                 }
+                if (document.hidden) {
+                    scheduleTick();
+                    return;
+                }
                 this.applyAnimationTransform(timestamp);
                 this.updateOverlayPositionsForAnimation(timestamp);
-                this.talkingHopFrame = requestAnimationFrame(tick);
+                scheduleTick();
             };
-            this.talkingHopFrame = requestAnimationFrame(tick);
+            scheduleTick();
         }
 
         startCostumeChangeHopAnimation() {
+            if (this._talkingHopPacedCancel) return;
             if (this.talkingHopFrame || !this.isLayeredActive()) return;
             // 弹跳期间保持动画循环满帧
             this._layeredFullRateHoldUntil = performance.now() + PNGTUBER_FULL_RATE_HOLD_MS;
@@ -6156,6 +6246,7 @@
         }
 
         stopTalkingHopAnimation() {
+            cancelPacedFrame(this, '_talkingHopPacedCancel');
             if (this.talkingHopFrame) {
                 cancelAnimationFrame(this.talkingHopFrame);
                 this.talkingHopFrame = null;
@@ -6182,6 +6273,7 @@
                 this.startSpeakingMouthAnimation();
                 return false;
             }
+            cancelPacedFrame(this, '_lipSyncPacedCancel');
             if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
@@ -6191,6 +6283,9 @@
                 this.speakingMouthTimer = null;
             }
             this.isSpeaking = true;
+            // 记录本条语音的分析器：pause/resume 时用它续上同一路口型，
+            // 避免恢复后退化成与真实音频脱钩的随机脉冲动画（P2-8）。
+            this._lipSyncAnalyser = analyser;
             this.startTalkingHopAnimation();
             this.syncLayeredSpeechSlot();
             this.lipSyncMouthOpen = 0;
@@ -6203,18 +6298,40 @@
             this.lipSyncPulseCloseAt = 0;
             const sampleSize = Math.max(32, Number(analyser.fftSize) || 2048);
             const dataArray = new Uint8Array(sampleSize);
+            let lipSyncRms = 0;
+            let lipSyncRmsSampledAt = -Infinity;
+            const scheduleTick = () => {
+                const pacing = window.nekoFramePacing;
+                if (pacing && typeof pacing.requestPacedFrame === 'function'
+                    && typeof pacing.currentTimerTickFps === 'function'
+                    && pacing.currentTimerTickFps() != null) {
+                    this._lipSyncPacedCancel = pacing.requestPacedFrame(tick);
+                    this.lipSyncFrame = PNGTUBER_PACED_FRAME_SENTINEL;
+                    return;
+                }
+                this._lipSyncPacedCancel = null;
+                this.lipSyncFrame = requestAnimationFrame(tick);
+            };
             const tick = (timestamp = performance.now()) => {
                 if (!this.isSpeaking || !analyser || typeof analyser.getByteTimeDomainData !== 'function') {
                     this.stopLipSync();
                     return;
                 }
-                analyser.getByteTimeDomainData(dataArray);
-                let sum = 0;
-                for (let i = 0; i < dataArray.length; i += 1) {
-                    const value = (dataArray[i] - 128) / 128;
-                    sum += value * value;
+                if (document.hidden) {
+                    scheduleTick();
+                    return;
                 }
-                const rms = Math.sqrt(sum / dataArray.length);
+                if (timestamp - lipSyncRmsSampledAt >= PNGTUBER_LIP_SYNC_RMS_INTERVAL_MS) {
+                    analyser.getByteTimeDomainData(dataArray);
+                    let sum = 0;
+                    for (let i = 0; i < dataArray.length; i += 1) {
+                        const value = (dataArray[i] - 128) / 128;
+                        sum += value * value;
+                    }
+                    lipSyncRms = Math.sqrt(sum / dataArray.length);
+                    lipSyncRmsSampledAt = timestamp;
+                }
+                const rms = lipSyncRms;
                 if (this._trackedPlayback?.data.mouth_renderer === 'viseme_v1') {
                     this.updateTrackedViseme(dataArray, analyser, rms, timestamp);
                 }
@@ -6223,7 +6340,7 @@
                 if (this._trackedPlayback) {
                     // Continuous amplitude is rendered separately from the legacy binary pulse.
                     this.speakingMouthOpen = this.lipSyncMouthOpen >= 0.07;
-                    this.lipSyncFrame = requestAnimationFrame(tick);
+                    scheduleTick();
                     return;
                 }
                 const activeThreshold = 0.16;
@@ -6240,9 +6357,9 @@
                     this.applyLipSyncMouthState(false);
                     this.lipSyncNextPulseAt = timestamp + pulseGapMs;
                 }
-                this.lipSyncFrame = requestAnimationFrame(tick);
+                scheduleTick();
             };
-            this.lipSyncFrame = requestAnimationFrame(tick);
+            scheduleTick();
             return true;
         }
 
@@ -6250,6 +6367,8 @@
             this._trackedVisemeTimeline = null;
             this._trackedViseme = 'closed';
             this._trackedVisemeVote = null;
+            this._lipSyncAnalyser = null;
+            cancelPacedFrame(this, '_lipSyncPacedCancel');
             if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
@@ -6270,12 +6389,14 @@
             if (this._renderingPaused) return;
             if (!this.isSpeaking) return;
             if (this.lipSyncFrame) return;
+            if (this._lipSyncPacedCancel) return;
             const nextDelay = this.speakingMouthOpen
                 ? 80 + Math.random() * 90
                 : 55 + Math.random() * 95;
             this.speakingMouthTimer = setTimeout(() => {
                 this.speakingMouthTimer = null;
                 if (!this.isSpeaking || this.lipSyncFrame) return;
+                if (this._lipSyncPacedCancel) return;
                 this.speakingMouthOpen = !this.speakingMouthOpen;
                 if (this.speakingMouthOpen) {
                     this.startSpeakingBounceAnimation();
@@ -6294,6 +6415,7 @@
             // 早退的那几次同样要保证槽是占着的。
             this.syncLayeredSpeechSlot();
             if (this.lipSyncFrame) return;
+            if (this._lipSyncPacedCancel) return;
             if (this.speakingMouthTimer) return;
             // stopLipSync closes the previous utterance; fallback speech starts a new vowel.
             if (this._trackedPlayback?.data.mouth_renderer === 'viseme_v1') {
@@ -6500,6 +6622,9 @@
         show() {
             this.settleReviewedHiddenTime();
             this._reviewedHidden = false;
+            // show() makes the container visible and restarts the loops itself,
+            // so nothing is left deferred from a resume blocked by visibility.
+            this._resumeDeferredForVisibility = false;
             this.thawReviewedBodyClock();
             this.ensureContainer();
             this.container.classList.remove('hidden');
@@ -6612,6 +6737,11 @@
             this.layeredImages = new Map();
             this.layeredToggleVisibility = new Map();
             this.layeredLayerById = new Map();
+            // 释放分层画布的后备存储（最长边可达 1024），避免 dispose 后仍占内存
+            if (this.canvasElement) {
+                this.canvasElement.width = 0;
+                this.canvasElement.height = 0;
+            }
             if (this.image) {
                 if (this.image.removeAttribute) this.image.removeAttribute('src');
             }

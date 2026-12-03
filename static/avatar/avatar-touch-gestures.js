@@ -126,6 +126,15 @@
         const canvas = manager.renderer.domElement;
         const THREE = global.THREE;
         let pinch = null;
+        // P2-5：pointermove 高频路径复用同一组数学对象，避免每次分配 Raycaster/Vector2/Vector3。
+        // 画布矩形不做跨事件缓存：捏合途中画布可能变成 0×0（过渡/换窗），此时必须重新读取才能
+        // 判定"投不到平面"，缓存旧矩形会让未接管宿主时的捏合错误地继续移动模型。
+        const raycaster = new THREE.Raycaster();
+        const ndcPoint = new THREE.Vector2();
+        const planeHitPoint = new THREE.Vector3();
+        const worldDirection = new THREE.Vector3();
+        const worldPosition = new THREE.Vector3();
+        const pinchPlane = new THREE.Plane();
         function clearDrag() {
             interaction.isDragging = false;
             interaction.dragMode = null;
@@ -134,14 +143,14 @@
         function planePoint(point, plane) {
             const rect = canvas.getBoundingClientRect();
             if (!(rect.width > 0 && rect.height > 0)) return null;
-            const raycaster = new THREE.Raycaster();
-            raycaster.setFromCamera(new THREE.Vector2(
+            ndcPoint.set(
                 (point.clientX - rect.left) / rect.width * 2 - 1,
                 1 - (point.clientY - rect.top) / rect.height * 2
-            ), manager.camera);
-            return raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+            );
+            raycaster.setFromCamera(ndcPoint, manager.camera);
+            return raycaster.ray.intersectPlane(plane, planeHitPoint);
         }
-        return install(canvas, {
+        const handle = install(canvas, {
             enabled,
             hitTest: event => interaction._hitTestModel(event.clientX, event.clientY),
             begin(points, gesture) {
@@ -164,11 +173,17 @@
                 } else {
                     clearDrag();
                     model.updateWorldMatrix(true, false);
-                    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
-                        manager.camera.getWorldDirection(new THREE.Vector3()), model.getWorldPosition(new THREE.Vector3())
+                    const plane = pinchPlane.setFromNormalAndCoplanarPoint(
+                        manager.camera.getWorldDirection(worldDirection), model.getWorldPosition(worldPosition)
                     );
                     const point = planePoint(midpoint(points), plane);
-                    if (point) pinch = { model, plane, local: model.worldToLocal(point), scale: model.scale.x };
+                    if (point) {
+                        // planePoint 复用共享向量，pinch.local 必须独立保存，否则下一次
+                        // move 里的投射会把它覆写，位置会算到错误的地方。
+                        const localPoint = point.clone();
+                        model.worldToLocal(localPoint);
+                        pinch = { model, plane, local: localPoint, scale: model.scale.x };
+                    }
                 }
                 if (interaction._snapCancelFrame) {
                     interaction._snapCancelFrame();
@@ -219,6 +234,12 @@
                 }
             }
         });
+        return {
+            get active() { return handle.active; },
+            dispose() {
+                handle.dispose();
+            }
+        };
     }
 
     global.NekoModelTouchGestures = Object.freeze({ install, installThree, midpoint });

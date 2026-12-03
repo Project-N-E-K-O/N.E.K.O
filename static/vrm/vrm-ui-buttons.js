@@ -25,6 +25,37 @@ function isYuiGuideFloatingToolbarSuppressed() {
     );
 }
 
+// 锁图标的基准尺寸（px），与下面的 baseLockIconSize 保持一致
+const VRM_LOCK_ICON_BASE_SIZE = 32;
+
+// 每帧写入样式前先做脏检查：值没变就不碰 style，避免无意义的样式失效
+function setStyleIfChanged(element, property, value) {
+    if (!element || element.style[property] === value) return;
+    element.style[property] = value;
+}
+
+// 锁图标的位置只由自身的 left/top（基准尺寸 32px）与 transform: scale() 决定，
+// 直接算出外接矩形，省掉每帧 getBoundingClientRect() 引发的强制布局。
+function scaledAvatarLockRect(lockIcon, baseSize, scale) {
+    const left = parseFloat(lockIcon.style.left);
+    const top = parseFloat(lockIcon.style.top);
+    if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+    const half = baseSize / 2;
+    const halfScaled = half * scale;
+    const centerX = left + half;
+    const centerY = top + half;
+    return {
+        left: centerX - halfScaled,
+        top: centerY - halfScaled,
+        right: centerX + halfScaled,
+        bottom: centerY + halfScaled,
+        width: halfScaled * 2,
+        height: halfScaled * 2,
+        x: centerX - halfScaled,
+        y: centerY - halfScaled
+    };
+}
+
 /**
  * 设置浮动按钮系统（VRM 特定）
  */
@@ -540,6 +571,25 @@ VRMManager.prototype._startUIUpdateLoop = function() {
     const baseGap = 12;
     let lastMobileUpdate = 0;
     const MOBILE_UPDATE_INTERVAL = 100;
+    // 屏幕包围盒每次都要对一个全场景 Box3 遍历 + 十来个 Vector3 分配，而这里只拿它做
+    // 0.15 插值的跟随目标与按钮缩放：80ms 的滞后看不出来，逐帧重算纯属白烧。
+    // 命中测试等需要"此刻精确"的调用方仍直接走 getModelScreenBounds()。
+    const BOUNDS_REFRESH_MS = 80;
+    let cachedBounds = null;
+    let cachedBoundsAt = 0;
+    let cachedBoundsModel = null;
+    const readModelBounds = (manager) => {
+        const nowTs = performance.now();
+        if (cachedBoundsModel !== manager.currentModel
+                || nowTs - cachedBoundsAt >= BOUNDS_REFRESH_MS) {
+            cachedBoundsModel = manager.currentModel;
+            cachedBoundsAt = nowTs;
+            cachedBounds = typeof manager.getModelScreenBounds === 'function'
+                ? manager.getModelScreenBounds()
+                : null;
+        }
+        return cachedBounds;
+    };
 
     // 定时器驱动模式下本循环也改走定时器、周期跟随渲染 tick（活动态=配置帧率、空闲=地板 30）：
     // 不排 rAF，Blink 主帧调度才能随渲染循环一起降下来；否则本循环单独就能把
@@ -596,9 +646,7 @@ VRMManager.prototype._startUIUpdateLoop = function() {
             const canvasWidth = canvasRect.width;
             const canvasHeight = canvasRect.height;
             const isMobile = window.isMobileWidth && window.isMobileWidth();
-            const modelBounds = typeof this.getModelScreenBounds === 'function'
-                ? this.getModelScreenBounds()
-                : null;
+            const modelBounds = readModelBounds(this);
             if (!modelBounds) {
                 if (!isMobile) {
                     if (buttonsContainer) {
@@ -661,19 +709,19 @@ VRMManager.prototype._startUIUpdateLoop = function() {
 
             if (buttonsContainer) {
                 if (isMobile) {
-                    buttonsContainer.style.transformOrigin = 'right bottom';
+                    setStyleIfChanged(buttonsContainer, 'transformOrigin', 'right bottom');
                     const suppressed = isYuiGuideFloatingToolbarSuppressed();
                     buttonsContainer.style.visibility = suppressed ? 'hidden' : 'visible';
                     buttonsContainer.style.opacity = suppressed ? '0' : '1';
                     buttonsContainer.style.display = suppressed || (this.interaction && this.interaction.checkLocked && this.interaction.checkLocked()) ? 'none' : 'flex';
                     if (lockIcon && !this._isInReturnState) {
                         const shouldShowLock = !!(this._shouldShowVrmLockIcon && this._shouldShowVrmLockIcon());
-                        lockIcon.style.display = shouldShowLock ? 'block' : 'none';
-                        lockIcon.style.visibility = shouldShowLock ? 'visible' : 'hidden';
-                        lockIcon.style.opacity = shouldShowLock ? '' : '0';
+                        setStyleIfChanged(lockIcon, 'display', shouldShowLock ? 'block' : 'none');
+                        setStyleIfChanged(lockIcon, 'visibility', shouldShowLock ? 'visible' : 'hidden');
+                        setStyleIfChanged(lockIcon, 'opacity', shouldShowLock ? '' : '0');
                     }
                 } else {
-                    buttonsContainer.style.transformOrigin = 'left top';
+                    setStyleIfChanged(buttonsContainer, 'transformOrigin', 'left top');
                     const screenWidth = window.innerWidth;
                     const screenHeight = window.innerHeight;
                     const targetX = canvasRect.left + visibleRight * 0.8 + visibleLeft * 0.2;
@@ -713,16 +761,16 @@ VRMManager.prototype._startUIUpdateLoop = function() {
                         !this._snapUIPosition;
                     const shouldShowButtons = !isYuiGuideFloatingToolbarSuppressed() && isUiPositionReady &&
                         (inTutorial || (!isLocked && (this._vrmUiNearModel || hoveringButtons || hasOpenOverlay)));
-                    buttonsContainer.style.display = shouldShowButtons ? 'flex' : 'none';
-                    buttonsContainer.style.visibility = shouldShowButtons ? 'visible' : 'hidden';
-                    buttonsContainer.style.opacity = shouldShowButtons ? '1' : '0';
+                    setStyleIfChanged(buttonsContainer, 'display', shouldShowButtons ? 'flex' : 'none');
+                    setStyleIfChanged(buttonsContainer, 'visibility', shouldShowButtons ? 'visible' : 'hidden');
+                    setStyleIfChanged(buttonsContainer, 'opacity', shouldShowButtons ? '1' : '0');
 
                     if (lockIcon && !this._isInReturnState) {
                         const lockTargetX = canvasRect.left + visibleRight * 0.7 + visibleLeft * 0.3;
                         const lockTargetY = canvasRect.top + visibleTop * 0.3 + visibleBottom * 0.7;
 
-                        lockIcon.style.transformOrigin = 'center center';
-                        lockIcon.style.transform = `scale(${scale})`;
+                        setStyleIfChanged(lockIcon, 'transformOrigin', 'center center');
+                        setStyleIfChanged(lockIcon, 'transform', `scale(${scale})`);
 
                         const baseLockIconSize = 32;
                         const actualLockIconSize = baseLockIconSize * scale;
@@ -751,9 +799,9 @@ VRMManager.prototype._startUIUpdateLoop = function() {
                         const shouldShowLock = (this._shouldShowVrmLockIcon && this._shouldShowVrmLockIcon()) &&
                             Number.isFinite(parseFloat(lockIcon.style.left)) &&
                             Number.isFinite(parseFloat(lockIcon.style.top));
-                        lockIcon.style.display = shouldShowLock ? 'block' : 'none';
-                        lockIcon.style.visibility = shouldShowLock ? 'visible' : 'hidden';
-                        lockIcon.style.opacity = shouldShowLock ? '' : '0';
+                        setStyleIfChanged(lockIcon, 'display', shouldShowLock ? 'block' : 'none');
+                        setStyleIfChanged(lockIcon, 'visibility', shouldShowLock ? 'visible' : 'hidden');
+                        setStyleIfChanged(lockIcon, 'opacity', shouldShowLock ? '' : '0');
 
                     }
                 }
@@ -761,9 +809,10 @@ VRMManager.prototype._startUIUpdateLoop = function() {
                     const isLockVisible = !this._isInReturnState &&
                         lockIcon.style.display !== 'none' && lockIcon.style.visibility !== 'hidden';
                     if (isLockVisible) {
-                        const lockRect = lockIcon.getBoundingClientRect();
+                        // 位置由自身 left/top 与 transform 决定，自算矩形可省掉每帧一次强制布局
+                        const lockRect = scaledAvatarLockRect(lockIcon, VRM_LOCK_ICON_BASE_SIZE, scale);
                         const popupUi = window.AvatarPopupUI || null;
-                        const isLockOverlapped = popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
+                        const isLockOverlapped = !!lockRect && popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
                             ? popupUi.isRectOverlappedByVisibleOverlay(lockRect, 'vrm')
                             : Array.from(document.querySelectorAll('[id^="vrm-popup-"], [data-neko-sidepanel-owner^="vrm-popup-"]')).some(element => {
                                 const style = window.getComputedStyle(element);
@@ -778,15 +827,15 @@ VRMManager.prototype._startUIUpdateLoop = function() {
                         // 与角色形象半透明状态完全同步：容器淡化(opacity<1)时锁图标镜像同一透明度
                         const vrmFadeContainer = document.getElementById('vrm-container');
                         const vrmFadeOpacity = vrmFadeContainer ? parseFloat(vrmFadeContainer.style.opacity) : NaN;
-                        lockIcon.style.opacity = (Number.isFinite(vrmFadeOpacity) && vrmFadeOpacity < 1)
+                        setStyleIfChanged(lockIcon, 'opacity', (Number.isFinite(vrmFadeOpacity) && vrmFadeOpacity < 1)
                             ? String(vrmFadeOpacity)
-                            : (isLockOverlapped ? '0.3' : '');
-                        lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';
+                            : (isLockOverlapped ? '0.3' : ''));
+                        setStyleIfChanged(lockIcon, 'pointerEvents', isLockOverlapped ? 'none' : 'auto');
                     } else {
-                        lockIcon.style.pointerEvents = 'none';
+                        setStyleIfChanged(lockIcon, 'pointerEvents', 'none');
                     }
                 }
-                buttonsContainer.style.transform = `scale(${scale})`;
+                setStyleIfChanged(buttonsContainer, 'transform', `scale(${scale})`);
             }
         } catch (error) {
             if (window.DEBUG_MODE) console.debug('[VRM UI] 更新循环单帧异常:', error);

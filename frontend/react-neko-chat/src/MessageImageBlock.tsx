@@ -33,10 +33,18 @@ export default function MessageImageBlock({
   const [failed, setFailed] = useState(false);
   const [showingFallback, setShowingFallback] = useState(false);
   const download = useRef<AbortController | null>(null);
+  const pendingRevokes = useRef(new Map<number, string>());
 
   useLayoutEffect(() => () => {
     download.current?.abort();
     download.current = null;
+    // The 30 s grace timer must not outlive the component that owns the blob
+    // URL; clear it and release any URL it was still holding.
+    for (const [timer, objectUrl] of pendingRevokes.current) {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(objectUrl);
+    }
+    pendingRevokes.current.clear();
   }, []);
 
   async function saveImage() {
@@ -78,7 +86,11 @@ export default function MessageImageBlock({
         }
       } finally {
         // Allow the browser to consume the URL before releasing its backing data.
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+        const timer = window.setTimeout(() => {
+          pendingRevokes.current.delete(timer);
+          URL.revokeObjectURL(objectUrl);
+        }, 30_000);
+        pendingRevokes.current.set(timer, objectUrl);
       }
     } catch {
       if (download.current === controller) setFailed(true);

@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { i18n } from './i18n';
 import MessageBlockView, { isGuideMessage } from './MessageBlockView';
 import MessageReactions from './MessageReactions';
@@ -7,6 +7,7 @@ import TopicHintBubble, { isTopicHintMessage } from './TopicHintBubble';
 import {
   type ChatMessage,
   type MessageAction,
+  type MessageBlock,
 } from './message-schema';
 
 type MessageBubbleProps = {
@@ -47,13 +48,58 @@ function getAvatarClassName(message: ChatMessage) {
   });
 }
 
-export default function MessageBubble({
+// Prefer a stable business id over the array index so React can keep block
+// state (e.g. a downloaded image or an in-flight card) attached to the same
+// block while a message is re-rendered during streaming.
+function getBlockKey(messageId: string, block: MessageBlock, index: number): string {
+  switch (block.type) {
+    case 'image':
+      return `${messageId}:image:${block.url}`;
+    case 'link':
+      return `${messageId}:link:${block.url}`;
+    case 'html_card':
+      return `${messageId}:html_card:${block.cardId}`;
+    case 'buttons':
+      return `${messageId}:buttons:${block.buttons[0]?.id ?? index}`;
+    case 'music_recommendation':
+      return `${messageId}:music_recommendation:${block.recommendationId}`;
+    case 'proactive_recommendation':
+      return `${messageId}:proactive_recommendation:${block.recommendationId}`;
+    case 'nekopower_ask':
+      return `${messageId}:nekopower_ask:${block.taskId}:${block.questionId}`;
+    case 'audio_message':
+      return `${messageId}:audio_message:${block.audioUrl ?? index}`;
+    case 'text':
+    case 'status':
+    case 'topic-hint':
+      return `${messageId}:${block.type}:${index}`;
+    default:
+      return `${messageId}:${(block as { type: string }).type}:${index}`;
+  }
+}
+
+// A business id is not guaranteed to be unique inside one message (two images
+// with the same url, two cards with the same cardId...). Two blocks sharing a
+// key make React drop one of them and remount the other, so disambiguate the
+// repeats while keeping the id-based key as the common case.
+function getBlockKeys(messageId: string, blocks: MessageBlock[]): string[] {
+  const seen = new Map<string, number>();
+  return blocks.map((block, index) => {
+    const base = getBlockKey(messageId, block, index);
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base}#${count}`;
+  });
+}
+
+function MessageBubble({
   message,
   isGroupedWithPrevious = false,
   failedStatusLabel = i18n('chat.messageFailed', 'Failed'),
   onAction,
   exposure,
 }: MessageBubbleProps) {
+  const blockKeys = getBlockKeys(message.id, message.blocks);
   const bubbleClassName = getBubbleClassName(message);
   const rowClassName = getRowClassName(message);
   const showAvatar = message.role !== 'system' && !isGroupedWithPrevious;
@@ -85,7 +131,7 @@ export default function MessageBubble({
           <div className="system-chip-content">
             {message.blocks.map((block, index) => (
               <MessageBlockView
-                key={`${message.id}-${block.type}-${index}`}
+                key={blockKeys[index]}
                 block={block}
                 message={message}
                 onAction={onAction}
@@ -129,7 +175,7 @@ export default function MessageBubble({
         <div className={bubbleClassName}>
           {message.blocks.map((block, index) => (
             <MessageBlockView
-              key={`${message.id}-${block.type}-${index}`}
+              key={blockKeys[index]}
               block={block}
               message={message}
               isStreaming={streaming}
@@ -158,3 +204,5 @@ export default function MessageBubble({
     </article>
   );
 }
+
+export default memo(MessageBubble);

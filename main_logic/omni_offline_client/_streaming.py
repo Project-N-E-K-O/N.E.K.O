@@ -19,6 +19,40 @@ from typing import Sequence
 
 from utils.image_history import image_count, replace_history_text
 
+# 长度守卫的 token 估算余量：BPE 合并会跨 chunk 边界改变计数，增量估算与实际
+# 整段计数通常只差几个 token；留 32 个 token 的余量后，估算一旦进入余量窗口
+# 就换成整段精确计数，于是"是否越界"的判定点不会因为估算误差而漂移。
+_GUARD_TOKEN_SLACK = 32
+
+
+def _guard_token_length(
+    prev_est: "int | None",
+    prev_exact: bool,
+    base_text: str,
+    chunk_text: str,
+    full_text: str,
+    limit: int,
+) -> "tuple[int, bool]":
+    """Token count for the streaming length guard: incremental per chunk, exact once near the budget.
+
+    ``prev_est``/``prev_exact`` are the previous return values (``None`` means the
+    whole-segment count has not been computed yet). Returns
+    ``(estimated token count, whole-segment exact count done)``: a full BPE count
+    grows quadratically with the reply length, so per-chunk counting only counts the
+    new fragment, and the few-token bias from cross-chunk merges is absorbed by the
+    slack window.
+    """
+    if prev_est is None:
+        est = count_tokens(base_text)
+    else:
+        est = prev_est
+    est += count_tokens(chunk_text)
+    exact = prev_exact
+    if not exact and est + _GUARD_TOKEN_SLACK >= limit:
+        est = count_tokens(full_text)
+        exact = True
+    return est, exact
+
 from main_logic.agent_event_bus import conversation_reply_observation
 from main_logic.proactive_delivery import (
     TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES,
@@ -1386,6 +1420,10 @@ class _StreamingMixin:
         retry_delays = [1, 2]
         assistant_message = ""        # Only final unpersisted text segment (final-segment).
         assistant_message_total = ""  # Whole-turn accumulation (including pre-tool); whole-turn decisions use this.
+        # 长度守卫用增量估算，避免每个 chunk 都 count_tokens(整段)（BPE 会随回复长度
+        # 二次增长）。None = 还没算过整段（第一次遇到守卫 chunk 时补算 pre-tool 部分）。
+        assistant_message_tokens_est: int | None = None
+        assistant_message_tokens_exact = False
         status_reported = False
         guard_exhausted = False
         # The task itself was cancelled (close(), a torn-down transcript
@@ -1503,6 +1541,8 @@ class _StreamingMixin:
                 try:
                     assistant_message = ""
                     assistant_message_total = ""
+                    assistant_message_tokens_est = None
+                    assistant_message_tokens_exact = False
                     guard_attempt = 0
                     # Telemetry: TTFT (time to first token), measured from here to first chunk arrival,
                     # a key signal for "too slow" D1 churn. Record once (first attempt,
@@ -1518,6 +1558,8 @@ class _StreamingMixin:
                             tail.discard_attempt()
                         assistant_message = ""           # Final unpersisted text segment only, used for final AIMessage append.
                         assistant_message_total = ""     # Whole-turn accumulation for _check_repetition / length guard.
+                        assistant_message_tokens_est = None
+                        assistant_message_tokens_exact = False
                         is_first_chunk = True
                         pipe_count = 0  # Fence: count occurrences of | characters.
                         fence_triggered = False  # Whether the fence triggered.
@@ -2004,7 +2046,15 @@ class _StreamingMixin:
                                         # Trim this chunk before on_text_delta; otherwise UI/TTS receive the over-budget
                                         # tail first, while history saves only truncated text.
                                         candidate_total = assistant_message_total + truncated_content
-                                        current_length = count_tokens(candidate_total)
+                                        assistant_message_tokens_est, assistant_message_tokens_exact = _guard_token_length(
+                                            assistant_message_tokens_est,
+                                            assistant_message_tokens_exact,
+                                            assistant_message_total,
+                                            truncated_content,
+                                            candidate_total,
+                                            self.max_response_length,
+                                        )
+                                        current_length = assistant_message_tokens_est
                                         if current_length > self.max_response_length:
                                             if summary_mode_enabled:
                                                 # Summary path: long but readable → no abort or inline truncation.
@@ -2583,6 +2633,8 @@ class _StreamingMixin:
                             )
                         assistant_message = ""
                         assistant_message_total = ""
+                        assistant_message_tokens_est = None
+                        assistant_message_tokens_exact = False
                         await asyncio.sleep(wait_time)
                         continue
                     else:

@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from plugin.core.state import state
@@ -306,17 +306,29 @@ def _legacy_static_panel_enabled(plugin_meta: Mapping[str, object]) -> bool:
     return _to_bool(plugin_ui.get("expose_legacy_static_panel"), default=True)
 
 
-def _static_ui_action_target(plugin_id: str, plugin_meta: Mapping[str, object]) -> str | None:
+def _static_ui_action_target(
+    plugin_id: str,
+    plugin_meta: Mapping[str, object],
+    *,
+    manifest_surfaces: Sequence[Mapping[str, object]] | None = None,
+) -> str | None:
     static_ui_config = _get_static_ui_config_from_meta(plugin_meta)
     if static_ui_config is not None:
         static_dir = _resolve_static_dir(static_ui_config)
         if static_dir is not None and (static_dir / "index.html").exists():
             return f"/plugin/{plugin_id}/ui/"
 
+    # 调用方（插件列表）已经把 manifest surfaces 建过一次，直接复用；
+    # 否则每次都要重新解析 manifest、逐个 stat surface 入口。
+    surfaces_for_scan = (
+        manifest_surfaces
+        if manifest_surfaces is not None
+        else _build_manifest_surfaces(plugin_id, plugin_meta)
+    )
     static_surface = next(
         (
             surface
-            for surface in _build_manifest_surfaces(plugin_id, plugin_meta)
+            for surface in surfaces_for_scan
             if surface.get("mode") == "static"
             and surface.get("kind") == "panel"
             and surface.get("available") is not False
@@ -336,8 +348,14 @@ def _build_surfaces_sync(
     plugin_meta: Mapping[str, object],
     *,
     locale: str | None = None,
+    manifest_surfaces: Sequence[Mapping[str, object]] | None = None,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    surfaces = _build_manifest_surfaces(plugin_id, plugin_meta, locale=locale)
+    # 下面会 pop 掉每个 surface 的 _warnings，所以传入的共享列表必须逐条浅拷贝。
+    surfaces = (
+        [dict(surface) for surface in manifest_surfaces]
+        if manifest_surfaces is not None
+        else _build_manifest_surfaces(plugin_id, plugin_meta, locale=locale)
+    )
     warnings = normalize_warnings(plugin_meta.get("plugin_ui", {}).get("warnings") if isinstance(plugin_meta.get("plugin_ui"), Mapping) else None)
     for surface in surfaces:
         surface_warnings = surface.pop("_warnings", None)
@@ -1232,8 +1250,13 @@ def _add_surface_route_actions(
     *,
     plugin_id: str,
     plugin_meta: Mapping[str, object],
+    manifest_surfaces: Sequence[Mapping[str, object]] | None = None,
 ) -> None:
-    surfaces, _warnings = _build_surfaces_sync(plugin_id, plugin_meta)
+    surfaces, _warnings = _build_surfaces_sync(
+        plugin_id,
+        plugin_meta,
+        manifest_surfaces=manifest_surfaces,
+    )
     # ``auto`` is accepted as a manifest placeholder, but the frontend has no
     # renderer for it yet. Do not expose an Open Panel action that would only
     # route the user back to Basic Info.
@@ -1350,8 +1373,16 @@ def _build_plugin_list_actions_from_meta(
             actions.append(normalized)
             seen_ids.add(action_id)
 
+    # manifest surfaces 是这次派生里最贵的一步（解析 manifest + 逐个 stat 入口），
+    # 只建一次，open_ui 与面路由两处共用。
+    manifest_surfaces = _build_manifest_surfaces(plugin_id, plugin_meta)
+
     if "open_ui" not in seen_ids:
-        target = _static_ui_action_target(plugin_id, plugin_meta)
+        target = _static_ui_action_target(
+            plugin_id,
+            plugin_meta,
+            manifest_surfaces=manifest_surfaces,
+        )
         if target is not None:
             actions.append({
                 "id": "open_ui",
@@ -1361,7 +1392,13 @@ def _build_plugin_list_actions_from_meta(
             })
             seen_ids.add("open_ui")
 
-    _add_surface_route_actions(actions, seen_ids, plugin_id=plugin_id, plugin_meta=plugin_meta)
+    _add_surface_route_actions(
+        actions,
+        seen_ids,
+        plugin_id=plugin_id,
+        plugin_meta=plugin_meta,
+        manifest_surfaces=manifest_surfaces,
+    )
 
     return actions
 

@@ -50,8 +50,11 @@ def _run_node_harness(script: str) -> subprocess.CompletedProcess[str]:
 def test_cat_mind_contract_script_loads_before_behavior_modules():
     index_source = _read(INDEX_TEMPLATE_PATH)
     chat_source = _read(CHAT_TEMPLATE_PATH)
-    script_tag = '<script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>'
-    debug_script_tag = '<script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>'
+    # 猫脑运行时是纯观察器（导出 window.nekoCatMind，消费者都在函数体内惰性读取），
+    # 因此两个标签都带 defer：不给首屏解析挡路，且 defer 脚本仍按文档顺序执行，
+    # 下面的先后顺序断言同时是执行顺序的保证。
+    script_tag = '<script defer src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>'
+    debug_script_tag = '<script defer src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>'
 
     assert script_tag in index_source
     assert script_tag in chat_source

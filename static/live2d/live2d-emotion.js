@@ -1168,6 +1168,7 @@ Live2DManager.prototype.smoothResetToInitialState = function(duration = 800) {
         let phase = 0;          // 0 = 采集含表情, 1 = 采集无表情 & 计算 delta, 2 = 淡出
         const valuesA = [];     // Phase 0 采集的全参数值（按索引）
         const deltaByIndex = {}; // { 参数索引: 差值 }
+        let deltaKeyList = [];  // Phase 1 算出的参数索引表，Phase 2 每帧复用
         const motionResidueAtPhase0 = new Set(); // Phase 0 时正在淡出的动作残留参数
         let startTime = 0;
 
@@ -1238,7 +1239,10 @@ Live2DManager.prototype.smoothResetToInitialState = function(duration = 800) {
                     } catch (e) {}
                 }
 
-                const deltaKeys = Object.keys(deltaByIndex);
+                // 键表只在相位 1 算一次：相位 2 每帧都要遍历同一批参数，
+                // 旧实现每帧重新 Object.keys + parseInt。
+                deltaKeyList = Object.keys(deltaByIndex).map(Number);
+                const deltaKeys = deltaKeyList;
                 console.log(`[smoothReset] 差分计算完成: ${deltaKeys.length} 个参数存在表情叠加量`);
 
                 if (deltaKeys.length === 0) {
@@ -1255,8 +1259,7 @@ Live2DManager.prototype.smoothResetToInitialState = function(duration = 800) {
                 phase = 2;
 
                 // 本帧加回全量 delta，保持视觉连续
-                for (const idx of deltaKeys) {
-                    const i = parseInt(idx);
+                for (const i of deltaKeys) {
                     if (live2dExpressionOwnsAmplitude(self, `param_${i}`, cm)) continue;
                     try {
                         const cur = cm.getParameterValueByIndex(i);
@@ -1277,8 +1280,7 @@ Live2DManager.prototype.smoothResetToInitialState = function(duration = 800) {
 
             const weight = 1 - eased; // 1 → 0
 
-            for (const idx of Object.keys(deltaByIndex)) {
-                const i = parseInt(idx);
+            for (const i of deltaKeyList) {
                 if (live2dExpressionOwnsAmplitude(self, `param_${i}`, cm)) continue;
                 try {
                     const cur = cm.getParameterValueByIndex(i);

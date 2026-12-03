@@ -41,7 +41,7 @@
     <script src="/static/frame-pacing.js?v={{ static_asset_version }}"></script>
     <!-- i18next 加载器（统一处理 CDN 加载和初始化） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
-    <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
+    <script defer src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/index.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/music_ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/storage-location.css?v={{ static_asset_version }}">
@@ -53,12 +53,18 @@
     <style>/* React chat adapter: hide old chat */
     #chat-container { display: none !important; visibility: hidden !important; }</style>
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
-    <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
+    <!-- 1.7MB 的聊天窗样式不该卡首屏：preload 抢先拿带宽，media="print" 让它不进入阻塞渲染路径，
+         onload 再翻回 all。link 本身（href + ?v={{ react_chat_asset_version }}）原样保留，
+        React 样式契约与版本查询参数语义不变。 -->
+    <link rel="preload" as="style" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
+    <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}" media="print" onload="this.media='all'">
+    <noscript><link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}"></noscript>
     <link rel="stylesheet" href="/static/css/minimized-chat-message.css?v={{ react_chat_asset_version }}">
     <link rel="stylesheet" href="/static/css/avatar-reaction-bubble.css?v={{ static_asset_version }}">
     <!-- 暗色模式样式 -->
     <link rel="stylesheet" href="/static/css/agent-plugin-views.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-appearance-material.css?v={{ static_asset_version }}" media="print" onload="this.media='all'"><noscript><link rel="stylesheet" href="/static/css/neko-appearance-material.css?v={{ static_asset_version }}"></noscript><script src="/static/js/host-appearance.js?v={{ static_asset_version }}" defer></script>
     <!-- 主题工坊（本体内置）：界面主题加载器。只读 /api/theme_studio/theme.json。 -->
     {% if theme_loader_css_version is defined %}<link rel="stylesheet" href="/static/theme-studio/loader/neko-theme-studio.css?v={{ theme_loader_css_version }}">
     <script src="/static/theme-studio/loader/neko-theme-studio.js?v={{ theme_loader_js_version }}" defer></script>{% endif %}
@@ -69,7 +75,7 @@
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <!-- APlayer 库（本地） -->
     <link rel="stylesheet" href="/static/libs/APlayer.min.css?v={{ static_asset_version }}">
-    <script src="/static/libs/APlayer.min.js?v={{ static_asset_version }}"></script>
+    <script defer src="/static/libs/APlayer.min.js?v={{ static_asset_version }}"></script>
 </head>
 
 <body class="subtitle-web-host"{% if initial_chat_surface_mode is defined and initial_chat_surface_mode %}
@@ -346,52 +352,52 @@
     <script src="/static/app/app-storage-location.js?v={{ static_asset_version }}"></script>
 
     <!-- Live2D SDK 核心库 -->
-    <script src="/static/libs/live2dcubismcore.min.js?v={{ static_asset_version }}"></script>
+    <script src="/static/libs/live2dcubismcore.min.js?v={{ static_asset_version }}" defer></script>
     <!-- Live2D Cubism JS Framework -->
-    <script src="/static/libs/live2d.min.js?v={{ static_asset_version }}"></script>
-    <script src="/static/libs/pixi.min.js?v={{ static_asset_version }}"></script>
-    <script src="/static/libs/index.min.js?v={{ static_asset_version }}"></script>
-    <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}"></script>
-    <script src="/static/live2d/live2d-core.js?v={{ static_asset_version }}"></script>
-    <script src="/static/live2d/live2d-emotion.js?v={{ static_asset_version }}"></script>
-    <script src="/static/live2d/live2d-model.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-multiscreen-drag-hint.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-touch-gestures.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-click-shake.js?v={{ static_asset_version }}"></script>
-    <script src="/static/live2d/live2d-interaction.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/desktop-capture-provider.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/collision-deformation.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/core.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-assets-and-question.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-playground.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-actions-and-audio.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/edge-peek-controller.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/methods-setup.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/methods-buttons.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/methods-return.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app-social-ui.js?v={{ static_asset_version }}"></script>
-    <script src="/static/social-hub.js?v={{ static_asset_version }}"></script>
-    <script src="/static/forge-drop-tokens.js?v={{ static_asset_version }}"></script>
-    <script src="/static/forge-drop-overlay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/forge-avatar-reaction.js?v={{ static_asset_version }}"></script>
-    <script src="/static/live2d/live2d-ui-buttons.js?v={{ static_asset_version }}"></script>
-    <script src="/static/pngtuber-core.js?v={{ static_asset_version }}"></script>
-    <script src="/static/neko-tooltip.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
-    <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-drag.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/seven-day-state.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/avatar-floating-boot-predictor.js?v={{ static_asset_version }}"></script>
-    <script src="/static/live2d/live2d-init.js?v={{ static_asset_version }}"></script>
+    <script src="/static/libs/live2d.min.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/libs/pixi.min.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/libs/index.min.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/live2d/live2d-core.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/live2d/live2d-emotion.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/live2d/live2d-model.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-multiscreen-drag-hint.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-touch-gestures.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-click-shake.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/live2d/live2d-interaction.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/desktop-capture-provider.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/collision-deformation.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/core.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-assets-and-question.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-playground.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-actions-and-audio.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/edge-peek-controller.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/methods-setup.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/methods-buttons.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/methods-return.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app-social-ui.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/social-hub.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/forge-drop-tokens.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/forge-drop-overlay.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/forge-avatar-reaction.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/live2d/live2d-ui-buttons.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/pngtuber-core.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/neko-tooltip.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/common-ui-hud.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-drag.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/seven-day-state.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/avatar-floating-boot-predictor.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/live2d/live2d-init.js?v={{ static_asset_version }}" defer></script>
 
     <!-- Three.js 核心库和importmap（用于ES6模块导入）-->
     <script type="importmap">
@@ -407,193 +413,228 @@
         }
     }
     </script>
-    <!-- 将 THREE 挂载到 window 对象，以便非模块脚本可以使用 -->
+    <!-- 将 THREE 挂载到 window 对象，以便非模块脚本可以使用。
+         只有 3D 模型（VRM/MMD/3D 预设）才需要这 2 MB 内核；Live2D 与 PNGTuber
+         页面按需加载，避免首屏与 Live2D 渲染争带宽。 -->
     <script type="module">
-        import * as THREE from 'three';
-        window.THREE = THREE;
-        console.log('[Three.js] ES 模块已加载 (主页)');
-        // 发送自定义事件，通知其他脚本 THREE 已就绪
-        window.dispatchEvent(new CustomEvent('three-ready'));
+        (function () {
+            const THREE_MODEL_TYPES = ['live3d', 'vrm', 'mmd'];
+            let threePromise = null;
+
+            function needsThreeModule() {
+                const modelType = String(window.lanlan_config?.model_type || '').toLowerCase();
+                if (THREE_MODEL_TYPES.includes(modelType)) return true;
+                return Boolean(window.vrmModel || window.mmdModel);
+            }
+
+            function loadThreeModule() {
+                if (window.THREE) return Promise.resolve(window.THREE);
+                if (threePromise) return threePromise;
+                threePromise = import('three').then((module) => {
+                    window.THREE = module;
+                    console.log('[Three.js] ES 模块已加载 (主页)');
+                    // 发送自定义事件，通知其他脚本 THREE 已就绪
+                    window.dispatchEvent(new CustomEvent('three-ready'));
+                    return module;
+                }).catch((error) => {
+                    threePromise = null;
+                    console.error('[Three.js] 加载失败:', error);
+                    throw error;
+                });
+                return threePromise;
+            }
+
+            function loadThreeIfNeeded() {
+                if (needsThreeModule()) loadThreeModule();
+            }
+
+            window.__nekoLoadThreeModule = loadThreeModule;
+            window.__nekoNeedsThreeModule = needsThreeModule;
+
+            // 页面配置可能在模块脚本之后才返回，所以先看当前值，等配置落地再决定。
+            loadThreeIfNeeded();
+            window.addEventListener('neko-three-needed', loadThreeIfNeeded, { once: true });
+        })();
     </script>
 
     <script type="module" src="/static/js/APlayer/main.js?v={{ static_asset_version }}"></script>
-    <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-recommendations.js?v={{ static_asset_version }}"></script>
+    <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-recommendations.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/feedback-upgrade-notice.js?v={{ static_asset_version }}" defer></script>
-    <script src="/static/jukebox/jukebox-loader.js?v={{ static_asset_version }}"></script>
-    <script src="/static/js/index.js?v={{ static_asset_version }}"></script>
-    <script src="/static/common_ui.js?v={{ static_asset_version }}"></script>
-    <script src="/static/vrm/vrm-init.js?v={{ static_asset_version }}"></script>
-    <script src="/static/mmd/mmd-init.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-portrait.js?v={{ static_asset_version }}"></script>
-    <script src="/static/achievement_manager.js?v={{ static_asset_version }}"></script>
-    <script src="/static/js/agent_ui_v2.js?v={{ static_asset_version }}"></script>
-    <script src="/static/ogg-opus-decoder-wrapper.js?v={{ static_asset_version }}"></script>
+    <script src="/static/jukebox/jukebox-loader.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/js/index.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/common_ui.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/vrm/vrm-init.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/mmd/mmd-init.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-portrait.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/achievement_manager.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/js/agent_ui_v2.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/ogg-opus-decoder-wrapper.js?v={{ static_asset_version }}" defer></script>
 
     <!-- app 解构模块 -->
-    <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-state.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-desktop-window-sensing.js?v={{ static_asset_version }}"></script>
+    <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-state.js?v={{ static_asset_version }}" defer></script>
+    <script defer src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>
+    <script defer src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-desktop-window-sensing.js?v={{ static_asset_version }}" defer></script>
     <!-- Apply shared physics before evaluating optional edge presentations. -->
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/bootstrap-goodbye-and-toasts.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/model-display.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/return-transitions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/return-window-drag.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/surface-floating-controls.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/wrapup-final-guards.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-text-utils.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-avatar-image.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-avatar-state.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-avatar-editor.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-avatar.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-adapter.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-reply-tail.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-audio-playback.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-widget-interaction.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-spatial-audio.js?v={{ static_asset_version }}"></script>
-    <script src="/static/js/microphone-input.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-ui/bootstrap-goodbye-and-toasts.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-ui/model-display.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-ui/return-transitions.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-ui/return-window-drag.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-ui/surface-floating-controls.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-ui/wrapup-final-guards.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat-text-utils.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat-avatar-image.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat-avatar-state.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat-avatar-editor.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat-avatar.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat-adapter.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-reply-tail.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-audio-playback.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-widget-interaction.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-spatial-audio.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/js/microphone-input.js?v={{ static_asset_version }}" defer></script>
     <link rel="stylesheet" href="/static/css/voice-session-readiness.css?v={{ static_asset_version }}">
-    <script src="/static/app/app-voice-readiness.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-audio-capture.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-capture-mask.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-screen.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-activity-signal.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-crop.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/guide-helpers.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/scoped-resources.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/bridge-command-bus.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/target-geometry-registry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/chat-window-adapter.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/command-registry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/script-normalizer.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/timeline-engine.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/composer-voice-sync.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/cross-window-broadcast-and-bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-message-relay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-overlay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-targets.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/listeners-and-api.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-reaction-bubble.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-plugin-views.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-websocket.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-voice-readiness.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-audio-capture.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-capture-mask.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-screen.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-activity-signal.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-crop.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/guide-helpers.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/scoped-resources.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/bridge-command-bus.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/target-geometry-registry.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/chat-window-adapter.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/command-registry.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/script-normalizer.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/timeline-engine.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-interpage/composer-voice-sync.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-interpage/cross-window-broadcast-and-bridge.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-interpage/guide-message-relay.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-interpage/guide-overlay.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-interpage/guide-targets.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-interpage/listeners-and-api.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-proactive.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-settings.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-reaction-bubble.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-plugin-views.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-agent.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-character.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-websocket.js?v={{ static_asset_version }}" defer></script>
     <!-- 串门（docs/design/visit-infrastructure.md §5 PR-13）：已播进度回报、估时口型、设置分组；chat.html 不加载 -->
-    <script src="/static/visit/visit-pacer.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/text-mouth-driver.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/visit-settings.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/crop-geometry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/voice-relay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/parent-bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/display-relay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/vrm/motion/bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/vrm/motion/core.js?v={{ static_asset_version }}"></script>
-    <script src="/static/vrm/motion/player.js?v={{ static_asset_version }}"></script>
-    <script src="/static/vrm/motion/runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/social-embed.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-telemetry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-buttons.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-game-voice-control.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-drop-parser.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-drop-intake.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-autostart-provider.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/lifecycle-state-store.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/home-tutorial-runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-context-prompt.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-autostart-prompt.js?v={{ static_asset_version }}"></script>
-    <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app.js?v={{ static_asset_version }}"></script>
-    <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
-    <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/bootstrap-state-and-geometry.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/geometry-and-messages.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/minimize-and-idle-dock.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/visit/visit-pacer.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/visit/text-mouth-driver.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/visit/visit-settings.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/visit/crop-geometry.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/visit/voice-relay.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/visit/parent-bridge.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/visit/display-relay.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/vrm/motion/bridge.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/vrm/motion/core.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/vrm/motion/player.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/vrm/motion/runtime.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/social-embed.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-telemetry.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-buttons.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-game-voice-control.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-drop-parser.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-drop-intake.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-autostart-provider.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/lifecycle-state-store.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/home-tutorial-runtime.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-context-prompt.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-autostart-prompt.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/bootstrap-state-and-geometry.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/geometry-and-messages.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/minimize-and-idle-dock.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}" defer></script>
     <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->
-    <script src="/static/app/app-react-chat-window/visit-chat.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/visit/native-cat-bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/cat-scene.js?v={{ static_asset_version }}"></script>
-    <script src="/static/visit/cat-world.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/visit-persona-panel.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/resize-drag-and-api.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/visit-chat.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/visit/native-cat-bridge.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/visit/cat-scene.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/visit/cat-world.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/visit-persona-panel.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-react-chat-window/resize-drag-and-api.js?v={{ react_chat_asset_version }}" defer></script>
     <!-- 小剧场本体与选择页共用同一份消息和请求协议。 -->
-    <script src="/static/js/theater_transport.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-theater-runtime.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/js/theater_market.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-export.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat-sync.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/theater_transport.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-theater-runtime.js?v={{ react_chat_asset_version }}" defer></script>
+    <script src="/static/js/theater_market.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat-export.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-chat-sync.js?v={{ static_asset_version }}" defer></script>
     <!-- Static profile consent shares the local sync API, never browser credentials. -->
-    <script src="/static/app/app-character-profile-sync.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-character-profile-sync.js?v={{ static_asset_version }}" defer></script>
 
-    <script src="/static/subtitle/subtitle.js?v={{ static_asset_version }}"></script>
+    <script src="/static/subtitle/subtitle.js?v={{ static_asset_version }}" defer></script>
 
     <link rel="stylesheet" href="/static/css/touch-config.css?v={{ static_asset_version }}">
-    <script src="/static/touch-config.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day1-home-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day2-screen-voice-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day3-interaction-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day4-companion-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day5-personalization-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day6-agent-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/days/day7-graduation-guide.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/steps.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/avatar/yui-standin.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/visual/overlay-renderer.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/overlay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/page-handoff.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-performance-stage.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/avatar/yui-stage.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/wakeup.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/interaction-takeover.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/avatar/standin-controller.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/visual/spotlight-controller.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/visual/ghost-cursor-controller.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/visual/petal-transition-controller.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/visual/highlight-controller.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/visual/controllers.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/visual/resistance-controllers.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/operation-registry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/settings-tour-flow.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/scene-orchestrator.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/foundation.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/voice-queue.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/emotion-bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/cursor-anchor-store.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/director-core.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/avatar-rounds.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/page-flows.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/chat-performance.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/lifecycle.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/director/bootstrap.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/skip-controller.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/avatar/reload-controller.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/core/round-prelude-controller.js?v={{ static_asset_version }}"></script>
+    <script src="/static/touch-config.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/days/day1-home-guide.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/days/day2-screen-voice-guide.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/days/day3-interaction-guide.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/days/day4-companion-guide.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/days/day5-personalization-guide.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/days/day6-agent-guide.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/days/day7-graduation-guide.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/steps.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/avatar/yui-standin.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/visual/overlay-renderer.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/overlay.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/page-handoff.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/avatar/avatar-performance-stage.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/avatar/yui-stage.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/wakeup.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/interaction-takeover.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/avatar/standin-controller.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/visual/spotlight-controller.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/visual/ghost-cursor-controller.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/visual/petal-transition-controller.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/visual/highlight-controller.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/visual/controllers.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/visual/resistance-controllers.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/operation-registry.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/settings-tour-flow.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/scene-orchestrator.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/foundation.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/voice-queue.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/emotion-bridge.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/cursor-anchor-store.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/director-core.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/avatar-rounds.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/page-flows.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/chat-performance.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/lifecycle.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/yui-guide/director/bootstrap.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/skip-controller.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/avatar/reload-controller.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/core/round-prelude-controller.js?v={{ static_asset_version }}" defer></script>
     <!-- 通用教程管理器（支持所有页面） -->
     {% include 'templates/_click_guide_scripts.html' %}
-    <script src="/static/tutorial/core/universal-manager.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/avatar/floating-guide-reset.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/icebreaker/assistant-loading.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/icebreaker/free-text-runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/icebreaker/new-user-icebreaker.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-auto-goodbye.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-widget-mode.js?v={{ static_asset_version }}"></script>
+    <script src="/static/tutorial/core/universal-manager.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/avatar/floating-guide-reset.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/icebreaker/assistant-loading.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/icebreaker/free-text-runtime.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/tutorial/icebreaker/new-user-icebreaker.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-auto-goodbye.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/app/app-widget-mode.js?v={{ static_asset_version }}" defer></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
             if (window.CharacterPersonalityOnboarding &&

@@ -30,24 +30,123 @@
         return getVisibleOverlayRect(element) !== null;
     }
 
+    // ---- 弹层元素集合缓存 -------------------------------------------------
+    // 浮动按钮（锁图标等）以 12.5Hz 的 tick 调用 isRectOverlappedByVisibleOverlay，
+    // 旧实现每次都 querySelectorAll 整棵 DOM：空闲（无任何弹层）时是纯空转。
+    // 弹层元素集合只在「弹层元素进/出 DOM」或「其 id / sidepanel-owner 属性变化」时
+    // 改变，因此用 body 级 MutationObserver 维护一个纪元计数，集合未变时直接复用
+    // 缓存数组；可见性与矩形仍在每次调用时实时读取，行为与逐帧查询完全一致。
+    // 附 1s TTL 强制重扫作为兜底，防止任何未预见的失效路径长期卡住。
+    const OVERLAY_ELEMENT_SELECTOR = [
+        '[id*="-popup-"]',
+        '[data-neko-sidepanel-owner]',
+        '.neko-social-hub-layer',
+        '.neko-social-hub-panel',
+        '.neko-social-hub-presence-menu'
+    ].join(', ');
+    const OVERLAY_CACHE_TTL_MS = 1000;
+    let _overlayEpoch = 0;
+    let _overlayCache = { epoch: -1, at: 0, elements: [] };
+    let _overlayObserver = null;
+
+    function _bumpOverlayEpoch() { _overlayEpoch += 1; }
+
+    function _ensureOverlayObserver() {
+        if (_overlayObserver || !document.body || typeof MutationObserver !== 'function') return;
+        try {
+            _overlayObserver = new MutationObserver(records => {
+                for (const record of records) {
+                    if (record.type === 'attributes') {
+                        if (record.target && record.target.matches &&
+                                record.target.matches(OVERLAY_ELEMENT_SELECTOR)) {
+                            _bumpOverlayEpoch();
+                            return;
+                        }
+                        continue;
+                    }
+                    const nodes = record.addedNodes.length ? record.addedNodes : record.removedNodes;
+                    for (const node of nodes) {
+                        if (!node || node.nodeType !== 1) continue;
+                        if (node.matches(OVERLAY_ELEMENT_SELECTOR) ||
+                                (typeof node.querySelector === 'function' &&
+                                 node.querySelector(OVERLAY_ELEMENT_SELECTOR))) {
+                            _bumpOverlayEpoch();
+                            return;
+                        }
+                    }
+                }
+            });
+            _overlayObserver.observe(document.body, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                // 只有这三个属性会改变上面的选择器命中结果：id（[id*="-popup-"]）、
+                // class（社交中枢各层）、sidepanel-owner。不过滤的话，页面上任何
+                // 内联 style 写入（响应气泡、滑块、麦克风电平）都会产生一条记录。
+                // hidden / visibility 不参与集合判定，可见性每次调用实时读取。
+                attributeFilter: ['id', 'class', 'data-neko-sidepanel-owner']
+            });
+        } catch (_) { _overlayObserver = null; }
+    }
+
+    function _cachedOverlayElements() {
+        _ensureOverlayObserver();
+        const nowTs = performance.now();
+        if (_overlayCache.epoch !== _overlayEpoch ||
+                nowTs - _overlayCache.at > OVERLAY_CACHE_TTL_MS) {
+            _overlayCache = {
+                epoch: _overlayEpoch,
+                at: nowTs,
+                elements: Array.prototype.slice.call(
+                    document.querySelectorAll(OVERLAY_ELEMENT_SELECTOR))
+            };
+        }
+        return _overlayCache.elements;
+    }
+
+    function _isPopupElement(el) {
+        return typeof el.id === 'string' && el.id.indexOf('-popup-') !== -1;
+    }
+
+    function _isSidePanelElement(el) {
+        return el.hasAttribute && el.hasAttribute('data-neko-sidepanel-owner');
+    }
+
+    function _isSocialHubElement(el) {
+        return Boolean(el.classList) && (el.classList.contains('neko-social-hub-panel') ||
+            el.classList.contains('neko-social-hub-presence-menu'));
+    }
+
+    // ownerPrefix 为空时任何弹层/侧板/社交中枢都算命中；非空时只匹配
+    // `${prefix}-popup-` 前缀的弹层与同前缀的侧板，社交中枢始终参与（与旧查询选择器一致）。
+    function _overlayMatchesOwner(el, ownerPrefix) {
+        if (!ownerPrefix) return true;
+        if (_isPopupElement(el) && el.id.startsWith(`${ownerPrefix}-popup-`)) return true;
+        if (_isSidePanelElement(el)) {
+            const owner = String(el.getAttribute('data-neko-sidepanel-owner') || '');
+            if (owner.startsWith(`${ownerPrefix}-popup-`)) return true;
+        }
+        return false;
+    }
+
+    function _socialHubLayerVisible(el) {
+        const layer = el.closest ? el.closest('.neko-social-hub-layer') : null;
+        return Boolean(layer && !layer.hasAttribute('hidden'));
+    }
+
     function hasVisiblePopup(ownerPrefix = '') {
-        const selector = ownerPrefix
-            ? `[id^="${ownerPrefix}-popup-"]`
-            : '[id*="-popup-"]';
-        return Array.from(document.querySelectorAll(selector)).some(isOverlayVisible);
+        return _cachedOverlayElements().some(el =>
+            _isPopupElement(el) && _overlayMatchesOwner(el, ownerPrefix) && isOverlayVisible(el));
     }
 
     function hasVisibleSidePanel(ownerPrefix = '') {
-        const selector = ownerPrefix
-            ? `[data-neko-sidepanel-owner^="${ownerPrefix}-popup-"]`
-            : '[data-neko-sidepanel-owner]';
-        return Array.from(document.querySelectorAll(selector)).some(isOverlayVisible);
+        return _cachedOverlayElements().some(el =>
+            _isSidePanelElement(el) && _overlayMatchesOwner(el, ownerPrefix) && isOverlayVisible(el));
     }
 
     function hasVisibleSocialHub() {
-        const layer = document.querySelector('.neko-social-hub-layer:not([hidden])');
-        if (!layer) return false;
-        return Array.from(layer.querySelectorAll('.neko-social-hub-panel')).some(isOverlayVisible);
+        return _cachedOverlayElements().some(el =>
+            _isSocialHubElement(el) && _socialHubLayerVisible(el) && isOverlayVisible(el));
     }
 
     function hasVisibleOverlay(ownerPrefix = '') {
@@ -58,15 +157,13 @@
 
     function isRectOverlappedByVisibleOverlay(rect, ownerPrefix = '') {
         if (!rect) return false;
-        const popupSelector = ownerPrefix
-            ? `[id^="${ownerPrefix}-popup-"]`
-            : '[id*="-popup-"]';
-        const sidePanelSelector = ownerPrefix
-            ? `[data-neko-sidepanel-owner^="${ownerPrefix}-popup-"]`
-            : '[data-neko-sidepanel-owner]';
-        return Array.from(document.querySelectorAll(
-            `${popupSelector}, ${sidePanelSelector}, .neko-social-hub-layer:not([hidden]) .neko-social-hub-panel, .neko-social-hub-layer:not([hidden]) .neko-social-hub-presence-menu`
-        )).some(element => {
+        return _cachedOverlayElements().some(element => {
+            if (_isSocialHubElement(element)) {
+                // 社交中枢面板/在线列表不区分 owner 前缀，但必须处于未隐藏的层内
+                if (!_socialHubLayerVisible(element)) return false;
+            } else if (!_overlayMatchesOwner(element, ownerPrefix)) {
+                return false;
+            }
             const overlayRect = getVisibleOverlayRect(element);
             return overlayRect &&
                 rect.right > overlayRect.left && rect.left < overlayRect.right &&
@@ -351,9 +448,10 @@
                 refreshButtons();
                 buttonsDirty = false;
             }
-            if (signature() === lastSignature) return;
+            const currentSignature = signature();
+            if (currentSignature === lastSignature) return;
             onLayout();
-            if (!stopped) lastSignature = signature();
+            if (!stopped) lastSignature = currentSignature;
         }
 
         function queue() {

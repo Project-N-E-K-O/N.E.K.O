@@ -1,4 +1,4 @@
-import { Children, isValidElement, useEffect, useRef, useState } from 'react';
+import { Children, isValidElement, memo, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
@@ -6,6 +6,16 @@ import remarkMath from 'remark-math';
 
 import { i18n } from './i18n';
 import { openExternalUrl } from './openExternal';
+
+// Stable across renders: passing fresh arrays/objects here would make
+// react-markdown re-create its processor on every streamed chunk.
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeKatex];
+const MARKDOWN_COMPONENTS = {
+  pre: PreCodeBlock,
+  code: InlineCode,
+  a: ExternalAnchor,
+};
 
 function ExternalAnchor(props: React.ComponentPropsWithoutRef<'a'>) {
   const { href, onClick, children, ...rest } = props;
@@ -189,7 +199,34 @@ function StreamingText({ text }: { text: string }) {
   );
 }
 
-export default function SmartTextBlock({
+function SettledTextBlock({ text }: { text: string }) {
+  // Only re-run the rich-text heuristics and re-parse markdown when the text
+  // itself changes; parent re-renders (new message array) keep the cached tree.
+  const markdown = useMemo(() => {
+    if (!looksLikeRichText(text)) return null;
+    return (
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={MARKDOWN_COMPONENTS}
+      >
+        {text}
+      </ReactMarkdown>
+    );
+  }, [text]);
+
+  if (!markdown) {
+    return <div className="message-block message-block-text">{text}</div>;
+  }
+
+  return (
+    <div className="message-block message-block-markdown" data-render-mode="markdown">
+      {markdown}
+    </div>
+  );
+}
+
+function SmartTextBlock({
   text,
   isStreaming,
   disableStreamingReveal,
@@ -208,23 +245,7 @@ export default function SmartTextBlock({
     return <StreamingText text={text} />;
   }
 
-  if (!looksLikeRichText(text)) {
-    return <div className="message-block message-block-text">{text}</div>;
-  }
-
-  return (
-    <div className="message-block message-block-markdown" data-render-mode="markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
-        components={{
-          pre: PreCodeBlock,
-          code: InlineCode,
-          a: ExternalAnchor,
-        }}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
-  );
+  return <SettledTextBlock text={text} />;
 }
+
+export default memo(SmartTextBlock);

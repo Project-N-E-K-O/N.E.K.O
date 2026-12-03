@@ -553,6 +553,8 @@ async function offerCardFaceAfterModelSave(state = {}) {
         const cardFaceChoice = await showDecisionPrompt({
             title: modelManagerText('modelManager.editCardFaceAfterModelSaveTitle', '编辑卡面'),
             message: modelManagerText('modelManager.editCardFaceAfterModelSaveMessage', '模型设置已保存。是否要现在编辑卡面？'),
+            // 必须有可退出分支：否则弹窗没有取消入口，会把全局 decision 队列永久占住。
+            dismissValue: null,
             buttons: [
                 {
                     value: 'edit',
@@ -562,6 +564,11 @@ async function offerCardFaceAfterModelSave(state = {}) {
                 {
                     value: 'default',
                     text: modelManagerText('modelManager.createDefaultCardFace', '生成默认卡面'),
+                    variant: 'secondary'
+                },
+                {
+                    value: 'cancel',
+                    text: modelManagerText('common.cancel', '取消'),
                     variant: 'secondary'
                 }
             ]

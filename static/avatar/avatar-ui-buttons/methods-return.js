@@ -244,6 +244,49 @@ function _installNekoIdleReturnArtLoadRetry(art) {
     });
 }
 
+// 请她回来按钮的猫猫动画（cat1 是 5 MB 级别的动画 WebP）在启动时并不需要：
+// 按钮默认 display:none，只有用户真的把她送走之后才出现。这里给 img 打上
+// loading="lazy"（Chromium 不会为 display:none 的元素取图），等页面安静之后
+// 再用一个 Image() 把它预热进缓存，避免按钮出现时才从磁盘拉 5 MB。
+function _scheduleNekoIdleReturnArtWarmup(url) {
+    if (!url || typeof window === 'undefined') return;
+    const started = Date.now();
+    let last = started;
+    let observer = null;
+    let done = false;
+    const finish = () => {
+        if (done) return;
+        done = true;
+        try {
+            if (observer) observer.disconnect();
+        } catch (_) {}
+        try {
+            const warm = new window.Image();
+            warm.decoding = 'async';
+            warm.src = url;
+        } catch (_) {}
+    };
+    try {
+        if (typeof window.PerformanceObserver === 'function') {
+            observer = new window.PerformanceObserver((list) => {
+                if (list.getEntries && list.getEntries().length > 0) last = Date.now();
+            });
+            observer.observe({ type: 'resource', buffered: false });
+        }
+    } catch (_) {
+        observer = null;
+    }
+    const timer = window.setInterval(() => {
+        const now = Date.now();
+        const quiet = now - last >= 2000;
+        const ready = typeof document !== 'undefined' && document.readyState === 'complete';
+        if ((quiet && ready) || now - started >= 12000) {
+            window.clearInterval(timer);
+            finish();
+        }
+    }, 250);
+}
+
 Object.assign(AvatarButtonMixin.methods, {
     returnButton(ManagerPrototype, prefix, options) {
         ManagerPrototype.createReturnButton = function() {
@@ -273,9 +316,13 @@ Object.assign(AvatarButtonMixin.methods, {
 
             const returnArt = document.createElement('img');
             returnArt.className = 'neko-idle-return-art';
+            // 按钮默认隐藏：别在首屏为一张 5 MB 的隐藏动画抢带宽（见下面的预热）。
+            returnArt.loading = 'lazy';
+            returnArt.decoding = 'async';
             _installNekoIdleReturnArtLoadRetry(returnArt);
             const initialReturnArtUrl = _getNekoIdleReturnAssetUrl(currentTier);
             if (initialReturnArtUrl) returnArt.src = initialReturnArtUrl;
+            _scheduleNekoIdleReturnArtWarmup(initialReturnArtUrl);
             returnArt.alt = window.t ? window.t('buttons.return') : '请她回来';
             returnArt.draggable = false;
             Object.assign(returnArt.style, {
@@ -419,7 +466,7 @@ Object.assign(AvatarButtonMixin.methods, {
 
             const thoughtBubbleItem = document.createElement('img');
             thoughtBubbleItem.className = 'neko-idle-thought-bubble-item';
-            thoughtBubbleItem.src = _getNekoIdleThoughtBubbleItemAssetUrl(_NEKO_IDLE_THOUGHT_BUBBLE_ITEM_ASSET_URLS[0]);
+            _scheduleNekoIdleThoughtBubbleItemPrime(thoughtBubbleItem, _getNekoIdleThoughtBubbleItemAssetUrl(_NEKO_IDLE_THOUGHT_BUBBLE_ITEM_ASSET_URLS[0]));
             thoughtBubbleItem.alt = '';
             thoughtBubbleItem.draggable = false;
 

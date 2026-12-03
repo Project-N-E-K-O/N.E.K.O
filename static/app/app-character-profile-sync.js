@@ -2,6 +2,8 @@
 (function () {
     'use strict';
     var dialog = null, promptDialog = null, timer = null, polling = false, reviewed = new Set(), failedUntil = new Map();
+    var pollIdleStreak = 0, lastStatusFingerprint = '';
+    var POLL_BASE_MS = 5000, POLL_MAX_MS = 60000;
     var promptQueue = Promise.resolve();
     function text(key, values) { return window.t ? window.t('chatSync.' + key, values || {}) : key; }
     async function api(path, body) {
@@ -238,6 +240,12 @@
         polling = true;
         try {
             var state = await api('/status');
+            // Stretch the cadence while nothing changes: a conflict that appears
+            // later still reaches the user within a minute, but an idle page stops
+            // asking every five seconds.
+            var fingerprint = statusFingerprint(state);
+            if (fingerprint === lastStatusFingerprint) pollIdleStreak += 1;
+            else { lastStatusFingerprint = fingerprint; pollIdleStreak = 0; }
             for (var role of state.characters) {
                 if (role.syncSetupError) {
                     var setupKey = role.characterSyncId + ':setup:' + role.syncSetupError;
@@ -274,13 +282,47 @@
             }
         } finally { polling = false; }
     }
+    // Only the conflict-relevant part of the status decides whether the cadence
+    // resets; unrelated fields must not keep the poller at five seconds.
+    function statusFingerprint(state) {
+        var parts = [];
+        var characters = state && Array.isArray(state.characters) ? state.characters : [];
+        for (var role of characters) {
+            var binding = role.binding || {};
+            var profile = binding.profile;
+            parts.push([
+                role.characterSyncId,
+                role.syncSetupError || '',
+                role.syncSetupDiagnostic || '',
+                binding.writerRecoveryRequired === true,
+                profile ? [profile.local_hash, profile.head_revision, profile.conflict === true,
+                    profile.renameRequired === true, profile.apply_pending === true].join('|') : ''
+            ].join('#'));
+        }
+        return parts.join(';');
+    }
+    function nextPollDelay() { return Math.min(POLL_MAX_MS, POLL_BASE_MS * Math.pow(2, Math.min(pollIdleStreak, 4))); }
+    function schedulePoll(delay) {
+        if (timer !== null) window.clearTimeout(timer);
+        timer = window.setTimeout(function () {
+            timer = null;
+            poll().catch(function () {}).then(function () {
+                if (timer === null && document.visibilityState !== 'hidden') schedulePoll(nextPollDelay());
+            });
+        }, delay);
+    }
     function start() {
         // BFCache restores reuse one local timer and never start cloud requests.
-        if (timer === null) timer = window.setInterval(function () { return poll().catch(function () {}); }, 5000);
+        if (timer === null) schedulePoll(0);
     }
     window.nekoCharacterProfileSync = {afterCardSave: afterCardSave, getSyncChoice: getSyncChoice,
         afterSave: afterSave, review: review, poll: poll, cloudImport: cloudImport};
     document.addEventListener('DOMContentLoaded', start);
     window.addEventListener('pageshow', start);
-    window.addEventListener('pagehide', function () { if (timer !== null) window.clearInterval(timer); timer = null; });
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') return;
+        pollIdleStreak = 0;
+        if (timer === null) schedulePoll(0);
+    });
+    window.addEventListener('pagehide', function () { if (timer !== null) window.clearTimeout(timer); timer = null; });
 })();

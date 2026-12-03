@@ -40,6 +40,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -739,6 +740,24 @@ def write_local_packaged_metadata(
     return True
 
 
+def _ctime_agrees(current: os.stat_result, expected: os.stat_result) -> bool:
+    """Compare ctime only where the platform reports it consistently.
+
+    ``expected`` comes from :func:`os.fstat` inside the bounded read and
+    ``current`` from :meth:`pathlib.Path.stat`. On Windows CPython fills
+    ``st_ctime`` from the last-write time for a descriptor but from the creation
+    time for a path, so the two disagree on every file whose timestamp was
+    refreshed by :func:`_stamp_metadata_verified`. That disagreement says nothing
+    about the file changing, and treating it as a modification rejects every
+    later read of the same metadata: a plugin installed from a package then
+    falls back to its manifest, loses the entries its decorators registered, and
+    answers 404 for every hosted UI action.
+    """
+    if sys.platform == "win32":
+        return True
+    return current.st_ctime_ns == expected.st_ctime_ns
+
+
 def _metadata_snapshot_is_current(
     meta_path: Path, expected: os.stat_result, encoded: bytes | None = None
 ) -> bool:
@@ -751,8 +770,8 @@ def _metadata_snapshot_is_current(
         expected.st_dev, expected.st_ino, expected.st_size
     ):
         return False
-    if (current.st_mtime_ns, current.st_ctime_ns) == (
-        expected.st_mtime_ns, expected.st_ctime_ns
+    if current.st_mtime_ns == expected.st_mtime_ns and _ctime_agrees(
+        current, expected
     ):
         return True
     # A concurrent reader can stamp the same, unchanged metadata file.

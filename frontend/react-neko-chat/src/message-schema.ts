@@ -492,6 +492,119 @@ export const chatWindowPropsSchema = z.object({
   onOpenPowerDetail: hostCallback([powerDetailRefSchema]).optional(),
 });
 
+// Parsing the window used to be all-or-nothing: one malformed message or block
+// made `parseChatWindowProps` throw, and because the host mounted the window by
+// calling `.parse` before render there was no way to recover, so a single bad
+// entry froze the whole chat until reload. Validate messages one by one and
+// drop only the broken entries; every other field keeps the strict contract.
+const chatWindowPropsWithoutMessagesSchema = chatWindowPropsSchema.omit({ messages: true });
+const parsedWindowMessageCache = new WeakMap<object, ChatMessage>();
+// A dropped message used to be re-repaired (and re-warned) every time the host
+// rebuilt the window, because only successful parses were cached. Non-streaming
+// message objects are immutable on the host side, so remember the ones that were
+// already rejected: the sliding 50-message window shifts on every appended
+// message, and without this the repair pass and its warning repeat on each shift.
+const droppedWindowMessageCache = new WeakSet<object>();
+
+function parseWindowMessage(raw: unknown, index: number): ChatMessage | null {
+  const isObject = typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+  // A streaming message object is expected to change in place between chunks,
+  // so it must be re-parsed instead of served from the identity cache.
+  const cacheable = isObject && (raw as { status?: unknown }).status !== 'streaming';
+  if (cacheable) {
+    if (droppedWindowMessageCache.has(raw as object)) return null;
+    const cached = parsedWindowMessageCache.get(raw as object);
+    if (cached) return cached;
+  }
+
+  const result = chatMessageSchema.safeParse(raw);
+  if (result.success) {
+    if (cacheable) parsedWindowMessageCache.set(raw as object, result.data);
+    return result.data;
+  }
+  // The host does not validate message blocks, so one malformed block used to
+  // make the window throw. Salvage partially valid messages (see
+  // repairChatMessage below): keep the valid blocks/actions, drop bad optional
+  // fields, and only drop the whole message when nothing readable is left.
+  // Reports are deduplicated by content key, so a bad message that stays on
+  // screen is logged once, not per render.
+  const record = isObject ? raw as Record<string, unknown> : null;
+  const repaired = record ? repairChatMessage(record) : null;
+  if (repaired) {
+    const validated = chatMessageSchema.safeParse(repaired.message);
+    if (validated.success) {
+      reportInvalidChatMessage(raw, index, result.error, {
+        action: 'repaired',
+        droppedBlocks: repaired.droppedBlocks,
+        totalBlocks: repaired.totalBlocks,
+        droppedActions: repaired.droppedActions,
+        droppedFields: repaired.droppedFields,
+      });
+      if (cacheable) parsedWindowMessageCache.set(raw as object, validated.data);
+      return validated.data;
+    }
+  }
+  reportInvalidChatMessage(raw, index, result.error, { action: 'dropped_message' });
+  if (cacheable) droppedWindowMessageCache.add(raw as object);
+  return null;
+}
+
+// The host rebuilds the `messages` array on every streamed token (`concat`), but
+// only the message being streamed is a new object. Remember the previous window
+// so an update can reuse the unchanged prefix: one reference comparison per
+// message instead of a zod validation per message.
+//
+// Slots stay aligned with the raw array (`message: null` marks a dropped entry),
+// so a window that contains a permanently invalid message still reuses its
+// prefix instead of re-validating every message on every streamed token.
+type ParsedWindowSlot = { raw: unknown; message: ChatMessage | null };
+let previousWindowSlots: ParsedWindowSlot[] | null = null;
+let previousWindowMessages: ChatMessage[] | null = null;
+
+function parseChatWindowMessages(rawMessages: unknown[]): ChatMessage[] {
+  const previousSlots = previousWindowSlots;
+  const sharedLength = previousSlots ? Math.min(previousSlots.length, rawMessages.length) : 0;
+  let start = 0;
+  while (start < sharedLength && previousSlots![start].raw === rawMessages[start]) start += 1;
+
+  if (
+    previousWindowMessages
+    && previousSlots
+    && start === rawMessages.length
+    && rawMessages.length === previousSlots.length
+  ) {
+    // Nothing changed: keep the array identity so memoized consumers bail out.
+    return previousWindowMessages;
+  }
+
+  const slots: ParsedWindowSlot[] = new Array(rawMessages.length);
+  for (let index = 0; index < start; index += 1) slots[index] = previousSlots![index];
+
+  let dropped = 0;
+  for (let index = start; index < rawMessages.length; index += 1) {
+    const raw = rawMessages[index];
+    const wasKnownDropped = typeof raw === 'object' && raw !== null && droppedWindowMessageCache.has(raw as object);
+    const message = parseWindowMessage(raw, index);
+    if (!message && !wasKnownDropped) dropped += 1;
+    slots[index] = { raw, message };
+  }
+
+  const parsedMessages: ChatMessage[] = [];
+  for (const slot of slots) {
+    if (slot.message) parsedMessages.push(slot.message);
+  }
+  if (dropped > 0) {
+    // Only fires when a newly seen entry is invalid: reused (already dropped)
+    // slots do not re-report, so streaming cannot flood the console.
+    console.warn(
+      `[NekoChat] dropped ${dropped} invalid chat message(s) from the window; the rest of the window still renders`,
+    );
+  }
+  previousWindowSlots = slots;
+  previousWindowMessages = parsedMessages;
+  return parsedMessages;
+}
+
 export type ChatMessageRole = z.infer<typeof chatMessageSchema>['role'];
 export type MessageAction = z.infer<typeof messageActionSchema>;
 export type TextBlock = z.infer<typeof textBlockSchema>;
@@ -581,22 +694,17 @@ function stabilizeParsedCallbackIdentities(
 }
 
 export function parseChatWindowProps<T extends Record<string, unknown> | undefined>(input: T) {
-  const source: Record<string, unknown> = input ?? {};
-  // Fast path: valid props are parsed exactly once, as before.
-  const result = chatWindowPropsSchema.safeParse(source);
-  if (result.success) {
-    return stabilizeParsedCallbackIdentities(input, result.data as ChatWindowSchemaProps);
+  const rawInput = (input ?? {}) as Record<string, unknown>;
+  let parsed: ChatWindowSchemaProps;
+  if (Array.isArray(rawInput.messages)) {
+    const { messages: rawMessages, ...rest } = rawInput;
+    const parsedRest = chatWindowPropsWithoutMessagesSchema.parse(rest) as ChatWindowSchemaProps;
+    parsed = { ...parsedRest, messages: parseChatWindowMessages(rawMessages) };
+  } else {
+    // A structurally wrong `messages` value (for example a string) is still a
+    // host bug; only individual malformed entries are tolerated.
+    parsed = chatWindowPropsSchema.parse(rawInput) as ChatWindowSchemaProps;
   }
-  // The host does not validate message blocks, so one malformed block used to
-  // make every later render throw until the message scrolled out. Drop the
-  // invalid blocks and optional fields (or the whole message when nothing
-  // valid is left) and parse again. Anything else that is invalid still
-  // throws, as before. This slower path only runs while a bad message is in
-  // the list, which MAX_MESSAGES bounds.
-  const repaired = Array.isArray(source.messages)
-    ? { ...source, messages: dropInvalidChatMessageParts(source.messages) }
-    : source;
-  const parsed = chatWindowPropsSchema.parse(repaired) as ChatWindowSchemaProps;
   return stabilizeParsedCallbackIdentities(input, parsed);
 }
 
@@ -700,4 +808,37 @@ export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
     reportInvalidChatMessage(raw, index, whole.error, { action: 'dropped_message' });
   });
   return kept;
+}
+
+/**
+ * Mount-time entry point: never let validation abort the very first render.
+ * Message-level problems are already dropped inside `parseChatWindowProps`;
+ * if any other field is invalid, fall back to the raw props so the error
+ * boundary (or the components themselves) can show something instead of a
+ * permanently blank window.
+ */
+export function safeParseChatWindowProps<T extends Record<string, unknown> | undefined>(
+  input: T,
+): ChatWindowSchemaProps {
+  try {
+    return parseChatWindowProps(input);
+  } catch (error) {
+    console.error(
+      '[NekoChat] chat window props failed validation; rendering the raw props so the window is not blank',
+      error,
+    );
+    // Returning the raw props wholesale would also skip the per-message
+    // validation, so a malformed block would reach the renderer and throw there
+    // instead — that is the failure this function exists to prevent.
+    const raw = (input ?? {}) as Record<string, unknown>;
+    const fallback: Record<string, unknown> = { ...raw };
+    if (Array.isArray(raw.messages)) {
+      try {
+        fallback.messages = parseChatWindowMessages(raw.messages);
+      } catch {
+        // Keep the raw array; the error boundary still owns this case.
+      }
+    }
+    return fallback as unknown as ChatWindowSchemaProps;
+  }
 }

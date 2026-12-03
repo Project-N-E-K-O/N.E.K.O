@@ -192,6 +192,52 @@ function _preloadNekoIdleThoughtBubblePopAsset() {
     } catch (_) {}
 }
 
+// 待机气泡的道具图有 700 KB 以上，第一次出现要等到长时间的闲置之后。
+// 先在创建时挂起，等页面真的空下来（2 秒内没有新的资源完成，且文档已
+// load；最迟 12 秒）才真正下载；气泡第一次弹出时 _restartNekoIdleThoughtBubbleArt
+// 也会自己赋值，所以提前弹不会缺图。
+function _scheduleNekoIdleThoughtBubbleItemPrime(img, url) {
+    if (!img || !url) return;
+    try {
+        img.setAttribute('data-neko-idle-thought-prime-src', url);
+    } catch (_) {
+        return;
+    }
+    const started = Date.now();
+    let last = started;
+    let resourceObserver = null;
+    let finished = false;
+    try {
+        if (typeof PerformanceObserver === 'function') {
+            resourceObserver = new PerformanceObserver((list) => {
+                if (list.getEntries && list.getEntries().length > 0) last = Date.now();
+            });
+            resourceObserver.observe({ type: 'resource', buffered: false });
+        }
+    } catch (_) {
+        resourceObserver = null;
+    }
+    const timer = window.setInterval(() => {
+        const now = Date.now();
+        if (document.readyState !== 'complete') {
+            last = now;
+            return;
+        }
+        if (now - last < 2000 && now - started < 12000) return;
+        window.clearInterval(timer);
+        if (finished) return;
+        finished = true;
+        try {
+            if (resourceObserver) resourceObserver.disconnect();
+        } catch (_) { /* ignore */ }
+        if (!img.isConnected || img.getAttribute('src')) return;
+        const pending = img.getAttribute('data-neko-idle-thought-prime-src');
+        if (!pending) return;
+        img.removeAttribute('data-neko-idle-thought-prime-src');
+        img.src = pending;
+    }, 250);
+}
+
 function _getNekoIdleThoughtBubbleItemAssetUrl(assetUrl) {
     const normalizedUrl = assetUrl || _NEKO_IDLE_THOUGHT_BUBBLE_ITEM_ASSET_URLS[0] || '';
     return normalizedUrl ? `${normalizedUrl}${_getNekoIdleReturnAssetVersionSuffix()}` : '';

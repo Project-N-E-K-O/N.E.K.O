@@ -1,0 +1,189 @@
+import { act, fireEvent, render } from '@testing-library/react';
+import App from './App';
+import { parseChatMessage, type ChatMessage } from './message-schema';
+
+const SCROLL_HEIGHT = 1200;
+const CLIENT_HEIGHT = 300;
+
+function makeMessages(count: number, text = 'history row'): ChatMessage[] {
+  return Array.from({ length: count }, (_, index) => parseChatMessage({
+    id: `scroll-${index}`,
+    role: index % 2 === 0 ? 'assistant' : 'user',
+    author: index % 2 === 0 ? 'Neko' : 'You',
+    time: '10:00',
+    createdAt: index,
+    blocks: [{ type: 'text', text: `${text} ${index}` }],
+    status: 'sent',
+  }));
+}
+
+function appendMessage(messages: ChatMessage[], message: ChatMessage): ChatMessage[] {
+  return [...messages, message];
+}
+
+/** Flush the animation frame the list writes its scroll offset in. */
+async function flushFrame() {
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve());
+    });
+  });
+}
+
+describe('MessageList tail following', () => {
+  const scrollTopByElement = new WeakMap<HTMLElement, number>();
+  const scrollHeightByElement = new WeakMap<HTMLElement, number>();
+  const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+  const clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+  const scrollTopDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop');
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get() {
+        const overridden = scrollHeightByElement.get(this);
+        if (typeof overridden === 'number') return overridden;
+        return this.classList?.contains('message-list') ? SCROLL_HEIGHT : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get() {
+        return this.classList?.contains('message-list') ? CLIENT_HEIGHT : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get() {
+        return scrollTopByElement.get(this) ?? 0;
+      },
+      set(value: number) {
+        scrollTopByElement.set(this, value);
+      },
+    });
+  });
+
+  afterEach(() => {
+    if (scrollHeightDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDescriptor);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
+    if (clientHeightDescriptor) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDescriptor);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+    if (scrollTopDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollTop', scrollTopDescriptor);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollTop');
+  });
+
+  function listElement(): HTMLElement {
+    const list = document.querySelector<HTMLElement>('.message-list');
+    if (!list) throw new Error('message list is missing');
+    return list;
+  }
+
+  it('shows the newest message when a whole history arrives at once', async () => {
+    const { rerender } = render(<App chatSurfaceMode="full" messages={[]} />);
+    await flushFrame();
+
+    const messages = makeMessages(6);
+    rerender(<App chatSurfaceMode="full" messages={messages} />);
+    await flushFrame();
+
+    expect(listElement().scrollTop).toBe(SCROLL_HEIGHT);
+  });
+
+  it('keeps the reader in place while a bubble streams', async () => {
+    const messages = makeMessages(6);
+    const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
+    await flushFrame();
+
+    const list = listElement();
+    list.scrollTop = 400;
+    fireEvent.scroll(list);
+    await flushFrame();
+
+    const streamed = messages.map((message, index) => (
+      index === messages.length - 1
+        ? { ...message, blocks: [{ type: 'text' as const, text: 'history row with more text' }] }
+        : message
+    ));
+    rerender(<App chatSurfaceMode="full" messages={streamed} />);
+    await flushFrame();
+
+    expect(listElement().scrollTop).toBe(400);
+  });
+
+  it('keeps the reader in place when Neko answers', async () => {
+    const messages = makeMessages(6);
+    const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
+    await flushFrame();
+
+    const list = listElement();
+    list.scrollTop = 400;
+    fireEvent.scroll(list);
+    await flushFrame();
+
+    rerender(<App chatSurfaceMode="full" messages={appendMessage(messages, parseChatMessage({
+      id: 'scroll-reply',
+      role: 'assistant',
+      author: 'Neko',
+      time: '10:01',
+      createdAt: 99,
+      blocks: [{ type: 'text', text: 'a fresh reply' }],
+      status: 'sent',
+    }))} />);
+    await flushFrame();
+
+    expect(listElement().scrollTop).toBe(400);
+  });
+
+  it('returns to the tail when the reader sends a message', async () => {
+    const messages = makeMessages(6);
+    const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
+    await flushFrame();
+
+    const list = listElement();
+    list.scrollTop = 400;
+    fireEvent.scroll(list);
+    await flushFrame();
+
+    rerender(<App chatSurfaceMode="full" messages={appendMessage(messages, parseChatMessage({
+      id: 'scroll-sent',
+      role: 'user',
+      author: 'You',
+      time: '10:01',
+      createdAt: 99,
+      blocks: [{ type: 'text', text: 'my own message' }],
+      status: 'sent',
+    }))} />);
+    await flushFrame();
+
+    expect(listElement().scrollTop).toBe(SCROLL_HEIGHT);
+  });
+
+  it('keeps following when the list grows between the scroll and its event', async () => {
+    const messages = makeMessages(6);
+    const { rerender } = render(<App chatSurfaceMode="full" messages={messages} />);
+    await flushFrame();
+
+    const list = listElement();
+    expect(list.scrollTop).toBe(SCROLL_HEIGHT);
+
+    // The container grew after the write, so the scroll event the write
+    // produced now arrives with a large distance to the bottom. That is still
+    // our own scroll, not the reader leaving the tail.
+    scrollHeightByElement.set(list, 2000);
+    fireEvent.scroll(list);
+    await flushFrame();
+
+    rerender(<App chatSurfaceMode="full" messages={appendMessage(messages, parseChatMessage({
+      id: 'scroll-late-reply',
+      role: 'assistant',
+      author: 'Neko',
+      time: '10:02',
+      createdAt: 100,
+      blocks: [{ type: 'text', text: 'a reply that arrives while following' }],
+      status: 'sent',
+    }))} />);
+    await flushFrame();
+
+    expect(listElement().scrollTop).toBe(2000);
+  });
+});

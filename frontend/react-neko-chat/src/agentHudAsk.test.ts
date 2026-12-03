@@ -38,6 +38,11 @@ beforeEach(() => {
   document.body.innerHTML = '<div id="agent-task-hud"><div id="agent-task-list"><div id="agent-task-empty"></div></div></div>';
   delete window.AgentHUD;
   delete window.NekoPowerAsk;
+  // The reconciliation block is cut out of static/app/app-websocket.js by marker; since that
+  // block started calling fetchWithTimeout (declared further down the same file), the slice no
+  // longer carries the helper. Hand the harness a pass-through so the block under test still
+  // reaches the fetch the individual cases stub.
+  vi.stubGlobal('fetchWithTimeout', (url, options) => fetch(url, options));
   new Function(askSource)();
   new Function(hudSource)();
   hud = window.AgentHUD;

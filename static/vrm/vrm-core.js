@@ -347,7 +347,12 @@ class VRMCore {
     _getQualityPixelRatio(quality) {
         if (quality === 'low') return 0.8;
         if (quality === 'medium') return 1.0;
-        return this._getPerformancePixelRatio();
+        // 高画质不再无条件吃满 devicePixelRatio：2x/3x 屏上后备缓冲像素数按平方增长，
+        // 填充率成本远高于清晰度收益。与 Live2D high 一致钳到 1.5，可用
+        // window.vrmHighQualityMaxDpr 覆盖。只钳 quality 路径，不动 performanceMode。
+        const highRatioCap = Number(window.vrmHighQualityMaxDpr);
+        const cappedHighRatio = highRatioCap > 0 ? Math.max(1, highRatioCap) : 1.5;
+        return Math.min(this._getPerformancePixelRatio(), cappedHighRatio);
     }
 
     applyPerformanceSettings() {
@@ -1764,7 +1769,9 @@ class VRMCore {
         } else if (quality === 'medium') {
             this.manager.renderer.setPixelRatio(1.0);
         } else {
-            this.applyPerformanceSettings();
+            // 同 MMD：高画质不能走 applyPerformanceSettings()，否则 performanceMode==='high'
+            // 时拿到完整 devicePixelRatio，绕过 _getQualityPixelRatio 的 1.5 上限。
+            this.manager.renderer.setPixelRatio(this._getQualityPixelRatio('high'));
         }
 
         if (!this.manager.currentModel?.vrm?.scene) return;

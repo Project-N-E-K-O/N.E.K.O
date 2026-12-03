@@ -12,18 +12,40 @@
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
     <!-- 与 index.html 相同的基础 CSS/JS -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
-    <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
+    <script defer src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/index.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/music_ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/subtitle.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/agent-plugin-views.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-appearance-material.css?v={{ static_asset_version }}" media="print" onload="this.media='all'"><noscript><link rel="stylesheet" href="/static/css/neko-appearance-material.css?v={{ static_asset_version }}"></noscript><script src="/static/js/host-appearance.js?v={{ static_asset_version }}" defer></script>
     <!-- 主题工坊（本体内置）：界面主题加载器。只读 /api/theme_studio/theme.json。 -->
     {% if theme_loader_css_version is defined %}<link rel="stylesheet" href="/static/theme-studio/loader/neko-theme-studio.css?v={{ theme_loader_css_version }}">
     <script src="/static/theme-studio/loader/neko-theme-studio.js?v={{ theme_loader_js_version }}" defer></script>{% endif %}
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
-    <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
+    <!-- 同 index.html：1.7MB 聊天窗样式改为 preload + media 翻转的非阻塞加载，
+         href 与 ?v={{ react_chat_asset_version }} 语义保持原样。 -->
+    <link rel="preload" as="style" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
+    <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}" media="print" onload="this.media='all';document.documentElement.classList.add('neko-chat-css-ready')">
+    <noscript><link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}"></noscript>
+    <!-- 首帧保护：聊天窗样式是上面那行 preload + media 翻转的非阻塞加载，1.7MB 落地前 React
+         已经把窗口挂进 #react-chat-window-overlay；本页打开即 full 形态（没有 compact 兜底可
+         借用 index.css 里那条），会露出未样式化的 DOM。onload 时给 <html> 打
+         neko-chat-css-ready，本块随之永久失效；1.2s 的 animation 是兜底——样式万一取不到，
+         宁可先画出未样式化窗口，也不能让聊天窗永久隐身。 -->
+    <style>
+        html:not(.neko-chat-css-ready) #react-chat-window-overlay {
+            visibility: hidden;
+            animation: neko-chat-css-first-frame-guard 0s linear 1.2s forwards;
+        }
+
+        @keyframes neko-chat-css-first-frame-guard {
+            to {
+                visibility: visible;
+            }
+        }
+    </style>
     <link rel="stylesheet" href="/static/css/minimized-chat-message.css?v={{ react_chat_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/libs/APlayer.min.css?v={{ static_asset_version }}">
@@ -659,8 +681,8 @@
     <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-state.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
+    <script defer src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>
+    <script defer src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-ui/bootstrap-goodbye-and-toasts.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-ui/model-display.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-ui/return-transitions.js?v={{ static_asset_version }}"></script>

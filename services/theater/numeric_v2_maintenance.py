@@ -874,27 +874,45 @@ def audit_numeric_v2_storage(
     return {"valid": sum(len(slots) for story_id, slots in rebuilt.items() if story_id not in unloadable_stories), "quarantined": quarantined}
 
 
-def install_bundled_numeric_v2_packages(registry: NumericV2PackageRegistry, bundled_root: Path) -> None:
-    """Seed this release's stories once, preserving imported files and later deletions."""
+def install_bundled_numeric_v2_packages(registry: NumericV2PackageRegistry, bundled_root: Path) -> list[str]:
+    """Seed this release's stories once, preserving imported files and later deletions.
+
+    A single story that this build refuses to validate must not take the whole
+    theater feature down: the failing file is skipped with a warning and the
+    seeding marker stays unpublished, so a later release (or a fixed environment,
+    e.g. tiktoken present so the prompt budgets can be measured faithfully) can
+    still install it. Returns the story ids that are now available.
+    """
     marker = registry.root.parent / "bundled_stories.json"
     if (marker.exists() or not bundled_root.is_dir()
             or _RECOVERY_BLOCKED_STORIES.get(str(registry.root.parent.parent.resolve()))):
-        return
+        return []
     registry.root.parent.mkdir(parents=True, exist_ok=True)
     # Other processes may initialize the same profile; publish the marker only
     # after every package is installed or an existing same-ID file is preserved.
     with portalocker.Lock(str(marker.with_suffix(".lock")), mode="a", timeout=10):
         if marker.exists():
-            return
-        story_ids = []
+            return []
+        story_ids: list[str] = []
+        skipped: list[str] = []
         for path in sorted(bundled_root.glob("*.json")):
-            payload = json.loads(path.read_text(encoding="utf-8"))
             try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
                 registry.import_package(payload)
             except NumericV2PackageExistsError:
                 pass
+            except (NumericV2PackageError, ValueError, KeyError) as error:
+                skipped.append(path.name)
+                logger.warning("bundled numeric v2 story %s was skipped: %s", path.name, error)
+                continue
             story_ids.append(payload["meta"]["story_id"])
+        if skipped:
+            # Keep the marker unpublished so the skipped files get another
+            # chance once the cause (contract drift, missing tokenizer, ...) is
+            # fixed; already installed stories are preserved by the ID check.
+            return story_ids
         _atomic_write_manifest(marker, {"story_ids": story_ids})
+        return story_ids
 
 
 def maintain_numeric_v2_storage_once(

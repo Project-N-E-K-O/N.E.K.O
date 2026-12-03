@@ -926,7 +926,7 @@ function getCompactHistoryScrollUnderCompactToolWheel(
  * selection, lifecycle, hit testing, feedback, payloads, and visuals use the
  * same shared runtime.
  */
-export default function ChatWindowRoot(props: ChatWindowProps) {
+function ChatWindowRoot(props: ChatWindowProps) {
   const audioGuideLocked = useGuideChatButtonLock();
   const target = !props.catLocalTextOnly && !props.theaterPresentation?.active ? props.audioMessageTarget : undefined;
   const send = props.onComposerAudioMessage;
@@ -969,6 +969,13 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
     </PowerDetailContext.Provider>
   );
 }
+
+// mount.tsx already wraps this tree in ChatErrorBoundary, whose resetKey changes
+// on every host render, so a caught render error is retried on the next update.
+// A second boundary here would catch first and could only retry when
+// `props.messages` changes, which strands the window (composer unmounted) after
+// any non-message render error — so the default export is the plain root.
+export default ChatWindowRoot;
 
 function CompactChatApp({
   audioMessageControl,
@@ -1321,11 +1328,15 @@ function CompactChatApp({
   useEffect(() => {
     if (rollbackDraft && _rollbackKey && _rollbackKey !== lastRollbackKeyRef.current) {
       lastRollbackKeyRef.current = _rollbackKey;
-      if (!draft || draft.trim() === '') {
-        setDraft(rollbackDraft);
-      }
+      // Merge instead of overwrite: the user may have typed something new
+      // while the failed request was in flight, and neither text may be lost.
+      setDraft(current => {
+        if (!current || current.trim() === '') return rollbackDraft;
+        if (current.includes(rollbackDraft)) return current;
+        return `${current}\n${rollbackDraft}`;
+      });
     }
-  }, [rollbackDraft, _rollbackKey, draft]);
+  }, [rollbackDraft, _rollbackKey]);
 
   useEffect(() => {
     const markImage = (img: HTMLImageElement) => {

@@ -997,6 +997,7 @@
             document.documentElement.style.removeProperty('--compact-desktop-workarea-height');
         }
         shell.setAttribute('data-compact-surface-anchor-ready', 'true');
+        if (!document.documentElement.hasAttribute('data-compact-surface-live')) document.documentElement.setAttribute('data-compact-surface-live', 'true');
         I.dispatchCompactSurfaceLayoutChange({
             left: Math.round(target.left),
             top: Math.round(target.top),
@@ -1603,6 +1604,10 @@
         });
     }
 
+    // 只截“送给 React 渲染”的那一份：导出的 getReactMessages/getStateSnapshot()
+    // 与历史面板 nekoChatHistory 读的是 I.state.messages 全量，不走这里。
+    var MAX_RENDER_MESSAGES = 50;
+
     // React host callback (Zod validates void return value — never return a Window handle).
     I.handleOpenPowerDetail = function handleOpenPowerDetail(ref) {
         if (!ref || typeof ref !== 'object') return;
@@ -1617,7 +1622,12 @@
         if (I.state.rollbackDraft) {
             console.log('[ROLLBACK] buildRenderProps: rollbackDraftPresent=true length=' + I.state.rollbackDraft.length + ' key=' + I.state._rollbackKey);
         }
-        var catLocalTextOnly = typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive();
+        //问 cat 临时文本态要优先走稳定的公开入口：内部 parts 注册表在启动末尾会被删除，
+        //后加载的模块注册进去时本模块可能已持有旧对象，导致这里读到 undefined 后行为随加载顺序漂移。
+        var catManager = window.nekoCatLocalChatManager;
+        var catLocalTextOnly = catManager && typeof catManager.isActive === 'function'
+            ? catManager.isActive() === true
+            : (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive());
         var catMessages = catLocalTextOnly && typeof I.getCatLocalChatDisplayMessages === 'function'
             ? I.getCatLocalChatDisplayMessages()
             : [];
@@ -1629,7 +1639,7 @@
         // 串门接管输入框时不出 GalGame 选项：那是给普通聊天生成的，点了会被当成串门台词发给客人
         var visitOwnsComposer = typeof I.isVisitChatActive === 'function' && I.isVisitChatActive();
         return Object.assign({}, I.ensureViewProps(), visitOverrides, {
-            messages: I.state.messages.concat(catMessages),
+            messages: I.state.messages.slice(-MAX_RENDER_MESSAGES).concat(catMessages),
             userName: getConfiguredUserName() || undefined,
             assistantName: getConfiguredAssistantName() || undefined,
             composerAttachments: I.state.composerAttachments,

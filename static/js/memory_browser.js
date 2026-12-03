@@ -25,6 +25,22 @@
     let memorySaveStatusTimer = 0;
     let memorySaveStatusHideTimer = 0;
     let memoryHasUnsavedChanges = false;
+    // One memory turn can broadcast several changes in a burst. Coalesce them
+    // into a single reload instead of re-fetching and re-rendering the whole
+    // view per event.
+    let recentMemoryRefreshTimer = 0;
+    const RECENT_MEMORY_REFRESH_DEBOUNCE_MS = 700;
+    function scheduleRecentMemoryRefresh(characterName) {
+        if (recentMemoryRefreshTimer) window.clearTimeout(recentMemoryRefreshTimer);
+        recentMemoryRefreshTimer = window.setTimeout(function () {
+            recentMemoryRefreshTimer = 0;
+            const target = currentCatName;
+            if (!target || target !== characterName) return;
+            if (memoryHasUnsavedChanges || memorySaveInFlight || memoryRowExitInProgress
+                    || window._memoryImportInProgress) return;
+            refreshImportedMemoryView(target).catch(function () {});
+        }, RECENT_MEMORY_REFRESH_DEBOUNCE_MS);
+    }
     try {
         if (typeof BroadcastChannel !== 'undefined') {
             const recentMemoryChannel = new BroadcastChannel('neko_page_channel');
@@ -33,7 +49,7 @@
                 if (data && data.action === 'recent_memory_changed' && data.catgirl_name === currentCatName
                         && !memoryHasUnsavedChanges && !memorySaveInFlight && !memoryRowExitInProgress
                         && !window._memoryImportInProgress) {
-                    refreshImportedMemoryView(currentCatName).catch(function () {});
+                    scheduleRecentMemoryRefresh(data.catgirl_name);
                 }
             };
             window.addEventListener('pagehide', function (event) {
@@ -3055,7 +3071,23 @@
         clear.addEventListener('click', resetRepetitionInsightsState);
         exportButton.addEventListener('click', exportRepetitionInsights);
         resetEffects.addEventListener('click', resetRepetitionEffectRecords);
-        query.addEventListener('input', renderRepetitionInsightsResults);
+        // One keystroke used to rebuild every candidate card and rescan all
+        // associations. Coalesce the burst, but keep Enter/blur immediate so a
+        // committed query never waits on the debounce.
+        let repetitionQueryTimer = 0;
+        function flushRepetitionQueryRefresh() {
+            if (repetitionQueryTimer) {
+                window.clearTimeout(repetitionQueryTimer);
+                repetitionQueryTimer = 0;
+            }
+            renderRepetitionInsightsResults();
+        }
+        query.addEventListener('input', function () {
+            if (repetitionQueryTimer) window.clearTimeout(repetitionQueryTimer);
+            repetitionQueryTimer = window.setTimeout(flushRepetitionQueryRefresh, 160);
+        });
+        query.addEventListener('change', flushRepetitionQueryRefresh);
+        query.addEventListener('search', flushRepetitionQueryRefresh);
         coverage.addEventListener('change', renderRepetitionInsightsResults);
         effectFilter.addEventListener('change', renderRepetitionInsightsResults);
         syncRepetitionInsightsControls();
@@ -4766,6 +4798,11 @@
 
     async function refreshImportedMemoryView(characterName) {
         if (!characterName || characterName !== currentCatName) return;
+        // Re-rendering replaces the whole row list; keep the reader anchored to
+        // the same distance from the bottom instead of jumping back to the top.
+        const chatEditor = document.getElementById('memory-chat-edit');
+        const previousScrollTop = chatEditor ? chatEditor.scrollTop : 0;
+        const previousScrollHeight = chatEditor ? chatEditor.scrollHeight : 0;
         await loadMemoryFileList();
         if (characterName !== currentCatName) return;
         const button = Array.from(document.querySelectorAll('#memory-file-list .cat-btn')).find(
@@ -4786,6 +4823,12 @@
             characterName,
             { allowDuringImport: true }
         );
+        if (chatEditor) {
+            const appended = chatEditor.scrollHeight - previousScrollHeight;
+            const nextScrollTop = appended > 0 ? previousScrollTop + appended : previousScrollTop;
+            chatEditor.scrollTop = Math.max(0, Math.min(nextScrollTop, chatEditor.scrollHeight - chatEditor.clientHeight));
+            syncMemoryChatScrollMask();
+        }
     }
 
     async function fetchExternalMemoryWithTimeout(url, options, timeoutMs) {

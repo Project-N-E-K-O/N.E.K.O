@@ -138,16 +138,49 @@
         return null;
     }
 
+    // 记住的尺寸必须按当前视口再夹一次。否则在大屏上拖成 900×800 的窗口，
+    // 换到 800×600 的窗口后右边缘超出 100px、下边缘超出 280px —— 输入行与
+    // 工具行整块落在屏外，而夹取只动 left/top，永远拉不回来。
+    // 只夹显示尺寸、不写回 localStorage：回到大屏时要恢复用户原来的大小。
+    I.fitStoredSizeToViewport = function fitStoredSizeToViewport(size) {
+        var maxWidth = Math.max(320, Math.floor(window.innerWidth - 22));
+        var maxHeight = Math.max(280, Math.floor(window.innerHeight - 22));
+        return {
+            width: Math.min(size.width, maxWidth),
+            height: Math.min(size.height, maxHeight)
+        };
+    };
+
     function restoreSize() {
         var shell = I.getShell();
         if (!shell || I.isMobileWidth()) return;
 
         var stored = getStoredSize();
-        if (stored) {
-            shell.style.width = stored.width + 'px';
-            shell.style.height = stored.height + 'px';
-        }
+        if (!stored) return;
+
+        var fitted = I.fitStoredSizeToViewport(stored);
+        shell.style.width = fitted.width + 'px';
+        shell.style.height = fitted.height + 'px';
     }
+
+    // 最小化 / 停靠期间视口可能已经变小，展开时恢复的旧尺寸同样要夹一次。
+    I.applySavedShellSize = function applySavedShellSize(shell) {
+        var target = shell || I.getShell();
+        if (!target || !I.savedShellSize) return false;
+
+        var width = parseFloat(I.savedShellSize.width);
+        var height = parseFloat(I.savedShellSize.height);
+        if (!(width > 0) && !(height > 0)) return false;
+
+        var rect = target.getBoundingClientRect();
+        var fitted = I.fitStoredSizeToViewport({
+            width: width > 0 ? width : rect.width,
+            height: height > 0 ? height : rect.height
+        });
+        if (width > 0) target.style.width = fitted.width + 'px';
+        if (height > 0) target.style.height = fitted.height + 'px';
+        return true;
+    };
 
     I.clampPosition = function clampPosition(left, top, options) {
         var shell = I.getShell();
@@ -211,11 +244,11 @@
         return true;
     }
 
-    I.applyPosition = function applyPosition(left, top) {
+    I.applyPosition = function applyPosition(left, top, options) {
         var shell = I.getShell();
         if (!shell) return;
 
-        var clamped = I.clampPosition(left, top);
+        var clamped = I.clampPosition(left, top, options);
         shell.style.left = clamped.left + 'px';
         shell.style.top = clamped.top + 'px';
         shell.style.transform = 'none';
@@ -271,7 +304,8 @@
 
         var stored = I.getStoredPosition();
         if (stored) {
-            I.applyPosition(stored.left, stored.top);
+            // fullHeight：还原时要让整窗都在屏内，只夹标题栏会让输入行掉到屏外。
+            I.applyPosition(stored.left, stored.top, { fullHeight: true });
             I.rememberExpandedShellPosition(stored.left, stored.top);
         } else {
             positionWindowAtLeftMiddle();
@@ -290,7 +324,7 @@
         var stored = I.getStoredPosition();
         if (!stored) return; // 无记忆位置 → 维持 CSS 居中
         restoreSize();
-        I.applyPosition(stored.left, stored.top);
+        I.applyPosition(stored.left, stored.top, { fullHeight: true });
         I.rememberExpandedShellPosition(stored.left, stored.top);
     }
 
@@ -307,7 +341,34 @@
         return true;
     }
 
+    // 流式 token 每个 chunk 都会触发一次 renderWindow：整窗 props 重建 + zod 校验
+    // + 全量 React 渲染。合并到一帧一次后，视觉节奏不变（60fps 上限），成本按帧计。
+    var pendingRenderHandle = 0;
+
+    I.cancelScheduledRender = function cancelScheduledRender() {
+        if (!pendingRenderHandle) return false;
+        if (typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(pendingRenderHandle);
+        }
+        pendingRenderHandle = 0;
+        return true;
+    };
+
+    I.scheduleRenderWindow = function scheduleRenderWindow() {
+        if (typeof window.requestAnimationFrame !== 'function') {
+            I.renderWindow();
+            return;
+        }
+        if (pendingRenderHandle) return;
+        pendingRenderHandle = window.requestAnimationFrame(function () {
+            pendingRenderHandle = 0;
+            I.renderWindow();
+        });
+    };
+
     I.renderWindow = function renderWindow() {
+        // 同步渲染会取代排队中的那一帧，避免同一帧渲染两次。
+        I.cancelScheduledRender();
         if (window.nekoChatHistory) window.nekoChatHistory.publish();
         else if (typeof I.persistWebAskHistory === 'function') I.persistWebAskHistory();
         var overlay = I.getOverlay();
@@ -1982,8 +2043,9 @@
             I.state.pendingIcebreakerGalgameHandoffMessageId = '';
         }
         I._sortKeySeq = nextSortKey;
-        if (I.state.messages.length > MAX_MESSAGES) {
-            I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
+        // 恢复/替换历史时同样只受宽硬上限约束：完整历史要留给导出与历史面板。
+        if (I.state.messages.length > MAX_STATE_MESSAGES) {
+            I.state.messages = I.state.messages.slice(-MAX_STATE_MESSAGES);
         }
         I.invalidatePendingGalgameRequest();
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', {
@@ -2441,7 +2503,12 @@
         }
     };
 
+    // MAX_MESSAGES 仍是“渲染出口”的窗口大小（React 一次只画最近 50 条），
+    // 但状态里保留完整历史：导出（app-chat-export.js）与历史面板（nekoChatHistory）
+    // 直接读 state.messages / getStateSnapshot().messages，不能再被这里截断。
+    // 只留一个更宽的硬上限防止无限增长。
     var MAX_MESSAGES = 50;
+    var MAX_STATE_MESSAGES = 2000;
     window.reactChatWindowHost.maxMessages = MAX_MESSAGES;
 
     function getNextAppendSortKey() {
@@ -2462,8 +2529,8 @@
         if (!normalized) return null;
 
         I.state.messages = I.sortMessages(I.state.messages.concat([normalized]));
-        if (I.state.messages.length > MAX_MESSAGES) {
-            I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
+        if (I.state.messages.length > MAX_STATE_MESSAGES) {
+            I.state.messages = I.state.messages.slice(-MAX_STATE_MESSAGES);
         }
         var clearedIcebreakerHandoff = false;
         if ((normalized.role === 'assistant' || normalized.role === 'user')
@@ -2505,8 +2572,17 @@
             return updatedMessage || message;
         });
 
-        I.state.messages = I.sortMessages(I.state.messages);
-        I.renderWindow();
+        // Only re-sort when the patch can actually move the message: streaming
+        // text patches carry none of the ordering fields, so the O(n log n)
+        // ICU sort would rebuild the same order on every chunk.
+        var resort = !!patch && ('sortKey' in patch || 'createdAt' in patch || 'id' in patch);
+        if (resort) I.state.messages = I.sortMessages(I.state.messages);
+        // 流式追加：一帧最多渲染一次；其余场景保持同步语义。
+        if (patch?.status === 'streaming' && typeof I.scheduleRenderWindow === 'function') {
+            I.scheduleRenderWindow();
+        } else {
+            I.renderWindow();
+        }
         scheduleMessageReaction(updatedMessage);
         return updatedMessage;
     }

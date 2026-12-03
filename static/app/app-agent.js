@@ -375,6 +375,36 @@
     let agentTaskPollingInterval = null;
     let agentTaskTimeUpdateInterval = null;
 
+    // 1s 任务计时器只有这一个创建入口：WebSocket 侧（onopen / agent_task_update）
+    // 与 startAgentTaskPolling 都走这里，避免同一份 updateTaskRunningTimes 被
+    // 两个 interval 同时驱动，也便于断线时统一停掉“运行 Ns”的计时。
+    window.ensureAgentTaskTimeUpdateInterval = function () {
+        if (agentTaskTimeUpdateInterval) return agentTaskTimeUpdateInterval;
+        if (window._agentTaskTimeUpdateInterval) {
+            agentTaskTimeUpdateInterval = window._agentTaskTimeUpdateInterval;
+            agentTaskPollingInterval = agentTaskTimeUpdateInterval;
+            return agentTaskTimeUpdateInterval;
+        }
+        agentTaskTimeUpdateInterval = setInterval(updateTaskRunningTimes, 1000);
+        window._agentTaskTimeUpdateInterval = agentTaskTimeUpdateInterval;
+        agentTaskPollingInterval = agentTaskTimeUpdateInterval;
+        return agentTaskTimeUpdateInterval;
+    };
+
+    // 仅停计时器，不动 HUD 的显隐（断线清理用：HUD 里“运行 Ns”不再继续涨，
+    // 但任务卡片本身保留给用户看）。
+    window.stopAgentTaskTimeUpdate = function () {
+        if (agentTaskTimeUpdateInterval) {
+            clearInterval(agentTaskTimeUpdateInterval);
+            agentTaskTimeUpdateInterval = null;
+        }
+        if (window._agentTaskTimeUpdateInterval) {
+            clearInterval(window._agentTaskTimeUpdateInterval);
+            window._agentTaskTimeUpdateInterval = null;
+        }
+        agentTaskPollingInterval = null;
+    };
+
     function isGoodbyeAgentUiSuppressed() {
         try {
             if (typeof window.isNekoGoodbyeResourceSuspendingOrSuspended === 'function' &&
@@ -405,8 +435,8 @@
 
         console.log('[App] \u542f\u52a8 Agent \u4efb\u52a1\u72b6\u6001\u8f6e\u8be2');
 
-        agentTaskTimeUpdateInterval = setInterval(updateTaskRunningTimes, 1000);
-        agentTaskPollingInterval = agentTaskTimeUpdateInterval; // 复用 ID，使 stopAgentTaskPolling 能正确 clearInterval
+        // 复用 ID，使 stopAgentTaskPolling 能正确 clearInterval
+        window.ensureAgentTaskTimeUpdateInterval();
     };
 
     window.stopAgentTaskPolling = function () {
@@ -422,16 +452,7 @@
 
         console.log('[App] 停止 Agent 任务状态轮询');
 
-        if (agentTaskTimeUpdateInterval) {
-            clearInterval(agentTaskTimeUpdateInterval);
-            agentTaskTimeUpdateInterval = null;
-        }
-        // 同步清理 WebSocket 创建的全局定时器
-        if (window._agentTaskTimeUpdateInterval) {
-            clearInterval(window._agentTaskTimeUpdateInterval);
-            window._agentTaskTimeUpdateInterval = null;
-        }
-        agentTaskPollingInterval = null;
+        window.stopAgentTaskTimeUpdate();
 
         if (window.AgentHUD && window.AgentHUD.hideAgentTaskHUD &&
             (isGoodbyeAgentUiSuppressed() || !(window.NekoPluginViews && window.NekoPluginViews.hasContent()))) {
@@ -448,22 +469,17 @@
         }
         const taskList = document.getElementById('agent-task-list');
         if (!taskList) {
+            // 任务列表不在 DOM 上：没有任何可更新的目标，直接停表防止 1Hz 空转。
+            // WebSocket 的 agent_task_update 与 AgentHUD.showAgentTaskHUD 都会
+            // 重新 ensureAgentTaskTimeUpdateInterval，任务重新出现时自动恢复计时。
+            window.stopAgentTaskTimeUpdate();
             return;
         }
 
         const hasRunning = window._agentTaskMap && Array.from(window._agentTaskMap.values())
             .some(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user');
         if (!hasRunning) {
-            if (agentTaskTimeUpdateInterval) {
-                clearInterval(agentTaskTimeUpdateInterval);
-                agentTaskTimeUpdateInterval = null;
-                agentTaskPollingInterval = null;
-            }
-            // 同步清理 WebSocket 创建的全局定时器，避免重复间隔
-            if (window._agentTaskTimeUpdateInterval) {
-                clearInterval(window._agentTaskTimeUpdateInterval);
-                window._agentTaskTimeUpdateInterval = null;
-            }
+            window.stopAgentTaskTimeUpdate();
             return;
         }
 

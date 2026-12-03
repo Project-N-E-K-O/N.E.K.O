@@ -621,13 +621,35 @@ def _search_model_files(model_root_real: str, start_dir: str, target_ext: str) -
     List files ending with *target_ext* under *start_dir*, as slash-separated paths
     relative to *start_dir*.
 
+    Single-extension shortcut over :func:`_search_model_file_lists`.
+    """
+    return _search_model_file_lists(model_root_real, start_dir, (target_ext,))[target_ext]
+
+
+def _search_model_file_lists(
+    model_root_real: str,
+    start_dir: str,
+    target_exts: tuple[str, ...] | list[str],
+) -> dict[str, list[str]]:
+    """
+    List files ending with each of *target_exts* under *start_dir* in one walk,
+    as slash-separated paths relative to *start_dir*.
+
     Entries whose real path leaves *model_root_real* are skipped. Links back to a
     directory on the current recursion chain (e.g. ``loop -> .``) are not entered;
     links to other inside directories are still listed, so alias folders show up
     twice. Raises ``_ModelScanLimitExceeded`` once the walk goes deeper than
     ``_MODEL_SCAN_MAX_DEPTH`` or visits more than ``_MODEL_SCAN_MAX_ENTRIES`` entries.
+
+    The motion and expression listings used to be two independent full walks of the
+    same tree, each resolving the real path of every entry it saw; on a model folder
+    holding a few thousand texture files that was most of the ~50 ms this endpoint
+    spent. One walk answers both lists, and only entries that are actually links need
+    their real path resolved: a plain entry below an already-verified directory cannot
+    leave the model folder.
     """
-    result: list[str] = []
+    wanted = tuple(target_exts)
+    result: dict[str, list[str]] = {ext: [] for ext in wanted}
     visited = 0
 
     def walk(directory: str, ancestors: tuple[str, ...]) -> None:
@@ -644,12 +666,16 @@ def _search_model_files(model_root_real: str, start_dir: str, target_ext: str) -
                         raise _ModelScanLimitExceeded(f"entries > {_MODEL_SCAN_MAX_ENTRIES}")
                     item = entry.name
                     item_path = os.path.join(directory, item)
-                    if not _is_inside_model_dir(model_root_real, item_path):
+                    if entry.is_symlink() and not _is_inside_model_dir(model_root_real, item_path):
                         continue
                     if os.path.isfile(item_path):
-                        if item.endswith(target_ext):
-                            # Normalize forward slashes across platforms.
-                            result.append(os.path.relpath(item_path, start_dir).replace('\\', '/'))
+                        for target_ext in wanted:
+                            if item.endswith(target_ext):
+                                # Normalize forward slashes across platforms.
+                                result[target_ext].append(
+                                    os.path.relpath(item_path, start_dir).replace('\\', '/')
+                                )
+                                break
                     elif os.path.isdir(item_path):
                         if os.path.normcase(os.path.realpath(item_path)) in chain:
                             continue
@@ -1288,8 +1314,11 @@ def get_model_files(model_name: str):
         # Listings stay inside the model folder: entries whose real path leaves it are skipped.
         model_root_real = os.path.realpath(model_dir)
         try:
-            motion_files = _search_model_files(model_root_real, actual_model_dir, '.motion3.json')
-            expression_files = _search_model_files(model_root_real, actual_model_dir, '.exp3.json')
+            file_lists = _search_model_file_lists(
+                model_root_real, actual_model_dir, ('.motion3.json', '.exp3.json')
+            )
+            motion_files = file_lists['.motion3.json']
+            expression_files = file_lists['.exp3.json']
         except _ModelScanLimitExceeded as e:
             logger.warning("模型 %s 文件扫描超过上限，已停止: %s", model_name, e)
             return {"success": False, "error": _MODEL_SCAN_LIMIT_ERROR}
@@ -1638,8 +1667,11 @@ def get_model_files_by_id(model_id: str):
         # Listings stay inside the model folder: entries whose real path leaves it are skipped.
         model_root_real = os.path.realpath(model_dir)
         try:
-            motion_files = _search_model_files(model_root_real, actual_model_dir, '.motion3.json')
-            expression_files = _search_model_files(model_root_real, actual_model_dir, '.exp3.json')
+            file_lists = _search_model_file_lists(
+                model_root_real, actual_model_dir, ('.motion3.json', '.exp3.json')
+            )
+            motion_files = file_lists['.motion3.json']
+            expression_files = file_lists['.exp3.json']
         except _ModelScanLimitExceeded as e:
             logger.warning("模型 %s 文件扫描超过上限，已停止: %s", model_id, e)
             return {"success": False, "error": _MODEL_SCAN_LIMIT_ERROR}

@@ -4,6 +4,31 @@
  */
 
 // 应用 mixin 到 MMD Manager
+// ── 每帧循环辅助：只在值真正改变时才写样式，且用自算矩形代替 getBoundingClientRect ──
+const MMD_LOCK_ICON_BASE_SIZE = 32;
+
+function setStyleIfChanged(element, property, value) {
+    if (!element) return false;
+    if (element.style[property] === value) return false;
+    element.style[property] = value;
+    return true;
+}
+
+function scaledAvatarLockRect(lockIcon, baseSize, scale) {
+    const left = parseFloat(lockIcon.style.left);
+    const top = parseFloat(lockIcon.style.top);
+    if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+    const size = (baseSize || MMD_LOCK_ICON_BASE_SIZE) * (scale || 1);
+    return {
+        left: left,
+        top: top,
+        right: left + size,
+        bottom: top + size,
+        width: size,
+        height: size,
+    };
+}
+
 AvatarButtonMixin.apply(MMDManager.prototype, 'mmd', {
     containerElementId: 'mmd-floating-buttons',
     returnContainerId: 'mmd-return-button-container',
@@ -504,6 +529,25 @@ MMDManager.prototype._startUIUpdateLoop = function() {
     const baseGap = 12;
     let lastMobileUpdate = 0;
     const MOBILE_UPDATE_INTERVAL = 100;
+    // 屏幕包围盒每次都要对一个全场景 Box3 遍历 + 十来个 Vector3 分配，而这里只拿它做
+    // 0.15 插值的跟随目标与按钮缩放：80ms 的滞后看不出来，逐帧重算纯属白烧。
+    // 命中测试等需要"此刻精确"的调用方仍直接走 getModelScreenBounds()。
+    const BOUNDS_REFRESH_MS = 80;
+    let cachedBounds = null;
+    let cachedBoundsAt = 0;
+    let cachedBoundsModel = null;
+    const readModelBounds = (manager) => {
+        const nowTs = performance.now();
+        if (cachedBoundsModel !== manager.currentModel
+                || nowTs - cachedBoundsAt >= BOUNDS_REFRESH_MS) {
+            cachedBoundsModel = manager.currentModel;
+            cachedBoundsAt = nowTs;
+            cachedBounds = typeof manager.getModelScreenBounds === 'function'
+                ? manager.getModelScreenBounds()
+                : null;
+        }
+        return cachedBounds;
+    };
 
     // ── 锁定后淡化机制（与 VRM 侧对齐） ──
     const mmdContainer = document.getElementById('mmd-container');
@@ -530,7 +574,10 @@ MMDManager.prototype._startUIUpdateLoop = function() {
         }
         let shouldFade = forceFade !== undefined ? forceFade : (ctrlFadeActive || stationaryFadeActive);
         if (window.lockedHoverFadeEnabled === false) shouldFade = false;
-        mmdContainer.style.opacity = shouldFade ? '0.12' : '1';
+        const targetOpacity = shouldFade ? '0.12' : '1';
+        if (mmdContainer.style.opacity !== targetOpacity) {
+            mmdContainer.style.opacity = targetOpacity;
+        }
     };
     this._setMmdLockedHoverFade = applyFade;
 
@@ -644,9 +691,7 @@ MMDManager.prototype._startUIUpdateLoop = function() {
             const canvasWidth = canvasRect.width;
             const canvasHeight = canvasRect.height;
             const isMobile = window.isMobileWidth && window.isMobileWidth();
-            const modelBounds = typeof this.getModelScreenBounds === 'function'
-                ? this.getModelScreenBounds()
-                : null;
+            const modelBounds = readModelBounds(this);
             if (!modelBounds) {
                 if (!isMobile) {
                     if (buttonsContainer) {
@@ -870,9 +915,9 @@ MMDManager.prototype._startUIUpdateLoop = function() {
                         const shouldShowLock = (this._shouldShowMmdLockIcon && this._shouldShowMmdLockIcon()) &&
                             Number.isFinite(parseFloat(lockIcon.style.left)) &&
                             Number.isFinite(parseFloat(lockIcon.style.top));
-                        lockIcon.style.display = shouldShowLock ? 'block' : 'none';
-                        lockIcon.style.visibility = shouldShowLock ? 'visible' : 'hidden';
-                        lockIcon.style.opacity = shouldShowLock ? '' : '0';
+                        setStyleIfChanged(lockIcon, 'display', shouldShowLock ? 'block' : 'none');
+                        setStyleIfChanged(lockIcon, 'visibility', shouldShowLock ? 'visible' : 'hidden');
+                        setStyleIfChanged(lockIcon, 'opacity', shouldShowLock ? '' : '0');
 
                     }
                 }
@@ -880,9 +925,9 @@ MMDManager.prototype._startUIUpdateLoop = function() {
                     const isLockVisible = !this._isInReturnState &&
                         lockIcon.style.display !== 'none' && lockIcon.style.visibility !== 'hidden';
                     if (isLockVisible) {
-                        const lockRect = lockIcon.getBoundingClientRect();
+                        const lockRect = scaledAvatarLockRect(lockIcon, MMD_LOCK_ICON_BASE_SIZE, scale);
                         const popupUi = window.AvatarPopupUI || null;
-                        const isLockOverlapped = popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
+                        const isLockOverlapped = !!lockRect && popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
                             ? popupUi.isRectOverlappedByVisibleOverlay(lockRect, 'mmd')
                             : Array.from(document.querySelectorAll('[id^="mmd-popup-"], [data-neko-sidepanel-owner^="mmd-popup-"]')).some(element => {
                                 const style = window.getComputedStyle(element);
@@ -897,15 +942,16 @@ MMDManager.prototype._startUIUpdateLoop = function() {
                         // 与角色形象半透明状态完全同步：容器淡化(opacity<1)时锁图标镜像同一透明度
                         const mmdFadeContainer = document.getElementById('mmd-container');
                         const mmdFadeOpacity = mmdFadeContainer ? parseFloat(mmdFadeContainer.style.opacity) : NaN;
-                        lockIcon.style.opacity = (Number.isFinite(mmdFadeOpacity) && mmdFadeOpacity < 1)
-                            ? String(mmdFadeOpacity)
-                            : (isLockOverlapped ? '0.3' : '');
-                        lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';
+                        setStyleIfChanged(lockIcon, 'opacity',
+                            (Number.isFinite(mmdFadeOpacity) && mmdFadeOpacity < 1)
+                                ? String(mmdFadeOpacity)
+                                : (isLockOverlapped ? '0.3' : ''));
+                        setStyleIfChanged(lockIcon, 'pointerEvents', isLockOverlapped ? 'none' : 'auto');
                     } else {
                         lockIcon.style.pointerEvents = 'none';
                     }
                 }
-                buttonsContainer.style.transform = `scale(${scale})`;
+                setStyleIfChanged(buttonsContainer, 'transform', `scale(${scale})`);
             }
         } catch (error) {
             if (window.DEBUG_MODE) console.debug('[MMD UI] 更新循环单帧异常:', error);

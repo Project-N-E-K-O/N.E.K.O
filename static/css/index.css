@@ -26,9 +26,9 @@
     border-radius: 22px;
     color: #24445a;
     background: #ffffff;
+    /* 这块对话框底色是不透明的 #ffffff（dark-mode.css 也保持不透明），
+       backdrop-filter 的结果永远被自己盖住，白付一次 12px 全屏模糊。 */
     box-shadow: 0 28px 70px rgba(0, 0, 0, 0.24);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
 }
 
 .modal-dialog-theater:focus {
@@ -1612,6 +1612,9 @@ body.react-chat-adapter-active #chat-container {
     gap: 8px;
     justify-content: flex-end;
     margin: 0 0 12px;
+    /* 右上角 32px 的 #toggle-chat-btn 与同一行的操作胶囊重叠时，胶囊是 pointer-events:auto，
+       会把收起/展开按钮的点击吃掉；留出按钮宽度，两者不再抢同一块热区。 */
+    padding-right: 40px;
     pointer-events: none;
 }
 
@@ -1722,6 +1725,9 @@ body.react-chat-adapter-active #chat-container {
     left: 50%;
     width: min(430px, calc(100vw - 22px));
     height: min(860px, calc(100vh - 22px));
+    /* dvh 回退写在 vh 之后：支持时用动态视口（移动端地址栏展开/收起不再算错 22px），
+       不支持的浏览器忽略本行、沿用上面的 vh。 */
+    height: min(860px, calc(100dvh - 22px));
     transform: translate(-50%, -50%);
     display: block;
     border-radius: 22px;
@@ -1979,6 +1985,7 @@ body.subtitle-web-host #react-chat-window-shell.is-dragging {
 /* GalGame 模式：撑高聊天框最小高度，避免移动/桌面下选项被裁切 */
 body.galgame-mode-enabled #react-chat-window-shell:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
     min-height: min(420px, calc(100vh - 22px));
+    min-height: min(420px, calc(100dvh - 22px));
 }
 
 @media (max-width: 768px) {
@@ -2088,6 +2095,28 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
     -webkit-backdrop-filter: none !important;
 }
 
+/* P0-8 首帧兜底：--compact-surface-left/top/width/height 由 app-react-chat-window 在
+   seedCompactSurfaceAnchorForRender / syncCompactSurfaceAnchor 里写入。写入之前上面那条
+   compact 规则会先按 top:auto + left:50% + translateX(-50%) 画一帧——桌面形态左上半出屏、
+   移动形态被 bottom:8px 压到底边，肉眼就是"闪一下再跳到位"。
+   这里只在几何尚未就绪时先不显形：就绪标记 data-compact-surface-anchor-ready 是现有
+   JS 契约（就在写入那几个变量的同一处 setAttribute），所以不改写入时机、不新增变量。
+   但该属性在运行时会随 clearCompactSurfaceAnchor() 反复消失（收起折叠球、目标几何取不到时），
+   若兜底无限期生效，每次消失都会让聊天窗重新隐身 1.2s。故再加一次性闸门：
+   首次 seed 成功时 JS 在 <html> 上落 data-compact-surface-live，此后本条规则永久不再命中，
+   只兜开屏那一帧。1.2s 的 animation 仍是兜底：万一 seed 永远失败
+   （getCompactSurfaceTarget 返回 null），宁可位置将就也不能让聊天窗永久隐身。 */
+html:not([data-compact-surface-live]) body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):not([data-compact-surface-anchor-ready]) {
+    visibility: hidden;
+    animation: neko-compact-surface-first-frame-guard 0s linear 1.2s forwards;
+}
+
+@keyframes neko-compact-surface-first-frame-guard {
+    to {
+        visibility: visible;
+    }
+}
+
 body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding)::before,
 body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding)::after {
     content: none !important;
@@ -2127,6 +2156,7 @@ body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] {
     left: calc(var(--compact-surface-left, 50vw) + (var(--compact-surface-width, 430px) / 2));
     width: min(var(--compact-surface-width, 430px), 420px);
     max-height: min(240px, calc(100vh - 96px));
+    max-height: min(240px, calc(100dvh - 96px));
     height: max-content;
     transform: translateX(-50%);
     overflow-y: auto;
@@ -2157,6 +2187,7 @@ body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-choice
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"] {
     top: auto;
     bottom: calc(100vh - var(--compact-surface-top, 0px) + 16px);
+    bottom: calc(100dvh - var(--compact-surface-top, 0px) + 16px);
 }
 
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"] {
@@ -2910,6 +2941,39 @@ body.react-chat-window-dragging {
 [data-theme="dark"] .chat-avatar-custom-help,
 [data-theme="dark"] .chat-avatar-custom-status {
     color: rgba(210, 231, 246, 0.85);
+}
+
+/* 头像预览弹窗在暗色下的正文/次要文字：上面 [data-theme="dark"] #chat-avatar-preview-popup
+   只换了弹窗底板，卡片内的标题、状态、占位符、说明与按钮仍是浅色主题的深蓝字
+   （#215f90 / rgba(38,75,102,.78) / rgba(33,95,144,.66) / rgba(36,62,84,.82) / #2497d9），
+   落在 rgba(30,38,52,.96) 底板上对比度不足。这里只补颜色，不改尺寸与布局；
+   取色与紧邻的 .chat-avatar-custom-status 暗色规则同一套（rgba(210,231,246,…)）。
+   .chat-avatar-preview-image-shell 的浅色渐变底板是"透明头像垫片"，暗色下保留以保头像可读性。 */
+[data-theme="dark"] .chat-avatar-preview-card-title {
+    color: rgba(226, 240, 250, 0.95);
+}
+
+[data-theme="dark"] .chat-avatar-preview-card-status,
+[data-theme="dark"] .chat-avatar-preview-card-note {
+    color: rgba(176, 196, 214, 0.82);
+}
+
+[data-theme="dark"] .chat-avatar-preview-placeholder {
+    color: rgba(160, 188, 210, 0.72);
+}
+
+[data-theme="dark"] .chat-avatar-preview-card-close,
+[data-theme="dark"] .chat-avatar-preview-refresh-btn {
+    color: #7fc6f0;
+    border-color: rgba(127, 198, 240, 0.28);
+    background: rgba(127, 198, 240, 0.1);
+}
+
+[data-theme="dark"] .chat-avatar-preview-card-close:hover,
+[data-theme="dark"] .chat-avatar-preview-refresh-btn:hover:not(:disabled) {
+    color: #a5d9f7;
+    border-color: rgba(165, 217, 247, 0.42);
+    background: rgba(127, 198, 240, 0.18);
 }
 
 /* ──── Avatar Cropper (inline in popup) ──── */
@@ -4317,6 +4381,25 @@ body.react-chat-window-dragging {
         overflow: visible;
     }
 
+    /* 特异性对齐（数值已按实际选择器核算）：上面那条是 body:not(.electron-chat-window)
+       :where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]
+       :not(.is-minimized):not(.is-collapsing):not(.is-expanding)，即 (1,5,1)；桌面形态的
+       compact 规则（index.css 靠前那条）同为 (1,5,1)，但源序在前，本就压不过这一条。
+       这里用完全相同的声明再补一份 (1,6,1)，只提权不改值，防的是"以后有人把桌面规则挪到
+       移动端兜底之后"这类源序回归；原始选择器必须保留，因为
+       tests/unit/test_react_chat_window_static.py 按字面量取这一块作契约。
+       top 仍由桌面规则的 --compact-surface-top 决定；bottom 在 top/height 同时确定时
+       按 CSS 规则被忽略，故不产生视觉回归。 */
+    body.subtitle-web-host:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+        width: var(--compact-surface-width, calc(100vw - 16px)) !important;
+        left: var(--compact-surface-left, 8px) !important;
+        right: auto;
+        bottom: 8px !important;
+        margin-left: 0 !important;
+        transform: none !important;
+        overflow: visible;
+    }
+
     body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell #react-chat-window-root {
         height: 100%;
         flex: 1 1 auto;
@@ -4916,6 +4999,8 @@ body.chat-export-modal-open {
         width: 100vw;
         height: 100vh;
         max-height: 100vh;
+        height: 100dvh;
+        max-height: 100dvh;
         border-radius: 0;
     }
 

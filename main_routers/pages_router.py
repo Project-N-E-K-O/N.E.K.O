@@ -202,6 +202,8 @@ _REACT_CHAT_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/css/minimized-chat-message.css",
     *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
     _PROJECT_ROOT / "static/app/app-chat-adapter.js",
+    # 回复尾段模块由模板按 react_chat_asset_version 引入；不登记就会被 CustomStaticFiles
+    # 当成带版本的静态资源加上 immutable 一年缓存，改了前端也拿不到新文件。
     _PROJECT_ROOT / "static/app/app-reply-tail.js",
     _PROJECT_ROOT / "static/app/app-buttons.js",
     _PROJECT_ROOT / "static/app/app-theater-runtime.js",
@@ -248,7 +250,6 @@ def _static_assets_ctx() -> dict:
     loader_at, loader_base, loader_ctx = _theme_loader_ctx_cache
     if loader_base != cached_version or now - loader_at >= _STATIC_ASSET_CACHE_TTL:
         from theme_studio.assets import loader_versions
-
         loader_ctx = loader_versions(_THEME_STUDIO_LOADER_DIR, cached_version)
         _theme_loader_ctx_cache = (now, cached_version, loader_ctx)
     ctx.update(loader_ctx)

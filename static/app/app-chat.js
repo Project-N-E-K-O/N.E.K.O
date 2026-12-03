@@ -331,14 +331,23 @@
         if (!host || typeof host.getState !== 'function' || typeof host.updateMessage !== 'function') return;
 
         var avatarUrl = getAssistantAvatarUrl();
+        var author = getCurrentAssistantName();
+        var avatarLabel = getAssistantAvatarLabel();
         var snapshot = host.getState();
         if (!snapshot || !Array.isArray(snapshot.messages)) return;
 
+        // 与 app-chat-adapter.js 保持一致：头像/昵称没变的消息不发 update，
+        // 否则每次窗口聚焦都会让聊天窗整窗重解析并重渲染全部消息。
         snapshot.messages.forEach(function (message) {
             if (!message || message.role !== 'assistant') return;
+            if (message.author === author
+                    && message.avatarLabel === avatarLabel
+                    && (message.avatarUrl || '') === (avatarUrl || '')) {
+                return;
+            }
             host.updateMessage(message.id, {
-                author: getCurrentAssistantName(),
-                avatarLabel: getAssistantAvatarLabel(),
+                author: author,
+                avatarLabel: avatarLabel,
                 avatarUrl: avatarUrl || undefined
             });
         });
@@ -970,14 +979,17 @@
                 return;
             }
 
-            var timePrefix = window.currentGeminiMessage.textContent.match(/^\[\d{2}:\d{2}:\d{2}\] \u{1F380} /u);
+            // 时间前缀只在第一条 chunk 上解析一次：此前每 chunk 都对整段
+            // textContent 跑一次正则（O(全文)），是流式路径上的二次增长来源。
+            var timePrefix = window.currentGeminiMessage.dataset.nekoTimePrefix;
             if (!timePrefix) {
-                timePrefix = "[" + getCurrentTimeString() + "] \u{1F380} ";
-            } else {
-                timePrefix = timePrefix[0];
+                var prefixMatch = window.currentGeminiMessage.textContent.match(/^\[\d{2}:\d{2}:\d{2}\] \u{1F380} /u);
+                timePrefix = prefixMatch ? prefixMatch[0] : "[" + getCurrentTimeString() + "] \u{1F380} ";
+                window.currentGeminiMessage.dataset.nekoTimePrefix = timePrefix;
             }
-            window.currentGeminiMessage.textContent = timePrefix + cleanFullText;
-            updateReactTextMessage(window.currentGeminiMessage, 'assistant', getCurrentAssistantName(), window.currentGeminiMessage.textContent, 'streaming');
+            var legacyText = timePrefix + cleanFullText;
+            window.currentGeminiMessage.textContent = legacyText;
+            updateReactTextMessage(window.currentGeminiMessage, 'assistant', getCurrentAssistantName(), legacyText, 'streaming');
         }
 
         // 维护"本轮 AI 回复"的完整文本（用于 turn end 时整段翻译/情感分析）

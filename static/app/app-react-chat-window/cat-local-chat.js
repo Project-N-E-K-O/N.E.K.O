@@ -442,10 +442,18 @@
         return true;
     }
 
-    I.isCatLocalChatActive = function isCatLocalChatActive() {
-        if (state.active) return true;
+    function isCatLocalCycleActive() {
+        // Trust the live cat mind state first: it is the source this module mirrors, and a
+        // mirror left stale by a missed sync used to keep the full composer in text-only
+        // mode, which silently removed the tool row (import / screenshot / extras) from the
+        // chat panel until the page was reloaded.
         var current = readCatMindState();
-        return !!(current && current.active === true);
+        if (current) return current.active === true;
+        return !!state.active;
+    }
+
+    I.isCatLocalChatActive = function isCatLocalChatActive() {
+        return isCatLocalCycleActive();
     };
 
     I.getCatLocalChatDisplayMessages = function getCatLocalChatDisplayMessages() {
@@ -490,6 +498,9 @@
 
     window.nekoCatLocalChatManager = Object.freeze({
         getSnapshot: getSnapshot,
+        // Stable entry point for "is the temporary cat text cycle running now?". The internal
+        // parts registry is deleted at the end of boot, so consumers must not depend on it.
+        isActive: function isActive() { return isCatLocalCycleActive(); },
         syncFromCatMind: syncFromCatMind,
         applySnapshot: applySnapshot,
         submit: submit,

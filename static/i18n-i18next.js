@@ -1045,6 +1045,9 @@
     /**
      * 导出正常函数（初始化成功后使用）
      */
+    let normalFunctionsLifecycleBound = false;
+    let normalFunctionsDomReadyBound = false;
+
     function exportNormalFunctions() {
         i18nInitSettled = true;
         // 导出翻译函数
@@ -1065,18 +1068,23 @@
         window.updateLive2DDynamicTexts = updateLive2DDynamicTexts;
         window.translateStatusMessage = translateStatusMessage;
 
-        // 监听语言变化（用于更新文本）
-        i18next.on('languageChanged', (lng) => {
-            // 保存语言选择到 localStorage
-            localStorage.setItem('i18nextLng', lng);
-            // 更新 HTML lang 属性，用于 CSS 语言特定样式
-            document.documentElement.lang = lng;
-            updatePageTexts();
-            updateLive2DDynamicTexts();
-            window.dispatchEvent(new CustomEvent('localechange'));
-        });
+        // 监听语言变化（用于更新文本）。兜底后再 finalize 会重复调用本函数，
+        // 事件监听只允许注册一次，避免同一次语言切换触发多轮重复刷新。
+        if (!normalFunctionsLifecycleBound) {
+            normalFunctionsLifecycleBound = true;
 
-        window.addEventListener('storage', followCrossWindowLanguage);
+            i18next.on('languageChanged', (lng) => {
+                // 保存语言选择到 localStorage
+                localStorage.setItem('i18nextLng', lng);
+                // 更新 HTML lang 属性，用于 CSS 语言特定样式
+                document.documentElement.lang = lng;
+                updatePageTexts();
+                updateLive2DDynamicTexts();
+                window.dispatchEvent(new CustomEvent('localechange'));
+            });
+
+            window.addEventListener('storage', followCrossWindowLanguage);
+        }
 
         // 导出语言切换函数
         window.changeLanguage = function (lng) {
@@ -1089,10 +1097,13 @@
 
         // 确保在 DOM 加载完成后更新文本
         if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', function () {
-                updatePageTexts();
-                updateLive2DDynamicTexts();
-            });
+            if (!normalFunctionsDomReadyBound) {
+                normalFunctionsDomReadyBound = true;
+                document.addEventListener('DOMContentLoaded', function () {
+                    updatePageTexts();
+                    updateLive2DDynamicTexts();
+                });
+            }
         } else {
             updatePageTexts();
             updateLive2DDynamicTexts();
@@ -1102,38 +1113,74 @@
     }
 
     /**
+    /**
      * Write a plain-text translation into a [data-i18n] element.
      *
      * Assigning textContent drops every child element, so markup such as the
      * Steam Workshop agreement link would turn into plain text. When the
      * element has child elements and its own (direct) non-blank text node,
      * only that first text node is replaced and the children are kept.
-     * Elements without children, or whose text lives only inside children,
-     * keep the previous textContent behaviour. Only the first own text node
-     * is translated, so markup must not split one key's sentence across
-     * several text nodes. Keys used on elements with children must not have
-     * an empty translation or one with <br>/<img> (the HTML branch rewrites
-     * innerHTML) in any locale, or the children are lost again.
+     * When the element keeps no direct text but a child element carries the
+     * label (a button wrapping its label in a <span>, for example), the
+     * translation descends into that child instead. Elements where nothing
+     * writable is found are left untouched and the caller is told so it can
+     * warn with the key. Only the first own text node is translated, so
+     * markup must not split one key's sentence across several text nodes.
+     * Keys used on elements with children must not have an empty translation
+     * or one with <br>/<img> (the HTML branch rewrites innerHTML) in any
+     * locale, or the children are lost again.
      */
     function setI18nPlainText(element, text) {
-        if (element.children && element.children.length > 0) {
-            const ownTextNode = Array.from(element.childNodes).find(node => (
-                node.nodeType === 3 && node.nodeValue.trim() !== ''
-            ));
-            if (ownTextNode) {
-                const original = ownTextNode.nodeValue;
-                const leading = original.match(/^\s*/)[0];
-                const trailing = original.slice(leading.length).match(/\s*$/)[0];
-                ownTextNode.nodeValue = leading + text + trailing;
-                return;
-            }
-        }
-        element.textContent = text;
+        return applyTranslatedTextPreservingChildren(element, text);
     }
 
     /**
-     * 更新页面文本的函数
+     * 更新翻译文本但保留元素子结构（内嵌链接、按钮内的 span、图标等）。
+     * 优先替换有意义的直接文本节点；没有直接文本时下探到第一个带文本的子元素，
+     * 避免整体 textContent 把子元素一起抹掉。
      */
+    function applyTranslatedTextPreservingChildren(element, text) {
+        if (!element) return false;
+        const childNodes = Array.prototype.slice.call(element.childNodes || []);
+        const elementChildren = childNodes.filter((node) => node && node.nodeType === 1);
+        if (elementChildren.length === 0) {
+            element.textContent = text;
+            return true;
+        }
+
+        const directTextNodes = childNodes.filter((node) => node && node.nodeType === 3);
+        const meaningfulNode = directTextNodes.find((node) => String(node.nodeValue || '').trim() !== '');
+        if (meaningfulNode) {
+            const raw = String(meaningfulNode.nodeValue || '');
+            const leading = /^\s*/.exec(raw)[0];
+            const trailing = /\s*$/.exec(raw)[0];
+            meaningfulNode.nodeValue = leading + text + trailing;
+            // 其他直接文本节点（通常是空白）按上游语义保留，不抹掉。
+            return true;
+        }
+
+        // 没有直接文本（如 <button data-i18n><span>文本</span></button>）：
+        // 下探到第一个自身带文本、且未自行声明 data-i18n 的子元素。
+        for (let i = 0; i < elementChildren.length; i += 1) {
+            const child = elementChildren[i];
+            if (typeof child.hasAttribute === 'function' && child.hasAttribute('data-i18n')) {
+                continue;
+            }
+            if (String(child.textContent || '').trim() === '') {
+                continue;
+            }
+            if (applyTranslatedTextPreservingChildren(child, text)) {
+                // 此分支里直接文本节点必然全是空白；清空它们，整体 textContent
+                // 与旧 textContent 行为一致（如 <button>\n  <span>保存</span>\n</button>）。
+                directTextNodes.forEach((node) => {
+                    node.nodeValue = '';
+                });
+                return true;
+            }
+        }
+        return false;
+    }
+
     function updatePageTexts() {
         if (!i18next.isInitialized) {
             console.warn('[i18n] i18next not initialized yet, skipping updatePageTexts');
@@ -1236,7 +1283,12 @@
                 sanitize(tempDiv);
                 element.innerHTML = tempDiv.innerHTML;
             } else {
-                setI18nPlainText(element, text);
+                // 元素含子元素（内嵌链接、按钮内的 span 等）时不能整体 textContent，
+                // 否则会把子元素一起清掉；setI18nPlainText 只替换文本节点并保留结构，
+                // 找不到可写位置时返回 false，让这里能按 key 报警。
+                if (!setI18nPlainText(element, text)) {
+                    console.warn(`[i18n] 跳过含子元素但无可写文本的节点: ${key}`);
+                }
             }
         });
 

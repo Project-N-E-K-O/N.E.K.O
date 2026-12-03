@@ -1323,6 +1323,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             document.documentElement.style.setProperty('--desktop-compact-surface-height', rect.height + 'px');
         }
         shell.setAttribute('data-compact-surface-anchor-ready', 'true');
+        if (!document.documentElement.hasAttribute('data-compact-surface-live')) document.documentElement.setAttribute('data-compact-surface-live', 'true');
         shell.style.transform = 'none';
         if (options && options.persist && !I.isElectronChatWindow()) {
             saveCompactSurfacePosition(rect.left, I.compactSurfaceBottom - rect.height, rect.width, rect.height);
@@ -1372,6 +1373,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             document.documentElement.style.setProperty('--compact-desktop-workarea-height', Math.round(layoutOverride.workArea.height) + 'px');
         }
         shell.setAttribute('data-compact-surface-anchor-ready', 'true');
+        if (!document.documentElement.hasAttribute('data-compact-surface-live')) document.documentElement.setAttribute('data-compact-surface-live', 'true');
     }
 
     I.getCurrentCompactSurfaceRect = function getCurrentCompactSurfaceRect() {

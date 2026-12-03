@@ -1382,21 +1382,21 @@
         applyCompletionNotice(state.completionNotice);
     }
 
+    // 返回 'settled' / 'pending'：/status 的 completion_notice 是由持久化的迁移状态直接算出来的，
+    // 所以每次响应都是同一份结果 —— 一旦 ready，就没有再问第二遍的必要。健康的机器上第一拍就
+    // settled（改前固定把 10 次轮询跑满，等于每次启动多打 9 个一模一样的请求）。
     async function checkReadyStateCompletionNotice() {
         try {
             var statusPayload = await fetchStorageLocationStatus();
             if (statusPayload && statusPayload.ready === true) {
                 applyCompletionNotice(statusPayload.completion_notice);
-                return !!(
-                    statusPayload.completion_notice
-                    && statusPayload.completion_notice.completed === true
-                    && statusPayload.completion_notice.retained_root_exists
-                );
+                return 'settled';
             }
+            return 'pending';
         } catch (error) {
             console.warn('[storage-location] completion notice check failed', error);
+            return 'pending';
         }
-        return false;
     }
 
     function clearCompletionNoticePolling() {
@@ -1412,8 +1412,8 @@
 
         async function tick() {
             state.completionPollAttempts += 1;
-            var completed = await checkReadyStateCompletionNotice();
-            if (completed || state.completionPollAttempts >= 10) {
+            var outcome = await checkReadyStateCompletionNotice();
+            if (outcome !== 'pending' || state.completionPollAttempts >= 10) {
                 clearCompletionNoticePolling();
                 return;
             }

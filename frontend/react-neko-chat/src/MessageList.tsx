@@ -1,7 +1,10 @@
 import { useChatScreenVisibility } from './ChatScreenVisibility';
-import { Fragment, useRef, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useRef, useEffect, useMemo, useState, type ReactNode } from 'react';
 import MessageBubble from './MessageBubble';
-import ScreenObservationExposure, { getScreenObservationAnchorIds } from './ScreenObservationExposure';
+import ScreenObservationExposure, {
+  indexScreenObservations,
+  screenObservationAnchorIdsFromIndex,
+} from './ScreenObservationExposure';
 import ThinkingDots from './ThinkingDots';
 import { i18n } from './i18n';
 import { hasVisibleMessageContent, type ChatMessage, type MessageAction } from './message-schema';
@@ -33,7 +36,7 @@ function shouldGroupWithPrevious(current: ChatMessage, previous?: ChatMessage) {
   return true;
 }
 
-export default function MessageList({
+function MessageList({
   messages,
   ariaLabel = i18n('chat.messageListAriaLabel', 'Chat messages'),
   failedStatusLabel = i18n('chat.messageFailed', 'Failed'),
@@ -46,7 +49,16 @@ export default function MessageList({
   const { isMessageHidden } = useChatScreenVisibility();
   const containerRef = useRef<HTMLDivElement>(null);
   const shouldScrollRef = useRef(true);
+  const followTailRef = useRef<{ count: number; lastId: string } | null>(null);
+  const programmaticScrollTargetRef = useRef<number | null>(null);
   const scrollbarTimerRef = useRef<number | null>(null);
+  const scrollFrameRef = useRef<number | null>(null);
+  const exposureCacheRef = useRef(new Map<string, {
+    onAction: typeof onAction;
+    turnId: string | undefined;
+    signature: string;
+    node: ReactNode;
+  }>());
   const [scrollbarState, setScrollbarState] = useState({
     visible: false,
     top: 0,
@@ -59,36 +71,98 @@ export default function MessageList({
     [messages, isMessageHidden],
   );
 
+  // One pass over the list instead of one pass per anchored bubble: a streamed
+  // token rebuilds `messages`, and the index is the only thing that has to be
+  // recomputed for every exposure lookup below.
+  const observationIndex = useMemo(() => indexScreenObservations(messages), [messages]);
+
   const exposureAnchorIds = useMemo(
-    () => getScreenObservationAnchorIds(displayMessages, messages),
-    [displayMessages, messages],
+    () => screenObservationAnchorIdsFromIndex(displayMessages, observationIndex),
+    [displayMessages, observationIndex],
   );
 
-  const observedMessageKey = useMemo(
-    () => displayMessages.map(message => message.id).join('|'),
-    [displayMessages],
-  );
+  // Reuse the same exposure element while its observations are unchanged, so
+  // memoized bubbles keep a stable `exposure` prop across streamed tokens.
+  const exposureByMessageId = useMemo(() => {
+    if (exposureAnchorIds.size === 0) return null;
+    const cache = exposureCacheRef.current;
+    const exposures = new Map<string, ReactNode>();
+    const liveIds = new Set<string>();
+    for (const message of displayMessages) {
+      if (!exposureAnchorIds.has(message.id)) continue;
+      liveIds.add(message.id);
+      const turnId = message.turnId;
+      if (!turnId) continue;
+      const signature = observationIndex.signatures.get(turnId) ?? '';
+      const cached = cache.get(message.id);
+      if (cached && cached.onAction === onAction && cached.turnId === turnId && cached.signature === signature) {
+        exposures.set(message.id, cached.node);
+        continue;
+      }
+      const node = <ScreenObservationExposure messages={messages} turnId={turnId}
+        observations={observationIndex.observationsByTurn.get(turnId)} onAction={onAction} />;
+      cache.set(message.id, { onAction, turnId, signature, node });
+      exposures.set(message.id, node);
+    }
+    for (const id of cache.keys()) if (!liveIds.has(id)) cache.delete(id);
+    return exposures;
+  }, [displayMessages, exposureAnchorIds, messages, observationIndex, onAction]);
 
+  // Decides whether the list follows the tail. A reader who scrolled up keeps
+  // their place while Neko streams, but a rebuilt list (history snapshot,
+  // character switch) and the reader's own message bring the tail back.
   useEffect(() => {
-    if (displayMessages.length === 0) shouldScrollRef.current = true;
-  }, [displayMessages.length]);
+    const lastMessage = displayMessages[displayMessages.length - 1];
+    const previous = followTailRef.current;
+    followTailRef.current = { count: displayMessages.length, lastId: lastMessage?.id ?? '' };
+
+    if (!previous || displayMessages.length === 0) {
+      shouldScrollRef.current = true;
+      return;
+    }
+    const appendedOne = displayMessages.length === previous.count + 1
+      && displayMessages.length >= 2
+      && displayMessages[displayMessages.length - 2].id === previous.lastId;
+    if (appendedOne) {
+      if (lastMessage?.role === 'user') shouldScrollRef.current = true;
+      return;
+    }
+    // The same length means a streamed patch of a bubble already on screen.
+    if (displayMessages.length !== previous.count) shouldScrollRef.current = true;
+  }, [displayMessages]);
+
+  const scheduleScrollToBottom = useCallback(() => {
+    if (scrollFrameRef.current !== null) return;
+    scrollFrameRef.current = window.requestAnimationFrame(() => {
+      scrollFrameRef.current = null;
+      const container = containerRef.current;
+      if (!container || !shouldScrollRef.current) return;
+      container.scrollTop = container.scrollHeight;
+      // Record the offset the browser actually kept: the scroll event this
+      // write produces can arrive after the content grew again, and must not be
+      // mistaken for the reader leaving the tail.
+      programmaticScrollTargetRef.current = container.scrollTop;
+    });
+  }, []);
 
   // Always instant scroll: behavior:'smooth' is silently broken in our Electron
   // host (window.scrollTo / element.scrollTo with behavior:'smooth' is a no-op),
   // which left the chat stuck at scrollTop=0 on mount and after each new message.
+  // Coalesce writes into one animation frame so a burst of streaming updates
+  // cannot force a synchronous layout per chunk.
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container || !shouldScrollRef.current) return;
-    container.scrollTop = container.scrollHeight;
-  }, [displayMessages, thinking, footerKey]);
+    scheduleScrollToBottom();
+  }, [displayMessages, thinking, footerKey, scheduleScrollToBottom]);
 
-  function clearScrollbarTimer() {
+  const clearScrollbarTimer = useCallback(() => {
     if (scrollbarTimerRef.current === null) return;
     window.clearTimeout(scrollbarTimerRef.current);
     scrollbarTimerRef.current = null;
-  }
+  }, []);
 
-  function updateFloatingScrollbar(show: boolean) {
+  // `show: 'keep'` recomputes the geometry without flipping visibility: a late
+  // image load must not hide a scrollbar the user is currently dragging.
+  const updateFloatingScrollbar = useCallback((show: boolean | 'keep') => {
     const container = containerRef.current;
     if (!container) return;
     const scrollableHeight = container.scrollHeight - container.clientHeight;
@@ -104,60 +178,117 @@ export default function MessageList({
     const height = Math.max(28, Math.round((container.clientHeight / container.scrollHeight) * container.clientHeight));
     const top = Math.round((container.scrollTop / scrollableHeight) * (container.clientHeight - height));
     setScrollbarState(prev => {
+      const nextVisible = show === 'keep' ? prev.visible : show;
       if (
-        prev.visible === show
+        prev.visible === nextVisible
         && prev.scrollable
         && prev.top === top
         && prev.height === height
       ) {
         return prev;
       }
-      return { visible: show, top, height, scrollable: true };
+      return { visible: nextVisible, top, height, scrollable: true };
     });
-  }
+  }, [clearScrollbarTimer]);
 
-  function revealFloatingScrollbar() {
+  const revealFloatingScrollbar = useCallback(() => {
     updateFloatingScrollbar(true);
     clearScrollbarTimer();
     scrollbarTimerRef.current = window.setTimeout(() => {
       scrollbarTimerRef.current = null;
       updateFloatingScrollbar(false);
     }, 760);
-  }
+  }, [clearScrollbarTimer, updateFloatingScrollbar]);
 
+  // The observer is created once: observing the container (rather than a
+  // snapshot of its children) still catches panel/size changes without
+  // tearing down and rebuilding the observer on every streamed message.
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     const observer = new ResizeObserver(() => {
-      if (shouldScrollRef.current) {
-        container.scrollTop = container.scrollHeight;
-      }
+      scheduleScrollToBottom();
       updateFloatingScrollbar(false);
     });
 
-    // 同时观察容器自身：galgame 模式开关 / 选项面板展开收起时
-    // .message-list 的 clientHeight 会被外层压缩，没有这一条最后一条消息
-    // 在面板长高的瞬间会被推出视口而不会自动跟着滚下来。
     observer.observe(container);
-    for (const child of container.children) {
-      observer.observe(child);
-    }
 
+    // Media inside a bubble can finish loading after the token that added it:
+    // that grows the scroll height without resizing the container, so the
+    // observer above would not fire. A capture listener catches those late
+    // loads without re-observing every child on every streamed token.
+    const handleMediaLoad = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag !== 'IMG' && tag !== 'VIDEO' && tag !== 'CANVAS') return;
+      scheduleScrollToBottom();
+      updateFloatingScrollbar('keep');
+    };
+    // A collapsed card/details expanding is a child-only layout change too.
+    const handleToggle = () => {
+      scheduleScrollToBottom();
+      updateFloatingScrollbar('keep');
+    };
+    container.addEventListener('load', handleMediaLoad, true);
+    container.addEventListener('loadedmetadata', handleMediaLoad, true);
+    container.addEventListener('toggle', handleToggle, true);
+
+    return () => {
+      observer.disconnect();
+      container.removeEventListener('load', handleMediaLoad, true);
+      container.removeEventListener('loadedmetadata', handleMediaLoad, true);
+      container.removeEventListener('toggle', handleToggle, true);
+    };
+  }, [scheduleScrollToBottom, updateFloatingScrollbar]);
+
+  // The container keeps its height while a bubble grows (marked-up text, a
+  // <details> opening, an html card laying itself out), so a container-only
+  // observer never fires for those. Observe the current tail node as well; the
+  // effect re-runs when the tail changes, which is O(1) per appended message.
+  const tailKey = displayMessages.length
+    ? `${displayMessages[displayMessages.length - 1].id}:${footerKey ?? ''}:${thinking ? 1 : 0}`
+    : `${footerKey ?? ''}:${thinking ? 1 : 0}`;
+  useEffect(() => {
+    const container = containerRef.current;
+    const tail = container?.lastElementChild;
+    if (!container || !tail) return;
+    const observer = new ResizeObserver(() => {
+      scheduleScrollToBottom();
+      updateFloatingScrollbar('keep');
+    });
+    observer.observe(tail);
     return () => observer.disconnect();
-  }, [observedMessageKey, footerKey]);
+  }, [tailKey, scheduleScrollToBottom, updateFloatingScrollbar]);
 
   useEffect(() => {
     updateFloatingScrollbar(false);
-  }, [displayMessages]);
+  }, [displayMessages, updateFloatingScrollbar]);
 
   useEffect(() => () => {
     clearScrollbarTimer();
-  }, []);
+    if (scrollFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
+  }, [clearScrollbarTimer]);
 
   const handleScroll = () => {
     const container = containerRef.current;
     if (!container) return;
+
+    const programmaticTarget = programmaticScrollTargetRef.current;
+    if (programmaticTarget !== null) {
+      programmaticScrollTargetRef.current = null;
+      // Our own scroll-to-bottom, delivered late: keep following the tail even
+      // if the content grew in between, otherwise the list stops short of the
+      // newest message and never catches up.
+      if (Math.abs(container.scrollTop - programmaticTarget) <= 2) {
+        shouldScrollRef.current = true;
+        revealFloatingScrollbar();
+        return;
+      }
+    }
 
     const isNearBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight < 60;
@@ -197,9 +328,7 @@ export default function MessageList({
               isGroupedWithPrevious={shouldGroupWithPrevious(message, displayMessages[index - 1])}
               failedStatusLabel={failedStatusLabel}
               onAction={onAction}
-              exposure={exposureAnchorIds.has(message.id)
-                ? <ScreenObservationExposure messages={messages} turnId={message.turnId} onAction={onAction} />
-                : undefined}
+              exposure={exposureByMessageId?.get(message.id)}
             />
             {renderAfterMessage?.(message)}
           </Fragment>
@@ -227,3 +356,5 @@ export default function MessageList({
     </div>
   );
 }
+
+export default memo(MessageList);
