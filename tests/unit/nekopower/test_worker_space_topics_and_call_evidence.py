@@ -977,4 +977,67 @@ async def test_coderabbit_round2_space_and_call_audit_regressions(
     )
     assert cross_wr == {} and ("missing" in cross_out or "no authoritative user rules" in cross_out)
 
+    # 12. Merging a newer permanent multi-witness entry into an older call-audit entry MUST
+    #     clear call_audit TTL markers so check_evidence() after 60d does not expire it.
+    await space.submit(
+        _commission(id="c-pm-call"),
+        _lesson("Older Call Note", "Initial call-backed finding.", confidence="observed", topic="perm-merge"),
+        call_evidence=("plugin", "ops:check", clock.now),
+    )
+    clock.now += 2 * 86400
+    await space.submit(
+        _commission(id="c-pm-w1"),
+        _lesson("Newer Perm Note", "Independently corroborated guidance.", confidence="observed", topic="perm-merge"),
+    )
+    await space.submit(
+        _commission(id="c-pm-w2"),
+        _lesson("Newer Perm Note", "Independently corroborated guidance.", confidence="observed", topic="perm-merge"),
+    )
+    pm_layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    pm_res, pm_wr = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "merge", "from": "perm-merge:newer-perm-note", "into": "perm-merge:older-call-note"},
+        pm_layer.marks,
+    )
+    assert pm_res == "made" and pm_wr["perm-merge:newer-perm-note"] is None
+    survivor = await space.read_entry("older-call-note", stray_scope("perm-merge"))
+    assert survivor is not None and survivor.status == ENTRY_ACTIVE
+    assert survivor.seen >= 3
+    assert survivor.evidence_kind == "" and survivor.call_verified_at == "" and survivor.call_evidence == ""
+
+    # Advancing past 60d TTL MUST NOT expire the merged permanent entry or remove it from MEMORY.md.
+    clock.now += SPACE_CALL_AUDIT_TTL_SECONDS + 5 * 86400
+    await space.check_evidence()
+    survivor_after = await space.read_entry("older-call-note", stray_scope("perm-merge"))
+    assert survivor_after is not None and survivor_after.status == ENTRY_ACTIVE
+    assert "older-call-note.md" in await space.read_index(stray_scope("perm-merge"))
+
+    # Reverse creation-date order: merging a newer call-audit entry into an older permanent entry
+    # also preserves permanent status without adding call_audit markers.
+    await space.submit(
+        _commission(id="c-rp-w1"),
+        _lesson("Older Perm Note", "Older permanent note.", confidence="observed", topic="perm-merge-rev"),
+    )
+    await space.submit(
+        _commission(id="c-rp-w2"),
+        _lesson("Older Perm Note", "Older permanent note.", confidence="observed", topic="perm-merge-rev"),
+    )
+    clock.now += 2 * 86400
+    await space.submit(
+        _commission(id="c-rp-call"),
+        _lesson("Newer Call Note", "Newer call-backed note.", confidence="observed", topic="perm-merge-rev"),
+        call_evidence=("plugin", "ops:check", clock.now),
+    )
+    rp_layer = await space.read_layer(STRAY_LAYER_SENTINEL)
+    rp_res, rp_wr = await space.tidy_entries(
+        STRAY_LAYER_SENTINEL,
+        {"op": "merge", "from": "perm-merge-rev:newer-call-note", "into": "perm-merge-rev:older-perm-note"},
+        rp_layer.marks,
+    )
+    assert rp_res == "made" and rp_wr["perm-merge-rev:newer-call-note"] is None
+    rp_survivor = await space.read_entry("older-perm-note", stray_scope("perm-merge-rev"))
+    assert rp_survivor is not None and rp_survivor.status == ENTRY_ACTIVE
+    assert rp_survivor.evidence_kind == "" and rp_survivor.call_verified_at == "" and rp_survivor.call_evidence == ""
+
+
 

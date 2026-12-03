@@ -39,6 +39,7 @@ from .models import (
     ENTRY_ACTIVE,
     ENTRY_PENDING,
     ENTRY_EXPIRED,
+    EVIDENCE_KIND_CALL_AUDIT,
     _OUTDATED,
     _SUPERSEDED_BY,
     _RULE_CONFLICT,
@@ -439,13 +440,21 @@ class TidyMixin:
         # Both in effect, or both pending.
         pending = target.status == ENTRY_PENDING
         rested, untold = _space_facade._recorded(source.evidence, source.evidence_outside, allowed)
-        best_call_ev = source.call_evidence
-        best_call_at = source.call_verified_at
-        if target.call_evidence and (
-            not best_call_ev or (target.call_verified_at or "") > (best_call_at or "")
-        ):
-            best_call_ev = target.call_evidence
-            best_call_at = target.call_verified_at
+        either_permanent = not pending and (
+            (source.status == ENTRY_ACTIVE and source.evidence_kind != EVIDENCE_KIND_CALL_AUDIT)
+            or (target.status == ENTRY_ACTIVE and target.evidence_kind != EVIDENCE_KIND_CALL_AUDIT)
+        )
+        if either_permanent:
+            best_call_ev = ""
+            best_call_at = ""
+        else:
+            best_call_ev = source.call_evidence
+            best_call_at = source.call_verified_at
+            if target.call_evidence and (
+                not best_call_ev or (target.call_verified_at or "") > (best_call_at or "")
+            ):
+                best_call_ev = target.call_evidence
+                best_call_at = target.call_verified_at
         carried = _Known(
             confidence=source.confidence,
             evidence=tuple(rested),
@@ -459,6 +468,7 @@ class TidyMixin:
             call_evidence=best_call_ev,
             call_verified_at=best_call_at,
             call_vouched=bool(best_call_ev),
+            clear_call_audit=either_permanent,
         )
         into: Entry = target
         # Each text is written only into the entry as it was shown, or as
