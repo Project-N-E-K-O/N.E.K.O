@@ -3294,16 +3294,38 @@ def test_repeats_found_another_way_are_not_set_side_by_side(run_dir, box):
     for name in ("no_duplicates", "proactive_variety"):
         new["scores"]["parts"][name] -= 0.3
 
-    def compared(new_used, old_used):
+    totals = {}
+
+    def compared(new_used, old_used, without=()):
         first, second = json.loads(json.dumps(new)), json.loads(json.dumps(old))
         first["whitebox"]["vectors"]["used"], second["whitebox"]["vectors"]["used"] = new_used, old_used
+        for report in (first, second):
+            for name in without:
+                del report["scores"]["weights_used"][name]
         result = report_module.compare(first, second)
+        totals.update(comparable=result["total_comparable"], why=result["why_total_not_comparable"], page=report_module.comparison_markdown(result))
         return result["regressions"], next(row for row in result["parts"] if row["part"] == "no_duplicates").get("not_compared")
 
     assert compared(False, False) == (["no_duplicates", "proactive_variety"], None)
+    assert (totals["comparable"], totals["why"]) == (True, "")
     assert compared(True, True) == (["no_duplicates", "proactive_variety"], None)
+    assert (totals["comparable"], totals["why"]) == (True, "")
     # This time the vectors were there (or were not): paraphrases count as repeats in one and not in
     # the other, and the same memory gets another share. The other count goes on being compared.
     for pair in ((True, False), (False, True)):
         fallen, why = compared(*pair)
         assert fallen == ["proactive_variety"] and "找重复条目的办法不同" in why
+        # That part is in both totals: what made it not one to compare is in their difference too.
+        assert totals["comparable"] is False
+        assert "总分里的 no_duplicates 一项这次没有比（两次找重复条目的办法不同" in totals["why"] and "不同的分项" not in totals["why"]
+        assert f"- 注意：{totals['why']}" in totals["page"]
+        # In neither total (no entries to look for repeats among): the totals are of the same parts still.
+        assert compared(*pair, without=("no_duplicates",))[0] == ["proactive_variety"]
+        assert (totals["comparable"], totals["why"]) == (True, "")
+        # In one of the two only: not comparable on two counts, and both are said.
+        first, second = json.loads(json.dumps(new)), json.loads(json.dumps(old))
+        first["whitebox"]["vectors"]["used"], second["whitebox"]["vectors"]["used"] = pair
+        del first["scores"]["weights_used"]["no_duplicates"]
+        result = report_module.compare(first, second)
+        assert result["total_comparable"] is False
+        assert "总分里的 no_duplicates 一项" in result["why_total_not_comparable"] and "不同的分项" in result["why_total_not_comparable"]

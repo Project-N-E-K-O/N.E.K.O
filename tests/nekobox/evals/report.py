@@ -1136,7 +1136,16 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     issues_old = {issue["id"] for issue in old.get("product_issues") or []}
     cost_new, cost_old = new["cost_and_time"], old["cost_and_time"]
     comparable = not other_task and same_judge and same_labels
-    total_comparable = comparable and same_parts and not unfinished
+    # A part that is in either total and was not set against the other report: whatever made it
+    # not one to compare is in the difference of the totals as well.
+    weighed = set(new["scores"].get("weights_used") or {}) | set(old["scores"].get("weights_used") or {})
+    apart_in_total = {row["part"]: row["not_compared"] for row in rows if row.get("not_compared") and row["part"] in weighed}
+    total_comparable = comparable and same_parts and not unfinished and not apart_in_total
+    why_total = []
+    if apart_in_total:
+        why_total.append("；".join(f"总分里的 {name} 一项这次没有比（{why}）" for name, why in apart_in_total.items()))
+    if not same_parts or unfinished:
+        why_total.append("两份报告的总分由不同的分项组成，或有分项裁判没判全")
     return {
         "new": new["run"], "old": old["run"],
         "comparable": comparable,
@@ -1147,8 +1156,8 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
         # The totals are a weighted mean of the parts each report has: with other parts in it,
         # or parts a judge did not finish, a total moves without anything having changed.
         "total_comparable": total_comparable,
-        "why_total_not_comparable": "" if total_comparable else (
-            "" if not comparable else "两份报告的总分由不同的分项组成，或有分项裁判没判全，总分的差不能直接比；逐项的差仍然可看"
+        "why_total_not_comparable": "" if total_comparable or not comparable else (
+            "；".join(why_total) + "，总分的差不能直接比；逐项的差仍然可看"
         ),
         "unfinished_parts": unfinished,
         # What of each part an unasked entry could decide, in either report: so much is in the
