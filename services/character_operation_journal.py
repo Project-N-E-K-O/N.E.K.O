@@ -1234,7 +1234,9 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
     A source that reads as closed is closed once more first. The call that
     wrote it may have failed, or died, before the write reached the disk, and
     reading the marker back cannot tell; published on that, a power loss could
-    bring the old journal back as pending next to its copy.
+    bring the old journal back as pending next to its copy. The marker of the
+    copy is flushed once more for the same reason: seeing it is not knowing
+    that it is on disk, and after the copy has its name nothing flushes it.
     """
     published = 0
     try:
@@ -1255,9 +1257,16 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
         ):
             continue
         try:
-            if os.path.lexists(source / name / JOURNAL_FILENAME):
+            try:
                 # Written and flushed again; a failure keeps the copy staged.
                 _close_journal_in_place(source / name)
+            except FileNotFoundError:
+                # Gone with the old root. Only that: a marker that cannot be
+                # looked up may still be there, and pending.
+                pass
+            # The marker of the copy can be visible without being on disk (the
+            # flush after it went in may have failed); flushed again as well.
+            _flush_tree(staging / JOURNAL_FILENAME)
             # Launches may have gone by since the copy was made, so it is
             # recovered the careful way: nothing found at a target is deleted.
             _deferred_note(destination).touch()

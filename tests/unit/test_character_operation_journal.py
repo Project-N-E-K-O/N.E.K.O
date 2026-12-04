@@ -1847,6 +1847,79 @@ def test_staged_copy_is_published_without_its_source_only_when_it_is_whole(tmp_p
 
 
 @pytest.mark.unit
+def test_staged_copy_is_published_only_after_its_own_marker_is_flushed_again(tmp_path, monkeypatch):
+    """Its marker can be visible without being on disk, and once the copy has its name nothing flushes it."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, moved_cm = _moved_root(tmp_path, old_root)
+    destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    staging = destination.with_name(
+        destination.name.replace(journal_module.JOURNALED_DIR_TAG, journal_module._CARRYING_DIR_PREFIX, 1)
+    )
+    real_flush_tree = journal_module._flush_tree
+    flush = {"fails": True}
+
+    def flush_tree(path, **kwargs):
+        if Path(path) == staging / JOURNAL_FILENAME and flush["fails"]:
+            raise OSError("the entry of the marker did not reach the disk")
+        return real_flush_tree(path, **kwargs)
+
+    monkeypatch.setattr(journal_module, "_flush_tree", flush_tree)
+
+    # The marker went into the copy, its flush failed: the hand-over stops with the old root still pending.
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    assert (staging / JOURNAL_FILENAME).exists() and _read_journal(journal)["state"] == "active"
+    # The old root is cleaned before the hand-over can be made afresh.
+    shutil.rmtree(old_root / BACKUP_ROOT_DIRNAME)
+
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    assert staging.exists() and not destination.exists()
+    assert recover_pending_character_operations(moved_cm) == []
+
+    flush["fails"] = False
+    assert carry_pending_character_operations(old_root, new_root) == 1
+    assert [report["outcome"] for report in recover_pending_character_operations(moved_cm)] == ["rolled_back"]
+
+
+@pytest.mark.unit
+def test_old_marker_that_cannot_be_looked_up_is_not_taken_for_gone(tmp_path, monkeypatch):
+    """Only a marker that is really absent may go unflushed; a lookup that fails says nothing about it."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, _moved_cm = _moved_root(tmp_path, old_root)
+    destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    marker = journal.path / JOURNAL_FILENAME
+    real_fsync, real_replace, real_lexists = os.fsync, os.replace, os.path.lexists
+    refused = {"on": True}
+    events = []
+
+    def replace(source, target, *args, **kwargs):
+        if Path(target) == destination:
+            if refused["on"]:
+                raise PermissionError("locked")
+            events.append("copy gets its name")
+        return real_replace(source, target, *args, **kwargs)
+
+    def fsync(descriptor):
+        on_old_marker = real_lexists(marker) and os.path.samestat(os.fstat(descriptor), os.stat(marker))
+        result = real_fsync(descriptor)
+        if on_old_marker:
+            events.append("old marker flushed")
+        return result
+
+    def lexists(candidate):
+        # What a failing lstat looks like through os.path.lexists.
+        return False if Path(candidate) == marker else real_lexists(candidate)
+
+    monkeypatch.setattr(journal_module.os, "replace", replace)
+    assert carry_pending_character_operations(old_root, new_root) == 0, "closed in the old root, the copy still staged"
+    refused["on"] = False
+    monkeypatch.setattr(journal_module.os, "fsync", fsync)
+    monkeypatch.setattr(journal_module.os.path, "lexists", lexists)
+
+    assert carry_pending_character_operations(old_root, new_root) == 1
+    assert events == ["old marker flushed", "copy gets its name"]
+
+
+@pytest.mark.unit
 def test_carried_journal_has_its_deferred_note_before_it_becomes_visible(tmp_path, monkeypatch):
     """The launcher may die right after the copy got its name: the note must already be there."""
     cm, journal, old_root = _interrupted_rename(tmp_path)
