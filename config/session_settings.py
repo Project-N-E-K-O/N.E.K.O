@@ -136,9 +136,10 @@ ANTI_REPEAT_INJECT_TOP_K = 6
 
 ANTI_REPEAT_REGEN_THRESHOLD = 8.0
 """Proactive outbound BM25 above this total triggers 1 regeneration.
-- Purpose: system_router scores completed streams, then resamples once with avoidance prompts
-  when over threshold.
-- Rationale: empirical starting point, adjustable through testbench later."""
+- Purpose: ``main_logic/proactive_chat/generation.py`` scores completed streams, then resamples
+  once with avoidance prompts when over threshold.
+- Rationale: empirical starting point. It is a plain constant with no runtime override;
+  tune it by editing this value."""
 
 ANTI_REPEAT_DROP_THRESHOLD = 16.0
 """After proactive regeneration, abandon delivery if BM25 still exceeds this value.

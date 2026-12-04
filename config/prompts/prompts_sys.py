@@ -119,7 +119,7 @@ RESULT_PARSER_PHRASES = {
     'plugin_notification': {'zh': '收到插件通知', 'zh-TW': '收到外掛通知', 'en': 'Plugin notification received', 'ja': 'プラグイン通知を受信', 'ko': '플러그인 알림 수신', 'ru': 'Получено уведомление от плагина', 'es': 'Notificación de plugin recibida', 'pt': 'Notificação de plugin recebida'},
     'notification_received': {'zh': '收到通知', 'zh-TW': '收到通知', 'en': 'Notification received', 'ja': '通知を受信', 'ko': '알림 수신', 'ru': 'Получено уведомление', 'es': 'Notificación recibida', 'pt': 'Notificação recebida'},
     # Detail labels for agent callbacks injected into LLM context.
-    # Outer SYSTEM_NOTIFICATION_PROACTIVE / PASSIVE expresses completed/failed/canceled status;
+    # The outer SYSTEM_NOTIFICATION_TASK_* / EVENT_* header expresses completed/failed/canceled status;
     # inner items need only optional detail labels.
     'detail_result':      {'zh': '详细结果：', 'zh-TW': '詳細結果：', 'en': 'Detailed result: ', 'ja': '詳細結果：', 'ko': '상세 결과：', 'ru': 'Подробный результат: ', 'es': 'Resultado detallado: ', 'pt': 'Resultado detalhado: '},
 }
@@ -442,13 +442,13 @@ SYSTEM_NOTIFICATION_EVENT_PASSIVE = {
 }
 
 # -- Backward-compatible aliases --
-# Legacy code/tests retain these names; preserve references against breaking changes. New code uses
-# TASK_/EVENT_ prefixes above to expose origin explicitly.
+# Old names kept so references to them keep resolving. New code uses the
+# TASK_/EVENT_ prefixes above to expose origin explicitly. No code or test in
+# this repository references either alias any more.
 #
 # Legacy SYSTEM_NOTIFICATION_PASSIVE's neutral message-from-source text omitted task wording,
-# serving both real passive task reports and passive event writes. Split them in the new design,
-# preserving old names/text against testbench and other known string assertions;
-# the legacy alias points to EVENT_PASSIVE, retaining message wording.
+# serving both real passive task reports and passive event writes. The new design splits them;
+# the legacy alias points to EVENT_PASSIVE, which keeps the message wording.
 SYSTEM_NOTIFICATION_PROACTIVE = SYSTEM_NOTIFICATION_TASK_ACTIVE
 SYSTEM_NOTIFICATION_PASSIVE = SYSTEM_NOTIFICATION_EVENT_PASSIVE
 

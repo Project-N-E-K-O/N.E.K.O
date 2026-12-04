@@ -19,8 +19,10 @@ History
 This module originally carried two responsibilities:
 
 1. Reading ``memory/{name}/settings.json``. Still in use —
-   ``app/memory_server/routes.py`` and the testbench/dump tools call ``get_settings`` /
-   ``load_settings`` to merge the legacy on-disk fields into the prompt.
+   ``app/memory_server/runtime.py`` constructs the manager and
+   ``app/memory_server/routes.py`` calls ``get_settings`` (which re-runs
+   ``load_settings``) to merge the legacy on-disk fields into the prompt; the
+   ``tests/dump_llm_input.py`` debugging script does the same.
 2. Using an LLM to extract new settings from conversations + run LLM
    contradiction resolution. Fully superseded by the evidence / reflection
    pipeline; ``extract_and_update_settings`` and
