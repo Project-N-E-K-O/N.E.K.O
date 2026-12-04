@@ -853,13 +853,17 @@ window.AgentHUD._syncTaskMilestoneRow = function (card, task) {
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap'
         });
-        const descRow = card.querySelector('.task-card-desc');
-        const before = (descRow && descRow.nextSibling)
-            || card.querySelector('.task-progress-row')
-            || card.querySelector('.task-ask');
+    }
+    // Placed on every sync, not only when made: what the familiar is doing may come after the
+    // milestone did, and its row is put before the progress row, above this one.
+    const descRow = card.querySelector('.task-card-desc');
+    if (descRow && descRow.parentNode === card) {
+        if (descRow.nextSibling !== row) card.insertBefore(row, descRow.nextSibling);
+    } else {
+        const before = card.querySelector('.task-progress-row') || card.querySelector('.task-ask');
         if (before && before.parentNode === card) {
-            card.insertBefore(row, before);
-        } else {
+            if (row.nextSibling !== before) card.insertBefore(row, before);
+        } else if (row.parentNode !== card) {
             card.appendChild(row);
         }
     }

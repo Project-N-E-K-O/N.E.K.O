@@ -2464,11 +2464,16 @@ async def test_query_view_has_at_most_eight_rows_and_840_tokens(server, hosts, t
 
     assert (QUERY_LEDGER_ROWS, QUERY_RESULT_MAX_TOKENS) == (8, 840)
     # A line was given the room for what its commission used when that was added to it (80 and 120
-    # before), and the whole answer the room for that in every line. Then the whole answer 320 more
-    # (520 before) for where the work under way is at: about three lines of it.
+    # before), and the whole answer (400 before) the room for that in every line: 520. Then the whole
+    # answer 320 more for where the work under way is at: two lines of it at their longest
+    # (QUERY_PROGRESS_MAX_TOKENS each), or six to eight at what such a line measured (36 to 50).
     assert (QUERY_ROW_MAX_TOKENS, QUERY_PERMISSION_ROW_MAX_TOKENS, QUERY_USAGE_MAX_TOKENS) == (100, 150, 16)
     assert QUERY_PROGRESS_MAX_TOKENS == 130
-    assert QUERY_RESULT_MAX_TOKENS - 320 - 400 <= QUERY_LEDGER_ROWS * QUERY_USAGE_MAX_TOKENS
+    before_usage, before_progress = 400, 520
+    assert before_progress - before_usage <= QUERY_LEDGER_ROWS * QUERY_USAGE_MAX_TOKENS
+    for_progress = QUERY_RESULT_MAX_TOKENS - before_progress
+    assert 2 * QUERY_PROGRESS_MAX_TOKENS <= for_progress < 3 * QUERY_PROGRESS_MAX_TOKENS
+    assert 6 * 50 <= for_progress and for_progress < 9 * 36
     host = _host(hosts, tmp_path, server, FakeDecisionLLM())
     long = "很长很长的结果 " * 300
     for number in range(20):

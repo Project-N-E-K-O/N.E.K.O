@@ -158,10 +158,11 @@ QUERY_LEDGER_ROWS = 8
 """Most commissions one query answer lists."""
 
 QUERY_RESULT_MAX_TOKENS = 840
-"""Cap on the text of one query answer. (Raised from 520 when a commission
-under way came to be told with where it is at, ``QUERY_PROGRESS_MAX_TOKENS``:
-room for about three such lines more, so the other commissions are not left
-out for them.)"""
+"""Cap on the text of one query answer. (Raised by 320 from 520 when a
+commission under way came to be told with where it is at,
+``QUERY_PROGRESS_MAX_TOKENS``: room for two such lines at their longest, or
+six to eight at what such a line measured, 36 to 50 tokens more, so the other
+commissions are not left out for them.)"""
 
 QUERY_ROW_MAX_TOKENS = 100
 """Cap on one commission line in a query answer: its title, where it stands,

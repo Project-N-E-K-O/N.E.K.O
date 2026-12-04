@@ -21,8 +21,10 @@ function element(className = '') {
             const siblings = node.parentNode.children;
             return siblings[siblings.indexOf(node) + 1] || null;
         },
-        appendChild(child) { child.parentNode = node; node.children.push(child); return child; },
+        // As in a real DOM, a node that is put somewhere is taken from where it was first.
+        appendChild(child) { node.insertBefore(child, null); return child; },
         insertBefore(child, before) {
+            if (child.parentNode) child.remove();
             child.parentNode = node;
             const at = before ? node.children.indexOf(before) : -1;
             if (at < 0) node.children.push(child); else node.children.splice(at, 0, child);
@@ -109,6 +111,28 @@ test('with a question on the card it still goes right under what the familiar is
     hud._syncTaskMilestoneRow(node, { status: 'waiting_user', milestone: 'Half done.' });
 
     assert.deepEqual(names(node), ['task-card-header', 'task-card-desc', 'task-card-milestone', 'task-ask', 'task-progress-row']);
+});
+
+test('a milestone that came before what the familiar is doing moves under it once that comes', () => {
+    const hud = load();
+    const node = element('task-card');
+    node.appendChild(element('task-card-header'));
+    node.appendChild(element('task-progress-row'));
+
+    // The milestone first, with no row of what it is doing yet.
+    hud._syncTaskMilestoneRow(node, { status: 'running', milestone: 'Half done.' });
+    assert.deepEqual(names(node), ['task-card-header', 'task-card-milestone', 'task-progress-row']);
+
+    // Then what it is doing: the real description row goes before the progress row, and the
+    // milestone row is put back under it on the same update.
+    const task = { status: 'running', doing: 'bash: make', milestone: 'Half done.', params: { description: 'Build it' } };
+    hud._syncTaskDescriptionRow(node, task, true);
+    hud._syncTaskMilestoneRow(node, task);
+    assert.deepEqual(names(node), ['task-card-header', 'task-card-desc', 'task-card-milestone', 'task-progress-row']);
+
+    // Synced again with nothing new: it stays where it is, once.
+    hud._syncTaskMilestoneRow(node, task);
+    assert.deepEqual(names(node), ['task-card-header', 'task-card-desc', 'task-card-milestone', 'task-progress-row']);
 });
 
 test('without a description row it goes before the progress row', () => {
