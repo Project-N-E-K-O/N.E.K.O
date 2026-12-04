@@ -30,6 +30,7 @@ from ..git_env import git_env
 from .fs_links import is_link
 from .uv_lock_install import (
     DEFAULT_PYPI_INDEX_URL,
+    has_lock,
     LOCK_FILE_NAME,
     lock_install_env,
     read_lock,
@@ -253,6 +254,13 @@ def sync_vendor(
                 # Leftovers of finished swaps would otherwise never go away.
                 _remove_retained_backups(plugin_dir)
                 emit(f"[OK] {plugin_dir.name}: no external dependencies to sync")
+                if use_lock and has_lock(plugin_dir) and declared_deps is not None and _has_files(vendor_dir):
+                    # What an earlier sync installed from the lock stays and
+                    # would be packed with the plugin.
+                    emit(
+                        f"  {plugin_dir.name}: vendor/ still holds packages; "
+                        "run `neko-plugin sync --clean` to empty it."
+                    )
                 return 0
 
             if is_link(vendor_dir) and not vendor_dir.is_dir():
@@ -860,6 +868,13 @@ def _dependencies_from_project(data: dict) -> list[str] | None:
     for requirement in deps:
         Requirement(requirement)
     return [requirement.strip() for requirement in deps]
+
+
+def _has_files(directory: Path) -> bool:
+    try:
+        return directory.is_dir() and any(path.is_file() for path in directory.rglob("*"))
+    except OSError:
+        return False
 
 
 def _filter_external(deps: list[str]) -> list[str]:

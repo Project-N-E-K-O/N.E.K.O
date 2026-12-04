@@ -216,7 +216,7 @@ def test_a_lock_excluding_the_target_python_is_refused_with_that_reason(uv, plug
 
 
 @pytest.mark.parametrize("external", ['[]', '["n-e-k-o"]'])
-def test_a_lock_with_nothing_to_install_syncs_as_without_one(uv, plugin_dir, monkeypatch, external):
+def test_a_lock_with_nothing_to_install_syncs_as_without_one(uv, plugin_dir, monkeypatch, capsys, external):
     # As pack decides: the host installs nothing from such a lock, so no uv,
     # no lock check, and a hand-made vendor/ is kept.
     (plugin_dir / "pyproject.toml").write_text(
@@ -227,3 +227,9 @@ def test_a_lock_with_nothing_to_install_syncs_as_without_one(uv, plugin_dir, mon
     assert sync_vendor(plugin_dir, python="/host/python", use_lock=True, clean=False) == 0
     assert uv.commands == []
     assert (plugin_dir / "vendor" / "dropped_pkg").is_dir()
+    # What is left there would be packed: say how to empty it.
+    assert "run `neko-plugin sync --clean` to empty it" in capsys.readouterr().out
+
+    (plugin_dir / "vendor" / "dropped_pkg" / "__init__.py").unlink()
+    assert sync_vendor(plugin_dir, python="/host/python", use_lock=True, clean=False) == 0
+    assert "--clean" not in capsys.readouterr().out

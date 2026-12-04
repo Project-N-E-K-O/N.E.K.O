@@ -244,7 +244,23 @@ def test_a_lock_that_excludes_the_hosts_python_blocks_with_that_reason(tmp_path)
     # The lock's own, pyproject.toml has none: redo the lock.
     assert "requires-python in uv.lock" in report.errors[0] and "run `uv lock`" in report.errors[0]
     assert "Widen" not in report.errors[0]
+    # pyproject.toml has none, so locking again gives the same range: add one.
+    assert "Add a requires-python to pyproject.toml that includes Python 3.11" in report.errors[0]
     assert commands == []
+
+
+@pytest.mark.parametrize("project_requires", ['">=3.10"', '"not a specifier"'])
+def test_a_lock_narrower_than_its_project_says_to_lock_again(tmp_path, project_requires):
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = {project_requires}\n', encoding="utf-8",
+    )
+    report = _check(tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl"), requires_python=">=3.12"))
+    (error,) = report.errors
+    assert "requires-python in uv.lock" in error
+    if project_requires == '">=3.10"':
+        assert "is out of date: run `uv lock`" in error and "Add a requires-python" not in error
+    else:
+        assert "Add a requires-python" in error
 
 
 def test_a_project_excluding_the_hosts_python_blocks_before_its_lock_is_redone(tmp_path):

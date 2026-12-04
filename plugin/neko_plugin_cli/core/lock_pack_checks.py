@@ -180,16 +180,32 @@ def python_excluded(
         except InvalidSpecifier:
             continue
         if not covered:
-            fix = (
-                "Widen requires-python in pyproject.toml to include that version, run `uv lock`, and try again."
-                if where == "pyproject.toml" else
-                f"pyproject.toml does not exclude it, so {LOCK_FILE_NAME} is out of date: run `uv lock` and try again."
-            )
+            if where == "pyproject.toml":
+                fix = "Widen requires-python in pyproject.toml to include that version, run `uv lock`, and try again."
+            elif _valid_specifier(candidates[0]):
+                fix = f"pyproject.toml does not exclude it, so {LOCK_FILE_NAME} is out of date: run `uv lock` and try again."
+            else:
+                # Without one uv derives the bound from the developer's interpreter,
+                # so locking again would give the same range.
+                fix = (
+                    f"Add a requires-python to pyproject.toml that includes Python {version[0]}.{version[1]}, "
+                    "run `uv lock`, and try again."
+                )
             return (
                 f"The plugin requires Python {requires_python} (requires-python in {where}), but N.E.K.O runs "
                 f"Python {text}, so its dependencies can not be installed for it. {fix}"
             )
     return None
+
+
+def _valid_specifier(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        SpecifierSet(value)
+    except InvalidSpecifier:
+        return False
+    return True
 
 
 def _check_current(
@@ -407,6 +423,6 @@ def _platform_fits(platform: str, target: tuple[str, str]) -> bool:
     if platform == "any":
         return True
     family = target[0]
-    # N.E.K.O runs on glibc: a musllinux wheel does not install there.
+    # N.E.K.O's release builds run on glibc, where a musllinux wheel does not install.
     prefixes = {"Windows": ("win",), "macOS": ("macosx",), "Linux": ("manylinux", "linux")}[family]
     return platform.startswith(prefixes) and platform.endswith(_MACHINE_TAGS[target])
