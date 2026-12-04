@@ -87,6 +87,12 @@ SET_ASIDE_DIR_PREFIX = "set-aside-"
 _CARRYING_DIR_PREFIX = "carrying-"
 # A journal whose marker could not be written during recovery; kept, never scanned again.
 _RETIRED_DIR_PREFIX = "unwritable-"
+# An empty file in the new root's scratch directory, named after a journal
+# that was handed over to it (see ``carry_pending_character_operations``).
+_CARRIED_NOTE_SUFFIX = ".carried"
+# An empty file beside a journal directory: a launch saw the journal but could
+# neither write its marker nor rename the directory (see ``_leave_deferred_note``).
+_DEFERRED_NOTE_SUFFIX = ".deferred"
 
 OPERATION_RENAME = "rename"
 OPERATION_DELETE = "delete"
@@ -203,12 +209,19 @@ def _raise_walk_error(error: OSError) -> None:
 
 
 def _measure_tree(path: Path) -> dict[str, int] | None:
-    """Count the regular files under ``path`` and their bytes (``None`` for a symlink or nothing)."""
+    """Count what is under ``path`` (``None`` for a symlink or nothing).
+
+    ``files`` and ``bytes`` cover regular files; ``entries`` counts every name,
+    directories and symlinks included, so a backup that lost a link or an
+    empty directory does not pass for whole either.
+    """
     if not os.path.lexists(path) or path.is_symlink():
         return None
     files = size = 0
+    entries = 1
     if path.is_dir():
-        for current, _dirnames, filenames in os.walk(path, onerror=_raise_walk_error):
+        for current, dirnames, filenames in os.walk(path, onerror=_raise_walk_error):
+            entries += len(dirnames) + len(filenames)
             for filename in filenames:
                 file_path = Path(current) / filename
                 if not file_path.is_symlink():
@@ -216,7 +229,7 @@ def _measure_tree(path: Path) -> dict[str, int] | None:
                     size += os.lstat(file_path).st_size
     else:
         files, size = 1, os.lstat(path).st_size
-    return {"files": files, "bytes": size}
+    return {"files": files, "bytes": size, "entries": entries}
 
 
 def _flush_tree(path: Path, *, up_to: Path | None = None) -> dict[str, int] | None:
@@ -254,6 +267,26 @@ def flush_tree(path: Path, *, up_to: Path | None = None) -> None:
     _flush_tree(Path(path), up_to=up_to)
 
 
+def _deferred_note(directory: Path) -> Path:
+    return directory.with_name(directory.name + _DEFERRED_NOTE_SUFFIX)
+
+
+def _leave_deferred_note(directory: Path) -> None:
+    """Record outside the journal directory that a launch has seen it.
+
+    The last resort when the marker cannot be written and the directory cannot
+    be renamed either (a file in it is held open, say): the next launch still
+    learns that the application may have run in between. If even this file
+    cannot be created, nothing about the journal can be recorded at all.
+    """
+    note = _deferred_note(directory)
+    try:
+        note.touch()
+        _flush_directory(note.parent)
+    except OSError:
+        logger.error("character operation journal %s: no note could be left beside it", directory, exc_info=True)
+
+
 def _write_journal(directory: Path, payload: dict[str, Any]) -> None:
     payload["updated_at"] = _utc_now_iso()
     # strict_dir_sync: without it a failed sync of the directory after the
@@ -285,6 +318,11 @@ def _settle_directory(directory: Path) -> None:
                 exc_info=True,
             )
     shutil.rmtree(directory, ignore_errors=True)
+    try:
+        _deferred_note(directory).unlink(missing_ok=True)
+    except OSError:
+        # A leftover note without its journal directory means nothing.
+        logger.debug("deferred note of %s could not be removed", directory, exc_info=True)
 
 
 def migrate_renamed_card_file(old_path: Path, new_path: Path, backup_path: Path) -> str:
@@ -589,6 +627,9 @@ class _Recovery:
                 # note never reached the disk: completing the rename now would
                 # drop the only copy left.
                 rollback_started = True
+                # Inferred rather than recorded, so as careful as after a
+                # deferred launch: what stands at a target is kept aside.
+                self.deferred = True
             if has_new and not rollback_started:
                 self._finish_rename()
                 return "completed"
@@ -1011,7 +1052,7 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
     # happens next (a failure, an undecidable roster, the launcher dying
     # halfway), the following launch knows that this one started and that the
     # application may have run in between, and counts it.
-    was_deferred = bool(payload.get("deferred"))
+    was_deferred = bool(payload.get("deferred")) or os.path.lexists(_deferred_note(directory))
     try:
         attempts = int(payload.get("recovery_attempts") or 0) + 1
     except (TypeError, ValueError):
@@ -1028,6 +1069,9 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
         # next launch would take its targets for untouched since the operation.
         logger.error("character operation journal %s cannot be written; it is kept and no longer scanned", directory, exc_info=True)
         retired = _retire_directory(directory)
+        if retired == directory:
+            # Still in the scan and still saying nothing of this launch.
+            _leave_deferred_note(directory)
         report.update({"outcome": "abandoned", "reason": "the journal cannot be written", "path": str(retired)})
         return report
     if payload["state"] == STATE_ABANDONED:
@@ -1133,6 +1177,12 @@ def carry_pending_character_operations(source_root, target_root) -> int:
             if not os.path.lexists(directory / JOURNAL_FILENAME):
                 continue
             destination = target / directory.name
+            carried_note = target / (directory.name + _CARRIED_NOTE_SUFFIX)
+            if os.path.lexists(carried_note):
+                # Handed over by an earlier launch that died before it cleared
+                # the source. The copy may have been recovered and removed
+                # since; publishing it again would replay the old backups.
+                continue
             try:
                 if os.path.lexists(destination):
                     raise FileExistsError(os.fspath(destination))
@@ -1143,7 +1193,13 @@ def carry_pending_character_operations(source_root, target_root) -> int:
                 target.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(directory, staging, symlinks=True)
                 _flush_tree(staging, up_to=Path(target_root))
+                # On disk before the copy becomes visible: from here on this
+                # journal counts as handed over, whatever happens to the source.
+                carried_note.touch()
+                _flush_directory(target)
                 os.replace(staging, destination)
+                if os.path.lexists(_deferred_note(directory)):
+                    _deferred_note(destination).touch()
                 _flush_directory(target)
                 # Marker first: the old root must not replay it if it is ever used again.
                 _settle_directory(directory)
@@ -1153,7 +1209,11 @@ def carry_pending_character_operations(source_root, target_root) -> int:
                 logger.error("character operation journal %s could not follow the storage migration", directory, exc_info=True)
         # What a retry set aside is kept for a person to look at; cleaning the
         # old root would delete it with the rest of the scratch directory.
-        for kept in sorted(entry for entry in source.iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)):
+        for kept in sorted(
+            entry for entry in source.iterdir()
+            # Also journals taken out of the scan: they are kept for a person too.
+            if entry.name.startswith(SET_ASIDE_DIR_PREFIX) or _RETIRED_DIR_PREFIX in entry.name
+        ):
             try:
                 if not os.path.lexists(target / kept.name):
                     target.mkdir(parents=True, exist_ok=True)

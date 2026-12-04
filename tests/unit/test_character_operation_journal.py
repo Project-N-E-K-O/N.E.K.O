@@ -814,7 +814,8 @@ def test_journal_backup_outside_the_journal_directory_is_refused(tmp_path, escap
     # Something does exist where the "../" spellings point: without the check
     # it would be taken for the backup and put in place of the memory.
     planted = journal.path.parent / "outside.json"
-    planted.write_text("old", encoding="utf-8")  # as many files and bytes as the real backup
+    planted.mkdir()
+    (planted / "facts.json").write_text("old", encoding="utf-8")  # the same shape as the real backup
     payload = _read_journal(journal)
     payload["records"][0]["backup"] = escaping
     (journal.path / JOURNAL_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
@@ -822,7 +823,7 @@ def test_journal_backup_outside_the_journal_directory_is_refused(tmp_path, escap
     assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["abandoned"]
     assert (root / "memory" / "New" / "facts.json").exists()
     assert not (root / "memory" / "Old").exists()
-    assert planted.read_text(encoding="utf-8") == "old"
+    assert (planted / "facts.json").read_text(encoding="utf-8") == "old"
 
 
 @pytest.mark.unit
@@ -1141,6 +1142,112 @@ def test_setting_aside_across_filesystems_copies_before_it_removes(tmp_path, mon
 
 
 @pytest.mark.unit
+def test_journal_that_can_be_neither_written_nor_renamed_still_tells_the_next_launch(tmp_path, monkeypatch):
+    """A file in the journal directory is held open: no marker write, no rename. A note beside it remains."""
+    cm, journal, root = _interrupted_rename(tmp_path)
+    real_replace = os.replace
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("locked")
+
+    def replace(source, destination, *args, **kwargs):
+        if Path(source) == journal.path:
+            raise PermissionError("locked")
+        return real_replace(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(journal_module, "_write_journal", refuse)
+    monkeypatch.setattr(journal_module.os, "replace", replace)
+    reports = recover_pending_character_operations(cm)
+    monkeypatch.undo()
+
+    assert [report["outcome"] for report in reports] == ["abandoned"]
+    assert journal.path.is_dir(), "it could not be taken out of the scan"
+    assert "deferred" not in _read_journal(journal)
+    assert (root / "memory" / "New" / "facts.json").exists() and not (root / "memory" / "Old").exists()
+
+    # The application ran; the lock is gone at the next launch.
+    written = root / "memory" / "Old" / "recent.json"
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("written in between", encoding="utf-8")
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+    kept = [entry for entry in (root / BACKUP_ROOT_DIRNAME).iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
+    assert (kept[0] / "memory" / "Old" / "recent.json").read_text(encoding="utf-8") == "written in between"
+    assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    leftovers = [entry.name for entry in (root / BACKUP_ROOT_DIRNAME).iterdir() if not entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
+    assert leftovers == [], "the note goes with the journal"
+
+
+@pytest.mark.unit
+def test_restored_directory_that_cannot_be_listed_is_not_marked_done(tmp_path, monkeypatch):
+    """The flush of what was put back fails: the record stays open and nothing else is cleaned up."""
+    cm, journal, root = _interrupted_rename(tmp_path)
+    restored = root / "memory" / "Old"
+    real_scandir = os.scandir
+
+    def scandir(target="."):
+        if Path(target) == restored:
+            raise PermissionError("cannot list")
+        return real_scandir(target)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    reports = recover_pending_character_operations(cm)
+    monkeypatch.undo()
+
+    assert [report["outcome"] for report in reports] == ["failed"]
+    assert not any(item.get("done") for item in _read_journal(journal)["records"])
+    assert (root / "memory" / "New" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert (journal.path / "00" / "Old" / "facts.json").exists()
+
+
+@pytest.mark.unit
+def test_backup_that_lost_an_entry_without_bytes_is_refused(tmp_path):
+    """An empty directory (or a link) gone from the backup changes neither the file count nor the bytes."""
+    cm, journal, root = _interrupted_rename(tmp_path)
+    fresh = CharacterOperationJournal(cm, "neko-rename-character-")
+    backup = fresh.path / "00" / "Old"
+    shutil.copytree(journal.path / "00" / "Old", backup)
+    (backup / "attachments").mkdir()
+    fresh.begin(
+        OPERATION_RENAME,
+        [
+            {"target": root / "memory" / "Old", "backup": backup},
+            {"target": root / "memory" / "New", "backup": None},
+        ],
+        old_name="Old", new_name="New", roster={"Old": {}},
+    )
+    journal.settle()
+    (backup / "attachments").rmdir()
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["abandoned"]
+    assert (root / "memory" / "New" / "facts.json").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.unit
+def test_rollback_inferred_from_missing_memory_deletes_nothing(tmp_path):
+    """Roster on the new name, no memory under it, something under the old name that the backup does not hold."""
+    cm, journal, root = _interrupted_rename(tmp_path)
+    roster_path = cm.get_runtime_config_path("characters.json")
+    cm.save_characters = lambda data, bypass_write_fence=False: roster_path.write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8",
+    )
+    roster_path.write_text(json.dumps({"猫娘": {"New": {"昵称": "Old"}}, "当前猫娘": "New"}, ensure_ascii=False), encoding="utf-8")
+    shutil.rmtree(root / "memory" / "New")
+    extra = root / "memory" / "Old" / "extra.json"
+    extra.parent.mkdir(parents=True)
+    extra.write_text("not in the backup", encoding="utf-8")
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+
+    assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert not extra.exists()
+    kept = [entry for entry in (root / BACKUP_ROOT_DIRNAME).iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
+    assert (kept[0] / "memory" / "Old" / "extra.json").read_text(encoding="utf-8") == "not in the backup"
+    roster = json.loads(roster_path.read_text(encoding="utf-8"))
+    assert list(roster["猫娘"]) == ["Old"] and roster["当前猫娘"] == "Old"
+
+
+@pytest.mark.unit
 def test_planned_backup_that_was_never_taken_leaves_the_target_alone(tmp_path):
     cm, journal, root = _interrupted_rename(tmp_path)
     face = root / "card_faces" / "Old.png"
@@ -1199,15 +1306,25 @@ def test_marker_is_kept_only_when_the_process_dies(tmp_path):
 
 @pytest.mark.unit
 def test_begin_failure_stops_before_anything_is_changed(tmp_path, monkeypatch):
+    cm = SimpleNamespace(app_docs_dir=tmp_path)
+    begun = CharacterOperationJournal(cm, "neko-rename-character-")
+    begun.begin(OPERATION_RENAME, [], old_name="Other", new_name="Else")
+    journal = CharacterOperationJournal(cm, "neko-rename-character-")
+    attempts = []
+
     def disk_full(*_args, **_kwargs):
+        attempts.append("write")
         raise OSError("disk full")
 
-    journal = CharacterOperationJournal(SimpleNamespace(app_docs_dir=tmp_path), "neko-rename-character-")
     monkeypatch.setattr(journal_module, "atomic_write_json", disk_full)
     with pytest.raises(OSError, match="disk full"):
         journal.begin(OPERATION_RENAME, [], old_name="Old", new_name="New")
     # A progress note that cannot be written never fails the operation.
-    journal.advance("memory_renamed")
+    del attempts[:]
+    begun.advance("memory_renamed")
+    assert attempts == ["write"], "the note was attempted"
+    monkeypatch.undo()
+    assert json.loads((begun.path / JOURNAL_FILENAME).read_text(encoding="utf-8"))["step"] == "prepared"
 
 
 @pytest.mark.unit
@@ -1343,16 +1460,23 @@ def test_marker_whose_directory_entry_cannot_be_synced_fails_begin(tmp_path, mon
     """The marker file is replaced, but its entry may not be on disk: the caller must not go on."""
     import utils.file_utils as file_utils
 
-    journal = CharacterOperationJournal(SimpleNamespace(app_docs_dir=tmp_path), "neko-rename-character-")
+    cm = SimpleNamespace(app_docs_dir=tmp_path)
+    begun = CharacterOperationJournal(cm, "neko-rename-character-")
+    begun.begin(OPERATION_RENAME, [], old_name="Other", new_name="Else")
+    journal = CharacterOperationJournal(cm, "neko-rename-character-")
+    attempts = []
 
-    def directory_sync_fails(_path):
+    def directory_sync_fails(path):
+        attempts.append(Path(path))
         raise OSError(errno.EIO, "directory sync failed")
 
     monkeypatch.setattr(file_utils, "_fsync_directory", directory_sync_fails)
     with pytest.raises(OSError):
         journal.begin(OPERATION_RENAME, [], old_name="Old", new_name="New")
-    # A progress note is still best effort.
-    journal.advance("memory_renamed")
+    # A progress note is still best effort, on a journal that does have a marker.
+    del attempts[:]
+    begun.advance("memory_renamed")
+    assert attempts == [begun.path], "the sync was attempted and its failure swallowed"
 
 
 @pytest.mark.unit
@@ -1497,6 +1621,51 @@ def test_what_a_retry_set_aside_follows_the_migration_too(tmp_path):
     moved = new_root / BACKUP_ROOT_DIRNAME / f"{SET_ASIDE_DIR_PREFIX}abc" / "memory" / "Old" / "recent.json"
     assert moved.read_text(encoding="utf-8") == "written in between"
     assert not kept.exists()
+
+
+@pytest.mark.unit
+def test_journal_is_not_carried_a_second_time_after_its_copy_was_recovered(tmp_path, monkeypatch):
+    """The launch that carried it died before clearing the old root; the copy was recovered since."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root = tmp_path / "moved"
+    shutil.copytree(old_root / "config", new_root / "config")
+    shutil.copytree(old_root / "memory", new_root / "memory")
+    moved_cm = SimpleNamespace(
+        app_docs_dir=new_root,
+        memory_dir=new_root / "memory",
+        project_memory_dir=None,
+        get_runtime_config_path=lambda name: new_root / "config" / name,
+    )
+
+    monkeypatch.setattr(journal_module, "_settle_directory", lambda _directory: None)
+    assert carry_pending_character_operations(old_root, new_root) == 1
+    monkeypatch.undo()
+    assert (journal.path / JOURNAL_FILENAME).is_file(), "the source still looks pending"
+
+    assert [report["outcome"] for report in recover_pending_character_operations(moved_cm)] == ["rolled_back"]
+    written = new_root / "memory" / "Old" / "recent.json"
+    written.write_text("written after the recovery", encoding="utf-8")
+
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    assert recover_pending_character_operations(moved_cm) == []
+    assert written.read_text(encoding="utf-8") == "written after the recovery"
+
+
+@pytest.mark.unit
+def test_journal_taken_out_of_the_scan_follows_the_migration_and_stays_out(tmp_path):
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root = tmp_path / "moved"
+    retired = journal_module._retire_directory(journal.path)
+    assert retired != journal.path
+
+    assert carry_pending_character_operations(old_root, new_root) == 0
+
+    moved = new_root / BACKUP_ROOT_DIRNAME / retired.name
+    assert (moved / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert not retired.exists()
+    moved_cm = SimpleNamespace(app_docs_dir=new_root, memory_dir=new_root / "memory", project_memory_dir=None)
+    assert recover_pending_character_operations(moved_cm) == []
+    assert (moved / JOURNAL_FILENAME).is_file()
 
 
 @pytest.mark.unit
