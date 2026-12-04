@@ -81,7 +81,10 @@ from utils.config_manager import get_config_manager, reset_config_manager_cache
 from utils.storage_layout import clear_storage_layout_env, export_storage_layout_to_env, resolve_storage_layout
 from utils.storage_migration import run_pending_storage_migration
 from utils.storage_policy import paths_equal
-from services.character_operation_journal import recover_pending_character_operations
+from services.character_operation_journal import (
+    carry_pending_character_operations,
+    recover_pending_character_operations,
+)
 
 
 def _configure_multiprocessing_executable(project_dir: str) -> None:
@@ -430,6 +433,15 @@ def _resolve_storage_layout_for_launch() -> dict:
             "completed": False,
             "error_message": str(exc),
         }
+
+    if migration_result.get("completed") is True and migration_result.get("target_root"):
+        # A journal the recovery above could not finish must not stay behind in
+        # the old root: later launches only look in the root they run from.
+        carried = carry_pending_character_operations(
+            config_manager.app_docs_dir, migration_result["target_root"],
+        )
+        if carried:
+            print(f"[Launcher] Carried {carried} pending character operation journal(s) to the new storage root", flush=True)
 
     reset_config_manager_cache()
     resolved_config_manager = get_config_manager(APP_NAME, migrate=False)

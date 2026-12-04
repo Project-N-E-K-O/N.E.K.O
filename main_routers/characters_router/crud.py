@@ -149,6 +149,7 @@ from services.character_operation_journal import (
     OPERATION_RENAME,
     STEP_ROLLING_BACK,
     CharacterOperationJournal,
+    flush_tree as _flush_backup_to_disk_sync,
     migrate_renamed_card_file as _migrate_renamed_card_file_sync,
 )
 from services.chat_sync import host as _chat_sync_host
@@ -1499,7 +1500,14 @@ def _unlink_unshared_card_asset_sync(
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
-            _copy_path_to_backup_sync(asset_path, backup_path)
+            # Across filesystems the move is a copy. It is finished and flushed
+            # under another name and only then given the backup's name, so a
+            # backup that exists is always whole: launch recovery puts back
+            # whatever it finds under that name.
+            partial_path = backup_path.with_name(f"{backup_path.name}.partial")
+            _copy_path_to_backup_sync(asset_path, partial_path)
+            _flush_backup_to_disk_sync(partial_path)
+            os.replace(partial_path, backup_path)
             asset_path.unlink()
         target_key = _snapshot_target_key(asset_path)
         existing_record = next(
