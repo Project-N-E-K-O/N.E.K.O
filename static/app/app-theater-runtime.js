@@ -691,7 +691,8 @@
     function releaseMirror() {
         mirrorLast = '';
         window.clearInterval(mirrorWatch); mirrorWatch = 0;
-        if (mirrorChan) { try { mirrorChan.postMessage({ t: 'stop' }); } catch (_) {} }
+        // Named, so a box showing another theater window's show stays up.
+        if (mirrorChan) { try { mirrorChan.postMessage({ t: 'stop', sessionId: state.sessionId }); } catch (_) {} }
         if (!mirrorHidden) return;
         mirrorHidden = false;
         window.__nekoGalChatHidden = false;
@@ -700,6 +701,9 @@
     function onMirrorMessage(ev) {
         var m = ev && ev.data || {};
         if (m.t === 'alive') {
+            // The pet window's heartbeat names the show on its curtain: another theater window's
+            // show does not keep this one hidden (its watchdog brings it back).
+            if (m.sessionId && state.sessionId && String(m.sessionId) !== String(state.sessionId)) return;
             var was = mirrorActive();
             mirrorAliveAt = Date.now();
             // The pet window dropped the box (curtain closed there): bring this window back.

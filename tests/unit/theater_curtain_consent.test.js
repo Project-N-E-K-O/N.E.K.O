@@ -33,6 +33,8 @@ function fakeElement(tag) {
 
 function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImages = [], library = [], postReply, mediaJob } = {}) {
     const listeners = {};
+    const docListeners = {};
+    const channelPosts = [];   // everything posted on a BroadcastChannel
     const byId = {};
     const body = fakeElement('body');
     byId['live2d-container'] = fakeElement('div');
@@ -45,7 +47,7 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
         head: fakeElement('head'),
         getElementById: (id) => byId[id] || null,
         createElement: (tag) => fakeElement(tag),
-        addEventListener() {},
+        addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
     };
     body.appendChild = (n) => { body.children.push(n); if (n.id) byId[n.id] = n; return n; };
     const requests = [];
@@ -57,7 +59,7 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
     const window = {
         document,
         localStorage: { getItem: () => null, setItem() {} },
-        BroadcastChannel: class { postMessage() {} close() {} },
+        BroadcastChannel: class { postMessage(m) { channelPosts.push(JSON.parse(JSON.stringify(m))); } close() {} },
         location: { pathname: '/' },
         addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
         dispatchEvent(ev) { (listeners[ev.type] || []).forEach((fn) => fn(ev)); },
@@ -96,7 +98,12 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
     const stageEvents = [];
     window.addEventListener('neko:gal-stage', (ev) => stageEvents.push(ev.detail));
     return {
-        window, body, byId, requests, confirms, stageEvents, plays,
+        window, body, byId, requests, confirms, stageEvents, plays, channelPosts,
+        // A click on the furball box's conversation (inside #react-chat-window-root).
+        clickBox() {
+            const target = { closest: (sel) => (sel === '#react-chat-window-root' ? {} : null) };
+            (docListeners.click || []).forEach((fn) => fn({ target }));
+        },
         curtain: window.nekoGalCurtain,
         stage(detail) { window.dispatchEvent(new window.CustomEvent('neko:theater-stage', { detail })); },
         posts() { return requests.filter((r) => r.method === 'POST' && r.url === '/api/theater-numeric/stage/sources').map((r) => r.body); },
@@ -619,6 +626,39 @@ test("a home page pinned to one character ignores another character's show", asy
     await settle();
     assert.equal(h.curtain.state().active, true, "Alice's own show does");
     h.stage({ kind: 'end', reason: 't', sessionId: 'alice-1' });
+});
+
+test("a pinned page does not keep another show's waiting marker for its own next show", async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    h.window.explicitPageCharacterName = () => 'Alice';
+    // Bob's show is waiting for a click; this page never opened for it (no snapshot, no name).
+    h.stage({ kind: 'waiting', on: true, sessionId: 'bob-1' });
+    assert.equal(h.body.classList.contains('neko-gal-waiting'), false, 'no curtain up: no marker');
+    // A marker left over by any other path is cleared when a show starts.
+    h.body.classList.add('neko-gal-waiting');
+    h.stage({ kind: 'snapshot', storyId: 's2', sessionId: 'alice-1', catgirlName: 'Alice', revision: 1, scene: { summary: '教室' } });
+    await settle();
+    assert.equal(h.curtain.state().active, true);
+    assert.equal(h.body.classList.contains('neko-gal-waiting'), false, "Alice's show waits for its own 'waiting'");
+    h.stage({ kind: 'waiting', on: true, sessionId: 'alice-1' });
+    assert.equal(h.body.classList.contains('neko-gal-waiting'), true);
+    h.stage({ kind: 'end', reason: 't', sessionId: 'alice-1' });
+});
+
+test('a click on the box in the pet window goes to the theater also while the line is still typing', async () => {
+    // Desktop: the theater runs in the chat window, so the click has to travel. Before 'waiting'
+    // (the line still typing or playing) the runtime speeds the text up, as in its own page.
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    h.stage(snapshot('a'));
+    await settle();
+    assert.equal(h.body.classList.contains('neko-gal-waiting'), false);
+    h.clickBox();
+    const advances = h.channelPosts.filter((m) => m.kind === 'advance');
+    assert.equal(advances.length, 1, 'one click, one advance');
+    assert.equal(advances[0].sessionId, 'a');
+    h.stage({ kind: 'end', reason: 't', sessionId: 'a' });
+    h.clickBox();
+    assert.equal(h.channelPosts.filter((m) => m.kind === 'advance').length, 1, 'no show: nothing sent');
 });
 
 test("a pinned home page opened in the middle of another character's show does not take it over", async () => {

@@ -23,6 +23,14 @@
   function host() { return global.reactChatWindowHost || null; }
   function overlay() { return document.getElementById('react-chat-window-overlay'); }
   function send(m) { try { chan.postMessage(m); } catch (e) { } }
+  // The show on this window's curtain owns the box: with two theater windows running, only its
+  // props, its stop and its heartbeat count ('' while the curtain has no show yet).
+  function owner() {
+    var c = global.nekoGalCurtain, st = null;
+    try { st = c && typeof c.state === 'function' ? c.state() : null; } catch (e) { st = null; }
+    return st && st.active && st.sessionId ? String(st.sessionId) : '';
+  }
+  function otherSession(id) { var own = owner() || (on ? sessionId : ''); return !!(id && own && String(id) !== own); }
   // Inputs carry the session of the box shown here, so only that theater acts on them.
   function sendInput(m) { m.sessionId = sessionId; send(m); }
 
@@ -72,21 +80,34 @@
     if (m.t === 'props') {
       var curtain = global.nekoGalCurtain;
       if (curtain && typeof curtain.enabled === 'function' && !curtain.enabled()) return;
+      if (otherSession(m.sessionId)) return;   // another theater window's show
       if (m.sessionId) sessionId = String(m.sessionId);
       if (m.props && m.props.theaterPresentation && m.props.theaterPresentation.active) show(m.props);
       else hide();
-    } else if (m.t === 'stop') hide();
+    } else if (m.t === 'stop') {
+      if (!otherSession(m.sessionId)) hide();
+    }
   };
 
   // Heartbeat: while alive, the theater mirrors its box here and hides the chat window.
   // Safety: the box only lives here while the curtain is up; otherwise put things back.
+  // The heartbeat names the show it belongs to, so only that theater window hides itself.
+  var beatOwner = '';
+  function beat() {
+    var own = owner();
+    send({ t: 'alive', on: on, sessionId: own || (on ? sessionId : '') });
+    // The curtain moved to another show (a replaced session): props that show sent before the
+    // curtain switched were dropped here, so ask for them again.
+    if (own && beatOwner && own !== beatOwner) send({ t: 'sync' });
+    if (own) beatOwner = own;
+  }
   setInterval(function () {
     var c = global.nekoGalCurtain;
     // A few seconds of grace: the box may come up just before the curtain does.
     if (on && Date.now() - shownAt > 5000 && !(c && c.state && c.state().active)) hide();
-    send({ t: 'alive', on: on });
+    beat();
   }, 1000);
-  send({ t: 'alive', on: on });
+  beat();
   send({ t: 'sync' });
 
   // In-page box styling for the show: no light edge / outer shadow (no seam).

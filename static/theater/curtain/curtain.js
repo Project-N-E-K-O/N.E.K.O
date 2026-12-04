@@ -173,7 +173,9 @@
   var inputChan = null;
   try { inputChan = new BroadcastChannel('neko-gal-curtain'); } catch (e) { inputChan = null; }
   document.addEventListener('click', function (e) {
-    if (!S.active || !HOST || !document.body.classList.contains('neko-gal-waiting')) return;
+    // Also while a line is still typing or playing (no 'waiting' yet): the runtime then speeds the
+    // text up or keeps the click for the next wait, as a click on the box in its own page does.
+    if (!S.active || !HOST) return;
     // Theater in this same page (web): its own listener handles the click; one entry only.
     if (global.nekoTheaterRuntime && global.nekoTheaterRuntime.isActive && global.nekoTheaterRuntime.isActive()) return;
     var t = e.target;
@@ -882,6 +884,7 @@
     S.showId = (S.showId || 0) + 1;
     S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.sceneArgs = null; S.bg = ''; S.bgm = ''; S.chapter = ''; S.quiet = CG_QUIET_LINES - 2;
     clearBackdrops();
+    document.body.classList.remove('neko-gal-waiting');   // a new show waits for its own 'waiting'
     root.classList.add('on');
     document.body.classList.add('neko-gal-curtain-on');
     var begin = { live2d: avatarKind() === 'live2d' };
@@ -1044,7 +1047,9 @@
         stageEv('line', { type: d.type, text: d.text });
         maybeCg({ type: d.type, text: d.text });
       } else if (d.kind === 'waiting') {
-        document.body.classList.toggle('neko-gal-waiting', !!d.on);
+        // Only for the show on stage (like 'line'): a pinned page that never opened for another
+        // character's show must not keep its marker for its own next show.
+        document.body.classList.toggle('neko-gal-waiting', !!(S.active && d.on));
       } else if (d.kind === 'choices') {
         showChoices(S.active ? d.options : []);
       } else if (d.kind === 'end') {
@@ -1076,7 +1081,7 @@
       return Object.keys(b).length ? postSources(b) : Promise.resolve(S.sources);
     },
     setEnabled: function (on) { try { localStorage.setItem(KEY_ON, on ? 'on' : 'off'); } catch (e) { } if (!on) stop('disabled'); return enabled(); },
-    state: function () { return { active: S.active, host: hostPresent(), storyId: S.storyId, scene: S.sceneKey, bg: S.bg, bgm: S.bgm, cg: S.cg, cgCount: S.cgCount, sources: !!S.sources, lastError: S.lastError }; },
+    state: function () { return { active: S.active, host: hostPresent(), sessionId: S.sessionId || '', storyId: S.storyId, scene: S.sceneKey, bg: S.bg, bgm: S.bgm, cg: S.cg, cgCount: S.cgCount, sources: !!S.sources, lastError: S.lastError }; },
     _debug: { readScene: readScene, describe: describe, classOf: classOf, start: start, stop: stop, applyScene: applyScene, maybeCg: maybeCg,
               setBg: setBg, askConsent: askConsent, avatarKind: avatarKind, toggleSourcesPanel: toggleSourcesPanel,
               keywords: { act: CG_ACT, item: CG_ITEM, peak: CG_PEAK } }
