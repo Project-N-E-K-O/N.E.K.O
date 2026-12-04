@@ -1228,7 +1228,8 @@ async def emotion_analysis(request: Request):
             emotion_base_url,
             api_key,
             provider_type=emotion_provider_type,
-            # Gemini may return Markdown requiring more tokens.
+            # Sized for models that always think as well as for Markdown wrappers
+            # (Gemini); see EMOTION_ANALYSIS_MAX_TOKENS before lowering it.
             max_completion_tokens=EMOTION_ANALYSIS_MAX_TOKENS,
             timeout=30,
         )
