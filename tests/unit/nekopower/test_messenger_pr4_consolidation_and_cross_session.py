@@ -691,8 +691,14 @@ async def test_cross_session_direction_matrix_and_dialogue_note_delivery(tmp_pat
         # The per-commission request ceiling is dropped once the ask commission ends (no unbounded growth).
         from dataclasses import replace as _dc_replace
 
-        ta._on_commission_change(_dc_replace(submitted_children[0], status="done"), "working")
-        assert submitted_children[0].id not in ta._ask_dialogue_fork_max_requests
+        ended_ask = submitted_children[0]
+        # ``failed`` / ``blocked`` commissions may resume: they keep the governed request ceiling.
+        for resumable in ("failed", "blocked"):
+            ta._on_commission_change(_dc_replace(ended_ask, status=resumable), "working")
+            assert ta._ask_dialogue_fork_max_requests[ended_ask.id] == 3
+        # Only a commission that can never restart drops it (no unbounded growth).
+        ta._on_commission_change(_dc_replace(ended_ask, status="done"), "working")
+        assert ended_ask.id not in ta._ask_dialogue_fork_max_requests
     finally:
         await ledger.close()
 
@@ -852,6 +858,10 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
             "私聊我",
             "你可以看我的私聊吗，顺便帮我查下",
             "можно я напишу в личку",
+            # A grant to a third person or about someone else's private chat is not consent for the agent.
+            "I allow Alice to read my DMs",
+            "小王的私聊你可以看",
+            "你可以看小王的私聊",
         ):
             assert contains_dm_consent(refused) is False, refused
         for granted in (
@@ -866,6 +876,7 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
             "puedes revisar mis mensajes privados",
             "pode ler minhas mensagens privadas",
             "можешь посмотреть мою личку",
+            "I allow you to read my DMs",
         ):
             assert contains_dm_consent(granted) is True, granted
 
@@ -2180,6 +2191,67 @@ async def test_side_answer_hourly_cap_is_global_across_callers(tmp_path: Path):
             from_session="session-worker-2", from_commission="c2", question="q5", max_per_hour=2
         )
         assert later is not None and why5 == ""
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_side_answer_wait_time_points_at_the_slot_that_actually_frees_up(tmp_path: Path):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    try:
+        for i in range(3):
+            got, _why, _ = await ledger.side_answer_record_and_check(
+                from_session=f"s{i}", from_commission=None, question=f"q{i}", max_per_hour=10
+            )
+            assert got is not None
+            clock.advance(600.0)
+        # The cap was lowered to 2 while 3 requests are still inside the hour: the first expiry
+        # (oldest) would still leave 2 counted, so the wait must target the second-oldest request.
+        denied, why, wait = await ledger.side_answer_record_and_check(
+            from_session="s9", from_commission=None, question="q9", max_per_hour=2
+        )
+        assert denied is None and why == "hourly_limit"
+        assert wait == pytest.approx(3_600.0 - 1_200.0, abs=1.0)
+        clock.advance(wait + 1.0)
+        ok, _why2, _ = await ledger.side_answer_record_and_check(
+            from_session="s9", from_commission=None, question="q9", max_per_hour=2
+        )
+        assert ok is not None
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_group_card_key_day_comes_from_window_start_and_survives_next_day_messages(tmp_path: Path):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge()
+    gov = GovernanceEngine(ledger, bridge, clock=clock)
+
+    async def fake_llm(sys_p: str, usr_p: str) -> str:
+        return json.dumps({"title": "T", "summary": "S", "outcome": "", "for_owner": []})
+
+    consolidator = ChannelConsolidator(
+        ledger, bridge, governance=gov, enabled=lambda: True, llm_fn=fake_llm, clock=clock
+    )
+    try:
+        slug = "xiaoman__ext_qq_group__gday"
+        t0 = clock.now  # 2023-11-14 22:13 UTC
+        first = await _seed_msg(
+            ledger, slug=slug, platform="qq", chat_id="gday", chat_type="group", lanlan_name="小满",
+            direction="in", sender_id="u1", text="late evening message", created_at=t0,
+        )
+        # A newer message from the NEXT UTC day joins the same window on a retry.
+        await _seed_msg(
+            ledger, slug=slug, platform="qq", chat_id="gday", chat_type="group", lanlan_name="小满",
+            direction="in", sender_id="u2", text="next day message", created_at=t0 + 25 * 3600,
+        )
+        res = await consolidator.consolidate_channel(slug, now=t0 + 26 * 3600)
+        assert res["status"] == "consolidated"
+        assert bridge.exp_calls[0]["key"] == f"channel:group_chat:qq:gday:2023-11-14:m{first}"
     finally:
         await ledger.close()
 

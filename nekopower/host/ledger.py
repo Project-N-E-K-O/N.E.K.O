@@ -8525,8 +8525,10 @@ class Ledger:
                 (window_start,),
             ).fetchall()
             if len(rows) >= cap:
-                oldest = float(rows[0]["created_at"])
-                wait = max(1.0, (oldest + 3_600.0) - now)
+                # The slot that actually frees up is the (len - cap)-th oldest request: when the cap was
+                # lowered below the current count, waiting for the oldest alone would still be refused.
+                releasing = float(rows[len(rows) - cap]["created_at"])
+                wait = max(1.0, (releasing + 3_600.0) - now)
                 return None, "hourly_limit", wait
             cur = conn.execute(
                 "INSERT INTO messages "

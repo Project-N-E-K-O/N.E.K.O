@@ -137,14 +137,16 @@ _ZH_LOOK = r"(?:查看|看看|查查|翻翻|查一下|看一下|翻一下|查一
 _CONSENT_PHRASE_RES: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"\b(?:you\s+(?:can|may)|feel\s+free\s+to|go\s+ahead\s+(?:and|to)|"
-        r"i\s+(?:allow|permit|authorize|consent\s+to)(?:\s+you\s+to)?|ok(?:ay)?\s+to|fine\s+to)\s*"
+        r"i\s+(?:allow|permit|authorize|consent\s+to)(?:\s+you\s+to)?|ok(?:ay)?\s+to|fine\s+to)\s+"
         r"(?:check|read|look\s+at|consult|view|access|check\s+out|ask\s+about)\s+"
         r"(?:my|our|the)\s+" + _DM_NOUN_EN + r"\b",
         re.IGNORECASE,
     ),
+    # The grantee must be the agent ("you") or implicit: never a third person ("I allow Alice to ...").
     re.compile(
-        r"\b(?:i\s+(?:agree|consent|allow|permit|authorize)|yes,?\s+(?:you\s+can|go\s+ahead))\b"
-        r"[^.!?\n]{0,40}\b(?:check|read|look\s+at|consult|view|access)\s+"
+        r"\b(?:i\s+(?:agree|consent|allow|permit|authorize)(?:\s+you)?(?:\s+to)?|"
+        r"yes,?\s+(?:you\s+can|go\s+ahead)(?:\s+and)?)\s+"
+        r"(?:check|read|look\s+at|consult|view|access)\s+"
         r"(?:my|our|the)\s+" + _DM_NOUN_EN + r"\b",
         re.IGNORECASE,
     ),
@@ -180,9 +182,11 @@ _CONSENT_PHRASE_RES: tuple[re.Pattern[str], ...] = (
         r"(?:^|[，,\s])(?:没问题|沒問題|好的|好|行)[，,\s]*(?:" + _ZH_YOU + r"可以|去)?)\s*(?:去)?"
         + _ZH_LOOK + r"(?:一下|下)?" + _ZH_SELF + _ZH_DM_NOUN
     ),
-    # Chinese, topic first: "我的私聊你可以看".
+    # Chinese, topic first: "我的私聊你可以看". The private chat must be the speaker's own: either an
+    # explicit first-person possessive, or a clause-initial noun (never mid-phrase after "小王的").
     re.compile(
-        _ZH_SELF + _ZH_DM_NOUN + r"(?:记录|記錄|内容|內容|消息|里|裡|中)?\s*"
+        r"(?:(?:我的|咱们的|咱們的|我们的|我們的|我们|我們|咱们|咱們)|(?:^|[，,\s]))" + _ZH_DM_NOUN
+        + r"(?:记录|記錄|内容|內容|消息|里|裡|中)?\s*"
         + _ZH_YOU + r"(?:可以|允许|允許|同意)(?:去)?" + _ZH_LOOK
     ),
     re.compile(

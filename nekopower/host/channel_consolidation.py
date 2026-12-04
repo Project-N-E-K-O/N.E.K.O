@@ -725,7 +725,10 @@ class ChannelConsolidator:
             forget_keys.append(dm_scope_key)
         start_ts = float(selected_rows[0].get("created_at") or now)
         end_ts = float(selected_rows[-1].get("created_at") or now)
-        day_iso = datetime.fromtimestamp(end_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+        # The key's day comes from the FIRST message of the window (not the last): the window start is
+        # stable across retries (the cursor has not moved), while a retry that picks up newer messages
+        # from the next UTC day must not mint a second card for the same earlier messages.
+        day_iso = datetime.fromtimestamp(start_ts, tz=timezone.utc).strftime("%Y-%m-%d")
         first_msg_id = int(selected_rows[0]["id"])
         exp_key = f"channel:{subject_key}:{day_iso}:m{first_msg_id}"
         exp_res = await self._memory_bridge.write_channel_experience(
