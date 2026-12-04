@@ -310,6 +310,7 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
       if (optimisticPreference.current === null || remotePreference.current === null) return;
       const requested = optimisticPreference.current;
       const deadline = optimisticUntil.current;
+      const requestRevision = remoteRevision.current;
       optimisticTimer = setTimeout(() => {
         optimisticTimer = null;
         if (disposed || optimisticPreference.current !== requested || optimisticUntil.current !== deadline) return;
@@ -324,6 +325,7 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
             if (!response.ok) throw Error('failed');
             const state = await response.json();
             if (typeof state.webgl_enabled !== 'boolean') throw Error('failed');
+            if (remoteRevision.current !== requestRevision) return;
             if (disposed || optimisticPreference.current !== requested || optimisticUntil.current !== deadline) return;
             if (state.webgl_enabled === requested) {
               applyRemote(requested, true, false);

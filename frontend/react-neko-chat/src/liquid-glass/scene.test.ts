@@ -130,7 +130,7 @@ describe('readGlassSceneTheme', () => {
   it('maps non-default package vars onto material and image-layout fields', () => {
     stubComputedStyle({
       '--nts-chat-bg': '#101820',
-      '--nts-chat-gradient': 'linear-gradient(#123456, hsl(210, 40%, 50%), rgba(1, 2, 3, 0.5))',
+      '--nts-chat-gradient': 'linear-gradient(42deg, #123456 5%, hsl(210, 40%, 50%) 35%, rgba(1, 2, 3, 0.5) 95%)',
       '--nts-chat-bg-image': 'url("/api/theme-packages/image/abc123/waves.png")',
       '--nts-chat-bg-fit': 'contain',
       '--nts-chat-bg-position': 'right',
@@ -148,8 +148,8 @@ describe('readGlassSceneTheme', () => {
     const theme = readGlassSceneTheme();
     expect(theme.dark).toBe(true);
     expect(theme.background).toBe('#101820');
-    expect(theme.gradient.angle).toBe(180);
-    expect(theme.gradient.stops.map(stop => stop.position)).toEqual([0, 0.5, 1]);
+    expect(theme.gradient.angle).toBe(42);
+    expect(theme.gradient.stops.map(stop => stop.position)).toEqual([0.05, 0.35, 0.95]);
     expect(theme.image).toBe('/api/theme-packages/image/abc123/waves.png');
     expect(theme.imageFit).toBe('contain');
     expect(theme.imagePosition).toBe('right');

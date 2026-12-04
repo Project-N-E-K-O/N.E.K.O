@@ -353,7 +353,6 @@ describe('jelly DOM press/release trajectory (spring evidence)', () => {
     for (let i = 0; i < 250; i++) driver.step();
     expect(parseMatrix(el)[4]).toBe(0);
     jelly.unregister(el);
-    delete el.dataset.nekoJelly;
     el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event); // stale listener must be gone
     expect(el.dataset.held).toBeUndefined();
     expect(el.style.getPropertyValue('--glass-selection')).toBe('');
@@ -392,21 +391,51 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     const first = series(h, 'lens', 'uPointer')[0];
     expect(first[0]).toBeCloseTo(800 * 0.25, 0);
     expect(first[1]).toBeCloseTo(600 * 0.85, 0);
-    // Move pointer to (600, 100) client → renderer space (600, 500).
+    // The first real pointer event must snap, not sweep from the synthetic
+    // ambient origin (CodeRabbit regression).
     h.stage.dispatchEvent(pointerEvent('pointermove', 600, 100) as Event);
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uPointer').slice(-1)[0]).toEqual([600, 500]);
+    // A second event is smoothed normally toward its new target.
+    h.stage.dispatchEvent(pointerEvent('pointermove', 400, 300) as Event);
     h.driver.steps(30);
     const pts = series(h, 'lens', 'uPointer');
     expect(pts.length).toBeGreaterThanOrEqual(25);
     const last = pts[pts.length - 1];
-    expect(Math.abs(last[0] - 600)).toBeLessThan(2);
-    expect(Math.abs(last[1] - 500)).toBeLessThan(2);
+    expect(Math.abs(last[0] - 400)).toBeLessThan(2);
+    expect(Math.abs(last[1] - 300)).toBeLessThan(2);
     // gap decay ratio ≈ exp(-13*dt) for steady 60fps frames (dt=16.67ms → 0.805)
-    const gaps = pts.slice(2).map(p => 600 - p[0]).filter(g => g > 0.01);
+    const gaps = pts.slice(2).map(p => 400 - p[0]).filter(g => g > 0.01);
     for (let i = 1; i < gaps.length; i++) {
       const ratio = gaps[i] / gaps[i - 1];
       expect(ratio).toBeGreaterThan(0.75);
       expect(ratio).toBeLessThan(0.86);
     }
+    renderer.destroy();
+  });
+
+  it('suspends a zero-sized stage and resumes when layout returns', () => {
+    let resizeObserver!: ResizeObserverCallback;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { resizeObserver = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const h = createHarness({ loseContextExtension: false });
+    mockRect(h.stage, 0, 0, 0, 0);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    expect(renderer.suspended).toBe(true);
+    expect(h.canvas.hidden).toBe(true);
+    expect(h.stage.classList.contains('neko-lg-fallback')).toBe(true);
+    expect(h.driver.pending).toBe(0);
+
+    mockRect(h.stage, 0, 0, 800, 600);
+    resizeObserver([], {} as ResizeObserver);
+    expect(renderer.suspended).toBe(false);
+    expect(h.canvas.hidden).toBe(false);
+    expect(h.stage.classList.contains('neko-lg-fallback')).toBe(false);
     renderer.destroy();
   });
 
@@ -692,7 +721,9 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     expect(Math.max(...bends.map(b => Math.abs(b[0])))).toBeGreaterThan(0.05); // SDF bow active
     const pressures = series(h, 'lens', 'uPressure');
     expect(Math.max(...pressures.map(p => p[0]))).toBeGreaterThan(0.1);
-    expect(h.mock.lensDraws()).toBeGreaterThan(0); // lens pass actually drew while jelly moved
+    expect(h.mock.backgroundDraws()).toBeGreaterThan(0);
+    expect(h.mock.copyDraws()).toBeGreaterThan(0);
+    expect(h.mock.lensDraws()).toBeGreaterThan(0); // all passes actually drew while jelly moved
 
     window.dispatchEvent(pointerEvent('pointerup', 160, 100) as Event);
     h.driver.steps(200);
@@ -726,10 +757,13 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     const bends = h.mock.events.lens.slice(mark).filter(event => event.name === 'uBend').map(event => event.args);
     const pressures = h.mock.events.lens.slice(mark).filter(event => event.name === 'uPressure').map(event => event.args);
     const energies = h.mock.events.lens.slice(mark).filter(event => event.name === 'uEnergy').map(event => event.args);
+    const opticKinds = h.mock.events.lens.slice(mark).filter(event => event.name === 'uOptic').map(event => event.args);
     expect(bends.length).toBeGreaterThan(0);
     expect(bends.every(args => args[0] === 0 && args[1] === 0)).toBe(true);
     expect(pressures.every(args => args[0] === 0)).toBe(true);
     expect(energies.every(args => args[0] === 0)).toBe(true);
+    expect(opticKinds.length).toBeGreaterThan(0);
+    expect(opticKinds.every(args => args[2] === 0)).toBe(true);
     renderer.destroy();
   });
 });

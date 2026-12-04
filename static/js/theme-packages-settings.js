@@ -250,11 +250,14 @@
             method: options.method, body: options.body, headers, cache: 'no-store',
             keepalive: options.keepalive,
         });
+        if (options.isCurrent && !options.isCurrent()) throw Error('stale');
         if (!response.ok) {
             const { error } = await response.json().catch(() => ({}));
             throw Error(['invalid', 'tooLarge', 'newer', 'changed'].includes(error) ? error : 'failed');
         }
-        return response.status === 204 ? null : response.json();
+        const result = response.status === 204 ? null : await response.json();
+        if (options.isCurrent && !options.isCurrent()) throw Error('stale');
+        return result;
     }
 
     async function run(operation, target = status) {

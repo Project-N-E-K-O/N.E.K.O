@@ -490,6 +490,7 @@ export class GlassRenderer {
   height = 0;
   dpr = 1;
   private hasPointer = false;
+  private pointerEventSeen = false;
   private lossTimes: number[] = [];
   /** Generation of the current intentional loss request. Delayed browser
    * events carry the generation in which they were queued. */
@@ -579,6 +580,8 @@ export class GlassRenderer {
     canvas.dataset.nekoLgState = 'idle';
     stage.classList.add('neko-lg-fallback');
     this.resizeObserver = new ResizeObserver(() => {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && this.suspended) this.resumeGPU();
       this.resize();
       this.invalidate(150);
     });
@@ -668,6 +671,10 @@ export class GlassRenderer {
       const r = stage.getBoundingClientRect();
       this.pointer.x = (e.clientX - r.left) * this.dpr;
       this.pointer.y = (r.height - e.clientY + r.top) * this.dpr;
+      if (!this.pointerEventSeen) {
+        this.smoothPointer = { ...this.pointer };
+        this.pointerEventSeen = true;
+      }
       this.invalidate(this.reducedMotion ? 0 : 220, false);
     }, { signal, passive: true });
     stage.addEventListener('pointerdown', () => this.invalidate(650, false), { signal, passive: true });
@@ -903,6 +910,10 @@ export class GlassRenderer {
     const gl = this.gl;
     if (this.destroyed || this.suspended || this.lost || !gl || gl.isContextLost()) return;
     const rect = this.stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      this.suspendGPU();
+      return;
+    }
     // Many lenses multiply fragment work. Keep the high-DPI tier for normal
     // pages, but step down before large chat histories turn the GPU lease
     // into a fill-rate problem.

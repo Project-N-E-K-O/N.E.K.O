@@ -25,6 +25,8 @@ export interface MockGL {
   gl: WebGL2RenderingContext;
   events: Record<string, UniformEvent[]>;
   lensDraws: () => number;
+  backgroundDraws: () => number;
+  copyDraws: () => number;
   blits: BlitEvent[];
   scissorCalls: [number, number, number, number][];
   textureAllocations: { width: number; height: number }[];
@@ -75,15 +77,18 @@ export function createMockGL(
   };
   const contextOptions: WebGLContextAttributes[] = [];
   let lensDrawCount = 0;
+  let backgroundDrawCount = 0;
+  let copyDrawCount = 0;
   let currentKind = '';
   let contextLost = false;
   let dispatchingLoss = false;
+  let lossPrevented = false;
   let restoreRequested = false;
   const loseContext = vi.fn(() => { contextLost = true; });
   const restoreContext = vi.fn(() => {
     // The browser rejects restoration while it is still dispatching the loss
     // event. Keep "requested" separate from the eventual restored event.
-    if (dispatchingLoss || !contextLost) return false;
+    if (dispatchingLoss || !contextLost || !lossPrevented) return false;
     restoreRequested = true;
     return true;
   });
@@ -162,7 +167,11 @@ export function createMockGL(
     disable: () => {}, enable: () => {}, scissor: (x: number, y: number, w: number, h: number) => { scissorCalls.push([x, y, w, h]); },
     viewport: () => {}, activeTexture: () => {},
     getAttribLocation: () => 0, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
-    drawArrays: () => { if (currentKind === 'lens') lensDrawCount += 1; },
+    drawArrays: () => {
+      if (currentKind === 'lens') lensDrawCount += 1;
+      if (currentKind === 'background') backgroundDrawCount += 1;
+      if (currentKind === 'copy') copyDrawCount += 1;
+    },
     getExtension: (name: string) =>
       loseContextExtension && name === 'WEBGL_lose_context' ? contextExtension : null,
     isContextLost: () => contextLost,
@@ -179,6 +188,8 @@ export function createMockGL(
     gl: gl as unknown as WebGL2RenderingContext,
     events,
     lensDraws: () => lensDrawCount,
+    backgroundDraws: () => backgroundDrawCount,
+    copyDraws: () => copyDrawCount,
     blits,
     scissorCalls,
     textureAllocations,
@@ -192,7 +203,9 @@ export function createMockGL(
       contextLost = true;
       dispatchingLoss = true;
       try {
-        canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+        const event = new Event('webglcontextlost', { cancelable: true });
+        canvas.dispatchEvent(event);
+        lossPrevented = event.defaultPrevented;
       } finally {
         dispatchingLoss = false;
       }

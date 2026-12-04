@@ -216,6 +216,7 @@ describe('useLiquidGlass mount gating', () => {
     await act(async () => {}); // flush the IntersectionObserver lease microtask
     expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
     expect(stage.dataset.liquidGlass).toBe('webgl'); // renderer reached 'ready'
+    expect(stage.classList.contains('neko-lg-ready')).toBe(true);
     expect(bubble.dataset.glass).toBe('free');
     expect(bubble.dataset.nekoJelly).toBe('press'); // jelly press physics active
     unmount();
@@ -362,11 +363,13 @@ describe('useLiquidGlass mount gating', () => {
     act(() => channels[0].emit('off'));
     rerender({ enabled: false });
     rerender({ enabled: true });
+    const remountFetches = fetchMock.mock.calls.length;
+    expect(remountFetches).toBeGreaterThan(initialFetches); // remount startup read
     expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 5100));
     });
-    expect(fetchMock.mock.calls.length).toBeGreaterThan(initialFetches);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(remountFetches); // plus optimistic confirmation
     expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
     unmount();
   }, 10000);
@@ -440,16 +443,51 @@ describe('useLiquidGlass mount gating', () => {
     expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
   });
 
+  it('ignores an optimistic confirmation GET after a newer SSE revision', async () => {
+    let resolveConfirmation!: (value: unknown) => void;
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true, json: async () => ({ webgl_enabled: true, webgl_configured: true }),
+      })
+      .mockReturnValueOnce(new Promise(resolve => { resolveConfirmation = resolve; }));
+    setGlassTheme(true);
+    const { stage } = setup();
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers();
+    try {
+      act(() => channels[0].emit('off'));
+      expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      act(() => sources[0].emit('webgl', JSON.stringify({ webgl_enabled: true })));
+      act(() => sources[0].emit('webgl', JSON.stringify({ webgl_enabled: true })));
+      expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+      await act(async () => {
+        resolveConfirmation({
+          ok: true, json: async () => ({ webgl_enabled: false, webgl_configured: true }),
+        });
+      });
+      expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    unmount();
+  });
+
   it('migrates a previous-release localStorage opt-out into an unconfigured backend', async () => {
     setGlassTheme(true);
     window.localStorage.setItem(LIQUID_GLASS_STORAGE_KEY, '0');
+    const puts: Array<{ body: unknown; headers: unknown }> = [];
     fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
       if (url === '/api/config/page_config') {
         return { ok: true, json: async () => ({ autostart_csrf_token: 'csrf' }) };
       }
       if (options?.method === 'PUT') {
-        expect(JSON.parse(String(options.body))).toEqual({ webgl_enabled: false });
-        expect(options.headers).toMatchObject({ 'X-CSRF-Token': 'csrf' });
+        puts.push({ body: JSON.parse(String(options.body)), headers: options.headers });
         return { ok: true };
       }
       return {
@@ -463,6 +501,10 @@ describe('useLiquidGlass mount gating', () => {
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/theme-packages/webgl', expect.objectContaining({ method: 'PUT' }),
     );
+    expect(puts).toEqual([{
+      body: { webgl_enabled: false },
+      headers: expect.objectContaining({ 'X-CSRF-Token': 'csrf' }),
+    }]);
     expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
   });
 
