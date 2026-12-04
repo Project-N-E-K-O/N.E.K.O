@@ -67,6 +67,7 @@ test('stage fx fetches the catalog with the asset version and applies presets', 
     });
     nodes['live2d-container'] = el('live2d-container');
     nodes.bgA = el('bgA'); nodes.bgB = el('bgB');   // the curtain's two backdrop buffers
+    nodes.bgA.classList.add('ngc-bg'); nodes.bgB.classList.add('ngc-bg');
     vm.runInContext(fxSource, context);
     await window.DemoVNStageFX.ready;
     assert.deepEqual(fetches.map((f) => f.url), ['/static/theater/curtain/vn/presets.json?v=abc123']);
@@ -76,6 +77,7 @@ test('stage fx fetches the catalog with the asset version and applies presets', 
     assert.equal(nodes['live2d-container'].style.filter, 'brightness(0.9) saturate(0.92)');
     // The background part of the filter reaches both curtain buffers (it survives a crossfade).
     assert.ok(nodes.bgA.style.filter && nodes.bgA.style.filter === nodes.bgB.style.filter, nodes.bgA.style.filter);
+    assert.match(nodes.bgA.style.transition, /opacity/, 'the backdrop crossfade keeps its opacity transition');
     assert.equal(fx.particles('rain', 'back'), true);
     assert.equal(fx.state().particles, 'rain');
     // Back-layer weather sits above the curtain's opaque backdrop (5) and below her (10).

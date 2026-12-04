@@ -667,7 +667,8 @@
     }
     function mirrorProps(viewProps) {
         if (!mirrorActive()) { if (mirrorHidden) releaseMirror(); return; }
-        var key = JSON.stringify(viewProps);
+        // The session is part of the key: a replaced session with identical props still reaches the mirror.
+        var key = state.sessionId + '\u0001' + JSON.stringify(viewProps);
         if (key !== mirrorLast) {
             mirrorLast = key;
             // The session travels with the box, and comes back with every input from it.

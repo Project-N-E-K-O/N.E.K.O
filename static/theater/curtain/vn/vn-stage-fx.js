@@ -83,7 +83,10 @@
     var css = p.css && p.css !== 'none' ? p.css : '';
     var ccss = p.char_css && p.char_css !== 'none' ? p.char_css : '';
     var apply = function (t, v) {
-      t.style.transition = 'filter ' + dur + 'ms ease';
+      // The curtain's backdrop buffers crossfade with their own opacity transition (curtain.js):
+      // an inline transition replaces the stylesheet's, so keep that one next to the filter's.
+      var keepFade = t.classList && typeof t.classList.contains === 'function' && t.classList.contains('ngc-bg');
+      t.style.transition = (keepFade ? 'opacity 1.2s ease, ' : '') + 'filter ' + dur + 'ms ease';
       t.style.filter = v;
     };
     bgTargets().forEach(function (t) { apply(t, css); });

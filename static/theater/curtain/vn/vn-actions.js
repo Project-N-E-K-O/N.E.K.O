@@ -418,7 +418,8 @@
   // model vn-motion does not write Yui's gesture switches, so a gesture step only counts there
   // when the model has a binding for the action; every other step (expression, tilt, blink,
   // peek, shot, a nested action...) runs on any model.
-  function composeRunnable(action) {
+  function composeRunnable(action, depth) {
+    var d = depth || 0;
     var steps = action.compose || [];
     var X = window.DemoVNExprAdapt;
     var foreign = !!(X && typeof X.active === 'function' && safe(function () { return X.active(); }, false));
@@ -426,6 +427,13 @@
     return steps.some(function (s) {
       if (!s) return false;
       if (s.use === 'gesture') return !!s.name && s.name !== 'none' && (!foreign || bound);
+      if (s.use === 'action') {
+        // A nested action runs its pose and its own steps (execCompose, depth < 3).
+        var nested = libIndex[s.id || s.name];
+        if (!nested || d >= 3) return false;
+        var ch = (nested.pose && nested.pose.channels) || {};
+        return Object.keys(ch).length > 0 || composeRunnable(nested, d + 1);
+      }
       return true;
     });
   }
