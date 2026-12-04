@@ -1,0 +1,12 @@
+{
+  "light": {
+    "link": "#2576e8",
+    "highlight": "rgba(40,117,237,0.14)",
+    "accent_background": "rgba(40,117,237,0.10)"
+  },
+  "dark": {
+    "link": "#7cb4ff",
+    "highlight": "rgba(79,154,255,0.18)",
+    "accent_background": "rgba(79,154,255,0.12)"
+  }
+}

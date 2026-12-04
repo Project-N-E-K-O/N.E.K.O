@@ -47,6 +47,7 @@ import {
 } from './avatarTools';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
+import { useLiquidGlass } from './liquid-glass/useLiquidGlass';
 import {
   playCompactToolWheelDetentSound,
   useCompactToolWheelAudioPreload,
@@ -522,6 +523,13 @@ export default function FullChatSurface({
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const [composerBottomBarNode, setComposerBottomBarNode] = useState<HTMLDivElement | null>(null);
   const appShellRef = useRef<HTMLElement | null>(null);
+  // Liquid Glass: the .chat-window section is the WebGL stage. The renderer
+  // reads lens geometry from the DOM, so it only mounts on the full surface
+  // (the compact surface is a transparent window over the desktop, which
+  // cannot be refracted by an in-page canvas).
+  const chatWindowRef = useRef<HTMLElement | null>(null);
+  const isFullSurface = chatSurfaceMode === 'full';
+  useLiquidGlass(chatWindowRef, isFullSurface);
   const toolMenuRef = useRef<HTMLDivElement | null>(null);
   const composerBottomBarRef = useRef<HTMLDivElement | null>(null);
   const composerToolsRightRef = useRef<HTMLDivElement | null>(null);
@@ -3271,6 +3279,7 @@ export default function FullChatSurface({
         aria-label={chatWindowAriaLabel}
         data-chat-surface-mode={chatSurfaceMode}
         data-compact-chat-state={effectiveCompactChatState}
+        ref={chatWindowRef}
       >
         <header className="window-topbar">
           <div className="window-title-group">

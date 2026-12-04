@@ -1,0 +1,689 @@
+/**
+ * Dynamics & motion audit — N.E.K.O liquid-glass port vs Lens originals.
+ *
+ * Covers the dynamic-behaviour contract between the port and
+ * .study-design-systems/lens/lab/design-system/internal/{renderer,jelly,jelly-physics}.js:
+ *  - spring trajectory parity with a verbatim transliteration of the Lens spring,
+ *  - jelly press/release trajectories (measured numbers, not just booleans),
+ *  - renderer pointer smoothing (uPointer, lerp = 1-exp(-dt*13)),
+ *  - uTime/uAnimate background wave + idle stop behaviour per scene,
+ *  - reduced-motion behaviour, invalidation channels (scroll/mutation/pointer),
+ *  - jelly → renderer integration (uBend response, render frames).
+ *
+ * jsdom has no WebGL, so GlassRenderer is exercised against a recording mock
+ * GL context: every uniform* call is captured with the frame index, which is
+ * exactly the evidence a dynamics audit needs.
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { Spring, jellyMatrix } from './jelly-physics';
+import { JellyPressController } from './jelly';
+import { GlassRenderer } from './renderer';
+
+/* ------------------------------------------------------------------ *
+ * Lens reference implementations — transliterated VERBATIM from
+ * .study-design-systems/lens/lab/design-system/internal/jelly-physics.js
+ * (jelly-physics.js:4-33) so parity is checked against the original math,
+ * not against the port's own copy.
+ * ------------------------------------------------------------------ */
+class LensSpring {
+  value = 0;
+  velocity = 0;
+  target = 0;
+  constructor(value = 0) {
+    this.value = value;
+    this.target = value;
+  }
+  step(dt: number, stiffness = 220, damping = 20) {
+    let remaining = Math.min(Math.max(dt, 0), 0.08);
+    while (remaining > 0) {
+      const h = Math.min(remaining, 1 / 180);
+      this.velocity += ((this.target - this.value) * stiffness - this.velocity * damping) * h;
+      this.value += this.velocity * h;
+      remaining -= h;
+    }
+    if (Math.abs(this.velocity) < 0.025 && Math.abs(this.target - this.value) < 0.005) {
+      this.value = this.target;
+      this.velocity = 0;
+    }
+    return this.value;
+  }
+  get moving() {
+    return Math.abs(this.velocity) > 0.025 || Math.abs(this.target - this.value) > 0.005;
+  }
+}
+function lensJellyMatrix(stretch: number, angle: number, lift = 1): number[] {
+  const along = 1 + Math.max(-0.2, Math.min(0.34, stretch));
+  const across = 1 / along;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return [
+    (along * c * c + across * s * s) * lift,
+    (along - across) * c * s * lift,
+    (along - across) * c * s * lift,
+    (along * s * s + across * c * c) * lift,
+  ];
+}
+
+/* ------------------------------------------------------------------ *
+ * Test harness: rAF driver + recording mock GL2 + element rect mocks
+ * ------------------------------------------------------------------ */
+const FRAME_MS = 1000 / 60;
+
+class RafDriver {
+  private next = 1;
+  private map = new Map<number, FrameRequestCallback>();
+  time = 0;
+  frameIndex = -1; // increments once per step, before callbacks run
+  raf = (cb: FrameRequestCallback): number => {
+    const id = this.next++;
+    this.map.set(id, cb);
+    return id;
+  };
+  cancel = (id: number): void => {
+    this.map.delete(id);
+  };
+  get pending(): number {
+    return this.map.size;
+  }
+  step(dtMs = FRAME_MS): void {
+    this.time += dtMs;
+    this.frameIndex += 1;
+    const entries = [...this.map.entries()].sort((a, b) => a[0] - b[0]);
+    this.map.clear();
+    for (const [, cb] of entries) cb(this.time);
+  }
+  steps(n: number, dtMs = FRAME_MS): void {
+    for (let i = 0; i < n; i++) this.step(dtMs);
+  }
+}
+
+interface UniformEvent {
+  frame: number;
+  name: string;
+  args: number[];
+}
+
+interface MockGL {
+  gl: WebGL2RenderingContext;
+  events: Record<string, UniformEvent[]>;
+  lensDraws: () => number;
+}
+
+/** Uniforms the renderer looks up per program (keys of p.uniforms.*). */
+const UNIFORM_NAMES: Record<string, string[]> = {
+  background: ['uArtwork', 'uTime', 'uAnimate', 'uGrid', 'uBrightness', 'uResolution', 'uQuad'],
+  copy: ['uScene', 'uResolution', 'uQuad'],
+  lens: [
+    'uScene', 'uResolution', 'uQuad', 'uBox', 'uRadius', 'uScale', 'uLocalSize', 'uInverse',
+    'uBend', 'uPressure', 'uEnergy', 'uPointer', 'uRefraction', 'uBlur', 'uDispersion',
+    'uTint', 'uDark', 'uAccent', 'uOpacity', 'uOpticKind', 'uOptic', 'uEmission', 'uFlow',
+    'uZoom', 'uWaveTime', 'uCompare', 'uHover',
+  ],
+};
+
+function createMockGL(frameClock: { frameIndex: number }): MockGL {
+  const events: Record<string, UniformEvent[]> = { background: [], copy: [], lens: [] };
+  let lensDrawCount = 0;
+  let currentKind = '';
+  const record = (name: string | WebGLUniformLocation | null, ...args: number[]) => {
+    if (typeof name !== 'string') return;
+    events[currentKind].push({ frame: frameClock.frameIndex, name, args });
+  };
+  const detectKind = (p: Record<string, any>) => {
+    for (const s of p.__shaders as { __src: string }[]) {
+      if (s.__src.includes('uAnimate')) return 'background';
+      if (s.__src.includes('uBend')) return 'lens';
+    }
+    return 'copy';
+  };
+  const gl: Record<string, any> = {
+    // constants
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 1, LINK_STATUS: 2, ACTIVE_UNIFORMS: 3,
+    ARRAY_BUFFER: 1, STATIC_DRAW: 1, TEXTURE_2D: 1, TEXTURE_MIN_FILTER: 1, TEXTURE_MAG_FILTER: 1,
+    TEXTURE_WRAP_S: 1, TEXTURE_WRAP_T: 1, LINEAR: 1, CLAMP_TO_EDGE: 1, RGBA: 1, UNSIGNED_BYTE: 1,
+    FRAMEBUFFER: 36006, COLOR_ATTACHMENT0: 36064, FRAMEBUFFER_COMPLETE: 36053, DEPTH_TEST: 1,
+    BLEND: 1, TRIANGLES: 1, READ_FRAMEBUFFER: 36008, DRAW_FRAMEBUFFER: 36009,
+    COLOR_BUFFER_BIT: 1, NEAREST: 1, FLOAT: 1, UNPACK_FLIP_Y_WEBGL: 1,
+    // shader plumbing
+    createShader: (type: number) => ({ __type: type, __src: '' }),
+    shaderSource: (s: any, src: string) => { s.__src = src; },
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => '',
+    deleteShader: () => {},
+    createProgram: () => ({ __shaders: [], __kind: '' }),
+    attachShader: (p: any, s: any) => { p.__shaders.push(s); },
+    linkProgram: (p: any) => { p.__kind = detectKind(p); },
+    getProgramParameter: (p: any, pname: number) =>
+      pname === 3 ? UNIFORM_NAMES[p.__kind].length : true,
+    getProgramInfoLog: () => '',
+    getActiveUniform: (p: any, i: number) => ({ name: UNIFORM_NAMES[p.__kind][i] }),
+    getUniformLocation: (_p: any, name: string) => name,
+    deleteProgram: () => {},
+    useProgram: (p: any) => { currentKind = p.__kind; },
+    // buffers / VAO
+    createBuffer: () => ({}),
+    bindBuffer: () => {}, bufferData: () => {},
+    createVertexArray: () => ({}), bindVertexArray: () => {},
+    deleteBuffer: () => {}, deleteVertexArray: () => {},
+    // textures
+    createTexture: () => ({}), bindTexture: () => {}, texParameteri: () => {},
+    texImage2D: () => {}, pixelStorei: () => {}, deleteTexture: () => {},
+    // framebuffers
+    createFramebuffer: () => ({}), bindFramebuffer: () => {}, framebufferTexture2D: () => {},
+    checkFramebufferStatus: () => 36053, blitFramebuffer: () => {}, deleteFramebuffer: () => {},
+    // state
+    disable: () => {}, viewport: () => {}, activeTexture: () => {},
+    getAttribLocation: () => 0, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
+    drawArrays: () => { if (currentKind === 'lens') lensDrawCount += 1; },
+    getExtension: () => ({ loseContext: () => {}, restoreContext: () => {} }),
+    isContextLost: () => false,
+    // uniform setters (recorded)
+    uniform1i: (l: any, x: number) => record(l, x),
+    uniform1f: (l: any, x: number) => record(l, x),
+    uniform2f: (l: any, x: number, y: number) => record(l, x, y),
+    uniform4f: (l: any, x: number, y: number, z: number, w: number) => record(l, x, y, z, w),
+    uniform4fv: (l: any, v: Float32List) => record(l, ...Array.from(v as number[])),
+    uniform3fv: (l: any, v: Float32List) => record(l, ...Array.from(v as number[])),
+    uniformMatrix2fv: (l: any, _t: boolean, v: Float32List) => record(l, ...Array.from(v as number[])),
+  };
+  return {
+    gl: gl as unknown as WebGL2RenderingContext,
+    events,
+    lensDraws: () => lensDrawCount,
+  };
+}
+
+interface Harness {
+  driver: RafDriver;
+  mock: MockGL;
+  stage: HTMLElement;
+  canvas: HTMLCanvasElement;
+  mqState: { matches: boolean };
+}
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/** Minimal 2×3 matrix — jsdom has no DOMMatrix; computed transforms are 'none'
+ *  here so identity semantics are all readGeometry() ever exercises. */
+class DOMMatrixStub {
+  a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
+  constructor(init?: { a: number; b: number; c: number; d: number; e: number; f: number }) {
+    if (init) { this.a = init.a; this.b = init.b; this.c = init.c; this.d = init.d; this.e = init.e; this.f = init.f; }
+  }
+  multiply(o: DOMMatrixStub): DOMMatrixStub {
+    const r = new DOMMatrixStub();
+    r.a = this.a * o.a + this.c * o.b;
+    r.b = this.b * o.a + this.d * o.b;
+    r.c = this.a * o.c + this.c * o.d;
+    r.d = this.b * o.c + this.d * o.d;
+    r.e = this.a * o.e + this.c * o.f + this.e;
+    r.f = this.b * o.e + this.d * o.f + this.f;
+    return r;
+  }
+}
+
+function installEnvironment(): { driver: RafDriver; mqState: { matches: boolean } } {
+  const driver = new RafDriver();
+  const mqState = { matches: false };
+  vi.stubGlobal('requestAnimationFrame', driver.raf);
+  vi.stubGlobal('cancelAnimationFrame', driver.cancel);
+  vi.stubGlobal('matchMedia', () => ({
+    matches: mqState.matches,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+  vi.spyOn(performance, 'now').mockImplementation(() => driver.time);
+  class IOStub { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
+  vi.stubGlobal('IntersectionObserver', IOStub);
+  if (typeof globalThis.DOMMatrix === 'undefined') vi.stubGlobal('DOMMatrix', DOMMatrixStub);
+  return { driver, mqState };
+}
+
+function stubWebGL(mock: MockGL): void {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement, type: string,
+  ) {
+    return type === 'webgl2' ? mock.gl : null;
+  });
+}
+
+function mockRect(el: HTMLElement, x: number, y: number, w: number, h: number): void {
+  const rect = { x, y, width: w, height: h, left: x, top: y, right: x + w, bottom: y + h, toJSON: () => rect };
+  vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(rect as DOMRect);
+  vi.spyOn(el, 'getClientRects').mockReturnValue([rect] as unknown as DOMRectList);
+  Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => w });
+  Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => h });
+}
+
+function pointerEvent(type: string, x: number, y: number): Event {
+  const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+  Object.defineProperty(ev, 'pointerId', { value: 1 });
+  Object.defineProperty(ev, 'isPrimary', { value: true });
+  Object.defineProperty(ev, 'buttons', { value: type === 'pointerup' || type === 'pointercancel' ? 0 : 1 });
+  return ev;
+}
+
+function parseMatrix(el: HTMLElement): number[] {
+  const value = el.style.getPropertyValue('--jelly-matrix') || '';
+  const nums = value.replace(/^matrix\(|\)$/g, '').split(',').map(Number);
+  return nums.length === 6 ? nums : [1, 0, 0, 1, 0, 0];
+}
+
+function series(h: { mock: MockGL }, kind: string, name: string): number[][] {
+  return h.mock.events[kind].filter(e => e.name === name).map(e => e.args);
+}
+
+function createHarness(): Harness {
+  const { driver, mqState } = installEnvironment();
+  const mock = createMockGL(driver);
+  stubWebGL(mock);
+  const stage = document.createElement('div');
+  const canvas = document.createElement('canvas');
+  document.body.append(stage, canvas);
+  mockRect(stage, 0, 0, 800, 600);
+  cleanups.push(() => { stage.remove(); canvas.remove(); });
+  return { driver, mock, stage, canvas, mqState };
+}
+
+function glassChild(stage: HTMLElement): HTMLElement {
+  const el = document.createElement('div');
+  el.dataset.glass = 'free';
+  stage.append(el);
+  mockRect(el, 100, 80, 200, 60);
+  return el;
+}
+
+/* ================================================================== *
+ * 1. Spring math parity with Lens (jelly-physics.js)
+ * ================================================================== */
+describe('jelly-physics parity with Lens jelly-physics.js', () => {
+  it('Spring trajectory is bit-identical to the Lens reference across retargets', () => {
+    const port = new Spring(0);
+    const lens = new LensSpring(0);
+    const portTrace: number[] = [];
+    const lensTrace: number[] = [];
+    for (let f = 0; f < 220; f++) {
+      if (f === 10) { port.target = 5; lens.target = 5; }
+      if (f === 70) { port.target = -3.5; lens.target = -3.5; }
+      const dt = f === 0 ? 1 / 60 : 0.01667;
+      portTrace.push(port.step(dt, 260, 22));
+      lensTrace.push(lens.step(dt, 260, 22));
+    }
+    expect(portTrace).toEqual(lensTrace);
+  });
+
+  it('jellyMatrix output matches the Lens reference on a value grid', () => {
+    for (const stretch of [-0.2, -0.05, 0, 0.18, 0.34]) {
+      for (const angle of [0, 0.7, 1.5, 3.1]) {
+        for (const lift of [1, 1.0245]) {
+          expect(jellyMatrix(stretch, angle, lift)).toEqual(lensJellyMatrix(stretch, angle, lift));
+        }
+      }
+    }
+  });
+
+  it('press spring (310/18) overshoots past 1 and settles exactly on target', () => {
+    const press = new Spring(0);
+    press.target = 1;
+    const trace: number[] = [];
+    for (let f = 0; f < 200; f++) trace.push(press.step(f === 0 ? 1 / 60 : 0.01667, 310, 18));
+    const peak = Math.max(...trace);
+    expect(peak).toBeGreaterThan(1.02); // underdamped jelly overshoot (Lens feel)
+    expect(peak).toBeLessThanOrEqual(1.16); // the clamp pressure uses (jelly.ts:188)
+    expect(trace[trace.length - 1]).toBe(1);
+    expect(press.moving).toBe(false);
+  });
+
+  it('reference trajectory data (for the audit report)', () => {
+    const press = new Spring(0);
+    press.target = 1;
+    const pressTrace: number[] = [];
+    for (let f = 0; f < 60; f++) pressTrace.push(+press.step(f === 0 ? 1 / 60 : 0.01667, 310, 18).toFixed(4));
+    const release = new Spring(0);
+    release.snap(5);
+    release.target = 0;
+    const releaseTrace: number[] = [];
+    for (let f = 0; f < 60; f++) releaseTrace.push(+release.step(f === 0 ? 1 / 60 : 0.01667, 260, 17).toFixed(4));
+    // eslint-disable-next-line no-console
+    console.log('press310/18[0..11]:', pressTrace.slice(0, 12).join(' '));
+    // eslint-disable-next-line no-console
+    console.log('release260/17[0..15]:', releaseTrace.slice(0, 16).join(' '));
+    // release crosses zero and wobbles back — the elastic signature Lens tunes
+    expect(Math.min(...releaseTrace)).toBeLessThan(-0.25);
+    expect(releaseTrace[0]).toBeGreaterThan(4.5);
+  });
+});
+
+/* ================================================================== *
+ * 2. Jelly DOM gesture trajectories (measured --jelly-matrix output)
+ * ================================================================== */
+describe('jelly DOM press/release trajectory (spring evidence)', () => {
+  function setupJelly({ reduced = false, intensity = 0.7 } = {}) {
+    const { driver, mqState } = installEnvironment();
+    if (reduced) mqState.matches = true;
+    const stage = document.createElement('div');
+    document.body.append(stage);
+    const el = document.createElement('div');
+    stage.append(el);
+    mockRect(el, 80, 80, 200, 60);
+    const renderer = { invalidate: vi.fn() } as unknown as GlassRenderer;
+    const jelly = new JellyPressController(renderer, { intensity });
+    jelly.register(el);
+    cleanups.push(() => { jelly.destroy(); stage.remove(); });
+    return { driver, jelly, el };
+  }
+
+  it('press + drag: translation follows clamp(dx*.12, ±5) with overshoot, settles at 5', () => {
+    const { driver, el } = setupJelly();
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 145, 100) as Event); // dx=45 → 5.4 → clamp 5
+    const xTrace: number[] = [];
+    const scaleTrace: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      driver.step();
+      xTrace.push(parseMatrix(el)[4]);
+      scaleTrace.push(parseMatrix(el)[0]);
+    }
+    expect(xTrace[xTrace.length - 1]).toBeCloseTo(5, 3); // settles exactly on the clamped target
+    expect(Math.max(...xTrace)).toBeLessThanOrEqual(5.35); // spring overshoot, bounded
+    expect(Math.max(...xTrace)).toBeGreaterThan(5); // underdamped wobble is present
+    // matrix scale (lift) grows past 1 while pressed
+    expect(Math.max(...scaleTrace)).toBeGreaterThan(1.001);
+  });
+
+  it('release: elastic return — never a snap, crosses zero, settles at exactly 0, loop stops', () => {
+    const { driver, el } = setupJelly();
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 145, 100) as Event);
+    for (let i = 0; i < 200; i++) driver.step();
+    expect(parseMatrix(el)[4]).toBeCloseTo(5, 3);
+    window.dispatchEvent(pointerEvent('pointerup', 145, 100) as Event);
+    const trace: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      driver.step();
+      trace.push(parseMatrix(el)[4]);
+    }
+    expect(trace[0]).toBeGreaterThan(3); // first frame after release is NOT zero (no snap)
+    const deltas = trace.slice(1).map((v, i) => Math.abs(v - trace[i]));
+    expect(Math.max(...deltas)).toBeLessThan(2.0); // smooth per-frame motion (a snap would be 5)
+    expect(Math.min(...trace)).toBeLessThan(-0.25); // overshoots past 0 and wobbles back
+    expect(trace[trace.length - 1]).toBe(0);
+    expect(el.style.getPropertyValue('--jelly-matrix')).toBe('matrix(1.00000,0.00000,0.00000,1.00000,0.000,0.000)');
+    expect(driver.pending).toBe(0); // tick loop parked after settling
+  });
+
+  it('pointercancel keeps the elastic return animation (no snap) — Lens parity', () => {
+    const { driver, el } = setupJelly();
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 145, 100) as Event);
+    for (let i = 0; i < 200; i++) driver.step();
+    window.dispatchEvent(pointerEvent('pointercancel', 145, 100) as Event);
+    driver.step();
+    expect(parseMatrix(el)[4]).toBeGreaterThan(3); // still elastic — cancel did not snap
+    for (let i = 0; i < 200; i++) driver.step();
+    expect(parseMatrix(el)[4]).toBe(0);
+  });
+
+  it('tab hidden snaps the springs immediately (hard cancel)', () => {
+    const { driver, el } = setupJelly();
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 145, 100) as Event);
+    for (let i = 0; i < 60; i++) driver.step();
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    cleanups.push(() => { delete (document as any).hidden; });
+    document.dispatchEvent(new Event('visibilitychange'));
+    driver.step();
+    expect(parseMatrix(el)[4]).toBe(0); // snapped, not animated
+  });
+
+  it('reduced-motion softens the press to 65% amount (Lens parity) but keeps the gesture', () => {
+    const normal = setupJelly();
+    normal.el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    for (let i = 0; i < 200; i++) normal.driver.step();
+    const normalScale = parseMatrix(normal.el)[0];
+
+    const reduced = setupJelly({ reduced: true });
+    reduced.el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    for (let i = 0; i < 200; i++) reduced.driver.step();
+    const reducedScale = parseMatrix(reduced.el)[0];
+
+    // lift = 1 + pressure * amount * 0.035; amount reduced → 0.65×
+    expect(normalScale).toBeCloseTo(1 + 1 * 0.7 * 0.035, 3);
+    expect(reducedScale).toBeCloseTo(1 + 1 * 0.7 * 0.65 * 0.035, 3);
+    expect(reducedScale).toBeLessThan(normalScale);
+  });
+
+  it('grab is refused for interactive children (Lens parity: lens never steals the pointer)', () => {
+    const { driver, el } = setupJelly();
+    const button = document.createElement('button');
+    el.append(button);
+    button.dispatchEvent(pointerEvent('pointerdown', 110, 90) as Event);
+    for (let i = 0; i < 30; i++) driver.step();
+    expect(parseMatrix(el)[4]).toBe(0); // no gesture started — matrix never left identity
+  });
+
+  it('a second pointer cannot steer an active gesture (pointerId guard)', () => {
+    const { driver, el } = setupJelly();
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    const second = new MouseEvent('pointermove', { clientX: 40, clientY: 40, button: 0 });
+    Object.defineProperty(second, 'pointerId', { value: 7 });
+    Object.defineProperty(second, 'isPrimary', { value: false });
+    window.dispatchEvent(second);
+    for (let i = 0; i < 60; i++) driver.step();
+    expect(Math.abs(parseMatrix(el)[4])).toBeLessThanOrEqual(0.001); // second pointer ignored
+  });
+});
+
+/* ================================================================== *
+ * 3. Renderer dynamics against the recording mock GL
+ * ================================================================== */
+describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
+  it('initial scene stays "aurora" when mounted the way useLiquidGlass mounts it', () => {
+    const h = createHarness();
+    const renderer = new GlassRenderer(h.canvas, h.stage, {
+      artwork: () => {},
+      settings: { refraction: 0.9, dispersion: 0.65, blur: 0.24, dark: false },
+    });
+    // useLiquidGlass never calls setScene('theme') on first mount — only
+    // refreshTheme() (stylesheet load / data-theme change) does.
+    expect(renderer.settings.scene).toBe('aurora');
+    renderer.setScene('theme');
+    expect(renderer.settings.scene).toBe('theme');
+    renderer.destroy();
+  });
+
+  it('uPointer smooths toward the raw pointer with lerp = 1-exp(-dt*13)', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1); // first frame renders with the ambient default pointer
+    // Default ambient pointer: upper-left (0.25w, 0.85h).
+    const first = series(h, 'lens', 'uPointer')[0];
+    expect(first[0]).toBeCloseTo(800 * 0.25, 0);
+    expect(first[1]).toBeCloseTo(600 * 0.85, 0);
+    // Move pointer to (600, 100) client → renderer space (600, 500).
+    h.stage.dispatchEvent(pointerEvent('pointermove', 600, 100) as Event);
+    h.driver.steps(30);
+    const pts = series(h, 'lens', 'uPointer');
+    expect(pts.length).toBeGreaterThanOrEqual(25);
+    const last = pts[pts.length - 1];
+    expect(Math.abs(last[0] - 600)).toBeLessThan(2);
+    expect(Math.abs(last[1] - 500)).toBeLessThan(2);
+    // gap decay ratio ≈ exp(-13*dt) for steady 60fps frames (dt=16.67ms → 0.805)
+    const gaps = pts.slice(2).map(p => 600 - p[0]).filter(g => g > 0.01);
+    for (let i = 1; i < gaps.length; i++) {
+      const ratio = gaps[i] / gaps[i - 1];
+      expect(ratio).toBeGreaterThan(0.75);
+      expect(ratio).toBeLessThan(0.86);
+    }
+    renderer.destroy();
+  });
+
+  it('scene "aurora" waves forever: uTime advances every frame and the loop never idles', () => {
+    const h = createHarness();
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(60);
+    const times = series(h, 'background', 'uTime').map(a => a[0]);
+    expect(times.length).toBeGreaterThanOrEqual(60);
+    for (let i = 1; i < times.length; i++) expect(times[i]).toBeGreaterThan(times[i - 1]);
+    expect(times[times.length - 1]).toBeGreaterThan(0.9); // ~60fps × 16.67ms
+    expect(h.driver.pending).toBe(1); // still scheduling — never idles (audit finding)
+    expect(new Set(series(h, 'background', 'uAnimate').map(a => a[0]))).toEqual(new Set([1]));
+    renderer.destroy();
+  });
+
+  it('scene "theme" idles: loop halts after the animatingUntil window and uTime freezes', () => {
+    const h = createHarness();
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12); // 200ms > 150ms initial window
+    expect(h.driver.pending).toBe(0);
+    const frameCount = series(h, 'background', 'uTime').length;
+    const frozenAt = series(h, 'background', 'uTime').map(a => a[0]).pop() as number;
+    h.driver.steps(10);
+    expect(series(h, 'background', 'uTime').length).toBe(frameCount); // no new frames
+    // pointer activity wakes it again for its 220ms window
+    h.stage.dispatchEvent(pointerEvent('pointermove', 400, 300) as Event);
+    expect(h.driver.pending).toBe(1);
+    h.driver.steps(3); // animate a few frames
+    h.driver.steps(25); // ...then exhaust the 220ms wake window
+    const after = series(h, 'background', 'uTime').map(a => a[0]);
+    const animatedFrames = after.length - frameCount;
+    expect(animatedFrames).toBeGreaterThanOrEqual(10); // ~220ms window at 60fps
+    // uTime advanced for the wake frames (first frame gets the 0.05s-capped idle gap)
+    // and then froze at the final value — no further growth below.
+    expect(after[after.length - 1]).toBeGreaterThan(frozenAt + 0.15);
+    h.driver.steps(5);
+    expect(series(h, 'background', 'uTime').length).toBe(after.length); // still frozen
+    expect(h.driver.pending).toBe(0);
+    renderer.destroy();
+  });
+
+  it('reduced-motion: pointer jumps instantly, uAnimate=0, uTime frozen, loop stops at once', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    h.mqState.matches = true;
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12); // drain the 150ms initial window under reduced motion
+    expect(h.driver.pending).toBe(0);
+    h.stage.dispatchEvent(pointerEvent('pointermove', 600, 100) as Event);
+    expect(h.driver.pending).toBe(1); // one frame scheduled to show the moved pointer
+    h.driver.steps(2);
+    const pts = series(h, 'lens', 'uPointer');
+    expect(pts.length).toBeGreaterThan(0);
+    expect(pts[pts.length - 1][0]).toBe(600); // lerp = 1 — no smoothing at all
+    expect(pts[pts.length - 1][1]).toBe(500);
+    expect(new Set(series(h, 'background', 'uAnimate').map(a => a[0]))).toEqual(new Set([0]));
+    const times = series(h, 'background', 'uTime').map(a => a[0]);
+    expect(times.length).toBeGreaterThan(0);
+    expect(times.every(v => v === 0)).toBe(true); // time never advances
+    h.driver.steps(5);
+    expect(h.driver.pending).toBe(0); // no animation loop under reduced motion
+    renderer.destroy();
+  });
+
+  it('Lens optics channels stay dead in the port: uWaveTime=0, uAccent alpha=0, uOpticKind=0', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(20);
+    expect(series(h, 'lens', 'uWaveTime').every(a => a[0] === 0)).toBe(true);
+    const accents = series(h, 'lens', 'uAccent');
+    expect(accents.length).toBeGreaterThan(0);
+    expect(accents.every(a => a[3] === 0)).toBe(true); // --glass-selection never set → no tint
+    expect(series(h, 'lens', 'uOpticKind').every(a => a[0] === 0)).toBe(true);
+    renderer.destroy();
+  });
+
+  it('scroll (capture) invalidates geometry; pointermove does not force a geometry re-read', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(12); // drain the initial window
+    const scroller = document.createElement('div');
+    h.stage.append(scroller);
+    scroller.dispatchEvent(new Event('scroll')); // non-bubbling; must be caught via capture
+    expect(renderer.rectDirty).toBe(true);
+    expect(h.driver.pending).toBe(1);
+    h.driver.steps(12);
+    expect(renderer.rectDirty).toBe(false);
+    h.stage.dispatchEvent(pointerEvent('pointermove', 300, 300) as Event);
+    expect(renderer.rectDirty).toBe(false); // invalidate(220, false) — no geometry rescan flag
+    expect(h.driver.pending).toBe(1);
+    renderer.destroy();
+  });
+
+  it('pointerdown extends the animation window by 650ms (Lens press wake)', () => {
+    const h = createHarness();
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme'); // allow idle so the wake is observable
+    h.driver.steps(12); // drain initial 150ms window
+    expect(h.driver.pending).toBe(0);
+    h.stage.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    expect(h.driver.pending).toBe(1);
+    expect(renderer.animatingUntil).toBeGreaterThanOrEqual(h.driver.time + 649);
+    expect(renderer.animatingUntil).toBeLessThanOrEqual(h.driver.time + 651);
+    renderer.destroy();
+  });
+
+  it('subtree mutations (streaming bubbles) invalidate for 600ms', async () => {
+    const h = createHarness();
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    expect(h.driver.pending).toBe(0);
+    h.stage.appendChild(document.createElement('div'));
+    await new Promise(resolve => setTimeout(resolve, 0)); // MutationObserver microtask
+    expect(h.driver.pending).toBe(1);
+    expect(renderer.animatingUntil).toBeGreaterThanOrEqual(h.driver.time + 590);
+    expect(renderer.animatingUntil).toBeLessThanOrEqual(h.driver.time + 610);
+    renderer.destroy();
+  });
+
+  it('jelly motion drives renderer frames and uBend deforms then decays (integration)', () => {
+    const h = createHarness();
+    const el = glassChild(h.stage);
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12); // settle to idle
+    const jelly = new JellyPressController(renderer, { intensity: 0.7 });
+    renderer.setMotionSource(jelly);
+    jelly.register(el);
+    cleanups.push(() => jelly.destroy());
+
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 160, 100) as Event); // dx=60
+    h.driver.steps(8);
+    const bends = series(h, 'lens', 'uBend');
+    expect(bends.length).toBeGreaterThan(0);
+    expect(Math.max(...bends.map(b => Math.abs(b[0])))).toBeGreaterThan(0.05); // SDF bow active
+    const pressures = series(h, 'lens', 'uPressure');
+    expect(Math.max(...pressures.map(p => p[0]))).toBeGreaterThan(0.1);
+    expect(h.mock.lensDraws()).toBeGreaterThan(0); // lens pass actually drew while jelly moved
+
+    window.dispatchEvent(pointerEvent('pointerup', 160, 100) as Event);
+    h.driver.steps(200);
+    const lastBend = series(h, 'lens', 'uBend').pop() as number[];
+    expect(Math.abs(lastBend[0])).toBeLessThan(1e-6);
+    expect(Math.abs(lastBend[1])).toBeLessThan(1e-6);
+    // scene 'theme': everything settled → renderer idles again
+    expect(h.driver.pending).toBe(0);
+    renderer.destroy();
+  });
+});

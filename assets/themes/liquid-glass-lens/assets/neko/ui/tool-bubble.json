@@ -1,0 +1,10 @@
+{
+  "light": {
+    "background": "rgba(232,240,248,0.45)",
+    "text": "#2b3a50"
+  },
+  "dark": {
+    "background": "rgba(28,54,86,0.55)",
+    "text": "#bcd4e8"
+  }
+}

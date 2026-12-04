@@ -1,0 +1,10 @@
+{
+  "light": {
+    "background": "rgba(255,255,255,0.30)",
+    "radius": "18px"
+  },
+  "dark": {
+    "background": "rgba(255,255,255,0.06)",
+    "radius": "18px"
+  }
+}

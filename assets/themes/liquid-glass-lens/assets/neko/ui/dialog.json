@@ -1,0 +1,14 @@
+{
+  "light": {
+    "background": "rgba(248,251,255,0.94)",
+    "text": "#22252b",
+    "overlay": "rgba(19,31,45,0.35)",
+    "radius": "28px"
+  },
+  "dark": {
+    "background": "rgba(26,48,76,0.96)",
+    "text": "#e8f1fa",
+    "overlay": "rgba(4,12,24,0.55)",
+    "radius": "28px"
+  }
+}

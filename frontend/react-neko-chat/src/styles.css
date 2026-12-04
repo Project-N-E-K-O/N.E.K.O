@@ -12127,3 +12127,121 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   background: rgba(240, 114, 126, 0.12);
   color: #f7c3c8;
 }
+
+/* =====================================================================
+ * Liquid Glass (WebGL) — Lens renderer integration (append-only section)
+ *
+ * [data-liquid-glass="webgl"] is set on .chat-window by useLiquidGlass only
+ * after the WebGL2 renderer reports ready. While it is present the CSS glass
+ * layers are neutralized so the canvas (painting the scene + refracting
+ * lenses) is the single source of glass; text and controls stay in the DOM
+ * above it. Without the attribute every rule below is inert, so the theme
+ * package's CSS fallback keeps working unchanged.
+ * ===================================================================== */
+
+.chat-window[data-liquid-glass="webgl"] {
+  position: relative;
+  isolation: isolate;
+}
+
+.neko-liquid-glass-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* The stage paints the background field; chat-body stops painting its own. */
+.chat-window[data-liquid-glass="webgl"] .chat-body {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.chat-window[data-liquid-glass="webgl"] .chat-body::before {
+  content: none !important;
+  background-image: none !important;
+  animation: none !important;
+}
+
+/* Message panel becomes a pure lens (panel kind, rank 2). */
+.chat-window[data-liquid-glass="webgl"] .message-list {
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Bubbles are clear lenses (free kind, rank 7) over the panel lens.
+   User bubbles keep a faint veil of their theme color so the two sides
+   stay distinguishable while the refraction dominates, exactly like the
+   Lens demo's clear cards. */
+.chat-window[data-liquid-glass="webgl"] .message-bubble {
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.chat-window[data-liquid-glass="webgl"] .message-bubble-assistant,
+.chat-window[data-liquid-glass="webgl"] .message-bubble-tool,
+.chat-window[data-liquid-glass="webgl"] .message-bubble-system {
+  background: transparent !important;
+}
+
+.chat-window[data-liquid-glass="webgl"] .message-bubble-user {
+  background: color-mix(in srgb, var(--nts-user-bubble-bg, #4f7fe8) 16%, transparent) !important;
+}
+
+/* Small lenses: system chips and topic hints. */
+.chat-window[data-liquid-glass="webgl"] .system-chip,
+.chat-window[data-liquid-glass="webgl"] .topic-hint-bubble {
+  background: color-mix(in srgb, var(--nts-panel-bg, #ffffff) 22%, transparent) !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Dock lenses: topbar and composer shell — the shader paints rim and depth. */
+.chat-window[data-liquid-glass="webgl"] .window-topbar {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border-bottom-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.chat-window[data-liquid-glass="webgl"] .composer-panel {
+  background: transparent !important;
+}
+
+.chat-window[data-liquid-glass="webgl"] .composer-input-shell {
+  background: color-mix(in srgb, var(--chat-theme-composer-fill, #ffffff) 14%, transparent) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.chat-window[data-liquid-glass="webgl"] .composer-input-shell:focus-within {
+  /* Focus stays visible over glass (Lens keeps focus-visible too). */
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nts-glass-rim, #ffffff) 26%, transparent) !important;
+}
+
+/* Jelly press physics: the DOM follows --jelly-matrix while the shader bows
+   the same surface's SDF. Lens CSS: transform-origin center. Applied
+   unconditionally so the press gesture stays visible in the CSS fallback
+   tier too (no-GPU machines keep the jelly physics). */
+.chat-window [data-neko-jelly] {
+  transform: var(--jelly-matrix, matrix(1, 0, 0, 1, 0, 0));
+  transform-origin: center;
+}
+
+.chat-window [data-neko-jelly][data-held="true"] {
+  cursor: grabbing;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-window [data-neko-jelly] {
+    transform: none;
+  }
+}

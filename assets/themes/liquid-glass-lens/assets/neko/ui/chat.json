@@ -1,0 +1,34 @@
+{
+  "light": {
+    "background": "rgba(223,234,246,0.55)",
+    "gradient": "linear-gradient(165deg, rgba(181,216,255,0.32) 0%, rgba(255,214,182,0.26) 100%)",
+    "panel_background": "rgba(245,250,255,0.14)",
+    "panel_gradient": "linear-gradient(180deg, rgba(255,255,255,0.10) 0%, rgba(213,229,243,0.08) 100%)",
+    "panel_radius": "30px",
+    "corner_style": "continuous",
+    "top_fade": "0.4",
+    "opacity": "0.90",
+    "blur": "blur(14px)",
+    "tint": "rgba(255,255,255,0.10)",
+    "shadow": "inset 0 1px 0 rgba(255,255,255,0.55), 0 12px 24px -12px rgba(33,53,82,0.30)",
+    "glow_color": "#52bb83",
+    "glow_strength": "0.35",
+    "glow_size": "42px"
+  },
+  "dark": {
+    "background": "rgba(19,52,92,0.62)",
+    "gradient": "linear-gradient(165deg, rgba(36,86,148,0.38) 0%, rgba(66,52,110,0.26) 100%)",
+    "panel_background": "rgba(35,62,89,0.28)",
+    "panel_gradient": "linear-gradient(180deg, rgba(96,150,210,0.12) 0%, rgba(23,44,70,0.10) 100%)",
+    "panel_radius": "30px",
+    "corner_style": "continuous",
+    "top_fade": "0.4",
+    "opacity": "0.94",
+    "blur": "blur(14px)",
+    "tint": "rgba(255,255,255,0.05)",
+    "shadow": "inset 0 1px 0 rgba(214,233,244,0.28), 0 12px 24px -12px rgba(8,18,34,0.55)",
+    "glow_color": "#5ec8ff",
+    "glow_strength": "0.40",
+    "glow_size": "42px"
+  }
+}

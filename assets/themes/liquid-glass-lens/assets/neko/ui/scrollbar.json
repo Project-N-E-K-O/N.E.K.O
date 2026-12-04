@@ -1,0 +1,10 @@
+{
+  "light": {
+    "thumb": "rgba(82,111,136,0.35)",
+    "track": "transparent"
+  },
+  "dark": {
+    "thumb": "rgba(148,180,212,0.35)",
+    "track": "transparent"
+  }
+}

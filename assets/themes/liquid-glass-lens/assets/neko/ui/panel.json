@@ -1,0 +1,18 @@
+{
+  "light": {
+    "background": "rgba(245,250,255,0.78)",
+    "text": "#22252b",
+    "muted_text": "#6b7079",
+    "separator": "rgba(34,37,43,0.10)",
+    "border": "rgba(34,37,43,0.08)",
+    "border_width": "1px"
+  },
+  "dark": {
+    "background": "rgba(23,44,70,0.88)",
+    "text": "#e8f1fa",
+    "muted_text": "#93a9c2",
+    "separator": "rgba(214,233,244,0.10)",
+    "border": "rgba(214,233,244,0.08)",
+    "border_width": "1px"
+  }
+}

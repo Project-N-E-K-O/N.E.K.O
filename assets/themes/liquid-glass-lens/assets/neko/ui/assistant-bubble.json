@@ -1,0 +1,16 @@
+{
+  "light": {
+    "background": "rgba(245,250,255,0.30)",
+    "text": "#22252b",
+    "gradient": "linear-gradient(160deg, rgba(255,255,255,0.28) 0%, rgba(231,238,246,0.10) 100%)",
+    "border": "rgba(255,255,255,0.55)",
+    "border_width": "1px"
+  },
+  "dark": {
+    "background": "rgba(43,74,106,0.55)",
+    "text": "#e8f1fa",
+    "gradient": "linear-gradient(160deg, rgba(96,150,210,0.22) 0%, rgba(35,62,89,0.10) 100%)",
+    "border": "rgba(169,200,228,0.40)",
+    "border_width": "1px"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "format_version": 2,
+  "id": "liquid-glass-lens",
+  "name": "Liquid Glass · Lens (液态玻璃)",
+  "version": "1.0.0",
+  "author": "nekoshenren4392",
+  "description": "把 design-systems「透镜 Lens」的液态玻璃配方移植到 N.E.K.O 玻璃参数面：折射 blur+saturate、雾化半透填充、0.65 色散边缘、窄方向反光与宽弱环境反射，指针跟随高光 + 13s 缓慢扫掠。浅色=白昼浅蓝场景，深色=深海场景。\nMaterial recipe from design-systems Lens: refraction blur+saturate, fog .24, dispersion .65, narrow directional edge highlights, wide weak ambient. Light = day scene, dark = ocean scene."
+}

@@ -1,0 +1,10 @@
+{
+  "light": {
+    "radius": "20px",
+    "veil": "1"
+  },
+  "dark": {
+    "radius": "20px",
+    "veil": "1"
+  }
+}

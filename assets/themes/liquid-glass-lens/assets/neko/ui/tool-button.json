@@ -1,0 +1,12 @@
+{
+  "light": {
+    "background": "rgba(255,255,255,0.32)",
+    "text": "#22252b",
+    "hover": "rgba(255,255,255,0.55)"
+  },
+  "dark": {
+    "background": "rgba(255,255,255,0.08)",
+    "text": "#d5e5f2",
+    "hover": "rgba(255,255,255,0.16)"
+  }
+}
