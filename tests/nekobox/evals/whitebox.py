@@ -720,6 +720,16 @@ def memory_block(system_texts: str | Iterable[str]) -> str:
     message's memory part or is what a message of its own begins with: the
     same words somewhere in a character card are not a memo.
     """
+    return "\n".join(memory_parts(system_texts))
+
+
+def memory_parts(system_texts: str | Iterable[str]) -> list[str]:
+    """The pieces :func:`memory_block` is made of. None at all: the prompt has no memory part that is known here.
+
+    The headings looked for are the ones the product writes in Simplified
+    Chinese. A prompt in another of its languages has other headings, and an
+    empty list for it says that it was not read, not that it carried nothing.
+    """
     if isinstance(system_texts, str):
         system_texts = [system_texts]
     parts: list[str] = []
@@ -733,7 +743,7 @@ def memory_block(system_texts: str | Iterable[str]) -> str:
         # that quotes the words ("never say ...") begins with something else.
         if position >= 0 and (memory_end >= 0 or not text[:position].strip()):
             parts.append(text[position:])
-    return "\n".join(parts)
+    return parts
 
 
 def _system_texts(call: dict[str, Any]) -> list[str]:
@@ -883,11 +893,12 @@ def _carried_as(
 def wordings_of(entries: Iterable[MemoryEntry]) -> dict[str, set[str]]:
     """Per entry id, the wordings it has among ``entries``, as a prompt would render them.
 
-    Not the ones the product itself holds back: no prompt has those.
+    Not the ones the product itself holds back, nor those of the layers no
+    prompt is made from: no prompt has those.
     """
     found: dict[str, set[str]] = {}
     for entry in entries:
-        if entry.suppressed:
+        if entry.suppressed or entry.layer not in ACTIVE_LAYERS:
             continue
         found.setdefault(entry.entry_id, set()).add(_as_rendered(entry.text))
     return found
@@ -903,6 +914,9 @@ def reflection_evidence(entries: Iterable[MemoryEntry]) -> dict[str, Any]:
     scores = [
         float(entry.meta["reinforcement"]) for entry in rows
         if isinstance(entry.meta.get("reinforcement"), (int, float)) and not isinstance(entry.meta.get("reinforcement"), bool)
+        # A number that is none (a file can hold 1e999, read as infinity) is no score, and written
+        # out again it would be no JSON either.
+        and math.isfinite(entry.meta["reinforcement"])
     ]
     return {
         "reflections": len(rows),
@@ -960,6 +974,7 @@ def injection_by_day(
         ambiguous = shared_heads(around)
         wordings = wordings_of(around)
         read_seqs: list[Any] = []
+        with_memory_part = 0
         for row in picked:
             try:
                 call = records.read_llm_call(run_dir, int(row["seq"]))
@@ -968,7 +983,9 @@ def injection_by_day(
             read_seqs.append(row.get("seq"))
             # Cleaned like the entries it is compared with, or an entry that held a secret would
             # never be found in the prompt it was put into.
-            block = scrub_text(memory_block(_system_texts(call)))
+            parts = memory_parts(_system_texts(call))
+            with_memory_part += bool(parts)
+            block = scrub_text("\n".join(parts))
             block_norm = textmatch.normalize(block)
             block_chars += len(block)
             carried = ceiling = 0
@@ -1018,10 +1035,14 @@ def injection_by_day(
                 carried_sum += carried / len(wanted)
                 ceiling_sum += ceiling / len(wanted)
         read = len(read_seqs)
+        # Prompts none of which has a memory part known here (another language's headings): what
+        # they carried was not read, and that is not the same as their having carried nothing.
+        known = bool(read and wanted and with_memory_part)
         rows.append({
             "day": day, "calls_read": read, "calls_that_day": len(calls), "facts_asked_for": len(wanted),
-            "share_carried": round(carried_sum / read, 4) if read and wanted else None,
-            "share_carried_or_maybe": round(ceiling_sum / read, 4) if read and wanted else None,
+            "calls_with_a_memory_part": with_memory_part,
+            "share_carried": round(carried_sum / read, 4) if known else None,
+            "share_carried_or_maybe": round(ceiling_sum / read, 4) if known else None,
             "memory_chars": round(block_chars / read) if read else 0,
             "stale_statements_carried": dict(stale_hits), "stale_examples": examples,
             "call_seqs": read_seqs,
@@ -1372,6 +1393,6 @@ def write(run_dir: Path, box: WhiteBox, results: dict[str, Any], *, eval_dir: Pa
 __all__ = [
     "CORRECTION_LABELS", "Candidate", "EXPECTED_IDLE_LOOPS", "FactTrack", "HOLDING", "LABELS", "Labels", "Matcher",
     "WhiteBox", "auto_label", "build_tracks", "correction_candidates", "correction_days", "correction_key", "correction_rows", "coverage_by_day",
-    "delay_summary", "duplicate_clusters", "duplication_by_day", "evaluate", "fact_rows", "flow", "injection_by_day", "label_coverage", "label_of", "loop_coverage", "matcher_error", "open_to_unasked_entries", "reflection_evidence",
+    "delay_summary", "duplicate_clusters", "duplication_by_day", "evaluate", "fact_rows", "flow", "injection_by_day", "label_coverage", "label_of", "loop_coverage", "matcher_error", "memory_parts", "open_to_unasked_entries", "reflection_evidence",
     "memory_block", "presence", "shared_heads", "vector_stability", "wordings_of", "write",
 ]

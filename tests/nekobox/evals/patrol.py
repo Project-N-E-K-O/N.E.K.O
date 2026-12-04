@@ -302,7 +302,7 @@ def patrol(
     against = baseline or read_baseline(scenario.name)
     if against and against != run_dir.name:
         try:
-            old = report_module.read(runctl.resolve_run_dir(against))
+            old = _baseline_report(runctl.resolve_run_dir(against), result, log)
         except (tasks_module.TaskError, runctl.RunControlError) as exc:
             result["comparison_problem"] = str(exc)
         else:
@@ -348,6 +348,25 @@ def patrol(
             shutil.copy2(source, stamp_dir / name)
     _finish(scenario, stamp_dir, result)
     return result
+
+
+def _baseline_report(run_dir: Path, result: dict[str, Any], log: Callable[[str], None]) -> dict[str, Any]:
+    """The report of the run to compare with, as this version of the evaluation writes it.
+
+    A report an earlier version wrote does not say what a comparison reads.
+    It is built again from the run and the verdicts on file (no model is
+    asked), which also puts both runs to the same yardstick.
+    """
+    old = report_module.read(run_dir)
+    if old.get("format") == report_module.REPORT_FORMAT:
+        return old
+    log(f"[nekobox patrol] the report of {run_dir.name} is of another version of the evaluation; building it again")
+    try:
+        pipeline.rebuild_report(run_dir)
+    except Exception as exc:  # noqa: BLE001 - whatever keeps an old run from being read again, the patrol goes on without the comparison
+        raise tasks_module.TaskError(f"the report of {run_dir.name} is of another version and could not be built again ({type(exc).__name__}: {exc})") from exc
+    result["baseline_report_rebuilt"] = run_dir.name
+    return report_module.read(run_dir)
 
 
 def _finish(scenario: scenarios.Scenario, stamp_dir: Path, result: dict[str, Any]) -> None:

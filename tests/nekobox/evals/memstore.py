@@ -39,8 +39,12 @@ from tests.nekobox.evals import vectors
 from tests.nekobox.evals.cleaning import scrub_text
 
 ACTIVE_LAYERS = ("facts", "reflections", "persona", "pinned", "profile", "shared", "recent")
-ARCHIVE_LAYERS = ("fact_archive", "reflection_archive", "pinned_history")
-COLD_LAYERS = ("fact_cold",)
+ARCHIVE_LAYERS = ("fact_archive", "reflection_archive", "pinned_history", "persona_archive")
+COLD_LAYERS = ("fact_cold", "experience_cold")
+#: What the product does not read once a copy of the same entry lies in cold storage (its
+#: ``_without_cold_copies``): a cold copy wins over any other. Such a pair is left by a move to
+#: cold storage that was cut short.
+_COLD_WINS_OVER = {"fact_cold": ("facts", "fact_archive")}
 ALL_LAYERS = ACTIVE_LAYERS + ARCHIVE_LAYERS + COLD_LAYERS
 #: The user's profile lives one level above the character's directory.
 USER_PROFILE_FILE = "_user_profile.json"
@@ -60,7 +64,6 @@ INACTIVE_REFLECTION_STATUSES = frozenset({"promoted", "denied", "archived", "mer
 _INTEREST_WORDS = {"positive": "喜欢", "negative": "不喜欢", "neutral": "聊到过"}
 _INTEREST_MIN_HEAT = 0.25
 _DAY_SECONDS = 86400.0
-_SHARED_TEXT_FIELDS = ("title", "progress", "summary", "outcome", "user_reaction", "notes")
 
 
 @dataclass
@@ -98,7 +101,7 @@ def layer_of(collection: str) -> str | None:
         return "pinned_history"
     if collection == "shared_experiences/experiences":
         return "shared"
-    if head in ("fact_archive", "reflection_archive", "fact_cold") and rest:
+    if head in ("fact_archive", "reflection_archive", "persona_archive", "fact_cold", "experience_cold") and rest:
         return head
     return None
 
@@ -113,9 +116,9 @@ def _moment(value: Any) -> str:
 
 
 def _text_of(layer: str, raw: dict[str, Any]) -> str:
-    if layer == "shared":
-        parts = [str(raw.get(name) or "").strip() for name in _SHARED_TEXT_FIELDS]
-        return "。".join(part for part in parts if part)
+    # For a card of a shared experience too, the text the product stored with it: the one string
+    # it searches, embeds and puts into a prompt. What a card says in fields beyond that string
+    # (cut off at the product's own limit) is on disk and never shown to the model.
     return str(raw.get("text") or raw.get("title") or "").strip()
 
 
@@ -247,6 +250,9 @@ def load_memory(character_dir: Path, *, at: float | None = None) -> list[MemoryE
             entry = _entry(layer, collection, entry_id, raw, at)
             if entry is not None:
                 entries.append(entry)
+    for cold, others in _COLD_WINS_OVER.items():
+        gone_cold = {entry.entry_id for entry in entries if entry.layer == cold}
+        entries = [entry for entry in entries if not (entry.layer in others and entry.entry_id in gone_cold)]
     entries.extend(_profile_entries(character_dir.parent, at))
     entries.extend(_recent_entries(character_dir))
     return entries

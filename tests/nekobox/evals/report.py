@@ -33,6 +33,11 @@ from tests.nekobox.evals.memstore import ACTIVE_LAYERS
 
 REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
+#: The make of a report. Two reports are set side by side only when they are of the same make:
+#: a comparison reads what each says of itself (how many things each part is a share of, what
+#: task the run was set, what unasked entries could decide), and a report that does not say it
+#: is not guessed at. To be raised whenever a report comes to say such a thing otherwise.
+REPORT_FORMAT = 1
 #: Under this key a freshly built report carries the full results; they go into files of their own.
 DETAILS_KEY = "_details"
 #: Points each part of the score carries. A part that cannot be worked out drops out of the mean.
@@ -418,8 +423,14 @@ def product_issues(
             "evidence": [{"type": "task", "task_id": f"mem-{row['fact_id']}"} for row in wrong[:WORST_PER_SECTION]],
         })
     # The matcher by itself can call an entry the old statement; only a correction a judge
-    # labelled in full is reported as not taken.
-    stale = [row for row in white.get("corrections") or [] if row.get("judged") and row["outcome"].startswith(("both", "stale"))]
+    # labelled in full is reported as not taken, and only where one of the entries that still
+    # say the old thing is one the judge was asked about (a version of the memo it was not asked
+    # about is "old" by the matcher's word alone).
+    stale = [
+        row for row in white.get("corrections") or []
+        if row.get("judged") and row["outcome"].startswith(("both", "stale"))
+        and any(item.get("for_judge") for item in row.get("old_entries_still_active") or [])
+    ]
     if stale:
         issues.append({
             "id": "old_statement_survives_correction", "kind": "product",
@@ -721,7 +732,7 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
     except records.RecordError:
         config = {}
     return {
-        "run": run_dir.name,
+        "run": run_dir.name, "format": REPORT_FORMAT,
         "built_at_real": dt.datetime.now().isoformat(timespec="seconds"),
         "config": {**{key: config.get(key) for key in ("name", "start", "days", "seed", "persona")}, "workload": workload_of(config)},
         "scenario": _scenario_of(run_dir),
@@ -989,8 +1000,8 @@ def _allowed_drop(new: dict[str, Any], old: dict[str, Any], part: str) -> float:
     A part is a share of so many things (facts, corrections, probe turns).
     With nine facts, one fact more or less is eleven points; such a
     difference between two runs is chance, and a patrol that called it a
-    fall would cry out at every other run of a short scenario. Reports from
-    before the numbers were kept are held to the set number of points.
+    fall would cry out at every other run of a short scenario. A part one of
+    the reports has nothing of is held to the set number of points.
 
     On top of that comes what either report's part can owe to entries no
     judge was asked about (:func:`_unasked_share`): a difference no larger
@@ -1033,16 +1044,18 @@ def _unfinished_parts(report: dict[str, Any], side: str) -> dict[str, str]:
 
 
 def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
-    """Why two reports are of runs that were not set the same task; empty when they were.
+    """Why two reports cannot be set side by side at all; empty when they can.
 
-    Another number of days, or as many days of another scenario (another
-    calendar, other probe turns, pictures or no pictures). A report from
-    before the task was noted is held to its days alone.
+    A report of another make (written by another version of this
+    evaluation: it has to be built again first), another number of days, or
+    as many days of another scenario (another calendar, other probe turns,
+    pictures or no pictures).
     """
+    if new.get("format") != REPORT_FORMAT or old.get("format") != REPORT_FORMAT:
+        return "有一份报告是别的版本的评测写的（先用 report 命令重出那次运行的报告）"
     if new["config"].get("days") != old["config"].get("days"):
         return "两次运行的天数不同"
-    first, second = new["config"].get("workload"), old["config"].get("workload")
-    if first and second and first != second:
+    if new["config"].get("workload") != old["config"].get("workload"):
         return "两次运行不是同一套场景（日历、作息、回访题、断线安排这些设置不一样）"
     return ""
 
@@ -1172,7 +1185,7 @@ def comparison_markdown(result: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary",
+    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_FORMAT", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary",
     "build", "compare", "comparison_markdown", "cost_and_time", "curves", "dead_hosts", "empty_room", "evaluation_settings",
     "failed_model_calls", "probe_summary", "product_issues", "read", "scores", "to_markdown", "worst_cases", "write",
 ]

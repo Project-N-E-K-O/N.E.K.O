@@ -191,7 +191,7 @@ def test_on_a_probe_turn_she_is_told_what_to_ask_about_and_not_to_give_it_away()
 
 def _report(run, total, parts, *, days=1, judge="model:m", issues=()):
     return {
-        "run": run, "judge_used": judge, "config": {"days": days},
+        "run": run, "format": report_module.REPORT_FORMAT, "judge_used": judge, "config": {"days": days},
         "scores": {"total": total, "parts": {name: parts.get(name) for name in report_module.WEIGHTS}},
         "product_issues": [{"id": issue} for issue in issues], "cost_and_time": {"run_real_seconds": 600.0, "total_usd": 0.5},
     }
@@ -615,3 +615,33 @@ def test_a_killed_run_whose_stack_never_goes_is_not_resumed(tmp_path, monkeypatc
     (run_dir / "record" / "progress.json").write_bytes(b"{}")
     with pytest.raises(patrol.PatrolError, match="names no orchestrator"):
         patrol._kill_orchestrator(run_dir, sleep=lambda _seconds: None, log=lambda _line: None)
+
+
+def test_a_baseline_whose_report_an_earlier_version_wrote_is_read_again_before_it_is_compared(patrolled, monkeypatch):
+    _go(patrolled, 80.0, {"retention_active": 0.8})
+    path = patrolled["data"] / "runs" / "smoke-run1" / "eval" / "report.json"
+    earlier = {key: value for key, value in json.loads(path.read_bytes()).items() if key != "format"}
+    path.write_bytes(json.dumps(earlier).encode("utf-8"))
+    rebuilt = []
+
+    def rebuild_report(run_dir, **_kwargs):
+        rebuilt.append(run_dir.name)
+        path.write_bytes(json.dumps({**earlier, "format": report_module.REPORT_FORMAT}).encode("utf-8"))
+
+    monkeypatch.setattr(patrol.pipeline, "rebuild_report", rebuild_report, raising=False)
+    second = _go(patrolled, 60.0, {"retention_active": 0.5})
+    # Built again with what is on file, then compared like any other.
+    assert rebuilt == ["smoke-run1"] and second["baseline_report_rebuilt"] == "smoke-run1"
+    assert second["comparison"]["regressions"] == ["retention_active"] and second["exit_code"] == patrol.EXIT_REGRESSION
+    third = _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert rebuilt == ["smoke-run1"] and "baseline_report_rebuilt" not in third, "a report of this make is read as it is"
+    # A run that cannot be read again: the patrol says so and goes on without the comparison.
+    path.write_bytes(json.dumps(earlier).encode("utf-8"))
+
+    def broken(run_dir, **_kwargs):
+        raise OSError("snapshots are gone")
+
+    monkeypatch.setattr(patrol.pipeline, "rebuild_report", broken, raising=False)
+    fourth = _go(patrolled, 60.0, {"retention_active": 0.5})
+    assert "could not be built again (OSError: snapshots are gone)" in fourth["comparison_problem"] and "comparison" not in fourth
+    assert fourth["exit_code"] == 0

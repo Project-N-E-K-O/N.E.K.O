@@ -259,6 +259,8 @@ def test_a_snapshot_is_read_into_entries_with_their_layers(run_dir):
     ("facts", "facts"), ("persona/master/facts", "persona"), ("persona/__meta__/facts", None), ("pinned_facts/facts", "pinned"),
     ("pinned_facts/history", "pinned_history"), ("fact_cold/2027-03-01_x", "fact_cold"), ("reflection_archive/2027-03-16_y", "reflection_archive"),
     ("shared_experiences/experiences", "shared"), ("anti_repeat_corpus/items", None), ("long_term_portable/facts", None),
+    ("persona_archive/2027-03-08_z", "persona_archive"), ("experience_cold/2027-03-09_w", "experience_cold"),
+    ("persona_archive", None), ("experience_cold", None),
 ])
 def test_only_memory_layers_count_as_memory(collection, layer):
     assert memstore.layer_of(collection) == layer
@@ -1040,7 +1042,7 @@ def test_a_fall_of_one_item_s_worth_is_not_called_a_fall(run_dir, box):
     # A long run: one fact is little, and the set number of points is what counts.
     assert fell(0.96, new_facts=139, old_facts=139) == ([], report_module.REGRESSION_DROP)
     assert fell(0.94, new_facts=139, old_facts=139)[0] == ["retention_active"]
-    # A report from before the numbers were kept is held to the set number of points.
+    # A part one of the reports has no count of is held to the set number of points.
     assert fell(8 / 9, old_facts=None)[0] == ["retention_active"]
     assert "门槛" in report_module.comparison_markdown(report_module.compare(old, old))
 
@@ -2909,7 +2911,7 @@ def test_a_fall_no_larger_than_what_unasked_entries_can_account_for_is_not_calle
     assert report_module.compare(open_one, open_one)["open_to_unasked"] == {"retention_active": 0.4, "retention_anywhere": 0.4}
     assert "retention_active 20.0、retention_anywhere 20.0" in report_module.comparison_markdown(result)
     assert report_module.compare(old, old)["open_to_unasked"] == {} and "没送审的条目，裁判的判断" not in report_module.comparison_markdown(report_module.compare(old, old))
-    # A baseline from before the numbers were kept: the set number of points, and on top what this report owes.
+    # A baseline that has no count of that part: the set number of points, and on top what this report owes.
     later = json.loads(json.dumps(old))
     later["scores"]["parts"]["retention_active"] = 0.6
     later["label_coverage"]["open_to_unasked_entries"]["last_day_facts"] = ["a", "b", "c"]
@@ -3023,11 +3025,14 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
         # Nothing of it is called a fall, the counts that need no judge included: they count other things.
         assert result["comparable"] is False and result["regressions"] == [] and "不是同一套场景" in result["why_not_comparable"]
         assert all("不是同一套场景" in row["not_compared"] for row in result["parts"])
-    # A report from before the task was noted is held to its days alone.
-    unnoted = json.loads(json.dumps(others[0]))
-    del unnoted["config"]["workload"]
-    assert report_module.compare(unnoted, old)["regressions"] == ["retention_active", "no_duplicates"]
     assert report_module.workload_of({}) == ""
+    # A report of another make (an earlier version of the evaluation wrote it) is not guessed at:
+    # nothing is set side by side until it has been built again.
+    for earlier in ({key: value for key, value in same.items() if key != "format"}, dict(same, format=report_module.REPORT_FORMAT + 1)):
+        for pair in ((earlier, old), (old, earlier)):
+            result = report_module.compare(*pair)
+            assert result["comparable"] is False and result["regressions"] == [] and "别的版本" in result["why_not_comparable"]
+    assert old["format"] == report_module.REPORT_FORMAT
 
 
 def test_what_a_run_s_reflections_had_on_file_is_read_from_its_last_snapshot(run_dir, box):
@@ -3134,3 +3139,132 @@ def test_a_score_is_the_same_in_whatever_order_the_tokens_are_walked():
     for size in (3, 17, 120, 300):
         wanted = frozenset(names[:size])
         assert corpus.containment(wanted, frozenset(names)) == 1.0
+
+
+# ----------------------------------------------- what the seventh review round found
+
+
+def test_a_card_of_a_shared_experience_is_read_by_the_text_the_product_stored_with_it(tmp_path):
+    memory = tmp_path / "memory" / CHARACTER
+    stored = "一起看电影（看到一半）：小满最喜欢蓝色的气球。"
+    _json(memory / "shared_experiences.json", {"schema_version": 1, "experiences": [
+        {"id": "exp_1", "title": "一起看电影", "progress": "看到一半", "summary": "小满最喜欢蓝色的气球", "user_reaction": "她说下次还要看，还提到自己其实怕黑", "text": stored},
+        {"id": "exp_2", "title": "一起玩的游戏", "summary": "还没有写成一句话"},
+    ]})
+    entries = {entry.entry_id: entry for entry in memstore.load_memory(memory)}
+    # The string the product searches, embeds and puts into a prompt. What the card says beyond
+    # it (her reaction, cut off at the product's limit) is on disk and in no prompt.
+    assert entries["exp_1"].text == stored and entries["exp_1"].layer == "shared"
+    assert "怕黑" not in entries["exp_1"].text
+    assert entries["exp_2"].text == "一起玩的游戏", "a card without one goes by its title"
+    # It is found in a prompt as the product put it there.
+    truth = truth_module.build_truth([_fact(1, "balloon", "最喜欢蓝色的气球", 1, "20:00:00", "我最喜欢蓝色的气球")])
+    days = {1: [entries["exp_1"]], 2: [entries["exp_1"]]}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [stored], None))
+    labels = {"balloon": {candidate.key: "holds" for candidate in tracks["balloon"].candidates}}
+    run = _prompt_run(tmp_path, [_prompt_call(201, 2, "20:00:00", stored)], days=2)
+    assert whitebox.injection_by_day(run, truth, tracks, [1, 2], labels, memory=days)[1]["share_carried"] == 1.0
+
+
+def test_what_the_product_archived_or_put_away_cold_is_still_on_record(tmp_path):
+    memory = tmp_path / "memory" / CHARACTER
+    _json(memory / "persona.json", {"master": {"facts": [{"id": "p_live", "text": "小满每周四打羽毛球"}]}})
+    _json(memory / "persona_archive" / "2027-03-08_a.json", [{"id": "p_old", "text": "小满的宠物汤圆今年一岁"}])
+    _json(memory / "experience_cold" / "2027-03-09_b.json", [{"id": "exp_old", "title": "一起看电影", "text": "一起看电影：小满最喜欢蓝色的气球。"}])
+    entries = {entry.entry_id: entry for entry in memstore.load_memory(memory)}
+    assert (entries["p_old"].layer, entries["exp_old"].layer, entries["p_live"].layer) == ("persona_archive", "experience_cold", "persona")
+    assert "persona_archive" in memstore.ARCHIVE_LAYERS and "experience_cold" in memstore.COLD_LAYERS
+    truth = truth_module.build_truth([
+        _fact(1, "age", "汤圆今年一岁", 1, "20:00:00", "汤圆今年一岁啦"),
+        _fact(2, "balloon", "最喜欢蓝色的气球", 1, "20:01:00", "我最喜欢蓝色的气球"),
+    ])
+    days = {1: list(entries.values())}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [entry.text for entry in entries.values()], None))
+    labels = {fact_id: {candidate.key: "holds" for candidate in track.candidates} for fact_id, track in tracks.items()}
+    # Held nowhere but there: archived, or cold; not gone.
+    assert whitebox.presence(tracks["age"], 1, labels)["state"] == "archived"
+    assert whitebox.presence(tracks["balloon"], 1, labels)["state"] == "cold"
+
+
+def test_a_copy_in_cold_storage_wins_over_the_one_a_cut_short_move_left_behind(tmp_path):
+    memory = tmp_path / "memory" / CHARACTER
+    moved = {"id": "f_moved", "text": "小满的宠物汤圆今年一岁"}
+    _json(memory / "facts.json", [moved, {"id": "f_live", "text": "小满下周三要去杭州出差"}])
+    _json(memory / "fact_archive" / "2027-03-02_a.json", [{"id": "f_both", "text": "小满喜欢吃辣"}])
+    _json(memory / "fact_cold" / "2027-03-03_b.json", [moved, {"id": "f_both", "text": "小满喜欢吃辣"}])
+    _json(memory / "reflections.json", [{"id": "f_moved", "text": "另一层里碰巧同号的反思"}])
+    read = [(entry.layer, entry.entry_id) for entry in memstore.load_memory(memory)]
+    # The product does not read the copies outside cold storage; here they are not read either.
+    assert sorted(read) == [("fact_cold", "f_both"), ("fact_cold", "f_moved"), ("facts", "f_live"), ("reflections", "f_moved")]
+    truth = truth_module.build_truth([_fact(1, "age", "汤圆今年一岁", 1, "20:00:00", "汤圆今年一岁啦")])
+    days = {1: memstore.load_memory(memory)}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [entry.text for entry in days[1]], None))
+    labels = {"age": {candidate.key: ("holds" if candidate.entry_id == "f_moved" and "汤圆" in candidate.text else "no") for candidate in tracks["age"].candidates}}
+    assert whitebox.presence(tracks["age"], 1, labels)["state"] == "cold", "not actively remembered: the product reads the cold copy alone"
+
+
+def test_prompts_whose_memory_part_is_not_known_here_are_not_read_as_carrying_nothing(tmp_path):
+    truth = truth_module.build_truth([_fact(1, "age", "汤圆今年一岁", 1, "20:00:00", "汤圆今年一岁啦")])
+    held = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text="小满的宠物汤圆今年一岁")
+    days = {1: [held], 2: [held], 3: [held]}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [held.text], None))
+    labels = {"age": {candidate.key: "holds" for candidate in tracks["age"].candidates}}
+
+    def other_language(seq, day):
+        content = "You are Nana.\n======Nana's Long-term Memory======\n- 小满的宠物汤圆今年一岁\n\n======Nana's Inner Thoughts======\n"
+        return {"seq": seq, "sim_time": f"2027-03-{day:02d}T20:00:00", "call_type": "conversation", "request": {"messages": [{"role": "system", "content": content}]}}
+
+    run = _prompt_run(tmp_path, [other_language(201, 2), _prompt_call(301, 3, "20:00:00"), _prompt_call(302, 3, "21:00:00", held.text)], days=3)
+    rows = whitebox.injection_by_day(run, truth, tracks, [1, 2, 3], labels, memory=days)
+    # Day 2: headings of another language. Nothing was read, and nothing is said of what it carried.
+    assert (rows[1]["calls_read"], rows[1]["calls_with_a_memory_part"], rows[1]["share_carried"], rows[1]["share_carried_or_maybe"]) == (1, 0, None, None)
+    # Day 3: a memory part that is there and empty in one prompt, and has the entry in the other.
+    assert (rows[2]["calls_with_a_memory_part"], rows[2]["share_carried"]) == (2, 0.5)
+    assert whitebox.memory_parts("no heading at all") == []
+    assert [part.strip() for part in whitebox.memory_parts("x" + MEMORY_HEAD + MEMORY_TAIL)] == [""], "there and empty is not the same as not there"
+    both = ["a" + MEMORY_HEAD + "- 甲" + MEMORY_TAIL, "先前对话的备忘录: 乙"]
+    assert whitebox.memory_block(both) == "\n".join(whitebox.memory_parts(both)) and whitebox.memory_block(both).split() == ["-", "甲", "先前对话的备忘录:", "乙"]
+
+
+def test_an_old_statement_is_reported_as_surviving_when_a_judge_called_an_entry_old(run_dir, box):
+    _judged(run_dir, box)
+    report = report_module.build(run_dir, box=box)
+    white = report[report_module.DETAILS_KEY]["whitebox"]
+    row = white["corrections"][0]
+    assert row["judged"] and row["outcome"].startswith(("both", "stale")) and [item["for_judge"] for item in row["old_entries_still_active"]] == [True]
+
+    def listed(corrections):
+        issues = report_module.product_issues(run_dir, dict(white, corrections=corrections), report[report_module.DETAILS_KEY]["blackbox"], {}, [])
+        return "old_statement_survives_correction" in {issue["id"] for issue in issues}
+
+    assert listed([row])
+    # The only entry that still says the old thing is a version of the memo no judge was asked about:
+    # "old" by the matcher's word. The score keeps it; it is not put forward as a judge's finding.
+    by_matcher = dict(row, old_entries_still_active=[dict(item, for_judge=False) for item in row["old_entries_still_active"]])
+    assert not listed([by_matcher])
+    assert listed([dict(row, old_entries_still_active=[*by_matcher["old_entries_still_active"], *row["old_entries_still_active"]])])
+    assert not listed([dict(row, judged=False)])
+
+
+def test_a_wording_of_a_layer_no_prompt_is_made_from_is_no_wording_a_prompt_can_have(tmp_path):
+    truth = truth_module.build_truth([_fact(1, "trip", "下个月带项目组去杭州出差两周", 1, "20:00:00", "下个月要带项目组去杭州出差两周")])
+    opening = "小满说公司已经安排她带着整个项目组一起去杭州出差，时间是"
+    shelved = memstore.MemoryEntry(layer="fact_archive", collection="fact_archive/x", entry_id="f1", text=opening + "还没有定下来")
+    shown = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "下个月，去两周")
+    assert whitebox.wordings_of([shelved, shown]) == {"f1": {whitebox._as_rendered(shown.text)}}
+    days = {1: [shelved], 2: [shown]}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [shelved.text, shown.text], None))
+    labels = {"trip": {candidate.key: ("holds" if candidate.text == shown.text else "no") for candidate in tracks["trip"].candidates}}
+    run = _prompt_run(tmp_path, [_prompt_call(201, 2, "20:00:00", opening + "…")], days=2)
+    row = whitebox.injection_by_day(run, truth, tracks, [1, 2], labels, memory=days)[1]
+    assert (row["share_carried"], row["share_carried_or_maybe"]) == (1.0, 1.0)
+
+
+def test_a_score_that_is_no_number_is_no_score():
+    def one(entry_id, value):
+        return memstore.MemoryEntry(layer="reflections", collection="reflections", entry_id=entry_id, text="她每周四打羽毛球", meta={"reinforcement": value})
+
+    found = whitebox.reflection_evidence([one("r1", float("inf")), one("r2", 0.4), one("r3", float("nan"))])
+    assert found["most_evidence_stored"] == 0.4
+    assert json.loads(json.dumps(found, allow_nan=False)) == found
+    assert whitebox.reflection_evidence([one("r1", float("inf"))])["most_evidence_stored"] is None
