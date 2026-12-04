@@ -94,8 +94,11 @@ def test_paired_account_queries_omit_backend_paths(remote_app, monkeypatch):
 def test_cookie_reuse_and_key_rotation(remote_app, monkeypatch):
     pair(remote_app)
     assert remote_app.post("/private").status_code == 200
-    cookie = remote_app.cookies.get(COOKIE)
-    remote_app.cookies.set(COOKIE, cookie[:-1] + ("0" if cookie[-1] != "0" else "1"))
+    # Tamper with the cookie the server set, in place. A second cookie of the same name set beside
+    # it would leave it to the client library which of the two is sent last and so read by the
+    # server; one library sends the forged one last, another the server's own.
+    stored = next(item for item in remote_app.cookies.jar if item.name == COOKIE)
+    stored.value = stored.value[:-1] + ("0" if stored.value[-1] != "0" else "1")
     assert remote_app.post("/private").status_code == 401
     remote_app.cookies.clear()
     pair(remote_app)
