@@ -11,6 +11,7 @@ import ast
 import json
 import os
 import sys
+import time
 import types
 
 import httpx
@@ -412,6 +413,17 @@ def test_two_runs_started_together_do_not_get_the_same_ports(tmp_path):
     assert plan["main"] == 39011 and json.loads((tmp_path / "39000.json").read_bytes())["pid"] == os.getpid()
     reservation.release()
     reservation.release()  # releasing twice is harmless
+    # A reservation that names nobody yet belongs to a run that is starting this instant: leave it alone ...
+    (tmp_path / "39000.json").write_bytes(b"")
+    plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    assert plan["main"] == 39111
+    reservation.release()
+    # ... unless it has named nobody for long enough that its run must have died there.
+    stale = time.time() - 60.0
+    os.utime(tmp_path / "39000.json", (stale, stale))
+    plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    assert plan["main"] == 39011
+    reservation.release()
     with pytest.raises(process.StackError, match="no free port block"):
         process.reserve_ports(plan_for, 70000, attempts=1, lock_dir=tmp_path)
 

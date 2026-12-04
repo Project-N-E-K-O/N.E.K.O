@@ -36,6 +36,8 @@ def _root(tmp_path, *, facts, reflections=(), persona=None):
     _write(root / "config" / "core_config.json", {"coreApi": "free"})
     _write(root / "logs" / "memory.log", b"a log line\n")
     _write(root / "config" / "user_preferences.json.lock", b"")
+    _write(memory / ".nekotmp1a2b3c4d.tmp", b"half of an atomic write")
+    _write(memory / "notes.tmpl.json", {"kept": True})
     database = sqlite3.connect(memory / "time_indexed.db")
     database.execute("CREATE TABLE IF NOT EXISTS turns (id INTEGER PRIMARY KEY, text TEXT)")
     database.execute("INSERT INTO turns (text) VALUES ('hello')")
@@ -54,6 +56,9 @@ def test_a_snapshot_copies_the_root_without_logs_and_indexes_the_memory(tmp_path
     copy = snapshots.day_dir(run_dir, 1) / "root"
     assert (copy / "memory" / CHARACTER / "facts.json").is_file() and (copy / "config" / "core_config.json").is_file()
     assert not (copy / "logs").exists() and not (copy / "config" / "user_preferences.json.lock").exists()
+    # The temp file of a write in progress is left out; a file that merely has "tmp" in its name is not.
+    assert not (copy / "memory" / CHARACTER / ".nekotmp1a2b3c4d.tmp").exists()
+    assert (copy / "memory" / CHARACTER / "notes.tmpl.json").is_file()
     # The database is a database again, not a torn copy of one.
     database = sqlite3.connect(copy / "memory" / CHARACTER / "time_indexed.db")
     assert database.execute("SELECT text FROM turns").fetchall() == [("hello",)]

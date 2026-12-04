@@ -108,7 +108,8 @@ def copy_tree(source: Path, target: Path, *, skip_top_level: frozenset[str] = _S
             destination.mkdir(parents=True, exist_ok=True)
             continue
         name = path.name
-        if name.endswith(".lock") or name.endswith(_SQLITE_SIDE_FILES) or ".tmp" in name:
+        # Lock files, a database's side files, and the temp file of an atomic write in progress.
+        if name.endswith((".lock", ".tmp")) or name.endswith(_SQLITE_SIDE_FILES):
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:

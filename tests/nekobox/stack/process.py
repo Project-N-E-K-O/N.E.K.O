@@ -132,13 +132,22 @@ class PortReservation:
             pass
 
 
+#: A reservation this young may still be between "created" and "its holder wrote its name".
+_RESERVATION_SETTLE_SECONDS = 10.0
+
+
 def _holder_is_alive(lock_path: Path) -> bool:
     try:
         pid = int(json.loads(lock_path.read_bytes().decode("utf-8")).get("pid") or 0)
     except (OSError, ValueError, AttributeError):
-        return False
+        pid = 0
     if pid <= 0:
-        return False
+        # No holder can be read. Just created by a run that is starting right
+        # now, or left empty by one that died at that very point: its age tells.
+        try:
+            return time.time() - lock_path.stat().st_mtime < _RESERVATION_SETTLE_SECONDS
+        except OSError:
+            return False
     try:
         import psutil
     except ImportError:
