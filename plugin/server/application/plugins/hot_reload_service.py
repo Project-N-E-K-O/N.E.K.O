@@ -187,6 +187,10 @@ def _project_lease_busy_sync(plugin_id: str) -> bool:
         require_plugin_project_available(plugin_id)
     except ServerDomainError as exc:
         return exc.code == ProjectErrorCode.PLUGIN_OPERATION_BUSY
+    except Exception:
+        # An unreadable lease file (OSError) and the like: reload_plugin checks
+        # again and reports it, instead of the tick dropping this change.
+        return False
     return False
 
 

@@ -658,6 +658,12 @@ def test_lease_probe_reports_only_a_busy_project(monkeypatch) -> None:
     monkeypatch.setattr(commands, "require_plugin_project_available", lambda plugin_id: None)
     assert module._project_lease_busy_sync("demo") is False
 
+    def unreadable_lease(plugin_id):
+        raise PermissionError("lease file")
+
+    monkeypatch.setattr(commands, "require_plugin_project_available", unreadable_lease)
+    assert module._project_lease_busy_sync("demo") is False
+
 
 async def test_other_domain_errors_still_fail_the_hot_reload(tmp_path: Path, monkeypatch) -> None:
     class FailingLifecycle:
