@@ -687,6 +687,8 @@ class ChannelService:
         inherited_tool_wrapper: Callable[[str, CustomToolHandler], CustomToolHandler] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
         usage_sink: dict[str, Any] | None = None,
+        expected_session_id: str | None = None,
+        use_binding_policy: bool = False,
     ) -> DialogueTurnResult:
         """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for a channel."""
         if self._closing or self._closed:
@@ -779,6 +781,14 @@ class ChannelService:
                     existing = await _await_with_deadline(
                         self._ledger.get_channel_binding(clean_name, clean_channel, clean_key), deadline
                     )
+                    if expected_session_id is not None:
+                        if existing is None or existing.session_id != expected_session_id:
+                            return DialogueTurnResult(
+                                ok=False,
+                                fallback=True,
+                                session_id=existing.session_id if existing is not None else None,
+                                reason="channel_binding_rotated",
+                            )
                     rotate = False
                     stored_policy = policy
                     if existing is not None:
@@ -795,7 +805,12 @@ class ChannelService:
                                 reason="agent_dismissed",
                             )
                         prev_policy = MemoryAccessPolicy.from_dict(existing.memory_policy())
-                        if policy_tightened(prev_policy, policy):
+                        if use_binding_policy:
+                            # Adopt the locked binding's authoritative policy rather than a pre-lock
+                            # snapshot so concurrent policy tightening can never be undone.
+                            policy = prev_policy
+                            stored_policy = prev_policy
+                        elif policy_tightened(prev_policy, policy):
                             # Rotate to a fresh clean dialogue session so previously persisted
                             # private memories or ambient window/screen cues cannot enter this turn.
                             rotate = True
@@ -1600,6 +1615,8 @@ class ChannelService:
             expand_cross_group=policy.expand_cross_group,
             owner_private_access=policy.owner_private_access,
             owner_private_provenance=policy.owner_private_provenance,
+            expected_session_id=sid,
+            use_binding_policy=True,
             max_output_tokens=300,
             max_requests=2,
             timeout_seconds=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
@@ -1607,7 +1624,7 @@ class ChannelService:
         if result.ok:
             return "delivered"
         reason = str(result.reason or "dialogue_turn_failed").strip() or "dialogue_turn_failed"
-        if reason in ("session_cleared", "invalid_request", "channel_binding_missing"):
+        if reason in ("session_cleared", "invalid_request", "channel_binding_missing", "channel_binding_rotated"):
             return f"permanent:{reason}"
         return f"transient:{reason}"
 

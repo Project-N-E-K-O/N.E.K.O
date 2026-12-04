@@ -594,6 +594,32 @@ class ChannelConsolidator:
         selected_rows, formatted_lines, owner_inbound_msgs, batch_last_msg_id = await asyncio.to_thread(_pack_window)
         if not selected_rows:
             return {"channel_slug": channel_slug, "status": "empty"}
+        if (
+            is_verified_owner_dm
+            and pinned_end_id > cursor_id
+            and batch_last_msg_id < pinned_end_id
+            and any(int(r["id"]) == pinned_end_id for r in raw_rows)
+        ):
+            # Current tightened budget cannot pack up to the persisted pending/completed
+            # memo window endpoint; keep pending_memo_key/text and cursor intact instead of
+            # overwriting with a shorter overlapping window.
+            logger.warning(
+                "[ChannelConsolidation] budget too small to reach pinned window end %d for %s (packed=%d); retaining pending state",
+                pinned_end_id,
+                channel_slug,
+                batch_last_msg_id,
+            )
+            await self._save_cursor(
+                channel_slug=channel_slug,
+                lanlan_name=lanlan_name,
+                platform=platform,
+                external_chat_id=external_chat_id,
+                chat_type=chat_type,
+                last_message_id=cursor_id,
+                now=now,
+                succeeded=False,
+            )
+            return {"channel_slug": channel_slug, "status": "pending_window_budget_too_small"}
         if not formatted_lines:
             # All rows had blank text; advance cursor cleanly with 0 LLM calls.
             await self._save_cursor(

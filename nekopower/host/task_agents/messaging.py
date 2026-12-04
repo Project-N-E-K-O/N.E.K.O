@@ -1840,7 +1840,11 @@ class MessagingMixin:
             if str(target.lanlan_name or "").strip() != str(caller.lanlan_name or "").strip():
                 raise RuntimeError("ask_session to dialogue requires matching character")
             binding = await self._ledger.get_channel_binding_by_session(target.id)
-            if binding is not None and binding.channel_kind.startswith("ext_") and binding.channel_kind.endswith("_dm"):
+            if binding is None:
+                raise RuntimeError(
+                    "ask_session cannot target unbound or rotated-out dialogue sessions"
+                )
+            if binding.channel_kind.startswith("ext_") and binding.channel_kind.endswith("_dm"):
                 raise RuntimeError(
                     "ask_session cannot target external DM sessions directly; use ask_participant_dm with consent"
                 )
@@ -2066,13 +2070,18 @@ class MessagingMixin:
         finally:
             self.release_files(copy.id)
 
-    async def _asked_name(self, commission: Commission) -> str:
-        """Return the name of the session a copy answers for (``_cb_session_ask``)."""
+    async def _asked_source(self, commission: Commission) -> tuple[str, bool]:
+        """Return ``(name, from_dialogue)`` for the source session a copy answers for."""
         copy = await self._ledger.get_session(commission.session_id) if commission.session_id else None
         source = await self._ledger.get_session(copy.forked_from) if copy is not None and copy.forked_from else None
         if source is not None:
-            return source.name
-        return copy.name if copy is not None else commission.name or commission.id
+            return source.name, source.kind == "dialogue"
+        return (copy.name if copy is not None else commission.name or commission.id), False
+
+    async def _asked_name(self, commission: Commission) -> str:
+        """Return the name of the session a copy answers for (``_cb_session_ask``)."""
+        name, _from_dialogue = await self._asked_source(commission)
+        return name
 
     async def _rule_on_other_session(
         self, commission_id: str, path: str, *, writes: bool, names_only: bool = False, inside: bool = False

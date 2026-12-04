@@ -3418,6 +3418,18 @@ class TaskAgentManager(
 
         owner = session.commission_id
         live = self._permissions.current_run(owner)
+        has_dialogue_answer = any(
+            isinstance(part, _Unsaid) and getattr(part, "from_dialogue", False) for part in parts
+        )
+        owner_comm_db: Any = None
+        owner_space_tainted = False
+        if has_dialogue_answer:
+            try:
+                owner_comm_db = await self._ledger.get(owner)
+                owner_space_tainted = bool(await self._ledger.commission_is_space_tainted(owner))
+            except Exception as exc:  # noqa: BLE001 - fail closed if live taint status cannot be verified
+                logger.warning("could not verify live taint before dialogue answer delivery (%s)", type(exc).__name__)
+                owner_space_tainted = True
         async with AsyncExitStack() as stack:
             # The answer was produced elsewhere. Its delivery belongs to the recipient.
             stack.enter_context(call_audit.commission_entry())
@@ -3448,8 +3460,28 @@ class TaskAgentManager(
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
                 has_tainted = any(isinstance(part, _Unsaid) and getattr(part, "tainted", False) for part in texts)
+                dialogue_in_texts = any(
+                    isinstance(part, _Unsaid) and getattr(part, "from_dialogue", False) for part in texts
+                )
+                recipient_tainted = False
+                if dialogue_in_texts:
+                    # Re-check live taint synchronously right at final handoff so external
+                    # tool returns arriving after fork launch block private dialogue answers.
+                    if (
+                        owner_space_tainted
+                        or owner in self._tainted_commissions
+                        or session.session_id in self._tainted_sessions
+                        or bool(self._pending_input_taint.get(owner))
+                    ):
+                        recipient_tainted = True
+                    elif owner_comm_db is not None and (
+                        str(getattr(owner_comm_db, "origin_trust_tier", "T0") or "T0") not in ("T0", "T1")
+                        or self._is_externally_tainted(owner_comm_db)
+                    ):
+                        recipient_tainted = True
                 if (
                     decision.allow and self._permissions.grant_active(grant)
+                    and not recipient_tainted
                     and all(part.recipient == owner for part in texts if isinstance(part, _Unsaid))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
@@ -3459,6 +3491,8 @@ class TaskAgentManager(
                         self._pending_input_taint.setdefault(owner, {})[input_num] = session.session_id
                     return "\n\n".join(texts)
                 record.status = "denied"
+                if recipient_tainted:
+                    record.reason = "tainted_before_delivery"
                 if not decision.allow and decision.reason != DENIED_BY_SETTINGS:
                     return withheld(texts, unavailable)
                 return withheld(texts)
@@ -6160,9 +6194,10 @@ class TaskAgentManager(
             # (sent at once, kept for when the asker is started, or taking
             # it up again). Carry taint directly on the envelope so queued or
             # resumed answers never lose it under backlog.
+            asked_name, asked_from_dialogue = await self._asked_source(commission)
             answer_env = _Unsaid(
                 words.frame(
-                    words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce)
+                    words.ASK_ANSWER_FRAME.format(name=asked_name, status=status, nonce=nonce)
                     + waits,
                     await _format_child_body(words.ASK_ANSWER_NOTHING),
                     nonce,
@@ -6171,6 +6206,8 @@ class TaskAgentManager(
             )
             if child_tainted:
                 answer_env.tainted = True  # type: ignore[attr-defined]
+            if asked_from_dialogue:
+                answer_env.from_dialogue = True  # type: ignore[attr-defined]
             message: str = answer_env
         else:
             message = words.frame(

@@ -617,6 +617,14 @@ async def test_cross_session_direction_matrix_and_dialogue_note_delivery(tmp_pat
         ta._held_by[s_t1_dm_check.id] = c_t1_dm.id
         with pytest.raises(RuntimeError, match="cannot target external DM sessions directly"):
             await ta._cb_session_ask(s_t1_dm_check.id, {"session": s_ext_dm.name, "question": "Bypass consent?"})
+        # Also verify rotated-out external DM session (no longer in channel_bindings) is STILL refused!
+        _dm_b2, s_ext_dm_new, _ = await ledger.bind_channel_session(
+            "小满", "ext_qq_dm", "alice", runtime_set="builtin", rotate=True
+        )
+        assert s_ext_dm_new.id != s_ext_dm.id
+        with pytest.raises(RuntimeError, match="unbound or rotated-out dialogue sessions"):
+            await ta._cb_session_ask(s_t1_dm_check.id, {"session": s_ext_dm.id, "question": "Read rotated DM?"})
+
         # read_session MUST ALSO refuse private dialogue sessions by BOTH name AND ID!
         with pytest.raises(RuntimeError, match="cannot read private dialogue sessions"):
             await ta._cb_session_read(s_t1_dm_check.id, {"session": s_ext_dm.name, "what": "results"})
@@ -1506,9 +1514,11 @@ async def test_ask_participant_dm_rejects_when_dm_disabled_mid_fork(tmp_path: Pa
     bridge = RecordingMemoryBridge()
     try:
         adapter_ref: dict[str, ExternalChannelAdapter] = {}
+        fork_calls: list[str] = []
 
         class RevokingForkChannels:
             async def ask_dialogue_via_fork(self, target_session_id: str, question: str, **_kwargs):
+                fork_calls.append(target_session_id)
                 await adapter_ref["adapter"].set_channel_policy(
                     platform="qq",
                     external_chat_id="alice",
@@ -1561,8 +1571,28 @@ async def test_ask_participant_dm_rejects_when_dm_disabled_mid_fork(tmp_path: Pa
         res = await group_tools["ask_participant_dm"][1](
             {"participant_id": "alice", "question": "What did Alice say?", "consent_msg_ref": f"M{m_consent}"}
         )
+        assert len(fork_calls) == 1
         assert "dm_channel_unauthorized" in res
         assert "PRIVATE_DM_SECRET" not in res
+
+        # Even if the participant IS still owner and DM is re-authorized, a DM session containing
+        # owner_private_provenance (from ask_main_session) MUST NEVER be forked into a group!
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="alice",
+            chat_type="dm",
+            authorized=True,
+            lanlan_name="小满",
+        )
+        bridge.owner_accounts.add("qq:alice")
+        b_alice = await ledger.get_channel_binding("小满", "ext_qq_dm", "alice")
+        assert b_alice is not None
+        await adapter._mark_session_owner_private_provenance(b_alice.session_id)
+        res_priv = await group_tools["ask_participant_dm"][1](
+            {"participant_id": "alice", "question": "Main secret?", "consent_msg_ref": f"M{m_consent}"}
+        )
+        assert "dm_owner_private_context" in res_priv
+        assert len(fork_calls) == 1
     finally:
         await ledger.close()
 
@@ -1738,5 +1768,191 @@ async def test_dialogue_note_delivery_does_not_redeliver_after_completion_failur
             lambda conn: conn.execute("SELECT status, taken_at FROM wake_requests WHERE id = ?", (wake.id,)).fetchone()
         )
         assert row is not None and row["status"] == "fired" and row["taken_at"] is not None
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
+    """Cover R6 fixes: tightened budget retains pending memo, rotated note target rejected, dialogue answer taint recheck."""
+    from nekopower.host.channel import ChannelService
+    from nekopower.host.governance import GovernanceEngine
+    from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
+    from nekopower.host.task_agents.types import _Session, _Unsaid
+
+    clock = FakeClock()
+    paths = HostPaths(tmp_path)
+    ledger = Ledger(paths.ledger_db, clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge(owner_accounts={"qq:owner1"})
+    gov = GovernanceEngine(ledger, bridge, clock=clock)
+    try:
+        # 1. Tightened budget below pinned pending_memo window retains pending state without shorter duplicate memo.
+        dm_slug = "xiaoman__ext_qq_dm__owner1"
+        m1 = await _seed_msg(
+            ledger,
+            slug=dm_slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="owner1",
+            text=" ".join(f"alpha{i}" for i in range(600)),
+            created_at=clock.now - 300,
+        )
+        m2 = await _seed_msg(
+            ledger,
+            slug=dm_slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="owner1",
+            text=" ".join(f"beta{i}" for i in range(600)),
+            created_at=clock.now - 200,
+        )
+
+        async def _ok_llm(_s: str, _u: str) -> str:
+            return json.dumps({"title": "T", "summary": "S", "outcome": "", "owner_dm_memo": "Pinned memo", "for_owner": []})
+
+        consolidator = ChannelConsolidator(ledger, bridge, governance=gov, enabled=lambda: True, llm_fn=_ok_llm, clock=clock)
+        orig_memo = bridge.write_owner_dm_memo
+
+        async def _fail_memo(lanlan_name: str, *, idempotency_key: str, memo_text: str):
+            bridge.memo_calls.append({"lanlan_name": lanlan_name, "idempotency_key": idempotency_key, "memo_text": memo_text})
+            return {"ok": False, "error": "timeout"}
+
+        bridge.write_owner_dm_memo = _fail_memo  # type: ignore[method-assign]
+        r1 = await consolidator.consolidate_channel(dm_slug, now=clock.now)
+        assert r1["status"] == "memo_write_failed"
+        assert len(bridge.memo_calls) == 1
+        assert bridge.memo_calls[0]["idempotency_key"].endswith(f"-{m2}")
+
+        # Shrink consolidation input budget so m2 cannot fit -> MUST retain pending without writing shorter memo!
+        await gov.apply_limit_bonus(
+            limit_key="channel_consolidation_input_max_tokens",
+            delta=-3900.0,
+            scope_key=dm_slug,
+            duration_hours=2.0,
+            reason="shrink for test",
+            evidence_ref="desktop_ui",
+            granted_by="desktop_ui",
+        )
+        bridge.write_owner_dm_memo = orig_memo  # type: ignore[method-assign]
+        r_small = await consolidator.consolidate_channel(dm_slug, now=clock.now + 10)
+        assert r_small["status"] == "pending_window_budget_too_small"
+        assert len(bridge.memo_calls) == 1  # No duplicate shorter memo emitted!
+        cur_row = await ledger.run(
+            lambda conn: conn.execute(
+                "SELECT last_message_id, pending_memo_key FROM channel_consolidation_cursors WHERE channel_slug = ?",
+                (dm_slug,),
+            ).fetchone()
+        )
+        assert int(cur_row["last_message_id"]) == 0
+        assert str(cur_row["pending_memo_key"]).endswith(f"-{m2}")
+        assert m1 < m2
+
+        # 2. ChannelService.run_dialogue_turn rejects note delivery when binding rotated before lock acquisition.
+        _b_old, sess_old, _ = await ledger.bind_channel_session(
+            "小满",
+            "ext_qq_dm",
+            "owner1",
+            runtime_set="builtin",
+            memory_policy_json=json.dumps(
+                MemoryAccessPolicy(
+                    scope=SCOPE_SCOPED,
+                    context_tier=CONTEXT_TIER_PRIVATE,
+                    owner_private_access=True,
+                    owner_private_provenance=True,
+                ).to_dict()
+            ),
+        )
+        _b_new, sess_new, _ = await ledger.bind_channel_session(
+            "小满",
+            "ext_qq_dm",
+            "owner1",
+            runtime_set="builtin",
+            memory_policy_json=json.dumps(
+                MemoryAccessPolicy(scope=SCOPE_SCOPED, context_tier=CONTEXT_TIER_PRIVATE).to_dict()
+            ),
+            rotate=True,
+        )
+        svc = ChannelService.__new__(ChannelService)
+        svc._ledger = ledger
+        svc._paths = paths
+        svc._closing = False
+        svc._closed = False
+        svc._enabled = lambda: True
+        svc._session_locks = {}
+        svc._active_tasks = set()
+        rot_res = await svc.run_dialogue_turn(
+            lanlan_name="小满",
+            prompt_text="Stale note for rotated owner session",
+            session_key="owner1",
+            channel_kind="ext_qq_dm",
+            memory_scope=SCOPE_SCOPED,
+            context_tier=CONTEXT_TIER_PRIVATE,
+            owner_private_access=True,
+            owner_private_provenance=True,
+            expected_session_id=sess_old.id,
+            use_binding_policy=True,
+        )
+        assert not rot_res.ok and rot_res.reason == "channel_binding_rotated"
+        # Clean rotated binding MUST still have owner_private_access/provenance unset!
+        b_after = await ledger.get_channel_binding("小满", "ext_qq_dm", "owner1")
+        assert b_after is not None and b_after.session_id == sess_new.id
+        assert not b_after.memory_policy().get("owner_private_access")
+        assert not b_after.memory_policy().get("owner_private_provenance")
+
+        # 3. _answer_delivery blocks a from_dialogue _Unsaid answer if recipient became tainted before final render.
+        from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
+        from nekopower.host.task_agents.manager import TaskAgentManager
+
+        s_parent = await ledger.create_session(name="parent-t0", lanlan_name="小满", kind="single", runtime="builtin")
+        c_parent, _ = await ledger.create(
+            lanlan_name="小满",
+            title="parent",
+            dispatch_text="ask",
+            source="dispatch",
+            route="task_agent",
+            status="working",
+            session_id=s_parent.id,
+            origin_trust_tier="T0",
+        )
+        mgr = TaskAgentManager.__new__(TaskAgentManager)
+        mgr._ledger = ledger
+        mgr._tainted_commissions = set()
+        mgr._tainted_sessions = set()
+        mgr._pending_input_taint = {}
+        mgr._session_of = {c_parent.id: s_parent.id}
+
+        class _AllowAllPerms:
+            def current_run(self, _cid: str):
+                return lambda: True
+
+            async def check(self, *_a, **_kw):
+                return PermissionDecision(allow=True, reason="ok", grant_id="g1")
+
+            def grant_active(self, _gid: str) -> bool:
+                return True
+
+            def release_grant(self, _gid: str) -> None:
+                pass
+
+            def authorization_ref(self, _gid: str) -> str:
+                return "g1"
+
+        mgr._permissions = _AllowAllPerms()  # type: ignore[assignment]
+        env = _Unsaid("PRIVATE_DIALOGUE_ANSWER", c_parent.id)
+        env.from_dialogue = True  # type: ignore[attr-defined]
+        live_sess = _Session(commission_id=c_parent.id, session_id=s_parent.id, runtime=None, free=False)
+        async with mgr._answer_delivery(live_sess, [env]) as render:
+            # Recipient gets externally tainted right before final render!
+            mgr._tainted_commissions.add(c_parent.id)
+            rendered = render([env])
+        assert rendered == DENIED_BY_SETTINGS
+        assert "PRIVATE_DIALOGUE_ANSWER" not in rendered
     finally:
         await ledger.close()

@@ -741,6 +741,7 @@ class _Unsaid(str):
         answer = super().__new__(cls, text)
         answer.recipient = recipient
         answer.retried = False
+        answer.from_dialogue = False
         return answer
 
 
