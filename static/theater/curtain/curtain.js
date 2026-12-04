@@ -802,18 +802,22 @@
       if (m.t !== 'end') return;
       // The request names the show it was made for: a theater window running another
       // session ignores it (and does not ack), so it is never ended without its own confirm.
-      if (localEnd(m.confirmed, null, m.sessionId)) { try { endChan.postMessage({ t: 'ack', id: m.id || '' }); } catch (e) { } }
+      if (localEnd(m.confirmed, null, m.sessionId, m.selectorOpened === true)) { try { endChan.postMessage({ t: 'ack', id: m.id || '' }); } catch (e) { } }
     };
   } catch (e) { endChan = null; }
   function runtimeSession(rt) {
     try { var st = rt.getState && rt.getState(); return st && st.sessionId ? String(st.sessionId) : ''; } catch (e) { return ''; }
   }
-  function localEnd(confirmed, selector, sessionId) {
+  // selectorElsewhere: the selector was opened in the window that asked (the pet window); the
+  // theater window cannot reach it directly and hands the end receipt over by broadcast.
+  function localEnd(confirmed, selector, sessionId, selectorElsewhere) {
     var rt = global.nekoTheaterRuntime;
     if (rt && rt.isActive && rt.isActive() && rt.requestEnd) {
       var own = runtimeSession(rt);
       if (sessionId && own && String(sessionId) !== own) return false;
-      try { rt.requestEnd(confirmed ? { confirmed: true, selector: selector || null } : undefined); } catch (e) { }
+      try {
+        rt.requestEnd(confirmed ? { confirmed: true, selector: selector || null, selectorElsewhere: !selector && !!selectorElsewhere } : undefined);
+      } catch (e) { }
       return true;
     }
     return false;
@@ -860,7 +864,7 @@
       endReqId = Math.random().toString(36).slice(2);
       endWatch = setTimeout(function () { if (S.active) stop('end-unanswered'); }, 2000);
       if (endChan) {
-        try { endChan.postMessage({ t: 'end', confirmed: true, id: endReqId, sessionId: sessionId, storyId: storyId }); } catch (e) { }
+        try { endChan.postMessage({ t: 'end', confirmed: true, id: endReqId, sessionId: sessionId, storyId: storyId, selectorOpened: !!selector }); } catch (e) { }
       }
     });
   }
@@ -954,18 +958,42 @@
   var HOST = !!document.getElementById('live2d-container') && !(document.body && document.body.classList.contains('electron-chat-window'))
              && !/\/chat(\?|$)/.test(global.location.pathname) && !(global.nekoGalLoader && global.nekoGalLoader.role === 'theater');
 
+  // A home page pinned to one character (/<name> or ?lanlan_name=) shows only that
+  // character's shows; an unpinned page follows the current character as before.
+  function pinnedCharacter() {
+    try { return typeof global.explicitPageCharacterName === 'function' ? String(global.explicitPageCharacterName() || '') : ''; } catch (e) { return ''; }
+  }
+  var otherSessions = {};   // sessions of another character, ignored by this host
+  // Theater side: only the window whose own runtime runs this session beats for it. An idle
+  // /chat_full page that loaded curtain.js earlier hears the other window's broadcasts too, and
+  // its beats would keep an orphaned curtain up after the real theater window is gone.
+  function ownsSession(d) {
+    var rt = global.nekoTheaterRuntime;
+    if (!rt || typeof rt.isActive !== 'function' || !rt.isActive()) return false;
+    var own = runtimeSession(rt);
+    return !d.sessionId || !own || String(d.sessionId) === own;
+  }
   function handle(d) {
     if (!HOST) {
       // Chat window (runs the theater): heartbeat while the show runs.
-      if (d.kind === 'snapshot' || d.kind === 'performance' || d.kind === 'line') {
+      if ((d.kind === 'snapshot' || d.kind === 'performance' || d.kind === 'line') && ownsSession(d)) {
         S.active = enabled();
         if (S.active && !S.beatTimer) { S.beatTimer = setInterval(beat, BEAT_MS); beat(); }
-      } else if (d.kind === 'end') {
+      } else if (d.kind === 'end' && (!d.sessionId || !S.sessionId || String(d.sessionId) === S.sessionId)) {
         S.active = false;
         clearInterval(S.beatTimer); S.beatTimer = 0;
       }
+      if (d.kind === 'snapshot' && d.sessionId && ownsSession(d)) S.sessionId = String(d.sessionId);
       return;
     }
+    var pinned = pinnedCharacter();
+    if (d.sessionId && otherSessions[d.sessionId]) return;
+    if (pinned && d.kind === 'snapshot' && d.catgirlName && String(d.catgirlName) !== pinned) {
+      if (d.sessionId) otherSessions[d.sessionId] = true;   // another character's show: not ours
+      return;
+    }
+    // Lines, waits and choices of another session (another window's show) leave this one alone.
+    if (d.kind !== 'snapshot' && d.sessionId && S.sessionId && String(d.sessionId) !== S.sessionId) return;
     try {
       if (d.kind === 'snapshot') {
         // Another story launched over the running one (a second selector window) replaces the

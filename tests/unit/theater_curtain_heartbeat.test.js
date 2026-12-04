@@ -37,7 +37,7 @@ function fakeElement() {
     };
 }
 
-function createWindow(bus, clock, { host, runtime, timeouts }) {
+function createWindow(bus, clock, { host, runtime, timeouts, active = false }) {
     const listeners = {};
     const intervals = [];
     const body = fakeElement();
@@ -69,7 +69,7 @@ function createWindow(bus, clock, { host, runtime, timeouts }) {
         nekoTheaterTransport: { requestJson: () => Promise.resolve({ ok: false, _status: 503 }) },
         Date: { now: () => clock.now },
         Audio: function Audio() {},
-        nekoTheaterRuntime: runtime || { isActive: () => false, refresh: () => refreshes.push(clock.now) },
+        nekoTheaterRuntime: runtime || { isActive: () => active, refresh: () => refreshes.push(clock.now) },
     };
     window.window = window;
     vm.createContext(window);
@@ -96,7 +96,8 @@ function setup() {
     const clock = { now: 1000 };
     const bus = createBus();
     const host = createWindow(bus, clock, { host: true });
-    const chat = createWindow(bus, clock, { host: false });
+    // The chat window's own runtime runs the show (only the owning window beats).
+    const chat = createWindow(bus, clock, { host: false, active: true });
     // The theater's own channel in the chat window (app-theater-runtime.js emitStage).
     const runtimeChannel = new bus.Channel('neko-gal-curtain');
     const emit = (detail) => { chat.stage(detail); runtimeChannel.postMessage(detail); };
@@ -228,7 +229,7 @@ test('an end request nobody takes closes the curtain after the grace period', as
 test('the chat window knows whether a window really shows the curtain', () => {
     // Web /chat_full open by itself: active on the snapshot, but nobody answers the beats.
     const clock = { now: 1000 };
-    const alone = createWindow(createBus(), clock, { host: false });
+    const alone = createWindow(createBus(), clock, { host: false, active: true });
     alone.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
     clock.now += 3000; alone.tick(clock.now);
     assert.equal(alone.curtain.state().active, true);
@@ -281,4 +282,40 @@ test('an ack for another request does not cancel the unanswered-end close', asyn
     clock.now += 2500;
     timeouts.forEach((t) => { if (t.fn && t.at <= clock.now) t.fn(); });
     assert.equal(host.curtain.state().active, false);
+});
+
+test('an idle theater page does not beat for another window\'s show', () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    const host = createWindow(bus, clock, { host: true });
+    // The real theater window: its runtime runs session a.
+    const owner = createWindow(bus, clock, { host: false, runtime: { isActive: () => true, refresh() {}, getState: () => ({ sessionId: 'a' }) } });
+    // An idle /chat_full page that loaded curtain.js during an earlier show.
+    const idle = createWindow(bus, clock, { host: false });
+    const runtimeChannel = new bus.Channel('neko-gal-curtain');
+    const snap = { kind: 'snapshot', storyId: 's1', sessionId: 'a', revision: 1, scene: {} };
+    owner.stage(snap); runtimeChannel.postMessage(snap); host.stage(snap);
+    const tick = (ms) => { const end = clock.now + ms; while (clock.now < end) { clock.now += 250; owner.tick(clock.now); idle.tick(clock.now); host.tick(clock.now); } };
+    tick(3000);
+    assert.equal(host.curtain.state().active, true);
+    owner.kill();   // the real theater window closes
+    tick(12000);
+    assert.equal(host.curtain.state().active, false, 'the idle page does not keep the orphaned curtain up');
+});
+
+test('a selector opened in the pet window is reported with the relayed end', async () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    const timeouts = [];
+    const ends = [];
+    const host = createWindow(bus, clock, { host: true, timeouts });
+    host.window.open = () => ({ closed: false });   // the selector opens in the confirm click here
+    createWindow(bus, clock, { host: false, runtime: { isActive: () => true, requestEnd: (o) => ends.push(o), refresh() {},
+        getState: () => ({ sessionId: 'x' }) } });
+    host.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
+    host.curtain.requestEnd();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(ends.length, 1);
+    assert.equal(ends[0].selectorElsewhere, true, 'the theater window hands the receipt over instead of opening again');
+    assert.equal(ends[0].selector, null);
 });

@@ -605,3 +605,18 @@ test('a network error after the request may have reached the backend keeps the d
     assert.equal(h.curtain.state().cg, null, 'the illustration is given up, the slot is not');
     h.stage({ kind: 'end', reason: 't' });
 });
+
+test("a home page pinned to one character ignores another character's show", async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    h.window.explicitPageCharacterName = () => 'Alice';
+    h.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'bob-1', catgirlName: 'Bob', revision: 1, scene: { summary: '教室' } });
+    await settle();
+    assert.equal(h.curtain.state().active, false, "Bob's show does not open Alice's curtain");
+    h.stage({ kind: 'performance', sessionId: 'bob-1', revision: 2, groups: [{ type: 'narration', text: '车站' }] });
+    await settle();
+    assert.equal(h.curtain.state().active, false, 'nor do its later messages');
+    h.stage({ kind: 'snapshot', storyId: 's2', sessionId: 'alice-1', catgirlName: 'Alice', revision: 1, scene: { summary: '教室' } });
+    await settle();
+    assert.equal(h.curtain.state().active, true, "Alice's own show does");
+    h.stage({ kind: 'end', reason: 't', sessionId: 'alice-1' });
+});

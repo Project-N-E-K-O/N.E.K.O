@@ -956,7 +956,9 @@
     window.addEventListener('neko:gal-stage-input', function (ev) { galStageMessage(ev && ev.detail); });
     function emitStage(kind, detail) {
         openStageChannel(); openMirrorChannel();
-        var payload = Object.assign({ kind: kind }, detail || {});
+        // Every stage message names its session, so a curtain or a second theater window can tell
+        // this show's traffic from another one's.
+        var payload = Object.assign({ kind: kind, sessionId: state.sessionId }, detail || {});
         try { window.dispatchEvent(new CustomEvent('neko:theater-stage', { detail: payload })); } catch (_) {}
         if (stageChannel) { try { stageChannel.postMessage(payload); } catch (_) {} }
     }
@@ -1585,12 +1587,26 @@
         } catch (_) {}
         return true;
     }
+    // selectorElsewhere: the curtain's pet window already opened the selector inside the player's
+    // own confirm click (desktop). This window has no handle to it and no user gesture to open
+    // one, so the receipt goes over the page channel instead; the selector asks again with
+    // 'theater:selector-ready' once it has loaded.
+    var endSelectorElsewhere = false;   // set by requestEnd for the end it is running
     function returnToSelector(receipt, clearReason, preparedSelector) {
+        var selectorElsewhere = endSelectorElsewhere;
+        endSelectorElsewhere = false;
         state.pendingEnd = receipt || state.pendingEnd;
         state.sessionStatus = 'ended';
         state.phase = 'returning_selector';
         state.errorMessage = '';
         render();
+        if (!preparedSelector && selectorElsewhere) {
+            var relayedReceipt = state.pendingEnd;
+            sendPendingEnd(null);
+            clear(clearReason);
+            pendingSelectorEnd = relayedReceipt ? {target: null, receipt: relayedReceipt} : null;
+            return true;
+        }
         var selectorTarget = preparedSelector || openSelector(state.pendingEnd);
         if (!selectorTarget) {
             // 已退出 Session 只能从选剧页继续；本体保留只读历史和返回按钮作为恢复入口。
@@ -1612,7 +1628,8 @@
         return true;
     }
     function sendPendingEnd(target) {
-        var receipt = pendingSelectorEnd && pendingSelectorEnd.target === target
+        // A receipt handed over by broadcast (target null) goes to whichever selector asks for it.
+        var receipt = pendingSelectorEnd && (pendingSelectorEnd.target === target || pendingSelectorEnd.target === null)
             ? pendingSelectorEnd.receipt : state.pendingEnd;
         if (!receipt) return;
         var content = Object.assign({ action: 'theater:post-end', message_id: createId('theater_post_end_') }, receipt);
@@ -1655,6 +1672,8 @@
         // The curtain opens/focuses the selector inside its own confirm click (a later
         // window.open would be blocked by the desktop window policy) and hands it over.
         var handedSelector = options && options.selector || null;
+        // Desktop relay: the selector was opened in the pet window (see returnToSelector).
+        endSelectorElsewhere = !!(options && options.selectorElsewhere === true);
         if (state.sessionStatus === 'ended' || state.phase === 'ended') {
             return returnToSelector(state.pendingEnd, 'natural-ending-return');
         }

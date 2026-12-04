@@ -60,3 +60,11 @@ test('mirror inputs carry the session of the box shown, and the runtime drops ot
     const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage(ev)'));
     assert.match(handler.slice(0, 1400), /if \(m\.sessionId && state\.sessionId && String\(m\.sessionId\) !== String\(state\.sessionId\)\) return;\s*if \(m\.t === 'submit'/);
 });
+
+test('a relayed end whose selector opened in the pet window hands the receipt over by broadcast', () => {
+    const fn = runtimeSource.slice(runtimeSource.indexOf('function returnToSelector('));
+    assert.match(fn.slice(0, 1400), /if \(!preparedSelector && selectorElsewhere\) \{\s*var relayedReceipt = state\.pendingEnd;\s*sendPendingEnd\(null\);\s*clear\(clearReason\);\s*pendingSelectorEnd = relayedReceipt \? \{target: null, receipt: relayedReceipt\} : null;\s*return true;/);
+    // A selector that loads later asks with selector-ready and gets the broadcast receipt again.
+    assert.match(runtimeSource, /pendingSelectorEnd\.target === target \|\| pendingSelectorEnd\.target === null/);
+    assert.match(runtimeSource, /endSelectorElsewhere = !!\(options && options\.selectorElsewhere === true\);/);
+});
