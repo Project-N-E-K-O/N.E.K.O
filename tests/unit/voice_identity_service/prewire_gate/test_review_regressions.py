@@ -259,17 +259,26 @@ class BlockedBackend:
 @pytest.mark.parametrize("abandon_active", [False, True])
 async def test_queued_deadlines_preserve_physical_serialization(abandon_active):
     backend = BlockedBackend()
+    # The three kinds of job in this test want different deadlines, and the
+    # scheduler takes one at construction, so the test sets it per phase.
+    # One short deadline for all of them made two of the steps a race against
+    # the runner: a job has to be picked up by the worker and cross into a
+    # worker thread, and on a busy machine that alone can take longer than
+    # 30 ms. Then the first job expired in the queue and never reached the
+    # backend, or the last one was reported as timed out with nothing blocked.
     scheduler = ControlledScoringScheduler(
         backend,
         window_plan=ScoringWindowPlan((8,)),
         max_outstanding_jobs=2,
         max_buffered_pcm_bytes=100,
-        deadline_seconds=0.03,
+        # The first job: long enough to become the active one for certain.
+        # When it is not abandoned, this is also how long its timeout takes.
+        deadline_seconds=1.0,
         close_timeout_seconds=0.01,
     )
     first = scheduler.submit(request("first"))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 1)
+        assert await asyncio.to_thread(backend.started.wait, 5)
         physical_task = scheduler._active_score_task
         if abandon_active:
             assert scheduler.abandon(first)
@@ -280,9 +289,12 @@ async def test_queued_deadlines_preserve_physical_serialization(abandon_active):
             assert (
                 await scheduler.await_result(first)
             ).status is ScoreResultStatus.TIMED_OUT
+        # The queued jobs: they can only expire, the channel is taken. Short,
+        # so that four of them do not make the test slow.
+        scheduler._deadline_seconds = 0.03
         for number in range(4):
             queued = scheduler.submit(request(f"queued-{number}"))
-            result = await asyncio.wait_for(scheduler.await_result(queued), 1)
+            result = await asyncio.wait_for(scheduler.await_result(queued), 5)
             assert result.status is ScoreResultStatus.TIMED_OUT
             assert result.error_code == "deadline_expired_in_queue"
             assert scheduler.queued_jobs == 0
@@ -290,7 +302,9 @@ async def test_queued_deadlines_preserve_physical_serialization(abandon_active):
             assert scheduler.buffered_pcm_bytes == 16
             assert backend.calls == 1
         backend.release.set()
-        await asyncio.wait_for(asyncio.shield(physical_task), 1)
+        await asyncio.wait_for(asyncio.shield(physical_task), 5)
+        # The last job: it only has to show that the channel is free again.
+        scheduler._deadline_seconds = 5.0
         fresh = scheduler.submit(request("after_physical_return"))
         assert (
             await scheduler.await_result(fresh)
