@@ -95,6 +95,7 @@ class RecheckManualMixin:
                     'tags',
                     'event_start_at',
                     'importance',
+                    'messenger_note',
                 ):
                     if key in extra_snapshot:
                         entry[key] = extra_snapshot[key]

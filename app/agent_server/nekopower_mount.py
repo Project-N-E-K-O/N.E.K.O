@@ -51,7 +51,7 @@ closed wherever it is shown.
 import asyncio
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import _shared
 from ._shared import _now_iso, logger
@@ -1057,6 +1057,8 @@ class HttpMemoryBridge:
         *,
         language: Optional[str] = None,
         policy: Any,
+        expand_cross_group_participants: bool = False,
+        cross_group_excluded_accounts: Sequence[str] = (),
     ) -> str:
         norm = policy.normalized()
         encoded = self._encode_name(lanlan_name)
@@ -1065,6 +1067,11 @@ class HttpMemoryBridge:
         body: Dict[str, Any] = {"subjects": [item.to_dict() for item in norm.subjects]}
         if language:
             body["language"] = str(language)
+        if expand_cross_group_participants or getattr(norm, "expand_cross_group", False):
+            body["expand_cross_group_participants"] = True
+            excluded = [str(x).strip() for x in (cross_group_excluded_accounts or ()) if str(x).strip()]
+            if excluded:
+                body["cross_group_excluded_accounts"] = excluded
         try:
             resp = await self._client().post(
                 self._url(f"/internal/memory/{encoded}/scoped_context"),
@@ -1079,6 +1086,135 @@ class HttpMemoryBridge:
         except Exception as exc:
             logger.debug("[MemoryBridge] get_scoped_context failed (exc_type=%s)", type(exc).__name__)
             return ""
+
+    async def write_scoped_fact(
+        self,
+        lanlan_name: str,
+        *,
+        subject: Any,
+        text: str,
+        importance: int = 5,
+        source: str = "messenger_note",
+        display_name: Optional[str] = None,
+        language: Optional[str] = None,
+        policy: Any,
+        trust_tier: str = "T2",
+    ) -> Dict[str, Any]:
+        from nekopower.host.memory_bridge import is_reserved_team_subject
+
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        clean_text = str(text or "").strip()
+        if not encoded or not clean_text or norm.scope != "scoped":
+            return {"status": "refused", "created": 0, "fact_ids": []}
+        if is_reserved_team_subject(subject) and trust_tier not in ("T0", "T1"):
+            return {"status": "forbidden_reserved_subject", "created": 0, "fact_ids": []}
+        body: Dict[str, Any] = {
+            "subject": subject.to_dict() if hasattr(subject, "to_dict") else dict(subject),
+            "facts": [
+                {
+                    "text": clean_text,
+                    "importance": max(1, min(int(importance), 10)),
+                    "source": str(source or "messenger_note"),
+                }
+            ],
+        }
+        if display_name:
+            body["display_name"] = str(display_name)
+        if language:
+            body["language"] = str(language)
+        try:
+            resp = await self._client().post(
+                self._url(f"/internal/memory/{encoded}/scoped_facts"),
+                json=body,
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return {"status": "error", "created": 0, "fact_ids": []}
+            data = resp.json()
+            return data if isinstance(data, dict) else {"status": "error", "created": 0, "fact_ids": []}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] write_scoped_fact failed (exc_type=%s)", type(exc).__name__)
+            return {"status": "unavailable", "created": 0, "fact_ids": []}
+
+    async def get_trust_profile(self, account_id: str) -> Optional[Dict[str, Any]]:
+        clean = str(account_id or "").strip()
+        if not clean:
+            return None
+        try:
+            resp = await self._client().get(
+                self._url("/internal/trust/profile"),
+                params={"account_id": clean},
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_trust_profile failed (exc_type=%s)", type(exc).__name__)
+            return None
+
+    async def get_owner_identity(self) -> Dict[str, Any]:
+        empty: Dict[str, Any] = {"loaded": False, "owner_entity_id": None, "accounts": []}
+        try:
+            resp = await self._client().get(
+                self._url("/internal/identity/owner"),
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return empty
+            data = resp.json()
+            return data if isinstance(data, dict) else empty
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_owner_identity failed (exc_type=%s)", type(exc).__name__)
+            return empty
+
+    async def bind_owner_account(self, account_id: str, *, bound_by: str = "user_ui") -> Dict[str, Any]:
+        clean = str(account_id or "").strip()
+        if not clean:
+            return {"persisted": False, "reason": "invalid_account_id"}
+        try:
+            resp = await self._client().post(
+                self._url("/internal/identity/owner/bind"),
+                json={"account_id": clean, "bound_by": str(bound_by or "user_ui")},
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return {"persisted": False, "status_code": resp.status_code}
+            data = resp.json()
+            return data if isinstance(data, dict) else {"persisted": False}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] bind_owner_account failed (exc_type=%s)", type(exc).__name__)
+            return {"persisted": False, "reason": "unavailable"}
+
+    async def unbind_owner_account(self, account_id: str) -> Dict[str, Any]:
+        clean = str(account_id or "").strip()
+        if not clean:
+            return {"persisted": False, "reason": "invalid_account_id"}
+        try:
+            resp = await self._client().post(
+                self._url("/internal/identity/owner/unbind"),
+                json={"account_id": clean},
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return {"persisted": False, "status_code": resp.status_code}
+            data = resp.json()
+            return data if isinstance(data, dict) else {"persisted": False}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] unbind_owner_account failed (exc_type=%s)", type(exc).__name__)
+            return {"persisted": False, "reason": "unavailable"}
 
     async def get_followup_topics(
         self,
@@ -1107,14 +1243,104 @@ class HttpMemoryBridge:
             return empty
 
 
+class _HostLoopMessengerBridge:
+    """Marshal messenger ZMQ bridge calls onto the host's owning event loop.
+
+    In embedded-server deployments the plugin RPC router runs on a separate
+    thread and event loop from the agent server. Executing ``ready_host()`` and
+    ``ExternalChannelAdapter`` methods directly on the plugin loop binds
+    ``_channel_runners`` tasks to that foreign loop, causing ``shutdown()`` on
+    the agent loop to fail with ``attached to a different loop``.
+    """
+
+    def __init__(self, owner_loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+        self._owner_loop = owner_loop
+
+    async def _call_on_host_loop(
+        self, method_name: str, from_plugin: str, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        from plugin.server.domain.errors import ServerDomainError
+
+        owner_loop = self._owner_loop if self._owner_loop is not None else _host_owner_loop
+
+        async def _invoke() -> Dict[str, Any]:
+            if not nekopower_on() or (owner_loop is not None and _host_owner_loop is not owner_loop):
+                raise ServerDomainError(
+                    code="MESSENGER_BRIDGE_UNAVAILABLE",
+                    message="Messenger channel bridge is unavailable",
+                    status_code=503,
+                )
+            host = await ready_host()
+            method = getattr(host.channel_adapter, method_name)
+            return await method(from_plugin, payload)
+
+        current_loop = asyncio.get_running_loop()
+        if owner_loop is None or owner_loop is current_loop:
+            return await _invoke()
+        if owner_loop.is_closed() or not owner_loop.is_running():
+            raise ServerDomainError(
+                code="MESSENGER_BRIDGE_UNAVAILABLE",
+                message="Messenger host event loop is not running",
+                status_code=503,
+            )
+        coro = _invoke()
+        try:
+            future = asyncio.run_coroutine_threadsafe(coro, owner_loop)
+        except Exception:
+            coro.close()
+            raise
+        return await asyncio.wrap_future(future)
+
+    async def handle_inbound(self, from_plugin: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await self._call_on_host_loop("handle_inbound", from_plugin, payload)
+
+    async def pull_outbound(self, from_plugin: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await self._call_on_host_loop("pull_outbound", from_plugin, payload)
+
+    async def ack_outbound(self, from_plugin: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await self._call_on_host_loop("ack_outbound", from_plugin, payload)
+
+
+_host_owner_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
 def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> None:
     """Register this process with the NekoPower host. Cheap; safe to call twice."""
-    global _unsubscribe
+    global _unsubscribe, _host_owner_loop
+    try:
+        _host_owner_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _host_owner_loop = None
     try:
         from nekopower.host import mount
         from nekopower.host.role_models import PluginModelSlots
+        from plugin.server.messaging.handlers.messenger import (
+            push_messenger_outbound,
+            register_messenger_bridge,
+        )
 
         from .nekopower_builtins import on_builtin_activity, provider
+
+        async def _resolve_messenger_bridge() -> Any:
+            if not nekopower_on():
+                return None
+            owner_loop = _host_owner_loop
+            if owner_loop is not None and (owner_loop.is_closed() or not owner_loop.is_running()):
+                return None
+            return _HostLoopMessengerBridge(owner_loop)
+
+        async def _default_messenger_lanlan() -> str:
+            from utils.config_manager import get_config_manager
+
+            try:
+                _, her_name, *_rest = await get_config_manager().aget_character_data()
+            except Exception as exc:  # noqa: BLE001 - degraded to no default character
+                logger.warning(
+                    "[Agent] reading default character for messenger failed (exc_type=%s)",
+                    type(exc).__name__,
+                )
+                return ""
+            return her_name.strip() if isinstance(her_name, str) else ""
 
         mount.configure(
             enabled=nekopower_on,
@@ -1134,10 +1360,13 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             # What a task agent that found the browser, the keyboard and mouse or the plugins
             # switched off turns on, after the user said yes.
             capability_enabler=_HostCapabilityEnabler(),
-            # Read-only HTTP bridge to memory_server (injected from L6 so nekopower/host
+            # HTTP bridge to memory_server (injected from L6 so nekopower/host
             # never imports memory or reads MEMORY_SERVER_PORT directly).
             memory_bridge=HttpMemoryBridge(),
+            downlink_pusher=push_messenger_outbound,
+            default_lanlan_provider=_default_messenger_lanlan,
         )
+        register_messenger_bridge(resolver=_resolve_messenger_bridge)
         if _unsubscribe is None:
             # A plugin that starts, stops, reloads, is installed or removed
             # changes the capability list. The callback only sets a flag, so
@@ -1203,9 +1432,13 @@ async def ready_host() -> Any:
     not get to send start going out, and deferred results get their time
     limits back.
     """
-    global _filled_from
+    global _filled_from, _host_owner_loop
     from nekopower.host import mount
     from nekopower.host.ledger import ACTIVE_STATUSES
+
+    current_loop = asyncio.get_running_loop()
+    if _host_owner_loop is None or _host_owner_loop.is_closed() or not _host_owner_loop.is_running():
+        _host_owner_loop = current_loop
 
     host = mount.get_host()
     # Before anything is awaited, and before it is started below.
@@ -1362,7 +1595,7 @@ async def shutdown_nekopower_host() -> None:
     Waits ``HOST_SHUTDOWN_BUDGET_SECONDS`` at most. The host's steps go on
     after that until the process exits; see the setting for why that is safe.
     """
-    global _unsubscribe, _filled_from, _restore_failed_at
+    global _unsubscribe, _filled_from, _restore_failed_at, _host_owner_loop
     from config.nekopower_settings import HOST_SHUTDOWN_BUDGET_SECONDS
 
     unsubscribe, _unsubscribe = _unsubscribe, None
@@ -1371,6 +1604,12 @@ async def shutdown_nekopower_host() -> None:
             unsubscribe()
         except Exception as e:
             logger.debug("[Agent] NekoPower lifecycle unsubscribe failed: %s", e)
+    try:
+        from plugin.server.messaging.handlers.messenger import register_messenger_bridge
+
+        register_messenger_bridge(None)
+    except Exception as e:
+        logger.debug("[Agent] clearing messenger bridge registration failed: %s", e)
     try:
         from nekopower.host import mount
 
@@ -1389,6 +1628,7 @@ async def shutdown_nekopower_host() -> None:
         logger.warning("[Agent] NekoPower host shutdown error: %s", e)
     _filled_from = None
     _restore_failed_at = None
+    _host_owner_loop = None
     hud.clear()
     _asked.clear()
     _familiar_unread.clear()

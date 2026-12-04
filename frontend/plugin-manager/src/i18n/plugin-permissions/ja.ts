@@ -29,6 +29,10 @@ const labels: PermissionLabels = {
     title: '環境変数を読み取る',
     description: 'このコンピューターの環境変数を読み取ることがあります。環境変数には API キーが含まれる場合があります。',
   },
+  plugin_sdk_messenger_channel_bridge: {
+    title: '外部メッセージチャンネルを橋渡し',
+    description: '外部チャットプラットフォームとメッセンジャーの間でメッセージを送受信することがあります。',
+  },
 }
 
 export default labels

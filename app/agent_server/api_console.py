@@ -2254,4 +2254,8 @@ def build_console_router(
             raise _refuse(404, "no_cron_job")
         return {"success": True, **result}
 
+    from .api_messenger import register_messenger_console_routes
+
+    register_messenger_console_routes(router, get_host, character=character, refuse=_refuse)
+
     return router
