@@ -21,6 +21,7 @@ _ASSIST_API_KEY_FIELDS = (
     'assistApiKeyOpper',
     'assistApiKeyAtlascloud',
     'assistApiKeyStandardcompute',
+    'assistApiKeyWorldrouter',
 )
 
 _MODEL_TYPES = (
@@ -276,6 +277,7 @@ def test_opper_readback_uses_only_its_dedicated_key(
 @pytest.mark.parametrize(('assist_provider', 'key_field'), [
     ('atlascloud', 'assistApiKeyAtlascloud'),
     ('standardcompute', 'assistApiKeyStandardcompute'),
+    ('worldrouter', 'assistApiKeyWorldrouter'),
 ])
 @pytest.mark.parametrize('use_dedicated_key', [False, True])
 def test_assist_only_gateway_readback_uses_only_its_dedicated_key(
