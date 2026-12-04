@@ -39,6 +39,8 @@ FLAGS = ("pause", "stop")
 OWNER_LOCK_FILE = "owner.lock"
 #: States in which the orchestrator process is expected to be alive.
 LIVE_STATES = frozenset({"starting", "running", "paused", "finishing"})
+#: Windows refuses to rename a file onto a name that is taken; elsewhere a rename writes over it.
+RENAME_REFUSES_A_TAKEN_NAME = os.name == "nt"
 
 
 class RunControlError(RuntimeError):
@@ -97,26 +99,41 @@ def clear_flag_set_before(run_dir: Path, flag: str, moment: float) -> bool:
     except OSError:
         stale = True
     if not stale:
-        # Set since: it goes back, unless a newer request has taken its place
-        # meanwhile. Linked, not moved: a link is refused when the name is
-        # taken, so the newer request and what it says are never written over.
-        try:
-            os.link(aside, path)
-        except FileExistsError:
-            pass  # a newer request is there already: that one stays
-        except OSError:
-            # A file system without links. Created exclusively, which is
-            # refused in the same way when the name is taken; and with the
-            # time it was set, which is what the next look at it goes by.
-            try:
-                times = aside.stat()
-                with open(path, "xb") as handle:
-                    handle.write(aside.read_bytes())
-                os.utime(path, (times.st_atime, times.st_mtime))
-            except FileExistsError:
-                pass  # as above
+        _put_back(aside, path)
     aside.unlink(missing_ok=True)
     return stale
+
+
+def _put_back(aside: Path, path: Path) -> None:
+    """Put a flag that was taken aside back under its name, unless a newer request has the name by now."""
+    try:
+        try:
+            # Linked, not moved: a link is refused when the name is taken, so
+            # the newer request and what it says are never written over.
+            os.link(aside, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            # A file system without links.
+            if RENAME_REFUSES_A_TAKEN_NAME:
+                os.rename(aside, path)  # the same file, so the time it was set comes back with it
+                return
+            # Created exclusively, which is refused in the same way when the
+            # name is taken; and given the time it was set, which is what the
+            # next look at it goes by. The time is set through the handle of
+            # the file just created, never through the name: by the time it
+            # is set the name may belong to a newer request, and that one
+            # keeps its own time. (Where a time cannot be set through a
+            # handle it is left at now, which reads as "set since" to the
+            # orchestrator that is keeping the flag.)
+            times = aside.stat()
+            with open(path, "xb") as handle:
+                handle.write(aside.read_bytes())
+                handle.flush()
+                if os.utime in os.supports_fd:
+                    os.utime(handle.fileno(), ns=(times.st_atime_ns, times.st_mtime_ns))
+    except FileExistsError:
+        pass  # a newer request is there already: that one stays
 
 
 def flag_is_set(run_dir: Path, flag: str) -> bool:

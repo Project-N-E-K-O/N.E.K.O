@@ -277,7 +277,47 @@ def test_clearing_an_old_stop_does_not_take_a_new_one_with_it(tmp_path, monkeypa
     monkeypatch.setattr(runctl.os, "link", no_links_and_a_newer_request)
     assert runctl.clear_flag_set_before(run, "stop", came_up) is False
     assert json.loads(new.read_bytes())["note"] == "newer"
+    # The newer request keeps the time it was made, too: the flag that gave way does not leave its own on it.
+    assert new.stat().st_mtime != came_up + 5.0
     assert sorted(item.name for item in runctl.control_dir(run).iterdir()) == ["stop"]
+
+
+def test_a_stop_put_back_by_creating_it_anew_gets_its_time_through_the_handle(tmp_path, monkeypatch):
+    # Without links, and where a rename would write over a taken name, the flag goes back as a
+    # new file with the old time. The time is set through the handle of that new file. Set
+    # through the name, it would land on a newer request that took the name in between, and an
+    # orchestrator that came up between the two requests would then take the newer one for old.
+    run = tmp_path / "run"
+    came_up = 1_800_000_000.0
+    flag = runctl.set_flag(run, "stop", note="still wanted")
+    os.utime(flag, (came_up + 5.0, came_up + 5.0))
+    real_utime, by_handle_for_real = os.utime, os.utime in os.supports_fd
+    targets, newer_time = [], []
+
+    def no_links(source, target):
+        raise OSError(1, "links are not supported here")
+
+    def utime(target, *args, **kwargs):
+        targets.append(target)
+        if not by_handle_for_real:
+            return  # Windows: the name cannot change hands while the handle is open, and no time is set through one
+        runctl.set_flag(run, "stop", note="newer")  # the name changes hands before the time is set
+        newer_time.append(flag.stat().st_mtime_ns)
+        real_utime(target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runctl.os, "link", no_links)
+        patch.setattr(runctl, "RENAME_REFUSES_A_TAKEN_NAME", False)
+        patch.setattr(runctl.os, "supports_fd", set(os.supports_fd) | {utime})
+        patch.setattr(runctl.os, "utime", utime)
+        assert runctl.clear_flag_set_before(run, "stop", came_up) is False
+    assert targets and all(isinstance(target, int) for target in targets), targets
+    assert sorted(item.name for item in runctl.control_dir(run).iterdir()) == ["stop"]
+    if by_handle_for_real:
+        assert json.loads(flag.read_bytes())["note"] == "newer"
+        assert flag.stat().st_mtime_ns == newer_time[0] and flag.stat().st_mtime != came_up + 5.0
+    else:
+        assert json.loads(flag.read_bytes())["note"] == "still wanted"
 
 
 def test_a_window_title_is_the_library_s_only_when_it_is_that_title():
