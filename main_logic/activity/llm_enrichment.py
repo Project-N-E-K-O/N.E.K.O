@@ -566,7 +566,9 @@ async def _invoke_capable_tier(prompt: str, *, timeout: float, label: str) -> st
     try:
         llm = await create_chat_llm_async(
             model, base_url, api_key,
-            max_completion_tokens=128,
+            # Room for models that always think: the cap covers reasoning + answer
+            # (MiniMax-M3.1-Flash used up to 77 here, 2026-12-04).
+            max_completion_tokens=256,
             timeout=timeout,  # same budget the asyncio.wait_for below enforces
             provider_type=cfg.get('provider_type'),
         )
