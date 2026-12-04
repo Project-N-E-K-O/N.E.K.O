@@ -764,9 +764,9 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
         assert client.portal is not None
         appr = client.portal.call(
             lambda: host.governance.request_limit_raise(
-                limit_key="ask_session_per_hour",
-                delta=3.0,
-                reason="Need more cross-session asks",
+                limit_key="channel_daily_count",
+                delta=10.0,
+                reason="Need more daily tool count",
                 lanlan_name="Xiao8",
             )
         )
@@ -775,7 +775,7 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
         matched_q = [row for row in q_list if row["task_id"] == f"approval:{q_id}"]
         assert len(matched_q) == 1
         assert matched_q[0]["question"]["domain"] == "messenger_governance"
-        assert "ask_session_per_hour" in matched_q[0]["question"]["line"]
+        assert "channel_daily_count" in matched_q[0]["question"]["line"]
 
         # Overlong >300-char approval note rejected with 400 instead of silently truncating
         too_long = client.post(
@@ -2085,5 +2085,52 @@ async def test_codex_round4_and_coderabbit_round3_regressions(tmp_path: Path) ->
     )
     assert "alice@example.com" not in pii_sum
     assert "[email]" in pii_sum and "#abcdef" in pii_sum
+
+    # 8. Codex Round-5 P2 (PRRT_kwDOPD8VW86_kz1Q & PRRT_kwDOPD8VW86_kz1b):
+    # (a) require_approval policy matching dialogue_turn blocks process_batch, issues Q<id>, and consumes once.
+    pol_turn_req = await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        action_pattern="*",
+        mode="require_approval",
+        created_by="desktop_ui",
+    )
+    turn_calls: list[int] = []
+
+    async def _fake_turn_req(**_kwargs: Any) -> DialogueTurnResult:
+        turn_calls.append(1)
+        return DialogueTurnResult(ok=True, fallback=False, text="approved reply", session_id="sess_req")
+
+    orig_turn_2 = host.channels.run_dialogue_turn
+    host.channels.run_dialogue_turn = _fake_turn_req  # type: ignore[method-assign]
+    try:
+        blocked_turn = await host.channel_adapter.process_batch(sample_batch)
+        assert blocked_turn is not None and blocked_turn.ok is False and blocked_turn.reason == "require_approval"
+        assert turn_calls == []
+        pending_turn_cards = [
+            a
+            for a in await host.governance.list_approvals(status="pending")
+            if a["action_kind"] == "dialogue_turn" and a["requester_channel_slug"] == grp_slug
+        ]
+        assert len(pending_turn_cards) == 1
+        await host.governance.resolve_approval_desktop(pending_turn_cards[0]["id"], "once")
+        ok_turn = await host.channel_adapter.process_batch(sample_batch)
+        assert ok_turn is not None and ok_turn.ok is True and len(turn_calls) == 1
+        # Next turn requires fresh approval (single-use)
+        blocked_again = await host.channel_adapter.process_batch(sample_batch)
+        assert blocked_again is not None and blocked_again.ok is False and blocked_again.reason == "require_approval"
+        assert len(turn_calls) == 1
+    finally:
+        host.channels.run_dialogue_turn = orig_turn_2  # type: ignore[method-assign]
+        await host.governance.delete_policy(pol_turn_req["id"])
+
+    # (b) Un-wired PR 4/4 session limit keys are rejected in PR 3/4 rather than accepting dead raises.
+    with pytest.raises(ValueError, match="unknown_limit_key:message_session_max_tokens"):
+        await host.governance.request_limit_raise(
+            limit_key="message_session_max_tokens",
+            delta=500.0,
+            scope_key=grp_slug,
+            reason="not wired until PR 4/4",
+        )
 
     await host.shutdown()

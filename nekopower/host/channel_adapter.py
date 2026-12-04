@@ -2969,7 +2969,7 @@ class ExternalChannelAdapter:
         return (", ".join(parts) + tag)[:80]
 
     async def process_batch(
-        self, batch: Sequence[dict[str, Any]], *, _retried: bool = False
+        self, batch: Sequence[dict[str, Any]], *, _retried: bool = False, _approved_turn: bool = False
     ) -> DialogueTurnResult | None:
         """Process one debounced batch of inbound messages for a single external channel."""
         from utils.tokenize import count_tokens, truncate_to_tokens
@@ -3231,13 +3231,14 @@ class ExternalChannelAdapter:
 
         effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
         turn_actor_key = _canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else ""
+        turn_approved = _approved_turn
         if self._governance is not None:
             try:
                 effective_max_requests = max(
                     1,
                     int(await self._governance.effective_limit("dialogue_external_max_requests", channel_slug)),
                 )
-                # Pre-turn admission gate enforcing tokens / duration / money budget rules in production.
+                # Pre-turn admission gate enforcing policies and tokens / duration / money budgets in production.
                 turn_eval = await self._governance.evaluate_action(
                     action_kind="dialogue_turn",
                     channel_slug=channel_slug,
@@ -3267,6 +3268,40 @@ class ExternalChannelAdapter:
                     turn_eval.reason,
                 )
                 return DialogueTurnResult(ok=False, fallback=False, reason=turn_eval.decision)
+            if turn_eval.decision == "require_approval" and not turn_approved:
+                turn_key_hash = hashlib.sha256(f"dialogue_turn:{channel_slug}".encode("utf-8")).hexdigest()[:32]
+                consumed_id = await self._governance.consume_approved_action(
+                    channel_slug=channel_slug,
+                    action_kind="dialogue_turn",
+                    args_hash=turn_key_hash,
+                )
+                if consumed_id is None:
+                    try:
+                        await self._governance.create_approval(
+                            kind="action",
+                            lanlan_name=lanlan_name,
+                            requester_channel_slug=channel_slug,
+                            action_kind="dialogue_turn",
+                            target_scope=channel_slug,
+                            payload={
+                                "tool": "dialogue_turn",
+                                "args_hash": turn_key_hash,
+                                "args_summary": f"{platform}/{chat_type} turn ({len(batch)} msg) [#{turn_key_hash[:6]}]",
+                            },
+                            reason=(
+                                f"Policy {turn_eval.policy_id or 'governance'} requires approval "
+                                f"before running a dialogue turn in {platform}/{chat_type}."
+                            ),
+                            dedup_pending=True,
+                        )
+                    except ValueError as exc:
+                        logger.info(
+                            "[Messenger] dialogue_turn approval request rejected for %s (%s)",
+                            channel_slug,
+                            exc,
+                        )
+                    return DialogueTurnResult(ok=False, fallback=False, reason="require_approval")
+                turn_approved = True
 
         turn_started_mono = time.monotonic()
         result = await self._channels.run_dialogue_turn(
@@ -3336,7 +3371,7 @@ class ExternalChannelAdapter:
             )
             if result.reason == "session_busy" and not _retried and not self._closed:
                 await asyncio.sleep(0.15)
-                return await self.process_batch(batch, _retried=True)
+                return await self.process_batch(batch, _retried=True, _approved_turn=turn_approved)
             return result
 
         consumed_notice_ids = list(turn_state.get("system_notice_ids") or ())

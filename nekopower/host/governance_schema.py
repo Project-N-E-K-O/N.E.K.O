@@ -82,32 +82,16 @@ class LimitSpec:
 
 
 def build_limit_registry() -> dict[str, LimitSpec]:
-    """Build the unified registry of raisable numeric limits from ``config.nekopower_settings``."""
+    """Build the PR 3/4 registry of runtime-enforced raisable numeric limits.
+
+    Every key registered here is connected to a live enforcement point in PR 3/4
+    (``dialogue_external_max_requests`` in ``ExternalChannelAdapter.process_batch`` and
+    ``channel_daily_*`` in ``GovernanceEngine._check_budgets_conn`` + ``process_batch``).
+    PR 4/4 consolidation / cross-session / side-answer limit keys are registered in PR 4/4
+    alongside their runtime enforcement sites so no raisable key is ever disconnected from
+    enforcement.
+    """
     specs = (
-        LimitSpec(
-            key="consolidation_interval_hours",
-            default=float(settings.MESSENGER_CONSOLIDATION_INTERVAL_HOURS),
-            unit="hours",
-            scope="channel",
-            min_value=1.0,
-            max_bonus=168.0,
-        ),
-        LimitSpec(
-            key="consolidation_input_max_tokens",
-            default=float(settings.MESSENGER_CONSOLIDATION_INPUT_MAX_TOKENS),
-            unit="tokens",
-            scope="channel",
-            min_value=500.0,
-            max_bonus=12_000.0,
-        ),
-        LimitSpec(
-            key="channel_experience_max_active",
-            default=float(settings.MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE),
-            unit="cards",
-            scope="global",
-            min_value=5.0,
-            max_bonus=160.0,
-        ),
         LimitSpec(
             key="dialogue_external_max_requests",
             default=float(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS),
@@ -115,70 +99,6 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="channel",
             min_value=1.0,
             max_bonus=float(settings.MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS),
-        ),
-        LimitSpec(
-            key="message_session_per_hour",
-            default=float(settings.MESSENGER_MESSAGE_SESSION_PER_HOUR),
-            unit="messages/hour",
-            scope="session",
-            min_value=1.0,
-            max_bonus=100.0,
-        ),
-        LimitSpec(
-            key="message_session_cooldown_seconds",
-            default=float(settings.MESSENGER_MESSAGE_SESSION_COOLDOWN_SECONDS),
-            unit="seconds",
-            scope="session",
-            min_value=0.0,
-            max_bonus=3_600.0,
-        ),
-        LimitSpec(
-            key="message_session_max_tokens",
-            default=float(settings.MESSENGER_MESSAGE_SESSION_MAX_TOKENS),
-            unit="tokens",
-            scope="session",
-            min_value=200.0,
-            max_bonus=4_500.0,
-        ),
-        LimitSpec(
-            key="ask_session_per_hour",
-            default=float(settings.MESSENGER_ASK_SESSION_PER_HOUR),
-            unit="asks/hour",
-            scope="session",
-            min_value=1.0,
-            max_bonus=50.0,
-        ),
-        LimitSpec(
-            key="ask_session_dialogue_max_requests",
-            default=float(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS),
-            unit="requests",
-            scope="session",
-            min_value=1.0,
-            max_bonus=5.0,
-        ),
-        LimitSpec(
-            key="cross_session_max_depth",
-            default=float(settings.MESSENGER_CROSS_SESSION_MAX_DEPTH),
-            unit="hops",
-            scope="global",
-            min_value=1.0,
-            max_bonus=4.0,
-        ),
-        LimitSpec(
-            key="main_side_answer_per_hour",
-            default=float(settings.MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR),
-            unit="asks/hour",
-            scope="session",
-            min_value=1.0,
-            max_bonus=30.0,
-        ),
-        LimitSpec(
-            key="owner_dm_extraction_max_batches",
-            default=float(settings.MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES),
-            unit="batches",
-            scope="channel",
-            min_value=1.0,
-            max_bonus=12.0,
         ),
         LimitSpec(
             key="channel_daily_tokens",
