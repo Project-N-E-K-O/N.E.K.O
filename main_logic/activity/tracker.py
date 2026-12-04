@@ -1333,6 +1333,11 @@ class UserActivityTracker:
                 game_capture_allowed = await asyncio.to_thread(
                     _catalog_game_capture_allowed,
                 )
+                # Re-check privacy after yielding to the thread pool so no OS
+                # window read occurs if privacy mode turned on mid-await.
+                if _privacy_mode_active():
+                    self._last_catalog_game = None
+                    continue
                 # Pull a fresh snapshot to compare against.
                 ts = time.time()
                 sys_snap = self._select_system_snapshot(ts)
@@ -1375,6 +1380,12 @@ class UserActivityTracker:
                 activity_lang = get_global_language_full() or 'en'
                 topic_lang = activity_lang
                 self._process_topic_candidates_if_ready(lang=topic_lang, now=ts)
+
+                # Re-check privacy after awaiting context-prompt callbacks so
+                # enabling privacy mid-tick still blocks activity_guess LLM calls.
+                if _privacy_mode_active():
+                    self._last_catalog_game = None
+                    continue
 
                 # Bail on private — explicitly do NOT send sensitive app
                 # context (or even surrounding conversation) to the

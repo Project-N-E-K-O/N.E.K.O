@@ -1251,4 +1251,116 @@ async def test_activity_guess_loop_checks_permission_before_sampling_timestamp(
     assert tr._last_catalog_game is None
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_activity_guess_loop_bails_if_privacy_enabled_during_permission_await(
+    monkeypatch,
+):
+    from main_logic.activity import llm_enrichment
+
+    coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1005.0))
+    tr = UserActivityTracker("Xiao8", collector=coll)
+    privacy = {"on": False}
+    monkeypatch.setattr(tracker_module, "_privacy_mode_active", lambda: privacy["on"])
+    monkeypatch.setattr(tracker_module, "_catalog_game_capture_allowed", lambda: True)
+    monkeypatch.setattr(tracker_module, "_proactive_chat_enabled", lambda: True)
+    monkeypatch.setattr(tr, "_is_narration_suppressed", lambda: False)
+    tr._last_catalog_game = ("Genshin Impact", "原神", 995.0)
+
+    llm_calls: list[dict] = []
+
+    async def _spy_call_activity_guess(**kwargs):
+        llm_calls.append(kwargs)
+        return None
+
+    monkeypatch.setattr(
+        llm_enrichment, "call_activity_guess", _spy_call_activity_guess,
+    )
+
+    sleep_calls = {"n": 0}
+
+    async def _fake_sleep(_delay):
+        sleep_calls["n"] += 1
+        if sleep_calls["n"] > 1:
+            raise asyncio.CancelledError()
+
+    async def _fake_to_thread(fn, *args, **kwargs):
+        res = fn(*args, **kwargs)
+        if fn is tracker_module._catalog_game_capture_allowed:
+            privacy["on"] = True
+        return res
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(tracker_module.asyncio, "to_thread", _fake_to_thread)
+
+    await tr._activity_guess_loop()
+
+    assert coll.calls == 0
+    assert llm_calls == []
+    assert tr._last_catalog_game is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_activity_guess_loop_bails_if_privacy_enabled_during_drain_context_prompt(
+    monkeypatch,
+):
+    from main_logic.activity import llm_enrichment
+
+    coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1005.0))
+    tr = UserActivityTracker("Xiao8", collector=coll)
+    privacy = {"on": False}
+    monkeypatch.setattr(tracker_module, "_privacy_mode_active", lambda: privacy["on"])
+    monkeypatch.setattr(tracker_module, "_catalog_game_capture_allowed", lambda: True)
+    monkeypatch.setattr(tracker_module, "_proactive_chat_enabled", lambda: True)
+    monkeypatch.setattr(tr, "_is_narration_suppressed", lambda: False)
+    monkeypatch.setattr(tr, "_refresh_prefs", lambda: None)
+    monkeypatch.setattr(
+        "utils.language_utils.get_global_language_full", lambda: "zh-CN",
+    )
+
+    topic_calls: list[str] = []
+    monkeypatch.setattr(
+        tr,
+        "_process_topic_candidates_if_ready",
+        lambda *, lang, now: topic_calls.append(lang),
+    )
+
+    llm_calls: list[dict] = []
+
+    async def _spy_call_activity_guess(**kwargs):
+        llm_calls.append(kwargs)
+        return None
+
+    monkeypatch.setattr(
+        llm_enrichment, "call_activity_guess", _spy_call_activity_guess,
+    )
+
+    async def _flip_privacy_during_drain():
+        privacy["on"] = True
+
+    monkeypatch.setattr(tr, "_drain_context_prompt", _flip_privacy_during_drain)
+    monkeypatch.setattr(tr._activity_guess_gate, "should_fire", lambda *a, **k: True)
+
+    sleep_calls = {"n": 0}
+
+    async def _fake_sleep(_delay):
+        sleep_calls["n"] += 1
+        if sleep_calls["n"] > 1:
+            raise asyncio.CancelledError()
+
+    async def _fake_to_thread(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(tracker_module.asyncio, "to_thread", _fake_to_thread)
+
+    await tr._activity_guess_loop()
+
+    assert topic_calls == ["zh-CN"]
+    assert llm_calls == []
+    assert tr._last_catalog_game is None
+
+
+
 
