@@ -108,9 +108,9 @@ def _to_bool(value: object, *, default: bool) -> bool:
 def _get_plugin_meta_sync(plugin_id: str) -> dict[str, object] | None:
     with state.acquire_plugins_read_lock():
         plugin_meta_obj = state.plugins.get(plugin_id)
-    if not isinstance(plugin_meta_obj, Mapping):
-        return None
-    return _normalize_mapping(plugin_meta_obj, context=f"plugins[{plugin_id}]")
+        if not isinstance(plugin_meta_obj, Mapping):
+            return None
+        return _normalize_mapping(plugin_meta_obj, context=f"plugins[{plugin_id}]")
 
 
 def _get_static_ui_config_from_meta(plugin_meta: Mapping[str, object]) -> dict[str, object] | None:

@@ -84,18 +84,18 @@ async def test_registry_stream_slot_cap_and_cancellation() -> None:
         reg.release_stream_slot(grant, tasks[0])
         assert reg.acquire_stream_slot(grant, overflow) is True
 
+        # cancel_active_streams cancels tasks without revoking the grant.
+        reg.cancel_active_streams("stream_demo")
+        await asyncio.gather(overflow, return_exceptions=True)
+        assert overflow.cancelled()
+        assert reg.resolve("stream_demo") is grant
+
         # Unbound or revoked grants report 'inactive' rather than 'limit'.
         probe = asyncio.create_task(asyncio.sleep(60), name="probe")
         tasks.append(probe)
         reg.unbind_port("stream_demo", tok)
         assert reg.acquire_stream_slot_status(grant, probe) == "inactive"
         reg.bind_port("stream_demo", tok, 9123)
-
-        # cancel_active_streams cancels tasks without revoking the grant.
-        reg.cancel_active_streams("stream_demo")
-        await asyncio.gather(overflow, return_exceptions=True)
-        assert overflow.cancelled()
-        assert reg.resolve("stream_demo") is grant
 
         # Acquire client then revoke tears down the pool.
         client = reg.get_http_client(grant)
@@ -169,6 +169,14 @@ async def test_communication_service_port_update_requires_valid_token() -> None:
         grant = plugin_service_registry.resolve("comm_svc")
         assert grant is not None and grant.port == 19101
 
+        # Rejected bind_port onto a reserved host port clears the previously bound port.
+        from config import MAIN_SERVER_PORT
+
+        await mgr._handle_service_port_update({"type": "SERVICE_PORT_UPDATE", "port": MAIN_SERVER_PORT, "token": tok})
+        assert plugin_service_registry.resolve("comm_svc") is None
+
+        await mgr._handle_service_port_update({"type": "SERVICE_PORT_UPDATE", "port": 19102, "token": tok})
+        assert plugin_service_registry.resolve("comm_svc") is not None
         await mgr._handle_service_port_update({"type": "SERVICE_PORT_UPDATE", "port": None, "token": tok})
         assert plugin_service_registry.resolve("comm_svc") is None
     finally:

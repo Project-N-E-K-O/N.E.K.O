@@ -131,6 +131,14 @@ def _make_upstream_app(*, port_holder: dict[str, int]) -> FastAPI:
 
         return StreamingResponse(gen(), media_type="text/plain")
 
+    @app.get("/broken-sse")
+    async def broken_sse():
+        async def gen():
+            yield b"data: first-event\n\n"
+            raise RuntimeError("upstream sse failure")
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
     @app.websocket("/ws/echo")
     async def ws_echo(ws: WebSocket):
         subprotocol = ws.headers.get("sec-websocket-protocol")
@@ -697,7 +705,7 @@ async def test_sse_live_cancellation_midstream_error_and_master_switch(
                 switch_store.set_disabled(False)
                 live_service["permission_state"]["status"] = "granted"
 
-            # 3. Mid-stream upstream error raises transport error AFTER status 200 and first-chunk.
+            # 3. Mid-stream upstream error raises transport error AFTER status 200 and first-chunk (both HTTP and SSE).
             async with async_client.stream(
                 "GET",
                 f"http://127.0.0.1:{gw_port}/plugin/demo/service/broken-stream",
@@ -709,6 +717,22 @@ async def test_sse_live_cancellation_midstream_error_and_master_switch(
                 assert first_chunk == b"first-chunk\n"
                 with pytest.raises((httpx.RemoteProtocolError, httpx.ReadError, httpx.StreamError)):
                     async for _chunk in chunk_iter:
+                        pass
+
+            async with async_client.stream(
+                "GET",
+                f"http://127.0.0.1:{gw_port}/plugin/demo/service/broken-sse",
+                headers={
+                    "Origin": f"http://127.0.0.1:{gw_port}",
+                    "Accept": "text/event-stream",
+                },
+            ) as broken_sse_resp:
+                assert broken_sse_resp.status_code == 200
+                sse_lines = broken_sse_resp.aiter_lines()
+                first_sse = await asyncio.wait_for(sse_lines.__anext__(), timeout=3.0)
+                assert first_sse == "data: first-event"
+                with pytest.raises((httpx.RemoteProtocolError, httpx.ReadError, httpx.StreamError)):
+                    async for _line in sse_lines:
                         pass
 
         grant = plugin_service_registry.resolve("demo")
@@ -929,6 +953,15 @@ def test_rewrite_location_header_supports_https_protocol_relative_and_sibling_na
             upstream_port=5005,
         )
         == "/plugin/demo/ui/done.html?ok=1"
+    )
+    # Host management subpaths (/stop, /reload, /config) must NOT be exempted as public UI surfaces.
+    assert (
+        proxy_module._rewrite_location_header(
+            "/plugin/demo/stop",
+            plugin_id="demo",
+            upstream_port=5005,
+        )
+        == "/plugin/demo/service/plugin/demo/stop"
     )
     assert (
         proxy_module._rewrite_location_header(

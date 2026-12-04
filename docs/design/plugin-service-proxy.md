@@ -94,7 +94,7 @@ class MyPlugin(NekoPluginBase):
 
 - 支持同步函数（`def`）与异步函数（`async def`，启动期可用 `await self.config.get(...)` 等）。
 - **依赖边界**：承载 ASGI 应用的 `uvicorn` 由宿主运行环境提供，插件开发者无需在 `pyproject.toml` 声明或 `vendor/` 打包 `uvicorn`；插件自带的 Web 框架（如 `fastapi`、`starlette`、`litestar`）仍按 `pyproject.toml` + `uv.lock` 流程声明与安装。
-- SDK 自动绑定 `127.0.0.1:0` 空闲端口，在外层包裹 `TokenAuthAsgiMiddleware`（常量时间校验 `X-Neko-Plugin-Token` 后，按 ASGI 2.3 / `uvicorn --root-path` 规范原子恢复 `Host`/`scheme` 与 `root_path = "/plugin/{plugin_id}/service"` + `scope["path"]`/`raw_path` 前缀，使路由匹配、`request.url`、`url_for()`、`redirect_slashes` 与 `/docs` 全部对齐公开 URL），在 `startup` 阶段等待监听与 lifespan 就绪后通过 `STARTUP_RESULT` 回传 `service_port`；退出阶段优先停止 ASGI 服务（限时 `1.2s`）再执行后续清理。
+- SDK 自动绑定 `127.0.0.1:0` 空闲端口，在外层包裹 `TokenAuthAsgiMiddleware`（常量时间校验 `X-Neko-Plugin-Token` 后，按 ASGI 2.3 / `uvicorn --root-path` 规范原子恢复 `Host`/`scheme` 与 `root_path = "/plugin/{plugin_id}/service"` + `scope["path"]`/`raw_path` 前缀，使路由匹配、`request.url`、`url_for()`、`redirect_slashes` 与 `/docs` 全部对齐公开 URL；手写裸 ASGI 函数若不经 Starlette/FastAPI 路由器，需先从 `scope["path"]` 剥离 `scope["root_path"]` 再匹配内部路径），在 `startup` 阶段等待监听与 lifespan 就绪后通过 `STARTUP_RESULT` 回传 `service_port`；退出阶段优先停止 ASGI 服务（限时 `1.2s`）再执行后续清理。
 
 ### 4.2 逃生口：`self.service`
 
@@ -141,7 +141,7 @@ class MyPlugin(NekoPluginBase):
    - **请求侧剥离**：RFC 9110 hop-by-hop 头、`Host`、`Accept-Encoding`（环回明文免除二次解压错位）、以及宿主/外置网关凭据头（`Cookie`、`Authorization`、`X-CSRF-Token`、`Forwarded`、`X-Real-IP`、`X-Forwarded-*`、`X-Neko-Plugin-Token`）。同时注入内层 `X-Neko-Plugin-Token` 与 `X-Forwarded-Proto/Host/Prefix`。
    - **响应侧剥离**：hop-by-hop 头与 `Set-Cookie`（防止覆盖同源宿主 Cookie）；补 `X-Content-Type-Options: nosniff`。
 3. **重定向 `Location` 重写**：
-   - 将指向 `http://127.0.0.1:<port>`、`https://localhost:<port>`、`//127.0.0.1:<port>` 等本地上游地址及未带插件命名空间前缀的相对重定向（含仅 `#fragment` 保留原 query）映射为 `/plugin/{plugin_id}/service...`；对已显式指向 `/plugin/{plugin_id}/...`（如 `/service/` 或 `/ui/`）的站内路径免除重复加前缀，**外部重定向（如 OAuth 登录跳转）原样透传**。前端辅助脚本 `/plugin-ui-sdk/service.js` 保持透明 `RequestInit` 包装，仅在同源写请求上附加 `X-CSRF-Token`，不篡改调用方的 `mode` / `redirect` 选项。
+   - 将指向 `http://127.0.0.1:<port>`、`https://localhost:<port>`、`//127.0.0.1:<port>` 等本地上游地址及未带插件公开表面前缀的相对重定向（含仅 `#fragment` 保留原 query）映射为 `/plugin/{plugin_id}/service...`；仅对已显式指向 `/plugin/{plugin_id}/service` 或 `/plugin/{plugin_id}/ui` 子树的站内路径免除重复加前缀（不豁免 `/stop` 等宿主管理路由），**外部重定向（如 OAuth 登录跳转）原样透传**。前端辅助脚本 `/plugin-ui-sdk/service.js` 在同源写请求未显式指定 `mode`（且未设 `redirect: 'manual' | 'error'`）时默认采用 `mode: 'same-origin'` 防止开放重定向外泄 `X-CSRF-Token`，同时完整保留调用方显式传入的 `mode` / `redirect` 选项。
 4. **内层实例隔离**：
    - 每次启动签发 32 字节随机 `service_token`；子进程 `@service.asgi()` 默认校验 `X-Neko-Plugin-Token`，未携带或错误一律 `403` / WS `4403`，避免同机其他页面/进程绕过宿主直连内部端口。
 

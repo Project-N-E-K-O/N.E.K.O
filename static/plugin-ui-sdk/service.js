@@ -152,18 +152,27 @@
       }
     }
 
+    var callerSpecifiedMode = Boolean(
+      (init && init.mode) ||
+      (target.isRequest && input.mode && input.mode !== 'cors')
+    );
+    var defaultSameOriginMode = !callerSpecifiedMode && (!options.redirect || options.redirect === 'follow');
+
     var token = await fetchCsrfToken(false);
     var headers = new Headers(options.headers || (target.isRequest ? input.headers : undefined));
     if (token) {
-      // Design decision: keep NekoPluginService.fetch as a transparent RequestInit
-      // wrapper (never clobber caller `options.mode` or `options.redirect`).
-      // 1. Browser Fetch (WHATWG Fetch §4.4) already enforces a CORS preflight before
-      //    any cross-origin redirect can carry the non-safelisted `X-CSRF-Token` header,
-      //    and same-origin scripts already have direct access to `getCsrfToken()`.
-      // 2. Forcing `mode = 'same-origin'` breaks legitimate external redirects (e.g.
-      //    OAuth flows documented in plugin-service-proxy.md §6.1) and overrides
-      //    explicit caller options such as `redirect: 'manual'`.
+      // Design decision:
+      // 1. When the caller did not specify `mode` (and did not opt into `manual` /
+      //    `error` redirect handling), default `options.mode = 'same-origin'` so a
+      //    307/308 open redirect cannot forward `X-CSRF-Token` to an external origin
+      //    that approves the target-answered CORS preflight.
+      // 2. When the caller explicitly provides `mode` (e.g. `mode: 'cors'`) or
+      //    `redirect: 'manual'` (e.g. inspecting external OAuth redirects documented
+      //    in plugin-service-proxy.md §6.1), preserve the caller's RequestInit as-is.
       headers.set('X-CSRF-Token', token);
+      if (defaultSameOriginMode) {
+        options.mode = 'same-origin';
+      }
     }
     options.headers = headers;
 
@@ -177,6 +186,9 @@
       var retryOptions = Object.assign({}, options, { headers: retryHeaders });
       if (refreshed) {
         retryHeaders.set('X-CSRF-Token', refreshed);
+        if (defaultSameOriginMode) {
+          retryOptions.mode = 'same-origin';
+        }
       } else {
         retryHeaders.delete('X-CSRF-Token');
       }

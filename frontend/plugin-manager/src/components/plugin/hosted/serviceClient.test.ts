@@ -72,7 +72,8 @@ describe('static/plugin-ui-sdk/service.js', () => {
     await NekoPluginService.fetch('/plugin/demo/service/items', { method: 'OPTIONS' })
     expect(calls.every((c) => c.csrfHeader === null && c.mode === undefined)).toBe(true)
 
-    // Mutating same-origin requests fetch csrf_token and attach X-CSRF-Token without clobbering RequestInit
+    // Mutating same-origin requests fetch csrf_token, default mode='same-origin' when omitted,
+    // and preserve explicit caller RequestInit (`mode` / `redirect`) when provided.
     await NekoPluginService.fetch('/plugin/demo/service/items', { method: 'POST', body: '{}' })
     await NekoPluginService.fetch('http://127.0.0.1:48911/plugin/demo/service/items/1', {
       method: 'PATCH',
@@ -80,15 +81,23 @@ describe('static/plugin-ui-sdk/service.js', () => {
       mode: 'cors',
       redirect: 'manual',
     })
+    await NekoPluginService.fetch('http://127.0.0.1:48911/plugin/demo/service/oauth/start', {
+      method: 'DELETE',
+      redirect: 'manual',
+    })
     expect(calls.filter((c) => c.url === 'http://127.0.0.1:48911/security/csrf-token')).toHaveLength(1)
     const postCall = calls.find((c) => c.method === 'POST')
     expect(postCall?.csrfHeader).toBe('tok-from-host')
-    expect(postCall?.mode).toBeUndefined()
+    expect(postCall?.mode).toBe('same-origin')
     expect(postCall?.url).toBe('http://127.0.0.1:48911/plugin/demo/service/items')
     const patchCall = calls.find((c) => c.method === 'PATCH')
     expect(patchCall?.csrfHeader).toBe('tok-from-host')
     expect(patchCall?.mode).toBe('cors')
     expect(patchCall?.redirect).toBe('manual')
+    const deleteManualRedirectCall = calls.find((c) => c.method === 'DELETE')
+    expect(deleteManualRedirectCall?.csrfHeader).toBe('tok-from-host')
+    expect(deleteManualRedirectCall?.mode).toBeUndefined()
+    expect(deleteManualRedirectCall?.redirect).toBe('manual')
 
     // Cross-origin POST must NEVER receive host CSRF token
     await NekoPluginService.fetch('https://evil.example/collect', { method: 'POST', body: '{}' })

@@ -1109,6 +1109,10 @@ class PluginCommunicationResourceManager:
                 self._last_service_port_update_token = token
                 self.logger.info("Bound local service port {} for plugin {}", port, plugin_id)
             elif plugin_service_registry.is_current_token(plugin_id, token):
+                # SDK `bind_port()` stops any previous managed server before emitting IPC;
+                # clear the stale port binding so requests do not hit a released loopback port.
+                if plugin_service_registry.unbind_port(plugin_id, token):
+                    self._last_service_port_update_token = token
                 self.logger.warning(
                     "Rejected SERVICE_PORT_UPDATE for plugin {} on reserved host port {}",
                     plugin_id,
