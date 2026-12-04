@@ -371,7 +371,7 @@ def test_marking_opened_waits_for_a_maintenance_decision_in_progress(tmp_path):
     library = Library(tmp_path / "data")
     key = add(library, tmp_path, JOB_A, "a", imported=NOW)
     done = threading.Event()
-    with library_module._store_lock:
+    with library_module._open_lock:
         worker = threading.Thread(target=lambda: (library.mark_opened(*key), done.set()))
         worker.start()
         assert not done.wait(0.3)
@@ -565,7 +565,7 @@ def test_stop_ends_a_wait_for_the_in_process_lock(tmp_path):
     held = threading.Event()
 
     def hold():
-        # As mark_opened does while SQLite waits for its write lock.
+        # As an import in this process does while it hashes and copies a large video.
         with library_module._store_lock:
             held.set()
             release.wait(30)
@@ -595,3 +595,30 @@ def test_a_run_stopped_before_the_locks_does_no_work(tmp_path):
     report = library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1), stop=stop)
     assert report == {"skipped": "stopped"}
     assert objects_of(library, key)["video.mp4"].exists()
+
+
+def test_marking_opened_does_not_wait_for_an_import(tmp_path):
+    library = Library(tmp_path / "data")
+    key = add(library, tmp_path, JOB_A, "a", imported=NOW)
+    done = threading.Event()
+    with library_module._store_lock:  # Held by an import in this process.
+        worker = threading.Thread(target=lambda: (library.mark_opened(*key), done.set()))
+        worker.start()
+        assert done.wait(5)
+    worker.join()
+    with library.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM opened").fetchone()[0] == 1
+
+
+def test_the_eviction_decision_holds_the_opened_record_lock(tmp_path):
+    library = Library(tmp_path / "data")
+    add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
+    result = []
+    with library_module._open_lock:
+        worker = threading.Thread(target=lambda: result.append(library.maintain(
+            NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1))))
+        worker.start()
+        worker.join(0.5)
+        assert worker.is_alive() and result == []  # Waits to read the opened records.
+    worker.join(5)
+    assert result and result[0]["evicted"] == 1

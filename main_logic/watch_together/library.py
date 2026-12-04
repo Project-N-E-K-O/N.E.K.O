@@ -69,9 +69,11 @@ def _utc(value):
 
 
 _library_lock = Lock()
-# See _exclusive. Library.mark_opened takes only this one, so a scene load never
-# waits on another process, only on a store or maintenance run in this one.
+# See _exclusive.
 _store_lock = Lock()
+# Library.mark_opened against the eviction decision in maintenance (see _maintain):
+# a scene load waits for that short step, never for imports or deletions.
+_open_lock = Lock()
 # Whether this thread holds the library: a nested _exclusive would wait on itself.
 _holder = local()
 # Once the file lock is held, the in-process lock gets at least this long, so a
@@ -778,11 +780,12 @@ class Library:
     def mark_opened(self, job: str, version: str) -> None:
         """Record that the scene loaded this version; maintenance spares it for a while.
 
-        Stored, so a restart keeps it. Waits for a maintenance run in progress in
-        this process: either that run sees this record or it has already finished.
+        Stored, so a restart keeps it. Waits only for a maintenance run's eviction
+        decision in this process: either that run sees this record, or it has
+        already decided, and a version it did not evict keeps its media.
         """
         now = datetime.now(timezone.utc).isoformat()
-        with _store_lock:
+        with _open_lock:
             with self.connect() as db:
                 db.execute("INSERT INTO opened(job, version, opened_at) SELECT ?, ?, ? WHERE EXISTS ("
                            "SELECT 1 FROM versions WHERE job=? AND version=?) "
@@ -827,80 +830,84 @@ class Library:
             return {"skipped": "stopped" if stop is not None and stop.is_set() else "busy"}
 
     def _maintain(self, now, *, retention, capacity, recent, opened_within, stop) -> dict:
-        with self.connect() as db:
-            db.execute("DELETE FROM opened WHERE opened_at < ?", ((now - opened_within).isoformat(),))
-            protected = {(row["job"], row["version"]) for row in db.execute("SELECT job, version FROM opened")}
-            rows = list(db.execute(
-                "SELECT v.rowid AS position, v.job, v.version, v.manifest, v.imported_at, "
-                "(SELECT MAX(w.last_watched) FROM watches w WHERE w.job=v.job AND w.version=v.version) AS played, "
-                "EXISTS(SELECT 1 FROM evictions e WHERE e.job=v.job AND e.version=v.version) AS evicted "
-                "FROM versions v"))
-            kept = {row["sha256"] for row in db.execute("SELECT sha256 FROM audio_assets")}
-        on_disk = {}
-        with os.scandir(self.objects) as entries:
-            for entry in entries:
-                try:
-                    if entry.is_file(follow_symlinks=False):
-                        stat = entry.stat(follow_symlinks=False)
-                        on_disk[entry.name] = (stat.st_size, stat.st_mtime)
-                except OSError:
-                    continue
-        named = set(kept)
-        references = Counter()
-        live = []
-        for row in rows:
-            try:
-                manifest = json.loads(row["manifest"])
-            except ValueError:
-                manifest = {}
-            if not isinstance(manifest, dict):
-                manifest = {}
-            media = []
-            for name, entry in manifest.items():
-                sha = entry.get("sha256") if isinstance(entry, dict) else None
-                if not isinstance(sha, str):
-                    continue
-                named.add(sha)
-                if is_disposable(str(name)):
-                    continue
-                if _kept_after_eviction(str(name)):
-                    kept.add(sha)
-                elif not row["evicted"]:
-                    media.append(sha)
-            if not row["evicted"]:
-                references.update(media)
-                live.append({"key": (row["job"], row["version"]), "position": row["position"],
-                             "media": media, "used": self._last_use(row, manifest)})
-        # Kept files and audio assets stay whatever is evicted, so only media counts
-        # toward the cap; otherwise a large unfreeable part would evict every video.
-        media_bytes = sum(on_disk.get(sha, (0, 0))[0] for sha in references if sha not in kept)
-        kept_bytes = sum(on_disk.get(sha, (0, 0))[0] for sha in kept)
-
-        def release(item):
-            nonlocal media_bytes
-            for sha in item["media"]:
-                references[sha] -= 1
-                if references[sha] == 0:
-                    del references[sha]
-                    if sha not in kept:
-                        media_bytes -= on_disk.get(sha, (0, 0))[0]
-
-        evictions = []
-        candidates = sorted((item for item in live if item["key"] not in protected),
-                            key=lambda item: (item["used"], item["position"]))
-        for item in candidates:
-            if item["used"] < now - retention:
-                reason = "unused"
-            elif media_bytes > capacity and item["used"] < now - recent:
-                reason = "capacity"
-            else:
-                continue
-            release(item)
-            evictions.append((*item["key"], now.isoformat(), reason))
-        if evictions:
+        # Opened records must not change between being read here and the evictions
+        # being committed; mark_opened waits for this step only, never for imports
+        # or for the deletions below.
+        with _open_lock:
             with self.connect() as db:
-                db.executemany("INSERT OR IGNORE INTO evictions(job, version, evicted_at, reason) "
-                               "VALUES (?, ?, ?, ?)", evictions)
+                db.execute("DELETE FROM opened WHERE opened_at < ?", ((now - opened_within).isoformat(),))
+                protected = {(row["job"], row["version"]) for row in db.execute("SELECT job, version FROM opened")}
+                rows = list(db.execute(
+                    "SELECT v.rowid AS position, v.job, v.version, v.manifest, v.imported_at, "
+                    "(SELECT MAX(w.last_watched) FROM watches w WHERE w.job=v.job AND w.version=v.version) AS played, "
+                    "EXISTS(SELECT 1 FROM evictions e WHERE e.job=v.job AND e.version=v.version) AS evicted "
+                    "FROM versions v"))
+                kept = {row["sha256"] for row in db.execute("SELECT sha256 FROM audio_assets")}
+            on_disk = {}
+            with os.scandir(self.objects) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            stat = entry.stat(follow_symlinks=False)
+                            on_disk[entry.name] = (stat.st_size, stat.st_mtime)
+                    except OSError:
+                        continue
+            named = set(kept)
+            references = Counter()
+            live = []
+            for row in rows:
+                try:
+                    manifest = json.loads(row["manifest"])
+                except ValueError:
+                    manifest = {}
+                if not isinstance(manifest, dict):
+                    manifest = {}
+                media = []
+                for name, entry in manifest.items():
+                    sha = entry.get("sha256") if isinstance(entry, dict) else None
+                    if not isinstance(sha, str):
+                        continue
+                    named.add(sha)
+                    if is_disposable(str(name)):
+                        continue
+                    if _kept_after_eviction(str(name)):
+                        kept.add(sha)
+                    elif not row["evicted"]:
+                        media.append(sha)
+                if not row["evicted"]:
+                    references.update(media)
+                    live.append({"key": (row["job"], row["version"]), "position": row["position"],
+                                 "media": media, "used": self._last_use(row, manifest)})
+            # Kept files and audio assets stay whatever is evicted, so only media counts
+            # toward the cap; otherwise a large unfreeable part would evict every video.
+            media_bytes = sum(on_disk.get(sha, (0, 0))[0] for sha in references if sha not in kept)
+            kept_bytes = sum(on_disk.get(sha, (0, 0))[0] for sha in kept)
+
+            def release(item):
+                nonlocal media_bytes
+                for sha in item["media"]:
+                    references[sha] -= 1
+                    if references[sha] == 0:
+                        del references[sha]
+                        if sha not in kept:
+                            media_bytes -= on_disk.get(sha, (0, 0))[0]
+
+            evictions = []
+            candidates = sorted((item for item in live if item["key"] not in protected),
+                                key=lambda item: (item["used"], item["position"]))
+            for item in candidates:
+                if item["used"] < now - retention:
+                    reason = "unused"
+                elif media_bytes > capacity and item["used"] < now - recent:
+                    reason = "capacity"
+                else:
+                    continue
+                release(item)
+                evictions.append((*item["key"], now.isoformat(), reason))
+            if evictions:
+                with self.connect() as db:
+                    db.executemany("INSERT OR IGNORE INTO evictions(job, version, evicted_at, reason) "
+                                   "VALUES (?, ?, ?, ?)", evictions)
         needed = kept | set(references)
         removed = freed = 0
         for name, (size, modified) in on_disk.items():
