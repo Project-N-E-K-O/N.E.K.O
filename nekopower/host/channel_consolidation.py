@@ -520,12 +520,41 @@ class ChannelConsolidator:
         )
         max_owner_msgs = max_extract_batches * _OWNER_EXTRACT_BATCH_SIZE
 
+        def _parse_pending_memo_end_id(memo_key: str) -> int:
+            if not memo_key:
+                return 0
+            slug_hash = hashlib.sha256(channel_slug.encode("utf-8")).hexdigest()[:12]
+            prefix = f"owner-dm-memo:{slug_hash}-"
+            if not memo_key.startswith(prefix):
+                return 0
+            suffix = memo_key[len(prefix):]
+            return int(suffix) if suffix.isdigit() else 0
+
+        pinned_end_id = 0
+        if is_verified_owner_dm:
+            pending_end_id = (
+                _parse_pending_memo_end_id(pending_memo_key)
+                if pending_memo_key and pending_memo_text
+                else 0
+            )
+            if pending_end_id > cursor_id:
+                pinned_end_id = pending_end_id
+            elif memo_done_id > cursor_id:
+                pinned_end_id = memo_done_id
+            if pinned_end_id > cursor_id and not any(int(r["id"]) <= pinned_end_id for r in raw_rows):
+                pinned_end_id = 0
+
         def _pack_window() -> tuple[list[dict[str, Any]], list[str], list[tuple[int, str]], int]:
             selected_rows: list[dict[str, Any]] = []
             formatted_lines: list[str] = []
             owner_msgs: list[tuple[int, str]] = []
             used_tokens = 0
             for row in raw_rows:
+                if pinned_end_id > cursor_id and int(row["id"]) > pinned_end_id:
+                    # Keep retry window endpoint pinned to the persisted pending/completed
+                    # memo boundary so newly arrived messages cannot alter ``idem_key`` and
+                    # trigger overlapping duplicate memo writes.
+                    break
                 row_text = str(row.get("text") or "").strip()
                 if not row_text:
                     selected_rows.append(row)
@@ -1015,6 +1044,8 @@ class ChannelConsolidator:
                         last_message_id = MAX(channel_consolidation_cursors.last_message_id, excluded.last_message_id),
                         memo_message_id = MAX(channel_consolidation_cursors.memo_message_id, excluded.memo_message_id),
                         extracted_message_id = MAX(channel_consolidation_cursors.extracted_message_id, excluded.extracted_message_id),
+                        pending_memo_key = '',
+                        pending_memo_text = '',
                         last_consolidated_at = excluded.last_consolidated_at,
                         last_attempt_at = excluded.last_attempt_at,
                         consecutive_failures = 0,

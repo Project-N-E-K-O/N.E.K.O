@@ -3718,7 +3718,7 @@ async def test_round11_codex_and_coderabbit_fixes(
 
         async def _fail_mark_write(fn: Any) -> Any:
             nonlocal mark_fail_attempts
-            if getattr(fn, "__name__", "") == "work" and "dispatch_pending = 0" in (fn.__code__.co_consts[1] if len(fn.__code__.co_consts) > 1 and isinstance(fn.__code__.co_consts[1], str) else ""):
+            if getattr(fn, "__qualname__", "").endswith("_mark_batch_dispatched.<locals>.work"):
                 mark_fail_attempts += 1
                 if mark_fail_attempts <= 3:
                     raise RuntimeError("sqlite_locked_on_mark")

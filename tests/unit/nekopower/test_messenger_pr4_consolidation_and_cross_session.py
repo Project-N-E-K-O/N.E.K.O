@@ -1234,3 +1234,509 @@ async def test_deliver_session_note_preserves_policy_and_ask_main_governed(tmp_p
         assert silent_msgs == []
     finally:
         await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_unbind_rotates_dm_session_and_preserves_owner_private_provenance(tmp_path: Path):
+    """Owner-private DM provenance persists across turns and forces session rotation on unbind."""
+    from nekopower.host.channel import DialogueTurnResult
+    from nekopower.host.memory_bridge import (
+        CONTEXT_TIER_PRIVATE,
+        MemoryAccessPolicy,
+        SCOPE_SCOPED,
+        merge_policy_high_water,
+        policy_tightened,
+    )
+
+    clock = FakeClock()
+    paths = HostPaths(tmp_path)
+    ledger = Ledger(paths.ledger_db, clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge(owner_accounts={"qq:owner1"})
+    try:
+        # 1. Policy-level contract: downgrade from owner_private_access / provenance tightens policy.
+        p_owner = MemoryAccessPolicy(
+            scope=SCOPE_SCOPED,
+            context_tier=CONTEXT_TIER_PRIVATE,
+            owner_private_access=True,
+            owner_private_provenance=True,
+        ).normalized()
+        p_owner_next = MemoryAccessPolicy(
+            scope=SCOPE_SCOPED,
+            context_tier=CONTEXT_TIER_PRIVATE,
+            owner_private_access=True,
+            owner_private_provenance=False,
+        ).normalized()
+        p_unbound = MemoryAccessPolicy(
+            scope=SCOPE_SCOPED,
+            context_tier=CONTEXT_TIER_PRIVATE,
+            owner_private_access=False,
+        ).normalized()
+        assert not policy_tightened(p_owner, p_owner_next)
+        merged = merge_policy_high_water(p_owner, p_owner_next)
+        assert merged.owner_private_access is True
+        assert merged.owner_private_provenance is True
+        assert policy_tightened(merged, p_unbound) is True
+
+        # 2. End-to-end ExternalChannelAdapter flow with explicit DM authorization.
+        bound_sessions: list[str] = []
+        turn_plan: list[dict] = []
+
+        class RotatingFakeChannels:
+            async def run_dialogue_turn(
+                self,
+                *,
+                lanlan_name: str,
+                prompt_text: str = "",
+                prompt_builder=None,
+                session_key: str = "main",
+                channel_kind: str = "main",
+                memory_scope: str = SCOPE_SCOPED,
+                subjects=(),
+                boundary_subjects=None,
+                expand_cross_group: bool = False,
+                owner_private_access: bool = False,
+                context_tier: str = CONTEXT_TIER_PRIVATE,
+                extra_tools=None,
+                **_kwargs,
+            ) -> DialogueTurnResult:
+                curr_policy = MemoryAccessPolicy(
+                    scope=memory_scope,
+                    subjects=tuple(subjects),
+                    boundary_subjects=tuple(boundary_subjects) if boundary_subjects is not None else None,
+                    expand_cross_group=expand_cross_group,
+                    owner_private_access=owner_private_access,
+                    context_tier=context_tier,
+                ).normalized()
+                existing = await ledger.get_channel_binding(lanlan_name, channel_kind, session_key)
+                rotate = False
+                stored = curr_policy
+                if existing is not None:
+                    prev_policy = MemoryAccessPolicy.from_dict(existing.memory_policy())
+                    if policy_tightened(prev_policy, curr_policy):
+                        rotate = True
+                    else:
+                        stored = merge_policy_high_water(prev_policy, curr_policy)
+                _b, sess, created = await ledger.bind_channel_session(
+                    lanlan_name,
+                    channel_kind,
+                    session_key,
+                    runtime_set="builtin",
+                    memory_policy_json=json.dumps(stored.to_dict(), ensure_ascii=False),
+                    rotate=rotate,
+                )
+                bound_sessions.append(sess.id)
+                if prompt_builder is not None:
+                    await prompt_builder(sess.id, bool(rotate or created))
+                spec = turn_plan.pop(0)
+                tools_called: list[str] = []
+                if spec.get("call_ask_main"):
+                    await extra_tools["ask_main_session"][1]({"question": "What is my private note?"})
+                    tools_called.append("ask_main_session")
+                if spec.get("unbind_before_return"):
+                    bridge.owner_accounts.clear()
+                return DialogueTurnResult(
+                    ok=True,
+                    fallback=False,
+                    text=spec["reply"],
+                    tool_used=bool(tools_called),
+                    tools_called=tuple(tools_called),
+                    session_id=sess.id,
+                )
+
+        adapter = ExternalChannelAdapter(
+            ledger=ledger,
+            paths=paths,
+            channels=RotatingFakeChannels(),
+            memory_bridge=bridge,
+            clock=clock,
+        )
+        await adapter.bind_plugin_platform("qq_plugin", "qq")
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="owner1",
+            chat_type="dm",
+            authorized=True,
+            lanlan_name="小满",
+        )
+        dm_slug = "xiaoman__ext_qq_dm__owner1"
+
+        # Turn 1 (T1): calls ask_main_session -> persists provenance & sets owner_only=True.
+        m1 = await _seed_msg(
+            ledger,
+            slug=dm_slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="owner1",
+            text="Check main session",
+            created_at=clock.now - 30,
+        )
+        turn_plan.append({"call_ask_main": True, "reply": "Main says: secret alpha"})
+        await adapter.process_batch(
+            [
+                {
+                    "id": m1,
+                    "event_id": f"M{m1}",
+                    "channel_slug": dm_slug,
+                    "channel_kind": "ext_qq_dm",
+                    "session_key": "owner1",
+                    "plugin_id": "qq_plugin",
+                    "platform": "qq",
+                    "chat_type": "dm",
+                    "external_chat_id": "owner1",
+                    "external_message_id": "e1",
+                    "sender_id": "owner1",
+                    "sender_name": "Owner",
+                    "text": "Check main session",
+                    "lanlan_name": "小满",
+                }
+            ]
+        )
+        b_after_t1 = await ledger.get_channel_binding("小满", "ext_qq_dm", "owner1")
+        assert b_after_t1 is not None
+        assert b_after_t1.memory_policy().get("owner_private_provenance") is True
+        outbox_t1 = await ledger.run(
+            lambda conn: conn.execute("SELECT payload_json FROM channel_outbox ORDER BY id ASC").fetchall()
+        )
+        assert len(outbox_t1) == 1
+        assert json.loads(outbox_t1[0]["payload_json"]).get("owner_only") is True
+
+        # Turn 2 (T1 at start, NO ask_main_session call, owner unbound mid-turn):
+        # persisted provenance STILL enforces owner_only=True so delivery is blocked!
+        m2 = await _seed_msg(
+            ledger,
+            slug=dm_slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="owner1",
+            text="Repeat that secret",
+            created_at=clock.now - 20,
+        )
+        turn_plan.append({"call_ask_main": False, "unbind_before_return": True, "reply": "Repeated secret alpha"})
+        await adapter.process_batch(
+            [
+                {
+                    "id": m2,
+                    "event_id": f"M{m2}",
+                    "channel_slug": dm_slug,
+                    "channel_kind": "ext_qq_dm",
+                    "session_key": "owner1",
+                    "plugin_id": "qq_plugin",
+                    "platform": "qq",
+                    "chat_type": "dm",
+                    "external_chat_id": "owner1",
+                    "external_message_id": "e2",
+                    "sender_id": "owner1",
+                    "sender_name": "Owner",
+                    "text": "Repeat that secret",
+                    "lanlan_name": "小满",
+                }
+            ]
+        )
+        outbox_t2 = await ledger.run(
+            lambda conn: conn.execute("SELECT payload_json FROM channel_outbox ORDER BY id ASC").fetchall()
+        )
+        assert len(outbox_t2) == 1  # Turn 2 reply refused by owner_only check after mid-turn unbind!
+        assert bound_sessions[1] == bound_sessions[0]
+
+        # Turn 3 (T2, owner remains unbound while DM stays explicitly authorized=True):
+        # policy_tightened MUST rotate to a brand-new clean session so Turn 1 transcript is isolated!
+        m3 = await _seed_msg(
+            ledger,
+            slug=dm_slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="owner1",
+            text="Hello as regular user",
+            created_at=clock.now - 10,
+        )
+        turn_plan.append({"call_ask_main": False, "reply": "Clean reply on fresh session"})
+        await adapter.process_batch(
+            [
+                {
+                    "id": m3,
+                    "event_id": f"M{m3}",
+                    "channel_slug": dm_slug,
+                    "channel_kind": "ext_qq_dm",
+                    "session_key": "owner1",
+                    "plugin_id": "qq_plugin",
+                    "platform": "qq",
+                    "chat_type": "dm",
+                    "external_chat_id": "owner1",
+                    "external_message_id": "e3",
+                    "sender_id": "owner1",
+                    "sender_name": "FormerOwner",
+                    "text": "Hello as regular user",
+                    "lanlan_name": "小满",
+                }
+            ]
+        )
+        assert bound_sessions[2] != bound_sessions[0]
+        b_after_t3 = await ledger.get_channel_binding("小满", "ext_qq_dm", "owner1")
+        assert b_after_t3 is not None and b_after_t3.session_id == bound_sessions[2]
+        assert not b_after_t3.memory_policy().get("owner_private_access")
+        assert not b_after_t3.memory_policy().get("owner_private_provenance")
+        outbox_t3 = await ledger.run(
+            lambda conn: conn.execute("SELECT payload_json FROM channel_outbox ORDER BY id ASC").fetchall()
+        )
+        assert len(outbox_t3) == 2
+        assert json.loads(outbox_t3[1]["payload_json"]).get("owner_only") is None
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_ask_participant_dm_rejects_when_dm_disabled_mid_fork(tmp_path: Path):
+    """If an admin disables the target DM while ask_dialogue_via_fork is awaiting, discard its answer."""
+    from nekopower.host.memory_bridge import MemoryAccessPolicy, SCOPE_SCOPED
+
+    clock = FakeClock()
+    paths = HostPaths(tmp_path)
+    ledger = Ledger(paths.ledger_db, clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge()
+    try:
+        adapter_ref: dict[str, ExternalChannelAdapter] = {}
+
+        class RevokingForkChannels:
+            async def ask_dialogue_via_fork(self, target_session_id: str, question: str, **_kwargs):
+                await adapter_ref["adapter"].set_channel_policy(
+                    platform="qq",
+                    external_chat_id="alice",
+                    chat_type="dm",
+                    authorized=False,
+                    lanlan_name="小满",
+                )
+                return {"ok": True, "answer": "PRIVATE_DM_SECRET", "reason": ""}
+
+        adapter = ExternalChannelAdapter(
+            ledger=ledger,
+            paths=paths,
+            channels=RevokingForkChannels(),
+            memory_bridge=bridge,
+            clock=clock,
+        )
+        adapter_ref["adapter"] = adapter
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="alice",
+            chat_type="dm",
+            authorized=True,
+            lanlan_name="小满",
+        )
+        await ledger.bind_channel_session("小满", "ext_qq_dm", "alice", runtime_set="builtin")
+        group_slug = "xiaoman__ext_qq_group__g1"
+        m_consent = await _seed_msg(
+            ledger,
+            slug=group_slug,
+            platform="qq",
+            chat_id="g1",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="alice",
+            text="可以去看看我的私聊记录",
+            created_at=clock.now - 5,
+        )
+        group_tools = adapter._build_external_tools(
+            channel_slug=group_slug,
+            lanlan_name="小满",
+            platform="qq",
+            chat_type="group",
+            external_chat_id="g1",
+            peer_sender_id="alice",
+            batch_speakers=("alice",),
+            trust_tier="T2",
+            policy=MemoryAccessPolicy(scope=SCOPE_SCOPED),
+        )
+        res = await group_tools["ask_participant_dm"][1](
+            {"participant_id": "alice", "question": "What did Alice say?", "consent_msg_ref": f"M{m_consent}"}
+        )
+        assert "dm_channel_unauthorized" in res
+        assert "PRIVATE_DM_SECRET" not in res
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_consolidation_pending_memo_pins_original_window_when_new_messages_arrive(tmp_path: Path):
+    """Retries with a persisted pending_memo_key MUST pin the original window end ID before newer messages."""
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge(owner_accounts={"qq:owner1"})
+    try:
+        dm_slug = "xiaoman__ext_qq_dm__owner1"
+        m1 = await _seed_msg(
+            ledger,
+            slug=dm_slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="owner1",
+            text="Window 1 first message",
+            created_at=clock.now - 10 * 3600,
+        )
+        m2 = await _seed_msg(
+            ledger,
+            slug=dm_slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="owner1",
+            text="Window 1 second message",
+            created_at=clock.now - 9 * 3600,
+        )
+        call_n = 0
+
+        async def varying_llm(_sys: str, _usr: str) -> str:
+            nonlocal call_n
+            call_n += 1
+            return json.dumps(
+                {
+                    "title": f"Digest {call_n}",
+                    "summary": f"Summary {call_n}",
+                    "outcome": "",
+                    "owner_dm_memo": f"Generated memo version {call_n}",
+                    "for_owner": [],
+                }
+            )
+
+        consolidator = ChannelConsolidator(
+            ledger, bridge, enabled=lambda: True, llm_fn=varying_llm, clock=clock
+        )
+
+        # Attempt 1: memo write fails (simulating lost response after remote accepted idem_key).
+        orig_write_memo = bridge.write_owner_dm_memo
+
+        async def _fail_once(lanlan_name: str, *, idempotency_key: str, memo_text: str):
+            bridge.memo_calls.append(
+                {"lanlan_name": lanlan_name, "idempotency_key": idempotency_key, "memo_text": memo_text}
+            )
+            return {"ok": False, "error": "timeout_after_commit"}
+
+        bridge.write_owner_dm_memo = _fail_once  # type: ignore[method-assign]
+        r1 = await consolidator.consolidate_channel(dm_slug, now=clock.now)
+        assert r1["status"] == "memo_write_failed"
+        assert len(bridge.memo_calls) == 1
+        orig_key = bridge.memo_calls[0]["idempotency_key"]
+        orig_text = bridge.memo_calls[0]["memo_text"]
+        assert orig_key.endswith(f"-{m2}")
+
+        # New message m3 arrives BEFORE retry!
+        m3 = await _seed_msg(
+            ledger,
+            slug=dm_slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="owner1",
+            text="New message arriving before retry",
+            created_at=clock.now + 10,
+        )
+
+        # Attempt 2: MUST replay exact original key & memo_text for [m1, m2] and stop cursor at m2!
+        bridge.write_owner_dm_memo = orig_write_memo  # type: ignore[method-assign]
+        r2 = await consolidator.consolidate_channel(dm_slug, now=clock.now + 60)
+        assert r2["status"] == "consolidated"
+        assert r2["last_message_id"] == m2
+        assert len(bridge.memo_calls) == 2
+        assert bridge.memo_calls[1]["idempotency_key"] == orig_key
+        assert bridge.memo_calls[1]["memo_text"] == orig_text
+
+        # Attempt 3: now processes m3 cleanly in its own subsequent window!
+        r3 = await consolidator.consolidate_channel(dm_slug, now=clock.now + 120)
+        assert r3["status"] == "consolidated"
+        assert r3["last_message_id"] == m3
+        assert len(bridge.memo_calls) == 3
+        assert bridge.memo_calls[2]["idempotency_key"].endswith(f"-{m3}")
+        assert m1 < m2 < m3
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_note_delivery_does_not_redeliver_after_completion_failure(tmp_path: Path):
+    """If wakes_complete_dialogue fails after deliver succeeds, retries finish ledger state without re-delivering."""
+    import sqlite3
+    from nekopower.host.task_agents.messaging import MessagingMixin
+
+    clock = FakeClock()
+    paths = HostPaths(tmp_path)
+    ledger = Ledger(paths.ledger_db, clock=clock)
+    await ledger.open()
+    try:
+        from nekopower.host.ledger import MessageLimits
+
+        worker_sess = await ledger.create_session(name="worker-1", lanlan_name="小满", kind="single", runtime="builtin")
+        _b, dlg_sess, _ = await ledger.bind_channel_session("小满", "ext_qq_group", "g1", runtime_set="builtin")
+        msg, refusal, _wait = await ledger.message_add(
+            from_session=worker_sess.id,
+            from_commission=None,
+            to_session=dlg_sess.id,
+            body="Background build finished.",
+            depth=0,
+            notify_when_done=False,
+            notice_after=0.0,
+            limits=MessageLimits(target_interval=0.0, per_hour=100, queue_max=20, dedup_seconds=0.0),
+        )
+        assert msg is not None and not refusal
+        due_wakes = await ledger.wakes_due(due_by=clock.now + 1.0)
+        wake = next(w for w in due_wakes if w.message_id == msg.id)
+
+        deliver_calls: list[str] = []
+
+        class _Harness(MessagingMixin):
+            def __init__(self) -> None:
+                self._ledger = ledger
+                self._delivered_dialogue_wakes: dict[int, str] = {}
+
+            def _is_switched_on(self) -> bool:
+                return True
+
+            async def _framed_note(self, note, lanlan_name: str, *, answerable: bool = False) -> str:
+                return f"[note:{note.id}] {note.body}"
+
+            async def _deliver_dialogue_note(self, target, framed_body: str, notes) -> str:
+                deliver_calls.append(framed_body)
+                return "delivered"
+
+        harness = _Harness()
+        orig_complete = ledger.wakes_complete_dialogue
+
+        async def _fail_complete(wake_ids, *, session_id: str):
+            raise sqlite3.OperationalError("database is locked")
+
+        # First attempt: delivery succeeds, completion write fails -> held, wake recorded as delivered.
+        ledger.wakes_complete_dialogue = _fail_complete  # type: ignore[method-assign]
+        h1 = await harness._file_for_notes(dlg_sess, [wake], still_wanted=lambda: True)
+        assert h1.outcome == "held"
+        assert len(deliver_calls) == 1
+
+        # Second attempt: completion write recovers -> completes wake in ledger WITHOUT calling deliver again!
+        ledger.wakes_complete_dialogue = orig_complete  # type: ignore[method-assign]
+        h2 = await harness._file_for_notes(dlg_sess, [wake], still_wanted=lambda: True)
+        assert h2.outcome == "handed"
+        assert len(deliver_calls) == 1
+
+        row = await ledger.run(
+            lambda conn: conn.execute("SELECT status, taken_at FROM wake_requests WHERE id = ?", (wake.id,)).fetchone()
+        )
+        assert row is not None and row["status"] == "fired" and row["taken_at"] is not None
+    finally:
+        await ledger.close()

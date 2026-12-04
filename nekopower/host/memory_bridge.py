@@ -146,6 +146,8 @@ class MemoryAccessPolicy:
     context_tier: str = CONTEXT_TIER_SCREEN
     boundary_subjects: tuple[MemorySubjectSpec, ...] | None = None
     expand_cross_group: bool = False
+    owner_private_access: bool = False
+    owner_private_provenance: bool = False
 
     def normalized(self) -> MemoryAccessPolicy:
         """Return a sanitized copy with clamped token budget and validated scope/subjects/context_tier."""
@@ -171,6 +173,8 @@ class MemoryAccessPolicy:
             norm_boundary = tuple(b_deduped)
         max_tokens = max(64, min(int(self.max_tokens), DIALOGUE_MEMORY_RECALL_MAX_TOKENS))
         tier = self.context_tier if self.context_tier in ALLOWED_CONTEXT_TIERS else CONTEXT_TIER_PRIVATE
+        owner_priv_prov = bool(self.owner_private_provenance)
+        owner_priv_acc = bool(self.owner_private_access) or owner_priv_prov
         return MemoryAccessPolicy(
             scope=scope,
             subjects=tuple(deduped),
@@ -179,6 +183,8 @@ class MemoryAccessPolicy:
             context_tier=tier,
             boundary_subjects=norm_boundary,
             expand_cross_group=bool(self.expand_cross_group) if scope == SCOPE_SCOPED else False,
+            owner_private_access=owner_priv_acc,
+            owner_private_provenance=owner_priv_prov,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -195,6 +201,10 @@ class MemoryAccessPolicy:
             out["boundary_subjects"] = [item.to_dict() for item in norm.boundary_subjects]
         if norm.expand_cross_group:
             out["expand_cross_group"] = True
+        if norm.owner_private_access:
+            out["owner_private_access"] = True
+        if norm.owner_private_provenance:
+            out["owner_private_provenance"] = True
         return out
 
     @classmethod
@@ -235,6 +245,8 @@ class MemoryAccessPolicy:
             context_tier=tier,
             boundary_subjects=boundary_subjects,
             expand_cross_group=bool(data.get("expand_cross_group", False)),
+            owner_private_access=bool(data.get("owner_private_access", False)),
+            owner_private_provenance=bool(data.get("owner_private_provenance", False)),
         ).normalized()
 
 
@@ -242,6 +254,8 @@ def policy_tightened(previous: MemoryAccessPolicy, current: MemoryAccessPolicy) 
     """Return True when ``current`` restricts memory or ambient context relative to ``previous``."""
     prev = previous.normalized()
     curr = current.normalized()
+    if (prev.owner_private_access or prev.owner_private_provenance) and not curr.owner_private_access:
+        return True
     if _SCOPE_RANK[curr.scope] < _SCOPE_RANK[prev.scope]:
         return True
     if prev.scope == SCOPE_SCOPED and curr.scope == SCOPE_MAIN:
@@ -298,6 +312,8 @@ def merge_policy_high_water(previous: MemoryAccessPolicy, current: MemoryAccessP
         )
         if curr.scope == SCOPE_SCOPED
         else False,
+        owner_private_access=bool(prev.owner_private_access or curr.owner_private_access),
+        owner_private_provenance=bool(prev.owner_private_provenance or curr.owner_private_provenance),
     ).normalized()
 
 

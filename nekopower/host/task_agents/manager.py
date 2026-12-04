@@ -276,6 +276,7 @@ class TaskAgentManager(
         self._dialogue_active: set[str] = set()
         self._dialogue_budget: dict[str, dict[str, Any]] = {}
         self._closed_dialogue_sessions: dict[str, None] = {}
+        self._delivered_dialogue_wakes: dict[int, str] = {}
         self._on_dialogue_compacted: Callable[[str], Awaitable[Any]] | None = None
         # Session-level matched/chosen stray topic slugs (0 LLM carry-over across follow-ups).
         self._session_topics: dict[str, str] = {}

@@ -842,11 +842,58 @@ class MessagingMixin:
                 "its session's record was removed" if target.kind in _NOTE_TARGET_KINDS else "its session is a helper's"
             )
             await self._ledger.wakes_void(ids, reason)
+            delivered_cache: dict[int, str] | None = getattr(self, "_delivered_dialogue_wakes", None)
+            if delivered_cache:
+                for wid in ids:
+                    delivered_cache.pop(wid, None)
             return Handover("dropped")
 
         if target.kind == "dialogue":
             # Deliver cross-session notes to a 1:1 Messenger dialogue session via one bounded
             # silent turn (no coding commission created, no task HUD card).
+            delivered_wakes: dict[int, str] | None = getattr(self, "_delivered_dialogue_wakes", None)
+            if delivered_wakes is None:
+                delivered_wakes = {}
+                self._delivered_dialogue_wakes = delivered_wakes
+
+            async def _complete_dialogue_wakes(done_ids: list[int]) -> bool:
+                try:
+                    await self._ledger.wakes_complete_dialogue(done_ids, session_id=target.id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - hold and retry ledger completion without re-delivering
+                    logger.warning(
+                        "marking delivered dialogue note wakes complete for session %s failed",
+                        target.id,
+                        exc_info=True,
+                    )
+                    return False
+                for wid in done_ids:
+                    delivered_wakes.pop(wid, None)
+                return True
+
+            # Complete any wakes whose notes were already delivered in an earlier attempt
+            # where ``wakes_complete_dialogue`` failed or was cancelled — never re-deliver them.
+            already_delivered_ids = [
+                wake.id for wake in wakes if delivered_wakes.get(wake.id) == target.id
+            ]
+            if already_delivered_ids:
+                if not await _complete_dialogue_wakes(already_delivered_ids):
+                    return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            already_delivered_set = set(already_delivered_ids)
+            remaining_wakes = [wake for wake in wakes if wake.id not in already_delivered_set]
+            if not remaining_wakes:
+                return Handover("handed")
+            remaining_ids = [wake.id for wake in remaining_wakes]
+            remaining_notes = [
+                messages[wake.id]
+                for wake in remaining_wakes
+                if wake.id in messages and messages[wake.id].kind == "note"
+            ]
+            if not remaining_notes:
+                await self._ledger.wakes_void(remaining_ids, COMMISSION_OVER_REASON)
+                return Handover("dropped")
+
             deliver = getattr(self, "_deliver_dialogue_note", None)
             if not callable(deliver):
                 return Handover("held", WAKE_HELD_RETRY_SECONDS)
@@ -855,22 +902,27 @@ class MessagingMixin:
             if not self._is_switched_on():
                 return Handover("held", WAKE_HELD_RETRY_SECONDS)
             framed_parts: list[str] = []
-            for note in notes:
+            for note in remaining_notes:
                 framed_parts.append(await self._framed_note(note, target.lanlan_name, answerable=False))
             framed_body = "\n\n".join(part for part in framed_parts if part)
             try:
-                outcome = await deliver(target, framed_body, notes)
+                outcome = await deliver(target, framed_body, remaining_notes)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - hold and retry with backoff on transient dialogue delivery error
                 logger.warning("delivering cross-session note to dialogue session %s failed", target.id, exc_info=True)
                 outcome = "transient:exception"
             if outcome is True or outcome == "delivered":
-                await self._ledger.wakes_complete_dialogue(ids, session_id=target.id)
+                for wid in remaining_ids:
+                    delivered_wakes[wid] = target.id
+                while len(delivered_wakes) > 1024:
+                    delivered_wakes.pop(next(iter(delivered_wakes)), None)
+                if not await _complete_dialogue_wakes(remaining_ids):
+                    return Handover("held", WAKE_HELD_RETRY_SECONDS)
                 return Handover("handed")
             if isinstance(outcome, str) and outcome.startswith("permanent:"):
                 reason = outcome.partition(":")[2] or "dialogue_target_unavailable"
-                await self._ledger.wakes_void(ids, reason)
+                await self._ledger.wakes_void(remaining_ids, reason)
                 return Handover("dropped")
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
 

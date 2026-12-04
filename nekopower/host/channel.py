@@ -676,6 +676,8 @@ class ChannelService:
         subjects: Sequence[Any] = (),
         boundary_subjects: Sequence[Any] | None = None,
         expand_cross_group: bool = False,
+        owner_private_access: bool = False,
+        owner_private_provenance: bool = False,
         context_tier: str = CONTEXT_TIER_SCREEN,
         language: str | None = None,
         max_output_tokens: int = settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS,
@@ -738,6 +740,8 @@ class ChannelService:
             allow_propose=False,
             context_tier=str(context_tier or CONTEXT_TIER_SCREEN).strip(),
             expand_cross_group=bool(expand_cross_group),
+            owner_private_access=bool(owner_private_access),
+            owner_private_provenance=bool(owner_private_provenance),
         ).normalized()
         validated_images = validate_inbound_images(images)
 
@@ -1594,6 +1598,8 @@ class ChannelService:
             context_tier=policy.context_tier,
             boundary_subjects=policy.boundary_subjects,
             expand_cross_group=policy.expand_cross_group,
+            owner_private_access=policy.owner_private_access,
+            owner_private_provenance=policy.owner_private_provenance,
             max_output_tokens=300,
             max_requests=2,
             timeout_seconds=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
