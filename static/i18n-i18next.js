@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after taking over the screen-sharing suggestion toggle and merging main.
-    const LOCALE_VERSION = '2026-12-04-activity-context-prompt-takeover';
+    // Refresh caches after merging the screen-sharing suggestion toggle with main's Standard Compute provider names.
+    const LOCALE_VERSION = '2026-12-04-activity-context-prompt-standardcompute-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

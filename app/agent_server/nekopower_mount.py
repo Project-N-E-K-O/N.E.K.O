@@ -78,6 +78,8 @@ _HUD_STATUS = {
     "cancelled": "cancelled",
 }
 _HUD_ENDED = frozenset({"completed", "blocked", "failed", "cancelled"})
+# Ended, and not merely stuck: work taken up after one of these is other work.
+_HUD_OVER = frozenset({"completed", "failed", "cancelled"})
 HUD_ACTIVE = frozenset({"queued", "running", "waiting_user"})
 
 
@@ -272,6 +274,14 @@ class HudTasks:
                 task["has_artifacts"] = bool(previous["has_artifacts"])
             if "has_plan" in previous and not task.get("has_plan"):
                 task["has_plan"] = bool(previous["has_plan"])
+        # The latest milestone its task agent reported stands while the work goes on: also
+        # while it waits for the user, and kept while it is stuck (the card does not show it
+        # then) for when it is taken up again. A task that is over keeps none, so work taken
+        # up after it was over starts without one (``Ledger.latest_milestone`` reads it alike).
+        # Always said, if only as none: the page merges what it is sent into what it has, and
+        # a milestone left out would come back on the card of the work taken up again.
+        kept = previous.get("milestone") if previous is not None and task["status"] not in _HUD_OVER else None
+        task["milestone"] = kept or None
         self._tasks[task["id"]] = task
         if task["status"] in _HUD_ENDED:
             self._ended_at.setdefault(task["id"], self._clock())
@@ -333,6 +343,34 @@ class HudTasks:
         if task.get("doing", "") == text:
             return None
         task["doing"] = text
+        return task
+
+    def milestone(self, commission_id: str, milestone_text: str) -> Optional[Dict[str, Any]]:
+        """Note the latest milestone a task agent reported on a task under way; returns the task when changed."""
+        task = self._tasks.get(commission_id)
+        if task is None or task.get("status") in _HUD_ENDED:
+            return None
+        text = str(milestone_text or "").strip()
+        if not text or task.get("milestone", "") == text:
+            return None
+        task["milestone"] = text
+        return task
+
+    def restore_milestone(self, commission_id: str, milestone_text: str) -> Optional[Dict[str, Any]]:
+        """Put back the milestone the ledger has for a task under way that shows none; returns the task when changed.
+
+        Its card may have been rebuilt without the one it had: dropped from
+        this view after it was stuck a while (``_prune``), or read anew by a
+        process that came after (``ready_host``). One it shows already is
+        not touched: what was pushed since is as new as what the ledger says.
+        """
+        task = self._tasks.get(commission_id)
+        if task is None or task.get("status") in _HUD_ENDED or task.get("milestone"):
+            return None
+        text = str(milestone_text or "").strip()
+        if not text:
+            return None
+        task["milestone"] = text
         return task
 
     def progress(self, commission_id: str, update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -432,6 +470,9 @@ async def _send_updates() -> None:
                     if flags is not None:
                         task["has_artifacts"] = bool(flags.get("has_artifacts"))
                         task["has_plan"] = bool(flags.get("has_plan") or task.get("has_plan"))
+                    # A card rebuilt without the milestone it had (dropped from this view
+                    # while it was stuck, say): the ledger still has it.
+                    await _restore_milestone(task)
                     kept = hud._tasks.get(task["id"])
                     if kept is not None:
                         kept["familiar"] = task["familiar"]
@@ -490,6 +531,43 @@ async def _archive_flags_of(commission_id: str) -> Optional[Dict[str, bool]]:
     except Exception:
         logger.debug("[Agent] reading archive flags of task %s failed", commission_id, exc_info=True)
         return None
+
+
+async def _milestone_of(commission_id: str) -> str:
+    """Return the latest milestone the ledger has for a commission under way, cut for its card; empty for none or unreadable."""
+    host = peek_host()
+    if host is None:
+        return ""
+    reader = getattr(getattr(host, "ledger", None), "latest_milestone", None)
+    if not callable(reader):
+        return ""
+    try:
+        text = await reader(commission_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("[Agent] reading the milestone of task %s failed", commission_id, exc_info=True)
+        return ""
+    if not text:
+        return ""
+    from config.nekopower_settings import MILESTONE_MAX_TOKENS
+    from utils.tokenize import truncate_to_tokens
+
+    return truncate_to_tokens(" ".join(str(text).split()), MILESTONE_MAX_TOKENS)
+
+
+async def _restore_milestone(task: Dict[str, Any]) -> None:
+    """Fill in the milestone of a task under way whose card shows none, from the ledger; in place, and in this view."""
+    if task.get("status") in _HUD_ENDED or task.get("milestone"):
+        return
+    task_id = str(task.get("id") or "")
+    text = await _milestone_of(task_id)
+    if not text:
+        return
+    hud.restore_milestone(task_id, text)
+    kept = hud._tasks.get(task_id)
+    if kept is not None and kept.get("status") not in _HUD_ENDED and kept.get("milestone"):
+        task["milestone"] = kept["milestone"]
 
 
 async def _read_familiars_again() -> None:
@@ -558,6 +636,13 @@ def _on_progress(commission: Any, update: Dict[str, Any]) -> None:
 def _on_doing(commission_id: str, doing_text: str) -> None:
     """A running task agent switched tools: push the throttled ``doing`` line to the HUD."""
     task = hud.doing(commission_id, doing_text)
+    if task is not None:
+        _queue_update(task, doing_only=True)
+
+
+def _on_milestone(commission_id: str, milestone_text: str) -> None:
+    """A task agent reported a milestone and works on: the HUD card shows it under what it is doing."""
+    task = hud.milestone(commission_id, milestone_text)
     if task is not None:
         _queue_update(task, doing_only=True)
 
@@ -1352,6 +1437,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             on_progress=_on_progress,
             on_commission=_on_commission_change,
             on_doing=_on_doing,
+            on_milestone=_on_milestone,
             task_agent_meter=_count_task_agent_request,
             task_agent_token_meter=_record_task_agent_tokens,
             task_agent_quota_check=_check_task_agent_quota,
@@ -1454,6 +1540,9 @@ async def ready_host() -> Any:
                     # each. A reading that fails is none: it stops nothing here, and the task is
                     # read anew the next time this runs or the task changes.)
                     task["familiar"] = await _familiar_of(commission.id)
+                if task is not None and task.get("type") == "task_agent":
+                    # The milestone its task agent reported before this process came.
+                    await _restore_milestone(task)
             host.start()
             # The timer of a deferred result went with the process that set
             # it. Without this a page that only reads the tasks would show

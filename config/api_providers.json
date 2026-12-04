@@ -381,6 +381,19 @@
       "vision_model": "google/gemini-3.1-flash-lite",
       "agent_model": "google/gemini-3-flash-preview"
     },
+    "standardcompute": {
+      "key": "standardcompute",
+      "name": "Standard Compute",
+      "description": "模型路由网关，OpenAI 兼容接口，默认按偏好自动选择模型，国内版不支持",
+      "openrouter_url": "https://api.stdcmpt.com/v1",
+      "conversation_model": "StandardCompute",
+      "memory_model": "StandardCompute",
+      "recognition_model": "StandardCompute",
+      "decision_model": "StandardCompute",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "StandardCompute",
+      "agent_model": "StandardCompute"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni (TTS)",
@@ -462,6 +475,7 @@
     "requesty": "ASSIST_API_KEY_REQUESTY",
     "opper": "ASSIST_API_KEY_OPPER",
     "atlascloud": "ASSIST_API_KEY_ATLASCLOUD",
+    "standardcompute": "ASSIST_API_KEY_STANDARDCOMPUTE",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -551,6 +565,10 @@
     },
     "atlascloud": {
       "config_field": "assistApiKeyAtlascloud",
+      "restricted": true
+    },
+    "standardcompute": {
+      "config_field": "assistApiKeyStandardcompute",
       "restricted": true
     },
     "vllm_omni": {

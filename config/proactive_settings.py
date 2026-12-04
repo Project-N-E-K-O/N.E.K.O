@@ -128,10 +128,13 @@ PROACTIVE_SOURCE_FORGET_P = 0.05
 """Forget a source from decay history when p_skip falls below this threshold (naturally bounding file size).
 - With current parameters: forget music after ≈4.5d, web/image after ≈13d."""
 
-EMOTION_ANALYSIS_MAX_TOKENS = 64
+EMOTION_ANALYSIS_MAX_TOKENS = 256
 """Sentiment-analysis LLM max_completion_tokens.
 - Purpose: return sentiment labels, confidence, and optional emoji.
-- Upstream: LLM output (including possible Gemini markdown wrappers)."""
+- Upstream: LLM output (including possible Gemini markdown wrappers).
+- Room for models that always think: the cap covers reasoning + answer. At 64,
+  MiniMax-M3.1-Flash spent 63 tokens reasoning once in ten and returned no answer
+  (2026-12-04); the answer itself is about 20 tokens."""
 
 
 # Reuse the existing outward emotion decision; no additional inference.

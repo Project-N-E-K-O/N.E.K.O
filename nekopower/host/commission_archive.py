@@ -459,7 +459,7 @@ def build_commission_ref(
     return ref
 
 
-def extract_doing_step(commission: Any, calls: tuple[dict[str, Any], ...]) -> str:
+def extract_doing_step(commission: Any, calls: tuple[dict[str, Any], ...], *, for_a_model: bool = False) -> str:
     """Extract the current HUD ``doing`` line via ``board.doing_of`` without repeating title.
 
     Stays within ``BOARD_DOING_MAX_TOKENS`` (60 tokens) and removes the leading
@@ -470,7 +470,7 @@ def extract_doing_step(commission: Any, calls: tuple[dict[str, Any], ...]) -> st
 
     if commission is None:
         return ""
-    combined = doing_of(commission, calls)
+    combined = doing_of(commission, calls, for_a_model=for_a_model)
     if not combined:
         return ""
     title_prefix = _cut(getattr(commission, "title", "") or "", BOARD_DOING_PART_MAX_TOKENS)
