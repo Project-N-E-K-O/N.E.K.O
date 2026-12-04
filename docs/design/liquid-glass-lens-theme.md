@@ -1,6 +1,6 @@
 # Liquid Glass · Lens 主题包
 
-把 [design-systems](https://github.com/ruiqichenbiec/design-systems) 项目里「透镜 Lens」体系的液态玻璃配方，移植成 N.E.K.O 的 v2 主题包。源码在 [`assets/themes/liquid-glass-lens/`](/assets/themes/liquid-glass-lens/)，成品是 [`assets/themes/liquid-glass-lens.zip`](/assets/themes/liquid-glass-lens.zip)。
+把 [design-systems](https://github.com/ruiqichenbiec/design-systems) 项目里「透镜 Lens」体系的液态玻璃配方，移植成 N.E.K.O 的 v2 主题包。源码在 [`assets/themes/liquid-glass-lens/`](https://github.com/Project-N-E-K-O/N.E.K.O/tree/main/assets/themes/liquid-glass-lens)，成品是 [`assets/themes/liquid-glass-lens.zip`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/assets/themes/liquid-glass-lens.zip)。
 
 ![Light (day scene)](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/themes/liquid-glass-lens/docs/lens-light.png)
 
@@ -29,7 +29,7 @@ Lens 的 WebGL2 实折射渲染器**已整体移植**进 React 前端（见下�
 
 ## 两档效果
 
-主题包字段分成两档渲染（见 [theme-packages 文档](/docs/plugins/theme-packages.md)）：
+主题包字段分成两档渲染（见 [theme-packages 文档](/plugins/theme-packages)）：
 
 - **不勾选「高级玻璃效果」**：仍是一块磨砂厚玻璃——`chat.blur` 常驻 `blur(14px)`，镜深/边缘厚度/色散不受开关限制，只是动效层收起。
 - **勾选后**：折射 filter（blur+saturate+brightness+contrast）、面板/气泡独立模糊、对角扫掠、中心焦散、指针跟随高光、噪点、9s 呼吸辉光全部开启。
@@ -75,7 +75,7 @@ store.set_active_package(digest, effects_enabled=True)
 
 ## WebGL 实折射档
 
-Lens 的 WebGL2 玻璃引擎整体移植在 [`frontend/react-neko-chat/src/liquid-glass/`](/frontend/react-neko-chat/src/liquid-glass/)（6 个模块，约 1700 行）：
+Lens 的 WebGL2 玻璃引擎整体移植在 [`frontend/react-neko-chat/src/liquid-glass/`](https://github.com/Project-N-E-K-O/N.E.K.O/tree/main/frontend/react-neko-chat/src/liquid-glass)（6 个模块，约 1700 行）：
 
 | 模块 | 作用 |
 | --- | --- | 
