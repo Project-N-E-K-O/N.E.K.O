@@ -611,25 +611,26 @@ async def test_warm_pool_normalizes_default_falsy_cache_kwargs() -> None:
 
 
 def test_tool_registry_deterministic_sorted_order_across_reregistration() -> None:
-    """Tool specs stay byte-identical regardless of registration or unregister/reregister order."""
+    """Exported wire tool specs stay sorted regardless of registration order while names() preserves registration order."""
     reg = ToolRegistry()
     for name in ("zeta_tool", "alpha_tool", "mid_tool"):
         reg.register(ToolDefinition(name=name, description=name, handler=lambda _: {}))
 
-    expected_names = ["alpha_tool", "mid_tool", "zeta_tool"]
-    assert reg.names() == expected_names
-    assert [t.name for t in reg.all()] == expected_names
+    expected_sorted = ["alpha_tool", "mid_tool", "zeta_tool"]
+    assert reg.names() == ["zeta_tool", "alpha_tool", "mid_tool"]
+    assert [t.name for t in reg.all()] == ["zeta_tool", "alpha_tool", "mid_tool"]
     chat_before = reg.specs_for(dialect="openai_chat")
     rt_before = reg.specs_for(dialect="openai_realtime")
     gem_before = reg.specs_for(dialect="gemini")
-    assert [s["function"]["name"] for s in chat_before] == expected_names
-    assert [s["name"] for s in rt_before] == expected_names
-    assert [s["name"] for s in gem_before] == expected_names
+    assert [s["function"]["name"] for s in chat_before] == expected_sorted
+    assert [s["name"] for s in rt_before] == expected_sorted
+    assert [s["name"] for s in gem_before] == expected_sorted
 
-    # Unregistering and re-registering alpha_tool must not move it to the tail.
+    # Unregistering and re-registering alpha_tool moves it to the end of names()
+    # but wire specs stay byte-identical in alphabetical order.
     assert reg.unregister("alpha_tool") is True
     reg.register(ToolDefinition(name="alpha_tool", description="alpha_tool", handler=lambda _: {}))
-    assert reg.names() == expected_names
+    assert reg.names() == ["zeta_tool", "mid_tool", "alpha_tool"]
     assert reg.specs_for(dialect="openai_chat") == chat_before
     assert reg.specs_for(dialect="openai_realtime") == rt_before
     assert reg.specs_for(dialect="gemini") == gem_before
@@ -718,14 +719,11 @@ async def test_anthropic_cache_downgrade_preserves_thinking_replay_key_across_to
             ),
             HumanMessage(content="run tool"),
         ]
-        # Turn 1 fails with cache_control, retries stripped with 2 system blocks, and latches downgrade.
+        # Turn 1 fails with cache_control, retries stripped with plain string system, and latches downgrade.
         p1 = llm._build_payload_for_call(turn1_msgs, {})
         resp1, sent1 = await llm._acreate_with_cache_fallback(p1)
         assert llm._cache_control_rejected is True
-        assert sent1["system"] == [
-            {"type": "text", "text": "static"},
-            {"type": "text", "text": "||dynamic"},
-        ]
+        assert sent1["system"] == "static\n||dynamic"
         _remember_tool_turn_from_response(resp1, _replay_context_key(sent1, sent1["messages"]))
 
         # Turn 2 submits tool_result under downgraded client: system representation stays identical
@@ -1041,5 +1039,51 @@ def test_openai_per_call_explicit_cache_without_system_does_not_mark_user() -> N
     finally:
         llm.close()
         conv_llm.close()
+
+
+def test_anthropic_skips_whitespace_only_system_blocks() -> None:
+    """Whitespace-only system blocks are dropped so Anthropic never 400s on empty text blocks."""
+    llm = create_chat_llm(
+        "claude-sonnet-4-6",
+        ANTHROPIC_URL,
+        "k",
+        provider_type="anthropic",
+        explicit_cache=True,
+        cache_conversation=False,
+    )
+    try:
+        msgs = [
+            SystemMessage(content="tier0 static", metadata={CACHE_STATIC_SYSTEM_KEY: True}),
+            SystemMessage(content="   \n\t  "),
+            HumanMessage(content="hi"),
+        ]
+        payload = llm._build_payload_for_call(msgs, {})
+        assert payload["system"] == [
+            {"type": "text", "text": "tier0 static", "cache_control": EPH}
+        ]
+    finally:
+        llm.close()
+
+
+@pytest.mark.asyncio
+async def test_openai_content_moderation_400_does_not_trigger_cache_probe_retry() -> None:
+    """Content-inspection 400s (e.g. DashScope data_inspection_failed) fail immediately without retry."""
+    llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+    call_count = 0
+
+    async def _mod_fail(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        raise _FakeAPIError("data_inspection_failed: inappropriate content", status_code=400)
+
+    try:
+        llm._aclient.chat.completions.create = _mod_fail
+        with pytest.raises(_FakeAPIError, match="data_inspection_failed"):
+            await llm.ainvoke([SystemMessage(content="sys"), HumanMessage(content="hi")])
+        assert call_count == 1
+        assert llm._cache_control_rejected is False
+        assert llm._cache_control_probing is False
+    finally:
+        llm.close()
 
 

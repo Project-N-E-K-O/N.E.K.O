@@ -317,10 +317,12 @@ def _select_static_system_breakpoints(
     """Select up to ``_MAX_STATIC_SYSTEM_BREAKPOINTS`` leading system breakpoint indices.
 
     When explicit static boundaries are given via ``split_system_indices`` or
-    ``static_system_indices``, walks from index 0 and stops at the first
-    ephemeral message or dynamic gap so dynamic system text never enters a
-    cached prefix. Supports both 2-tier ``[static, dynamic]`` and 3-tier
-    ``[tier0_global, tier1_char, dynamic]`` static prefixes.
+    ``static_system_indices``, walks strictly from index 0 and stops at the
+    first unmarked, ephemeral, or dynamic-after-split message so dynamic system
+    text never enters a cached prefix. Callers using explicit static boundaries
+    must place static messages starting at index 0 (supporting 2-tier
+    ``[static, dynamic]`` and 3-tier ``[tier0_global, tier1_char, dynamic]``
+    prefixes).
     """
     ephemeral = ephemeral_indices or set()
     split_sys = {i for i in (split_system_indices or ()) if 0 <= i <= system_end}
@@ -862,14 +864,17 @@ def _strip_anthropic_cache_control(payload: dict) -> dict:
             ({k: v for k, v in blk.items() if k != "cache_control"} if isinstance(blk, dict) else blk)
             for blk in system
         ]
-        if (
-            len(cleaned_sys) == 1
-            and isinstance(cleaned_sys[0], dict)
-            and set(cleaned_sys[0].keys()) == {"type", "text"}
-            and cleaned_sys[0].get("type") == "text"
-            and isinstance(cleaned_sys[0].get("text"), str)
+        if cleaned_sys and all(
+            isinstance(blk, dict)
+            and set(blk.keys()) == {"type", "text"}
+            and blk.get("type") == "text"
+            and isinstance(blk.get("text"), str)
+            for blk in cleaned_sys
         ):
-            out["system"] = cleaned_sys[0]["text"]
+            # Collapse pure-text system blocks back to a plain string so
+            # third-party Anthropic-compatible gateways that reject array-form
+            # system recover cleanly and keep thinking-replay keys consistent.
+            out["system"] = "\n".join(blk["text"] for blk in cleaned_sys)
         else:
             out["system"] = cleaned_sys
 

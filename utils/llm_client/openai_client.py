@@ -430,30 +430,6 @@ class ChatOpenAI:
                 provider_supports_cache is not False
             )
 
-        if not effective_enable_cache:
-            effective_cache_conv = False
-            effective_rolling_tail = False
-        else:
-            if cache_conv_override is not _OPENAI_SENTINEL:
-                effective_cache_conv = bool(cache_conv_override)
-            elif explicit_cache_override is not _OPENAI_SENTINEL:
-                # Passing explicit_cache=True alone requests BP1-only, matching create_chat_llm.
-                effective_cache_conv = False
-            else:
-                effective_cache_conv = bool(getattr(self, "cache_conversation", False))
-            if rolling_tail_override is not _OPENAI_SENTINEL:
-                effective_rolling_tail = bool(rolling_tail_override) and not effective_cache_conv
-            elif (
-                explicit_cache_override is not _OPENAI_SENTINEL
-                and cache_conv_override is _OPENAI_SENTINEL
-            ):
-                # Explicit BP1-only per-call override does not inherit instance rolling_tail=True.
-                effective_rolling_tail = False
-            else:
-                effective_rolling_tail = (
-                    bool(getattr(self, "rolling_tail", False)) and not effective_cache_conv
-                )
-
         prefix_splits: dict[int, int] = {}
         static_system_indices: set[int] = set()
         ephemeral_indices: set[int] = set()
@@ -571,16 +547,34 @@ class ChatOpenAI:
         # resolved (while prefix_splits was computed before substitution so raw
         # string offsets stay exact), and before the leak check (which scans
         # list-of-parts content).
-        bp1_system_only = bool(
-            effective_enable_cache
-            and (
-                explicit_cache_override is not _OPENAI_SENTINEL
-                or cache_conv_override is not _OPENAI_SENTINEL
-            )
-            and not effective_cache_conv
-            and not effective_rolling_tail
-        )
         if effective_enable_cache:
+            if cache_conv_override is not _OPENAI_SENTINEL:
+                effective_cache_conv = bool(cache_conv_override)
+            elif explicit_cache_override is not _OPENAI_SENTINEL:
+                # Passing explicit_cache=True alone requests BP1-only, matching create_chat_llm.
+                effective_cache_conv = False
+            else:
+                effective_cache_conv = bool(getattr(self, "cache_conversation", False))
+            if rolling_tail_override is not _OPENAI_SENTINEL:
+                effective_rolling_tail = bool(rolling_tail_override) and not effective_cache_conv
+            elif (
+                explicit_cache_override is not _OPENAI_SENTINEL
+                and cache_conv_override is _OPENAI_SENTINEL
+            ):
+                # Explicit BP1-only per-call override does not inherit instance rolling_tail=True.
+                effective_rolling_tail = False
+            else:
+                effective_rolling_tail = (
+                    bool(getattr(self, "rolling_tail", False)) and not effective_cache_conv
+                )
+            bp1_system_only = bool(
+                (
+                    explicit_cache_override is not _OPENAI_SENTINEL
+                    or cache_conv_override is not _OPENAI_SENTINEL
+                )
+                and not effective_cache_conv
+                and not effective_rolling_tail
+            )
             p["messages"] = _inject_cache_control(
                 p["messages"],
                 cache_conversation=effective_cache_conv,
@@ -674,6 +668,11 @@ class ChatOpenAI:
                 "api key",
                 "unauthorized",
                 "rate limit",
+                "data_inspection_failed",
+                "content_filter",
+                "content management policy",
+                "inappropriate content",
+                "moderation",
             )
         ):
             return None
@@ -905,6 +904,7 @@ class ChatOpenAI:
                                 if inspect.isawaitable(res):
                                     await res
                             except Exception:
+                                # Best-effort stream cleanup on exit.
                                 pass
         finally:
             if retry_mode == "probe":

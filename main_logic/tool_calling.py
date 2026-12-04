@@ -638,10 +638,10 @@ class ToolRegistry:
         return self._tools.get(name)
 
     def names(self) -> List[str]:
-        return sorted(self._tools.keys())
+        return list(self._tools.keys())
 
     def all(self) -> List[ToolDefinition]:
-        return [self._tools[name] for name in sorted(self._tools.keys())]
+        return list(self._tools.values())
 
     def clear(self, *, source: Optional[str] = None) -> int:
         """Remove all tools, or only those with a matching ``metadata.source``.
@@ -741,7 +741,7 @@ class ToolRegistry:
         """
         if not self._tools:
             return []
-        ordered = self.all()
+        ordered = sorted(self._tools.values(), key=lambda t: t.name)
         if dialect == "openai_chat":
             return [t.to_openai_chat() for t in ordered]
         if dialect == "openai_realtime":
@@ -763,7 +763,8 @@ class ToolRegistry:
             from google.genai import types as genai_types  # noqa: WPS433
         except Exception as e:
             raise ToolRegistryError(f"google-genai SDK unavailable: {e}")
-        decls = [t.to_gemini_function_declaration() for t in self.all()]
+        ordered = sorted(self._tools.values(), key=lambda t: t.name)
+        decls = [t.to_gemini_function_declaration() for t in ordered]
         return [genai_types.Tool(function_declarations=decls)]
 
 

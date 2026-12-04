@@ -648,7 +648,7 @@ def _convert_normalized_to_anthropic_with_hints(
                 continue
             start_blk = len(system_blocks)
             if isinstance(content, str):
-                if content:
+                if content.strip():
                     system_parts.append(content)
                     system_blocks.append({"type": "text", "text": content})
             else:
@@ -1346,12 +1346,6 @@ class ChatAnthropic:
         eff_enable = bool(req_explicit or req_conv)
         return eff_enable, bool(req_conv and eff_enable)
 
-    def _resolve_call_cache_flags(self, overrides: dict[str, Any]) -> tuple[bool, bool]:
-        """Resolve effective per-call ``(enable_cache_control, cache_conversation)`` without mutating self."""
-        if getattr(self, "_cache_control_rejected", False):
-            return False, False
-        return self._resolve_wanted_cache_flags(overrides)
-
     def _build_payload_for_call(self, messages: Any, overrides: dict[str, Any]) -> dict[str, Any]:
         include_default_extra_body = "extra_body" not in overrides
         skip_cache_write = bool(overrides.get("skip_cache_write", False))
@@ -1435,11 +1429,7 @@ class ChatAnthropic:
                 mark_system_tail=mark_system_tail,
                 first_ephemeral_boundary=first_ephemeral_boundary,
             )
-        elif _has_anthropic_cache_control(payload) or (
-            cache_rejected
-            and isinstance(payload.get("system"), list)
-            and len(payload["system"]) == 1
-        ):
+        elif _has_anthropic_cache_control(payload) or cache_rejected:
             payload = _strip_anthropic_cache_control(payload)
 
         if payload.get("system"):
