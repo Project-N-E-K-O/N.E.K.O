@@ -712,7 +712,7 @@ class ExternalChannelAdapter:
         now = self._clock()
         ttl_cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
 
-        def load_pending(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+        def load_pending(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], dict[int, str]]:
             conn.execute(
                 "UPDATE channel_messages SET dispatch_pending = 0 "
                 "WHERE direction IN ('in', 'system') AND dispatch_pending = 1 AND created_at < ?",
@@ -729,9 +729,29 @@ class ExternalChannelAdapter:
                 "  AND (m.direction = 'in' OR (m.direction = 'system' AND m.plugin_id != 'governance' AND m.chat_type IN ('dm', 'group'))) "
                 "ORDER BY m.id ASC"
             ).fetchall()
-            return [dict(r) for r in rows]
+            # Reconstruct active dialogue_turn approval card boundaries from owner_effects so
+            # _split_fitting_batch keeps messages covered by distinct cards (or unapproved) separate.
+            msg_to_card: dict[int, str] = {}
+            effect_rows = conn.execute(
+                "SELECT approval_id, payload_json FROM owner_effects "
+                "WHERE effect_kind = 'action' ORDER BY applied_at ASC, id ASC"
+            ).fetchall()
+            for er in effect_rows:
+                try:
+                    ep = json.loads(er["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(ep, dict) or str(ep.get("tool") or "").strip().lower() != "dialogue_turn":
+                    continue
+                appr_id = str(er["approval_id"] or "")
+                raw_wids = ep.get("waiting_msg_ids")
+                if appr_id and isinstance(raw_wids, list):
+                    for mid in raw_wids:
+                        if isinstance(mid, int) and mid > 0 and mid not in msg_to_card:
+                            msg_to_card[mid] = appr_id
+            return [dict(r) for r in rows], msg_to_card
 
-        rows = await self._ledger.run(load_pending)
+        rows, msg_to_card = await self._ledger.run(load_pending)
         if self._closed:
             return 0
         self._recovery_completed = True
@@ -771,6 +791,7 @@ class ExternalChannelAdapter:
                 "mentioned": True if is_system_wake else bool(r["mentioned"]),
                 "is_system_wake": is_system_wake,
                 "synthetic_sender": synthetic_sender,
+                "approved_dialogue_card_id": "" if is_system_wake else msg_to_card.get(msg_id, ""),
                 "lanlan_name": lanlan_name,
                 "respond_mode": "always" if is_system_wake else str(r.get("pol_respond_mode") or ("always" if chat_type == "dm" else "mention_only")),
             }
@@ -3046,6 +3067,33 @@ class ExternalChannelAdapter:
             if item.get("sender_id") and not item.get("synthetic_sender")
         ]
         peer_sender_id = batch_speakers[-1] if batch_speakers else external_chat_id
+        consumed_effect_row_id, consumed_appr_id = _consumed_dialogue_effect
+        batch_in_ids = [
+            int(it["id"])
+            for it in batch
+            if isinstance(it.get("id"), int) and not it.get("is_system_wake")
+        ]
+
+        async def _restore_dialogue_grant(restore_reason: str) -> None:
+            nonlocal consumed_effect_row_id
+            if self._governance is None or consumed_effect_row_id <= 0:
+                return
+            eff_id = consumed_effect_row_id
+            consumed_effect_row_id = 0
+            try:
+                await self._governance.restore_approved_dialogue_messages(
+                    effect_row_id=eff_id,
+                    msg_ids=batch_in_ids,
+                    approval_id=consumed_appr_id,
+                    channel_slug=channel_slug,
+                    reason=restore_reason,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[Messenger] failed to restore dialogue_turn approval for %s (exc_type=%s)",
+                    channel_slug,
+                    type(exc).__name__,
+                )
 
         authorized_now, live_policy_row, auth_unavailable = await self._check_authorization_with_retry(
             plugin_id=plugin_id,
@@ -3057,6 +3105,7 @@ class ExternalChannelAdapter:
         if auth_unavailable:
             # Fail closed without running the model, while keeping dispatch_pending=1 for recovery.
             self._warn_trust_store_unavailable(channel_slug, "pre_auth")
+            await _restore_dialogue_grant("trust_store_unavailable")
             return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
         if not authorized_now:
             return None
@@ -3114,6 +3163,7 @@ class ExternalChannelAdapter:
             )
         except _TrustStoreUnavailableError:
             self._warn_trust_store_unavailable(channel_slug, "policy_build")
+            await _restore_dialogue_grant("trust_store_unavailable")
             return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
 
         batch_msg_ids = {int(it["id"]) for it in batch if isinstance(it.get("id"), int)}
@@ -3263,33 +3313,6 @@ class ExternalChannelAdapter:
         effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
         turn_actor_key = _canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else ""
         turn_approved = _approved_turn
-        consumed_effect_row_id, consumed_appr_id = _consumed_dialogue_effect
-        batch_in_ids = [
-            int(it["id"])
-            for it in batch
-            if isinstance(it.get("id"), int) and not it.get("is_system_wake")
-        ]
-
-        async def _restore_dialogue_grant(restore_reason: str) -> None:
-            nonlocal consumed_effect_row_id
-            if self._governance is None or consumed_effect_row_id <= 0:
-                return
-            eff_id = consumed_effect_row_id
-            consumed_effect_row_id = 0
-            try:
-                await self._governance.restore_approved_dialogue_messages(
-                    effect_row_id=eff_id,
-                    msg_ids=batch_in_ids,
-                    approval_id=consumed_appr_id,
-                    channel_slug=channel_slug,
-                    reason=restore_reason,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "[Messenger] failed to restore dialogue_turn approval for %s (exc_type=%s)",
-                    channel_slug,
-                    type(exc).__name__,
-                )
 
         if self._governance is not None:
             try:
@@ -3553,7 +3576,25 @@ class ExternalChannelAdapter:
                 _retried,
             )
             if result.reason == "session_busy" and not _retried and not self._closed:
-                await asyncio.sleep(0.15)
+                try:
+                    await asyncio.sleep(0.15)
+                except asyncio.CancelledError:
+                    if self._governance is not None and consumed_effect_row_id > 0:
+                        eff_id = consumed_effect_row_id
+                        appr_id_saved = consumed_appr_id
+                        consumed_effect_row_id = 0
+                        track_bg = getattr(self._governance, "_track_bg_task", None)
+                        if callable(track_bg):
+                            track_bg(
+                                self._governance.restore_approved_dialogue_messages(
+                                    effect_row_id=eff_id,
+                                    msg_ids=batch_in_ids,
+                                    approval_id=appr_id_saved,
+                                    channel_slug=channel_slug,
+                                    reason="cancelled_during_retry_backoff",
+                                )
+                            )
+                    raise
                 return await self.process_batch(
                     batch,
                     _retried=True,

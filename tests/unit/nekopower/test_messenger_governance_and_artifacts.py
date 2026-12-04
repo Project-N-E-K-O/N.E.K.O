@@ -2762,8 +2762,192 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
             ).fetchone()["dispatch_pending"]
         )
         assert int(exp_pending_val) == 0
+
+        # 11. Codex Round-8 P2s & CodeRabbit follow-up:
+        # (a) PRRT_kwDOPD8VW86_mQXa: recover_pending_inbound restores approved_dialogue_card_id boundaries
+        # so messages from two distinct approved cards are NOT merged into a single batch.
+        m_c1 = await host.ledger.run(
+            lambda conn: int(
+                conn.execute(
+                    "INSERT INTO channel_messages "
+                    "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, "
+                    "direction, sender_id, sender_name, text, trust_tier, is_owner, mentioned, "
+                    "chat_type, lanlan_name, dispatch_pending, created_at) "
+                    "VALUES (?, 'qq-bridge', 'qq', 'g1', 'em_rec_c1', 'in', 'u1', 'Alice', "
+                    "'card one msg', 'T2', 0, 1, 'group', 'Xiao8', 1, ?)",
+                    (grp_slug, now[0] - 2.0),
+                ).lastrowid
+            )
+        )
+        m_c2 = await host.ledger.run(
+            lambda conn: int(
+                conn.execute(
+                    "INSERT INTO channel_messages "
+                    "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, "
+                    "direction, sender_id, sender_name, text, trust_tier, is_owner, mentioned, "
+                    "chat_type, lanlan_name, dispatch_pending, created_at) "
+                    "VALUES (?, 'qq-bridge', 'qq', 'g1', 'em_rec_c2', 'in', 'u1', 'Alice', "
+                    "'card two msg', 'T2', 0, 1, 'group', 'Xiao8', 1, ?)",
+                    (grp_slug, now[0] - 1.0),
+                ).lastrowid
+            )
+        )
+        c1 = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp_slug,
+            action_kind="dialogue_turn",
+            target_scope=grp_slug,
+            payload={"tool": "dialogue_turn", "args_hash": "hc1", "waiting_msg_ids": [m_c1]},
+            reason="card 1",
+            enforce_rate_limit=False,
+        )
+        c2 = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp_slug,
+            action_kind="dialogue_turn",
+            target_scope=grp_slug,
+            payload={"tool": "dialogue_turn", "args_hash": "hc2", "waiting_msg_ids": [m_c2]},
+            reason="card 2",
+            enforce_rate_limit=False,
+        )
+        # Resolve while temporarily suppressing live replay so we can test restart recovery directly.
+        orig_wake = host.governance._on_requester_wake
+        host.governance._on_requester_wake = None
+        try:
+            await host.governance.resolve_approval_desktop(c1["id"], "once")
+            await host.governance.resolve_approval_desktop(c2["id"], "once")
+        finally:
+            host.governance._on_requester_wake = orig_wake
+        rec_batches: list[list[int]] = []
+
+        async def _ok_rec_turn(**_kwargs: Any) -> DialogueTurnResult:
+            return DialogueTurnResult(ok=True, fallback=False, text="ok rec", session_id="sess_rec")
+
+        host.channels.run_dialogue_turn = _ok_rec_turn  # type: ignore[method-assign]
+        orig_pb = host.channel_adapter.process_batch
+
+        async def _spy_pb(batch_in: Any, **kw: Any) -> Any:
+            rec_batches.append([int(x["id"]) for x in batch_in if isinstance(x.get("id"), int)])
+            return await orig_pb(batch_in, **kw)
+
+        host.channel_adapter.process_batch = _spy_pb  # type: ignore[method-assign]
+        try:
+            await host.channel_adapter.recover_pending_inbound()
+            await host.channel_adapter.drain_pending_dispatches()
+        finally:
+            host.channel_adapter.process_batch = orig_pb  # type: ignore[method-assign]
+        assert [m_c1] in rec_batches and [m_c2] in rec_batches
+
+        # (b) PRRT_kwDOPD8VW86_mQXf: Cancelling consume_approved_dialogue_messages mid-tx restores msg_ids.
+        c3 = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp_slug,
+            action_kind="dialogue_turn",
+            target_scope=grp_slug,
+            payload={"tool": "dialogue_turn", "args_hash": "hc3", "waiting_msg_ids": [603]},
+            reason="cancel consume test",
+            enforce_rate_limit=False,
+        )
+        host.governance._on_requester_wake = None
+        try:
+            await host.governance.resolve_approval_desktop(c3["id"], "once")
+        finally:
+            host.governance._on_requester_wake = orig_wake
+        ent_dc = asyncio.Event()
+        rel_dc = asyncio.Event()
+        dc_committed = False
+
+        async def _gated_dc_run(fn: Any) -> Any:
+            nonlocal dc_committed
+            if not ent_dc.is_set() and getattr(fn, "__name__", "") == "work":
+                ent_dc.set()
+                await rel_dc.wait()
+                r_dc = await orig_ledger_run(fn)
+                dc_committed = True
+                return r_dc
+            return await orig_ledger_run(fn)
+
+        host.ledger.run = _gated_dc_run  # type: ignore[method-assign]
+        t_dc = asyncio.create_task(
+            host.governance.consume_approved_dialogue_messages(channel_slug=grp_slug, msg_ids=[603])
+        )
+        try:
+            await asyncio.wait_for(ent_dc.wait(), timeout=5.0)
+            t_dc.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t_dc
+        finally:
+            rel_dc.set()
+        while host.governance._bg_tasks:
+            await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+        host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
+        assert dc_committed is True
+        # Restored grant MUST be consumable again for [603]
+        re_c3, re_e3 = await host.governance.consume_approved_dialogue_messages(
+            channel_slug=grp_slug, msg_ids=[603]
+        )
+        assert re_c3 == c3["id"] and re_e3 > 0
+
+        # (c) CodeRabbit PC 4797236134: session_busy followed by trust_store_unavailable on retry
+        # restores the consumed dialogue grant so recovery does not demand re-approval.
+        c4 = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp_slug,
+            action_kind="dialogue_turn",
+            target_scope=grp_slug,
+            payload={"tool": "dialogue_turn", "args_hash": "hc4", "waiting_msg_ids": [604]},
+            reason="retry trust outage restore",
+            enforce_rate_limit=False,
+        )
+        host.governance._on_requester_wake = None
+        try:
+            await host.governance.resolve_approval_desktop(c4["id"], "once")
+        finally:
+            host.governance._on_requester_wake = orig_wake
+
+        async def _busy_then_outage(**_kwargs: Any) -> DialogueTurnResult:
+            bridge.trust_unavailable = True
+            return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
+
+        host.channels.run_dialogue_turn = _busy_then_outage  # type: ignore[method-assign]
+        sub_604 = [{**sample_batch[0], "id": 604, "event_id": "M604"}]
+        outage_res = await host.channel_adapter.process_batch(sub_604)
+        bridge.trust_unavailable = False
+        assert outage_res is not None and outage_res.ok is False and outage_res.reason == "trust_store_unavailable"
+        # Grant for 604 MUST be restored and consumable on next turn
+        host.channels.run_dialogue_turn = _ok_rec_turn  # type: ignore[method-assign]
+        recovered_604 = await host.channel_adapter.process_batch(sub_604)
+        assert recovered_604 is not None and recovered_604.ok is True
     finally:
         host.channels.run_dialogue_turn = orig_turn_5  # type: ignore[method-assign]
         await host.governance.delete_policy(pol_scoped["id"])
+
+    # (d) PRRT_kwDOPD8VW86_mQXk: channel_daily_* raise computes current/proposed_effective
+    # from the configured budget rule cap instead of registry default (100).
+    now[0] += 3700.0
+    cfg_count_rule = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        dimension="count",
+        period="daily",
+        limit_value=12.0,
+        created_by="desktop_ui",
+    )
+    try:
+        lr_cfg = await host.governance.request_limit_raise(
+            limit_key="channel_daily_count",
+            delta=5.0,
+            scope_key=grp_slug,
+            reason="raise configured 12 cap by 5",
+            requester_channel_slug=grp_slug,
+        )
+        assert float(lr_cfg["payload"]["current_effective"]) == 12.0
+        assert float(lr_cfg["payload"]["proposed_effective"]) == 17.0
+    finally:
+        await host.governance.delete_budget_rule(cfg_count_rule["id"])
 
     await host.shutdown()

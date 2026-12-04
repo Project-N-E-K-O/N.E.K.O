@@ -1488,11 +1488,45 @@ class GovernanceEngine:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _clamp_limit_value(spec: Any, raw_total: float) -> float:
+    def _clamp_limit_value(spec: Any, raw_total: float, *, base_value: float | None = None) -> float:
+        base = float(spec.default) if base_value is None else float(base_value)
         bounded = max(spec.min_value, raw_total)
         if spec.max_bonus is not None:
-            bounded = min(spec.default + spec.max_bonus, bounded)
+            bounded = min(base + spec.max_bonus, bounded)
         return bounded
+
+    @staticmethod
+    def _configured_budget_cap_conn(
+        conn: sqlite3.Connection,
+        *,
+        limit_key: str,
+        clean_scope: str,
+    ) -> float | None:
+        """Return the tightest configured enabled ``budget_rules.limit_value`` for ``(limit_key, clean_scope)``."""
+        dim_map = {
+            "channel_daily_count": "count",
+            "channel_daily_tokens": "tokens",
+            "channel_daily_duration_seconds": "duration",
+        }
+        dim = dim_map.get(limit_key)
+        if not dim:
+            return None
+        if clean_scope == "global":
+            sk, sv = "all", ""
+        elif clean_scope.startswith("platform:"):
+            sk, sv = "platform", clean_scope.split(":", 1)[1]
+        elif clean_scope.startswith("chat_type:"):
+            sk, sv = "chat_type", clean_scope.split(":", 1)[1]
+        else:
+            sk, sv = "channel", clean_scope
+        row = conn.execute(
+            "SELECT MIN(limit_value) AS min_cap FROM budget_rules "
+            "WHERE enabled = 1 AND dimension = ? AND scope_kind = ? AND LOWER(scope_value) = LOWER(?)",
+            (dim, sk, sv),
+        ).fetchone()
+        if row is not None and row["min_cap"] is not None:
+            return float(row["min_cap"])
+        return None
 
     async def _effective_limit_parts(self, limit_key: str, scope_key: str = "global") -> tuple[float, float, float]:
         """Return ``(raw_total, active_bonus_sum, clamped_effective)`` for ``(limit_key, scope_key)``."""
@@ -1514,8 +1548,12 @@ class GovernanceEngine:
                 (limit_key, *scopes, clean_scope, clean_scope, now),
             ).fetchone()
             bonus = float(row["total"]) if row is not None and row["total"] is not None else 0.0
-            raw_total = spec.default + bonus
-            return raw_total, bonus, self._clamp_limit_value(spec, raw_total)
+            configured_cap = self._configured_budget_cap_conn(
+                conn, limit_key=limit_key, clean_scope=clean_scope
+            )
+            base_val = configured_cap if configured_cap is not None else float(spec.default)
+            raw_total = base_val + bonus
+            return raw_total, bonus, self._clamp_limit_value(spec, raw_total, base_value=base_val)
 
         return await self._ledger.run(work)
 
@@ -2307,7 +2345,29 @@ class GovernanceEngine:
                 return approval_id, int(r["id"])
             return None, 0
 
-        return await self._ledger.run(work)
+        consume_task = self._track_bg_task(self._ledger.run(work))
+        try:
+            return await asyncio.shield(consume_task)
+        except asyncio.CancelledError:
+            # If cancelled while the SQLite consume transaction is in flight and it commits,
+            # restore the consumed dialogue message IDs back into owner_effects so nothing is lost.
+            def _rollback_late_dialogue_consume(fut: asyncio.Future[Any]) -> None:
+                if fut.cancelled() or fut.exception() is not None:
+                    return
+                late_appr_id, late_eff_id = fut.result()
+                if late_appr_id is not None and late_eff_id > 0:
+                    self._track_bg_task(
+                        self.restore_approved_dialogue_messages(
+                            effect_row_id=late_eff_id,
+                            msg_ids=req_ids,
+                            approval_id=late_appr_id,
+                            channel_slug=clean_slug,
+                            reason="cancelled_during_consume",
+                        )
+                    )
+
+            consume_task.add_done_callback(_rollback_late_dialogue_consume)
+            raise
 
     async def restore_approved_dialogue_messages(
         self,
@@ -2817,7 +2877,8 @@ class GovernanceEngine:
         raw_total, active_bonus, current_effective = await self._effective_limit_parts(clean_key, clean_scope)
         if spec.max_bonus is not None and num_delta > 0.0 and (active_bonus + num_delta) > spec.max_bonus:
             raise ValueError(f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}")
-        proposed_effective = self._clamp_limit_value(spec, raw_total + num_delta)
+        base_cap = raw_total - active_bonus
+        proposed_effective = self._clamp_limit_value(spec, raw_total + num_delta, base_value=base_cap)
         return await self.create_approval(
             kind="limit_raise",
             lanlan_name=lanlan_name,
