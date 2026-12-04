@@ -339,6 +339,69 @@ def _write_blob_atomic(artifacts_dir: Path, relpath: str, data: bytes, expected_
         raise
 
 
+def _fit_utf8_prefix_to_tokens(
+    data: bytes,
+    start: int,
+    max_byte_len: int,
+    max_tokens: int,
+    count_tokens_fn: Callable[[str], int],
+) -> bytes:
+    """Return the longest contiguous UTF-8-boundary slice of ``data[start:]`` within byte & token caps."""
+    end_cap = min(len(data), start + max_byte_len)
+    if end_cap <= start:
+        return b""
+    full_slice = data[start:end_cap]
+    # Trim trailing incomplete UTF-8 continuation lead bytes when more bytes follow in data.
+    def _snap_utf8(n: int) -> bytes:
+        if n <= 0:
+            return b""
+        chunk = data[start : start + n]
+        if start + n >= len(data):
+            return chunk
+        # Back up over at most 3 trailing bytes if the slice cut a multibyte UTF-8 sequence.
+        trim = 0
+        while trim < 3 and trim < len(chunk) and (chunk[len(chunk) - 1 - trim] & 0xC0) == 0x80:
+            trim += 1
+        if trim < len(chunk):
+            lead = chunk[len(chunk) - 1 - trim]
+            expected_len = (
+                4 if (lead & 0xF8) == 0xF0
+                else 3 if (lead & 0xF0) == 0xE0
+                else 2 if (lead & 0xE0) == 0xC0
+                else 1
+            )
+            if trim + 1 < expected_len:
+                return chunk[: len(chunk) - 1 - trim]
+        return chunk
+
+    snapped_full = _snap_utf8(len(full_slice))
+    if count_tokens_fn(snapped_full.decode("utf-8", errors="replace")) <= max_tokens:
+        return snapped_full
+
+    lo = 0
+    hi = len(full_slice)
+    best = b""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = _snap_utf8(mid)
+        if not cand:
+            lo = mid + 1
+            continue
+        if count_tokens_fn(cand.decode("utf-8", errors="replace")) <= max_tokens:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if not best and len(full_slice) > 0:
+        # Always make forward progress by at least one UTF-8 character if max_tokens >= 1.
+        for step in range(1, min(5, len(full_slice) + 1)):
+            cand = _snap_utf8(step)
+            if cand:
+                return cand
+        return full_slice[:1]
+    return best
+
+
 def _build_probe_payload(
     artifact: SharedArtifact,
     data: bytes,
@@ -347,7 +410,7 @@ def _build_probe_payload(
     max_bytes: int,
 ) -> dict[str, Any]:
     """Blocking: build bounded structural probe metadata and preview slice."""
-    from utils.tokenize import truncate_to_tokens
+    from utils.tokenize import count_tokens, truncate_to_tokens
 
     max_tokens = int(settings.SHARED_ARTIFACT_PROBE_MAX_TOKENS)
     safe_offset = max(0, min(int(offset), len(data)))
@@ -356,15 +419,18 @@ def _build_probe_payload(
     preview = ""
     returned_bytes = 0
     has_more = False
+    text_already_token_fitted = False
 
     if artifact.mime in _TEXT_MIMES:
         total_lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
         structure = {"kind": "text", "total_lines": total_lines, "total_bytes": len(data)}
-        # Always return a contiguous slice from safe_offset so sequential pagination never skips or duplicates bytes.
-        chunk = data[safe_offset : safe_offset + safe_max]
+        # Fit a contiguous source prefix to BOTH safe_max bytes and max_tokens so returned_bytes
+        # and has_more reflect the exact bytes represented in preview with zero skipped tail.
+        chunk = _fit_utf8_prefix_to_tokens(data, safe_offset, safe_max, max_tokens, count_tokens)
         preview = chunk.decode("utf-8", errors="replace")
         returned_bytes = len(chunk)
         has_more = (safe_offset + returned_bytes) < len(data)
+        text_already_token_fitted = True
     elif artifact.mime in SUPPORTED_MEDIA_MIMES:
         checked_mime, width_or_err, height = validate_image_bytes(data)
         structure = {
@@ -451,7 +517,7 @@ def _build_probe_payload(
         structure = {"kind": "binary", "mime": artifact.mime, "size_bytes": len(data)}
         preview = f"[binary {artifact.mime}, {len(data)} bytes]"
 
-    if preview:
+    if preview and not text_already_token_fitted:
         preview = truncate_to_tokens(preview, max_tokens)
 
     return {
@@ -549,10 +615,13 @@ def _read_file_within_approved_roots_bounded(
 ) -> tuple[bytes | None, str, str]:
     """Open and read ``raw_path`` without intermediate-directory symlink swap TOCTOU.
 
-    On POSIX, walks every relative component from the matched approved root via
-    ``dir_fd`` with ``O_DIRECTORY | O_NOFOLLOW``. On Windows, verifies the opened
-    OS file handle's final path via ``GetFinalPathNameByHandleW`` lies strictly
-    inside the matched approved root before reading a single byte.
+    Assumes the approved root directories themselves (and their host-managed ancestor
+    directories, which may legitimately traverse platform symlinks such as macOS
+    ``/var -> /private/var``) are not writable by untrusted actors. On POSIX, walks
+    every relative component underneath the matched approved root via ``dir_fd`` with
+    ``O_DIRECTORY | O_NOFOLLOW``. On Windows, verifies the opened OS file handle's
+    final path via ``GetFinalPathNameByHandleW`` lies strictly inside the matched
+    approved root before reading a single byte.
     """
     roots = normalize_approved_roots(allowed_roots)
     if not roots:
@@ -1017,7 +1086,14 @@ class SharedArtifactStore:
                     pass
                 return reaped_ids, freed, orphans_removed
 
-            reaped_ids, freed_bytes, orphans_removed = await asyncio.to_thread(_unlink_blobs_and_orphans)
+            unlink_task = asyncio.ensure_future(asyncio.to_thread(_unlink_blobs_and_orphans))
+            cancelled_during_unlink = False
+            while not unlink_task.done():
+                try:
+                    await asyncio.shield(unlink_task)
+                except asyncio.CancelledError:
+                    cancelled_during_unlink = True
+            reaped_ids, freed_bytes, orphans_removed = unlink_task.result()
 
             def _mark_deleted(conn: Any) -> None:
                 for aid in reaped_ids:
@@ -1034,7 +1110,15 @@ class SharedArtifactStore:
                     (ts,),
                 )
 
-            await self._ledger.run(_mark_deleted)
+            mark_task = asyncio.ensure_future(self._ledger.run(_mark_deleted))
+            while not mark_task.done():
+                try:
+                    await asyncio.shield(mark_task)
+                except asyncio.CancelledError:
+                    cancelled_during_unlink = True
+            mark_task.result()
+            if cancelled_during_unlink:
+                raise asyncio.CancelledError
             return {
                 "reaped": len(reaped_ids),
                 "freed_bytes": freed_bytes,

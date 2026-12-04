@@ -149,7 +149,7 @@ def normalize_approval_id(raw: str) -> str:
 
 
 _SQLITE_MAX_INT64 = (1 << 63) - 1
-_EXT_CHANNEL_SLUG_RE = re.compile(r"(?:^|__)ext_([A-Za-z0-9_.-]+)_(dm|group)(?:__|[:/]|$)", re.IGNORECASE)
+_EXT_CHANNEL_SLUG_RE = re.compile(r"(?:^|__|[-:])ext_([A-Za-z0-9_.-]+)_(dm|group)(?:__|[:/-]|$)", re.IGNORECASE)
 
 
 def normalize_msg_ref(raw: str) -> tuple[str, int] | None:
@@ -436,10 +436,10 @@ class GovernanceEngine:
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     async def aclose(self) -> None:
-        """Drain any shielded post-commit notification tasks before ledger shutdown."""
-        if not self._bg_tasks:
-            return
-        await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
+        """Drain any shielded CAS/notification tasks (including late-commit callbacks) before ledger shutdown."""
+        while self._bg_tasks:
+            pending = list(self._bg_tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def set_hooks(
         self,
@@ -675,8 +675,11 @@ class GovernanceEngine:
                 hit = conn.execute(
                     "SELECT 1 FROM governance_audit "
                     "WHERE evidence_ref = ? AND ok = 1 "
-                    "AND decision NOT IN ('pending', 'allow_and_notify') "
-                    "AND action_kind NOT LIKE 'approval_created:%' LIMIT 1",
+                    "AND ("
+                    "  action_kind IN ('policy_upsert', 'policy_delete', 'budget_upsert', 'budget_delete', 'limit_bonus_applied') "
+                    "  OR action_kind LIKE 'approval_approved:%' "
+                    "  OR action_kind LIKE 'approval_denied:%'"
+                    ") LIMIT 1",
                     (canonical_ref,),
                 ).fetchone()
                 return hit is not None
@@ -1812,6 +1815,66 @@ class GovernanceEngine:
     # Unified Q<id> Single-Use CAS Approval State Machine
     # ------------------------------------------------------------------
 
+    async def consume_approved_action(
+        self,
+        *,
+        channel_slug: str,
+        action_kind: str,
+        args_hash: str,
+    ) -> str | None:
+        """Atomically consume one approved single-use ``kind='action'`` grant matching ``(channel, tool, args_hash)``."""
+        clean_slug = str(channel_slug or "").strip()
+        clean_action = str(action_kind or "").strip().lower()
+        clean_hash = str(args_hash or "").strip()
+        if not clean_slug or not clean_action or not clean_hash:
+            return None
+
+        def work(conn: sqlite3.Connection) -> str | None:
+            now = self._clock()
+            rows = conn.execute(
+                "SELECT id, approval_id, payload_json FROM owner_effects "
+                "WHERE effect_kind = 'action' AND target_key = ? "
+                "ORDER BY applied_at ASC, id ASC",
+                (clean_slug,),
+            ).fetchall()
+            for r in rows:
+                try:
+                    payload = json.loads(r["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                if (
+                    str(payload.get("tool") or "").strip().lower() == clean_action
+                    and str(payload.get("args_hash") or "").strip() == clean_hash
+                ):
+                    cur = conn.execute(
+                        "UPDATE owner_effects SET effect_kind = 'action_consumed' "
+                        "WHERE id = ? AND effect_kind = 'action'",
+                        (int(r["id"]),),
+                    )
+                    if cur.rowcount == 1:
+                        approval_id = str(r["approval_id"])
+                        conn.execute(
+                            "INSERT INTO governance_audit "
+                            "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                            "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                            "VALUES (?, ?, 'T2', ?, ?, ?, ?, 'allow', 1, 'approved_action_consumed', ?)",
+                            (
+                                now,
+                                clean_slug,
+                                f"action_consumed:{clean_action}",
+                                clean_slug,
+                                approval_id,
+                                f"{approval_id}: {clean_action}"[:200],
+                                json.dumps({"approval_id": approval_id, "args_hash": clean_hash}),
+                            ),
+                        )
+                        return approval_id
+            return None
+
+        return await self._ledger.run(work)
+
     @staticmethod
     def build_desktop_question_row(approval: dict[str, Any]) -> dict[str, Any]:
         """Serialize a pending ``approval_requests`` row into a ``nekopower_question`` card payload."""
@@ -2426,8 +2489,11 @@ class GovernanceEngine:
                 reused = conn.execute(
                     "SELECT 1 FROM governance_audit "
                     "WHERE evidence_ref = ? AND ok = 1 "
-                    "AND decision NOT IN ('pending', 'allow_and_notify') "
-                    "AND action_kind NOT LIKE 'approval_created:%' LIMIT 1",
+                    "AND ("
+                    "  action_kind IN ('policy_upsert', 'policy_delete', 'budget_upsert', 'budget_delete', 'limit_bonus_applied') "
+                    "  OR action_kind LIKE 'approval_approved:%' "
+                    "  OR action_kind LIKE 'approval_denied:%'"
+                    ") LIMIT 1",
                     (decided_evidence_ref,),
                 ).fetchone()
                 if reused is not None:
@@ -2634,7 +2700,7 @@ class GovernanceEngine:
             )
             return approval, ""
 
-        ledger_task = asyncio.ensure_future(self._ledger.run(cas_work))
+        ledger_task = self._track_bg_task(self._ledger.run(cas_work))
         try:
             approval, fail_reason = await asyncio.shield(ledger_task)
         except asyncio.CancelledError:

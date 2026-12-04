@@ -1079,4 +1079,248 @@ async def test_round1_coderabbit_and_cloud_review_regressions(tmp_path: Path) ->
     pulled_after = await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 10})
     assert any(item["external_chat_id"] == "10001" for item in pulled_after["items"])
 
+    # 10. Cross-channel platform/chat_type budget aggregation with real _channel_storage_key (ext_<plat>_<type>-<hash>)
+    host2 = NekoPowerHost(root=tmp_path / "np2", memory_bridge=bridge, conversation=conv)
+    host2.governance._clock = lambda: now[0]
+    host2.shared_artifacts._clock = lambda: now[0]
+    await host2.governance.upsert_budget_rule(
+        scope_kind="platform", scope_value="qq", dimension="count", period="daily", limit_value=1.0
+    )
+    slug_g1 = _channel_storage_key("Xiao8", "ext_qq_group", "group_one")
+    slug_g2 = _channel_storage_key("Xiao8", "ext_qq_group", "group_two")
+    t_g1 = host2.channel_adapter._build_external_tools(
+        channel_slug=slug_g1,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="group_one",
+        peer_sender_id="u2",
+        batch_speakers=["u2"],
+        trust_tier="T2",
+        policy=policy,
+    )
+    t_g2 = host2.channel_adapter._build_external_tools(
+        channel_slug=slug_g2,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="group_two",
+        peer_sender_id="u3",
+        batch_speakers=["u3"],
+        trust_tier="T2",
+        policy=policy,
+    )
+    ok_g1 = await t_g1["search_channel_messages"][1]({"query": "hello"})
+    assert "budget_exceeded" not in ok_g1
+    blocked_g2 = json.loads(await t_g2["search_channel_messages"][1]({"query": "hello"}))
+    assert blocked_g2["ok"] is False and blocked_g2["decision"] == "budget_exceeded"
+
+    # 11. Cancelling reap_expired while unlink thread is running MUST hold _io_lock until unlink & DB update finish
+    import asyncio
+    import os
+    import threading
+    from unittest.mock import patch
+
+    art_c = await host2.shared_artifacts.ingest_bytes(
+        b"cancel-safety-payload", filename="cancel.txt", source_channel_slug=slug_g1, ttl_seconds=60.0
+    )
+    now[0] += 120.0
+    entered_unlink = threading.Event()
+    release_unlink = threading.Event()
+    orig_unlink = os.unlink
+
+    def _slow_unlink(path: Any) -> None:
+        entered_unlink.set()
+        release_unlink.wait(timeout=3.0)
+        orig_unlink(path)
+
+    with patch("nekopower.host.shared_artifacts.os.unlink", side_effect=_slow_unlink):
+        reap_task = asyncio.create_task(host2.shared_artifacts.reap_expired())
+        # Wait until unlink worker is actively inside os.unlink
+        while not entered_unlink.is_set():
+            await asyncio.sleep(0.01)
+        reap_task.cancel()
+        # Start concurrent renewal; it must wait for _io_lock until unlink finishes
+        renew_task = asyncio.create_task(
+            host2.shared_artifacts.ingest_bytes(
+                b"cancel-safety-payload", filename="cancel.txt", source_channel_slug=slug_g1, ttl_seconds=600.0
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert not renew_task.done()
+        release_unlink.set()
+        with pytest.raises(asyncio.CancelledError):
+            await reap_task
+        await renew_task
+
+    assert await host2.shared_artifacts.can_access(art_c.id, slug_g1) is True
+    probed_c = await host2.shared_artifacts.probe(art_c.id, slug_g1)
+    assert probed_c["ok"] is True and "cancel-safety-payload" in probed_c["preview"]
+
+    await host2.shutdown()
+    await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_round2_regressions_action_consume_allow_notify_reuse_wake_pagination_and_notice(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
+
+    now = [1_800_030_000.0]
+    bridge = _FakeMemoryBridge({"qq:10001"})
+    host = NekoPowerHost(root=tmp_path / "np", memory_bridge=bridge)
+    host.governance._clock = lambda: now[0]
+    host.shared_artifacts._clock = lambda: now[0]
+    await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True)
+    dm_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
+    grp_slug = _channel_storage_key("Xiao8", "ext_qq_group", "g_r2")
+    policy = MemoryAccessPolicy(scope=SCOPE_SCOPED, context_tier=CONTEXT_TIER_PRIVATE)
+
+    # 1. P1: Approved kind='action' card is consumed on retry (exact args, single-use)
+    await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        action_pattern="search_channel_messages",
+        mode="require_approval",
+    )
+    grp_tools = host.channel_adapter._build_external_tools(
+        channel_slug=grp_slug,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="g_r2",
+        peer_sender_id="u2",
+        batch_speakers=["u2"],
+        trust_tier="T2",
+        policy=policy,
+    )
+    first_req = json.loads(await grp_tools["search_channel_messages"][1]({"query": "roadmap"}))
+    assert first_req["ok"] is False and first_req["decision"] == "require_approval"
+    q_act = first_req["approval_id"]
+    resolved_act = await host.governance.resolve_approval_desktop(q_act, "once")
+    assert resolved_act is not None and resolved_act["status"] == "approved"
+
+    # Different args MUST NOT consume the approved grant for query="roadmap"
+    diff_args = json.loads(await grp_tools["search_channel_messages"][1]({"query": "other"}))
+    assert diff_args["ok"] is False and diff_args["decision"] == "require_approval"
+
+    # Identical args consumes the single-use grant and executes
+    retry_ok = await grp_tools["search_channel_messages"][1]({"query": "roadmap"})
+    assert "require_approval" not in retry_ok
+
+    # A second identical call requires fresh approval (single-use)
+    third_req = json.loads(await grp_tools["search_channel_messages"][1]({"query": "roadmap"}))
+    assert third_req["ok"] is False and third_req["decision"] == "require_approval"
+
+    # 2. P1: allow_and_notify policy mutation MUST consume its M<id> evidence
+    mid_an = await _seed_channel_message(
+        host, channel_slug=dm_slug, text="Allow search_web with notify", created_at=now[0] - 2.0
+    )
+    dm_tools = host.channel_adapter._build_external_tools(
+        channel_slug=dm_slug,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="dm",
+        external_chat_id="10001",
+        peer_sender_id="10001",
+        batch_speakers=["10001"],
+        trust_tier="T1",
+        policy=policy,
+    )
+    pol1 = json.loads(
+        await dm_tools["manage_governance"][1](
+            {
+                "action": "upsert_policy",
+                "evidence_ref": f"M{mid_an}",
+                "scope_kind": "channel",
+                "scope_value": grp_slug,
+                "action_pattern": "probe_artifact",
+                "mode": "allow_and_notify",
+            }
+        )
+    )
+    assert pol1["ok"] is True
+    pol2_reuse = json.loads(
+        await dm_tools["manage_governance"][1](
+            {
+                "action": "upsert_policy",
+                "evidence_ref": f"M{mid_an}",
+                "scope_kind": "channel",
+                "scope_value": grp_slug,
+                "action_pattern": "note",
+                "mode": "allow_and_notify",
+            }
+        )
+    )
+    assert pol2_reuse["ok"] is False and pol2_reuse["reason"] == "evidence_already_used"
+
+    # 3. P2: Owner-DM approval notice MUST include authoritative delta, duration, and proposed_effective
+    # Flush earlier outbox items first
+    await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 50})
+    lr_raw = await grp_tools["request_limit_raise"][1](
+        {
+            "limit_key": "channel_daily_count",
+            "delta": 50,
+            "duration_hours": 720,
+            "reason": "Need a little more capacity",
+        }
+    )
+    lr_data = json.loads(lr_raw)
+    assert lr_data["ok"] is True
+    q_lr = lr_data["approval_id"]
+    pulled_lr = await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 10})
+    matching_notice = [it["text"] for it in pulled_lr["items"] if q_lr in it["text"]]
+    assert matching_notice, "Expected owner-DM notice for limit_raise"
+    notice_body = matching_notice[0]
+    assert "channel_daily_count" in notice_body
+    assert "+50" in notice_body
+    assert "720h" in notice_body
+    assert "100 -> 150" in notice_body
+
+    # 4. P2: wake_after_approval schedules a real continuation batch for an authorized dialogue channel
+    await _seed_channel_message(
+        host,
+        channel_slug=grp_slug,
+        external_chat_id="g_r2",
+        chat_type="group",
+        sender_id="u2",
+        text="waiting for more quota",
+        is_owner=False,
+        trust_tier="T2",
+        created_at=now[0] - 1.0,
+    )
+    scheduled_items: list[tuple[str, dict[str, Any]]] = []
+    orig_sched = host.channel_adapter._schedule_batch_dispatch
+    host.channel_adapter._schedule_batch_dispatch = lambda slug, item: scheduled_items.append((slug, item))  # type: ignore[method-assign]
+    try:
+        await host.governance.resolve_approval_desktop(q_lr, "once")
+    finally:
+        host.channel_adapter._schedule_batch_dispatch = orig_sched  # type: ignore[method-assign]
+    assert len(scheduled_items) == 1
+    assert scheduled_items[0][0] == grp_slug
+    assert scheduled_items[0][1]["is_system_wake"] is True
+    assert q_lr in scheduled_items[0][1]["text"]
+
+    # 5. P2: Text probe pagination returned_bytes and has_more match token-fitted preview bytes exactly
+    # Use repetitive short ASCII words so 8192 bytes exceeds the 1200-token cap even on real tiktoken.
+    dense_text = ("a b c d e f g h i j k l m n o p\n" * 300).encode("utf-8")
+    art_tok = await host.shared_artifacts.ingest_bytes(
+        dense_text, filename="dense.txt", source_channel_slug=dm_slug, ttl_seconds=600.0
+    )
+    page0 = await host.shared_artifacts.probe(art_tok.id, dm_slug, offset=0, max_bytes=8192)
+    assert page0["ok"] is True
+    assert page0["returned_bytes"] == len(page0["preview"].encode("utf-8"))
+    assert page0["returned_bytes"] < 8192
+    assert page0["has_more"] is True
+    page1 = await host.shared_artifacts.probe(
+        art_tok.id, dm_slug, offset=page0["returned_bytes"], max_bytes=8192
+    )
+    assert page1["ok"] is True
+    assert page1["returned_bytes"] == len(page1["preview"].encode("utf-8"))
+    combined = (page0["preview"] + page1["preview"]).encode("utf-8")
+    assert combined == dense_text[: len(combined)]
+
     await host.shutdown()

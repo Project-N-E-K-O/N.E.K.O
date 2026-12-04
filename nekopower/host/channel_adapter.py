@@ -707,17 +707,18 @@ class ExternalChannelAdapter:
         def load_pending(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             conn.execute(
                 "UPDATE channel_messages SET dispatch_pending = 0 "
-                "WHERE direction = 'in' AND dispatch_pending = 1 AND created_at < ?",
+                "WHERE direction IN ('in', 'system') AND dispatch_pending = 1 AND created_at < ?",
                 (ttl_cutoff,),
             )
             rows = conn.execute(
                 "SELECT m.id, m.channel_slug, m.plugin_id, m.platform, m.external_chat_id, "
-                "m.external_message_id, m.sender_id, m.sender_name, m.text, m.trust_tier, "
+                "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.trust_tier, "
                 "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, p.respond_mode AS pol_respond_mode "
                 "FROM channel_messages m "
                 "LEFT JOIN channel_policies p "
                 "  ON p.platform = m.platform AND p.external_chat_id = m.external_chat_id "
-                "WHERE m.direction = 'in' AND m.dispatch_pending = 1 "
+                "WHERE m.dispatch_pending = 1 "
+                "  AND (m.direction = 'in' OR (m.direction = 'system' AND m.plugin_id != 'governance' AND m.chat_type IN ('dm', 'group'))) "
                 "ORDER BY m.id ASC"
             ).fetchall()
             return [dict(r) for r in rows]
@@ -737,12 +738,13 @@ class ExternalChannelAdapter:
             lanlan_name = str(r.get("lanlan_name") or "").strip()
             if not lanlan_name:
                 continue
+            is_system_wake = str(r.get("direction") or "") == "system"
             platform = str(r["platform"])
             channel_slug = str(r["channel_slug"])
             channel_kind = f"ext_{platform}_{chat_type}"
             item = {
                 "id": msg_id,
-                "event_id": f"M{msg_id}",
+                "event_id": f"SYS{msg_id}" if is_system_wake else f"M{msg_id}",
                 "channel_slug": channel_slug,
                 "channel_kind": channel_kind,
                 "session_key": str(r["external_chat_id"]),
@@ -756,9 +758,10 @@ class ExternalChannelAdapter:
                 "text": str(r["text"]),
                 "trust_tier": str(r["trust_tier"]),
                 "is_owner": bool(r["is_owner"]),
-                "mentioned": bool(r["mentioned"]),
+                "mentioned": True if is_system_wake else bool(r["mentioned"]),
+                "is_system_wake": is_system_wake,
                 "lanlan_name": lanlan_name,
-                "respond_mode": str(r.get("pol_respond_mode") or ("always" if chat_type == "dm" else "mention_only")),
+                "respond_mode": "always" if is_system_wake else str(r.get("pol_respond_mode") or ("always" if chat_type == "dm" else "mention_only")),
             }
             self._schedule_batch_dispatch(channel_slug, item)
             recovered += 1
@@ -2444,36 +2447,47 @@ class ExternalChannelAdapter:
                     )
                 if eval_res.decision == "require_approval":
                     try:
-                        appr = await governance.create_approval(
-                            kind="action",
-                            lanlan_name=lanlan_name,
-                            requester_channel_slug=channel_slug,
-                            requester_session_id=session_id_getter() if session_id_getter is not None else "",
-                            action_kind=tool_name,
-                            target_scope=channel_slug,
-                            payload={"tool": tool_name},
-                            reason=f"Policy {eval_res.policy_id or 'governance'} requires approval for {tool_name}",
-                            dedup_pending=True,
-                        )
-                    except ValueError as exc:
+                        canonical_args = json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str)
+                    except Exception:  # noqa: BLE001
+                        canonical_args = repr(args)
+                    args_hash = hashlib.sha256(canonical_args.encode("utf-8")).hexdigest()[:32]
+                    consumed_id = await governance.consume_approved_action(
+                        channel_slug=channel_slug,
+                        action_kind=tool_name,
+                        args_hash=args_hash,
+                    )
+                    if consumed_id is None:
+                        try:
+                            appr = await governance.create_approval(
+                                kind="action",
+                                lanlan_name=lanlan_name,
+                                requester_channel_slug=channel_slug,
+                                requester_session_id=session_id_getter() if session_id_getter is not None else "",
+                                action_kind=tool_name,
+                                target_scope=channel_slug,
+                                payload={"tool": tool_name, "args_hash": args_hash},
+                                reason=f"Policy {eval_res.policy_id or 'governance'} requires approval for {tool_name}",
+                                dedup_pending=True,
+                            )
+                        except ValueError as exc:
+                            return json.dumps(
+                                {
+                                    "ok": False,
+                                    "decision": "deny",
+                                    "reason": str(exc),
+                                    "policy_id": eval_res.policy_id,
+                                },
+                                ensure_ascii=False,
+                            )
                         return json.dumps(
                             {
                                 "ok": False,
-                                "decision": "deny",
-                                "reason": str(exc),
+                                "decision": "require_approval",
+                                "approval_id": appr["id"],
                                 "policy_id": eval_res.policy_id,
                             },
                             ensure_ascii=False,
                         )
-                    return json.dumps(
-                        {
-                            "ok": False,
-                            "decision": "require_approval",
-                            "approval_id": appr["id"],
-                            "policy_id": eval_res.policy_id,
-                        },
-                        ensure_ascii=False,
-                    )
                 outcome = await handler(args)
                 await governance.record_budget_usage(
                     scope_key=channel_slug,
@@ -2840,7 +2854,11 @@ class ExternalChannelAdapter:
         external_chat_id = str(last["external_chat_id"])
         plugin_id = str(last["plugin_id"])
         lanlan_name = str(last["lanlan_name"])
-        batch_speakers = [str(item["sender_id"]) for item in batch if item.get("sender_id")]
+        batch_speakers = [
+            str(item["sender_id"])
+            for item in batch
+            if item.get("sender_id") and not (item.get("is_system_wake") and str(item["sender_id"]) == "governance")
+        ]
         peer_sender_id = batch_speakers[-1] if batch_speakers else external_chat_id
 
         authorized_now, live_policy_row, auth_unavailable = await self._check_authorization_with_retry(
@@ -2912,8 +2930,11 @@ class ExternalChannelAdapter:
             self._warn_trust_store_unavailable(channel_slug, "policy_build")
             return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
 
+        batch_msg_ids = {int(it["id"]) for it in batch if isinstance(it.get("id"), int)}
         msg_lines = [
-            f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
+            f"[Governance update] {item['text']}"
+            if item.get("is_system_wake")
+            else f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
             for item in batch
         ]
         incoming_raw = (
@@ -2969,7 +2990,11 @@ class ExternalChannelAdapter:
                     "ORDER BY id ASC LIMIT 20",
                     (channel_slug,),
                 ).fetchall()
-                return [(int(r["id"]), str(r["text"] or "")) for r in rows]
+                return [
+                    (int(r["id"]), str(r["text"] or ""))
+                    for r in rows
+                    if int(r["id"]) not in batch_msg_ids
+                ]
 
             sys_notices = await self._ledger.run(_fetch_system_notices)
             turn_state["system_notice_ids"] = [nid for nid, _ in sys_notices]
@@ -3704,20 +3729,53 @@ class ExternalChannelAdapter:
             if not q_id:
                 return 0
             desktop_only = bool(approval.get("desktop_only", False))
-            action_kind = str(approval.get("action_kind") or approval.get("kind") or "")
+            appr_kind = str(approval.get("kind") or "")
+            action_kind = str(approval.get("action_kind") or appr_kind or "")
             scope_text = str(approval.get("target_scope") or "global")
             reason_text = str(approval.get("reason") or "")
             cat = str(approval.get("ultra_high_risk_category") or "")
+            payload_obj = approval.get("payload") if isinstance(approval.get("payload"), dict) else {}
+            change_part = ""
+            if appr_kind == "limit_raise" and payload_obj.get("limit_key"):
+                lk = str(payload_obj.get("limit_key") or "")
+                raw_delta = payload_obj.get("delta")
+                unit = str(payload_obj.get("unit") or "").strip()
+                delta_s = f"{float(raw_delta):+g}" if isinstance(raw_delta, (int, float)) else str(raw_delta or "")
+                unit_s = f" {unit}" if unit else ""
+                dur = payload_obj.get("duration_hours")
+                dur_s = f"{float(dur):g}h" if isinstance(dur, (int, float)) else "until UTC 00:00"
+                cur_eff = payload_obj.get("current_effective")
+                prop_eff = payload_obj.get("proposed_effective")
+                eff_s = (
+                    f" ({float(cur_eff):g} -> {float(prop_eff):g})"
+                    if isinstance(cur_eff, (int, float)) and isinstance(prop_eff, (int, float))
+                    else ""
+                )
+                change_part = f" | Change: {lk} {delta_s}{unit_s}{eff_s}, duration: {dur_s}"
+            elif appr_kind == "policy_upsert":
+                sk = str(payload_obj.get("scope_kind") or "")
+                sv = str(payload_obj.get("scope_value") or "")
+                ap = str(payload_obj.get("action_pattern") or "")
+                md = str(payload_obj.get("mode") or "")
+                sc = f"{sk}:{sv}" if sv else sk
+                if sc or ap or md:
+                    change_part = f" | Change: {sc} {ap} -> {md}".rstrip()
+            elif appr_kind == "budget_upsert":
+                dim = str(payload_obj.get("dimension") or "")
+                per = str(payload_obj.get("period") or "")
+                lv = payload_obj.get("limit_value")
+                if dim or per or isinstance(lv, (int, float)):
+                    change_part = f" | Change: {dim}/{per} <= {lv}"
             cat_part = f" | High-risk category: {cat}" if cat else ""
             if desktop_only:
                 notice_text = (
                     f"[Approval {q_id} | Desktop Only] Action: {action_kind} | Scope: {scope_text}"
-                    f"{cat_part} | Reason: {reason_text}. Please confirm in the local desktop window."
+                    f"{change_part}{cat_part} | Reason: {reason_text}. Please confirm in the local desktop window."
                 )
             else:
                 notice_text = (
                     f"[Approval {q_id}] Action: {action_kind} | Scope: {scope_text}"
-                    f"{cat_part} | Reason: {reason_text}. Reply with {q_id} to approve or deny."
+                    f"{change_part}{cat_part} | Reason: {reason_text}. Reply with {q_id} to approve or deny."
                 )
             sem_prefix = f"gov:req:{q_id}"
         elif kind == "approval_resolved":
@@ -3846,27 +3904,85 @@ class ExternalChannelAdapter:
                     return
             if channel_slug and not channel_slug.startswith("desktop:"):
                 now = self._clock()
-                lanlan = str(approval.get("lanlan_name") or "")
+                fallback_lanlan = str(approval.get("lanlan_name") or "")
 
-                def _insert_system_notice(conn: sqlite3.Connection) -> None:
-                    conn.execute(
+                def _insert_and_lookup_wake(conn: sqlite3.Connection) -> dict[str, Any] | None:
+                    # Look up the channel's real routing metadata from its latest inbound message.
+                    prev = conn.execute(
+                        "SELECT plugin_id, platform, external_chat_id, chat_type, sender_id, lanlan_name, trust_tier, is_owner "
+                        "FROM channel_messages "
+                        "WHERE channel_slug = ? AND direction = 'in' "
+                        "ORDER BY id DESC LIMIT 1",
+                        (channel_slug,),
+                    ).fetchone()
+                    plugin_id = str(prev["plugin_id"]) if prev is not None else "governance"
+                    platform = str(prev["platform"]) if prev is not None else "governance"
+                    external_chat_id = str(prev["external_chat_id"]) if prev is not None else channel_slug
+                    chat_type = str(prev["chat_type"]) if prev is not None else "system"
+                    peer_sender = str(prev["sender_id"]) if (prev is not None and chat_type == "dm") else "governance"
+                    lanlan = (str(prev["lanlan_name"]) if prev is not None and prev["lanlan_name"] else "") or fallback_lanlan
+                    trust_tier = str(prev["trust_tier"]) if prev is not None else "T0"
+                    is_owner = int(prev["is_owner"]) if prev is not None else 0
+
+                    ext_msg_id = f"approval_resolved:{q_id}"
+                    cur = conn.execute(
                         "INSERT OR IGNORE INTO channel_messages "
                         "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, "
                         "direction, sender_id, sender_name, text, trust_tier, is_owner, mentioned, "
                         "chat_type, lanlan_name, dispatch_pending, created_at) "
-                        "VALUES (?, 'governance', 'governance', ?, ?, 'system', 'governance', 'governance', "
-                        "?, 'T0', 0, 0, 'system', ?, 1, ?)",
+                        "VALUES (?, ?, ?, ?, ?, 'system', ?, 'governance', ?, ?, ?, 1, ?, ?, 1, ?)",
                         (
                             channel_slug,
-                            channel_slug,
-                            f"approval_resolved:{q_id}",
+                            plugin_id,
+                            platform,
+                            external_chat_id,
+                            ext_msg_id,
+                            peer_sender,
                             note_body,
+                            trust_tier,
+                            is_owner,
+                            chat_type,
                             lanlan,
                             now,
                         ),
                     )
+                    if cur.rowcount != 1:
+                        return None
+                    msg_id = int(cur.lastrowid)
+                    if prev is None or chat_type not in ("dm", "group") or not lanlan or plugin_id == "governance":
+                        return None
+                    # Confirm plugin binding is still active before scheduling continuation.
+                    bound = conn.execute(
+                        "SELECT 1 FROM plugin_platform_bindings WHERE plugin_id = ? AND platform = ? AND enabled = 1",
+                        (plugin_id, platform),
+                    ).fetchone()
+                    if bound is None:
+                        return None
+                    return {
+                        "id": msg_id,
+                        "event_id": f"SYS{msg_id}",
+                        "channel_slug": channel_slug,
+                        "channel_kind": f"ext_{platform}_{chat_type}",
+                        "session_key": external_chat_id,
+                        "plugin_id": plugin_id,
+                        "platform": platform,
+                        "chat_type": chat_type,
+                        "external_chat_id": external_chat_id,
+                        "external_message_id": ext_msg_id,
+                        "sender_id": peer_sender,
+                        "sender_name": "governance",
+                        "text": note_body,
+                        "trust_tier": trust_tier,
+                        "is_owner": bool(is_owner),
+                        "mentioned": True,
+                        "is_system_wake": True,
+                        "lanlan_name": lanlan,
+                        "respond_mode": "always",
+                    }
 
-                await self._ledger.run(_insert_system_notice)
+                wake_item = await self._ledger.run(_insert_and_lookup_wake)
+                if wake_item is not None and not self._closed:
+                    self._schedule_batch_dispatch(channel_slug, wake_item)
         except Exception as exc:  # noqa: BLE001 - wake failure must not break commit, but must be visible
             logger.warning(
                 "[Messenger] wake_after_approval failed for %s (session=%s, channel=%s, exc_type=%s)",
