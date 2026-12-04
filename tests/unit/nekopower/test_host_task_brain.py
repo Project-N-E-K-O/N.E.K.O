@@ -2477,10 +2477,19 @@ async def test_query_view_has_at_most_eight_rows_and_840_tokens(server, hosts, t
     host = _host(hosts, tmp_path, server, FakeDecisionLLM())
     long = "很长很长的结果 " * 300
     for number in range(20):
+        # Those that end with titles far past any a dispatch gives (one of 24 tokens at most): a line
+        # cut to its room. Those under way with titles of that length, so their lines are long by
+        # where they are at.
+        title = f"任务{number} " + "标题 " * (100 if number % 2 else 8)
         commission, _created = await host.ledger.create(
-            lanlan_name="Lan", title=f"任务{number} " + "标题 " * 100, dispatch_text=f"任务{number}", source="dispatch"
+            lanlan_name="Lan", title=title, dispatch_text=f"任务{number}", source="dispatch", route="task_agent",
         )
         await host.ledger.transition(commission.id, "working")
+        # Where the work is at, as long as it can be: what it is doing and a long milestone.
+        await host.ledger.append_event(
+            commission.id, "tool_start", {"tool_name": "read", "tool_call_id": f"t{number}", "args": {"file_path": "很长的路径 " * 50}}
+        )
+        await host.ledger.append_event(commission.id, "report", {"status": "progress", "summary": "很长很长的进展 " * 300})
         if number % 2:
             await host.ledger.transition(commission.id, "done", result_summary=long)
 
@@ -2490,7 +2499,12 @@ async def test_query_view_has_at_most_eight_rows_and_840_tokens(server, hosts, t
     assert len(answer.commissions) == QUERY_LEDGER_ROWS
     assert len(rows) <= QUERY_LEDGER_ROWS
     assert count_tokens(answer.text) <= QUERY_RESULT_MAX_TOKENS
-    assert all(count_tokens(row) <= QUERY_ROW_MAX_TOKENS for row in rows)
+    under_way = [row for row in rows if "使魔最近汇报的进展：" in row]
+    # The lines of work under way say where it is at (else nothing of this is tried), each within
+    # the room it is given for that; the others within the room of a line.
+    assert under_way and all("正在做：" in row for row in under_way)
+    assert all(count_tokens(row) <= QUERY_ROW_MAX_TOKENS + QUERY_PROGRESS_MAX_TOKENS for row in under_way)
+    assert all(count_tokens(row) <= QUERY_ROW_MAX_TOKENS for row in rows if row not in under_way)
 
 
 async def test_can_it_be_done_agrees_with_the_dispatch_receipt_and_files_nothing(server, hosts, tmp_path):
