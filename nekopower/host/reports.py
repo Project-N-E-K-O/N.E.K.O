@@ -46,6 +46,7 @@ KIND_TASK_RESULT = "task_result"
 KIND_QUESTION = "question"
 KIND_CORRECTION = "correction"
 KIND_RECEIPT = "receipt"
+KIND_SELF_SETTINGS_TURN_CHECK = "self_settings_turn_check"
 
 CHANNEL_PLUGIN = "user_plugin"
 CHANNEL_TASK_AGENT = "task_agent"
@@ -906,3 +907,47 @@ class Reporter:
             "delivery_mode": delivery_mode,
         }
         return await self._add(commission, KIND_CORRECTION, payload)
+
+    async def self_settings_turn_check(
+        self,
+        lanlan_name: str,
+        *,
+        event_id: str,
+        verdict: str,
+        task: str,
+        user_text: str,
+        reply_text: str,
+        conversation_id: str | None = None,
+        source_message_ref: str | None = None,
+        lang: str = "en",
+        dispatch_generation: int = 0,
+        looked_up_status: bool = False,
+        allow_external_fallback: bool = True,
+        raw_scope: str = "",
+        effective_scope: str = "settings",
+        promoted_by_guard: bool = False,
+        created_at: float | None = None,
+        settings_write_generation: int | None = None,
+    ) -> int:
+        """Queue a self-settings turn-check handoff for ``main_server`` via the durable outbox."""
+        payload = {
+            "event_id": event_id,
+            "lanlan_name": lanlan_name,
+            "verdict": verdict,
+            "task": task,
+            "user_text": user_text,
+            "reply_text": reply_text,
+            "conversation_id": conversation_id,
+            "source_message_ref": source_message_ref,
+            "lang": lang,
+            "dispatch_generation": int(dispatch_generation),
+            "looked_up_status": bool(looked_up_status),
+            "allow_external_fallback": bool(allow_external_fallback),
+            "raw_scope": raw_scope,
+            "effective_scope": effective_scope,
+            "promoted_by_guard": bool(promoted_by_guard),
+            "created_at": float(created_at if created_at is not None else self._ledger._clock()),
+        }
+        if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
+            payload["settings_write_generation"] = settings_write_generation
+        return await self._add(None, KIND_SELF_SETTINGS_TURN_CHECK, payload)

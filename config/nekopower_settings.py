@@ -102,6 +102,14 @@ notice (if she meant those, nothing to do; if something else, put it right)
 instead of "no record". Only the next check of her turns may use it; the
 answer comes within the turn, and the check follows its end within seconds."""
 
+SELF_SETTINGS_TURN_CHECK_TTL_SECONDS = 60.0
+"""Maximum wall-clock age of a queued self-settings turn-check handoff or
+external fallback before it is dropped as stale."""
+
+SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS = 120.0
+"""Maximum age of an applied self-settings ledger record that satisfies a
+``claimed_done`` turn check without flagging a missing change."""
+
 QUESTION_TEXT_MAX_TOKENS = 300
 """Cap on a commission's question as it is put to her to pass on."""
 
@@ -1266,11 +1274,12 @@ RELATED_SESSIONS_SHOWN = 2
 that was taken as new work while other sessions did work that shares words
 with it (``TaskAgentManager._related_said``): the best matches the
 orchestrator found and did not attach it to. Each is one line: its name, its
-id, and the title of the commission it finished last."""
+id, the title of the commission it finished last, and its workdir if set."""
 
-RELATED_SESSIONS_MAX_TOKENS = 120
+RELATED_SESSIONS_MAX_TOKENS = 280
 """Cap on those lines together (the note in front of them not counted); a
-name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS``."""
+name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS`` and each
+line may include a full ``workdir`` path."""
 
 AGENT_PAST_JOBS = 3
 """How many of the commissions a task agent finished last it is told of where it
@@ -1618,11 +1627,27 @@ SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS = 500
 """Cap on the index of the space (``MEMORY.md``) in a task agent's system
 prompt. New lines go to the top of an index, so what is cut is the oldest."""
 
+SPACE_BRIEF_GLOBAL_LESSONS_MAX_TOKENS = 300
+"""Reserved share of the global index budget for global lessons (lines not
+pointing at a project or archive) so project pointers cannot crowd them out."""
+
+SPACE_BRIEF_PROJECT_POINTERS_MAX_TOKENS = 200
+"""Reserved share of the global index budget for project and archive pointer
+lines in ``MEMORY.md``."""
+
 SPACE_BRIEF_PROJECT_RULES_MAX_TOKENS = 400
 """Cap on the rules of the commission's project in a task agent's system prompt."""
 
 SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS = 500
-"""Cap on the index of the commission's project in a task agent's system prompt."""
+"""Cap on the index of the commission's project (or matched stray topic) in a
+task agent's system prompt."""
+
+SPACE_BRIEF_STRAY_TOPIC_INDEX_MAX_TOKENS = 300
+"""Cap on the stray topics summary index shown to unprojected (stray)
+commissions inside ``SPACE_BRIEF_MAX_TOKENS`` (topics have no ``AGENTS.md``)."""
+
+SPACE_STRAY_TOPICS_SHOWN = 12
+"""Maximum number of recently used stray topics listed in a stray brief."""
 
 SPACE_BRIEF_MAX_TOKENS = 2100
 """Cap on everything the space adds to a task agent's system prompt: the four
@@ -1715,9 +1740,27 @@ SPACE_HELD_KEPT_SECONDS = 90 * 24 * 3600.0
 """How long a pending entry waits to be filed again before a round of tidying
 removes it, counted by the day it was last filed."""
 
+SPACE_UNUSED_ENTRY_EXPIRE_SECONDS = 60 * 24 * 3600.0
+"""How long an active non-verified host entry with zero reads stays active in
+an actively read layer before background upkeep expires it (zero LLM calls).
+Strictly longer than ``SPACE_PROJECT_IDLE_SECONDS`` so idle projects archive
+with intact indexes first."""
+
+SPACE_UNUSED_MIN_LAYER_READS = 5
+"""Minimum total validated entry reads across a layer before zero-read cold
+entries in that layer are eligible for automatic expiry."""
+
 SPACE_REMOVED_MAX_RECORDS = 1000
 """Most entries the user removed that are remembered for one project, or for
 the space as a whole, so that the same note is not kept again."""
+
+SPACE_CALL_AUDIT_TTL_SECONDS = 60 * 24 * 3600.0
+"""How long a call-audit-backed entry (no file evidence, not verified) stays
+active without re-corroboration before upkeep expires it."""
+
+SPACE_RETIRED_TOMBSTONES_MAX = 1000
+"""Most explicitly forgotten or superseded entry fingerprints remembered per
+layer in ``notes.json`` so call-audit evidence alone cannot auto-revive them."""
 
 SPACE_EVIDENCE_ENTRIES_PER_UPKEEP = 500
 """Most entries one round of tidying looks at for whether the files they

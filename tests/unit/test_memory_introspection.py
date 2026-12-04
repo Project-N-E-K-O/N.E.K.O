@@ -422,7 +422,7 @@ def test_restatement_blocking_follows_the_issue():
     def _row(**marker):
         return {'permanent_suppression': {'at': 'x', 'reason': 'r', **marker}}
 
-    for issue in ('hollow', 'redundant', 'self_rule', 'unclear'):
+    for issue in ('hollow', 'redundant', 'self_rule', 'unclear', 'ingame_or_plot_detail'):
         assert retirement_blocks_restatement(_row(issue=issue)), issue
     for issue in ('stale', 'contradiction', 'card_conflict', None):
         assert not retirement_blocks_restatement(_row(issue=issue)), issue

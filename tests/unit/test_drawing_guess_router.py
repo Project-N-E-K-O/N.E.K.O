@@ -334,7 +334,7 @@ def test_persona_game_line_prompt_gives_premise_for_free_reply():
         },
         character_profile_prompt="- Speech style: YUI calls herself YUI and teases Partner with hearts.",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
 
     assert system_prompt.startswith("Teasing but warm companion who calls the user Partner.")
     assert "Character card profile fields" in system_prompt
@@ -371,7 +371,7 @@ def test_persona_game_line_prompt_marks_ai_guess_roles_unambiguously():
         details={"guess_label": "apple", "allow_answer_reveal": False},
         character_profile_prompt="",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
 
     assert "Follow event_roles exactly" in system_prompt
     assert "current guess" in system_prompt
@@ -395,7 +395,7 @@ def test_persona_game_line_prompt_hides_ai_guess_outcome_until_feedback():
         details={"guess_label": "cup", "allow_answer_reveal": False, "guess_feedback_pending": True},
         character_profile_prompt="",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
 
     assert "Do not say whether it is correct or wrong" in system_prompt
     assert payload["premise"].startswith("The character is making a visual guess")
@@ -419,7 +419,7 @@ def test_persona_game_line_prompt_marks_user_correct_as_user_draw_transition():
         details={"answer_label": "树", "allow_answer_reveal": True},
         character_profile_prompt="",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
     roles = payload["event_roles"]
 
     assert "keep the turn transition clear" in system_prompt
@@ -444,7 +444,7 @@ def test_persona_chat_prompt_gives_premise_for_free_reply():
         event="summary_chat",
         character_profile_prompt="- 输出内容提示词: answer as a relaxed companion, never as a host.",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
 
     assert system_prompt.startswith("Soft-spoken companion who dislikes stiff game host lines.")
     assert "Character card profile fields" in system_prompt
@@ -470,7 +470,7 @@ def test_user_guessing_chat_context_gives_private_answer_without_forcing_reveal(
         event="guessing_chat",
         character_profile_prompt="",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
 
     assert "character knows it as the answer to their own drawing" in system_prompt
     assert "do not use a fixed hint template" in system_prompt.lower()
@@ -805,7 +805,7 @@ def test_guess_feedback_chat_knows_latest_guess_was_rejected():
         event="guess_feedback_chat",
         character_profile_prompt="",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
 
     assert payload["event_roles"]["character_role"] == "guesser"
     assert payload["event_roles"]["user_role"] == "drawer"
@@ -1012,7 +1012,7 @@ def test_word_picking_chat_context_reveals_neko_answer_without_card_options():
         user_text="what was the answer just now?",
         event="word_picking_chat",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
     payload_text = json.dumps(payload, ensure_ascii=False)
 
     assert "user card options" not in system_prompt.lower()
@@ -5526,7 +5526,7 @@ def test_live_interject_prompt_keeps_audience_messages_off_the_guess_path():
         },
         character_profile_prompt="",
     )
-    payload = json.loads(payload_raw)
+    payload = _load_drawing_guess_context_payload(payload_raw)
 
     assert payload["event"] == "live_interject"
     assert payload["live_audience_messages"] == "A viewer said hi"

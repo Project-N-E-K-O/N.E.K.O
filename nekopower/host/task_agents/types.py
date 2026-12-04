@@ -123,11 +123,11 @@ _USAGE_REASON = "it used as many tokens as one commission may, and the user allo
 # What a note or a wake that waits for a session is dropped with when the
 # session has ended (``Ledger.session_alive``); said to nobody, kept on record.
 _SESSION_ENDED_REASON = "its session has ended"
-# The kinds of session the host sums up while they are idle: long-lived project
-# and line sessions that are reused across commissions. One-off ``single``
-# sessions, helper children, and copies are skipped because most are never
-# resumed, so idle compaction would burn full-price tokens with no payoff.
-_IDLE_COMPACT_KINDS = frozenset({"project", "line"})
+# The kinds of session the host sums up while they are idle: long-lived project,
+# line, and dialogue sessions that are reused across commissions/turns. One-off
+# ``single`` sessions, helper children, and copies are skipped because most are
+# never resumed, so idle compaction would burn full-price tokens with no payoff.
+_IDLE_COMPACT_KINDS = frozenset({"project", "line", "dialogue"})
 # Added to what is left of the idle time when a timer came due a moment
 # before the ledger had the session idle for long enough: more than the
 # steps of a wall clock, so that the next look is not early again.
@@ -470,6 +470,8 @@ class _Session:
     free: bool = False
     # Same for ``model.fallback_model`` when single-hop availability fallback is configured.
     fallback_free: bool = False
+    # Optional fallback model name used for token-usage attribution when ``fallback=True``.
+    fallback_model: str | None = None
     # Set once the task agent was told to hand over what it has, the user
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.

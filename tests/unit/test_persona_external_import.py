@@ -70,7 +70,9 @@ class _FusionHarness(ExternalFusionMixin, FactsMixin):
                 return self.FACT_QUEUED_CORRECTION, existing_text
         return None, None
 
-    async def _aqueue_correction_locked(self, _name, old_text, new_text, _entity):
+    async def _aqueue_correction_locked(
+        self, _name, old_text, new_text, _entity, **_kwargs,
+    ):
         self.queued_corrections.append((old_text, new_text))
 
     async def _allm_call_fusion(self, _name, _entity, _candidates, _budget):

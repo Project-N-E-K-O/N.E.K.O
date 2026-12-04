@@ -786,6 +786,9 @@ def build_memory_overview(
     for idx, item in enumerate(corrections_raw):
         if not isinstance(item, dict):
             continue
+        status = str(item.get("status") or "").strip()
+        if status == "pending_settle_sync":
+            continue
         old_text = str(item.get("old_text") or "").strip()
         new_text = str(item.get("new_text") or "").strip()
         if not (old_text or new_text):
@@ -796,12 +799,19 @@ def build_memory_overview(
                 "correction_id": str(item.get("correction_id") or "").strip(),
                 "entity": str(item.get("entity") or "master"),
                 "scope": str(item.get("scope") or ""),
+                "status": status,
                 "old_text": old_text,
                 "new_text": new_text,
                 "queued_at": item.get("queued_at") or item.get("created_at"),
                 "reason": str(item.get("reason") or ""),
             }
         )
+    # Rows awaiting gentle proactive clarification (``needs_confirm``) remain
+    # listed for optional manual resolution, but do not penalize memory health
+    # or trigger N1 consistency warnings during their 14-day clarification TTL.
+    actionable_corrections_count = sum(
+        1 for item in pending_corrections if item.get("status") != "needs_confirm"
+    )
 
     # ── Embedding & near-duplicate audit ───────────────────────────
     emb_audit = _inspect_embeddings(embed_audit_pool)
@@ -825,7 +835,7 @@ def build_memory_overview(
     facts_total = len(facts_raw) + len(facts_archive_raw)
     imprint_persona_count = len(persona_all_non_protected)
     pending_attention_count = (
-        len(pending_corrections) + len(pending_reflections) + len(near_duplicates)
+        actionable_corrections_count + len(pending_reflections) + len(near_duplicates)
     )
 
     # Sort milestones & evolution newest first, cap for crisp presentation.
@@ -849,9 +859,9 @@ def build_memory_overview(
     # ── 6-Dimension Technical Health Diagnostics ───────────────────
     # 1. Consistency
     cons_findings: list[dict[str, Any]] = []
-    if pending_corrections:
+    if actionable_corrections_count:
         cons_findings.append(
-            {"code": "N1", "severity": "warn", "count": len(pending_corrections)}
+            {"code": "N1", "severity": "warn", "count": actionable_corrections_count}
         )
     if negative_evidence_count:
         cons_findings.append(
@@ -862,7 +872,7 @@ def build_memory_overview(
             {"code": "B3", "severity": "info", "count": sub_zero_entries}
         )
     cons_score = max(
-        0, 100 - len(pending_corrections) * 12 - negative_evidence_count * 8
+        0, 100 - actionable_corrections_count * 12 - negative_evidence_count * 8
     )
 
     # 2. Redundancy
@@ -954,7 +964,7 @@ def build_memory_overview(
                 sum(1 for x in cons_findings if x["severity"] == "warn"),
             ),
             "metrics": {
-                "pending_corrections": len(pending_corrections),
+                "pending_corrections": actionable_corrections_count,
                 "negative_evidence": negative_evidence_count,
                 "sub_zero_entries": sub_zero_entries,
             },

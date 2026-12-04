@@ -2320,10 +2320,10 @@ class TurnMixin:
         for bucket in dict.fromkeys(("default", self.lanlan_name)):
             if not isinstance(bucket, str) or not bucket:
                 continue
-            # dispatch_user_utterance fans out to every sink (plugin runtime
-            # registers ``plugin.core.state.add_user_context_event`` at app
-            # startup via app/runtime_bindings.py). Per-sink errors are
-            # swallowed inside the dispatcher.
+            # dispatch_user_utterance fans out to every sink (importing
+            # ``plugin.core.state`` registers ``add_user_context_event``, so
+            # it is wired where the plugin runtime shares this process).
+            # Per-sink errors are swallowed inside the dispatcher.
             dispatch_user_utterance(bucket, event)
 
     def _clean_frontend_memory_text(self, value: Any) -> str:
