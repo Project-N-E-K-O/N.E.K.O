@@ -1039,7 +1039,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
     from memory.introspection import arender_scoped_injected_memory, _filter_live_messenger_notes
 
     preloaded_notes: list[dict] | None = None
-    if req.expand_cross_group_participants:
+    if getattr(req, "expand_cross_group_participants", False):
         from memory.scopes import persona_subject_from_section, subject_from_entry
 
         known_subjects = set()
@@ -1095,7 +1095,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
             req.subjects,
             expand_cross_group_participants=True,
             known_subjects=known_subjects,
-            cross_group_excluded_accounts=req.cross_group_excluded_accounts,
+            cross_group_excluded_accounts=getattr(req, "cross_group_excluded_accounts", ()),
         )
     else:
         groups, subjects = _fold_request_subjects(req.subjects)
