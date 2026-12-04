@@ -3567,4 +3567,115 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         host.task_agents.resolve_dialogue_model = orig_mod_m  # type: ignore[method-assign]
         host.task_agents.check_dialogue_quota = orig_quo_m  # type: ignore[method-assign]
 
+    # (n) Codex P2 (PRRT_kwDOPD8VW86_o3LL): Approved dialogue messages hitting budget_exceeded
+    # on replay stay dispatch_pending=1 with their owner_effects grant intact and resume cleanly
+    # once budget capacity is restored (while unapproved messages keep terminal budget_exceeded).
+    now[0] += 3700.0
+    pol_bud_n = await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        action_pattern="dialogue_turn",
+        mode="require_approval",
+        created_by="desktop_ui",
+    )
+    orig_turn_n = host.channels.run_dialogue_turn
+    replayed_bud_n: list[str] = []
+
+    async def _ok_turn_n(**kwargs: Any) -> DialogueTurnResult:
+        replayed_bud_n.append(str(kwargs.get("session_key") or ""))
+        return DialogueTurnResult(ok=True, fallback=False, text="approved resumed ok", session_id="sess_bud_n")
+
+    host.channels.run_dialogue_turn = _ok_turn_n  # type: ignore[method-assign]
+    tight_rule_n = None
+    try:
+        m_bud_n = await _seed_channel_message(
+            host,
+            channel_slug=grp_slug,
+            external_chat_id="g1",
+            text="approved message waiting for budget capacity",
+            created_at=now[0],
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 1, "
+                "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                (m_bud_n,),
+            )
+        )
+        r_bud_pend = await host.channel_adapter.process_batch(
+            [
+                {
+                    "id": m_bud_n,
+                    "event_id": "evt_bud_n",
+                    "plugin_id": "qq-bridge",
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "g1",
+                    "channel_slug": grp_slug,
+                    "channel_kind": "ext_qq_group",
+                    "session_key": "g1",
+                    "lanlan_name": "Xiao8",
+                    "sender_id": "user_bud_n",
+                    "sender_name": "BudUser",
+                    "text": "approved message waiting for budget capacity",
+                    "mentioned": True,
+                }
+            ]
+        )
+        assert r_bud_pend is not None and r_bud_pend.reason == "awaiting_approval"
+        pend_n = await host.governance.list_approvals(status="pending")
+        card_n = next(
+            c
+            for c in pend_n
+            if c["action_kind"] == "dialogue_turn"
+            and c.get("requester_channel_slug") == grp_slug
+            and m_bud_n in list((c.get("payload") or {}).get("waiting_msg_ids") or [])
+        )
+        tight_rule_n = await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=grp_slug,
+            dimension="tokens",
+            period="daily",
+            limit_value=1.0,
+            created_by="desktop_ui",
+        )
+        res_app_n = await host.governance.resolve_approval_desktop(card_n["id"], "once", decided_by="desktop_ui")
+        assert res_app_n is not None and res_app_n["status"] == "approved"
+        await host.channel_adapter.drain_pending_dispatches()
+
+        # Must remain dispatch_pending=1 with active owner_effects grant, NOT silently dropped.
+        row_pend_n = await host.ledger.run(
+            lambda conn: conn.execute("SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_bud_n,)).fetchone()
+        )
+        assert row_pend_n is not None and int(row_pend_n["dispatch_pending"]) == 1
+        eff_n = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (card_n["id"],)
+            ).fetchone()
+        )
+        assert eff_n is not None and eff_n["effect_kind"] == "action"
+        assert replayed_bud_n == []
+
+        # Restore capacity -> recovery replays and completes without requiring a second approval.
+        await host.governance.delete_budget_rule(tight_rule_n["id"])
+        tight_rule_n = None
+        await host.channel_adapter.recover_pending_inbound()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert replayed_bud_n == ["g1"]
+        row_done_n = await host.ledger.run(
+            lambda conn: conn.execute("SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_bud_n,)).fetchone()
+        )
+        assert row_done_n is not None and int(row_done_n["dispatch_pending"]) == 0
+        eff_done_n = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (card_n["id"],)
+            ).fetchone()
+        )
+        assert eff_done_n is not None and eff_done_n["effect_kind"] == "action_consumed"
+    finally:
+        host.channels.run_dialogue_turn = orig_turn_n  # type: ignore[method-assign]
+        if tight_rule_n is not None:
+            await host.governance.delete_budget_rule(tight_rule_n["id"])
+        await host.governance.delete_policy(pol_bud_n["id"])
+
     await host.shutdown()

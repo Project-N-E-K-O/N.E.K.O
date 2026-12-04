@@ -93,6 +93,7 @@ _PRE_EXECUTION_RETRIABLE_REASONS = frozenset({
     "host_shutting_down",
     "trust_store_unavailable",
     "governance_unavailable",
+    "approved_budget_exceeded",
     "nekopower_disabled",
     "agent_api_not_ready",
     "quota_exhausted",
@@ -3376,7 +3377,16 @@ class ExternalChannelAdapter:
                     turn_eval.reason,
                 )
                 if turn_eval.decision == "budget_exceeded":
+                    has_approved_grant = bool(
+                        turn_approved
+                        or consumed_effect_row_id > 0
+                        or any(it.get("approved_dialogue_card_id") for it in batch)
+                    )
                     await _restore_dialogue_grant("budget_exceeded")
+                    if has_approved_grant:
+                        return DialogueTurnResult(
+                            ok=False, fallback=False, reason="approved_budget_exceeded"
+                        )
                 return DialogueTurnResult(ok=False, fallback=False, reason=turn_eval.decision)
             if turn_eval.decision == "require_approval" and not turn_approved:
                 turn_key_hash = hashlib.sha256(f"dialogue_turn:{channel_slug}".encode("utf-8")).hexdigest()[:32]
