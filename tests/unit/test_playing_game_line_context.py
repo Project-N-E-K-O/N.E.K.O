@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import queue as std_queue
 import subprocess
 import sys
@@ -30,7 +29,6 @@ from main_logic.activity.tracker import (
 )
 from memory import experiences as experiences_module
 from memory import recent as recent_module
-from memory.experiences import ExperienceStore
 from memory.facts import FactStore
 from memory.recent import CompressedRecentHistoryManager
 from tests.process_isolation import child_process_env
@@ -38,7 +36,6 @@ from utils.activity_config import ActivityPreferences, _AppOverride, _GameOverri
 from utils.llm_client import (
     AIMessage,
     HumanMessage,
-    SystemMessage,
     convert_to_messages,
     messages_from_dict,
     messages_to_dict,
@@ -523,6 +520,7 @@ async def test_cross_server_independent_metadata_multi_segment_first_stamp_and_r
         try:
             await task
         except asyncio.CancelledError:
+            # Test cleanup cancellation of the background connector task is expected.
             pass
 
 

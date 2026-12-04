@@ -88,7 +88,7 @@ from typing import Literal, Union
 
 __all__ = [
     # Raw data
-    'GAME_TITLE_KEYWORDS', 'GAME_PROCESS_NAMES',
+    'GAME_TITLE_KEYWORDS', 'GAME_PROCESS_NAMES', 'STATIC_GAME_TITLE_ALIASES',
     'GAME_LAUNCHER_TITLE_KEYWORDS', 'GAME_LAUNCHER_PROCESS_NAMES',
     'WORK_TITLE_KEYWORDS', 'WORK_PROCESS_NAMES', 'WORK_BROWSER_DOMAIN_KEYWORDS',
     'ENTERTAINMENT_TITLE_KEYWORDS', 'ENTERTAINMENT_PROCESS_NAMES',
@@ -99,7 +99,8 @@ __all__ = [
     'OWN_APP_TITLE_KEYWORDS', 'OWN_APP_PROCESS_NAMES',
     # Classifier
     'ActivityCategory', 'ClassifyResult',
-    'classify_window_title', 'classify_process_name', 'classify_browser_title',
+    'classify_window_title', 'classify_window_title_with_alias',
+    'classify_process_name', 'classify_browser_title',
     'is_browser_process',
     # Misc
     'BROWSER_PROCESS_NAMES',
