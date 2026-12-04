@@ -87,9 +87,6 @@ SET_ASIDE_DIR_PREFIX = "set-aside-"
 _CARRYING_DIR_PREFIX = "carrying-"
 # A journal whose marker could not be written during recovery; kept, never scanned again.
 _RETIRED_DIR_PREFIX = "unwritable-"
-# An empty file in the new root's scratch directory, named after a journal
-# that was handed over to it (see ``carry_pending_character_operations``).
-_CARRIED_NOTE_SUFFIX = ".carried"
 # An empty file beside a journal directory: a launch saw the journal but could
 # neither write its marker nor rename the directory (see ``_leave_deferred_note``).
 _DEFERRED_NOTE_SUFFIX = ".deferred"
@@ -1150,6 +1147,46 @@ def recover_pending_character_operations(config_manager) -> list[dict[str, Any]]
     return reports
 
 
+def _publish_staged_journals(source: Path, target: Path) -> int:
+    """Give staged copies whose hand-over was cut short their journal name.
+
+    A copy is staged under a name no launch scans. Its source stops being
+    pending only after the copy is complete and on disk, and the copy gets its
+    name only after that. So a staged copy whose source is no longer pending
+    is whole, and it is the only thing left to publish: the launcher died, or
+    the rename failed, between the two steps.
+    """
+    published = 0
+    try:
+        staged = sorted(
+            entry for entry in target.iterdir()
+            if _CARRYING_DIR_PREFIX in entry.name and entry.is_dir() and not entry.is_symlink()
+        )
+    except OSError:
+        return published
+    for staging in staged:
+        name = staging.name.replace(_CARRYING_DIR_PREFIX, JOURNALED_DIR_TAG, 1)
+        destination = target / name
+        if (
+            os.path.lexists(source / name / JOURNAL_FILENAME)  # still pending there: copied afresh below
+            or os.path.lexists(destination)
+            or not os.path.lexists(staging / JOURNAL_FILENAME)
+        ):
+            continue
+        try:
+            # Launches may have gone by since the copy was made, so it is
+            # recovered the careful way: nothing found at a target is deleted.
+            _deferred_note(destination).touch()
+            _flush_directory(target)
+            os.replace(staging, destination)
+            _flush_directory(target)
+            published += 1
+            logger.warning("character operation journal %s: interrupted hand-over to the new storage root finished", destination)
+        except Exception:  # noqa: BLE001 - one journal must not stop the others
+            logger.error("staged character operation journal %s could not be published", staging, exc_info=True)
+    return published
+
+
 def carry_pending_character_operations(source_root, target_root) -> int:
     """Move journals that are still pending from a migrated-away data root to the new one.
 
@@ -1158,7 +1195,13 @@ def carry_pending_character_operations(source_root, target_root) -> int:
     where no later launch looks, while the new root holds the same half-done
     state. Journal targets are relative to the data root, so the journal
     describes the new root just as well. Never raises; returns how many
-    journals were carried.
+    journals became pending in the new root.
+
+    Per journal: copy it under a staging name and flush it, make the source
+    stop being pending, then give the copy its name. A journal is therefore
+    never pending in both roots, which is what would let its old backups be
+    put back twice; a hand-over cut short after the second step is finished
+    by the next call.
     """
     carried = 0
     try:
@@ -1166,6 +1209,7 @@ def carry_pending_character_operations(source_root, target_root) -> int:
         target = Path(target_root) / BACKUP_ROOT_DIRNAME
         if os.path.normcase(os.path.abspath(source)) == os.path.normcase(os.path.abspath(target)):
             return carried
+        carried += _publish_staged_journals(source, target)
         try:
             directories = sorted(
                 entry for entry in source.iterdir()
@@ -1177,34 +1221,26 @@ def carry_pending_character_operations(source_root, target_root) -> int:
             if not os.path.lexists(directory / JOURNAL_FILENAME):
                 continue
             destination = target / directory.name
-            carried_note = target / (directory.name + _CARRIED_NOTE_SUFFIX)
-            if os.path.lexists(carried_note):
-                # Handed over by an earlier launch that died before it cleared
-                # the source. The copy may have been recovered and removed
-                # since; publishing it again would replay the old backups.
-                continue
             try:
                 if os.path.lexists(destination):
                     raise FileExistsError(os.fspath(destination))
-                # Copied under a name without the journal tag and renamed once
-                # complete: a launch never sees a marker without its backups.
                 staging = target / directory.name.replace(JOURNALED_DIR_TAG, _CARRYING_DIR_PREFIX, 1)
+                # An earlier copy that was cut short: its source is still pending.
                 _remove_path(staging)
                 target.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(directory, staging, symlinks=True)
-                _flush_tree(staging, up_to=Path(target_root))
-                # On disk before the copy becomes visible: from here on this
-                # journal counts as handed over, whatever happens to the source.
-                carried_note.touch()
                 if os.path.lexists(_deferred_note(directory)):
-                    # Also before the copy becomes visible: a journal that could
+                    # Before the copy can become visible: a journal that could
                     # not record a launch must never be scanned without its note.
                     _deferred_note(destination).touch()
-                _flush_directory(target)
+                _flush_tree(staging, up_to=Path(target_root))
+                _settle_directory(directory)
+                if os.path.lexists(directory / JOURNAL_FILENAME):
+                    # Still pending in the old root: publishing now could have
+                    # the journal recovered here and then carried over again.
+                    raise OSError(f"the journal in {directory} could not be closed")
                 os.replace(staging, destination)
                 _flush_directory(target)
-                # Marker first: the old root must not replay it if it is ever used again.
-                _settle_directory(directory)
                 carried += 1
                 logger.warning("character operation journal %s moved with the storage migration to %s", directory, destination)
             except Exception:  # noqa: BLE001 - one journal must not stop the others

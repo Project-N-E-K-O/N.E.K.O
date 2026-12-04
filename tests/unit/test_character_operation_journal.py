@@ -1623,25 +1623,35 @@ def test_what_a_retry_set_aside_follows_the_migration_too(tmp_path):
     assert not kept.exists()
 
 
-@pytest.mark.unit
-def test_journal_is_not_carried_a_second_time_after_its_copy_was_recovered(tmp_path, monkeypatch):
-    """The launch that carried it died before clearing the old root; the copy was recovered since."""
-    cm, journal, old_root = _interrupted_rename(tmp_path)
+def _moved_root(tmp_path, old_root):
     new_root = tmp_path / "moved"
     shutil.copytree(old_root / "config", new_root / "config")
     shutil.copytree(old_root / "memory", new_root / "memory")
-    moved_cm = SimpleNamespace(
+    manager = SimpleNamespace(
         app_docs_dir=new_root,
         memory_dir=new_root / "memory",
         project_memory_dir=None,
         get_runtime_config_path=lambda name: new_root / "config" / name,
     )
+    return new_root, manager
 
+
+@pytest.mark.unit
+def test_journal_is_never_pending_in_both_roots(tmp_path, monkeypatch):
+    """Otherwise it could be recovered in the new root and then carried over and recovered again."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, moved_cm = _moved_root(tmp_path, old_root)
+
+    # The marker in the old root cannot be removed: the copy must not get its name.
     monkeypatch.setattr(journal_module, "_settle_directory", lambda _directory: None)
-    assert carry_pending_character_operations(old_root, new_root) == 1
+    assert carry_pending_character_operations(old_root, new_root) == 0
     monkeypatch.undo()
-    assert (journal.path / JOURNAL_FILENAME).is_file(), "the source still looks pending"
+    assert (journal.path / JOURNAL_FILENAME).is_file()
+    assert recover_pending_character_operations(moved_cm) == [], "nothing to scan in the new root yet"
 
+    # The next launch can: one hand-over, one recovery, and nothing left to carry afterwards.
+    assert carry_pending_character_operations(old_root, new_root) == 1
+    assert not journal.path.exists()
     assert [report["outcome"] for report in recover_pending_character_operations(moved_cm)] == ["rolled_back"]
     written = new_root / "memory" / "Old" / "recent.json"
     written.write_text("written after the recovery", encoding="utf-8")
@@ -1649,6 +1659,44 @@ def test_journal_is_not_carried_a_second_time_after_its_copy_was_recovered(tmp_p
     assert carry_pending_character_operations(old_root, new_root) == 0
     assert recover_pending_character_operations(moved_cm) == []
     assert written.read_text(encoding="utf-8") == "written after the recovery"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failure", ("refused", "launcher dies"))
+def test_hand_over_cut_short_before_the_copy_got_its_name_is_finished_later(tmp_path, monkeypatch, failure):
+    """The old root already stopped being pending; the staged copy is all there is."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, moved_cm = _moved_root(tmp_path, old_root)
+    destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    real_replace = os.replace
+
+    def replace(source, target, *args, **kwargs):
+        if Path(target) == destination:
+            raise PermissionError("locked") if failure == "refused" else _ProcessKilled()
+        return real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(journal_module.os, "replace", replace)
+    if failure == "refused":
+        assert carry_pending_character_operations(old_root, new_root) == 0
+    else:
+        with pytest.raises(_ProcessKilled):
+            carry_pending_character_operations(old_root, new_root)
+    monkeypatch.undo()
+    assert not journal.path.exists() and not destination.exists()
+    assert recover_pending_character_operations(moved_cm) == []
+
+    # The application ran in the new root in between.
+    written = new_root / "memory" / "Old" / "recent.json"
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("written in between", encoding="utf-8")
+
+    assert carry_pending_character_operations(old_root, new_root) == 1
+    assert (destination / JOURNAL_FILENAME).is_file()
+    assert [report["outcome"] for report in recover_pending_character_operations(moved_cm)] == ["rolled_back"]
+    assert (new_root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    kept = [entry for entry in (new_root / BACKUP_ROOT_DIRNAME).iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
+    assert (kept[0] / "memory" / "Old" / "recent.json").read_text(encoding="utf-8") == "written in between"
+    assert carry_pending_character_operations(old_root, new_root) == 0
 
 
 @pytest.mark.unit
