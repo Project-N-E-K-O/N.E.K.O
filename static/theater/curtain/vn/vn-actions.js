@@ -717,11 +717,12 @@
     later(startDelay, function () {
       if (token !== seqToken) return;
       var dur = runPose(action, args, token);
-      // 4. compose steps (delayed by at_ms)
+      // 4. compose steps: at_ms counts from the start of the pose (this callback already ran
+      //    after the stage move), the same timing estimateMs() uses for busyUntil.
       (action.compose || []).forEach(function (step) {
         var at = Math.max(0, Number(step.at_ms) || 0);
         if (!at) { execCompose(step, token); return; }
-        later(startDelay + at, function () { execCompose(step, token); });
+        later(at, function () { execCompose(step, token); });
       });
       // 5. If no channel is playable at all, fall back to neutral
       if (cov.total > 0 && cov.ratio === 0 && (!action.compose || !action.compose.length)) {

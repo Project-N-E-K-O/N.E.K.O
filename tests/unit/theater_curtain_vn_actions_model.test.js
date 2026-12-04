@@ -10,7 +10,7 @@ const dir = path.join(__dirname, '..', '..', 'static', 'theater', 'curtain', 'vn
 const source = fs.readFileSync(path.join(dir, 'vn-actions.js'), 'utf8');
 const libText = fs.readFileSync(path.join(dir, 'actions', 'library.json'), 'utf8');
 
-function load({ foreign = false, model = 'A', bindingsFor = {} } = {}) {
+function load({ foreign = false, model = 'A', bindingsFor = {}, extraActions = [] } = {}) {
     const calls = [];
     const manager = { modelName: model };
     const window = {
@@ -31,7 +31,11 @@ function load({ foreign = false, model = 'A', bindingsFor = {} } = {}) {
         document: { currentScript: { src: 'http://127.0.0.1/static/theater/curtain/vn/vn-actions.js?v=1' } },
         setTimeout, clearTimeout, setInterval, clearInterval, CustomEvent: function CustomEvent() {}, unescape, encodeURIComponent,
         fetch(url) {
-            if (url.indexOf('library.json') >= 0) return Promise.resolve({ ok: true, json: async () => JSON.parse(libText) });
+            if (url.indexOf('library.json') >= 0) {
+                const lib = JSON.parse(libText);
+                lib.actions = lib.actions.concat(extraActions);
+                return Promise.resolve({ ok: true, json: async () => lib });
+            }
             const m = /bindings\/([^.?]+)\.json/.exec(url);
             const b = m && bindingsFor[decodeURIComponent(m[1])];
             return Promise.resolve(b ? { ok: true, json: async () => ({ bindings: b }) } : { ok: false, json: async () => null });
@@ -146,4 +150,18 @@ test('an exit kept from the requested action counts in the busy time', async () 
     assert.ok(!h.calls.includes('peek:left'), 'the exit is not cut short');
     assert.equal(h.api.queued().length, 1);
     void next;
+});
+
+test('a compose step of an action with a stage move waits for the stage move once', async () => {
+    const action = { id: 'test.shot_then_smile', name: 't', category: 'stage', tags: [], duration_ms: 600, hold: 'none',
+        pose: { channels: {} }, compose: [{ use: 'expression', name: 'happy', at_ms: 200 }], stage: { shot: 'MS' }, fallback: [] };
+    const h = await load({ extraActions: [action] });
+    const t0 = Date.now();
+    const rep = await h.api.play('test.shot_then_smile', { now: true });
+    // shot (450 ms) + at_ms (200 ms) = 650 ms, well inside the busy time; not 2 x 450 + 200.
+    while (!h.calls.includes('expr:happy') && Date.now() - t0 < 1500) await wait(20);
+    const at = Date.now() - t0;
+    assert.ok(h.calls.includes('expr:happy'));
+    assert.ok(at < 850, 'ran at ' + at + ' ms');
+    assert.ok(rep.busyMs >= 650, String(rep.busyMs));
 });
