@@ -97,6 +97,9 @@ class _Task:
 
 _lock = threading.RLock()
 _tasks: dict[str, _Task] = {}
+# A source run's latest attempt to get uv failed and the host's pip installed
+# instead (_source_pip_fallback); cleared once the layer provides uv again.
+_source_uv_unavailable = False
 _latest: dict[str, str] = {}
 _workers: dict[str, asyncio.Task] = {}
 
@@ -159,9 +162,16 @@ def _environment() -> dict:
         # failed attempt too, and a later attempt can find a uv installed since.
         installer, reason = "uv", None
     else:
+        # A source run installs with uv too: the developer's, or the pinned
+        # one the layer downloads. Only when that download failed last time
+        # (offline), no uv is at hand and the host has pip does pip install,
+        # as the sync will report again then. Without pip a sync tries the
+        # download again, so it stays possible once back online.
         pip = importlib.util.find_spec("pip") is not None
-        installer = "uv" if tools.uv else "pip" if pip else None
-        reason = None if installer else "installer_missing"
+        with _lock:
+            uv_unavailable = _source_uv_unavailable
+        installer = "pip" if uv_unavailable and not tools.uv and pip else "uv"
+        reason = None
     return {
         "python_version": ".".join(str(part) for part in sys.version_info[:3]),
         "platform": sys.platform,
@@ -462,6 +472,7 @@ def _installer_options(task: _Task) -> dict:
     finally:
         with _lock:
             task.tool_progress = None
+    _note_source_uv(available=True)
     env = _install_env(runtime.env, packaged=runtime.packaged)
     return {
         "python": runtime.python,
@@ -470,6 +481,12 @@ def _installer_options(task: _Task) -> dict:
         "allow_pip_fallback": not runtime.packaged,
         "installer_runner": lambda argv, **kwargs: _command(task, argv, env=env, **kwargs),
     }
+
+
+def _note_source_uv(*, available: bool) -> None:
+    global _source_uv_unavailable
+    with _lock:
+        _source_uv_unavailable = not available
 
 
 def _source_pip_fallback(task: _Task, exc: ToolRuntimeError) -> dict | None:
@@ -482,6 +499,8 @@ def _source_pip_fallback(task: _Task, exc: ToolRuntimeError) -> dict | None:
     """
     if exc.code in ("canceled", "timeout") or read_tool_runtime_status().packaged:
         return None
+    # Whether or not pip can stand in (the page shows pip once it is there).
+    _note_source_uv(available=False)
     if importlib.util.find_spec("pip") is None:
         return None
     # vendor_sync picks the installer: a uv on PATH too old for the layer, else pip.

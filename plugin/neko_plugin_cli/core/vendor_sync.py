@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -27,6 +28,26 @@ from plugin.utils.source_paths import (
 
 from ..git_env import git_env
 from .fs_links import is_link
+from .uv_lock_install import (
+    DEFAULT_PYPI_INDEX_URL,
+    has_lock,
+    LOCK_FILE_NAME,
+    lock_install_env,
+    read_lock,
+    unpinned_lock_sources,
+    unpinned_requirements,
+    uv_export_command,
+    uv_install_command,
+    without_index_env,
+)
+from plugin.core.python_dependencies import load_pyproject_toml
+
+from .lock_pack_checks import (
+    interpreter_version,
+    lock_installs_dependencies,
+    python_excluded,
+    uv_lock_check_command,
+)
 
 try:
     import tomllib
@@ -54,6 +75,9 @@ class VendorSyncOptions:
     check_cancelled: Callable[[], None] | None
     expected_revision: str | None = None
     clear_empty_vendor: bool = True
+    # Set when the plugin's uv.lock is installed (see sync_vendor's use_lock).
+    lock_project: Path | None = None
+    index_url: str | None = None
 
 
 def _diagnostic_emitter(report: Callable[[str], None] | None):
@@ -129,8 +153,18 @@ def sync_vendor(
     check_cancelled: Callable[[], None] | None = None,
     expected_revision: str | None = None,
     clear_empty_vendor: bool = True,
+    use_lock: bool = False,
+    index_url: str | None = None,
 ) -> int:
     """Install declared packages without exposing an incomplete ordinary vendor tree.
+
+    With ``use_lock`` a plugin that has a uv.lock (and no legacy
+    requirements.txt) gets exactly what the lock pins, installed as the host
+    installs it (:mod:`.uv_lock_install`: hashes required, wheels only, no
+    resolution, the plugin's uv configuration ignored, for ``python``), from
+    ``index_url`` (default: the environment's UV_DEFAULT_INDEX or
+    UV_INDEX_URL, else PyPI). Such a sync always starts from an empty
+    staging directory, so packages the lock dropped go away; uv is required.
 
     With ``clean`` and ``clear_empty_vendor``, an explicitly empty dependency
     list empties vendor/. Callers that clean only by default (publish) pass
@@ -165,8 +199,18 @@ def sync_vendor(
                 emit("[FAIL] pyproject.toml changed; refresh before synchronizing dependencies", file=sys.stderr)
                 return 1
             args = replace(args, expected_revision=initial_revision)
-            declared_deps = _dependencies_from_project(tomllib.loads(raw.decode("utf-8"))) if raw is not None else None
+            project_toml = tomllib.loads(raw.decode("utf-8")) if raw is not None else None
+            declared_deps = _dependencies_from_project(project_toml) if project_toml is not None else None
             external_deps = _filter_external(declared_deps or [])
+            # Only a lock the host installs from (one pinning dependencies it
+            # does not provide), as `neko-plugin pack` decides.
+            lock_mode_possible = (
+                use_lock and has_lock(plugin_dir) and not (plugin_dir / "requirements.txt").exists()
+            )
+            if lock_mode_possible and lock_installs_dependencies(plugin_dir, project_toml or {}):
+                # What the lock pins replaces vendor/ entirely: never on top of it.
+                args = replace(args, clean=True, lock_project=plugin_dir, index_url=index_url)
+                emit(f"  {plugin_dir.name}: installing from {LOCK_FILE_NAME}")
 
             # A user's explicit `sync --clean` may discard an unreconciled
             # backup, but only when an install rebuilds vendor/; the
@@ -209,6 +253,15 @@ def sync_vendor(
                 # Leftovers of finished swaps would otherwise never go away.
                 _remove_retained_backups(plugin_dir)
                 emit(f"[OK] {plugin_dir.name}: no external dependencies to sync")
+                if lock_mode_possible and declared_deps is not None and _has_files(vendor_dir):
+                    # Maybe what an earlier sync installed from the lock, maybe
+                    # kept by hand: either way it is packed with the plugin.
+                    emit(
+                        f"[WARN] {plugin_dir.name}: vendor/ still holds files and will be packed with the "
+                        "plugin; if they are left over from an earlier lock install, run "
+                        "`neko-plugin sync --clean`.",
+                        file=sys.stderr,
+                    )
                 return 0
 
             if is_link(vendor_dir) and not vendor_dir.is_dir():
@@ -299,11 +352,7 @@ def sync_vendor(
                 staging_dir.mkdir()
 
             _checkpoint(args, "installing")
-            exit_code = _install_to_vendor(
-                external_deps, vendor_dir=staging_dir, python=args.python,
-                project_root=args.project_root, installer_runner=args.installer_runner,
-                uv_executable=args.uv_executable, allow_pip_fallback=args.allow_pip_fallback, report=args.report,
-            )
+            exit_code = _install(external_deps, staging_dir, args)
             if exit_code != 0:
                 return exit_code
             _checkpoint(args, "checking")
@@ -565,11 +614,7 @@ def _sync_in_place(
     staging_dir.mkdir()
     try:
         _checkpoint(args, "installing")
-        exit_code = _install_to_vendor(
-            external_deps, vendor_dir=staging_dir, python=args.python,
-            project_root=args.project_root, installer_runner=args.installer_runner,
-            uv_executable=args.uv_executable, allow_pip_fallback=args.allow_pip_fallback, report=args.report,
-        )
+        exit_code = _install(external_deps, staging_dir, args)
         if exit_code != 0:
             return exit_code
         # Every later step reaches staging through vendor/; after a retarget
@@ -824,6 +869,13 @@ def _dependencies_from_project(data: dict) -> list[str] | None:
     for requirement in deps:
         Requirement(requirement)
     return [requirement.strip() for requirement in deps]
+
+
+def _has_files(directory: Path) -> bool:
+    try:
+        return directory.is_dir() and any(path.is_file() for path in directory.rglob("*"))
+    except OSError:
+        return False
 
 
 def _filter_external(deps: list[str]) -> list[str]:
@@ -1331,8 +1383,135 @@ def _install_to_vendor(
     return 0 if result is not None and result.returncode == 0 else 1
 
 
+def _install(packages: list[str], target: Path, args: VendorSyncOptions) -> int:
+    """Install into ``target``: what uv.lock pins in lock mode, else ``packages`` as declared."""
+    if args.lock_project is not None:
+        # Even with nothing declared: the lock is checked before vendor/ is replaced.
+        return _install_locked(args.lock_project, target, args)
+    return _install_to_vendor(
+        packages, vendor_dir=target, python=args.python,
+        project_root=args.project_root, installer_runner=args.installer_runner,
+        uv_executable=args.uv_executable, allow_pip_fallback=args.allow_pip_fallback, report=args.report,
+    )
+
+
+def lock_index_url(environ: dict[str, str] | None = None) -> str:
+    """The index a developer's lock sync downloads from: the environment's default index, else PyPI.
+
+    The environment, not the plugin's uv configuration, which --no-config
+    ignores, just as the host ignores it.
+    """
+    environ = dict(os.environ if environ is None else environ)
+    upper = {name.upper(): value for name, value in environ.items()}
+    for name in ("UV_DEFAULT_INDEX", "UV_INDEX_URL"):
+        value = (upper.get(name) or "").strip()
+        if value:
+            return value
+    return DEFAULT_PYPI_INDEX_URL
+
+
+def _install_locked(plugin_dir: Path, target: Path, args: VendorSyncOptions) -> int:
+    """``uv export`` the plugin's uv.lock with hashes, then ``uv pip install`` it into ``target``.
+
+    The same command lines the host uses for an installed plugin
+    (plugin/server/application/plugin_lock_dependencies.py); pip can not
+    read a lock, so there is no pip fallback here.
+    """
+    emit = _diagnostic_emitter(args.report)
+    uv = _verify_lock(plugin_dir, args)
+    if uv is None:
+        return 1
+    env = lock_install_env(git_env(), args.index_url or lock_index_url())
+    with tempfile.TemporaryDirectory(prefix="neko-lock-sync-") as temporary:
+        requirements = Path(temporary) / "requirements.txt"
+        result = _run_lock_command(uv_export_command(uv, plugin_dir, requirements), "uv export", env, args)
+        if result is None or result.returncode != 0:
+            emit(f"[FAIL] Could not export {LOCK_FILE_NAME}.", file=sys.stderr)
+            return 1
+        try:
+            exported = requirements.read_text(encoding="utf-8")
+        except OSError as exc:
+            emit(f"[FAIL] uv export wrote no requirements: {exc}", file=sys.stderr)
+            return 1
+        offending = unpinned_requirements(exported)
+        if offending:
+            emit(f"[FAIL] Not from the package index: {', '.join(offending)}", file=sys.stderr)
+            return 1
+        if not any(line.strip() and not line.lstrip().startswith(("#", "--")) for line in exported.splitlines()):
+            return 0  # the lock pins nothing to install: vendor/ ends up empty
+        command = uv_install_command(uv, args.python, requirements, target)
+        result = _run_lock_command(command, "uv pip install", env, args)
+    return 0 if result is not None and result.returncode == 0 else 1
+
+
+def _verify_lock(plugin_dir: Path, args: VendorSyncOptions) -> str | None:
+    """uv, once the lock is known installable for ``args.python``; None after reporting why not."""
+    emit = _diagnostic_emitter(args.report)
+    uv = args.uv_executable or _find_uv()
+    if uv is None:
+        emit(
+            f"[FAIL] {plugin_dir.name} has a {LOCK_FILE_NAME}, which only uv can install; "
+            "install uv (https://docs.astral.sh/uv/) and run this command again.",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        lock = read_lock(plugin_dir)
+    except (OSError, ValueError) as exc:
+        emit(f"[FAIL] {LOCK_FILE_NAME} can not be read: {exc}", file=sys.stderr)
+        return None
+    offending = unpinned_lock_sources(lock)
+    if offending:
+        emit(
+            f"[FAIL] {LOCK_FILE_NAME} has packages that do not come from a package index, "
+            f"which have no hash to check: {', '.join(offending)}",
+            file=sys.stderr,
+        )
+        return None
+    version = interpreter_version(args.python)
+    try:
+        pyproject = load_pyproject_toml(plugin_dir)
+    except (OSError, ValueError):
+        pyproject = None  # uv lock --check reports it
+    excluded = None if version is None else python_excluded(lock, version, pyproject)
+    if excluded is not None:
+        # uv lock --check would fail on the interpreter, not on the lock.
+        emit(f"[FAIL] {excluded}", file=sys.stderr)
+        return None
+    check = _run_lock_command(
+        uv_lock_check_command(uv, plugin_dir, args.python), "uv lock --check", without_index_env(git_env()), args,
+    )
+    if check is None or check.returncode != 0:
+        # --frozen would install the old lock as it is.
+        emit(
+            f"[FAIL] {LOCK_FILE_NAME} is out of date with pyproject.toml: run `uv lock` in "
+            f"{plugin_dir}, then sync again.",
+            file=sys.stderr,
+        )
+        return None
+    return uv
+
+
+def _run_lock_command(
+    command: list[str], label: str, env: dict[str, str], args: VendorSyncOptions,
+) -> subprocess.CompletedProcess[str] | None:
+    emit = _diagnostic_emitter(args.report)
+    if args.installer_runner is not None:
+        # The runner reports the output and picks the environment itself.
+        result = args.installer_runner(command, label=label)
+    else:
+        result = _run_installer(command, label=label, report=args.report, env=env)
+    if result is not None and result.returncode != 0:
+        output_follows = args.installer_runner is None
+        emit(f"[FAIL] {label} failed (exit {result.returncode}){':' if output_follows else ''}", file=sys.stderr)
+        if output_follows:
+            emit(result.stdout, file=sys.stderr)
+    return result
+
+
 def _run_installer(
     cmd: list[str], *, label: str, report: Callable[[str], None] | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str] | None:
     emit = _diagnostic_emitter(report)
     emit(f"  running: {' '.join(cmd)}")
@@ -1343,7 +1522,7 @@ def _run_installer(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             # uv / pip run git for git+ requirements.
-            env=git_env(),
+            env=git_env() if env is None else env,
         )
     except OSError as exc:
         emit(f"[FAIL] {label} could not start: {exc}", file=sys.stderr)

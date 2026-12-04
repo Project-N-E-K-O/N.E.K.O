@@ -1,4 +1,8 @@
-"""neko-plugin sync — materialize declared Python dependencies in vendor/."""
+"""neko-plugin sync — materialize declared Python dependencies in vendor/.
+
+A plugin with a uv.lock gets exactly what the lock pins, installed the way
+the host installs it (hashes required, wheels only, no resolution).
+"""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +16,10 @@ from ._resolve import resolve_plugin_dir_candidate
 def register(subparsers: argparse._SubParsersAction, *, defaults: CliDefaults) -> None:
     sync_parser = subparsers.add_parser(
         "sync",
-        help="Sync vendor/ with all dependencies declared in pyproject.toml",
+        help=(
+            "Sync vendor/ with the dependencies declared in pyproject.toml "
+            "(exactly as pinned in uv.lock when the plugin has one)"
+        ),
     )
     sync_plugin_arg = sync_parser.add_argument(
         "plugin",
@@ -55,4 +62,5 @@ def handle_sync(args: argparse.Namespace) -> int:
         clear_empty_vendor=getattr(
             args, "clear_empty_vendor", not getattr(args, "keep_empty_vendor", False)
         ),
+        use_lock=True,
     )
