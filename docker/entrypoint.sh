@@ -1071,6 +1071,17 @@ start_services() {
     # AUTOSTART_CSRF_TOKEN，导致 plugin server 的 console_proxy 与知识/剧场桥接
     # 转发给主服务的写请求全部因 CSRF 不匹配被 403/502 拒绝 (#4019 P4/R04)。
     ensure_shared_instance_id "$VENV_PYTHON" || return 1
+
+    # Finish or undo a character rename / delete the previous run died in the
+    # middle of, as the desktop launcher does before it starts the servers.
+    # It runs in the foreground and must be done before the memory server
+    # starts: once that server opens a character's database, the character's
+    # directories cannot be moved back. Same user as the servers, so it
+    # resolves the same data root. It never stops the start.
+    echo "   Recovering interrupted character renames / deletes..."
+    runuser -u neko -- "$VENV_PYTHON" -m launcher_core.character_operation_recovery \
+        || echo "⚠️ Character operation recovery did not finish; starting the services anyway"
+
     prepare_tool_registration_token_files "$VENV_PYTHON" || return 1
     
     # PR #1265: 4 个 server 入口搬进 app/ 子包；这里跟着改成 app/<name>.py
