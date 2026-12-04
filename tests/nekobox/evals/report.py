@@ -513,7 +513,8 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
             "retention_ceiling": last.get("share_held_or_maybe"),
             "note": (
                 "没有裁判时，白盒各项取匹配器判「记着」的为下限；它拿不准的全算上是上限" if source == "matcher"
-                else "裁判只判了一部分，没判到的候选用的是匹配器自己的判断；把它拿不准的全算上是上限"
+                else "裁判只判了一部分，没判到的候选用的是匹配器自己的判断；把它拿不准的全算上是上限" if source == "mixed"
+                else "送审的候选裁判都判了；每日备忘录中间几天的版本没有送审，用的是匹配器自己的判断，把它拿不准的全算上是上限"
             ),
         }
     return out

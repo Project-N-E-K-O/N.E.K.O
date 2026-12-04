@@ -1976,6 +1976,9 @@ def test_a_day_that_rests_on_an_entry_no_judge_was_asked_about_is_not_called_a_j
     scored = report_module.scores(white, {}, {}, {})
     assert (scored["basis"]["same_day"], scored["basis"]["retention_active"], scored["basis"]["corrections"]) == ("mixed", "judge", "judge")
     assert scored["matcher_range"]["retention_ceiling"] == 0.75 and scored["labels_from"] == "judge"
+    assert "没有送审" in scored["matcher_range"]["note"] and "只判了一部分" not in scored["matcher_range"]["note"]
+    assert "只判了一部分" in report_module.scores(dict(white, labels_from="mixed"), {}, {}, {})["matcher_range"]["note"]
+    assert "没有裁判" in report_module.scores(dict(white, labels_from="matcher"), {}, {}, {})["matcher_range"]["note"]
     held_last = dict(covered, decided_by_unasked_entries={**covered["decided_by_unasked_entries"], "first_held_facts": [], "last_day_facts": ["trip"], "corrections": ["x"]})
     scored = report_module.scores(dict(white, label_coverage=held_last), {}, {}, {})
     assert (scored["basis"]["same_day"], scored["basis"]["retention_active"], scored["basis"]["retention_anywhere"], scored["basis"]["corrections"]) == (
