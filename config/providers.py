@@ -855,7 +855,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen_us": CacheProviderConfig(
@@ -874,7 +874,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen_coding_intl": CacheProviderConfig(
@@ -893,7 +893,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen_token_plan_intl": CacheProviderConfig(
@@ -912,7 +912,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen_token_plan": CacheProviderConfig(
@@ -931,7 +931,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen": CacheProviderConfig(
@@ -950,7 +950,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "openai": CacheProviderConfig(

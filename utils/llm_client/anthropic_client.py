@@ -30,10 +30,13 @@ if TYPE_CHECKING:
 
 from .cache_control import (
     _apply_anthropic_cache_control,
+    _extract_full_cache_hints,
     _has_anthropic_cache_control,
     _has_anthropic_cache_scope,
     _is_cache_control_rejection,
     _is_cache_scope_rejection,
+    _select_static_system_breakpoints,
+    _split_system_prefix_blocks_with_static,
     _strip_anthropic_cache_control,
     _strip_anthropic_cache_scope,
 )
@@ -587,33 +590,63 @@ def _convert_orphan_tool_result_to_user_blocks(msg: dict) -> list[dict]:
         return [{"type": "text", "text": f"[tool result] {text}"}]
     return [{"type": "text", "text": "[tool result]"}]
 
-def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | list[dict], list[dict], int]:
-    """Convert OpenAI-format messages to Anthropic ``(system, messages, tail_block_count)``.
+def _convert_normalized_to_anthropic_with_hints(
+    normalized: list[dict],
+    *,
+    split_system_indices: set[int] | None = None,
+    static_system_indices: set[int] | None = None,
+    ephemeral_indices: set[int] | None = None,
+) -> tuple[str | list[dict], list[dict], int, list[int] | None, bool, tuple[int, int] | None]:
+    """Convert already-normalized OpenAI-format dicts to Anthropic wire structures.
 
-    ``tail_block_count`` is the number of content blocks at the end of
-    ``messages[-1]`` contributed by the final non-system input message. When
-    consecutive same-role messages are merged (e.g. a trailing one-shot summary
-    prompt appended onto a user turn), preserving this count allows
-    ``skip_cache_write=True`` to place the rolling cache breakpoint right before
-    the disposable suffix instead of dropping the entire merged turn.
+    Returns ``(system, fixed_messages, tail_block_count, system_bp_indices,
+    mark_system_tail, first_ephemeral_boundary)``.
     """
-    normalized = _normalize_messages(messages)
+    leading_system_end: int | None = None
+    for idx, msg in enumerate(normalized):
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            leading_system_end = idx
+        else:
+            break
+
+    ephemeral = ephemeral_indices or set()
+    split_in_lead = (
+        {i for i in (split_system_indices or ()) if 0 <= i <= leading_system_end}
+        if leading_system_end is not None
+        else set()
+    )
+    static_in_lead = (
+        {i for i in (static_system_indices or ()) if 0 <= i <= leading_system_end}
+        if leading_system_end is not None
+        else set()
+    )
+    ephem_in_lead = (
+        {i for i in ephemeral if 0 <= i <= leading_system_end}
+        if leading_system_end is not None
+        else set()
+    )
+    has_explicit_sys_hints = bool(split_in_lead or static_in_lead or ephem_in_lead)
+
     system_parts: list[str] = []
     system_blocks: list[dict] = []
     system_has_blocks = False
+    leading_sys_last_block: dict[int, int] = {}
     anthropic_messages: list[dict] = []
+    anthropic_msg_ephemeral: list[bool] = []
     pending_tool_use_ids: set[str] = set()
     pending_source_tool_use_ids: dict[str, list[str]] = {}
     pending_fallback_tool_uses: list[tuple[str, str]] = []
     emitted_tool_use_ids: set[str] = set()
     fallback_tool_use_seq = 0
 
-    for msg in normalized:
+    for msg_idx, msg in enumerate(normalized):
         role = msg.get("role", "")
         content = msg.get("content", None)
+        is_ephem = msg_idx in ephemeral
         if role == "system":
             if content is None:
                 continue
+            start_blk = len(system_blocks)
             if isinstance(content, str):
                 if content:
                     system_parts.append(content)
@@ -627,6 +660,13 @@ def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | lis
                 if converted:
                     system_has_blocks = True
                     system_blocks.extend(converted)
+            end_blk = len(system_blocks)
+            if (
+                leading_system_end is not None
+                and msg_idx <= leading_system_end
+                and end_blk > start_blk
+            ):
+                leading_sys_last_block[msg_idx] = end_blk - 1
             continue
         if role == "tool":
             explicit_tool_use_id = msg.get("tool_call_id") or msg.get("id")
@@ -656,6 +696,7 @@ def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | lis
                     "role": "user",
                     "content": _convert_orphan_tool_result_to_user_blocks(msg),
                 })
+                anthropic_msg_ephemeral.append(is_ephem)
                 continue
             pending_tool_use_ids.discard(tool_use_id)
             pending_fallback_tool_uses = [
@@ -670,6 +711,7 @@ def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | lis
                     )
                 ],
             })
+            anthropic_msg_ephemeral.append(is_ephem)
             continue
         if role not in ("user", "assistant"):
             role = "user"
@@ -741,25 +783,35 @@ def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | lis
             pending_source_tool_use_ids.clear()
             pending_fallback_tool_uses.clear()
         anthropic_messages.append({"role": role, "content": blocks or [{"type": "text", "text": "..."}]})
+        anthropic_msg_ephemeral.append(is_ephem)
 
     _drop_unanswered_anthropic_tool_uses(anthropic_messages, pending_tool_use_ids)
 
-    # Enforce strict user/assistant alternation.
+    # Enforce strict user/assistant alternation while tracking the earliest
+    # ephemeral message/block boundary across consecutive same-role merges.
     fixed: list[dict] = []
     tail_block_count = 0
-    for msg in anthropic_messages:
+    first_ephemeral_boundary: tuple[int, int] | None = None
+    for msg, is_ephem in zip(anthropic_messages, anthropic_msg_ephemeral):
         blocks_count = len(msg["content"])
         if not fixed:
             if msg["role"] != "user":
                 fixed.append({"role": "user", "content": [{"type": "text", "text": "..."}]})
+            if is_ephem and first_ephemeral_boundary is None:
+                first_ephemeral_boundary = (len(fixed), 0)
             fixed.append(msg)
             tail_block_count = blocks_count
             continue
         if msg["role"] == fixed[-1]["role"]:
             # Merge consecutive same-role turns into one content list.
+            prev_len = len(fixed[-1]["content"])
+            if is_ephem and first_ephemeral_boundary is None:
+                first_ephemeral_boundary = (len(fixed) - 1, prev_len)
             fixed[-1]["content"] = list(fixed[-1]["content"]) + list(msg["content"])
             tail_block_count = blocks_count
         else:
+            if is_ephem and first_ephemeral_boundary is None:
+                first_ephemeral_boundary = (len(fixed), 0)
             fixed.append(msg)
             tail_block_count = blocks_count
 
@@ -767,7 +819,46 @@ def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | lis
         fixed.append({"role": "user", "content": [{"type": "text", "text": "..."}]})
         tail_block_count = 1
 
-    system: str | list[dict] = system_blocks if system_has_blocks else "\n".join(system_parts).strip()
+    system_bp_indices: list[int] | None = None
+    mark_system_tail = True
+    if has_explicit_sys_hints and leading_system_end is not None:
+        bp_msg_indices = _select_static_system_breakpoints(
+            leading_system_end,
+            split_system_indices=split_in_lead,
+            static_system_indices=static_in_lead,
+            ephemeral_indices=ephem_in_lead,
+        )
+        system_bp_indices = [
+            leading_sys_last_block[i]
+            for i in bp_msg_indices
+            if i in leading_sys_last_block
+        ]
+        mark_system_tail = False
+        system: str | list[dict] = system_blocks
+    else:
+        system = system_blocks if system_has_blocks else "\n".join(system_parts).strip()
+
+    return (
+        system,
+        fixed,
+        tail_block_count,
+        system_bp_indices,
+        mark_system_tail,
+        first_ephemeral_boundary,
+    )
+
+
+def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | list[dict], list[dict], int]:
+    """Convert OpenAI-format messages to Anthropic ``(system, messages, tail_block_count)``.
+
+    ``tail_block_count`` records how many content blocks in ``messages[-1]``
+    came from the final pre-merge turn so ``skip_cache_write`` can still cache
+    everything preceding a disposable same-role suffix.
+    """
+    normalized = _normalize_messages(messages)
+    system, fixed, tail_block_count, _bp, _mark_tail, _ephem = (
+        _convert_normalized_to_anthropic_with_hints(normalized)
+    )
     return system, fixed, tail_block_count
 
 
@@ -847,6 +938,7 @@ class ChatAnthropic:
         request_timeout: float | Any | None = None,
         default_headers: dict | None = None,
         enable_cache_control: bool = False,
+        cache_conversation: bool = True,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
         keepalive_expiry: float | None = None,
@@ -869,6 +961,7 @@ class ChatAnthropic:
             max_tokens if max_tokens is not None else max_completion_tokens
         )
         self.enable_cache_control = enable_cache_control
+        self.cache_conversation = cache_conversation
         self._cache_control_rejected = False
         self._cache_scope_rejected = False
         self._cache_control_probed = False
@@ -1066,10 +1159,67 @@ class ChatAnthropic:
     def max_completion_tokens(self, value: Any) -> None:
         self._max_tokens = _coerce_anthropic_max_tokens(value)
 
-    def _build_payload_with_tail(
-        self, messages: Any, *, include_default_extra_body: bool = True
-    ) -> tuple[dict, int]:
-        system, anthropic_messages, tail_block_count = _normalize_messages_to_anthropic_with_tail(messages)
+    def _build_payload_with_cache_hints(
+        self,
+        messages: Any,
+        *,
+        include_default_extra_body: bool = True,
+        extract_cache_hints: bool = False,
+    ) -> tuple[dict, int, list[int] | None, bool, tuple[int, int] | None]:
+        raw_messages = (
+            messages if isinstance(messages, (list, tuple, str))
+            else list(messages)
+        )
+        prefix_splits: dict[int, int] = {}
+        static_system_indices: set[int] = set()
+        ephemeral_indices: set[int] = set()
+        if extract_cache_hints:
+            prefix_splits, static_system_indices, ephemeral_indices = _extract_full_cache_hints(
+                raw_messages
+            )
+
+        normalized = _normalize_messages(raw_messages)
+        split_system_indices: set[int] = set()
+        if prefix_splits:
+            (
+                normalized,
+                split_system_indices,
+                static_system_indices,
+                ephemeral_indices,
+            ) = _split_system_prefix_blocks_with_static(
+                normalized, prefix_splits, ephemeral_indices, static_system_indices
+            )
+
+        # Substitute character placeholders and apply repeat-aware slop
+        # reduction BEFORE consecutive-role Anthropic merging so each turn keeps
+        # its true tool_calls classification (matching ChatOpenAI._params and
+        # keeping earlier assistant prefix text stable across tool turns).
+        active = _active_character.get()
+        if active is not None and (active[0] or active[1]):
+            normalized = _substitute_character_placeholders(normalized, active[0], active[1])
+
+        slop_lang = _dialog_slop_lang.get()
+        if slop_lang:
+            try:
+                from utils.slop_filter import apply_slop_reduction
+                normalized = apply_slop_reduction(normalized, slop_lang)
+            except Exception:
+                # Prompt-only rewriting is best effort and must not break an LLM call.
+                pass
+
+        (
+            system,
+            anthropic_messages,
+            tail_block_count,
+            system_bp_indices,
+            mark_system_tail,
+            first_ephemeral_boundary,
+        ) = _convert_normalized_to_anthropic_with_hints(
+            normalized,
+            split_system_indices=split_system_indices,
+            static_system_indices=static_system_indices,
+            ephemeral_indices=ephemeral_indices,
+        )
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": anthropic_messages,
@@ -1085,25 +1235,24 @@ class ChatAnthropic:
             anthropic_tool_choice = _convert_openai_tool_choice_to_anthropic(self.tool_choice)
             if anthropic_tool_choice:
                 payload["tool_choice"] = anthropic_tool_choice
-        # Substitute character placeholders the same way ChatOpenAI does.
-        active = _active_character.get()
-        if active is not None and (active[0] or active[1]):
-            payload["messages"] = _substitute_character_placeholders(
-                payload["messages"], active[0], active[1]
-            )
-            if payload.get("system"):
-                payload["system"] = _substitute_character_placeholders(
-                    [{"role": "system", "content": payload["system"]}], active[0], active[1]
-                )[0]["content"]
+        return (
+            payload,
+            tail_block_count,
+            system_bp_indices,
+            mark_system_tail,
+            first_ephemeral_boundary,
+        )
 
-        slop_lang = _dialog_slop_lang.get()
-        if slop_lang:
-            try:
-                from utils.slop_filter import apply_slop_reduction
-                payload["messages"] = apply_slop_reduction(payload["messages"], slop_lang)
-            except Exception:
-                # Prompt-only rewriting is best effort and must not break an LLM call.
-                pass
+    def _build_payload_with_tail(
+        self, messages: Any, *, include_default_extra_body: bool = True
+    ) -> tuple[dict, int]:
+        payload, tail_block_count, _bp, _mark_tail, _ephem = (
+            self._build_payload_with_cache_hints(
+                messages,
+                include_default_extra_body=include_default_extra_body,
+                extract_cache_hints=False,
+            )
+        )
         return payload, tail_block_count
 
     def _build_payload(self, messages: Any, *, include_default_extra_body: bool = True) -> dict:
@@ -1125,6 +1274,9 @@ class ChatAnthropic:
             )
         overrides.pop("stream", None)
         overrides.pop("skip_cache_write", None)
+        overrides.pop("explicit_cache", None)
+        overrides.pop("cache_conversation", None)
+        overrides.pop("rolling_tail", None)
         extra_body = overrides.pop("extra_body", _SENTINEL)
         if extra_body:
             _apply_anthropic_body_fields(payload, extra_body)
@@ -1162,25 +1314,79 @@ class ChatAnthropic:
                 _apply_anthropic_body_fields(payload, {key: value})
         return payload
 
+    def _resolve_call_cache_flags(self, overrides: dict[str, Any]) -> tuple[bool, bool]:
+        """Resolve per-call ``(enable_cache_control, cache_conversation)`` without mutating self."""
+        if getattr(self, "_cache_control_rejected", False):
+            return False, False
+        explicit_override = overrides.get("explicit_cache", _SENTINEL)
+        conv_override = overrides.get("cache_conversation", _SENTINEL)
+        instance_enable = bool(getattr(self, "enable_cache_control", False))
+        instance_conv = bool(getattr(self, "cache_conversation", True))
+        if explicit_override is _SENTINEL and conv_override is _SENTINEL:
+            return instance_enable, bool(instance_conv and instance_enable)
+        if (
+            _is_kimi_code_anthropic_base_url(getattr(self, "base_url", None))
+            and not instance_enable
+        ):
+            return False, False
+        if explicit_override is not _SENTINEL and conv_override is _SENTINEL:
+            eff_enable = bool(explicit_override)
+            # Passing explicit_cache=True alone requests BP1-only, matching create_chat_llm.
+            return eff_enable, False
+        req_explicit = instance_enable if explicit_override is _SENTINEL else bool(explicit_override)
+        req_conv = False if conv_override is _SENTINEL else bool(conv_override)
+        eff_enable = bool(req_explicit or req_conv)
+        return eff_enable, bool(req_conv and eff_enable)
+
     def _build_payload_for_call(self, messages: Any, overrides: dict[str, Any]) -> dict[str, Any]:
         include_default_extra_body = "extra_body" not in overrides
         skip_cache_write = bool(overrides.get("skip_cache_write", False))
-        payload, tail_block_count = self._build_payload_with_tail(
+        effective_enable_cache, effective_cache_conv = self._resolve_call_cache_flags(overrides)
+        (
+            payload,
+            tail_block_count,
+            system_bp_indices,
+            mark_system_tail,
+            first_ephemeral_boundary,
+        ) = self._build_payload_with_cache_hints(
             messages,
             include_default_extra_body=include_default_extra_body,
+            extract_cache_hints=effective_enable_cache,
         )
+        orig_system = payload.get("system")
         payload = self._apply_overrides(payload, overrides)
+        if payload.get("system") is not orig_system:
+            system_bp_indices = None
+            mark_system_tail = True
         _apply_tool_turn_replay(payload)
-        if self.enable_cache_control and not self._cache_control_rejected:
+        if effective_enable_cache:
             if getattr(self, "_cache_scope_rejected", False) and _has_anthropic_cache_scope(payload):
                 payload = _strip_anthropic_cache_scope(payload)
             payload = _apply_anthropic_cache_control(
                 payload,
                 skip_cache_write=skip_cache_write,
                 skip_tail_blocks=tail_block_count if skip_cache_write else 0,
+                cache_conversation=effective_cache_conv,
+                system_bp_indices=system_bp_indices,
+                mark_system_tail=mark_system_tail,
+                first_ephemeral_boundary=first_ephemeral_boundary,
             )
         elif _has_anthropic_cache_control(payload):
             payload = _strip_anthropic_cache_control(payload)
+
+        if payload.get("system"):
+            try:
+                from utils import llm_prompt_leak_check
+
+                llm_prompt_leak_check.check_messages_for_leaks(
+                    [{"role": "system", "content": payload["system"]}],
+                    context=f"ChatAnthropic._build_payload_for_call model={self.model}",
+                )
+            except AssertionError:
+                raise
+            except Exception:
+                # Detector bugs must never break the LLM call itself.
+                pass
         return payload
 
     def _can_retry_without_cache_control(self, payload: dict[str, Any], exc: BaseException) -> bool:

@@ -75,10 +75,15 @@ from .cache_control import (
     _TEXT_PART_TYPES,
     CACHE_EPHEMERAL_KEY,
     CACHE_STATIC_PREFIX_LEN_KEY,
+    CACHE_STATIC_SYSTEM_KEY,
     _attach_cache_control,
     _extract_cache_hints,
+    _extract_full_cache_hints,
+    _has_openai_cache_control,
     _inject_cache_control,
     _split_system_prefix_blocks,
+    _split_system_prefix_blocks_with_static,
+    _strip_openai_cache_control,
 )
 from .messages import (
     AIMessage,
