@@ -213,6 +213,40 @@ async def test_a_stop_asked_for_while_the_orchestrator_was_getting_ready_is_not_
     assert runctl.read_progress(engine.run_dir)["state"] == "stopped"
 
 
+def test_clearing_an_old_stop_does_not_take_a_new_one_with_it(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    came_up = 1_800_000_000.0
+    # Old: removed. Nothing there: nothing done.
+    old = runctl.set_flag(run, "stop", note="for the leg before")
+    os.utime(old, (came_up - 60.0, came_up - 60.0))
+    assert runctl.clear_flag_set_before(run, "stop", came_up) is True and not runctl.flag_is_set(run, "stop")
+    assert runctl.clear_flag_set_before(run, "stop", came_up) is False
+    # Set since: kept, whole, and nothing is left lying beside it.
+    new = runctl.set_flag(run, "stop", note="for this one")
+    os.utime(new, (came_up + 5.0, came_up + 5.0))
+    assert runctl.clear_flag_set_before(run, "stop", came_up) is False and runctl.flag_is_set(run, "stop")
+    assert json.loads(new.read_bytes())["note"] == "for this one"
+    assert sorted(item.name for item in runctl.control_dir(run).iterdir()) == ["stop"]
+
+    # An old flag is there, and a new request arrives in the instant after the old one was
+    # looked at: the request stays. (Looked at in place and then removed, it would go too.)
+    os.utime(new, (came_up - 60.0, came_up - 60.0))
+    real_replace = os.replace
+    arrivals = []
+
+    def replace(source, target):
+        real_replace(source, target)
+        if not arrivals:
+            arrivals.append("the old flag has just been taken aside")
+            runctl.set_flag(run, "stop", note="arrived in between")  # itself a write beside and a move
+
+    monkeypatch.setattr(runctl.os, "replace", replace)
+    assert runctl.clear_flag_set_before(run, "stop", came_up) is True
+    monkeypatch.setattr(runctl.os, "replace", real_replace)
+    assert runctl.flag_is_set(run, "stop") and json.loads(new.read_bytes())["note"] == "arrived in between"
+    assert sorted(item.name for item in runctl.control_dir(run).iterdir()) == ["stop"]
+
+
 def test_a_window_title_is_the_library_s_only_when_it_is_that_title():
     known = {"Stardew Valley", "运营后台 - 订单概览", 'He said "hi" - Notes', "x" * 150}
     assert title_is_from("Stardew Valley", known) and title_is_from("Stardew Valley (gaming/game)", known)

@@ -58,7 +58,9 @@ def flag_path(run_dir: Path, flag: str) -> Path:
 def set_flag(run_dir: Path, flag: str, *, note: str = "") -> Path:
     path = flag_path(run_dir, flag)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(json.dumps({"set_at": dt.datetime.now().isoformat(timespec="seconds"), "note": note}).encode("utf-8"))
+    # Written beside and moved into place: a flag is there whole or not at all,
+    # and one that somebody is looking at is replaced, never written into.
+    atomic_write_json(path, {"set_at": dt.datetime.now().isoformat(timespec="seconds"), "note": note})
     return path
 
 
@@ -79,13 +81,27 @@ def clear_flag_set_before(run_dir: Path, flag: str, moment: float) -> bool:
     this orchestrator, made while it was still getting ready, and stays.
     """
     path = flag_path(run_dir, flag)
+    # Taken aside first, looked at second. Looked at where it lies and then
+    # removed, a request written between the look and the removal would be
+    # removed with it; a request written after the flag was taken aside is a
+    # new file in its place, which nothing here touches.
+    aside = path.with_name(f"{path.name}.{os.getpid()}.aside")
     try:
-        if path.stat().st_mtime >= moment:
-            return False
-        path.unlink()
+        os.replace(path, aside)
     except FileNotFoundError:
         return False
-    return True
+    except PermissionError:
+        return False  # somebody has it open this instant: theirs, and new
+    try:
+        stale = aside.stat().st_mtime < moment
+    except OSError:
+        stale = True
+    if stale or path.exists():
+        # Old, or a newer request has taken its place already.
+        aside.unlink(missing_ok=True)
+        return stale
+    os.replace(aside, path)
+    return False
 
 
 def flag_is_set(run_dir: Path, flag: str) -> bool:
