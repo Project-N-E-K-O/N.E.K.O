@@ -100,7 +100,7 @@ _FRAME_NONCE_LINE_RE = re.compile(r"(?m)^={6,}\s+\S+\s+={6,}$")
 # 8-language negation guard for remote DM approval / consent messages (includes Traditional Chinese).
 _NEGATION_LATIN_RE = re.compile(
     r"\b(?:"
-    r"no|not|never|deny|denied|reject|rejected|refuse|refused|cancel|cancelled|canceled|stop|abort|forbid|disallow|don't|dont|won't|wont"
+    r"no|not|never|deny|denied|reject|rejected|refuse|refused|cancel|cancelled|canceled|stop|abort|forbid|forbidden|disallow|disallowed|cannot|can't|cant|don't|dont|won't|wont"
     r"|non|nein|nicht|no\s+aceptar|rechazar|cancelar|denegar|nunca|jam[aá]s"
     r"|n[aã]o|recusar|negar|cancelar|proibir"
     r")\b",
@@ -111,13 +111,18 @@ _NEGATION_CYRILLIC_RE = re.compile(
 )
 _NEGATION_CJK_SUBSTRINGS: tuple[str, ...] = (
     # Simplified Chinese
-    "不要", "不行", "不同意", "拒绝", "取消", "禁止", "别", "不能", "不许", "不可以", "算了", "驳回", "否决",
+    "不要", "不行", "不同意", "不允许", "不准", "不可", "不让", "不给", "不用", "免了",
+    "拒绝", "取消", "禁止", "别", "不能", "不许", "不可以", "算了", "驳回", "否决",
     # Traditional Chinese
-    "不同意", "拒絕", "取消", "禁止", "別", "不能", "不許", "不可以", "算了", "駁回", "否決",
+    "不同意", "不允許", "不准", "不可", "不讓", "不給", "不用", "免了",
+    "拒絕", "取消", "禁止", "別", "不能", "不許", "不可以", "算了", "駁回", "否決",
     # Japanese
-    "だめ", "ダメ", "駄目", "いや", "イヤ", "拒否", "却下", "キャンセル", "中止", "やめて", "しないで", "禁止", "許可しない",
+    "だめ", "ダメ", "駄目", "いや", "イヤ", "拒否", "却下", "キャンセル", "中止", "やめて", "しないで", "見ないで", "見ちゃだめ", "禁止", "許可しない",
     # Korean
-    "안돼", "안 돼", "거절", "거부", "취소", "금지", "하지마", "하지 마", "아니요", "아니오",
+    "안돼", "안 돼", "거절", "거부", "취소", "금지", "하지마", "하지 마", "보지마", "보지 마", "아니요", "아니오",
+)
+_CJK_NEGATED_CONSENT_RE = re.compile(
+    r"[不别別没沒勿未非无無]\s*(?:允许|允許|可以|同意|准|让|讓|给|給|看|查|问(?!题)|問(?!題)|翻)"
 )
 
 # 8-language affirmative DM-consent guard for group -> same-participant DM fork queries.
@@ -466,7 +471,7 @@ def contains_negation(text: str) -> bool:
 def contains_dm_consent(text: str) -> bool:
     """Return True only when ``text`` grants explicit affirmative permission to consult a private DM."""
     clean = str(text or "").strip()
-    if not clean or contains_negation(clean):
+    if not clean or contains_negation(clean) or _CJK_NEGATED_CONSENT_RE.search(clean) is not None:
         return False
     lowered = clean.lower()
     has_dm_ref = (

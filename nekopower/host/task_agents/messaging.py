@@ -1305,6 +1305,8 @@ class MessagingMixin:
                 raise RuntimeError(f"message to main rejected by L0 safety filter ({secret_hit})")
             caller_sess = await self._ledger.get_session(caller.session_id) if caller.session_id else None
             label = caller_sess.name if caller_sess is not None else (caller.title or caller.id)
+            if action is not None:
+                action.require()
             await self._ledger.enqueue_owner_inbox(
                 caller.lanlan_name,
                 body,
@@ -1890,9 +1892,11 @@ class MessagingMixin:
                 if target.kind == "dialogue":
                     dialogue_req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
                     if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                        from nekopower.host.channel_adapter import _channel_storage_key
+
                         binding = await self._ledger.get_channel_binding_by_session(target.id)
                         scope_key = (
-                            self._paths.dialogue_channel_slug(
+                            _channel_storage_key(
                                 binding.lanlan_name, binding.channel_kind, binding.session_key
                             )
                             if binding is not None

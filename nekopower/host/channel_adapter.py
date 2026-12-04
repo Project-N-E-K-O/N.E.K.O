@@ -3573,13 +3573,29 @@ class ExternalChannelAdapter:
                     return f"ask_participant_dm refused ({consent_reason})."
 
                 dm_channel_kind = f"ext_{platform}_dm"
-                dm_binding = await self._ledger.get_channel_binding(lanlan_name, dm_channel_kind, pid)
+
+                def _resolve_dm_chat_id(conn: sqlite3.Connection) -> str:
+                    dm_row = conn.execute(
+                        "SELECT external_chat_id FROM channel_messages "
+                        "WHERE platform = ? AND chat_type = 'dm' AND direction = 'in' "
+                        "AND sender_id = ? AND lanlan_name = ? "
+                        "ORDER BY id DESC LIMIT 1",
+                        (platform, pid, lanlan_name),
+                    ).fetchone()
+                    if dm_row is not None and str(dm_row["external_chat_id"] or "").strip():
+                        return str(dm_row["external_chat_id"]).strip()
+                    return pid
+
+                dm_chat_id = await self._ledger.run(_resolve_dm_chat_id)
+                dm_binding = await self._ledger.get_channel_binding(lanlan_name, dm_channel_kind, dm_chat_id)
+                if dm_binding is None and dm_chat_id != pid:
+                    dm_binding = await self._ledger.get_channel_binding(lanlan_name, dm_channel_kind, pid)
                 if dm_binding is None:
                     return "ask_participant_dm refused: no DM session found for that participant."
 
                 req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
                 if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
-                    dm_slug = _channel_storage_key(lanlan_name, dm_channel_kind, pid)
+                    dm_slug = _channel_storage_key(lanlan_name, dm_channel_kind, dm_binding.session_key)
                     try:
                         req_cap = max(
                             1,

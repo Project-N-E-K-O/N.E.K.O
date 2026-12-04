@@ -211,12 +211,30 @@ class ChannelConsolidator:
         except Exception:  # noqa: BLE001 - fallback to static default
             return float(default)
 
-    async def _list_candidate_channels(self, *, offset: int = 0, limit: int = 64) -> list[dict[str, Any]]:
-        """Return distinct channels in ``channel_messages`` that have unconsolidated rows, ordered by due anchor."""
+    async def _list_candidate_channels(
+        self,
+        *,
+        after_anchor: float | None = None,
+        after_slug: str = "",
+        limit: int = 64,
+    ) -> list[dict[str, Any]]:
+        """Return distinct channels in ``channel_messages`` that have unconsolidated rows, keyset-paginated by due anchor."""
 
         def work(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            having_clause = ""
+            params: list[Any] = []
+            if after_anchor is not None:
+                having_clause = (
+                    "HAVING (CASE WHEN COALESCE(c.last_consolidated_at, 0.0) > 0.0 "
+                    "THEN c.last_consolidated_at ELSE MIN(m.created_at) END > ?) "
+                    "OR (CASE WHEN COALESCE(c.last_consolidated_at, 0.0) > 0.0 "
+                    "THEN c.last_consolidated_at ELSE MIN(m.created_at) END = ? "
+                    "AND m.channel_slug > ?)"
+                )
+                params.extend([float(after_anchor), float(after_anchor), str(after_slug)])
+            params.append(max(1, int(limit)))
             rows = conn.execute(
-                """
+                f"""
                 SELECT
                     m.channel_slug AS channel_slug,
                     MAX(m.id) AS max_id,
@@ -229,22 +247,22 @@ class ChannelConsolidator:
                     COALESCE(c.last_message_id, 0) AS cursor_msg_id,
                     COALESCE(c.last_consolidated_at, 0.0) AS last_consolidated_at,
                     COALESCE(c.last_attempt_at, 0.0) AS last_attempt_at,
-                    COALESCE(c.consecutive_failures, 0) AS consecutive_failures
+                    COALESCE(c.consecutive_failures, 0) AS consecutive_failures,
+                    CASE
+                        WHEN COALESCE(c.last_consolidated_at, 0.0) > 0.0 THEN c.last_consolidated_at
+                        ELSE MIN(m.created_at)
+                    END AS due_anchor
                 FROM channel_messages m
                 LEFT JOIN channel_consolidation_cursors c
                     ON c.channel_slug = m.channel_slug
                 WHERE m.id > COALESCE(c.last_message_id, 0)
                   AND m.direction IN ('in', 'out')
                 GROUP BY m.channel_slug
-                ORDER BY
-                    CASE
-                        WHEN COALESCE(c.last_consolidated_at, 0.0) > 0.0 THEN c.last_consolidated_at
-                        ELSE MIN(m.created_at)
-                    END ASC,
-                    m.channel_slug ASC
-                LIMIT ? OFFSET ?
+                {having_clause}
+                ORDER BY due_anchor ASC, m.channel_slug ASC
+                LIMIT ?
                 """,
-                (max(1, int(limit)), max(0, int(offset))),
+                tuple(params),
             ).fetchall()
             out: list[dict[str, Any]] = []
             for r in rows:
@@ -262,6 +280,7 @@ class ChannelConsolidator:
                         "last_consolidated_at": float(r["last_consolidated_at"]),
                         "last_attempt_at": float(r["last_attempt_at"]),
                         "consecutive_failures": int(r["consecutive_failures"]),
+                        "due_anchor": float(r["due_anchor"]),
                     }
                 )
             return out
@@ -299,21 +318,28 @@ class ChannelConsolidator:
         return False
 
     async def run_due_channels(self, *, force: bool = False) -> dict[str, Any]:
-        """Consolidate all due external channels (up to ``_MAX_CHANNELS_PER_TICK`` per pass)."""
+        """Consolidate all due external channels (up to ``_MAX_CHANNELS_PER_TICK`` attempted per pass)."""
         now = float(self._clock())
         processed = 0
+        attempted = 0
         skipped = 0
         failed = 0
         details: list[dict[str, Any]] = []
         seen_slugs: set[str] = set()
         page_size = 64
-        offset = 0
-        while processed < _MAX_CHANNELS_PER_TICK:
-            candidates = await self._list_candidate_channels(offset=offset, limit=page_size)
+        after_anchor: float | None = None
+        after_slug = ""
+        while attempted < _MAX_CHANNELS_PER_TICK:
+            candidates = await self._list_candidate_channels(
+                after_anchor=after_anchor,
+                after_slug=after_slug,
+                limit=page_size,
+            )
             if not candidates:
                 break
+            last_row = candidates[-1]
             for info in candidates:
-                if processed >= _MAX_CHANNELS_PER_TICK:
+                if attempted >= _MAX_CHANNELS_PER_TICK:
                     break
                 slug = info["channel_slug"]
                 if slug in seen_slugs:
@@ -324,17 +350,22 @@ class ChannelConsolidator:
                     continue
                 outcome = await self.consolidate_channel(slug, now=now)
                 details.append(outcome)
-                if outcome.get("status") == "consolidated":
+                status = outcome.get("status")
+                if status == "consolidated":
                     processed += 1
-                elif outcome.get("status") in ("empty", "not_due", "busy"):
+                    attempted += 1
+                elif status in ("empty", "not_due", "busy"):
                     skipped += 1
                 else:
                     failed += 1
+                    attempted += 1
             if len(candidates) < page_size:
                 break
-            offset += page_size
+            after_anchor = float(last_row["due_anchor"])
+            after_slug = str(last_row["channel_slug"])
         return {
             "processed": processed,
+            "attempted": attempted,
             "skipped": skipped,
             "failed": failed,
             "details": details,

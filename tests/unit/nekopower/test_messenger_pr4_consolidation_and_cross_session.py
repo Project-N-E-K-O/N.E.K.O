@@ -746,11 +746,51 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
         r_casual = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_casual}"})
         assert "consent_missing_affirmative" in r_casual and len(fork_calls) == 0
 
+        # Explicit CJK/Latin refusals containing affirmative substrings (e.g. "不允许") MUST be refused!
+        from nekopower.host.governance import contains_dm_consent
+
+        assert contains_dm_consent("我不允许查看私聊") is False
+        assert contains_dm_consent("没允许你看私聊") is False
+        assert contains_dm_consent("don't check my DM") is False
+        assert contains_dm_consent("没问题，去看看私聊吧") is True
+
         r_ok = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_ok}"})
         assert "Alice prefers oat milk." in r_ok
         assert len(fork_calls) == 1
         assert fork_calls[0]["target_session_id"] == alice_dm_sess.id
         assert fork_calls[0]["max_requests"] == 3
+
+        # U01: When a participant's DM uses external_chat_id != participant_id (e.g. Discord room ID),
+        # _ask_participant_dm resolves the real external_chat_id from inbound DM history!
+        _b_room, bob_room_sess, _ = await ledger.bind_channel_session("小满", "ext_qq_dm", "dm_room_99", runtime_set="builtin")
+        await _seed_msg(
+            ledger,
+            slug="xiaoman__ext_qq_dm__dm_room_99",
+            platform="qq",
+            chat_id="dm_room_99",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="bob",
+            text="I prefer green tea",
+            created_at=clock.now - 100,
+        )
+        m_bob_ok = await _seed_msg(
+            ledger,
+            slug=group_slug,
+            platform="qq",
+            chat_id="g1",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="bob",
+            text="Sure, you can check our DM about my tea order",
+            created_at=clock.now - 1,
+        )
+        r_bob = await ask_dm({"participant_id": "bob", "question": "tea?", "consent_msg_ref": f"M{m_bob_ok}"})
+        assert "Alice prefers oat milk." in r_bob
+        assert len(fork_calls) == 2
+        assert fork_calls[1]["target_session_id"] == bob_room_sess.id
     finally:
         await ledger.close()
 
@@ -768,7 +808,10 @@ async def test_channel_consolidation_review_regression_guards(tmp_path: Path):
     bridge = RecordingMemoryBridge(owner_accounts={"discord:peer7"})
     gov = GovernanceEngine(ledger, bridge, clock=clock)
 
+    captured_prompts: list[str] = []
+
     async def empty_title_llm(sys_p: str, usr_p: str) -> str:
+        captured_prompts.append(usr_p)
         return json.dumps(
             {
                 "title": "",
@@ -780,27 +823,29 @@ async def test_channel_consolidation_review_regression_guards(tmp_path: Path):
         )
 
     try:
-        # 1. T06: 18 brand-new not-yet-due channels MUST NOT starve an older overdue channel.
+        # 1. T06 + U08: >64 channels spanning multiple keyset pages — consolidating an overdue channel
+        # on page 1 MUST NOT shift/skip a second overdue channel past position 64!
         t0 = clock.now
-        old_slug = "xiaoman__ext_qq_group__overdue"
+        old_slug_1 = "xiaoman__ext_qq_group__overdue_a"
+        old_slug_2 = "xiaoman__ext_qq_group__overdue_z"
         await _seed_msg(
             ledger,
-            slug=old_slug,
+            slug=old_slug_1,
             platform="qq",
-            chat_id="overdue",
+            chat_id="overdue_a",
             chat_type="group",
             lanlan_name="小满",
             direction="in",
             sender_id="u1",
-            text="Old discussion",
+            text="Old discussion 1",
             created_at=t0 - 10 * 3600,
         )
-        for idx in range(18):
+        for idx in range(66):
             await _seed_msg(
                 ledger,
-                slug=f"xiaoman__ext_qq_group__fresh{idx:02d}",
+                slug=f"xiaoman__ext_qq_group__fresh{idx:03d}",
                 platform="qq",
-                chat_id=f"fresh{idx:02d}",
+                chat_id=f"fresh{idx:03d}",
                 chat_type="group",
                 lanlan_name="小满",
                 direction="in",
@@ -808,12 +853,45 @@ async def test_channel_consolidation_review_regression_guards(tmp_path: Path):
                 text="Brand new message",
                 created_at=t0 - 60,
             )
+        # Second overdue channel has a slightly newer anchor than fresh000..065? No, give it an
+        # anchor right AFTER 64 fresh channels via a custom short interval (30s) so it sits past
+        # page 1 (position 66+) yet IS due at t0!
+        await gov.apply_limit_bonus(
+            limit_key="channel_consolidation_interval_seconds",
+            delta=-25_200.0,
+            scope_key=old_slug_2,
+            duration_hours=2.0,
+            reason="short test interval",
+            evidence_ref="desktop_ui",
+            granted_by="desktop_ui",
+        )
+        await _seed_msg(
+            ledger,
+            slug=old_slug_2,
+            platform="qq",
+            chat_id="overdue_z",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="u1",
+            text="Old discussion 2 on page 2",
+            created_at=t0 - 3_700,
+        )
+        # Re-anchor fresh000..065 to t0 - 4000 so they sit BEFORE old_slug_2 (t0 - 3700) in due_anchor
+        # order (not yet due under 8h default) while old_slug_2 sits on page 2 (index 67) and IS due under 1h!
+        await ledger.run(
+            lambda conn: conn.execute(
+                "UPDATE channel_messages SET created_at = ? WHERE channel_slug LIKE 'xiaoman__ext_qq_group__fresh%'",
+                (t0 - 4_000,),
+            )
+        )
         consolidator = ChannelConsolidator(
             ledger, bridge, governance=gov, enabled=lambda: True, llm_fn=empty_title_llm, clock=clock
         )
         run_res = await consolidator.run_due_channels()
-        assert run_res["processed"] == 1
-        assert run_res["details"][0]["channel_slug"] == old_slug
+        processed_slugs = {d["channel_slug"] for d in run_res["details"] if d.get("status") == "consolidated"}
+        assert run_res["processed"] == 2
+        assert processed_slugs == {old_slug_1, old_slug_2}
 
         # 2. T07 + T09 + T10 + T19: DM with external_chat_id != peer_sender_id, trust unavailable preserves cursor,
         # email channel_label sanitized to fallback, and 2 windows on same UTC day get distinct exp_keys!
@@ -871,8 +949,13 @@ async def test_channel_consolidation_review_regression_guards(tmp_path: Path):
 
         bridge.exp_calls.clear()
         bridge.extract_calls.clear()
+        captured_prompts.clear()
         r_dm1 = await consolidator.consolidate_channel(dm_slug, now=t0 + 360)
         assert r_dm1["status"] == "consolidated" and r_dm1["is_verified_owner_dm"] is True
+        # U07: Verify 'system' governance row was excluded from LLM prompt while real DM text was included!
+        assert len(captured_prompts) == 1
+        assert "First DM message" in captured_prompts[0]
+        assert "Approval Q1 resolved: allow" not in captured_prompts[0]
         exp1 = bridge.exp_calls[0]
         assert exp1["title"] == "Channel summary"
         assert "alice@example.com" not in exp1["title"]
@@ -960,17 +1043,16 @@ async def test_deliver_session_note_preserves_policy_and_ask_main_governed(tmp_p
         )
         captured_kwargs: dict = {}
 
-        class SpyChannelService(ChannelService):
-            def __init__(self, ledger_ref):
-                self._ledger = ledger_ref
-                self._closing = False
-                self._closed = False
+        svc = ChannelService.__new__(ChannelService)
+        svc._ledger = ledger
+        svc._closing = False
+        svc._closed = False
 
-            async def run_dialogue_turn(self, **kwargs):
-                captured_kwargs.update(kwargs)
-                return SimpleNamespace(ok=True, reason="")
+        async def _fake_run_dialogue_turn(**kwargs):
+            captured_kwargs.update(kwargs)
+            return SimpleNamespace(ok=True, reason="")
 
-        svc = SpyChannelService(ledger)
+        svc.run_dialogue_turn = _fake_run_dialogue_turn  # type: ignore[method-assign]
         assert await svc.deliver_session_note(sess, "Note body") == "delivered"
         assert captured_kwargs["expand_cross_group"] is True
         assert list(captured_kwargs["boundary_subjects"]) == list(pol.boundary_subjects)
