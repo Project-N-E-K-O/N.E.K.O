@@ -1071,8 +1071,9 @@ def test_a_long_entry_is_shown_to_a_judge_as_the_sentences_nearest_to_the_fact()
     assert textmatch.excerpt("短的条目", wanted) == "短的条目"
     assert textmatch.excerpt("甲" * 500, wanted, max_chars=100) == "甲" * 99 + "…"
     # Whatever is kept and wherever it is cut, what is shown fits the room it was given.
-    for size in (60, 100, 137, 420):
-        for text in (memo, "甲" * 500, "无关背景" * 150 + "汤圆躲在鞋柜后面" + "后面还有别的" * 40, "汤圆躲在鞋柜后面。" * 90):
+    for size in (60, 100, 137, 420, 600):
+        scattered = ("汤圆躲在鞋柜后面。" + "无关的一句话在这里。") * 80  # every other sentence is kept: a mark between each two
+        for text in (memo, "甲" * 500, "无关背景" * 150 + "汤圆躲在鞋柜后面" + "后面还有别的" * 40, "汤圆躲在鞋柜后面。" * 90, scattered):
             assert len(textmatch.excerpt(text, wanted, max_chars=size)) <= size, (size, text[:12])
     assert textmatch.excerpt("甲" * 100, wanted, max_chars=100) == "甲" * 100, "what fits is left as it is"
 
@@ -1998,7 +1999,11 @@ def test_a_wording_an_entry_only_got_later_says_nothing_of_an_earlier_prompt(tmp
     # The morning of day 3 the prompt still had the wording of the snapshot before: that wording is looked for too.
     turned = {"trip": {by_text[vague.text].key: "holds", by_text[exact.text].key: "no"}}
     assert whitebox.injection_by_day(run, truth, tracks, [1, 2, 3, 4], turned, memory=days)[2]["share_carried"] == 1.0
-    assert rows[2]["share_carried"] == 0.0
+    # The prompt has the earlier wording in full, so it is not the later one that it carried: not even perhaps.
+    assert (rows[2]["share_carried"], rows[2]["share_carried_or_maybe"]) == (0.0, 0.0)
+    # Asked without the memory of those days, the days a wording was there are all there is to go by.
+    bare = whitebox.injection_by_day(run, truth, tracks, [1, 2, 3, 4], labels)
+    assert (bare[1]["share_carried"], bare[3]["share_carried"]) == (0.0, 1.0)
 
 
 def test_what_rests_on_entries_no_judge_is_asked_about_is_told_apart_by_what_it_goes_into():
@@ -2100,6 +2105,8 @@ def test_two_reports_made_of_other_parts_do_not_have_totals_to_set_side_by_side(
     _judged(run_dir, box)
     old = report_module.build(run_dir, box=box)
     old = json.loads(json.dumps({key: value for key, value in old.items() if key != report_module.DETAILS_KEY}))
+    # As if every part were a share of many things, so that a fall is a fall by the set number of points.
+    old["scores"]["samples"] = {name: 200 for name in old["scores"]["samples"]}
     assert report_module.compare(old, old)["total_comparable"] is True and report_module.compare(old, old)["unfinished_parts"] == {}
     # No picture was in a session a judge read this time: the part is out of the total.
     new = json.loads(json.dumps(old))
@@ -2288,6 +2295,11 @@ def test_what_a_judge_wrote_is_cleaned_before_it_is_cut_and_before_it_is_stored(
     asyncio.run(judge_model.run(run_dir, chat=chat, model=MODEL, log=lambda _line: None, task_ids={"probe-14"}))
     calls = (tasks_module.eval_dir(run_dir) / judge_model.JUDGE_CALLS_FILE).read_text("utf-8")
     assert odd not in calls and "Incorrect API key provided: <redacted>" in calls
+    # A long error, with the key where the text is cut for the record.
+    chat = FakeChat(lambda _materials, _turns: LlmError("HTTP 400: " + "x" * 250 + odd, status=400))
+    asyncio.run(judge_model.run(run_dir, chat=chat, model=MODEL, log=lambda _line: None, task_ids={"mem-trip"}))
+    calls = (tasks_module.eval_dir(run_dir) / judge_model.JUDGE_CALLS_FILE).read_text("utf-8")
+    assert odd[:8] not in calls and calls.count("<redacted>") >= 2
 
 
 def test_tasks_and_model_calls_are_counted_apart(run_dir, box):
@@ -2419,10 +2431,16 @@ def test_a_long_old_statement_is_not_found_in_the_cut_form_of_what_replaced_it(t
     assert set(sides) == {before.text, after.text}
     labels = {"correction:new": {sides[before.text]: "old", sides[after.text]: "new"}}
     cut = opening + "…"
-    run = _prompt_run(tmp_path, [_prompt_call(301, 3, "08:00:00", cut), _prompt_call(302, 3, "09:00:00", before.text)], days=4)
+    run = _prompt_run(tmp_path, [
+        _prompt_call(301, 3, "08:00:00", cut), _prompt_call(302, 3, "09:00:00", before.text), _prompt_call(401, 4, "20:00:00", cut),
+    ], days=4)
     row = whitebox.injection_by_day(run, truth, tracks, [1, 2, 3, 4], labels, memory=days)[2]
     # The first prompt shows only what the two wordings share; the second has the old one in full.
     assert row["stale_statements_carried"] == {"old": 1} and [example["seq"] for example in row["stale_examples"]] == [302]
+    # By day 4 the old wording has been gone for two snapshots: an opening in that day's prompt is not it,
+    # with the memory of those days to go by or without.
+    for memory in (days, None):
+        assert whitebox.injection_by_day(run, truth, tracks, [1, 2, 3, 4], labels, memory=memory)[3]["stale_statements_carried"] == {}
 
 
 def test_two_half_judged_reports_do_not_have_their_white_box_parts_called_falls(run_dir, box):

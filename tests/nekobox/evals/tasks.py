@@ -475,7 +475,6 @@ def submit_verdict(
         row["task_digest"] = task["digest"]
     if usage:
         row["usage"] = usage
-    row = scrub_deep(row)
     path = eval_dir(run_dir) / VERDICTS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:

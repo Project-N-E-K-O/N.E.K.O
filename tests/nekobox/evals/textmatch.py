@@ -164,15 +164,16 @@ def _token_position(normal: str, token: str) -> int:
     return found.start() if found else -1
 
 
-def _around(sentence: str, wanted: frozenset[str], room: int) -> str:
-    """``room`` characters of an overlong sentence, around the place where it first shares something with ``wanted``."""
+def _around(sentence: str, wanted: frozenset[str], room: int) -> tuple[str, bool, bool]:
+    """``room`` characters of an overlong sentence, around the place where it first shares something with ``wanted``.
+
+    The piece, and whether something was cut off before it and after it.
+    """
     normal = normalize(sentence)
     position = min((found for found in (_token_position(normal, token) for token in wanted) if found >= 0), default=0)
     position = _raw_offset(sentence, position)
-    room -= 2  # for the two marks of where it was cut
     start = max(0, min(position - room // 3, len(sentence) - room))
-    piece = sentence[start: start + room].strip()
-    return ("…" if start > 0 else "") + piece + ("…" if start + room < len(sentence) else "")
+    return sentence[start: start + room].strip(), start > 0, start + room < len(sentence)
 
 
 def excerpt(text: str, wanted: frozenset[str], *, max_chars: int = 420) -> str:
@@ -190,26 +191,30 @@ def excerpt(text: str, wanted: frozenset[str], *, max_chars: int = 420) -> str:
     scored = sorted(
         ((len(wanted & tokens(sentence)), -index) for index, sentence in enumerate(sentences)), reverse=True,
     )
-    chosen: dict[int, str] = {}
-    used = 1  # the mark at the end, where sentences after the last one kept were left out
+    chosen: dict[int, tuple[str, bool, bool]] = {}
+    used = 0
     for shared, negative_index in scored:
         index = -negative_index
-        room = max_chars - used - 1  # and one mark before this piece, where it does not follow the one before
+        # Every piece is counted with a mark before it and one after it: where it was cut, or
+        # where what stood next to it was left out.
+        room = max_chars - used - 2
         if shared == 0 or room < 40:
             continue
-        piece = sentences[index].strip() if len(sentences[index]) <= room else _around(sentences[index], wanted, room)
-        chosen[index] = piece
-        used += len(piece) + 1
+        chosen[index] = (sentences[index].strip(), False, False) if len(sentences[index]) <= room else _around(sentences[index], wanted, room)
+        used += len(chosen[index][0]) + 2
     if not chosen:
         return text[: max_chars - 1] + "…"
     parts: list[str] = []
     last = -1
     for index in sorted(chosen):
-        if index != last + 1 and not chosen[index].startswith("…"):
+        piece, cut_before, cut_after = chosen[index]
+        if (index != last + 1 or cut_before) and (not parts or parts[-1] != "…"):
             parts.append("…")
-        parts.append(chosen[index])
+        parts.append(piece)
+        if cut_after:
+            parts.append("…")
         last = index
-    if last != len(sentences) - 1 and not parts[-1].endswith("…"):
+    if last != len(sentences) - 1 and parts[-1] != "…":
         parts.append("…")
     return "".join(parts)
 
