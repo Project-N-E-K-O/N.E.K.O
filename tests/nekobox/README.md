@@ -211,7 +211,7 @@ NEKO 一侧不用配：沙箱给被测栈写的是免费版配置（`coreApi`、
 claude mcp add --transport stdio nekobox --env "PYTHONPATH=<仓库根目录>" --env "NEKOBOX_DATA_DIR=<数据目录>" -- "<Python 解释器的绝对路径>" -m tests.nekobox mcp
 ```
 
-解释器用装了开发依赖的那个环境里的（`mcp` 包在 `pyproject.toml` 的 `dev` 分组，不进打包产物）。数据目录用默认位置时可以不带 `NEKOBOX_DATA_DIR`。密钥文件不在数据目录里（平时靠环境变量 `NEKOBOX_KEYS_FILE` 指过去）的，注册时要再加一项 `--env "NEKOBOX_KEYS_FILE=<密钥文件的绝对路径>"`：服务是 Claude Code 起的，拿不到你终端里的环境变量，不加的话它会去数据目录下找默认的密钥文件，`start_run` 就找不到密钥。加完用 `claude mcp list` 看是否连上。也可以在项目根放 `.mcp.json` 达到同样效果，但那个文件里是本机路径，**不要提交**。
+解释器用装了开发依赖的那个环境里的（`mcp` 包在 `pyproject.toml` 的 `dev` 分组，不进打包产物）。数据目录用默认位置时可以不带 `NEKOBOX_DATA_DIR`。密钥文件不在数据目录里（平时靠环境变量 `NEKOBOX_KEYS_FILE` 指过去）的，注册时再加一项 `--env "NEKOBOX_KEYS_FILE=<密钥文件的绝对路径>"` 最稳妥：服务是 Claude Code 起的，它启动时的环境里如果没有这个变量，服务就会去数据目录下找默认的密钥文件，`start_run` 找不到密钥。加完用 `claude mcp list` 看是否连上。也可以在项目根放 `.mcp.json` 达到同样效果，但那个文件里是本机路径，**不要提交**。
 
 几点说明：
 
