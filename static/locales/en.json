@@ -3949,8 +3949,8 @@
   "theater": {
     "galMediaConsentTitle": "Pictures and music for the show",
     "galMediaConsentIntro": "This show can make its own pictures and music. Allow it?",
-    "galImageConsent": "- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check). Your chat model also writes a short scene description before each background (up to 3 calls per scene) and one prompt per illustration.",
-    "galMusicConsent": "- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 calls per scene).",
+    "galImageConsent": "- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check). Your chat model also writes a short scene description before each background (up to 3 attempts per scene) and one prompt per illustration; a call refused for rate limiting is retried automatically.",
+    "galMusicConsent": "- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 attempts per scene; a call refused for rate limiting is retried automatically).",
     "galMediaConsentLater": "You can change this at any time during a show with the ⚙ button next to ✕.",
     "galMediaConsentYes": "Allow",
     "galMediaConsentNo": "Not now",

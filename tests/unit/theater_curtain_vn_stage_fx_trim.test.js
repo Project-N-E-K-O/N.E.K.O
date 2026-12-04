@@ -73,8 +73,30 @@ test('stage fx fetches the catalog with the asset version and applies presets', 
     assert.equal(nodes['live2d-container'].style.filter, 'brightness(0.9) saturate(0.92)');
     assert.equal(fx.particles('rain', 'back'), true);
     assert.equal(fx.state().particles, 'rain');
+    // Back-layer weather sits above the curtain's opaque backdrop (5) and below her (10).
+    assert.equal(nodes['vnfx-particles'].style.zIndex, '6');
+    assert.equal(fx.particles('rain'), true);
+    assert.equal(nodes['vnfx-particles'].style.zIndex, '', 'front layer: the stylesheet decides');
     assert.equal(fx.filter('horror'), false);
     assert.equal(fx.state().lastError, 'unknown filter: horror');
     fx.clear();
     assert.deepEqual([fx.state().filter, fx.state().particles], ['none', 'none']);
+});
+
+test('effect layers stack against the curtain: backdrop < tint < her < overlay / weather < next marker', () => {
+    const css = fs.readFileSync(path.join(stageDir, 'vn-stage-fx.css'), 'utf8');
+    const curtain = fs.readFileSync(path.join(projectRoot, 'static', 'theater', 'curtain', 'curtain.js'), 'utf8');
+    const z = (re, text) => Number((re.exec(text) || [])[1]);
+    const backdrop = z(/#neko-gal-curtain\{[^}]*z-index:(\d+)/, curtain);
+    const next = z(/#neko-gal-next\{[^}]*z-index:(\d+)/, curtain);
+    const her = 10;   // #live2d-container in static/css/index.css
+    const indexCss = fs.readFileSync(path.join(projectRoot, 'static', 'css', 'index.css'), 'utf8');
+    assert.match(indexCss, /#live2d-container\s*\{[^}]*z-index:\s*10;/);
+    const tint = z(/#vnfx-bgtint\s*\{[^}]*z-index:\s*(\d+)/, css);
+    const overlay = z(/#vnfx-overlay\s*\{[^}]*z-index:\s*(\d+)/, css);
+    const particles = z(/#vnfx-particles\s*\{[^}]*z-index:\s*(\d+)/, css);
+    assert.equal(backdrop, 5);
+    assert.ok(backdrop < tint && tint < her, 'tint between the backdrop and her: ' + tint);
+    assert.ok(her < overlay && overlay < next, 'overlay above her: ' + overlay);
+    assert.ok(her < particles && particles < next, 'front weather above her: ' + particles);
 });

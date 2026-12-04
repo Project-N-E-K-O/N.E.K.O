@@ -32,10 +32,13 @@
   // Whole-body / two-person actions the model cannot perform: skip them (the CG draws them).
   // Traditional Chinese and Japanese forms only use spellings that cannot occur in Simplified
   // Chinese; English matches whole words, any case.
+  // Lookbehind is missing before Safari 16.4: there a word boundary stands in for it (same
+  // result for the letter-initial English words used here); elsewhere the pattern is unchanged.
+  var LOOKBEHIND = (function () { try { return new RegExp('(?<![a-z])a').test('a'); } catch (e) { return false; } })();
   var BODY_ONLY = new RegExp(/牵(住|起)?.{0,3}手|拥抱|抱住|抱紧|搂|靠在.{0,4}肩|依偎|背起|摔倒|扶住|跑(过来|过去|向)|蹲(下|在)|坐(下|在)|躺|踮(起)?脚|递(给|过来|到)|接过|撑(着)?伞|写(字|信|下)|捧着|推到|塞进|戴上|围上|擦(干|了擦)/.source +
     '|牽(住|起)?.{0,3}手|擁抱|抱緊|摟|跑(過來|過去)|遞(給|過來|到)|接過|撐(著)?傘|寫(字|信|下)|捧著|圍上' +
     '|手をつな|手を繋|手を握|抱きしめ|抱きつ|寄り添|もたれ|おんぶ|転ん|駆け寄|しゃがみ|座っ|座る|寝転|横にな|手渡|差し出|受け取|傘を差|傘をさ|手紙を書' +
-    '|(?<![a-z])(?:hold(?:s|ing)? (?:her |his |my |your |their )?hands?|held (?:her |his |my |your |their )?hands?|hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing)|cuddl(?:e|es|ed|ing)' +
+    '|' + (LOOKBEHIND ? '(?<![a-z])' : '\\b') + '(?:hold(?:s|ing)? (?:her |his |my |your |their )?hands?|held (?:her |his |my |your |their )?hands?|hug(?:s|ged|ging)?|embrac(?:e|es|ed|ing)|cuddl(?:e|es|ed|ing)' +
     '|lean(?:s|ed|ing)? on .{0,16}shoulder|piggyback|(?:trips?|tripped|stumbles?|stumbled|falls? down|fell down)|kneel(?:s|ing)?|knelt|crouch(?:es|ed|ing)?' +
     '|sits?(?: down)?|sat(?: down)?|sitting|lies? down|lay down|lying down|tiptoe(?:s|d)?|hands? (?:it |her |him |you |me )?over|passe[sd]? (?:it )?to' +
     '|open(?:s|ed)? (?:an |the |her |his |my )?umbrella|writ(?:e|es|ing) (?:a )?letter|wrote (?:a )?letter)(?![a-z])', 'i');
@@ -107,8 +110,15 @@
     var same = !!(prev && env && prev.setting === env.setting);
     if (env) {
       S.env = env;
-      safe(function () { FX().filter(env.filter, prev ? 600 : 1200); });
-      safe(function () { FX().particles(env.particles, env.particleLayer); });
+      // On a cold load the effect presets may still be loading; before DemoVNStageFX.ready
+      // both calls would find no preset and the first act would keep no filter or weather.
+      // Wait for it, and skip if this show ended or a newer scene took over meanwhile.
+      var gen = showGen;
+      Promise.resolve(safe(function () { return FX().ready; }, null)).then(function () {
+        if (gen !== showGen || !S.began || S.env !== env) return;
+        safe(function () { FX().filter(env.filter, prev ? 600 : 1200); });
+        safe(function () { FX().particles(env.particles, env.particleLayer); });
+      });
     }
     if (prev && !same && S.visible) { safe(function () { M().exit({ dx: 40, scale: 0.92, duration: 600 }); }); S.visible = false; }
   }

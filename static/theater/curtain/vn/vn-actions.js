@@ -887,8 +887,11 @@
     'idle.doze': { en: 'doz(?:e|es|ed|ing)(?: off)?|nod(?:s|ded|ding)? off', cjk: 'うとうと|ウトウト|居眠り' }
   };
 
+  // Lookbehind is missing before Safari 16.4: there a word boundary stands in for it (same
+  // result for the letter-initial English words used here); elsewhere the pattern is unchanged.
+  var LOOKBEHIND = (function () { try { return new RegExp('(?<![a-z])a').test('a'); } catch (e) { return false; } })();
   // English alternatives match whole words only ("nod" but not "node"), any case.
-  function enWords(words) { return '(?<![a-z])(?:' + words + ')(?![a-z])'; }
+  function enWords(words) { return (LOOKBEHIND ? '(?<![a-z])' : '\\b') + '(?:' + words + ')(?![a-z])'; }
   var aliasIndex = null;
   function buildAliasIndex() {
     aliasIndex = [];
@@ -896,8 +899,9 @@
       var a = ALIASES[id];
       if (!libIndex[id]) return;   // only actions the loaded library has
       var w = (CATEGORY_WEIGHT[libIndex[id].category] || 0) + ((String(id).split('.').length - 2) * 0.8);
-      if (a.en) aliasIndex.push({ re: new RegExp(enWords(a.en), 'gi'), id: id, w: w });
-      if (a.cjk) aliasIndex.push({ re: new RegExp(a.cjk, 'g'), id: id, w: w });
+      // A pattern this engine cannot compile is skipped; the other aliases still build.
+      if (a.en) { try { aliasIndex.push({ re: new RegExp(enWords(a.en), 'gi'), id: id, w: w }); } catch (e) { } }
+      if (a.cjk) { try { aliasIndex.push({ re: new RegExp(a.cjk, 'g'), id: id, w: w }); } catch (e) { } }
     });
   }
   // Longest phrase wins its text ("nods off" -> doze, not nod); ties go to the more specific action.

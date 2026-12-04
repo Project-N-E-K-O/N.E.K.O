@@ -194,8 +194,10 @@ def test_sources_put_reads_and_writes_inside_the_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, '_sources_prefs', spy)
     status, _ = svc.sources_put({'image': 'api'})
     assert status == 200
-    # Every settings read in this request happened with the lock held.
-    assert locked and all(locked), locked
+    # The read that the write merges into happened with the lock held. The answer is built
+    # after the lock is released (it resolves image settings and looks for the music plugin,
+    # which other saves need not wait for), so only the first read is checked.
+    assert locked and locked[0] is True, locked
 
 
 def test_two_tabs_changing_different_sources_keep_both_changes(tmp_path):
@@ -392,7 +394,7 @@ def test_cg_start_cache_hit_returns_no_prompt_or_body(tmp_path, monkeypatch):
     """The illustration cache hit used to return the stored prompt and body."""
     svc = _media_service(tmp_path)
     st = svc._media_state()
-    key = 'cg_' + scene_media.norm_key('|'.join(['classroom', 'hello', 'event', 'she waves', '']))
+    key = scene_media.cg_cache_key('classroom', [], 'hello', 'event', 'she waves', 'b', '')
     st['index'][key] = {'key': key, 'kind': 'event', 'show': 's', 'because': 'b', 'line': 'l',
                         'prompt': 'a cg prompt', 'body': 'a cg body', 'check': 'ok',
                         'cg': {'url': '/u.png'}}

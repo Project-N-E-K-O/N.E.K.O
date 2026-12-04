@@ -14,6 +14,7 @@ Review items covered here:
 import io
 import re
 import threading
+import time
 import types
 
 import pytest
@@ -218,7 +219,7 @@ def test_cached_illustration_is_returned_when_images_are_switched_off(tmp_path, 
     monkeypatch.setattr(GSM, 'threading', types.SimpleNamespace(
         Thread=_NoThread, RLock=threading.RLock, Lock=threading.Lock,
         BoundedSemaphore=threading.BoundedSemaphore))
-    key = 'cg_' + GSM.norm_key('|'.join(['classroom', 'hello', 'event', 'she waves', '']))
+    key = GSM.cg_cache_key('classroom', [], 'hello', 'event', 'she waves', 'b', '')
     st = svc._media_state()
     st['index'][key] = {'key': key, 'kind': 'event', 'show': 's', 'because': 'b', 'line': 'l',
                         'prompt': 'p', 'body': 'b', 'cg': {'url': '/u.png'}}
@@ -269,7 +270,7 @@ def test_an_in_progress_illustration_is_still_shared(tmp_path, monkeypatch):
     monkeypatch.setattr(GSM, 'threading', types.SimpleNamespace(
         Thread=_NoThread, RLock=threading.RLock, Lock=threading.Lock,
         BoundedSemaphore=threading.BoundedSemaphore))
-    key = 'cg_' + GSM.norm_key('|'.join(['classroom', 'hello', 'event', 'she waves', '']))
+    key = GSM.cg_cache_key('classroom', [], 'hello', 'event', 'she waves', 'b', '')
     st = svc._media_state()
     running = {'id': 'md-run', 'key': key, 'state': 'cg', 'notes': [], 'result': {'key': key}}
     st['jobs']['md-run'] = running
@@ -285,7 +286,7 @@ def test_an_illustration_indexed_between_the_two_locks_is_not_generated_again(tm
     monkeypatch.setattr(GSM, 'threading', types.SimpleNamespace(
         Thread=_NoThread, RLock=threading.RLock, Lock=threading.Lock,
         BoundedSemaphore=threading.BoundedSemaphore))
-    key = 'cg_' + GSM.norm_key('|'.join(['classroom', 'hello', 'event', 'she waves', '']))
+    key = GSM.cg_cache_key('classroom', [], 'hello', 'event', 'she waves', 'b', '')
     st = svc._media_state()
     runs = []
     monkeypatch.setattr(svc, '_cg_run', lambda *a, **k: runs.append(1))
@@ -313,7 +314,7 @@ def test_an_illustration_indexed_between_the_two_locks_is_not_generated_again_ca
     monkeypatch.setattr(GSM, 'threading', types.SimpleNamespace(
         Thread=_NoThread, RLock=threading.RLock, Lock=threading.Lock,
         BoundedSemaphore=threading.BoundedSemaphore))
-    key = 'cg_' + GSM.norm_key('|'.join(['classroom', 'hello', 'event', 'she waves', '']))
+    key = GSM.cg_cache_key('classroom', [], 'hello', 'event', 'she waves', 'b', '')
     st = svc._media_state()
     entry = {'key': key, 'kind': 'event', 'show': 's', 'because': 'b', 'line': 'l',
              'prompt': 'p', 'body': 'b', 'cg': {'url': '/u.png'}}
@@ -351,7 +352,13 @@ def test_media_state_is_created_once_under_concurrency(tmp_path, monkeypatch):
     svc = _service(tmp_path)
     loads = []
     real_load = svc._media_load_index
-    monkeypatch.setattr(svc, '_media_load_index', lambda: loads.append(1) or real_load())
+
+    def slow_load():
+        loads.append(1)
+        time.sleep(0.05)   # widen the window so an unlocked first use is hit by every thread
+        return real_load()
+
+    monkeypatch.setattr(svc, '_media_load_index', slow_load)
     barrier = threading.Barrier(8, timeout=10)
     results = []
 

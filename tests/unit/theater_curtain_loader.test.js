@@ -109,15 +109,47 @@ test('a failed script is retried on the next show start; loaded ones are not add
     await flush();
     assert.equal(h.scripts().length, 11);
     assert.equal(h.window.nekoGalLoader.loaded(), false);
-    // Messages that do not start a show are no longer queued for nobody.
+    // Messages that do not start a show are not queued for nobody.
     h.stage({ kind: 'waiting', on: true });
-    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind), []);
     // The next show-start message loads only the script that failed.
     h.stage({ kind: 'line', text: 'x' });
     await flush();
     assert.deepEqual(h.scripts().slice(11), ['/static/theater/curtain/curtain.js?v=abc']);
     assert.equal(h.window.nekoGalLoader.loaded(), true);
-    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind), ['line']);
+    // The show's snapshot survived the failed load, so the curtain opens on this show first.
+    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind), ['snapshot', 'line']);
+});
+
+test('the kept show context is dropped when the show ends or another show replaces it', async () => {
+    const h = createHarness({ failOnce: '/static/theater/curtain/curtain.js' });
+    h.stage({ kind: 'snapshot', sessionId: 'a' });
+    await flush();
+    h.stage({ kind: 'end' });
+    h.stage({ kind: 'snapshot', sessionId: 'b' });
+    await flush();
+    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.sessionId), ['b']);
+
+    const r = createHarness({ failOnce: '/static/theater/curtain/curtain.js' });
+    r.stage({ kind: 'snapshot', sessionId: 'a' });
+    await flush();
+    r.stage({ kind: 'line', sessionId: 'b', text: 'x' });
+    await flush();
+    assert.deepEqual(Array.from(r.window.nekoGalLoader.drain(), (d) => d.sessionId), ['b']);
+});
+
+test('a module that failed after the curtain loaded is retried; nothing is queued for the curtain', async () => {
+    const h = createHarness({ failOnce: '/static/theater/curtain/mirror.js' });
+    h.stage({ kind: 'snapshot', sessionId: 'a' });
+    await flush();
+    assert.equal(h.window.nekoGalLoader.loaded(), true);
+    assert.equal(h.window.nekoGalLoader.complete(), false);
+    h.window.nekoGalLoader.drain();
+    assert.equal(h.channels[0].closed, false, 'the channel stays open until everything is in');
+    h.stage({ kind: 'line', sessionId: 'a', text: 'x' });
+    await flush();
+    assert.deepEqual(h.scripts().slice(11), ['/static/theater/curtain/mirror.js?v=abc']);
+    assert.equal(h.window.nekoGalLoader.complete(), true);
+    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain()), [], 'the curtain heard the line itself');
 });
 
 test('chat window (theater side): no channel, and a show loads only the curtain, versioned', async () => {

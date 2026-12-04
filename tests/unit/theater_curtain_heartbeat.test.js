@@ -247,3 +247,38 @@ test('the chat window knows whether a window really shows the curtain', () => {
     assert.equal(chat.curtain.state().host, false, 'a host that stopped answering is gone');
     assert.ok(chat.refreshes.length > before, 'the theater gets its buttons back');
 });
+
+test('an end request only ends the session it was made for, and only its own ack counts', async () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    const timeouts = [];
+    const endsX = [];
+    const endsY = [];
+    const host = createWindow(bus, clock, { host: true, timeouts });
+    // Two chat windows run two shows; the curtain shows session x.
+    createWindow(bus, clock, { host: false, runtime: { isActive: () => true, requestEnd: (o) => endsX.push(o), refresh() {},
+        getState: () => ({ sessionId: 'x' }) } });
+    createWindow(bus, clock, { host: false, runtime: { isActive: () => true, requestEnd: (o) => endsY.push(o), refresh() {},
+        getState: () => ({ sessionId: 'y' }) } });
+    host.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
+    host.curtain.requestEnd();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(endsX.length, 1, 'the show on stage is ended');
+    assert.equal(endsY.length, 0, 'the other session never gets a confirmed end');
+});
+
+test('an ack for another request does not cancel the unanswered-end close', async () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    const timeouts = [];
+    const host = createWindow(bus, clock, { host: true, timeouts });
+    const stray = new bus.Channel('neko-gal-curtain-end');
+    host.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'x', revision: 1, scene: {} });
+    host.curtain.requestEnd();
+    await new Promise((r) => setImmediate(r));
+    stray.postMessage({ t: 'ack', id: 'someone-else' });
+    stray.postMessage({ t: 'ack' });
+    clock.now += 2500;
+    timeouts.forEach((t) => { if (t.fn && t.at <= clock.now) t.fn(); });
+    assert.equal(host.curtain.state().active, false);
+});

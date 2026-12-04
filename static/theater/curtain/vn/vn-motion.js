@@ -1165,9 +1165,11 @@
 
   /** Enter VN mode: disable mouse tracking, install the pose hook, compose at 62%. */
   api.begin = function () {
-    showGen++;
+    var gen = ++showGen;
     return api.ready().then(function (ok) {
       if (!ok) return false;
+      // A newer begin() started while this call waited for the model: leave its state untouched.
+      if (gen !== showGen) return false;
       var g = getManager();
       if (!getStage()) return false;
       // The previous show is still fading out: finish its cleanup now (this also cancels that fade)

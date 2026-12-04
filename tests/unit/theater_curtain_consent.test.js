@@ -142,6 +142,8 @@ test('declining stores nothing and does not ask again on this page', async () =>
     // must never be able to start a paid illustration without consent.
     const cg = h.requests.filter((r) => r.url === '/api/theater-numeric/stage/cg');
     assert.ok(cg.every((r) => r.body && r.body.cache_only === true), 'cache-only while images are off');
+    assert.ok(!h.requests.some((r) => r.method === 'POST' && r.url === '/api/theater-numeric/stage/media'),
+        'no scene media is requested (no scene card, no picture) without consent');
 });
 
 test('image already allowed: no dialog', async () => {
@@ -258,6 +260,52 @@ test('a finished background goes up while the music for the scene is still being
         && r.body.want.includes('bg') && r.body.want.includes('bgm')));
     assert.ok(polls >= 1);
     assert.equal(h.curtain.state().bg, '/bg-ready.jpg', 'shown before the job is done');
+    h.stage({ kind: 'end', reason: 't' });   // the show ends: the page stops polling
+    await settle();
+    const after = polls;
+    await settle();
+    assert.equal(polls, after, 'no polling once the show is over');
+});
+
+test('scene music that takes longer than 90 polls is still fetched and played', async () => {
+    const MUSIC_ONLY = { ok: true, image: 'off', music: 'plugin', status: { image: { available: false }, music: { available: true } }, effective: { image: false, music: true } };
+    let polls = 0;
+    const h = createHost({
+        sources: MUSIC_ONLY,
+        // Composing waits for memory and then runs: well past the old 90-poll (about 6 min) limit.
+        mediaJob: () => { polls += 1; return polls < 120 ? { ok: true, state: 'bgm', result: {} }
+            : { ok: true, state: 'done', result: { bgm: { url: '/late.ogg' } } }; },
+    });
+    h.stage(snapshot());
+    for (let i = 0; i < 60 && h.curtain.state().bgm !== '/late.ogg'; i += 1) await settle();
+    assert.ok(polls >= 120, 'kept polling while the job was still running');
+    assert.equal(h.curtain.state().bgm, '/late.ogg');
+    h.stage({ kind: 'end', reason: 't' });
+});
+
+test('a source read that started before a save does not undo the save', async () => {
+    const h = createHost({ sources: { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false } } });
+    h.stage(snapshot());
+    await settle();
+    const orig = h.window.nekoTheaterTransport;
+    let releaseGet = null;
+    h.window.nekoTheaterTransport = { requestJson(url, opts) {
+        const method = (opts && opts.method) || 'GET';
+        if (url === '/api/theater-numeric/stage/sources' && method === 'GET') {
+            // A slow read that still carries the old "on" value.
+            const stale = { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false }, _status: 200 };
+            return new Promise((resolve) => { releaseGet = () => resolve(stale); });
+        }
+        return orig.requestJson(url, opts);
+    } };
+    h.curtain._debug.toggleSourcesPanel(true);       // starts a fresh read
+    await h.curtain.setSources({ image: false });    // the save answers first
+    assert.equal(h.curtain.state().sources, true);
+    releaseGet();
+    await settle();
+    const panel = h.byId['neko-gal-sources'];
+    const box = panel.children[0].children[0];
+    assert.equal(box.checked, false, 'the switch stays off after the late read');
 });
 
 // ---------------------------------------------------------------- illustrations with images off
@@ -307,5 +355,56 @@ test('images off: a cache miss asks about enabling images once, and does not cou
     assert.ok(confirmsAfterSnapshot >= 1, 'the user was asked at least once');
     assert.equal(h.curtain.state().cg, null);
     assert.equal(h.curtain.state().cgCount, 0, 'a refused cache-only request must not use up the cap');
+});
+
+test('a cache-only miss forgets the line, so it can still be drawn once images are on', async () => {
+    const sent = [];
+    const h = imageOffWithCg((body) => {
+        sent.push(body);
+        return Promise.resolve(body.cache_only ? { ok: false, reason: 'source_disabled', _status: 409 }
+            : { ok: true, cached: true, result: { cg: { url: '/cg-new.png' } }, _status: 200 });
+    });
+    h.stage(snapshot());
+    await settle();
+    // The same line again (a replay): a different index, so it is not taken for a duplicate event.
+    const line = (index) => ({ kind: 'line', type: 'narration', revision: 2, index, text: '她牵起你的手，眼泪掉了下来。' });
+    h.stage(line(0));
+    await settle();
+    assert.equal(sent.length, 1);
+    await h.curtain.setSources({ image: true });
+    h.stage(line(1));
+    await settle();
+    assert.equal(sent.length, 2, 'the same line is asked for again');
+    assert.equal(sent[1].cache_only, undefined, 'now as a real request');
+    h.stage({ kind: 'end', reason: 't' });
+});
+
+test('after 8 drawn illustrations a show still shows cached ones (cache-only), and draws no more', async () => {
+    const IMAGE_ON = { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false } };
+    const sent = [];
+    const h = createHost({ sources: IMAGE_ON });
+    const orig = h.window.nekoTheaterTransport;
+    h.window.nekoTheaterTransport = { requestJson(url, opts) {
+        if (url === '/api/theater-numeric/stage/cg') {
+            const body = opts && opts.body;
+            sent.push(body);
+            // Drawn requests fail at once (so the next line is free); the ninth is in the cache.
+            return Promise.resolve(body.cache_only ? { ok: true, cached: true, result: { cg: { url: '/cg-old.png' } }, _status: 200 }
+                : { ok: false, reason: 'x', _status: 500 });
+        }
+        return orig.requestJson(url, opts);
+    } };
+    h.stage(snapshot());
+    await settle();
+    for (let i = 0; i < 9; i += 1) {
+        h.stage({ kind: 'line', type: 'dialogue', text: i + '号：她牵起你的手。' });
+        await settle();
+    }
+    assert.equal(sent.length, 9);
+    assert.ok(sent.slice(0, 8).every((b) => b.cache_only === undefined), 'eight real requests');
+    assert.equal(sent[8].cache_only, true, 'the ninth only asks the cache');
+    assert.equal(h.curtain.state().cgCount, 8);
+    assert.equal(h.body.classList.contains('neko-gal-cg-full'), true, 'the cached one is shown');
+    h.stage({ kind: 'end', reason: 't' });
 });
 

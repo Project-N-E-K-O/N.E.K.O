@@ -144,7 +144,12 @@ def test_failed_model_call_reason_reaches_the_job_notes(media, monkeypatch):
     monkeypatch.setattr(media, '_call_real_model', failing, raising=False)
     monkeypatch.setattr(gen_scene_media, 'time', _NoSleepTime())
     monkeypatch.setattr(media, '_media_save_index', lambda: None)
-    job = {'id': 'md-9', 'key': 'k9', 'text': 'rainy night', 'want': [], 'state': 'queued', 'notes': [],
+
+    def no_image(key, card):
+        raise RuntimeError('provider_unavailable')
+
+    monkeypatch.setattr(media, '_media_bg', no_image)
+    job = {'id': 'md-9', 'key': 'k9', 'text': 'rainy night', 'want': ['bg'], 'state': 'queued', 'notes': [],
            'result': {'key': 'k9', 'text': 'rainy night'}}
     media._media_run(job)
     assert job['state'] == 'done'
@@ -336,7 +341,7 @@ def test_illustration_uses_the_theater_name_and_never_a_placeholder(media):
     assert named['key'] == explicit['key']   # playback without a name shares pre-generation's key
     _, unknown = media.cg_start(dict(cg))
     # An unknown name stays empty in the cache key.
-    assert unknown['key'] == 'cg_' + gen_scene_media.norm_key('|'.join(['classroom', 'hello', 'event', 'she waves', '']))
+    assert unknown['key'] == gen_scene_media.cg_cache_key('classroom', [], 'hello', 'event', 'she waves', 'b', '')
 
 
 # ---------------------------------------------------------------- model reply shape

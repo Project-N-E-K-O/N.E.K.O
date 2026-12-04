@@ -77,17 +77,24 @@
     });
   }
 
-  var loading = null, pending = [], styled = false;
+  var loading = null, pending = [], styled = false, complete = false;
+  // Messages that set up the running show (which show, its scene): kept across a failed load
+  // so a retry started by a later line still opens the curtain on the right show.
+  var CONTEXT_KINDS = { snapshot: 1, performance: 1 };
   function load() {
     if (loading) return loading;
     if (!styled) { styled = true; STYLES.forEach(addStyle); }
     // async=false scripts run in insertion order; wait for all of them.
-    loading = Promise.all(SCRIPTS.map(addScript)).then(function () {
-      if (global.nekoGalCurtain) return true;
-      // A script failed (network blip, server restarting): drop the queued messages and let the
-      // next show-start message try again, instead of queueing every later message forever.
-      loading = null; pending = [];
-      return false;
+    loading = Promise.all(SCRIPTS.map(addScript)).then(function (results) {
+      var all = results.every(Boolean);
+      if (all) { complete = true; return true; }
+      // A script failed (network blip, server restarting): let the next show-start message
+      // try again (only the scripts that failed are added again). The show's own context is
+      // kept for that retry; everything else queued is dropped instead of queueing forever.
+      loading = null;
+      if (global.nekoGalCurtain) pending = [];   // the curtain listens for itself already
+      else pending = pending.filter(function (d) { return CONTEXT_KINDS[d.kind]; }).slice(-2);
+      return !!global.nekoGalCurtain;
     });
     return loading;
   }
@@ -96,8 +103,17 @@
   function drain() { var q = pending; pending = []; return q; }
 
   function onMessage(d) {
-    if (!d || global.nekoGalCurtain) return;   // loaded: the curtain listens for itself
+    if (!d || complete) return;   // everything loaded: the curtain listens for itself
+    if (global.nekoGalCurtain) {
+      // The curtain is up but another module (e.g. mirror.js) failed: retry it on the next
+      // show-start message; the curtain handles the message itself, so nothing is queued.
+      if (!loading && START_KINDS[d.kind] && enabled()) load();
+      return;
+    }
     if (!loading) {
+      // The show ended, or another show replaced it: the kept context no longer applies.
+      if (d.kind === 'end') { pending = []; return; }
+      if (d.sessionId) pending = pending.filter(function (p) { return !p.sessionId || p.sessionId === d.sessionId; });
       if (!START_KINDS[d.kind] || !enabled()) return;
       load();
     }
@@ -111,7 +127,8 @@
     stageChan = new BroadcastChannel('neko-gal-curtain');
     stageChan.onmessage = function (ev) {
       onMessage((ev && ev.data) || null);
-      if (global.nekoGalCurtain) { stageChan.close(); stageChan = null; }
+      // Closed once everything is in: until then a later show-start message may retry a module.
+      if (complete) { stageChan.close(); stageChan = null; }
     };
   } catch (e) { stageChan = null; }
   // Desktop pet window: no separate trigger for the theater's mirror requests ('props' on
@@ -119,5 +136,6 @@
   // announced itself, and mirror.js is part of the stack loaded above, so the stage
   // messages always start the load first.
 
-  global.nekoGalLoader = { load: load, drain: drain, role: role, loaded: function () { return !!global.nekoGalCurtain; } };
+  global.nekoGalLoader = { load: load, drain: drain, role: role, loaded: function () { return !!global.nekoGalCurtain; },
+                          complete: function () { return complete; } };
 })(window);

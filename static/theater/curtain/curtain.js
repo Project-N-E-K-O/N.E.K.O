@@ -355,10 +355,17 @@
 
   // ---------------------------------------------------------------- Media sources (chosen in settings)
   var sourcesP = null;
+  // Bumped when a POST /sources is sent and when it succeeds: a GET that started before
+  // then may carry the old value and must not overwrite the choice just saved.
+  var srcWriteSeq = 0;
   function loadSources(retry) {
     if (sourcesP && !retry) return sourcesP;
+    var seq = srcWriteSeq;
     sourcesP = api('/sources')
-      .then(function (b) { S.sources = b && b.ok ? b : null; return S.sources; }).catch(function () { return null; })
+      .then(function (b) {
+        if (seq !== srcWriteSeq) return S.sources;   // a write happened meanwhile: keep its answer
+        S.sources = b && b.ok ? b : null; return S.sources;
+      }).catch(function () { return null; })
       .then(function (src) {
         // The service starts on first use and the first answer can fail; try once more.
         if (src) return src;
@@ -379,8 +386,10 @@
   }
   // Store a choice server-side (sources.json); when a source just became usable, redo the scene.
   function postSources(body) {
+    srcWriteSeq += 1;
     return api('/sources', 'POST', body).then(function (b) {
         if (!b || !b.ok) return null;
+        srcWriteSeq += 1;
         var had = { image: canGenImage(), music: canGenMusic() };
         S.sources = b; sourcesP = Promise.resolve(b);
         renderSourcesPanel();
@@ -404,9 +413,9 @@
     if (typeof global.showConfirm !== 'function') return;   // no dialog available: stay off
     var parts = [tr('theater.galMediaConsentIntro', 'This show can make its own pictures and music. Allow it?')];
     if (ask.indexOf('image') >= 0) parts.push(tr('theater.galImageConsent',
-      '- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check). Your chat model also writes a short scene description before each background (up to 3 calls per scene) and one prompt per illustration.'));
+      '- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check). Your chat model also writes a short scene description before each background (up to 3 attempts per scene) and one prompt per illustration; a call refused for rate limiting is retried automatically.'));
     if (ask.indexOf('music') >= 0) parts.push(tr('theater.galMusicConsent',
-      '- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 calls per scene).'));
+      '- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 attempts per scene; a call refused for rate limiting is retried automatically).'));
     parts.push(tr('theater.galMediaConsentLater', 'You can change this at any time during a show with the \u2699 button next to \u2715.'));
     Promise.resolve(global.showConfirm(parts.join('\n\n'), tr('theater.galMediaConsentTitle', 'Pictures and music for the show'), {
       okText: tr('theater.galMediaConsentYes', 'Allow'), cancelText: tr('theater.galMediaConsentNo', 'Not now'), skin: 'theater'
@@ -458,7 +467,10 @@
   // words, matched case-insensitively as whole words. Japanese words written only with
   // characters Chinese also uses (e.g. the words for rooftop, room, night) are consulted only
   // when nothing else matched.
-  function en(words) { return '(?<![a-z])(?:' + words + ')(?![a-z])'; }
+  // Lookbehind is missing before Safari 16.4: there a word boundary stands in for it (same
+  // result for the letter-initial English words used here); elsewhere the pattern is unchanged.
+  var LOOKBEHIND = (function () { try { return new RegExp('(?<![a-z])a').test('a'); } catch (e) { return false; } })();
+  function en(words) { return (LOOKBEHIND ? '(?<![a-z])' : '\\b') + '(?:' + words + ')(?![a-z])'; }
   // One capture group over: original alternatives | extra CJK alternatives | English words.
   function rx(base, more, english) {
     return new RegExp('(' + [base, more, english ? en(english) : ''].filter(Boolean).join('|') + ')', 'i');
@@ -476,7 +488,7 @@
   var PLACE_EN = new RegExp(en('classrooms?|rooftops?|roof|librar(?:y|ies)|(?:train )?stations?|platforms?|convenience stores?|caf[eé]s?|coffee shops?' +
     '|bookstores?|bookshops?|flower shops?|baker(?:y|ies)|riverbanks?|riverside|rivers?|beach(?:es)?|seaside|shore|sea|ocean' +
     '|amusement park|theme park|ferris wheel|parks?|shrines?|temples?|streets?|alley(?:way)?s?|bridges?|bedrooms?|living rooms?|study room|rooms?' +
-    '|home|house|apartment|corridors?|hallways?|school ?gates?|school ?yard|playground|campus|(?<!after )school|hospital|clinic|infirmary' +
+    '|home|house|apartment|corridors?|hallways?|school ?gates?|school ?yard|playground|campus|' + (LOOKBEHIND ? '(?<!after )' : '') + 'school|hospital|clinic|infirmary' +
     '|piers?|docks?|harbou?r|town|balcony|sofa|couch|desk|gym(?:nasium)?|shops?|stores?'), 'i');
   // Earliest place in the text wins; at the same position the longer word wins.
   function firstPlace(text, list) {
@@ -510,7 +522,9 @@
   function readScene(text) {
     text = String(text || '');
     var hit = firstPlace(text, PLACES.concat(PLACES_MORE)), where = hit.word;
-    var em = PLACE_EN.exec(text);
+    // Without lookbehind PLACE_EN cannot skip "after school" itself: blank that word out first
+    // (same length, so positions stay comparable with the CJK hit).
+    var em = PLACE_EN.exec(LOOKBEHIND ? text : text.replace(/after school/gi, function (m) { return m.slice(0, 6) + '######'; }));
     if (em && (hit.at < 0 || em.index < hit.at)) where = em[0].toLowerCase();
     if (!where) where = firstPlace(text, PLACES_SHARED).word;
     var time = firstOf(TIME, text) || firstOf(TIME_SHARED, text);
@@ -574,7 +588,9 @@
       if (sameClass && classOf(x.text) !== want) return;
       var s = 0.5;   // the same kind of place already counts as a match
       for (var k = 0; k < desc.length - 1; k++) { var bi = desc.substr(k, 2); if (/[^\s：；]{2}/.test(bi) && x.text.indexOf(bi) >= 0) s += 1; }
-      s -= i * 0.0001;
+      // Later entries lose a little, relative to the list length, so ties go to the earlier
+      // one however long the library grows (a fixed step per entry would eat the 0.5 base).
+      s -= (i / list.length) * 0.01;
       if (s > score) { score = s; best = x; }
     });
     return best;
@@ -583,18 +599,24 @@
   function uiLang() { try { return String((global.i18next && global.i18next.language) || document.documentElement.lang || ''); } catch (e) { return ''; } }
   // onPartial(result) sees every unfinished status, so a finished background goes up while
   // the music (which may wait minutes for memory) is still being made.
-  function requestMedia(desc, want, onPartial) {
+  // Music can take 600 s (waiting for memory) + 900 s (composing), and a job may wait up to
+  // 1800 s for another job of the same scene, so the page keeps polling while the job runs
+  // and the scene is still on stage (alive()); MEDIA_POLLS is only a backstop above that.
+  var MEDIA_POLLS = 1200;   // x 4 s = 80 min
+  function requestMedia(desc, want, onPartial, alive) {
     return api('/media', 'POST', { text: desc, lines: 6, want: want, lang: uiLang() }).then(function (b) {
         if (!b.ok) return null;
         if (b.cached) return b.result;
-        return poll('/media/' + b.media_id, 90, onPartial);
+        return poll('/media/' + b.media_id, MEDIA_POLLS, onPartial, alive);
       }).catch(function () { return null; });
   }
-  function poll(path, tries, onPartial) {
+  function poll(path, tries, onPartial, alive) {
     return new Promise(function (res) {
       (function tick(n) {
+        if (alive && !alive()) { res(null); return; }   // show ended / scene moved on: stop asking
         api(path).then(function (b) {
-          if (b.state === 'done' || b.state === 'failed' || n <= 0) { res(b.result || null); return; }
+          // ok: false (the job is gone, e.g. pruned after a restart) ends the wait too.
+          if (b.state === 'done' || b.state === 'failed' || b.ok === false || n <= 0) { res(b.result || null); return; }
           if (onPartial && b.result) { try { onPartial(b.result); } catch (e) { } }
           setTimeout(function () { tick(n - 1); }, 4000);
         }).catch(function () { if (n <= 0) res(null); else setTimeout(function () { tick(n - 1); }, 6000); });
@@ -635,7 +657,7 @@
         if (!S.active || S.sceneKey !== desc || !(r.bg && r.bg.url) || r.bg.url === early) return;
         early = r.bg.url;
         setBg(early);
-      }).then(function (r) {
+      }, function () { return S.active && S.sceneKey === desc; }).then(function (r) {
         if (!r || !S.active || S.sceneKey !== desc) return;   // ready after the show / scene moved on: drop it
         if (r.bg && r.bg.url && r.bg.url !== early) setBg(r.bg.url);
         if (r.bgm && r.bgm.url) setBgm(r.bgm.url);
@@ -682,15 +704,17 @@
       return;
     }
     S.quiet = (S.quiet || 0) + 1;
-    if (S.cgCount >= 8) return;
     var text = line.text || '';
-    // With images off an illustration that was already paid for can still be shown: the request
-    // asks for the cache only (the backend answers 200 cached, or 409 when there is none).
-    var cacheOnly = !canGenImage();
+    // With images off, or once this show has drawn its 8 illustrations, an illustration that
+    // was already paid for can still be shown: the request asks for the cache only (the backend
+    // answers 200 cached, or 409 when there is none). The cap counts new drawings only.
+    var imagesOff = !canGenImage();
+    var cacheOnly = imagesOff || S.cgCount >= 8;
     var act = CG_ACT.test(text), peak = CG_PEAK.test(text), item = !act && line.type === 'narration' && CG_ITEM.test(text);
     var quiet = !act && !peak && !item && line.type === 'narration' && S.quiet >= CG_QUIET_LINES && text.length >= 12;
     if (!act && !peak && !item && !quiet) return;
     if (quiet) act = true;
+    var quietBefore = S.quiet;
     S.quiet = 0;
     var key = text.replace(/\s+/g, '').slice(0, 30);
     if (S.cgShown[key]) return;
@@ -714,7 +738,13 @@
           // Nothing cached behind the same line (or the backend failed): this one would have to
           // be drawn. With images off ask about turning them on; the dialog is shown at most once
           // per page, and the request was cache-only so the show's illustration cap is untouched.
-          if (cacheOnly) askConsent();
+          // A cache-only miss showed nothing: forget the line and restore the quiet count, so
+          // the next fitting line can still get an illustration (e.g. after "Allow").
+          if (cacheOnly) {
+            delete S.cgShown[key];
+            S.quiet = Math.max(S.quiet || 0, quietBefore);
+            if (imagesOff) askConsent();
+          }
           hideCg();
           return;
         }
@@ -737,13 +767,22 @@
       var m = ev.data || {};
       // The theater's window took the request: from here its 'end' (or, if ending fails, the
       // show simply going on) decides; a slow end call must not close the curtain early.
-      if (m.t === 'ack') { clearTimeout(endWatch); return; }
-      if (localEnd(m.confirmed)) { try { endChan.postMessage({ t: 'ack' }); } catch (e) { } }
+      // Only the ack for our own request cancels its watch: another session's ack does not.
+      if (m.t === 'ack') { if (m.id && m.id === endReqId) clearTimeout(endWatch); return; }
+      if (m.t !== 'end') return;
+      // The request names the show it was made for: a theater window running another
+      // session ignores it (and does not ack), so it is never ended without its own confirm.
+      if (localEnd(m.confirmed, null, m.sessionId)) { try { endChan.postMessage({ t: 'ack', id: m.id || '' }); } catch (e) { } }
     };
   } catch (e) { endChan = null; }
-  function localEnd(confirmed, selector) {
+  function runtimeSession(rt) {
+    try { var st = rt.getState && rt.getState(); return st && st.sessionId ? String(st.sessionId) : ''; } catch (e) { return ''; }
+  }
+  function localEnd(confirmed, selector, sessionId) {
     var rt = global.nekoTheaterRuntime;
     if (rt && rt.isActive && rt.isActive() && rt.requestEnd) {
+      var own = runtimeSession(rt);
+      if (sessionId && own && String(sessionId) !== own) return false;
       try { rt.requestEnd(confirmed ? { confirmed: true, selector: selector || null } : undefined); } catch (e) { }
       return true;
     }
@@ -775,17 +814,20 @@
     if (ok && onConfirmed) onConfirmed();
     return Promise.resolve(ok);
   }
-  var endWatch = 0;
+  var endWatch = 0, endReqId = '';
   function requestEnd() {
     var selector = null;
     askEnd(function () { selector = openSelectorNow(); }).then(function (ok) {
       if (!ok) return;
-      if (localEnd(true, selector)) return;
+      if (localEnd(true, selector, S.sessionId)) return;
       // Nobody took it (chat window closed / reloaded / crashed): close the curtain here.
       // Armed before posting so the theater window's 'ack' always finds it.
       clearTimeout(endWatch);
+      endReqId = Math.random().toString(36).slice(2);
       endWatch = setTimeout(function () { if (S.active) stop('end-unanswered'); }, 2000);
-      if (endChan) { try { endChan.postMessage({ t: 'end', confirmed: true }); } catch (e) { } }
+      if (endChan) {
+        try { endChan.postMessage({ t: 'end', confirmed: true, id: endReqId, sessionId: S.sessionId || '', storyId: S.storyId || '' }); } catch (e) { }
+      }
     });
   }
 

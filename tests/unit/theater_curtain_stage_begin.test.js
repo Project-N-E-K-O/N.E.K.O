@@ -9,7 +9,7 @@ const stageSource = fs.readFileSync(path.join(projectRoot, 'static', 'theater', 
 
 // The pet window with a fake motion module whose begin() can be held open, so the order of
 // begin / end / begin and late callbacks can be controlled.
-function createStage({ goodbye = false } = {}) {
+function createStage({ goodbye = false, fx = null } = {}) {
     const calls = [];
     const listeners = {};
     const holds = [];
@@ -34,7 +34,7 @@ function createStage({ goodbye = false } = {}) {
         setTimeout: () => 0,
         DemoVNMotion: motion,
         DemoVNDirector: { inferEmotion: () => 'happy', sceneEnv: (sc) => ({ setting: sc.setting, filter: 'none', particles: 'none' }) },
-        DemoVNStageFX: { filter() {}, particles() {} },
+        DemoVNStageFX: fx || { filter() {}, particles() {} },
         DemoVNActions: { match: () => [], play() {}, stop() {} },
     };
     window.window = window;
@@ -130,4 +130,45 @@ test('a non-Live2D avatar is not staged; the next Live2D show is', async () => {
     await flush();
     assert.deepEqual(s.calls, ['begin']);
     assert.equal(s.stage.state().off, false);
+});
+
+test('on a cold load the first scene waits for the effect presets, then applies them', async () => {
+    let ready = null;
+    const applied = [];
+    const fx = {
+        ready: new Promise((resolve) => { ready = resolve; }),
+        filter(id) { applied.push('filter:' + id); },
+        particles(id) { applied.push('particles:' + id); },
+    };
+    const s = createStage({ fx });
+    s.send({ kind: 'begin' });
+    s.send({ kind: 'scene', scene: { setting: 'classroom' } });
+    await flush();
+    s.release(0);
+    await flush();
+    assert.deepEqual(applied, [], 'nothing is applied before the presets exist');
+    ready(true);
+    await flush();
+    assert.deepEqual(applied, ['filter:none', 'particles:none']);
+});
+
+test('presets that arrive after the show ended are not applied to it', async () => {
+    let ready = null;
+    const applied = [];
+    const fx = {
+        ready: new Promise((resolve) => { ready = resolve; }),
+        filter(id) { applied.push('filter:' + id); },
+        particles(id) { applied.push('particles:' + id); },
+    };
+    const s = createStage({ fx });
+    s.send({ kind: 'begin' });
+    s.send({ kind: 'scene', scene: { setting: 'classroom' } });
+    await flush();
+    s.release(0);
+    await flush();
+    s.send({ kind: 'end' });
+    applied.length = 0;   // end() clears the effects itself
+    ready(true);
+    await flush();
+    assert.deepEqual(applied, [], 'the ended show\'s scene is dropped');
 });

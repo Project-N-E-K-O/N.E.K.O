@@ -55,7 +55,7 @@
     return ['live2d-container'].map($).filter(Boolean);
   }
 
-  var bgTint = null;      // background-only tint / glow (z0, below the character)
+  var bgTint = null;      // background-only tint / glow (above the backdrop, below the character)
   var overlay = null;     // vignette / scanlines / light character tint (filter overlay, above the character)
   var pcanvas = null;     // particle canvas
 
@@ -171,7 +171,8 @@
   /** layer = 'back' draws particles between background and character (rain seen from under the eaves); default is in front of the camera */
   function particles(id, layer) {
     ensureLayers();
-    pcanvas.style.zIndex = layer === 'back' ? '0' : '';
+    // Back layer: above the curtain's backdrop (5) and below her (10); see vn-stage-fx.css.
+    pcanvas.style.zIndex = layer === 'back' ? '6' : '';
     var p = preset('particles', id || 'none');
     if (!p) return false;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }

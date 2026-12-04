@@ -113,4 +113,6 @@ class SourcesMixin(object):
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(p, f, ensure_ascii=False)
             os.replace(tmp, prefs_file)
-            return self.sources_get()
+        # Outside the lock: building the answer resolves the image settings and looks for the
+        # music plugin, which other saves need not wait for.
+        return self.sources_get()

@@ -123,3 +123,12 @@ test('foreign rig writes reach real parameters resolved by display name / EyeBli
     h.frame();
     assert.equal(h.core.values.Param57, 0);
 });
+
+test('a begin() overtaken while waiting for the model leaves the newer show alone', async () => {
+    const h = createHarness();
+    const M = h.window.DemoVNMotion;
+    const first = M.begin();    // show A
+    const second = M.begin();   // show B starts before A's wait resolves
+    assert.equal(await first, false, 'the stale begin does nothing');
+    assert.equal(await second, true);
+});

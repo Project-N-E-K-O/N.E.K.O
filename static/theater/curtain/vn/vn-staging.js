@@ -200,6 +200,9 @@
 
   // ================================================================ Background transitions
   function bgLayer() { return document.getElementById('demovn-bg'); }
+  // Bumped by every bg() call: an older call whose image finishes loading later must not
+  // put its picture back over the newer one.
+  var bgGen = 0;
   /** Swap the background layer from the old image to a new one (url or asset name) using the given transition */
   function bg(url, id, opts) {
     opts = opts || {};
@@ -207,11 +210,16 @@
     var layer = bgLayer();
     if (!layer || !url) return Promise.resolve(false);
     if (!/^\/|^https?:|^url\(/.test(url) && window.DemoVNAssets) url = window.DemoVNAssets.url(url) || url;
+    if (!opts._loaded) bgGen += 1;
     // Starting the transition before the new image has loaded slides in a black block. Load first (the old image stays meanwhile)
     if (!opts._loaded && !/^url\(/.test(url)) {
+      var gen = bgGen;
       return new Promise(function (res) {
         var img = new Image();
-        img.onload = function () { res(bg(url, id, Object.assign({}, opts, { _loaded: true }))); };
+        img.onload = function () {
+          if (gen !== bgGen) { res(false); return; }   // a newer bg() call owns the layer now
+          res(bg(url, id, Object.assign({}, opts, { _loaded: true })));
+        };
         img.onerror = function () { res(false); };   // keep the old background rather than fade to a broken one
         img.src = url;
       });

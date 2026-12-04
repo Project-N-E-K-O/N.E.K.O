@@ -14,8 +14,11 @@
 (function (root) {
   'use strict';
 
+  // Lookbehind is missing before Safari 16.4: there a word boundary stands in for it (same
+  // result for the letter-initial English words used here); elsewhere the pattern is unchanged.
+  var LOOKBEHIND = (function () { try { return new RegExp('(?<![a-z])a').test('a'); } catch (e) { return false; } })();
   // English alternatives match whole words only ("rain" but not "brain"), any case.
-  function en(words) { return '(?<![a-z])(?:' + words + ')(?![a-z])'; }
+  function en(words) { return (LOOKBEHIND ? '(?<![a-z])' : '\\b') + '(?:' + words + ')(?![a-z])'; }
   // Extend a keyword regex with extra CJK alternatives and English words.
   function widen(re, cjk, english) {
     return new RegExp(re.source + (cjk ? '|' + cjk : '') + (english ? '|' + en(english) : ''), 'i');
