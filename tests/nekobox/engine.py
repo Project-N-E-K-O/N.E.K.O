@@ -87,6 +87,10 @@ GAMING_GPU_PERCENT = 72.0
 CHECKPOINT_VERSION = 1
 #: Taking the run directory: how often it is tried, and how long between tries.
 OWNERSHIP_ATTEMPTS = 5
+#: How long a resume waits for the stack of the leg before to be gone. That stack looks for its
+#: orchestrator every two seconds and, once it is gone, has forty to wind down in before it is ended.
+LAST_STACK_WAIT_SECONDS = 60.0
+LAST_STACK_WAIT_POLL_SECONDS = 1.0
 OWNERSHIP_RETRY_SECONDS = 0.2
 #: Record files that are whole documents, not streams: a resume leaves them alone.
 _DOCUMENT_FILES = frozenset({"run_config.json", "plan.json", "progress.json", "wakes.json", records.FINDINGS_FILE})
@@ -659,6 +663,34 @@ class Engine:
         if owner is not None:
             owner.release()
 
+    def _wait_for_the_last_stack(self) -> None:
+        """Go on only once the stack of the leg before is gone; refuse when it does not go.
+
+        An orchestrator that was killed lets go of the run directory at once.
+        The stack it started notices seconds later and then winds down, and
+        until it is gone it still writes to the data root and the record: its
+        last model calls come back, its servers flush what they hold. Put back
+        to a snapshot under it, the run would be the snapshot with that
+        stack's last writes on top.
+        """
+        deadline = time.monotonic() + LAST_STACK_WAIT_SECONDS
+        said = False
+        while True:
+            free = runctl.hold_stack(self.run_dir)
+            if free is not None:
+                free.release()
+                return
+            if time.monotonic() >= deadline:
+                holder = runctl.stack_holder(self.run_dir).get("pid")
+                raise EngineError(
+                    f"the stack of this run's last leg (process {holder}) is still running after "
+                    f"{LAST_STACK_WAIT_SECONDS:.0f} s; nothing was put back. End that process, then resume again"
+                )
+            if not said:
+                said = True
+                self.log("[nekobox] the stack of the leg before is still winding down; waiting for it to be gone")
+            time.sleep(LAST_STACK_WAIT_POLL_SECONDS)
+
     def _resumable_checkpoint(self) -> tuple[int, dict[str, Any]]:
         """The checkpoint a resume starts from, after everything that can be checked without writing."""
         found = snapshots.latest_resumable(self.run_dir)
@@ -694,6 +726,7 @@ class Engine:
         self._take_ownership()
         try:
             day, checkpoint = self._resumable_checkpoint()
+            self._wait_for_the_last_stack()
         except BaseException:
             # Nothing was written; the directory is nobody's again.
             self._release_ownership()

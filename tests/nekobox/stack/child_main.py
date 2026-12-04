@@ -46,6 +46,9 @@ from pathlib import Path
 READY_TIMEOUT_SECONDS = 180.0
 SHUTDOWN_TIMEOUTS = {"Main": 20.0, "Memory": 12.0}
 PARENT_POLL_SECONDS = 2.0
+#: Tries (half a second apart) at the stack's lock. The stack before this one in the same
+#: orchestrator has ended by now, and its lock may be a moment behind its process.
+STACK_LOCK_ATTEMPTS = 10
 
 _real_sleep = time.sleep
 
@@ -68,6 +71,27 @@ def _watch_parent(parent_pid: int, on_gone) -> None:
                 os._exit(3)
 
     threading.Thread(target=watch, name="nekobox-parent-watch", daemon=True).start()
+
+
+def _hold_stack(run_dir: Path):
+    """Be the one stack in the run directory until this process is gone, or do not start.
+
+    Whoever takes the run up again asks for the same lock before putting the
+    data root back to a snapshot, so as not to do it under a stack that is
+    still winding down after its orchestrator was killed.
+    """
+    from tests.nekobox import runctl
+
+    for attempt in range(STACK_LOCK_ATTEMPTS):
+        held = runctl.hold_stack(run_dir)
+        if held is not None:
+            return held
+        if attempt + 1 < STACK_LOCK_ATTEMPTS:
+            _real_sleep(0.5)
+    raise SystemExit(
+        f"another stack (process {runctl.stack_holder(run_dir).get('pid')}) is still running in {run_dir}; "
+        "this one does not start"
+    )
 
 
 def _require_isolated_environment(root: Path) -> None:
@@ -230,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     if sys.path[0:1] != [str(repo_root)]:
         sys.path.insert(0, str(repo_root))
     _require_isolated_environment(root)
+    stack_lock = _hold_stack(Path(config["run_dir"]))
 
     # 1. Clock first.
     from tests.nekobox.clock.sim_clock import SimClock
@@ -315,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             loop.close()
             clock.flush_journal()
     _log("stopped")
+    stack_lock.release()
     return 1 if state.failure else 0
 
 

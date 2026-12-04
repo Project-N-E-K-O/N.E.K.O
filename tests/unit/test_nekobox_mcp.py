@@ -249,11 +249,23 @@ async def test_starting_and_resuming_launch_the_command_line_as_a_process_of_its
     started = await _ok("start_run", {"config": "one_day", "name": "fresh", "days": 1, "route": "mainland", "proactive_cap": 3})
     assert launched[0][0] == ["run", "--config", "one_day", "--name", "fresh", "--days", "1", "--route", "mainland", "--proactive-cap", "3"]
     assert started["pid"] == 4242 and started["run"] is None and "no run directory appeared" in started["note"]
+    # The directory of a launch is the one with its process id in it. Other runs started in the same
+    # moment, under the same name or one that begins the same, are other experiments.
+    def spawn_among_others(arguments, *, log_name):
+        for name, pid in (("fresh-20270301-000001", 5151), ("fresh-20270301-000002", 4242), ("fresh2-20270301-000001", 6161)):
+            (run_dir.parent / name / "record").mkdir(parents=True)
+            runctl.write_progress(run_dir.parent / name, {"state": "starting", "pid": pid})
+        return spawn(arguments, log_name=log_name)
+
+    monkeypatch.setattr(mcp_server.runctl, "spawn", spawn_among_others)
+    started = await _ok("start_run", {"config": "one_day", "name": "fresh"})
+    assert started["pid"] == 4242 and started["run"] == "fresh-20270301-000002"
+    monkeypatch.setattr(mcp_server.runctl, "spawn", spawn)
     await _refused("start_run", {"config": "no_such_config"}, "no shipped configuration")
     await _refused("start_run", {"config": "../../etc/passwd"}, "must be the name of a shipped configuration")
 
     resumed = await _ok("resume_run", {"run": RUN})
-    assert launched[1][0] == ["resume", "--run", RUN] and resumed["run"] == RUN
+    assert launched[-1][0] == ["resume", "--run", RUN] and resumed["run"] == RUN
     runctl.write_progress(run_dir, {"state": "running", "pid": __import__("os").getpid()})
     await _refused("resume_run", {"run": RUN}, "still going")
     # A run whose orchestrator held the directory's lock is judged by the lock. Its progress may say
@@ -261,7 +273,7 @@ async def test_starting_and_resuming_launch_the_command_line_as_a_process_of_its
     # can be resumed ...
     runctl.write_progress(run_dir, {"state": "running", "pid": __import__("os").getpid(), "owner_lock": True})
     resumed = await _ok("resume_run", {"run": RUN})
-    assert launched[2][0] == ["resume", "--run", RUN] and resumed["run"] == RUN
+    assert launched[-1][0] == ["resume", "--run", RUN] and resumed["run"] == RUN
     # ... and while an orchestrator does hold it, it cannot, whatever the progress file says.
     runctl.write_progress(run_dir, {"state": "stopped", "pid": 0, "owner_lock": True})
     held = runctl.hold_run(run_dir)
@@ -269,7 +281,7 @@ async def test_starting_and_resuming_launch_the_command_line_as_a_process_of_its
         await _refused("resume_run", {"run": RUN}, "still going")
     finally:
         held.release()
-    assert len(launched) == 3
+    assert len(launched) == 4  # two starts, two resumes: the refused ones launched nothing
 
 
 async def test_the_conversation_is_read_by_day_and_by_session(run_dir):

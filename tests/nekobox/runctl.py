@@ -37,6 +37,8 @@ CONTROL_DIR = "control"
 FLAGS = ("pause", "stop")
 #: In the control directory: the lock of the orchestrator at work in the run.
 OWNER_LOCK_FILE = "owner.lock"
+#: In the control directory: the lock of the stack under test, held for as long as its process lives.
+STACK_LOCK_FILE = "stack.lock"
 #: States in which the orchestrator process is expected to be alive.
 LIVE_STATES = frozenset({"starting", "running", "paused", "finishing"})
 #: Windows refuses to rename a file onto a name that is taken; elsewhere a rename writes over it.
@@ -233,6 +235,28 @@ def hold_run(run_dir: Path) -> filelock.HeldLock | None:
     )
 
 
+def hold_stack(run_dir: Path) -> filelock.HeldLock | None:
+    """Make this process the one stack under test in ``run_dir``. None while another one lives.
+
+    The stack's process holds it from before its first write until the
+    process is gone, however it goes. The orchestrator's lock says nothing
+    about the stack it started: killed, the orchestrator lets go at once,
+    while its stack notices seconds later and takes most of a minute to wind
+    down, writing to the data root and the record as it does. Whoever takes
+    the run up again asks for this lock first and lets go of it straight
+    away: got, there is no stack left in the directory.
+    """
+    return filelock.try_hold(
+        control_dir(run_dir) / STACK_LOCK_FILE,
+        note={"pid": os.getpid(), "since": dt.datetime.now().isoformat(timespec="seconds")},
+    )
+
+
+def stack_holder(run_dir: Path) -> dict[str, Any]:
+    """What the last process to hold the stack's lock in ``run_dir`` wrote about itself."""
+    return filelock.read_note(control_dir(run_dir) / STACK_LOCK_FILE)
+
+
 def resumable_note(run_dir: Path) -> str:
     """In words: whether a run that is not going can be taken up again, and from where.
 
@@ -363,6 +387,7 @@ __all__ = [
     "LIVE_STATES",
     "OWNER_LOCK_FILE",
     "PROGRESS_FILE",
+    "STACK_LOCK_FILE",
     "RunControlError",
     "clear_flag",
     "clear_flag_set_before",
@@ -370,6 +395,7 @@ __all__ = [
     "flag_is_set",
     "flag_path",
     "hold_run",
+    "hold_stack",
     "list_run_dirs",
     "orchestrator_at_work",
     "process_started",
@@ -378,5 +404,6 @@ __all__ = [
     "resumable_note",
     "set_flag",
     "spawn",
+    "stack_holder",
     "write_progress",
 ]

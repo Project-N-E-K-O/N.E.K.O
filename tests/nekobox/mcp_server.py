@@ -181,8 +181,13 @@ def start_run_impl(
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline and not run_dir:
         time.sleep(0.5)
-        fresh = [item.name for item in runctl.list_run_dirs() if item.name not in before and item.name.startswith(run_name)]
-        run_dir = fresh[-1] if fresh else ""
+        # The directory of this launch is the one its orchestrator has written its process id into.
+        # Told by its name, it could be the directory of another run started in the same moment under
+        # the same name, or under one that begins the same.
+        for item in runctl.list_run_dirs():
+            if item.name not in before and runctl.read_progress(item).get("pid") == launched["pid"]:
+                run_dir = item.name
+                break
     return {
         **launched,
         "run": run_dir or None,

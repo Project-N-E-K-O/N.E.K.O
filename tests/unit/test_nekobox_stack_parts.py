@@ -130,6 +130,133 @@ def test_a_plain_reply_is_read_from_its_json():
     assert instrument.reply_from_json([1, 2]) is None and instrument.reply_from_json({}) is None
 
 
+def _typed_events(events) -> bytes:
+    # As the two formats below send them: the kind of each event on a line of its own before its data.
+    return "".join(
+        f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events
+    ).encode("utf-8")
+
+
+def test_a_streamed_reply_is_read_in_the_other_two_formats_the_product_speaks():
+    # The recorder keeps calls to /messages and /responses too. Read as chat completions, every
+    # one of their events is passed over, and a full answer is on record as an empty one.
+    read = {
+        "text": "哼，又跑了。", "reasoning": "想一下", "usage": {"input_tokens": 30, "output_tokens": 9},
+        "tool_calls": [{"name": "look", "arguments": "{\"a\": 1}"}],
+    }
+    # Anthropic messages: the events the product's own client takes its answer from.
+    messages = [
+        {"type": "message_start", "message": {"role": "assistant", "usage": {"input_tokens": 30, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "想一下"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "ping"},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "哼，"}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "又跑了。"}},
+        {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "t1", "name": "look", "input": {}}},
+        {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"a\""}},
+        {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": ": 1}"}},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 9}},
+        {"type": "message_stop"},
+    ]
+    assert instrument.reply_from_stream(_typed_events(messages)) == {**read, "finish_reason": "tool_use"}
+    busy = [{"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}]
+    assert instrument.reply_from_stream(_typed_events(busy)) == {"text": "", "error": {"type": "overloaded_error", "message": "busy"}}
+
+    # Responses: the text in deltas, and the whole answer once more in the event that ends it.
+    whole = {
+        "id": "r1", "status": "completed", "error": None, "usage": {"input_tokens": 30, "output_tokens": 9},
+        "output": [
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "想一下"}]},
+            {"type": "message", "content": [{"type": "output_text", "text": "哼，又跑了。"}]},
+            {"type": "function_call", "name": "look", "arguments": "{\"a\": 1}", "call_id": "c1"},
+        ],
+    }
+    responses = [
+        {"type": "response.created", "response": {"id": "r1", "status": "in_progress"}},
+        {"type": "response.reasoning_summary_text.delta", "output_index": 0, "delta": "想一下"},
+        {"type": "response.output_text.delta", "output_index": 1, "delta": "哼，"},
+        {"type": "response.output_text.delta", "output_index": 1, "delta": "又跑了。"},
+        {"type": "response.output_item.added", "output_index": 2, "item": {"type": "function_call", "name": "look", "arguments": ""}},
+        {"type": "response.function_call_arguments.delta", "output_index": 2, "delta": "{\"a\""},
+        {"type": "response.function_call_arguments.delta", "output_index": 2, "delta": ": 1}"},
+        {"type": "response.completed", "response": whole},
+    ]
+    assert instrument.reply_from_stream(_typed_events(responses)) == {**read, "finish_reason": "completed"}
+    # Cut off before its last event, what the deltas brought is still there.
+    assert instrument.reply_from_stream(_typed_events(responses[:-1]), truncated=True) == {
+        "text": "哼，又跑了。", "reasoning": "想一下", "tool_calls": [{"name": "look", "arguments": "{\"a\": 1}"}],
+        "capture_truncated": True,
+    }
+    # The last event alone says as much, and is where the product reads the function calls from.
+    assert instrument.reply_from_stream(_typed_events(responses[-1:])) == {**read, "finish_reason": "completed"}
+    failed = [{"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error", "message": "boom"}}}]
+    assert instrument.reply_from_stream(_typed_events(failed)) == {
+        "text": "", "finish_reason": "failed", "error": {"code": "server_error", "message": "boom"},
+    }
+    refused = [{"type": "error", "code": "rate_limit_exceeded", "message": "slow down", "sequence_number": 3}]
+    assert instrument.reply_from_stream(_typed_events(refused)) == {
+        "text": "", "error": {"code": "rate_limit_exceeded", "message": "slow down"},
+    }
+
+    # Events in a format nobody here knows are kept as they came and said to be unread: an answer
+    # that could not be read is not on record as an answer that said nothing.
+    unread = instrument.reply_from_stream(_typed_events([{"type": "words", "said": "你好"}]))
+    assert unread["undecoded"] is True and "你好" in unread["raw"] and unread["text"] == ""
+    assert "undecoded" not in instrument.reply_from_stream(_typed_events(messages))
+
+
+def test_a_plain_reply_is_read_in_the_other_two_formats_the_product_speaks():
+    message = {
+        "type": "message", "role": "assistant", "stop_reason": "tool_use", "usage": {"input_tokens": 3, "output_tokens": 4},
+        "content": [
+            {"type": "thinking", "thinking": "想"}, {"type": "text", "text": "好的"},
+            {"type": "tool_use", "id": "t1", "name": "look", "input": {"a": 1}},
+        ],
+    }
+    assert instrument.reply_from_json(message) == {
+        "text": "好的", "reasoning": "想", "finish_reason": "tool_use", "usage": {"input_tokens": 3, "output_tokens": 4},
+        "tool_calls": [{"name": "look", "arguments": "{\"a\": 1}"}],
+    }
+    response = {
+        "object": "response", "status": "completed", "error": None, "usage": {"total_tokens": 9},
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "好的"}, {"type": "refusal", "refusal": "，但不行"}]},
+            {"type": "function_call", "name": "look", "arguments": "{}"},
+        ],
+    }
+    assert instrument.reply_from_json(response) == {
+        "text": "好的，但不行", "finish_reason": "completed", "usage": {"total_tokens": 9},
+        "tool_calls": [{"name": "look", "arguments": "{}"}],
+    }
+    assert instrument.reply_from_json({"type": "error", "error": {"type": "overloaded_error"}}) == {"error": {"type": "overloaded_error"}}
+
+
+def test_a_stack_does_not_start_in_a_run_directory_where_another_still_lives(tmp_path, monkeypatch):
+    from tests.nekobox.stack import child_main
+
+    # The stack holds a lock of its own for as long as its process lives. The orchestrator's lock
+    # says nothing about it: a killed orchestrator lets go at once, its stack winds down after.
+    run = tmp_path / "run"
+    monkeypatch.setattr(child_main, "_real_sleep", lambda _seconds: None)
+    first = child_main._hold_stack(run)
+    assert first.held and runctl.stack_holder(run)["pid"] == os.getpid()
+    assert runctl.hold_stack(run) is None
+    with pytest.raises(SystemExit, match=rf"another stack \(process {os.getpid()}\) is still running"):
+        child_main._hold_stack(run)
+    # The lock of a stack that has just ended may be a moment behind its process: tried again.
+    waits = []
+    monkeypatch.setattr(child_main, "_real_sleep", lambda _seconds: (waits.append(1), first.release()))
+    second = child_main._hold_stack(run)
+    assert second.held and len(waits) == 1
+    second.release()
+    freed = runctl.hold_stack(run)
+    assert freed is not None
+    freed.release()
+
+
 def test_a_picture_in_a_recorded_request_becomes_a_one_line_stub():
     picture = "data:image/jpeg;base64," + "A" * 60000
     shortened = instrument._truncate({"messages": [{"content": [{"image_url": {"url": picture}}, {"text": "看这张图"}]}]})

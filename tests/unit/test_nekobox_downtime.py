@@ -12,6 +12,8 @@ import json
 import httpx
 import pytest
 
+from tests.fake_clock import patch_module_clock
+from tests.nekobox import engine as engine_module
 from tests.nekobox import records, runctl, snapshots
 from tests.nekobox.config import AppClosed, load_run_config
 from tests.nekobox.engine import Engine, EngineError, StopRequested, plan_fingerprint
@@ -657,9 +659,29 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
     # It had been stopped once before and wrote a summary then.
     first.recorder.write_json("summary.json", {"stopped_on_request": True, "counts": {"user:message": 1}})
 
+    # The orchestrator is gone, but the stack it started may still be winding down, and it writes
+    # until it is gone. While it is there nothing is put back, and the run is left for a later try.
+    old_stack = runctl.hold_stack(first.run_dir)
+    assert old_stack is not None
+    said = []
+    early = Engine(first.config, run_dir=first.run_dir, log=said.append, resume=True)
+    early._build_plan()
+    facts_then = facts.read_bytes()
+    with monkeypatch.context() as patch:
+        ticks = iter(range(0, 100_000, 25))
+        patch_module_clock(patch, engine_module, sleep=lambda _seconds: None, monotonic=lambda: next(ticks))
+        with pytest.raises(EngineError, match="is still running after 60 s; nothing was put back"):
+            early._prepare_resume()
+    assert early._owner is None and facts.read_bytes() == facts_then
+    assert not (first.run_dir / "record" / "discarded").exists()
+    assert len([line for line in said if "still winding down" in line]) == 1
+    # It goes while the next resume is waiting for it, and that resume goes on.
     second = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
     second._build_plan()
-    second._prepare_resume()
+    with monkeypatch.context() as patch:
+        patch_module_clock(patch, engine_module, sleep=lambda _seconds: old_stack.release())
+        second._prepare_resume()
+    assert not old_stack.held
     # A run that is going again has no summary: the old one is with the rest of what was set aside.
     assert not (second.layout.record / "summary.json").exists()
     assert json.loads((second.layout.record / "discarded" / "01" / "summary.json").read_bytes())["stopped_on_request"] is True

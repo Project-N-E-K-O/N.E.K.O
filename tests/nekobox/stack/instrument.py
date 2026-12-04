@@ -124,8 +124,65 @@ def _current_call_type() -> str:
         return "unknown"
 
 
+def _as_text(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def _message_blocks(content: Any) -> dict[str, Any]:
+    """Text, thinking and tool calls in the content blocks of an Anthropic-style message."""
+    reply: dict[str, Any] = {"text": ""}
+    thinking: list[str] = []
+    calls: list[dict[str, Any]] = []
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "text" and isinstance(block.get("text"), str):
+            reply["text"] += block["text"]
+        elif kind == "thinking" and isinstance(block.get("thinking"), str):
+            thinking.append(block["thinking"])
+        elif kind == "tool_use":
+            calls.append({"name": str(block.get("name") or ""), "arguments": _as_text(block.get("input") or {})})
+    if thinking:
+        reply["reasoning"] = "".join(thinking)
+    if calls:
+        reply["tool_calls"] = calls
+    return reply
+
+
+def _response_items(output: Any) -> dict[str, Any]:
+    """Text, reasoning summary and function calls in the output items of a Responses-style response."""
+    reply: dict[str, Any] = {"text": ""}
+    reasoning: list[str] = []
+    calls: list[dict[str, Any]] = []
+    for item in output if isinstance(output, list) else []:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "message":
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and part.get("type") in ("output_text", "refusal"):
+                    reply["text"] += str(part.get("text") or part.get("refusal") or "")
+        elif kind == "reasoning":
+            for part in item.get("summary") or []:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    reasoning.append(part["text"])
+        elif kind == "function_call":
+            calls.append({"name": str(item.get("name") or ""), "arguments": _as_text(item.get("arguments") or "")})
+    if reasoning:
+        reply["reasoning"] = "".join(reasoning)
+    if calls:
+        reply["tool_calls"] = calls
+    return reply
+
+
 def reply_from_json(data: Any) -> dict[str, Any] | None:
-    """What a non-streamed chat completion answered, in the record's shape."""
+    """What a non-streamed model call answered, in the record's shape.
+
+    The recorder keeps calls in the three wire formats the product speaks, and
+    each says its answer differently: chat completions in ``choices``,
+    Anthropic messages in ``content`` blocks, Responses in ``output`` items.
+    """
     if not isinstance(data, dict):
         return None
     reply: dict[str, Any] = {}
@@ -140,6 +197,12 @@ def reply_from_json(data: Any) -> dict[str, Any] | None:
             if message.get("tool_calls"):
                 reply["tool_calls"] = message["tool_calls"]
         reply["finish_reason"] = choices[0].get("finish_reason")
+    elif data.get("type") == "message" and isinstance(data.get("content"), list):
+        reply.update(_message_blocks(data["content"]))
+        reply["finish_reason"] = data.get("stop_reason")
+    elif isinstance(data.get("output"), list):
+        reply.update(_response_items(data["output"]))
+        reply["finish_reason"] = data.get("status")
     if isinstance(data.get("usage"), dict):
         reply["usage"] = data["usage"]
     if isinstance(data.get("error"), (dict, str)):
@@ -147,14 +210,167 @@ def reply_from_json(data: Any) -> dict[str, Any] | None:
     return reply or None
 
 
+_ANTHROPIC_EVENTS = frozenset({
+    "message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta",
+    "message_stop", "ping",
+})
+_RESPONSE_ENDS = frozenset({"response.completed", "response.incomplete", "response.failed"})
+
+
+class _StreamedReply:
+    """What the events of one streamed reply add up to, in whichever of the three wire formats they came."""
+
+    def __init__(self) -> None:
+        self.text: list[str] = []
+        self.reasoning: list[str] = []
+        self.tool_calls: dict[int, dict[str, Any]] = {}
+        self.fields: dict[str, Any] = {}
+        self.understood = 0
+
+    def _call(self, index: Any) -> dict[str, Any]:
+        try:
+            slot = int(index or 0)
+        except (TypeError, ValueError):
+            slot = 0
+        return self.tool_calls.setdefault(slot, {"name": "", "arguments": ""})
+
+    def _usage(self, usage: Any) -> None:
+        # Added to, not replaced: Anthropic counts the input in its first event and the output in a later one.
+        if isinstance(usage, dict):
+            self.fields["usage"] = {**self.fields.get("usage", {}), **usage}
+
+    def take(self, chunk: dict[str, Any]) -> None:
+        kind = chunk.get("type")
+        choices = chunk.get("choices")
+        known = isinstance(choices, list)
+        if isinstance(chunk.get("usage"), dict):
+            self._usage(chunk["usage"])
+            known = True
+        if isinstance(chunk.get("error"), (dict, str)):
+            self.fields["error"] = chunk["error"]
+            known = True
+        elif kind == "error":
+            # The Responses format says an error at the top of the event, not under a key of that name.
+            self.fields["error"] = {key: chunk[key] for key in ("code", "message") if chunk.get(key)}
+            known = True
+        if isinstance(choices, list):
+            if choices and isinstance(choices[0], dict):
+                self._chat_completion(choices[0])
+        elif isinstance(kind, str) and kind.startswith("response."):
+            known = True
+            self._responses(kind, chunk)
+        elif kind in _ANTHROPIC_EVENTS:
+            known = True
+            self._anthropic(kind, chunk)
+        self.understood += known
+
+    def _chat_completion(self, choice: dict[str, Any]) -> None:
+        if choice.get("finish_reason"):
+            self.fields["finish_reason"] = choice["finish_reason"]
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            return
+        if isinstance(delta.get("content"), str):
+            self.text.append(delta["content"])
+        if isinstance(delta.get("reasoning_content"), str):
+            self.reasoning.append(delta["reasoning_content"])
+        for call in delta.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            slot = self._call(call.get("index"))
+            function = call.get("function") if isinstance(call.get("function"), dict) else {}
+            slot["name"] += str(function.get("name") or "")
+            slot["arguments"] += str(function.get("arguments") or "")
+
+    def _anthropic(self, kind: str, chunk: dict[str, Any]) -> None:
+        if kind == "message_start":
+            message = chunk.get("message")
+            if isinstance(message, dict):
+                self._usage(message.get("usage"))
+        elif kind == "content_block_start":
+            block = chunk.get("content_block")
+            if not isinstance(block, dict):
+                return
+            if block.get("type") == "tool_use":
+                slot = self._call(chunk.get("index"))
+                slot["name"] = str(block.get("name") or "")
+                if block.get("input"):
+                    slot["arguments"] = _as_text(block["input"])
+            elif block.get("type") == "text" and isinstance(block.get("text"), str):
+                self.text.append(block["text"])
+            elif block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
+                self.reasoning.append(block["thinking"])
+        elif kind == "content_block_delta":
+            delta = chunk.get("delta")
+            if not isinstance(delta, dict):
+                return
+            if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                self.text.append(delta["text"])
+            elif delta.get("type") == "thinking_delta" and isinstance(delta.get("thinking"), str):
+                self.reasoning.append(delta["thinking"])
+            elif delta.get("type") == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                self._call(chunk.get("index"))["arguments"] += delta["partial_json"]
+        elif kind == "message_delta":
+            delta = chunk.get("delta")
+            if isinstance(delta, dict) and delta.get("stop_reason"):
+                self.fields["finish_reason"] = delta["stop_reason"]
+
+    def _responses(self, kind: str, chunk: dict[str, Any]) -> None:
+        delta = chunk.get("delta")
+        if kind in ("response.output_text.delta", "response.refusal.delta"):
+            if isinstance(delta, str):
+                self.text.append(delta)
+        elif kind in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+            if isinstance(delta, str):
+                self.reasoning.append(delta)
+        elif kind == "response.output_item.added":
+            item = chunk.get("item")
+            if isinstance(item, dict) and item.get("type") == "function_call":
+                slot = self._call(chunk.get("output_index"))
+                slot["name"] = str(item.get("name") or "")
+                slot["arguments"] = _as_text(item.get("arguments") or "")
+        elif kind == "response.function_call_arguments.delta":
+            if isinstance(delta, str):
+                self._call(chunk.get("output_index"))["arguments"] += delta
+        elif kind in _RESPONSE_ENDS:
+            response = chunk.get("response")
+            if not isinstance(response, dict):
+                return
+            self._usage(response.get("usage"))
+            if response.get("status"):
+                self.fields["finish_reason"] = response["status"]
+            if isinstance(response.get("error"), (dict, str)):
+                self.fields["error"] = response["error"]
+            # The last event carries the whole answer. The product reads the
+            # function calls from it, so they are taken from it here too; the
+            # text and the reasoning only where no earlier event brought them.
+            whole = _response_items(response.get("output"))
+            if whole["text"] and not self.text:
+                self.text.append(whole["text"])
+            if whole.get("reasoning") and not self.reasoning:
+                self.reasoning.append(whole["reasoning"])
+            if whole.get("tool_calls"):
+                self.tool_calls = dict(enumerate(whole["tool_calls"]))
+
+    def reply(self) -> dict[str, Any]:
+        reply = dict(self.fields)
+        reply["text"] = "".join(self.text)
+        if self.reasoning:
+            reply["reasoning"] = "".join(self.reasoning)
+        if self.tool_calls:
+            reply["tool_calls"] = [self.tool_calls[index] for index in sorted(self.tool_calls)]
+        return reply
+
+
 def reply_from_stream(raw: bytes, *, truncated: bool = False) -> dict[str, Any] | None:
-    """What a streamed chat completion answered, put together from its server-sent events."""
+    """What a streamed model call answered, put together from its server-sent events.
+
+    Chat completions, Anthropic messages and Responses each stream in events
+    of their own shape; all three are read (see ``reply_from_json``).
+    """
     if not raw:
         return None
-    text_parts: list[str] = []
-    reasoning_parts: list[str] = []
-    tool_calls: dict[int, dict[str, Any]] = {}
-    reply: dict[str, Any] = {}
+    built = _StreamedReply()
     events = 0
     for line in raw.decode("utf-8", errors="replace").splitlines():
         if not line.startswith("data:"):
@@ -169,41 +385,20 @@ def reply_from_stream(raw: bytes, *, truncated: bool = False) -> dict[str, Any] 
         if not isinstance(chunk, dict):
             continue
         events += 1
-        if isinstance(chunk.get("usage"), dict):
-            reply["usage"] = chunk["usage"]
-        if isinstance(chunk.get("error"), (dict, str)):
-            reply["error"] = chunk["error"]
-        choices = chunk.get("choices")
-        if not (isinstance(choices, list) and choices and isinstance(choices[0], dict)):
-            continue
-        choice = choices[0]
-        if choice.get("finish_reason"):
-            reply["finish_reason"] = choice["finish_reason"]
-        delta = choice.get("delta")
-        if not isinstance(delta, dict):
-            continue
-        if isinstance(delta.get("content"), str):
-            text_parts.append(delta["content"])
-        if isinstance(delta.get("reasoning_content"), str):
-            reasoning_parts.append(delta["reasoning_content"])
-        for call in delta.get("tool_calls") or []:
-            if not isinstance(call, dict):
-                continue
-            slot = tool_calls.setdefault(int(call.get("index") or 0), {"name": "", "arguments": ""})
-            function = call.get("function") if isinstance(call.get("function"), dict) else {}
-            slot["name"] += str(function.get("name") or "")
-            slot["arguments"] += str(function.get("arguments") or "")
+        built.take(chunk)
     if not events:
         # Not server-sent events after all (an error page, a plain JSON body).
         try:
             return reply_from_json(json.loads(raw))
         except ValueError:
             return {"raw": raw[:2000].decode("utf-8", errors="replace")}
-    reply["text"] = "".join(text_parts)
-    if reasoning_parts:
-        reply["reasoning"] = "".join(reasoning_parts)
-    if tool_calls:
-        reply["tool_calls"] = [tool_calls[index] for index in sorted(tool_calls)]
+    reply = built.reply()
+    if not built.understood:
+        # Events, and not one in a format known here. What came is kept as it
+        # came: an answer that could not be read must not be on record as an
+        # answer that said nothing.
+        reply["undecoded"] = True
+        reply["raw"] = raw[:2000].decode("utf-8", errors="replace")
     if truncated:
         reply["capture_truncated"] = True
     return reply
