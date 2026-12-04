@@ -1560,3 +1560,125 @@ class ChannelService:
             tokens_used=turn_tokens_used,
             duration_seconds=elapsed_sec,
         )
+
+    async def deliver_session_note(
+        self,
+        target_session: Any,
+        framed_body: str,
+        notes: Sequence[Any] = (),
+    ) -> bool:
+        """Deliver a ``SESSION_NOTE_FRAME`` cross-session note to a ``dialogue`` session via one bounded silent turn.
+
+        Creates zero commissions and zero task HUD cards. Returns True when the
+        dialogue session accepted and completed the turn, False when busy or unavailable.
+        """
+        del notes
+        if self._closing or self._closed:
+            return False
+        sid = str(getattr(target_session, "id", "") or "").strip()
+        if not sid or not str(framed_body or "").strip():
+            return False
+        binding = await self._ledger.get_channel_binding_by_session(sid)
+        if binding is None:
+            return False
+        policy = MemoryAccessPolicy.from_dict(binding.memory_policy())
+        result = await self.run_dialogue_turn(
+            lanlan_name=binding.lanlan_name,
+            prompt_text=str(framed_body).strip(),
+            session_key=binding.session_key,
+            channel_kind=binding.channel_kind,
+            memory_scope=policy.scope,
+            subjects=list(policy.subjects),
+            context_tier=policy.context_tier,
+            max_output_tokens=300,
+            max_requests=2,
+            timeout_seconds=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
+        )
+        return bool(result.ok)
+
+    async def ask_dialogue_via_fork(
+        self,
+        target_session_id: str,
+        question: str,
+        *,
+        caller_label: str = "",
+        max_requests: int | None = None,
+        timeout_seconds: float | None = None,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Answer a read-only question against a (possibly closed) dialogue session via disk ``ForkCommand``.
+
+        Forks the target session's transcript on disk (zero runtime modifications),
+        runs a bounded read-only turn capped at ``max_requests`` (default 3) with
+        ``SCOPE_NONE`` (no write/exec/cross-session tools), and discards the temporary
+        fork copy cleanly in ``finally``.
+        """
+        from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, SCOPE_NONE
+        from utils.prompt_fence import fence_safe
+        from utils.tokenize import truncate_to_tokens
+
+        if self._closing or self._closed:
+            return {"ok": False, "answer": "", "reason": "host_shutting_down"}
+        clean_target = str(target_session_id or "").strip()
+        clean_q = truncate_to_tokens(str(question or "").strip(), int(settings.MESSENGER_MESSAGE_SESSION_MAX_TOKENS))
+        if not clean_target or not clean_q:
+            return {"ok": False, "answer": "", "reason": "invalid_request"}
+
+        target_sess = await self._ledger.get_session(clean_target)
+        if target_sess is None or target_sess.kind != "dialogue" or target_sess.status == "cleared":
+            return {"ok": False, "answer": "", "reason": "target_unavailable"}
+
+        req_cap = _clamp_int(
+            max_requests if max_requests is not None else settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS,
+            default=int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS),
+            low=1,
+            high=10,
+        )
+        clamped_timeout = _clamp_float(
+            timeout_seconds if timeout_seconds is not None else settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS,
+            default=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
+            low=float(settings.DIALOGUE_TURN_MIN_TIMEOUT_SECONDS),
+            high=float(settings.DIALOGUE_TURN_MAX_TIMEOUT_SECONDS),
+        )
+        copy = None
+        try:
+            copy = await self._task_agents.fork_session(clean_target)
+        except Exception as exc:  # noqa: BLE001 - fail cleanly on fork refusal
+            logger.warning("[Dialogue] fork_session failed for %s: %s", clean_target, exc)
+            return {"ok": False, "answer": "", "reason": f"fork_refused:{exc}"}
+
+        try:
+            safe_caller = fence_safe(" ".join(str(caller_label or "internal_session").split())[:80])
+            prompt_text = (
+                f"[Internal read-only side question from {safe_caller}]\n"
+                "Answer concisely using ONLY the minimum necessary facts from this conversation transcript. "
+                "Do not take actions, do not reveal unrelated private details, and say clearly if the "
+                "transcript does not contain the answer.\n\n"
+                f"Question:\n{fence_safe(clean_q)}"
+            )
+            deadline = time.monotonic() + clamped_timeout
+            res = await self._execute_locked_turn(
+                session=copy,
+                lanlan_name=target_sess.lanlan_name,
+                channel_slug=f"fork_{copy.id[:12]}",
+                prompt_text=prompt_text,
+                system_context="",
+                images=[],
+                deadline=deadline,
+                timeout_seconds=clamped_timeout,
+                max_output_tokens=300,
+                max_requests=req_cap,
+                policy=MemoryAccessPolicy(scope=SCOPE_NONE, context_tier=CONTEXT_TIER_PRIVATE),
+                language=language,
+            )
+            if res.ok and res.text.strip():
+                return {"ok": True, "answer": res.text.strip(), "reason": "", "max_requests": req_cap}
+            return {"ok": False, "answer": "", "reason": res.reason or "empty_reply", "max_requests": req_cap}
+        finally:
+            if copy is not None:
+                discard = getattr(self._task_agents, "_discard_copy", None)
+                if callable(discard):
+                    try:
+                        await discard(copy)
+                    except Exception:  # noqa: BLE001 - best-effort temp fork cleanup
+                        logger.debug("[Dialogue] failed discarding temp fork %s", copy.id)

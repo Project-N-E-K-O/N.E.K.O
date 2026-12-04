@@ -1356,6 +1356,168 @@ class HttpMemoryBridge:
             logger.debug("[MemoryBridge] get_followup_topics failed (exc_type=%s)", type(exc).__name__)
             return empty
 
+    async def write_channel_experience(
+        self,
+        lanlan_name: str,
+        *,
+        key: str,
+        title: str,
+        summary: str,
+        outcome: str = "",
+        status: str = "completed",
+        event_start_at: Optional[str] = None,
+        event_end_at: Optional[str] = None,
+        forget_keys: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        encoded = self._encode_name(lanlan_name)
+        clean_fkeys = [str(k).strip() for k in (forget_keys or ()) if str(k).strip()][:8]
+        if not encoded or not key or not title or not clean_fkeys:
+            return {"ok": False, "result": "invalid_request", "id": ""}
+        body: Dict[str, Any] = {
+            "key": str(key).strip(),
+            "kind": "channel",
+            "source": "channel_digest",
+            "title": str(title).strip(),
+            "status": "ongoing" if status == "ongoing" else "completed",
+            "summary": str(summary or "").strip(),
+            "outcome": str(outcome or "").strip(),
+            "forget_keys": clean_fkeys,
+        }
+        if event_start_at:
+            body["event_start_at"] = str(event_start_at)
+        if event_end_at:
+            body["event_end_at"] = str(event_end_at)
+        try:
+            resp = await self._client().post(
+                self._url(f"/internal/memory/{encoded}/experiences/upsert"),
+                json=body,
+                timeout=max(self._timeout_seconds, 5.0),
+            )
+            if resp.status_code != 200:
+                return {"ok": False, "result": f"http_{resp.status_code}", "id": ""}
+            data = resp.json()
+            return data if isinstance(data, dict) else {"ok": False, "result": "bad_response", "id": ""}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] write_channel_experience failed (exc_type=%s)", type(exc).__name__)
+            return {"ok": False, "result": "unavailable", "id": ""}
+
+    async def write_owner_dm_memo(
+        self,
+        lanlan_name: str,
+        *,
+        idempotency_key: str,
+        memo_text: str,
+        language: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        import json as _json
+
+        encoded = self._encode_name(lanlan_name)
+        clean_key = str(idempotency_key or "").strip()
+        clean_memo = str(memo_text or "").strip()
+        if not encoded or not clean_key.startswith("owner-dm-memo:") or not clean_memo:
+            return {"ok": False, "status": "invalid_request"}
+        body: Dict[str, Any] = {
+            "input_history": _json.dumps(
+                [{"type": "ai", "data": {"content": clean_memo}}],
+                ensure_ascii=False,
+            ),
+            "idempotency_key": clean_key,
+        }
+        if language:
+            body["language"] = str(language)
+        try:
+            resp = await self._client().post(
+                self._url(f"/cache/{encoded}"),
+                json=body,
+                timeout=max(self._timeout_seconds, 5.0),
+            )
+            if resp.status_code != 200:
+                return {"ok": False, "status": f"http_{resp.status_code}"}
+            data = resp.json()
+            if isinstance(data, dict) and data.get("status") == "cached":
+                return {"ok": True, **data}
+            return {"ok": False, **(data if isinstance(data, dict) else {"status": "error"})}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] write_owner_dm_memo failed (exc_type=%s)", type(exc).__name__)
+            return {"ok": False, "status": "unavailable"}
+
+    async def extract_owner_dm_facts(
+        self,
+        lanlan_name: str,
+        *,
+        platform: str,
+        sender_id: str,
+        messages: Sequence[str],
+        language: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        encoded = self._encode_name(lanlan_name)
+        clean_msgs = [str(m).strip() for m in (messages or ()) if isinstance(m, str) and m.strip()][:40]
+        if not encoded or not platform or not sender_id or not clean_msgs:
+            return {"ok": False, "processed": 0, "reason": "invalid_request"}
+        body: Dict[str, Any] = {
+            "platform": str(platform).strip().lower(),
+            "sender_id": str(sender_id).strip(),
+            "messages": clean_msgs,
+        }
+        if language:
+            body["language"] = str(language)
+        try:
+            resp = await self._client().post(
+                self._url(f"/internal/memory/{encoded}/owner_dm_extract"),
+                json=body,
+                timeout=65.0,
+            )
+            if resp.status_code != 200:
+                return {"ok": False, "processed": 0, "reason": f"http_{resp.status_code}"}
+            data = resp.json()
+            return data if isinstance(data, dict) else {"ok": False, "processed": 0, "reason": "bad_response"}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] extract_owner_dm_facts failed (exc_type=%s)", type(exc).__name__)
+            return {"ok": False, "processed": 0, "reason": "unavailable"}
+
+    async def ask_main_side_answer(
+        self,
+        lanlan_name: str,
+        *,
+        question: str,
+        caller_label: str = "",
+        language: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from config import MAIN_SERVER_PORT
+
+        clean_name = str(lanlan_name or "").strip()
+        clean_q = str(question or "").strip()
+        if not clean_name or not clean_q:
+            return {"ok": False, "answer": "", "reason": "invalid_request"}
+        body: Dict[str, Any] = {
+            "lanlan_name": clean_name,
+            "question": clean_q,
+            "caller_label": str(caller_label or "").strip(),
+        }
+        if language:
+            body["language"] = str(language)
+        try:
+            resp = await self._client().post(
+                f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/agent/side_answer",
+                json=body,
+                timeout=35.0,
+            )
+            if resp.status_code != 200:
+                return {"ok": False, "answer": "", "reason": f"http_{resp.status_code}"}
+            data = resp.json()
+            return data if isinstance(data, dict) else {"ok": False, "answer": "", "reason": "bad_response"}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] ask_main_side_answer failed (exc_type=%s)", type(exc).__name__)
+            return {"ok": False, "answer": "", "reason": "unavailable"}
+
 
 class _HostLoopMessengerBridge:
     """Marshal messenger ZMQ bridge calls onto the host's owning event loop.

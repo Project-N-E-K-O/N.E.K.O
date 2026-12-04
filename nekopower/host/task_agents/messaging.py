@@ -843,6 +843,32 @@ class MessagingMixin:
             await self._ledger.wakes_void(ids, reason)
             return Handover("dropped")
 
+        if target.kind == "dialogue":
+            # Deliver cross-session notes to a 1:1 Messenger dialogue session via one bounded
+            # silent turn (no coding commission created, no task HUD card).
+            deliver = getattr(self, "_deliver_dialogue_note", None)
+            if not callable(deliver):
+                return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            if still_wanted is not None and not still_wanted():
+                return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            if not self._is_switched_on():
+                return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            framed_parts: list[str] = []
+            for note in notes:
+                framed_parts.append(await self._framed_note(note, target.lanlan_name, answerable=False))
+            framed_body = "\n\n".join(part for part in framed_parts if part)
+            try:
+                ok = await deliver(target, framed_body, notes)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - hold and retry on transient dialogue delivery error
+                logger.warning("delivering cross-session note to dialogue session %s failed", target.id, exc_info=True)
+                ok = False
+            if not ok:
+                return Handover("held", _CLOSING_RETRY_SECONDS)
+            await self._ledger.wakes_taken(ids)
+            return Handover("handed")
+
         def stopped() -> bool:
             return still_wanted is not None and not still_wanted()
 
@@ -1253,7 +1279,36 @@ class MessagingMixin:
         available, _reason = await self.available(await self._ledger.get_session(caller.session_id))
         if not available:
             raise RuntimeError(refusals["switched_off"])
-        target = await self._session_named(str(payload.get("to") or ""))
+        raw_to = str(payload.get("to") or "").strip()
+        if raw_to.lower() == "main":
+            from config.prompts.prompts_messenger import detect_sensitive_note_line
+
+            if action is not None:
+                action.require()
+                action.record.scope_ref = "main"
+            body = str(payload.get("message") or "").strip()
+            if not body:
+                raise RuntimeError("message to main must not be empty")
+            tokens = await acount_tokens(body)
+            if tokens > settings.SESSION_MESSAGE_MAX_TOKENS:
+                raise RuntimeError(refusals["too_long"].format(tokens=tokens, limit=settings.SESSION_MESSAGE_MAX_TOKENS))
+            depth = int(caller.chain_depth or 0) + 1
+            if depth > settings.SESSION_MESSAGE_MAX_DEPTH:
+                raise RuntimeError(refusals["too_deep"])
+            secret_hit = detect_sensitive_note_line(body)
+            if secret_hit is not None:
+                raise RuntimeError(f"message to main rejected by L0 safety filter ({secret_hit})")
+            caller_sess = await self._ledger.get_session(caller.session_id) if caller.session_id else None
+            label = caller_sess.name if caller_sess is not None else (caller.title or caller.id)
+            await self._ledger.enqueue_owner_inbox(
+                caller.lanlan_name,
+                body,
+                source_kind="session_note",
+                source_channel=str(caller.session_id or caller.id),
+                source_label=label,
+            )
+            return {"message": "Queued note for the main session's next proactive turn."}
+        target = await self._session_named(raw_to)
         # What is written is worked on in the other session, by its own model.
         available, _reason = await self.available(target)
         if not available:
@@ -1626,7 +1681,68 @@ class MessagingMixin:
         available, _reason = await self.available(await self._ledger.get_session(caller.session_id))
         if not available:
             raise RuntimeError(refusals["switched_off"])
-        target = await self._session_named(str(payload.get("session") or ""))
+        raw_target = str(payload.get("session") or "").strip()
+        if raw_target.lower() == "main":
+            # Direction Matrix (§4.2 B — non-raisable hard boundary):
+            # Only T0/T1 untainted sessions may ask the main session via body-side side_answer.
+            # T2 or externally tainted sessions are ALWAYS hard-denied.
+            origin_tier = str(getattr(caller, "origin_trust_tier", "T0") or "T0")
+            tainted = self._is_externally_tainted(caller) or await self._ledger.commission_is_space_tainted(caller.id)
+            if origin_tier not in ("T0", "T1") or tainted:
+                raise RuntimeError("ask_session to main is forbidden for T2 or externally tainted sessions")
+            if action is not None:
+                action.require()
+                action.record.scope_ref = "main"
+            question = str(payload.get("question") or "").strip()
+            if not question:
+                raise RuntimeError("question for main session must not be empty")
+            tokens = await acount_tokens(question)
+            if tokens > settings.SESSION_MESSAGE_MAX_TOKENS:
+                raise RuntimeError(refusals["too_long"].format(tokens=tokens, limit=settings.SESSION_MESSAGE_MAX_TOKENS))
+            if self._memory_bridge is None:
+                raise RuntimeError("main session side-answer bridge is unavailable")
+            max_per_hour = int(settings.MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR)
+            if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                try:
+                    max_per_hour = max(
+                        1,
+                        int(await self._governance.effective_limit("side_answer_max_per_hour", scope_key="global")),
+                    )
+                except Exception:  # noqa: BLE001 - fall back to static default
+                    pass
+            msg_id, refusal, wait = await self._ledger.side_answer_record_and_check(
+                from_session=str(caller.session_id or caller.id),
+                from_commission=caller.id,
+                question=question,
+                max_per_hour=max_per_hour,
+            )
+            if msg_id is None:
+                raise RuntimeError(
+                    f"main session side-answer rate limit reached ({max_per_hour}/h); retry in {math.ceil(wait)}s"
+                )
+            caller_sess = await self._ledger.get_session(caller.session_id) if caller.session_id else None
+            caller_label = caller_sess.name if caller_sess is not None else (caller.title or caller.id)
+            res = await self._memory_bridge.ask_main_side_answer(
+                caller.lanlan_name,
+                question=question,
+                caller_label=caller_label,
+                language=caller.lang,
+            )
+            if not isinstance(res, dict) or not res.get("ok") or not str(res.get("answer") or "").strip():
+                reason = str((res or {}).get("reason") or "unavailable") if isinstance(res, dict) else "unavailable"
+                raise RuntimeError(f"main session side-answer unavailable ({reason})")
+            import secrets
+
+            nonce = secrets.token_hex(8)
+            intro = words.SESSION_RECORD_FRAME.format(
+                name="main",
+                whose=words.SESSION_WHOSE.format(lanlan_name=caller.lanlan_name),
+                what="side-answer",
+                nonce=nonce,
+            )
+            return {"message": words.frame(intro, str(res["answer"]).strip(), nonce)}
+
+        target = await self._session_named(raw_target)
         # A copy of the other session answers, by that session's model.
         available, _reason = await self.available(target)
         if not available:
@@ -1646,7 +1762,11 @@ class MessagingMixin:
             )
         if target.runtime == RUNTIME_DSH:
             raise RuntimeError(refusals["dsh"].format(name=target.name))
-        if not await self._ledger.select(session_id=target.id, statuses=_STILL_WORKING, limit=1):
+        # Dialogue sessions run short bounded turns and stay closed on disk between turns:
+        # allow ForkCommand against closed dialogue sessions without requiring an active commission.
+        if target.kind != "dialogue" and not await self._ledger.select(
+            session_id=target.id, statuses=_STILL_WORKING, limit=1
+        ):
             raise RuntimeError(refusals["not_at_work"].format(name=target.name))
         if self._closed or len(self._sessions) >= self.limit:
             # The copy would find no place to answer in: neither copied nor
@@ -1733,6 +1853,29 @@ class MessagingMixin:
                         lang=caller.lang,
                     )
                 filed.append(child)
+                if target.kind == "dialogue":
+                    dialogue_req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+                    if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                        binding = await self._ledger.get_channel_binding_by_session(target.id)
+                        scope_key = (
+                            self._paths.dialogue_channel_slug(
+                                binding.lanlan_name, binding.channel_kind, binding.session_key
+                            )
+                            if binding is not None
+                            else "global"
+                        )
+                        try:
+                            dialogue_req_cap = max(
+                                1,
+                                int(
+                                    await self._governance.effective_limit(
+                                        "dialogue_ask_max_requests", scope_key=scope_key
+                                    )
+                                ),
+                            )
+                        except Exception:  # noqa: BLE001 - fall back to static default
+                            pass
+                    self._ask_dialogue_fork_max_requests[child.id] = dialogue_req_cap
                 # As for a task agent it starts (``_cb_subagent_start``):
                 # one that was stopped meanwhile starts nothing.
                 current = await self._ledger.get(caller.id)

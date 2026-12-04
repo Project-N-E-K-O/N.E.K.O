@@ -689,6 +689,7 @@ class SpaceKeeper:
         reap_worktrees: Callable[[float, dict[str, Any]], Any] | None = None,
         reap_governance: Callable[[], Any] | None = None,
         reap_shared_artifacts: Callable[[], Any] | None = None,
+        consolidate_channels: Callable[[], Any] | None = None,
         is_tainted: Callable[[Commission], bool] | None = None,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
@@ -707,6 +708,7 @@ class SpaceKeeper:
         self._reap_worktrees = reap_worktrees
         self._reap_governance = reap_governance
         self._reap_shared_artifacts = reap_shared_artifacts
+        self._consolidate_channels = consolidate_channels
         self._is_tainted = is_tainted
         self._clock = clock
         self._mono = monotonic
@@ -1893,6 +1895,8 @@ class SpaceKeeper:
                 steps.append(("expired governance", lambda: self._reap_governance()))
             if self._reap_shared_artifacts is not None:
                 steps.append(("expired shared artifacts", lambda: self._reap_shared_artifacts()))
+            if self._consolidate_channels is not None:
+                steps.append(("channel consolidation", lambda: self._consolidate_channels()))
             # Last: it looks over what the steps before left.
             steps.append(("entries", lambda: self._consolidate(now, state)))
             for name, step in steps:

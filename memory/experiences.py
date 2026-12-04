@@ -67,6 +67,7 @@ from config.experience_settings import (
     EXPERIENCE_APPLIED_SPANS_MAX,
     EXPERIENCE_CATALOG_LINE_MAX_TOKENS,
     EXPERIENCE_CATALOG_RECENT_DAYS,
+    EXPERIENCE_CHANNEL_MAX_ACTIVE,
     EXPERIENCE_DEDUP_WINDOW_DAYS,
     EXPERIENCE_ENTRY_MAX_TOKENS,
     EXPERIENCE_FORGET_FENCE_SECONDS,
@@ -97,14 +98,15 @@ EXPERIENCE_TIER = "experience"
 SCHEMA_VERSION = 1
 
 # What a card can be about. The first four are what a conversation may be
-# summarized into; the last two are written only by their own channels.
+# summarized into; the last three are written only by their own channels.
 FREE_KINDS = ("video", "game", "media", "activity")
-CHANNEL_KINDS = ("theater", "visit")
+CHANNEL_KINDS = ("theater", "visit", "channel")
 KINDS = FREE_KINDS + CHANNEL_KINDS
 STATUSES = ("ongoing", "completed")
 
 SOURCE_COMPRESSION = "recent_compress"
 SOURCE_LEGACY_CLEANUP = "legacy_cleanup"
+SOURCE_CHANNEL_DIGEST = "channel_digest"
 LEGACY_CLEANUP_KEY_PREFIX = "legacy:"
 
 # Key of the optional list in the summary model's JSON answer.
@@ -175,19 +177,19 @@ def has_user_participation(messages: Iterable[Any]) -> bool:
 
 
 def has_keyed_visit_diary(messages: Iterable[Any]) -> bool:
-    """Whether ``messages`` hold a visit diary (an assistant line keyed ``visit-debrief:*``).
+    """Whether ``messages`` hold a keyed diary/memo (``visit-debrief:*`` or ``owner-dm-memo:*``).
 
-    A diary has its own card, tagged with the person it is about so that
-    forgetting them erases it. A card the summary model wrote from the
-    diary's text would carry no such tag, so a span with a diary in it is
-    not asked for cards at all (periodic fact extraction skips diary bodies
-    for the same reason).
+    Each carries its own structured experience card tagged with ``forget_keys`` so
+    forgetting that person or channel erases it. A card the summary model wrote
+    from its text would carry no such tag, so a span holding one is not asked
+    for cards at all (periodic fact extraction skips keyed bodies for the same
+    reason).
     """
-    from utils.recent_file import RECENT_IDEMPOTENCY_META_KEY, VISIT_DIARY_KEY_RE
+    from utils.recent_file import KEYED_CACHE_KEY_RE, RECENT_IDEMPOTENCY_META_KEY
 
     for message in messages or ():
         key = message_metadata(message).get(RECENT_IDEMPOTENCY_META_KEY)
-        if isinstance(key, str) and VISIT_DIARY_KEY_RE.fullmatch(key) is not None:
+        if isinstance(key, str) and KEYED_CACHE_KEY_RE.fullmatch(key) is not None:
             return True
     return False
 
@@ -792,6 +794,8 @@ class ExperienceStore:
             card for card in cards
             if _ID_RE.fullmatch(str(card.get("id") or "")) is not None and str(card.get("title") or "").strip()
             and card.get("source") != SOURCE_LEGACY_CLEANUP
+            and card.get("kind") != "channel"
+            and card.get("source") != SOURCE_CHANNEL_DIGEST
             and (card.get("status") == "ongoing" or updated(card) >= horizon)
         ]
         # Newest first, then the ongoing ones ahead of the finished (both sorts are stable).
@@ -1111,14 +1115,19 @@ class ExperienceStore:
         event_end_at: str | None = None,
         now: datetime | None = None,
     ) -> bool:
-        """Return whether a new historical ``legacy:`` card fits without displacing newer user cards."""
-        overflow = len(cards) + 1 - EXPERIENCE_MAX_ACTIVE
+        """Return whether a new historical ``legacy:`` card fits without displacing newer user cards.
+
+        Channel digest cards (``kind == "channel"``) live in their own independent
+        ``EXPERIENCE_CHANNEL_MAX_ACTIVE`` bucket and never count against the private roster.
+        """
+        private_cards = [card for card in cards if card.get("kind") != "channel"]
+        overflow = len(private_cards) + 1 - EXPERIENCE_MAX_ACTIVE
         if overflow <= 0:
             return True
         current = now or datetime.now()
         stale_before = current - timedelta(days=EXPERIENCE_ONGOING_STALE_DAYS)
         ranked = sorted(
-            cards,
+            private_cards,
             key=lambda card: self._card_overflow_key(card, stale_before=stale_before),
         )
         evicted = ranked[:overflow]
@@ -1136,38 +1145,43 @@ class ExperienceStore:
         return self._card_overflow_key(evicted[-1], stale_before=stale_before) < candidate_key
 
     def _move_overflow_to_cold(self, name: str, state: dict, now: datetime, *, keep: Iterable[dict] = ()) -> set[str]:
-        """Move the least recently updated cards past the cap into today's cold shard; the ids that moved.
+        """Move the least recently updated cards past their bucket cap into today's cold shard.
 
-        Which cards go: finished ones and ongoing ones nobody has touched
-        for ``EXPERIENCE_ONGOING_STALE_DAYS`` first, oldest update first;
-        an ongoing card still being updated only when nothing else is left.
-        "ongoing" is what a summary writes whenever it is unsure, so without
-        the staleness rule those cards would pile up and push out every
-        finished card the moment it was written. The cards in ``keep`` (the
-        ones this very write created or changed) never go.
+        Active cards are partitioned into two independent eviction buckets:
 
-        Cold is written before the caller rewrites the active file, so a
-        crash in between leaves a card in both places rather than in
-        neither. Such a card may be moved again later, so a move first drops
-        the cold rows it would double: those of the cards whose earlier move
-        was never confirmed, and, on the first move of this process, those
-        of every card still in the active file (a cold row of a card that is
-        still active is what a crash left behind). A move is confirmed card
-        by card, and only by the caller's own rewrite: another card's move,
-        or a write that happens to land in between (a vector being stamped),
-        says nothing about a card that is still in the file.
+        * ``kind == "channel"`` (external channel digests): capped at ``EXPERIENCE_CHANNEL_MAX_ACTIVE``.
+        * All other kinds (private chat / watch / game / theater / visit): capped at ``EXPERIENCE_MAX_ACTIVE``.
+
+        Each bucket evicts only its own overflow so active external channels can never
+        displace private shared experiences (and vice versa). Within each bucket, finished
+        cards and ongoing cards untouched for ``EXPERIENCE_ONGOING_STALE_DAYS`` go first
+        (oldest update first); cards in ``keep`` (created or changed by this write) never go.
         """
         cards = state["experiences"]
-        overflow = len(cards) - EXPERIENCE_MAX_ACTIVE
-        if overflow <= 0:
+        channel_cards = [card for card in cards if card.get("kind") == "channel"]
+        other_cards = [card for card in cards if card.get("kind") != "channel"]
+        channel_overflow = len(channel_cards) - EXPERIENCE_CHANNEL_MAX_ACTIVE
+        other_overflow = len(other_cards) - EXPERIENCE_MAX_ACTIVE
+        if channel_overflow <= 0 and other_overflow <= 0:
             return set()
         kept_now = {id(card) for card in keep}
         stale_before = now - timedelta(days=EXPERIENCE_ONGOING_STALE_DAYS)
 
-        leaving = sorted(
-            (card for card in cards if id(card) not in kept_now),
-            key=lambda card: self._card_overflow_key(card, stale_before=stale_before),
-        )[:overflow]
+        leaving: list[dict] = []
+        if channel_overflow > 0:
+            leaving.extend(
+                sorted(
+                    (card for card in channel_cards if id(card) not in kept_now),
+                    key=lambda card: self._card_overflow_key(card, stale_before=stale_before),
+                )[:channel_overflow]
+            )
+        if other_overflow > 0:
+            leaving.extend(
+                sorted(
+                    (card for card in other_cards if id(card) not in kept_now),
+                    key=lambda card: self._card_overflow_key(card, stale_before=stale_before),
+                )[:other_overflow]
+            )
         if not leaving:
             return set()
         leaving_ids = {id(card) for card in leaving}

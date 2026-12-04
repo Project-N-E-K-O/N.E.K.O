@@ -71,6 +71,7 @@ from nekopower.host.channel_adapter import (
     ExternalChannelAdapter,
     PrefilterFn,
 )
+from nekopower.host.channel_consolidation import ChannelConsolidator
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id, is_approval_task_id
@@ -362,6 +363,12 @@ class NekoPowerHost:
             self.ledger,
             self.paths,
         )
+        self.channel_consolidator = ChannelConsolidator(
+            ledger=self.ledger,
+            memory_bridge=self.memory_bridge,
+            governance=self.governance,
+            enabled=enabled,
+        )
         # Reviews of finished commissions and the tidying of the space, in
         # the background; started by a commission ending, never at startup.
         self.space_keeper = SpaceKeeper(
@@ -378,6 +385,7 @@ class NekoPowerHost:
             reap_worktrees=self.storage.reap_worktrees,
             reap_governance=self.governance.cleanup_expired,
             reap_shared_artifacts=self.shared_artifacts.reap_expired,
+            consolidate_channels=self.channel_consolidator.run_due_channels,
             is_tainted=self.task_agents.is_commission_tainted,
         )
         self.storage.attach_space_keeper(self.space_keeper)
@@ -452,6 +460,11 @@ class NekoPowerHost:
         self.governance.set_hooks(
             on_owner_notify=self.channel_adapter.deliver_governance_notice,
             on_requester_wake=self.channel_adapter.wake_after_approval,
+        )
+        self.task_agents.set_cross_session_hooks(
+            memory_bridge=self.memory_bridge,
+            governance=self.governance,
+            deliver_dialogue_note=self.channels.deliver_session_note,
         )
         self.task_agents.set_dialogue_compacted_callback(self.channel_adapter.forget_seen_for_session)
         # Set when shutting down starts; the task finishes when it is done.

@@ -26,6 +26,7 @@ import math
 import threading
 from collections import OrderedDict
 
+from fastapi import Request
 from utils.shutdown_steps import ShutdownCancellationBudget, run_shutdown_step
 
 from .api_console import build_console_router
@@ -1406,6 +1407,53 @@ async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
         return {"success": True, "host_active": True, **info}
     await areset_external_http_client()
     return {"success": True, "host_active": False}
+
+
+def _refuse_browser_internal_request(request: Request) -> None:
+    if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
+        raise HTTPException(403, "untrusted_origin")
+
+
+@app.post("/internal/messenger/owner_inbox/peek")
+async def internal_messenger_owner_inbox_peek(request: Request, payload: Dict[str, Any]):
+    """Peek pending ``for_owner`` inbox notes for ``proactive_turn`` without building an idle host."""
+    _refuse_browser_internal_request(request)
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = str(body.get("lanlan_name") or "").strip()
+    if not lanlan_name:
+        raise HTTPException(400, "lanlan_name required")
+    raw_limit = body.get("limit", 5)
+    try:
+        limit = max(1, min(int(raw_limit), 10))
+    except (TypeError, ValueError):
+        limit = 5
+    host = peek_host()
+    if host is None:
+        if not nekopower_on():
+            return {"ok": True, "items": []}
+        if not await asyncio.to_thread(ledger_exists):
+            return {"ok": True, "items": []}
+        host = await ready_host()
+    items = await host.ledger.peek_owner_inbox(lanlan_name, limit=limit)
+    return {"ok": True, "items": items}
+
+
+@app.post("/internal/messenger/owner_inbox/ack")
+async def internal_messenger_owner_inbox_ack(request: Request, payload: Dict[str, Any]):
+    """Acknowledge/dequeue surfaced ``for_owner`` notes ONLY after a non-[PASS] proactive delivery."""
+    _refuse_browser_internal_request(request)
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = str(body.get("lanlan_name") or "").strip()
+    raw_ids = body.get("item_ids")
+    if not lanlan_name or not isinstance(raw_ids, list):
+        raise HTTPException(400, "lanlan_name and item_ids required")
+    host = peek_host()
+    if host is None:
+        if not nekopower_on():
+            return {"ok": True, "acked": 0}
+        host = await ready_host()
+    acked = await host.ledger.ack_owner_inbox(lanlan_name, raw_ids)
+    return {"ok": True, "acked": acked}
 
 
 # ---------------------------------------------------------------------------

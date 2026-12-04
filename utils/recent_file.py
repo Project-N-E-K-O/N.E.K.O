@@ -841,13 +841,22 @@ RECENT_IDEMPOTENCY_META_KEY = "idempotency_key"
 """Message metadata key carrying the idempotency key of a keyed ``/cache`` write."""
 
 VISIT_DIARY_KEY_RE = re.compile(r"^visit-debrief:[A-Za-z0-9_-]{22}$")
-"""The only keyed recent entries: one visit's diary (an assistant message), ``visit-debrief:{visit_id}``."""
+"""Key format for one visit's diary (an assistant message), ``visit-debrief:{visit_id}``."""
+
+OWNER_DM_MEMO_KEY_RE = re.compile(r"^owner-dm-memo:[A-Za-z0-9_.:-]{6,120}$")
+"""Key format for an idempotent verified-owner DM consolidation memo written to ``recent.json``."""
+
+KEYED_CACHE_KEY_RE = re.compile(
+    r"^(?:visit-debrief:[A-Za-z0-9_-]{22}|owner-dm-memo:[A-Za-z0-9_.:-]{6,120})$"
+)
+"""All keyed assistant entries accepted by keyed ``/cache`` writes and tracked in ``recent.retired_keys.json``."""
 
 _KEY_MARKER = '"' + RECENT_IDEMPOTENCY_META_KEY + '"'
 
 
 def _entry_key(entry: Any) -> str | None:
-    # Accept only visit diaries: AI messages with complete key formats. Same-named caller metadata on ordinary messages proves nothing.
+    # Accept only visit diaries and verified-owner DM memos: AI messages with complete key formats.
+    # Same-named caller metadata on ordinary messages proves nothing.
     if not isinstance(entry, dict):
         return None
     meta = entry.get("metadata")
@@ -856,7 +865,7 @@ def _entry_key(entry: Any) -> str | None:
         meta = data.get("metadata") if isinstance(data, dict) else None
     key = meta.get(RECENT_IDEMPOTENCY_META_KEY) if isinstance(meta, dict) else None
     kind = entry.get("type") or ("ai" if entry.get("role") == "assistant" else entry.get("role"))
-    if kind != "ai" or not isinstance(key, str) or VISIT_DIARY_KEY_RE.fullmatch(key) is None:
+    if kind != "ai" or not isinstance(key, str) or KEYED_CACHE_KEY_RE.fullmatch(key) is None:
         return None
     return key
 
@@ -931,9 +940,9 @@ def read_retired_keys_unlocked(path: Any) -> dict[str, float]:
     if not isinstance(data, dict):
         raise ValueError(f"{RETIRED_KEYS_FILENAME} is not an object")
     for key, stamp in data.items():
-        # Also treat malformed entries, invalid diary keys or nonfinite timestamps as corrupt, never as proof of prior writes.
+        # Also treat malformed entries, invalid keyed-cache keys or nonfinite timestamps as corrupt, never as proof of prior writes.
         if (
-            not isinstance(key, str) or VISIT_DIARY_KEY_RE.fullmatch(key) is None
+            not isinstance(key, str) or KEYED_CACHE_KEY_RE.fullmatch(key) is None
             or isinstance(stamp, bool) or not isinstance(stamp, (int, float))
             # All ints are finite; math.isfinite over huge ints raises OverflowError and blocks recent.json writes, so check floats only.
             or (isinstance(stamp, float) and not math.isfinite(stamp))

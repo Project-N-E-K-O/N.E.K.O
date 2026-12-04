@@ -1,0 +1,679 @@
+# -*- coding: utf-8 -*-
+"""Unit tests for PR 4/4 Ledger v19, 8h ChannelConsolidator, cross-session dialogue, and Direction Matrix."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from nekopower.host.channel_adapter import ExternalChannelAdapter
+from nekopower.host.channel_consolidation import ChannelConsolidator, channel_subject_key
+from nekopower.host.governance import GovernanceEngine
+from nekopower.host.ledger import Ledger, _SCHEMA_VERSION
+from nekopower.host.memory_bridge import NullMemoryBridge
+from nekopower.host.paths import HostPaths
+from nekopower.host.permissions import PermissionGate, PermissionStore
+from nekopower.host.task_agents.manager import TaskAgentManager
+from nekopower.host.task_agents.types import Handover, _ADDRESSED_KINDS
+
+
+class FakeClock:
+    def __init__(self, start: float = 1_700_000_000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class RecordingMemoryBridge(NullMemoryBridge):
+    def __init__(self, *, owner_accounts: set[str] | None = None) -> None:
+        self.owner_accounts = set(owner_accounts or set())
+        self.trust_fail = False
+        self.exp_calls: list[dict] = []
+        self.memo_calls: list[dict] = []
+        self.extract_calls: list[dict] = []
+        self.side_answer_calls: list[dict] = []
+        self.exp_ok = True
+        self.memo_ok = True
+        self.extract_ok = True
+        self.side_answer_reply = "Main says the meeting is at 4pm."
+
+    async def get_trust_profile(self, account_id: str):
+        if self.trust_fail:
+            return None
+        return {"account_id": account_id, "is_owner": account_id in self.owner_accounts}
+
+    async def write_channel_experience(self, lanlan_name: str, **kwargs):
+        self.exp_calls.append({"lanlan_name": lanlan_name, **kwargs})
+        return {"ok": self.exp_ok, "result": "created" if self.exp_ok else "error", "id": "exp_test"}
+
+    async def write_owner_dm_memo(self, lanlan_name: str, **kwargs):
+        self.memo_calls.append({"lanlan_name": lanlan_name, **kwargs})
+        return {"ok": self.memo_ok, "status": "cached" if self.memo_ok else "error"}
+
+    async def extract_owner_dm_facts(self, lanlan_name: str, **kwargs):
+        self.extract_calls.append({"lanlan_name": lanlan_name, **kwargs})
+        return {"ok": self.extract_ok, "processed": len(kwargs.get("messages") or []) if self.extract_ok else 0}
+
+    async def ask_main_side_answer(self, lanlan_name: str, **kwargs):
+        self.side_answer_calls.append({"lanlan_name": lanlan_name, **kwargs})
+        return {"ok": True, "answer": self.side_answer_reply, "reason": ""}
+
+
+async def _seed_msg(
+    ledger: Ledger,
+    *,
+    slug: str,
+    platform: str,
+    chat_id: str,
+    chat_type: str,
+    lanlan_name: str,
+    direction: str,
+    sender_id: str,
+    text: str,
+    created_at: float,
+) -> int:
+    def work(conn: sqlite3.Connection) -> int:
+        cur = conn.execute(
+            "INSERT INTO channel_messages "
+            "(channel_slug, plugin_id, platform, external_chat_id, chat_type, lanlan_name, direction, "
+            "sender_id, sender_name, external_message_id, text, trust_tier, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                slug,
+                "qq_plugin",
+                platform,
+                chat_id,
+                chat_type,
+                lanlan_name,
+                direction,
+                sender_id,
+                sender_id,
+                f"ext-{uuid.uuid4().hex[:12]}",
+                text,
+                "T1" if chat_type == "dm" else "T2",
+                created_at,
+            ),
+        )
+        return int(cur.lastrowid or 0)
+
+    return await ledger.run(work)
+
+
+@pytest.mark.asyncio
+async def test_ledger_v19_owner_inbox_peek_decay_and_ack(tmp_path: Path):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    try:
+        version = await ledger.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0])
+        assert version == _SCHEMA_VERSION == 19
+
+        first = await ledger.enqueue_owner_inbox("小满", "Group 1 mentioned Friday dinner.", source_label="qq:g1")
+        assert first is not None and first["duplicate"] is False
+        dup = await ledger.enqueue_owner_inbox("小满", "Group 1 mentioned Friday dinner.", source_label="qq:g1")
+        assert dup is not None and dup["duplicate"] is True
+
+        # Peek increments view_count without dequeuing (survives [PASS] up to max_views=3).
+        p1 = await ledger.peek_owner_inbox("小满")
+        assert len(p1) == 1 and p1[0]["view_count"] == 1
+        p2 = await ledger.peek_owner_inbox("小满")
+        assert len(p2) == 1 and p2[0]["view_count"] == 2
+        # Confirmed delivery acks/dequeues immediately.
+        acked = await ledger.ack_owner_inbox("小满", [p2[0]["id"]])
+        assert acked == 1
+        assert await ledger.peek_owner_inbox("小满") == []
+
+        # View-count decay drops unacknowledged items after max_views peeks.
+        second = await ledger.enqueue_owner_inbox("小满", "Stale note", max_views=2)
+        assert second is not None
+        assert len(await ledger.peek_owner_inbox("小满")) == 1
+        assert len(await ledger.peek_owner_inbox("小满")) == 1
+        assert await ledger.peek_owner_inbox("小满") == []
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_consolidation_timing_quiet_window_and_group_digest(tmp_path: Path):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge()
+    gov = GovernanceEngine(ledger, bridge, clock=clock)
+    llm_calls: list[str] = []
+
+    async def fake_llm(sys_p: str, usr_p: str) -> str:
+        llm_calls.append(usr_p)
+        return json.dumps(
+            {
+                "title": "Friday Game Planning",
+                "summary": "Group discussed board games.\nsk-secret1234567890abcdef123456",
+                "outcome": "Agreed on 7pm.",
+                "owner_dm_memo": "should be ignored for group",
+                "for_owner": ["Friends asked if you are joining Friday board games."],
+            }
+        )
+
+    consolidator = ChannelConsolidator(
+        ledger,
+        bridge,
+        governance=gov,
+        enabled=lambda: True,
+        llm_fn=fake_llm,
+        clock=clock,
+    )
+    try:
+        slug = "xiaoman__ext_qq_group__g1"
+        t0 = clock.now
+        m1 = await _seed_msg(
+            ledger,
+            slug=slug,
+            platform="qq",
+            chat_id="g1",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="inbound",
+            sender_id="bob",
+            text="Anyone up for board games Friday?",
+            created_at=t0,
+        )
+        # Before 8h: not due -> 0 LLM calls.
+        clock.advance(4 * 3600)
+        res_early = await consolidator.run_due_channels()
+        assert res_early["processed"] == 0 and len(llm_calls) == 0
+
+        # At 8h, add a fresh message 2 min ago -> deferred by 10m quiet window!
+        clock.now = t0 + 8 * 3600
+        m2 = await _seed_msg(
+            ledger,
+            slug=slug,
+            platform="qq",
+            chat_id="g1",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="inbound",
+            sender_id="carol",
+            text="Count me in at 7pm!",
+            created_at=clock.now - 120,
+        )
+        res_active = await consolidator.run_due_channels()
+        assert res_active["processed"] == 0 and len(llm_calls) == 0
+
+        # After 10m quiet tail -> consolidates!
+        clock.advance(600)
+        res_due = await consolidator.run_due_channels()
+        assert res_due["processed"] == 1 and len(llm_calls) == 1
+        assert len(bridge.exp_calls) == 1
+        exp = bridge.exp_calls[0]
+        assert exp["key"].startswith("channel:group_chat:qq:g1:")
+        assert exp["forget_keys"] == ["group_chat:qq:g1"]
+        # L0 secret line stripped before persistence.
+        assert "sk-secret" not in exp["summary"]
+        assert "Group discussed board games." in exp["summary"]
+        # Group NEVER touches owner-DM memo or private fact extraction.
+        assert bridge.memo_calls == []
+        assert bridge.extract_calls == []
+        # for_owner item enqueued in owner_inbox_messages.
+        inbox = await ledger.peek_owner_inbox("小满")
+        assert len(inbox) == 1 and "Friday board games" in inbox[0]["body"]
+
+        # Running again with no new messages -> 0 LLM calls!
+        clock.advance(9 * 3600)
+        res_empty = await consolidator.run_due_channels()
+        assert res_empty["processed"] == 0 and len(llm_calls) == 1
+        assert m2 > m1
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_consolidation_owner_dm_decision_1c_three_writes_and_fail_closed(tmp_path: Path):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge(owner_accounts={"qq:owner1"})
+    gov = GovernanceEngine(ledger, bridge, clock=clock)
+
+    async def fake_llm(sys_p: str, usr_p: str) -> str:
+        assert "is_owner_dm=true" in usr_p
+        return json.dumps(
+            {
+                "title": "Owner Coffee Chat",
+                "summary": "Talked about trying pour-over coffee.",
+                "outcome": "",
+                "owner_dm_memo": "Owner said they bought a new pour-over kettle.",
+                "for_owner": [],
+            }
+        )
+
+    consolidator = ChannelConsolidator(
+        ledger,
+        bridge,
+        governance=gov,
+        enabled=lambda: True,
+        llm_fn=fake_llm,
+        clock=clock,
+    )
+    try:
+        slug = "xiaoman__ext_qq_dm__owner1"
+        t0 = clock.now
+        # Seed 2 owner inbound messages + 1 assistant outbound reply.
+        await _seed_msg(
+            ledger,
+            slug=slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="inbound",
+            sender_id="owner1",
+            text="I just bought a new pour-over kettle.",
+            created_at=t0,
+        )
+        await _seed_msg(
+            ledger,
+            slug=slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="outbound",
+            sender_id="小满",
+            text="Ooh nice, what beans are you brewing?",
+            created_at=t0 + 5,
+        )
+        await _seed_msg(
+            ledger,
+            slug=slug,
+            platform="qq",
+            chat_id="owner1",
+            chat_type="dm",
+            lanlan_name="小满",
+            direction="inbound",
+            sender_id="owner1",
+            text="Ethiopian Yirgacheffe!",
+            created_at=t0 + 10,
+        )
+
+        # Fail-closed check: if extract_owner_dm_facts fails, cursor MUST NOT advance.
+        bridge.extract_ok = False
+        r_fail = await consolidator.consolidate_channel(slug, now=t0 + 9 * 3600)
+        assert r_fail["status"] == "owner_extract_failed"
+        cur_row = await ledger.run(
+            lambda conn: conn.execute(
+                "SELECT last_message_id FROM channel_consolidation_cursors WHERE channel_slug = ?",
+                (slug,),
+            ).fetchone()
+        )
+        assert int(cur_row["last_message_id"]) == 0
+
+        # Recover and consolidate -> all 3 Decision 1C writes succeed and ONLY owner inbound messages extracted!
+        bridge.extract_ok = True
+        bridge.exp_calls.clear()
+        bridge.memo_calls.clear()
+        bridge.extract_calls.clear()
+        r_ok = await consolidator.consolidate_channel(slug, now=t0 + 9 * 3600 + 60)
+        assert r_ok["status"] == "consolidated"
+        assert r_ok["is_verified_owner_dm"] is True
+        assert r_ok["memo_written"] is True
+        assert len(bridge.exp_calls) == 1
+        assert bridge.exp_calls[0]["key"].startswith("channel:participant:qq:owner1:")
+        assert bridge.exp_calls[0]["forget_keys"] == ["participant:qq:owner1"]
+        assert len(bridge.memo_calls) == 1
+        assert bridge.memo_calls[0]["idempotency_key"].startswith("owner-dm-memo:")
+        assert len(bridge.extract_calls) == 1
+        assert bridge.extract_calls[0]["messages"] == [
+            "I just bought a new pour-over kettle.",
+            "Ethiopian Yirgacheffe!",
+        ]
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_consolidation_window_split_and_nekopower_off_ui_fallback(tmp_path: Path):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge()
+    gov = GovernanceEngine(ledger, bridge, clock=clock)
+    # Apply a negative limit bonus to lower input budget to 500 tokens so we test cursor splitting cleanly.
+    await gov.apply_limit_bonus(
+        limit_key="channel_consolidation_input_max_tokens",
+        delta=-3500.0,
+        scope_key="global",
+        duration_hours=2.0,
+        reason="test split",
+        evidence_ref="desktop_ui",
+        granted_by="desktop_ui",
+    )
+    ui_notices: list[tuple[str, str, str]] = []
+
+    async def ui_fallback(name: str, text: str, label: str) -> None:
+        ui_notices.append((name, text, label))
+
+    async def fake_llm(sys_p: str, usr_p: str) -> str:
+        return json.dumps(
+            {
+                "title": "Long Chat Part",
+                "summary": "Part digest.",
+                "outcome": "",
+                "owner_dm_memo": "",
+                "for_owner": ["Important alert while NekoPower is OFF"],
+            }
+        )
+
+    consolidator = ChannelConsolidator(
+        ledger,
+        bridge,
+        governance=gov,
+        enabled=lambda: False,
+        ui_notice_fallback=ui_fallback,
+        llm_fn=fake_llm,
+        clock=clock,
+    )
+    try:
+        slug = "xiaoman__ext_qq_group__big"
+        ids = []
+        for i in range(25):
+            mid = await _seed_msg(
+                ledger,
+                slug=slug,
+                platform="qq",
+                chat_id="big",
+                chat_type="group",
+                lanlan_name="小满",
+                direction="inbound",
+                sender_id="u1",
+                text=f"Message #{i}: " + ("discussion detail words " * 25),
+                created_at=clock.now + i,
+            )
+            ids.append(mid)
+        res = await consolidator.consolidate_channel(slug, now=clock.now + 9 * 3600)
+        assert res["status"] == "consolidated"
+        # Cursor stopped partway through the 25 long messages instead of skipping uningested ones!
+        assert ids[0] <= res["last_message_id"] < ids[-1]
+        # NekoPower OFF delivered via UI notice fallback instead of owner_inbox_messages.
+        assert len(ui_notices) == 1
+        assert "Important alert" in ui_notices[0][1]
+        assert await ledger.peek_owner_inbox("小满") == []
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_cross_session_direction_matrix_and_dialogue_note_delivery(tmp_path: Path):
+    assert "dialogue" in _ADDRESSED_KINDS
+
+    clock = FakeClock()
+    paths = HostPaths(tmp_path)
+    ledger = Ledger(paths.ledger_db, clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge(owner_accounts={"qq:owner1"})
+    gov = GovernanceEngine(ledger, bridge, clock=clock)
+    perm_store = PermissionStore(paths.permissions_json)
+    perms = PermissionGate(perm_store)
+
+    delivered_notes: list[tuple[str, str]] = []
+
+    async def fake_deliver_dialogue_note(target_sess, framed_body, notes):
+        delivered_notes.append((target_sess.id, framed_body))
+        return True
+
+    ta = TaskAgentManager(
+        ledger=ledger,
+        preferences=SimpleNamespace(),
+        permissions=perms,
+        runner=SimpleNamespace(),
+        registry=SimpleNamespace(plugins_enabled=lambda: False, builtins=lambda: []),
+        reporter=SimpleNamespace(),
+        paths=paths,
+        model_config=AsyncMock(return_value={"model": "m", "api_key": "k", "base_url": "http://x"}),
+        enabled=lambda: True,
+        switched_on=lambda: True,
+    )
+    ta.set_cross_session_hooks(
+        memory_bridge=bridge,
+        governance=gov,
+        deliver_dialogue_note=fake_deliver_dialogue_note,
+    )
+    ta.available = AsyncMock(return_value=(True, None))
+    try:
+        # 1. Create a T0 untainted commission & session -> ask_session("main") ALLOWED.
+        s_t0 = await ledger.create_session(name="worker-t0", lanlan_name="小满", kind="single", runtime="builtin")
+        c_t0, _ = await ledger.create(
+            lanlan_name="小满",
+            title="t0 task",
+            dispatch_text="check schedule",
+            source="dispatch",
+            route="task_agent",
+            status="working",
+            session_id=s_t0.id,
+            origin_trust_tier="T0",
+        )
+        ta._held_by[s_t0.id] = c_t0.id
+        ans_t0 = await ta._cb_session_ask(s_t0.id, {"session": "main", "question": "When is the meeting?"})
+        assert "Main says the meeting is at 4pm." in ans_t0["message"]
+        assert len(bridge.side_answer_calls) == 1
+
+        # 2. T0 session becomes externally tainted -> ask_session("main") HARD DENIED!
+        ta._mark_tainted(c_t0.id, s_t0.id)
+        with pytest.raises(RuntimeError, match="forbidden for T2 or externally tainted"):
+            await ta._cb_session_ask(s_t0.id, {"session": "main", "question": "Leak secret?"})
+
+        # 3. T2 task agent -> ask_session("main") HARD DENIED!
+        s_t2 = await ledger.create_session(name="worker-t2", lanlan_name="小满", kind="single", runtime="builtin")
+        c_t2, _ = await ledger.create(
+            lanlan_name="小满",
+            title="t2 task",
+            dispatch_text="from group",
+            source="dispatch",
+            route="task_agent",
+            status="working",
+            session_id=s_t2.id,
+            origin_trust_tier="T2",
+        )
+        ta._held_by[s_t2.id] = c_t2.id
+        with pytest.raises(RuntimeError, match="forbidden for T2 or externally tainted"):
+            await ta._cb_session_ask(s_t2.id, {"session": "main", "question": "Any private info?"})
+
+        # 4. T2 child inherits T2 worst-case origin_trust_tier from parent.
+        c_t2_child, _ = await ledger.create(
+            lanlan_name="小满",
+            title="child",
+            dispatch_text="sub",
+            source="task_agent",
+            route="task_agent",
+            parent_id=c_t2.id,
+            origin_trust_tier="T0",
+        )
+        assert c_t2_child.origin_trust_tier == "T2"
+
+        # 5. message_session(to="main") queues into owner_inbox_messages and blocks L0 secrets.
+        with pytest.raises(RuntimeError, match="L0 safety filter"):
+            await ta._cb_session_send(
+                s_t2.id,
+                {"to": "main", "message": "API key sk-abcdef1234567890abcdef12"},
+            )
+        sent = await ta._cb_session_send(s_t2.id, {"to": "main", "message": "Group asked for a quick update."})
+        assert "Queued note" in sent["message"]
+        inbox = await ledger.peek_owner_inbox("小满")
+        assert any("Group asked for a quick update." in row["body"] for row in inbox)
+
+        # 6. message_session(to=<dialogue>) delivers via _deliver_dialogue_note without creating any commission!
+        _binding, s_dlg, _ = await ledger.bind_channel_session("小满", "ext_qq_group", "g99", runtime_set="builtin")
+        await ta._cb_session_send(s_t0.id, {"to": s_dlg.name, "message": "Hello dialogue channel"})
+        wakes = await ledger.wakes_due(due_by=clock.now + 10.0, limit=10)
+        dlg_wakes = [w for w in wakes if w.session_id == s_dlg.id]
+        assert len(dlg_wakes) == 1
+        handover = await ta._file_for_notes(s_dlg, dlg_wakes, None)
+        assert handover == Handover("handed")
+        assert len(delivered_notes) == 1 and delivered_notes[0][0] == s_dlg.id
+        assert "Hello dialogue channel" in delivered_notes[0][1]
+        # Zero commissions filed for dialogue session!
+        assert await ledger.select(session_id=s_dlg.id) == []
+
+        # 7. ask_session(session=<dialogue>) lifts _STILL_WORKING on closed dialogue session and uses dialogue_ask_max_requests=3!
+        s_t1 = await ledger.create_session(name="worker-t1", lanlan_name="小满", kind="single", runtime="builtin")
+        c_t1, _ = await ledger.create(
+            lanlan_name="小满",
+            title="t1 task",
+            dispatch_text="ask closed dialogue",
+            source="dispatch",
+            route="task_agent",
+            status="working",
+            session_id=s_t1.id,
+            origin_trust_tier="T1",
+        )
+        ta._held_by[s_t1.id] = c_t1.id
+        fork_copy = await ledger.create_session(
+            name="fork-copy", lanlan_name="小满", kind="fork", runtime="builtin", forked_from=s_dlg.id
+        )
+        ta.fork_session = AsyncMock(return_value=fork_copy)
+        submitted_children = []
+
+        async def fake_submit(child, **kwargs):
+            submitted_children.append(child)
+            return True
+
+        ta.submit = fake_submit
+        # Closed dialogue session has 0 commissions under way, yet ask_session succeeds!
+        ask_res = await ta._cb_session_ask(s_t1.id, {"session": s_dlg.name, "question": "What was decided in g99?"})
+        assert ask_res["message"]
+        assert len(submitted_children) == 1
+        assert ta._ask_dialogue_fork_max_requests[submitted_children[0].id] == 3
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Path):
+    clock = FakeClock()
+    paths = HostPaths(tmp_path)
+    ledger = Ledger(paths.ledger_db, clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge(owner_accounts={"qq:owner1"})
+    gov = GovernanceEngine(ledger, bridge, clock=clock)
+
+    fork_calls: list[dict] = []
+
+    class FakeChannels:
+        async def ask_dialogue_via_fork(self, target_session_id: str, question: str, **kwargs):
+            fork_calls.append({"target_session_id": target_session_id, "question": question, **kwargs})
+            return {"ok": True, "answer": "Alice prefers oat milk.", "reason": ""}
+
+    adapter = ExternalChannelAdapter(
+        ledger=ledger,
+        paths=paths,
+        channels=FakeChannels(),
+        memory_bridge=bridge,
+        governance=gov,
+        clock=clock,
+    )
+    try:
+        from nekopower.host.memory_bridge import MemoryAccessPolicy, SCOPE_SCOPED
+
+        # 1. T1 Owner DM exposes ask_main_session + note_for_owner; NOT ask_participant_dm.
+        owner_tools = adapter._build_external_tools(
+            channel_slug="xiaoman__ext_qq_dm__owner1",
+            lanlan_name="小满",
+            platform="qq",
+            chat_type="dm",
+            external_chat_id="owner1",
+            peer_sender_id="owner1",
+            batch_speakers=("owner1",),
+            trust_tier="T1",
+            policy=MemoryAccessPolicy(scope=SCOPE_SCOPED),
+        )
+        assert "ask_main_session" in owner_tools
+        assert "note_for_owner" in owner_tools
+        assert "ask_participant_dm" not in owner_tools
+        ans = await owner_tools["ask_main_session"][1]({"question": "What did we discuss on desktop?"})
+        assert "Main says the meeting is at 4pm." in ans
+
+        # 2. T2 Group NEVER exposes ask_main_session; DOES expose ask_participant_dm with strict consent check.
+        group_slug = "xiaoman__ext_qq_group__g1"
+        group_tools = adapter._build_external_tools(
+            channel_slug=group_slug,
+            lanlan_name="小满",
+            platform="qq",
+            chat_type="group",
+            external_chat_id="g1",
+            peer_sender_id="",
+            batch_speakers=("alice",),
+            trust_tier="T2",
+            policy=MemoryAccessPolicy(scope=SCOPE_SCOPED),
+        )
+        assert "ask_main_session" not in group_tools
+        assert "ask_participant_dm" in group_tools
+
+        # Bind Alice's DM session.
+        _b, alice_dm_sess, _ = await ledger.bind_channel_session("小满", "ext_qq_dm", "alice", runtime_set="builtin")
+
+        # Seed a negated message, a wrong-sender message, and a valid consent message from Alice.
+        m_neg = await _seed_msg(
+            ledger,
+            slug=group_slug,
+            platform="qq",
+            chat_id="g1",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="inbound",
+            sender_id="alice",
+            text="不要查我私聊",
+            created_at=clock.now - 10,
+        )
+        m_other = await _seed_msg(
+            ledger,
+            slug=group_slug,
+            platform="qq",
+            chat_id="g1",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="inbound",
+            sender_id="bob",
+            text="可以查一下alice的私聊",
+            created_at=clock.now - 5,
+        )
+        m_ok = await _seed_msg(
+            ledger,
+            slug=group_slug,
+            platform="qq",
+            chat_id="g1",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="inbound",
+            sender_id="alice",
+            text="你可以去看看我们私聊里说的咖啡偏好",
+            created_at=clock.now - 2,
+        )
+
+        ask_dm = group_tools["ask_participant_dm"][1]
+        r_neg = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_neg}"})
+        assert "consent_negated_or_empty" in r_neg and len(fork_calls) == 0
+
+        r_other = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_other}"})
+        assert "consent_sender_mismatch" in r_other and len(fork_calls) == 0
+
+        r_ok = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_ok}"})
+        assert "Alice prefers oat milk." in r_ok
+        assert len(fork_calls) == 1
+        assert fork_calls[0]["target_session_id"] == alice_dm_sess.id
+        assert fork_calls[0]["max_requests"] == 3
+    finally:
+        await ledger.close()
+
+
+def test_channel_subject_key_escaping():
+    assert channel_subject_key("qq", "1001", "group") == "group_chat:qq:1001"
+    assert channel_subject_key("qq", "u:1", "dm") == "participant:qq:u%3A1"

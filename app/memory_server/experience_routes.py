@@ -42,10 +42,9 @@ from config.prompts.prompts_memory import (
     EXPERIENCE_VISIT_TITLE,
     get_experience_wording,
 )
-from config.visit_settings import VISIT_MEMORY_PLATFORM
 from memory.experiences import ExperienceStoreUnreadable
 from memory.message_sources import is_theater_episode_summary, theater_memory_episode_key
-from memory.scopes import SUBJECT_GROUP_CHAT
+from memory.scopes import SUBJECT_GROUP_CHAT, SUBJECT_PARTICIPANT
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.llm_client import message_metadata
 
@@ -53,11 +52,11 @@ from . import runtime
 from ._shared import logger, validate_lanlan_name
 from .runtime import app
 
-# Kinds Main may write through the route; theater and visit cards are written
+# Kinds Main/Host may write through the route; theater and visit cards are written
 # only inside this server, next to the memory they belong to.
-_ROUTE_KINDS = ("video", "game", "media", "activity")
-_ROUTE_SOURCES = ("game_archive", "watch_together")
-_KEY_PATTERN = r"^(game|watch):[^\s\x00-\x1f]{1,300}$"
+_ROUTE_KINDS = ("video", "game", "media", "activity", "channel")
+_ROUTE_SOURCES = ("game_archive", "watch_together", "channel_digest")
+_KEY_PATTERN = r"^(game|watch|channel):[^\s\x00-\x1f]{1,300}$"
 
 
 class ExperienceUpsertRequest(BaseModel):
@@ -71,6 +70,8 @@ class ExperienceUpsertRequest(BaseModel):
     outcome: str = Field(default="", max_length=EXPERIENCE_CHANNEL_TEXT_MAX_CHARS)
     event_start_at: str | None = Field(default=None, max_length=64)
     event_end_at: str | None = Field(default=None, max_length=64)
+    # Subject keys whose scoped forget must also erase this card (required for kind="channel").
+    forget_keys: list[str] = Field(default_factory=list, max_length=8)
     # Who is writing and the how-manieth write of theirs this is (both or neither).
     writer: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")
     sequence: int | None = Field(default=None, ge=1)
@@ -102,9 +103,23 @@ def _iso_or_none(value: object) -> str | None:
 
 @app.post("/internal/memory/{lanlan_name}/experiences/upsert")
 async def upsert_experience(request: Request, lanlan_name: str, req: ExperienceUpsertRequest):
-    """Write the card of one game or watch-together event; the same key updates the same card."""
+    """Write the card of one game, watch-together, or channel-digest event; the same key updates the same card."""
     _refuse_browsers(request)
     lanlan_name = validate_lanlan_name(lanlan_name)
+    is_channel_req = req.kind == "channel" or req.source == "channel_digest" or req.key.startswith("channel:")
+    if is_channel_req and not (
+        req.kind == "channel" and req.source == "channel_digest" and req.key.startswith("channel:")
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="channel experiences require kind='channel', source='channel_digest', and key prefix 'channel:'",
+        )
+    cleaned_forget_keys = [
+        item.strip() for item in (req.forget_keys or ())
+        if isinstance(item, str) and 0 < len(item.strip()) <= 300
+    ][:8]
+    if is_channel_req and not cleaned_forget_keys:
+        raise HTTPException(status_code=422, detail="channel experiences require at least one forget_key")
     store = _store()
     if store is None:
         raise HTTPException(status_code=503, detail="memory_server not fully initialized")
@@ -114,6 +129,7 @@ async def upsert_experience(request: Request, lanlan_name: str, req: ExperienceU
             status=req.status, progress=req.progress, summary=req.summary, outcome=req.outcome,
             event_start_at=_iso_or_none(req.event_start_at),
             event_end_at=_iso_or_none(req.event_end_at),
+            forget_keys=cleaned_forget_keys,
             order=(req.writer, req.sequence) if req.writer and req.sequence else None,
         )
     except ValueError as exc:
@@ -253,20 +269,20 @@ async def record_visit_experience(
 async def forget_subject_experiences(lanlan_name: str, subjects) -> int:
     """Erase the cards tagged with any of the forgotten ``subjects``.
 
-    Called inside the scoped-forget transaction. Only visit cards carry such
-    tags (the pair's ``group_chat`` subject), so only that platform's keys
-    are looked up and fenced; other subjects never touch the card file.
+    Called inside the scoped-forget transaction. Both visit cards
+    (``group_chat`` under the visit platform) and external channel digest cards
+    (``group_chat`` or ``participant`` subjects) carry ``forget_keys`` tags.
     A card has no scope of its own and belongs to the subject's default
-    one, so a forget of any other scope of the same subject leaves it.
-    Raises when the erase could not look, which fails the forget for a retry.
+    scope (``subject.scope == subject.key``), so forgetting a non-default scope
+    leaves the card intact. Raises when the erase could not look, which fails
+    the forget for a retry.
     """
     store = _store()
     if store is None:
         return 0
-    prefix = f"{VISIT_MEMORY_PLATFORM}:"
     keys = sorted({
         subject.key for subject in subjects
-        if subject.kind == SUBJECT_GROUP_CHAT and str(subject.subject_id).startswith(prefix)
+        if subject.kind in (SUBJECT_GROUP_CHAT, SUBJECT_PARTICIPANT)
         and subject.scope == subject.key
     })
     if not keys:

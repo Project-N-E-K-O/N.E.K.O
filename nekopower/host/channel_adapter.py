@@ -420,6 +420,69 @@ _RESOLVE_APPROVAL_TOOL_DEF: dict[str, Any] = {
     },
 }
 
+_NOTE_FOR_OWNER_TOOL_DEF: dict[str, Any] = {
+    "name": "note_for_owner",
+    "description": (
+        "Queue a brief, safe reminder note for the main session's next proactive turn. "
+        "Never include secrets, passwords, API keys, phone numbers, emails, or ID numbers."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "message": {
+                "type": "string",
+                "description": "Concise note to mention gently to the user later (<= 300 chars).",
+            },
+        },
+        "required": ["message"],
+    },
+}
+
+_ASK_MAIN_SESSION_TOOL_DEF: dict[str, Any] = {
+    "name": "ask_main_session",
+    "description": (
+        "Bound owner DM only: silently ask the main session a concise read-only question "
+        "to check recent desktop conversation context or private memory without speaking aloud."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": "Concise question for the main session.",
+            },
+        },
+        "required": ["question"],
+    },
+}
+
+_ASK_PARTICIPANT_DM_TOOL_DEF: dict[str, Any] = {
+    "name": "ask_participant_dm",
+    "description": (
+        "Group chat only: silently ask that exact participant's DM session a minimal read-only question "
+        "ONLY when that participant gave explicit, non-negated consent in an inbound message ``M<id>`` "
+        "in this group."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "participant_id": {
+                "type": "string",
+                "description": "Platform sender_id of the consenting participant whose DM is queried.",
+            },
+            "question": {
+                "type": "string",
+                "description": "Minimal necessary read-only question.",
+            },
+            "consent_msg_ref": {
+                "type": "string",
+                "description": "Inbound message reference 'M<id>' from that exact participant in this group.",
+            },
+        },
+        "required": ["participant_id", "question", "consent_msg_ref"],
+    },
+}
+
 
 DownlinkPusher = Callable[[str, dict[str, Any]], Awaitable[bool | None]]
 PrefilterFn = Callable[[str, Sequence[dict[str, Any]]], Awaitable[bool]]
@@ -3408,6 +3471,133 @@ class ExternalChannelAdapter:
 
                 tools["manage_governance"] = (_MANAGE_GOVERNANCE_TOOL_DEF, _manage_governance)
                 tools["resolve_approval"] = (_RESOLVE_APPROVAL_TOOL_DEF, _resolve_approval)
+
+        if chat_type == "dm" and trust_tier == "T1":
+            async def _ask_main_session(args: dict[str, Any]) -> str:
+                live_tier = await self._resolve_live_trust_tier(
+                    platform=platform, chat_type=chat_type, sender_ids=team_check_senders
+                )
+                if live_tier != "T1":
+                    return "ask_main_session refused: bound owner DM verification failed."
+                q = str(args.get("question") or "").strip()
+                if not q:
+                    return "ask_main_session refused: question must not be empty."
+                max_per_hour = int(settings.MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR)
+                if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                    try:
+                        max_per_hour = max(
+                            1,
+                            int(await self._governance.effective_limit("side_answer_max_per_hour", scope_key="global")),
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                msg_id, _refusal, wait = await self._ledger.side_answer_record_and_check(
+                    from_session=channel_slug,
+                    from_commission=None,
+                    question=q,
+                    max_per_hour=max_per_hour,
+                )
+                if msg_id is None:
+                    return f"ask_main_session rate limit reached ({max_per_hour}/h); retry in {int(wait) + 1}s."
+                res = await self._memory_bridge.ask_main_side_answer(
+                    lanlan_name,
+                    question=q,
+                    caller_label=f"owner_dm:{platform}:{external_chat_id}",
+                    language=None,
+                )
+                if not isinstance(res, dict) or not res.get("ok") or not str(res.get("answer") or "").strip():
+                    reason = str((res or {}).get("reason") or "unavailable") if isinstance(res, dict) else "unavailable"
+                    return f"Main session side-answer unavailable ({reason})."
+                return str(res["answer"]).strip()
+
+            tools["ask_main_session"] = (_ASK_MAIN_SESSION_TOOL_DEF, _ask_main_session)
+
+        async def _note_for_owner(args: dict[str, Any]) -> str:
+            raw_msg = str(args.get("message") or "").strip()
+            if not raw_msg:
+                return "note_for_owner rejected: message must not be empty."
+            secret_hit = detect_sensitive_note_line(raw_msg)
+            if secret_hit is not None:
+                return f"note_for_owner rejected by L0 safety filter ({secret_hit})."
+            await self._ledger.enqueue_owner_inbox(
+                lanlan_name,
+                raw_msg[:300],
+                source_kind="channel_note",
+                source_channel=channel_slug,
+                source_label=f"{platform}:{external_chat_id}",
+            )
+            return "Queued note for the main session's next proactive turn."
+
+        tools["note_for_owner"] = (_NOTE_FOR_OWNER_TOOL_DEF, _wrap_governed_tool("note_for_owner", _note_for_owner))
+
+        if chat_type == "group":
+            async def _ask_participant_dm(args: dict[str, Any]) -> str:
+                from nekopower.host.governance import contains_negation, normalize_msg_ref
+
+                pid = _normalize_safe_id(str(args.get("participant_id") or ""))
+                q = str(args.get("question") or "").strip()
+                parsed_ref = normalize_msg_ref(str(args.get("consent_msg_ref") or ""))
+                if not pid or not q or parsed_ref is None:
+                    return "ask_participant_dm refused: participant_id, question, and valid consent_msg_ref (M<id>) are required."
+                _canon_ref, consent_id = parsed_ref
+                now_ts = float(self._clock())
+                ttl = float(settings.MESSENGER_EVIDENCE_TTL_SECONDS)
+
+                def _check_consent(conn: sqlite3.Connection) -> tuple[bool, str]:
+                    row = conn.execute(
+                        "SELECT direction, sender_id, text, created_at FROM channel_messages "
+                        "WHERE id = ? AND channel_slug = ?",
+                        (consent_id, channel_slug),
+                    ).fetchone()
+                    if row is None:
+                        return False, "consent_message_not_found_in_channel"
+                    if str(row["direction"] or "") != "inbound":
+                        return False, "consent_message_not_inbound"
+                    if str(row["sender_id"] or "").strip() != pid:
+                        return False, "consent_sender_mismatch"
+                    age = now_ts - float(row["created_at"] or 0.0)
+                    if age < 0.0 or age > ttl:
+                        return False, "consent_message_expired"
+                    text = str(row["text"] or "").strip()
+                    if not text or contains_negation(text):
+                        return False, "consent_negated_or_empty"
+                    return True, ""
+
+                consent_ok, consent_reason = await self._ledger.run(_check_consent)
+                if not consent_ok:
+                    return f"ask_participant_dm refused ({consent_reason})."
+
+                dm_channel_kind = f"ext_{platform}_dm"
+                dm_binding = await self._ledger.get_channel_binding(lanlan_name, dm_channel_kind, pid)
+                if dm_binding is None:
+                    return "ask_participant_dm refused: no DM session found for that participant."
+
+                req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+                if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                    dm_slug = _channel_storage_key(lanlan_name, dm_channel_kind, pid)
+                    try:
+                        req_cap = max(
+                            1,
+                            int(await self._governance.effective_limit("dialogue_ask_max_requests", scope_key=dm_slug)),
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                res = await self._channels.ask_dialogue_via_fork(
+                    dm_binding.session_id,
+                    q,
+                    caller_label=f"group:{platform}:{external_chat_id}",
+                    max_requests=req_cap,
+                    language=None,
+                )
+                if not isinstance(res, dict) or not res.get("ok") or not str(res.get("answer") or "").strip():
+                    reason = str((res or {}).get("reason") or "unavailable") if isinstance(res, dict) else "unavailable"
+                    return f"Participant DM side-answer unavailable ({reason})."
+                return str(res["answer"]).strip()
+
+            tools["ask_participant_dm"] = (
+                _ASK_PARTICIPANT_DM_TOOL_DEF,
+                _wrap_governed_tool("ask_participant_dm", _ask_participant_dm),
+            )
 
         if self._shared_artifacts is not None:
             shared_artifacts = self._shared_artifacts

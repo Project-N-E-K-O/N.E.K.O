@@ -388,6 +388,52 @@ class MemoryBridge(Protocol):
     ) -> dict[str, Any]:
         """Fetch follow-up topic candidates (read-only; never marks topics surfaced)."""
 
+    async def write_channel_experience(
+        self,
+        lanlan_name: str,
+        *,
+        key: str,
+        title: str,
+        summary: str,
+        outcome: str = "",
+        status: str = "completed",
+        event_start_at: str | None = None,
+        event_end_at: str | None = None,
+        forget_keys: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Upsert one ``kind='channel'`` shared experience card tagged with ``forget_keys``."""
+
+    async def write_owner_dm_memo(
+        self,
+        lanlan_name: str,
+        *,
+        idempotency_key: str,
+        memo_text: str,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Write one idempotent ``owner-dm-memo:<id>`` assistant memo via ``POST /cache/{name}``."""
+
+    async def extract_owner_dm_facts(
+        self,
+        lanlan_name: str,
+        *,
+        platform: str,
+        sender_id: str,
+        messages: Sequence[str],
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Run Stage-1 private fact extraction on verified-owner DM human messages (Decision 1C)."""
+
+    async def ask_main_side_answer(
+        self,
+        lanlan_name: str,
+        *,
+        question: str,
+        caller_label: str = "",
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Ask the main process for a silent, read-only body-side side-answer."""
+
 
 class NullMemoryBridge:
     """Safe no-op ``MemoryBridge`` used when L6 has not injected an HTTP bridge."""
@@ -483,6 +529,56 @@ class NullMemoryBridge:
     ) -> dict[str, Any]:
         del lanlan_name, policy
         return {"topics": [], "commitment": None}
+
+    async def write_channel_experience(
+        self,
+        lanlan_name: str,
+        *,
+        key: str,
+        title: str,
+        summary: str,
+        outcome: str = "",
+        status: str = "completed",
+        event_start_at: str | None = None,
+        event_end_at: str | None = None,
+        forget_keys: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        del lanlan_name, key, title, summary, outcome, status, event_start_at, event_end_at, forget_keys
+        return {"ok": False, "result": "unavailable", "id": ""}
+
+    async def write_owner_dm_memo(
+        self,
+        lanlan_name: str,
+        *,
+        idempotency_key: str,
+        memo_text: str,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        del lanlan_name, idempotency_key, memo_text, language
+        return {"ok": False, "status": "unavailable"}
+
+    async def extract_owner_dm_facts(
+        self,
+        lanlan_name: str,
+        *,
+        platform: str,
+        sender_id: str,
+        messages: Sequence[str],
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        del lanlan_name, platform, sender_id, messages, language
+        return {"ok": False, "processed": 0, "reason": "unavailable"}
+
+    async def ask_main_side_answer(
+        self,
+        lanlan_name: str,
+        *,
+        question: str,
+        caller_label: str = "",
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        del lanlan_name, question, caller_label, language
+        return {"ok": False, "answer": "", "reason": "unavailable"}
 
 
 def format_memory_results(payload: Any, *, max_tokens: int = DIALOGUE_MEMORY_RECALL_MAX_TOKENS) -> str:

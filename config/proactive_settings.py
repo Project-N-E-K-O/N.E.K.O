@@ -183,3 +183,38 @@ PROACTIVE_MESSENGER_MAX_IMAGE_BASE64_CHARS = 2 * 1024 * 1024
 """Maximum base64 character length for one inbound desktop screenshot image.
 - Purpose: prevents oversized screenshots from bloating the HTTP payload or
   runtime image budget; compressed 720p JPEG screenshots are typically 40-200KB."""
+
+PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS = 200
+"""Token ceiling for the untrusted ``for_owner`` inbox block injected into proactive turns.
+- Purpose: bounds external channel summaries surfaced between ``rendered`` and ``trigger``
+  without touching ``system_context`` or bloating proactive prompt budgets."""
+
+# ---- Body-side silent side-answer (POST /internal/agent/side_answer) ----
+SIDE_ANSWER_NEW_DIALOG_TOTAL_MAX_TOKENS = 7_500
+"""Hard ceiling on the bounded ``/new_dialog`` snapshot fed into ``side_answer``.
+- Purpose: prevents 60,000-token ``recent.json`` files from blowing model context
+  while keeping persona, opening memo, and newest recent turns within <= 8,000 tokens."""
+
+SIDE_ANSWER_OPENING_MEMO_MAX_TOKENS = 800
+"""Token budget reserved for the opening compressed summary memo inside ``/new_dialog``."""
+
+SIDE_ANSWER_HISTORY_TAIL_MAX_TOKENS = 2_600
+"""Token budget reserved for the newest recent dialogue tail lines from ``/new_dialog``."""
+
+SIDE_ANSWER_LIVE_TAIL_MAX_TOKENS = 800
+"""Token budget for deduplicated unflushed live turns read from the main-process session manager."""
+
+SIDE_ANSWER_MEMORY_RECALL_MAX_TOKENS = 800
+"""Token budget for the single programmatic ``/query_memory`` recall block in ``side_answer``."""
+
+SIDE_ANSWER_QUESTION_MAX_TOKENS = 400
+"""Token budget for the incoming cross-session question passed to ``side_answer``."""
+
+SIDE_ANSWER_OUTPUT_MAX_TOKENS = 600
+"""``max_completion_tokens`` cap for a body-side ``side_answer`` response."""
+
+SIDE_ANSWER_TIMEOUT_SECONDS = 30.0
+"""Overall LLM invocation timeout (seconds) for one body-side ``side_answer`` call."""
+
+SIDE_ANSWER_RECALL_BUDGET_MS = 800
+"""Programmatic recall latency budget (milliseconds) for ``side_answer`` memory lookup."""

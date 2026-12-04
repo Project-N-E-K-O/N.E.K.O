@@ -378,6 +378,12 @@ class TaskAgentManager(
         # ``nekopower.host.cron.CronScheduler``, or None: backs the on-demand ``cron`` tool.
         self._cron: Any = None
         self._cron_rulings: dict[str, tuple[dict[str, Any], PermissionDecision, float]] = {}
+        # Cross-session Messenger hooks injected by ``NekoPowerHost`` for ``ask_session("main")``,
+        # ``dialogue`` note delivery, and dynamic ``dialogue_ask_max_requests`` / ``side_answer_max_per_hour``.
+        self._memory_bridge: Any = None
+        self._governance: Any = None
+        self._deliver_dialogue_note: Any = None
+        self._ask_dialogue_fork_max_requests: dict[str, int] = {}
         # What she and the user said just before a commission was handed
         # over (``conversation.Turn``), kept from then until its session is
         # opened: a commission may wait for its place, and what is said
@@ -977,6 +983,21 @@ class TaskAgentManager(
     def set_waker(self, waker: Any) -> None:
         """Set what is told that something waits to be handed to a session (``wakes.SessionWakes``)."""
         self._waker = waker
+
+    def set_cross_session_hooks(
+        self,
+        *,
+        memory_bridge: Any = None,
+        governance: Any = None,
+        deliver_dialogue_note: Any = None,
+    ) -> None:
+        """Attach host hooks for ``ask_session('main')``, ``dialogue`` note delivery, and dynamic limits."""
+        if memory_bridge is not None:
+            self._memory_bridge = memory_bridge
+        if governance is not None:
+            self._governance = governance
+        if deliver_dialogue_note is not None:
+            self._deliver_dialogue_note = deliver_dialogue_note
 
     def set_cron(self, cron: Any) -> None:
         """Set the built-in CronScheduler backing the on-demand ``cron`` tool."""
@@ -3133,8 +3154,20 @@ class TaskAgentManager(
             # Only the leader of a project hands a commission over, or starts a team for one.
             withheld.update(("hand_over", "start_team"))
         # A copy that answers a question makes no more requests than this,
-        # and no session more than its preset allows.
-        most = [SESSION_ASK_MAX_REQUESTS] if commission.source == "ask" else []
+        # and no session more than its preset allows. Dialogue forks use the
+        # tighter ``dialogue_ask_max_requests`` ceiling (default 3).
+        ask_cap = SESSION_ASK_MAX_REQUESTS
+        if commission.source == "ask":
+            dialogue_cap = self._ask_dialogue_fork_max_requests.get(commission.id)
+            if dialogue_cap is None and kept.kind == "fork" and kept.forked_from:
+                fork_src = await self._ledger.get_session(kept.forked_from)
+                if fork_src is not None and fork_src.kind == "dialogue":
+                    from config.nekopower_settings import MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS
+
+                    dialogue_cap = int(MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+            if dialogue_cap is not None:
+                ask_cap = max(1, int(dialogue_cap))
+        most = [ask_cap] if commission.source == "ask" else []
         if template.max_requests is not None:
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
