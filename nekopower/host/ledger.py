@@ -8503,7 +8503,11 @@ class Ledger:
         question: str,
         max_per_hour: int,
     ) -> tuple[int | None, str, float]:
-        """Enforce hourly rate limit and audit a ``side_answer`` call inside ``messages``."""
+        """Enforce the GLOBAL hourly rate limit and audit a ``side_answer`` call inside ``messages``.
+
+        The cap is counted across every requester (``from_session`` is audit-only) so it matches the
+        ``side_answer_max_per_hour`` limit that is registered with ``scope="global"``.
+        """
         import hashlib
 
         clean_from = str(from_session or "").strip()
@@ -8516,9 +8520,9 @@ class Ledger:
             window_start = now - 3_600.0
             rows = conn.execute(
                 "SELECT created_at FROM messages "
-                "WHERE from_session = ? AND kind = 'side_answer' AND status != 'void' AND created_at > ? "
+                "WHERE kind = 'side_answer' AND status != 'void' AND created_at > ? "
                 "ORDER BY created_at ASC",
-                (clean_from, window_start),
+                (window_start,),
             ).fetchall()
             if len(rows) >= cap:
                 oldest = float(rows[0]["created_at"])

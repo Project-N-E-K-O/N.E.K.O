@@ -582,3 +582,40 @@ async def test_side_answer_privacy_fail_closed_and_recall_stripping(monkeypatch)
     assert "Safe calendar note" in captured_messages[0].content
     assert "Live tail non-dict mapping turn" in captured_messages[0].content
     assert "flying to Tokyo tomorrow" in captured_messages[0].content
+
+
+@pytest.mark.asyncio
+async def test_forget_subject_experiences_handles_global_identity_literal_dm_scope(tmp_path, monkeypatch):
+    from app.memory_server import experience_routes
+
+    store = _make_store(tmp_path, monkeypatch)
+    monkeypatch.setattr(experience_routes, "_store", lambda: store)
+    app = FastAPI()
+    app.post("/internal/memory/{lanlan_name}/experiences/upsert")(experience_routes.upsert_experience)
+    client = TestClient(app)
+
+    for key, forget_keys in (
+        (
+            "channel:participant:qq:u42:2026-12-05:m7",
+            ["participant:qq:u42", "participant:qq:u42|scope=dm", "participant:qq:u42|scope=dm:room1"],
+        ),
+        ("channel:participant:qq:u43:2026-12-05:m8", ["participant:qq:u43", "participant:qq:u43|scope=dm"]),
+    ):
+        res = client.post(
+            "/internal/memory/小满/experiences/upsert",
+            json={
+                "key": key,
+                "kind": "channel",
+                "source": "channel_digest",
+                "title": "DM window",
+                "summary": "Discussed plans.",
+                "forget_keys": forget_keys,
+            },
+        )
+        assert res.status_code == 200 and res.json()["ok"] is True
+
+    # Global-identity platforms store the DM subject under the literal scope "dm".
+    literal_dm = MemorySubject.create("participant", "qq:u42", scope="dm")
+    assert await experience_routes.forget_subject_experiences("小满", [literal_dm]) == 1
+    remaining = [card["upsert_key"] for card in store.load_cards("小满")]
+    assert remaining == ["channel:participant:qq:u43:2026-12-05:m8"]

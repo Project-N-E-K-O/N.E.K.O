@@ -122,7 +122,7 @@ async def default_consolidation_llm(
     from utils.tokenize import truncate_to_tokens
 
     api_cfg = await asyncio.to_thread(get_config_manager(migrate=False).get_model_api_config, "memory")
-    if not isinstance(api_cfg, dict) or not api_cfg.get("model") or not api_cfg.get("api_key"):
+    if not isinstance(api_cfg, dict) or not api_cfg.get("model") or not api_cfg.get("base_url"):
         raise RuntimeError("memory_model_not_configured")
 
     timeout_s = float(settings.MESSENGER_CONSOLIDATION_TIMEOUT_SECONDS)
@@ -139,8 +139,8 @@ async def default_consolidation_llm(
         async with asyncio.timeout(timeout_s):
             llm = await create_chat_llm_async(
                 str(api_cfg["model"]),
-                api_cfg.get("base_url") or "",
-                str(api_cfg["api_key"]),
+                str(api_cfg["base_url"]),
+                api_cfg.get("api_key") or None,
                 max_completion_tokens=output_cap,
                 timeout=timeout_s,
                 max_retries=0,
@@ -356,6 +356,9 @@ class ChannelConsolidator:
                     attempted += 1
                 elif status in ("empty", "not_due", "busy"):
                     skipped += 1
+                elif status == "missing_metadata":
+                    # Backed off in the cursor table; must not consume one of the attempt slots.
+                    failed += 1
                 else:
                     failed += 1
                     attempted += 1
@@ -465,6 +468,18 @@ class ChannelConsolidator:
         chat_type = str(raw_rows[0].get("chat_type") or "group").strip().lower()
         lanlan_name = next((str(r.get("lanlan_name") or "").strip() for r in raw_rows if str(r.get("lanlan_name") or "").strip()), "")
         if not platform or not external_chat_id or not lanlan_name:
+            # Record a failed attempt so the channel backs off instead of reclaiming the front of
+            # every pass.
+            await self._save_cursor(
+                channel_slug=channel_slug,
+                lanlan_name=lanlan_name,
+                platform=platform,
+                external_chat_id=external_chat_id,
+                chat_type=chat_type,
+                last_message_id=cursor_id,
+                now=now,
+                succeeded=False,
+            )
             return {"channel_slug": channel_slug, "status": "missing_metadata"}
 
         dm_peer_id = (peer_sender_id or external_chat_id) if chat_type == "dm" else ""
@@ -704,6 +719,8 @@ class ChannelConsolidator:
         )
         forget_keys = [subject_key]
         if chat_type == "dm":
+            # Global-identity platforms store the DM subject under the literal ``scope="dm"``.
+            forget_keys.append(f"{subject_key}|scope=dm")
             dm_scope_key = f"{subject_key}|scope=dm:{_encode_scope_component(external_chat_id)}"
             forget_keys.append(dm_scope_key)
         start_ts = float(selected_rows[0].get("created_at") or now)

@@ -373,6 +373,7 @@ async def test_channel_consolidation_owner_dm_decision_1c_three_writes_and_fail_
         assert bridge.exp_calls[0]["key"].startswith("channel:participant:qq:owner1:")
         assert bridge.exp_calls[0]["forget_keys"] == [
             "participant:qq:owner1",
+            "participant:qq:owner1|scope=dm",
             "participant:qq:owner1|scope=dm:owner1",
         ]
         # Memo checkpoint prevented duplicate write on retry!
@@ -686,6 +687,12 @@ async def test_cross_session_direction_matrix_and_dialogue_note_delivery(tmp_pat
         assert ask_res["message"]
         assert len(submitted_children) == 1
         assert ta._ask_dialogue_fork_max_requests[submitted_children[0].id] == 3
+
+        # The per-commission request ceiling is dropped once the ask commission ends (no unbounded growth).
+        from dataclasses import replace as _dc_replace
+
+        ta._on_commission_change(_dc_replace(submitted_children[0], status="done"), "working")
+        assert submitted_children[0].id not in ta._ask_dialogue_fork_max_requests
     finally:
         await ledger.close()
 
@@ -824,16 +831,43 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
         # Explicit CJK/Latin refusals containing affirmative substrings (e.g. "不允许", "我没有同意") MUST be refused!
         from nekopower.host.governance import contains_dm_consent
 
-        assert contains_dm_consent("我不允许查看私聊") is False
-        assert contains_dm_consent("没允许你看私聊") is False
-        assert contains_dm_consent("我没有同意你查看我的私聊") is False
-        assert contains_dm_consent("我没同意你查看私聊") is False
-        assert contains_dm_consent("我并没有允许你看我的私聊") is False
-        assert contains_dm_consent("我不同意你查看私聊") is False
-        assert contains_dm_consent("don't check my DM") is False
-        assert contains_dm_consent("我同意你查看我的私聊") is True
-        assert contains_dm_consent("没问题，可以查看私聊") is True
-        assert contains_dm_consent("没问题，去看看私聊吧") is True
+        for refused in (
+            "我不允许查看私聊",
+            "没允许你看私聊",
+            "我没有同意你查看我的私聊",
+            "我没同意你查看私聊",
+            "我并没有允许你看我的私聊",
+            "我不同意你查看私聊",
+            "don't check my DM",
+            # Loose keyword co-occurrence, questions and "DM me" requests are NOT consent.
+            "ok see you at 3 pm",
+            "see you at 5 pm, ok?",
+            "sure, I will dm you later",
+            "check your DMs",
+            "can you check my DM?",
+            "dm me",
+            "私聊我可以吗",
+            "可以私聊吗",
+            "私信看看",
+            "私聊我",
+            "你可以看我的私聊吗，顺便帮我查下",
+            "можно я напишу в личку",
+        ):
+            assert contains_dm_consent(refused) is False, refused
+        for granted in (
+            "我同意你查看我的私聊",
+            "没问题，可以查看私聊",
+            "没问题，去看看私聊吧",
+            "你可以去看看我们私聊里说的咖啡偏好",
+            "我的私聊你可以看",
+            "yes, you can check my DM",
+            "sure, check my DMs",
+            "feel free to read my private messages",
+            "puedes revisar mis mensajes privados",
+            "pode ler minhas mensagens privadas",
+            "можешь посмотреть мою личку",
+        ):
+            assert contains_dm_consent(granted) is True, granted
 
         r_ok = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_ok}"})
         assert "Alice prefers oat milk." in r_ok
@@ -1081,7 +1115,11 @@ async def test_channel_consolidation_review_regression_guards(tmp_path: Path):
         assert exp1["title"] == "Channel summary"
         assert "alice@example.com" not in exp1["title"]
         assert exp1["key"].endswith(f":m{m_dm1}")
-        assert exp1["forget_keys"] == ["participant:discord:peer7", "participant:discord:peer7|scope=dm:room42"]
+        assert exp1["forget_keys"] == [
+            "participant:discord:peer7",
+            "participant:discord:peer7|scope=dm",
+            "participant:discord:peer7|scope=dm:room42",
+        ]
         assert bridge.extract_calls[0]["sender_id"] == "peer7"
 
         # Second window on same UTC day produces a distinct window-scoped exp_key (never overwrites window 1).
@@ -2112,3 +2150,161 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
                 _lts_mod.queue_capture_after_extraction = orig_queue
     finally:
         await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_side_answer_hourly_cap_is_global_across_callers(tmp_path: Path):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    try:
+        first, why1, _ = await ledger.side_answer_record_and_check(
+            from_session="xiaoman__ext_qq_dm__owner1", from_commission=None, question="q1", max_per_hour=2
+        )
+        second, why2, _ = await ledger.side_answer_record_and_check(
+            from_session="session-worker-1", from_commission="c1", question="q2", max_per_hour=2
+        )
+        assert first is not None and why1 == "" and second is not None and why2 == ""
+        # A third, different caller is refused: the cap is counted across every requester.
+        third, why3, wait = await ledger.side_answer_record_and_check(
+            from_session="session-worker-2", from_commission="c2", question="q3", max_per_hour=2
+        )
+        assert third is None and why3 == "hourly_limit" and wait >= 1.0
+        # A previous caller is refused as well, and the window frees up after an hour.
+        again, why4, _ = await ledger.side_answer_record_and_check(
+            from_session="session-worker-1", from_commission="c1", question="q4", max_per_hour=2
+        )
+        assert again is None and why4 == "hourly_limit"
+        clock.advance(3_601.0)
+        later, why5, _ = await ledger.side_answer_record_and_check(
+            from_session="session-worker-2", from_commission="c2", question="q5", max_per_hour=2
+        )
+        assert later is not None and why5 == ""
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_default_consolidation_llm_allows_keyless_local_memory_model(monkeypatch):
+    from nekopower.host import channel_consolidation as cc
+
+    created: list[tuple] = []
+
+    class FakeLLM:
+        async def ainvoke(self, messages):
+            return SimpleNamespace(content='{"title": "t", "summary": "s"}')
+
+    async def fake_create(model, base_url, api_key, **kwargs):
+        created.append((model, base_url, api_key))
+        return FakeLLM()
+
+    cfg = {"model": "qwen2.5", "base_url": "http://127.0.0.1:11434/v1", "api_key": ""}
+    fake_cm = SimpleNamespace(get_model_api_config=lambda tier: dict(cfg))
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: fake_cm)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", fake_create)
+
+    reply = await cc.default_consolidation_llm("sys", "user")
+    assert '"title"' in reply
+    assert created == [("qwen2.5", "http://127.0.0.1:11434/v1", None)]
+
+    cfg["base_url"] = ""
+    with pytest.raises(RuntimeError, match="memory_model_not_configured"):
+        await cc.default_consolidation_llm("sys", "user")
+
+
+@pytest.mark.asyncio
+async def test_missing_metadata_channels_back_off_and_do_not_starve_healthy_channels(tmp_path: Path):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    bridge = RecordingMemoryBridge()
+    gov = GovernanceEngine(ledger, bridge, clock=clock)
+
+    async def fake_llm(sys_p: str, usr_p: str) -> str:
+        return json.dumps({"title": "Healthy", "summary": "Healthy digest.", "outcome": "", "for_owner": []})
+
+    consolidator = ChannelConsolidator(
+        ledger, bridge, governance=gov, enabled=lambda: True, llm_fn=fake_llm, clock=clock
+    )
+    try:
+        t0 = clock.now
+        # Nine malformed channels (no character name) sort ahead of the healthy one.
+        for i in range(9):
+            await _seed_msg(
+                ledger,
+                slug=f"broken__ext_qq_group__b{i}",
+                platform="qq",
+                chat_id=f"b{i}",
+                chat_type="group",
+                lanlan_name="",
+                direction="in",
+                sender_id="u1",
+                text=f"broken {i}",
+                created_at=t0 - 100 + i,
+            )
+        healthy_slug = "xiaoman__ext_qq_group__ok"
+        await _seed_msg(
+            ledger,
+            slug=healthy_slug,
+            platform="qq",
+            chat_id="ok",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="u2",
+            text="healthy message",
+            created_at=t0,
+        )
+        clock.advance(9 * 3600)
+        result = await consolidator.run_due_channels()
+        assert result["processed"] == 1
+        assert any(d["channel_slug"] == healthy_slug and d["status"] == "consolidated" for d in result["details"])
+        rows = await ledger.run(
+            lambda conn: conn.execute(
+                "SELECT channel_slug, consecutive_failures FROM channel_consolidation_cursors "
+                "WHERE channel_slug LIKE 'broken__%'"
+            ).fetchall()
+        )
+        assert len(rows) == 9 and all(int(r["consecutive_failures"]) >= 1 for r in rows)
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_inbox_peek_endpoint_reads_ledger_without_building_host(tmp_path: Path, monkeypatch):
+    from app.agent_server import api_runtime
+    from nekopower.host import mount
+
+    clock = FakeClock()
+    ledger_path = tmp_path / "ledger.db"
+    ledger = Ledger(ledger_path, clock=clock)
+    await ledger.open()
+    try:
+        await ledger.enqueue_owner_inbox("小满", "Package arrived.", source_label="qq:g1", ttl_seconds=10_000_000_000.0)
+    finally:
+        await ledger.close()
+
+    built: list[bool] = []
+
+    async def forbidden_ready_host():
+        built.append(True)
+        raise AssertionError("peek must not build an idle host")
+
+    async def exists() -> bool:
+        return True
+
+    monkeypatch.setattr(mount, "ledger_path", lambda: ledger_path)
+    monkeypatch.setattr(api_runtime, "peek_host", lambda: None)
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(api_runtime, "ledger_exists", exists)
+    monkeypatch.setattr(api_runtime, "ready_host", forbidden_ready_host)
+
+    res = await api_runtime.internal_messenger_owner_inbox_peek(
+        SimpleNamespace(headers={}), {"lanlan_name": "小满", "limit": 5}
+    )
+    assert res["ok"] is True and [i["body"] for i in res["items"]] == ["Package arrived."]
+    empty = await api_runtime.internal_messenger_owner_inbox_peek(
+        SimpleNamespace(headers={}), {"lanlan_name": "其他角色"}
+    )
+    assert empty == {"ok": True, "items": []}
+    assert built == []

@@ -23,6 +23,7 @@ the HUD uses.
 """
 
 import math
+import sqlite3
 import threading
 from collections import OrderedDict
 
@@ -1414,6 +1415,52 @@ def _refuse_browser_internal_request(request: Request) -> None:
         raise HTTPException(403, "untrusted_origin")
 
 
+async def _peek_owner_inbox_readonly(lanlan_name: str, *, limit: int) -> List[Dict[str, Any]]:
+    """Read pending ``for_owner`` notes straight from the ledger file without building a host."""
+    from nekopower.host import mount
+
+    def work() -> List[Dict[str, Any]]:
+        path = mount.ledger_path()
+        if not path.exists():
+            return []
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT id, lanlan_name, source_kind, source_channel, source_label, body, "
+                "created_at, expires_at, view_count, max_views "
+                "FROM owner_inbox_messages "
+                "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? "
+                "ORDER BY id ASC LIMIT ?",
+                (lanlan_name, time.time(), limit),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+        return [
+            {
+                "id": int(r["id"]),
+                "lanlan_name": str(r["lanlan_name"]),
+                "source_kind": str(r["source_kind"]),
+                "source_channel": str(r["source_channel"]),
+                "source_label": str(r["source_label"]),
+                "body": str(r["body"]),
+                "created_at": float(r["created_at"]),
+                "expires_at": float(r["expires_at"]),
+                "view_count": int(r["view_count"]),
+                "max_views": int(r["max_views"]),
+            }
+            for r in rows
+        ]
+
+    try:
+        return await asyncio.to_thread(work)
+    except Exception as exc:  # noqa: BLE001 - a peek must never fail the proactive turn
+        logger.warning("[Agent] read-only owner inbox peek failed (exc_type=%s)", type(exc).__name__)
+        return []
+
+
 @app.post("/internal/messenger/owner_inbox/peek")
 async def internal_messenger_owner_inbox_peek(request: Request, payload: Dict[str, Any]):
     """Peek pending ``for_owner`` inbox notes for ``proactive_turn`` without building an idle host."""
@@ -1433,7 +1480,8 @@ async def internal_messenger_owner_inbox_peek(request: Request, payload: Dict[st
             return {"ok": True, "items": []}
         if not await ledger_exists():
             return {"ok": True, "items": []}
-        host = await ready_host()
+        items = await _peek_owner_inbox_readonly(lanlan_name, limit=limit)
+        return {"ok": True, "items": items}
     items = await host.ledger.peek_owner_inbox(lanlan_name, limit=limit)
     return {"ok": True, "items": items}
 

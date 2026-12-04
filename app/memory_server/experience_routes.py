@@ -291,7 +291,7 @@ async def forget_subject_experiences(lanlan_name: str, subjects) -> int:
         elif (
             subject.kind == SUBJECT_PARTICIPANT
             and subject.scope != subject.key
-            and str(subject.scope or "").startswith("dm:")
+            and (str(subject.scope or "") == "dm" or str(subject.scope or "").startswith("dm:"))
         ):
             keys_set.add(f"{subject.key}|scope={subject.scope}")
     keys = sorted(keys_set)

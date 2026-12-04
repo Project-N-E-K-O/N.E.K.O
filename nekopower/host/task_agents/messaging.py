@@ -2045,6 +2045,7 @@ class MessagingMixin:
                 # one that was stopped meanwhile starts nothing.
                 current = await self._ledger.get(caller.id)
                 if current is None or current.status not in ("working", "waiting_user"):
+                    self._ask_dialogue_fork_max_requests.pop(child.id, None)
                     await self._ledger.transition(child.id, "cancelled", reason="its parent was stopped")
                     await self._discard_copy(copy)
                     await not_asked()
@@ -2065,6 +2066,7 @@ class MessagingMixin:
                 # ``submit`` as well (``_fail``, the way it is told of a
                 # question that fails later on), in the same words.
                 ended = await self._ledger.get(child.id)
+                self._ask_dialogue_fork_max_requests.pop(child.id, None)
                 await self._discard_copy(copy)
                 await not_asked()
                 why = ended.status_reason if ended is not None else ""
@@ -2072,6 +2074,8 @@ class MessagingMixin:
                     return refusals["no_place"].format(name=target.name)
                 return refusals["not_started"].format(name=target.name, reason=why)
             except BaseException:
+                for failed_child in filed:
+                    self._ask_dialogue_fork_max_requests.pop(failed_child.id, None)
                 if filed:
                     try:
                         # Ended the way any of its task agents ends: the one

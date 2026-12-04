@@ -3788,6 +3788,7 @@ class TaskAgentManager(
             self._clear_doing_state(commission.id)
         if commission.status in ENDED_STATUSES:
             self._side_said.pop(commission.id, None)
+            self._ask_dialogue_fork_max_requests.pop(commission.id, None)
             if commission.id not in self._sessions:
                 self._notes.pop(commission.id, None)
         if commission.status in ("done", "cancelled"):
