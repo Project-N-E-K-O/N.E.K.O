@@ -183,7 +183,7 @@ export class JellyPressController implements MotionSource {
     const amount = this.intensity * (this.reduced ? 0.65 : 1);
     let moving = false;
     for (const b of this.bodies.values()) {
-      if (!b.element.getClientRects().length) {
+      if (!b.element.getClientRects().length && !b.held) {
         // A lens hidden mid-release must not freeze in its dragged pose:
         // settle it to rest so it is clean whenever it reappears. A held
         // gesture keeps its state — the pointer is still down.

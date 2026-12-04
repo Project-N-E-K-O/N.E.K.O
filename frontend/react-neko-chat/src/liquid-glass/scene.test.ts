@@ -326,7 +326,7 @@ describe('theme image cache', () => {
     return FakeImage;
   }
 
-  function paintImage(src: string) {
+  function paintImage(src: string, onImageLoad?: () => void) {
     const gradient = { addColorStop: vi.fn() };
     const fillRect = vi.fn();
     const ctx = {
@@ -340,30 +340,40 @@ describe('theme image cache', () => {
       stroke: vi.fn(),
       fill: vi.fn(),
     } as unknown as CanvasRenderingContext2D;
-    paintThemeScene(sceneTheme({ image: src }))(ctx, { width: 100, height: 100, dpr: 1, scene: 'lens' });
+    paintThemeScene(sceneTheme({ image: src }), onImageLoad)(ctx, { width: 100, height: 100, dpr: 1, scene: 'lens' });
     return { fillRect };
   }
 
   it('bounds the cache to eight LRU entries', () => {
     const FakeImage = installImageStub();
-    for (let index = 0; index < 9; index += 1) {
+    for (let index = 0; index < 8; index += 1) {
       paintImage(`/lru-${index}.png`);
       FakeImage.instances[index].emitLoad();
     }
-    expect(FakeImage.instances).toHaveLength(9);
+    expect(FakeImage.instances).toHaveLength(8);
 
     paintImage('/lru-0.png');
-    expect(FakeImage.instances).toHaveLength(10);
+    expect(FakeImage.instances).toHaveLength(8); // refresh LRU recency
+    paintImage('/lru-8.png');
+    expect(FakeImage.instances).toHaveLength(9);
+    paintImage('/lru-0.png');
+    expect(FakeImage.instances).toHaveLength(9); // still cached under LRU
+    paintImage('/lru-1.png');
+    expect(FakeImage.instances).toHaveLength(10); // FIFO would have kept this
   });
 
   it('drops failed images so a later paint retries the URL', () => {
     const FakeImage = installImageStub();
-    const { fillRect } = paintImage('/retry-after-error.png');
+    const onImageLoad = vi.fn();
+    const { fillRect } = paintImage('/retry-after-error.png', onImageLoad);
     const paintsBeforeError = fillRect.mock.calls.length;
     FakeImage.instances[0].emitError();
     expect(fillRect).toHaveBeenCalledTimes(paintsBeforeError);
-    paintImage('/retry-after-error.png');
+    expect(onImageLoad).not.toHaveBeenCalled();
+    paintImage('/retry-after-error.png', onImageLoad);
     expect(FakeImage.instances).toHaveLength(2);
+    FakeImage.instances[1].emitLoad();
+    expect(onImageLoad).toHaveBeenCalledOnce();
   });
 });
 

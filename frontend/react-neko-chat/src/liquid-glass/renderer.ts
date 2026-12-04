@@ -1123,10 +1123,12 @@ export class GlassRenderer {
     if (!this.settings.opaque) {
       for (const g of this.geometry) {
         const pad = 36 * this.dpr;
-        const x = Math.max(0, g.clip.left, Math.floor(g.x - pad));
-        const y = Math.max(0, g.clip.bottom, Math.floor(g.y - pad));
-        const right = Math.min(this.width, g.clip.right, Math.ceil(g.x + g.w + pad));
-        const top = Math.min(this.height, g.clip.top, Math.ceil(g.y + g.h + pad));
+        // Round inward so an integer scissor never copies pixels outside a
+        // fractional ancestor clip. The sub-pixel loss is covered by the pad.
+        const x = Math.max(0, g.clip.left, Math.ceil(g.x - pad));
+        const y = Math.max(0, g.clip.bottom, Math.ceil(g.y - pad));
+        const right = Math.min(this.width, g.clip.right, Math.floor(g.x + g.w + pad));
+        const top = Math.min(this.height, g.clip.top, Math.floor(g.y + g.h + pad));
         const width = right - x;
         const height = top - y;
         if (width <= 0 || height <= 0) continue;

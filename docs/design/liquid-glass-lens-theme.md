@@ -78,7 +78,7 @@ store.set_active_package(digest, effects_enabled=True)
 Lens 风格的 WebGL2 渲染器位于 [`frontend/react-neko-chat/src/liquid-glass/`](https://github.com/Project-N-E-K-O/N.E.K.O/tree/main/frontend/react-neko-chat/src/liquid-glass)（6 个模块）：
 
 | 模块 | 作用 |
-| --- | --- | 
+| --- | --- |
 | `renderer.ts` | GlassRenderer：Lens GLSL（SDF 圆角盒、斯涅尔折射 1/1.45、厚度 18+57·refraction、RGB 分离色散、菲涅尔、双向光照、焦散、指针滑光、AA）+ 三通道 ping-pong 合成（场景 → 每片透镜局部重折射 → 屏幕） |
 | `scene.ts` | 把主题包变量（`--nts-chat-bg`/`--nts-chat-gradient`/`--nts-chat-bg-image` 及其布局字段）+ Lens 风格彩带画法（4 条贝塞尔彩带 + 发光）画成 2D 场景纹理；深浅模式各取一版调色板，并导出 WebGL 材质参数 |
 | `jelly-physics.ts` / `jelly.ts` | 弹性按压动效：气泡与输入框按下时 `uBend`/`uPressure` 联动透镜形变（`--jelly-matrix` 弹性矩阵） |

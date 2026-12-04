@@ -355,6 +355,9 @@ describe('jelly DOM press/release trajectory (spring evidence)', () => {
     jelly.unregister(el);
     delete el.dataset.nekoJelly;
     el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event); // stale listener must be gone
+    expect(el.dataset.held).toBeUndefined();
+    expect(el.style.getPropertyValue('--glass-selection')).toBe('');
+    expect(driver.pending).toBe(0);
     for (let i = 0; i < 30; i++) driver.step();
     expect(parseMatrix(el)[4]).toBe(0); // no new gesture — matrix never left identity
     expect(parseMatrix(el)[0]).toBe(1);
