@@ -504,9 +504,10 @@ def _source_pip_fallback(task: _Task, exc: ToolRuntimeError) -> dict | None:
     """
     if exc.code in ("canceled", "timeout") or read_tool_runtime_status().packaged:
         return None
+    # Whether or not pip can stand in: the page then shows what is left.
+    _note_source_uv(available=False)
     if importlib.util.find_spec("pip") is None:
         return None
-    _note_source_uv(available=False)
     # vendor_sync picks the installer: a uv on PATH too old for the layer, else pip.
     _log(task, f"[WARN] Could not prepare uv ({exc.code}: {exc.detail}); using this server's own installer")
     return {

@@ -57,11 +57,13 @@ def _check(tmp_path: Path, lock: str, **kwargs) -> checks.LockPackReport:
 def test_a_current_lock_of_pypi_wheels_passes(tmp_path):
     report = _check(tmp_path, _lock(
         _registry("pure", "pure-1.0-py3-none-any.whl"),
-        _registry("native", "native-1.0-cp311-cp311-win_amd64.whl",
-                  "native-1.0-cp311-cp311-macosx_11_0_arm64.whl",
-                  "native-1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"),
-        _registry("stable", "stable-1.0-cp39-abi3-win_amd64.whl", "stable-1.0-cp39-abi3-macosx_11_0_x86_64.whl",
-                  "stable-1.0-cp39-abi3-musllinux_1_2_x86_64.whl"),
+        _registry("native", "native-1.0-cp311-cp311-win_amd64.whl", "native-1.0-cp311-cp311-win_arm64.whl",
+                  "native-1.0-cp311-cp311-macosx_11_0_arm64.whl", "native-1.0-cp311-cp311-macosx_10_9_x86_64.whl",
+                  "native-1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+                  "native-1.0-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"),
+        _registry("stable", "stable-1.0-cp39-abi3-win_amd64.whl", "stable-1.0-cp39-abi3-win_arm64.whl",
+                  "stable-1.0-cp39-abi3-macosx_10_9_universal2.whl",
+                  "stable-1.0-cp39-abi3-musllinux_1_2_x86_64.whl", "stable-1.0-cp39-abi3-musllinux_1_2_aarch64.whl"),
     ))
     assert report.errors == [] and report.warnings == []
 
@@ -154,10 +156,23 @@ def test_another_index_blocks_packing_but_pypi_mirrors_do_not(tmp_path):
 
 
 def test_missing_platform_wheels_only_warn_and_name_the_platforms(tmp_path):
-    report = _check(tmp_path, _lock(_registry("winonly", "winonly-1.0-cp311-cp311-win_amd64.whl")))
+    report = _check(tmp_path, _lock(_registry(
+        "winonly", "winonly-1.0-cp311-cp311-win_amd64.whl", "winonly-1.0-cp311-cp311-win_arm64.whl")))
     assert report.errors == []
-    assert report.warnings == ["winonly 1.0 has no wheel for Python 3.11 on macOS, Linux: "
-                               "the plugin's dependencies will not install there."]
+    assert report.warnings == ["winonly 1.0 has no wheel for Python 3.11 on macOS x86_64, macOS arm64, "
+                               "Linux x86_64, Linux aarch64: the plugin's dependencies will not install there."]
+
+
+def test_each_machine_needs_its_own_wheel(tmp_path):
+    # An x86_64 wheel does not serve aarch64 users, who need the package as much.
+    lock = _lock(_registry("armdep", "armdep-1.0-cp311-cp311-manylinux_2_17_x86_64.whl"),
+                 root_deps='{ name = "armdep", marker = "sys_platform == \'linux\'" }')
+    assert _check(tmp_path, lock).warnings == [
+        "armdep 1.0 has no wheel for Python 3.11 on Linux aarch64: the plugin's dependencies will not install there."]
+    lock = _lock(_registry("armdep", "armdep-1.0-cp311-cp311-manylinux_2_17_x86_64.whl"),
+                 root_deps='{ name = "armdep", marker = "platform_machine == \'aarch64\'" }')
+    assert _check(tmp_path, lock).warnings == [
+        "armdep 1.0 has no wheel for Python 3.11 on Linux aarch64: the plugin's dependencies will not install there."]
 
 
 def test_wheels_for_other_pythons_only_warn(tmp_path):
@@ -166,13 +181,14 @@ def test_wheels_for_other_pythons_only_warn(tmp_path):
         "newer-1.0-cp312-cp312-manylinux_2_17_x86_64.whl",
     )))
     assert report.errors == []
-    assert report.warnings == ["newer 1.0 has no wheel for Python 3.11 on Windows, macOS, Linux: "
+    assert report.warnings == ["newer 1.0 has no wheel for Python 3.11 on Windows AMD64, Windows ARM64, "
+                               "macOS x86_64, macOS arm64, Linux x86_64, Linux aarch64: "
                                "the plugin's dependencies will not install there."]
 
 
 def test_a_package_needed_on_one_platform_only_is_checked_there_only(tmp_path):
     lock = _lock(
-        _registry("pywin32", "pywin32-1.0-cp311-cp311-win_amd64.whl"),
+        _registry("pywin32", "pywin32-1.0-cp311-cp311-win_amd64.whl", "pywin32-1.0-cp311-cp311-win_arm64.whl"),
         root_deps='{ name = "pywin32", marker = "sys_platform == \'win32\'" }',
     )
     report = _check(tmp_path, lock)

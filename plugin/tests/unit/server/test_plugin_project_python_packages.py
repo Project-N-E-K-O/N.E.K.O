@@ -560,6 +560,33 @@ def test_a_source_run_without_uv_shows_the_uv_it_will_download(record, monkeypat
     assert environment["installer"] == "uv" and environment["can_sync"] is True
 
 
+@pytest.mark.parametrize("code", ["canceled", "timeout"])
+def test_a_canceled_preparation_changes_no_installer_shown(record, monkeypatch, code):
+    monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: tool_runtime.RuntimeStatus(
+        "source", False, "0.13.6", python=sys.executable, uv=None))
+    monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(packages, "prepare_tool_runtime", _failing_prepare(code))
+    task = packages._Task("stopped", record.project_id, "sync", record.source_dir, "package_demo", {})
+    with pytest.raises(tool_runtime.ToolRuntimeError):
+        packages._installer_options(task)
+    assert packages.read_packages(record.project_id)["environment"]["installer"] == "uv"
+
+
+def test_a_failed_download_without_pip_shows_no_installer(record, monkeypatch):
+    # Straight from a fresh start: no earlier pip fallback set anything.
+    monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: tool_runtime.RuntimeStatus(
+        "source", False, "0.13.6", python=sys.executable, uv=None))
+    monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(packages, "prepare_tool_runtime", _failing_prepare("download_failed"))
+    assert packages.read_packages(record.project_id)["environment"]["installer"] == "uv"
+    task = packages._Task("offline", record.project_id, "sync", record.source_dir, "package_demo", {})
+    with pytest.raises(tool_runtime.ToolRuntimeError):
+        packages._installer_options(task)
+    environment = packages.read_packages(record.project_id)["environment"]
+    assert environment["installer"] is None and environment["reason"] == "installer_missing"
+    assert environment["can_sync"] is False
+
+
 def test_the_installer_shown_follows_the_offline_pip_fallback(record, monkeypatch):
     no_uv = tool_runtime.RuntimeStatus("source", False, "0.13.6", python=sys.executable, uv=None)
     monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: no_uv)

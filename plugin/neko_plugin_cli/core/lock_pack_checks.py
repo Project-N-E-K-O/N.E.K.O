@@ -44,13 +44,23 @@ _PLATFORMS: tuple[tuple[str, dict[str, str]], ...] = (
     ("macOS", {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix"}),
     ("Linux", {"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix"}),
 )
-# The machines of each family a user may run N.E.K.O on: a dependency is
-# needed on a family when its marker holds for any of them, never decided by
-# the machine this build happens to run on.
+# The machines of each family N.E.K.O runs on (platform_machine as each
+# reports it): a dependency is checked for every machine its marker holds on,
+# never decided by the machine this build happens to run on, and needs a
+# wheel for each of them.
 _MACHINES = {
-    "Windows": ("AMD64", "ARM64", "x86"),
+    "Windows": ("AMD64", "ARM64"),
     "macOS": ("x86_64", "arm64"),
     "Linux": ("x86_64", "aarch64"),
+}
+# Wheel platform tag endings that install on each machine.
+_MACHINE_TAGS = {
+    ("Windows", "AMD64"): ("win_amd64",),
+    ("Windows", "ARM64"): ("win_arm64",),
+    ("macOS", "x86_64"): ("_x86_64", "_intel", "_universal", "_universal2"),
+    ("macOS", "arm64"): ("_arm64", "_universal2"),
+    ("Linux", "x86_64"): ("_x86_64",),
+    ("Linux", "aarch64"): ("_aarch64",),
 }
 _PYPI_INDEXES = frozenset(base.rstrip("/") for _route, base in PYPI_INDEX_ROUTES)
 _OUTPUT_LIMIT = 800
@@ -221,20 +231,19 @@ def _check_packages(lock: Mapping[str, object], version: tuple[int, int, int], r
             blocked.add((name, package_version))
     packages = _packages(lock)
     needed = {
-        family: set().union(*(
-            _needed_on(packages, {**environment, "platform_machine": machine}, version)
-            for machine in _MACHINES[family]
-        ))
+        (family, machine): _needed_on(packages, {**environment, "platform_machine": machine}, version)
         for family, environment in _PLATFORMS
+        for machine in _MACHINES[family]
     }
     for key, package in packages.items():
         name, package_version = key
         if canonicalize_name(name) in HOST_PROVIDED_REQUIREMENT_NAMES or _is_project(package) or key in blocked:
             continue
         label = f"{name} {package_version}".strip()
-        families = [family for family, _environment in _PLATFORMS if key in needed[family]]
-        if not families:
+        targets = [target for target, reached in needed.items() if key in reached]
+        if not targets:
             continue  # not installed anywhere N.E.K.O runs
+        families = list(dict.fromkeys(family for family, _machine in targets))
         wheels = [_wheel_name(wheel) for wheel in package.get("wheels") or [] if isinstance(wheel, dict)]
         wheels = [wheel for wheel in wheels if wheel]
         if not wheels:
@@ -244,7 +253,10 @@ def _check_packages(lock: Mapping[str, object], version: tuple[int, int, int], r
                 "Pick a version that publishes wheels."
             )
             continue
-        missing = [family for family in families if not any(_wheel_fits(wheel, family, version) for wheel in wheels)]
+        missing = [
+            f"{family} {machine}" for family, machine in targets
+            if not any(_wheel_fits(wheel, (family, machine), version) for wheel in wheels)
+        ]
         if missing:
             report.warnings.append(
                 f"{label} has no wheel for Python {python} on {', '.join(missing)}: the plugin's "
@@ -356,15 +368,15 @@ def _wheel_name(wheel: Mapping[str, object]) -> str | None:
     return location.rsplit("/", 1)[-1].split("#", 1)[0]
 
 
-def _wheel_fits(filename: str, family: str, version: tuple[int, int, int]) -> bool:
-    """Whether a wheel installs on CPython ``version`` on some machine of ``family``."""
+def _wheel_fits(filename: str, target: tuple[str, str], version: tuple[int, int, int]) -> bool:
+    """Whether a wheel installs on CPython ``version`` on ``target`` (family, machine)."""
     try:
         _name, _version, _build, tags = parse_wheel_filename(filename)
     except InvalidWheelFilename:
         return False
     major, minor = version[0], version[1]
     for tag in tags:
-        if not _platform_fits(tag.platform, family):
+        if not _platform_fits(tag.platform, target):
             continue
         interpreter, abi = tag.interpreter, tag.abi
         if abi == "none" and interpreter.startswith(f"py{major}"):
@@ -383,11 +395,9 @@ def _wheel_fits(filename: str, family: str, version: tuple[int, int, int]) -> bo
     return False
 
 
-def _platform_fits(platform: str, family: str) -> bool:
+def _platform_fits(platform: str, target: tuple[str, str]) -> bool:
     if platform == "any":
         return True
-    if family == "Windows":
-        return platform.startswith("win")
-    if family == "macOS":
-        return platform.startswith("macosx")
-    return platform.startswith(("manylinux", "musllinux", "linux"))
+    family = target[0]
+    prefixes = {"Windows": ("win",), "macOS": ("macosx",), "Linux": ("manylinux", "musllinux", "linux")}[family]
+    return platform.startswith(prefixes) and platform.endswith(_MACHINE_TAGS[target])
