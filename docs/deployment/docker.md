@@ -6,7 +6,7 @@ and loopback debugging proxies remain compatible. Remote replies omit Linux path
 The default platform relay needs no per-Docker-domain registration. Auth relay and Electron
 companion releases must ship before #3289 is ready; real Linux + Windows acceptance needs community testing.
 See [contract and tests](/design/security/community-remote-access).
-Get the key: docker compose exec --user neko -w /app neko-main uv run python -m utils.instance_access
+Get the key: docker compose exec --user neko -w /app neko-main uv run --no-sync python -m utils.instance_access
 When NEKO_INSTANCE_PUBLIC_ORIGIN uses HTTPS, the external gateway must close port 80 or redirect it to HTTPS; never forward plaintext requests with that Host. Keep the private HTTP upstream isolated. Host matching itself does not prove TLS.
 Plain HTTP (for example `http://<NAS-IP>:48911`, `DISABLE_SSL=1`, or an SSH tunnel) is allowed by default because many self-hosted setups cannot obtain a certificate. The pairing page then warns that the key and session travel unencrypted, and the session cookie is issued without the Secure flag under a separate name. Prefer HTTPS/WSS when you can; external TLS gateways may set NEKO_INSTANCE_PUBLIC_ORIGIN. Set `NEKO_REQUIRE_HTTPS=1` to refuse plaintext remote pairing and credentials. Browsers only allow microphone access on HTTPS or `localhost`, so voice input is unavailable on `http://<IP>`; text chat still works.
 Leave NEKO_COMMUNITY_WEB_REDIRECT_URI empty for the default relay.
@@ -135,6 +135,9 @@ uv run python scripts/prepare_speaker_model.py
 docker build -f docker/Dockerfile -t neko-local:standard .
 docker build -f docker/Dockerfile.full -t neko-local:full .
 ```
+
+Both Dockerfiles need BuildKit (the default builder since Docker 23, or
+`docker buildx build`): the frontend stage uses `FROM --platform=$BUILDPLATFORM`.
 
 The preparation step downloads and verifies the pinned CAM++ weight on the
 native host. Both Dockerfiles intentionally re-verify it with `--offline`; this

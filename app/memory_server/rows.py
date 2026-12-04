@@ -29,7 +29,12 @@ No module state, no imports from sibling submodules. Precedent:
 import json
 from datetime import datetime
 
-from memory.message_sources import is_theater_memory_message
+from memory.message_sources import (
+    is_game_archive_tail_message,
+    is_theater_memory_message,
+    message_line_context,
+    message_playing_game,
+)
 
 
 def _coerce_db_ts(ts) -> datetime | None:
@@ -86,6 +91,7 @@ def _extract_user_messages_with_ts_from_rows(rows: list) -> list[tuple[str, date
             if (
                 isinstance(msg, dict)
                 and not is_theater_memory_message(msg)
+                and not is_game_archive_tail_message(msg)
                 and msg.get('type') == 'human'
             ):
                 content = msg.get('data', {}).get('content', '')
@@ -115,6 +121,7 @@ def _extract_user_messages_from_rows(rows: list) -> list[str]:
             if (
                 isinstance(msg, dict)
                 and not is_theater_memory_message(msg)
+                and not is_game_archive_tail_message(msg)
                 and msg.get('type') == 'human'
             ):
                 content = msg.get('data', {}).get('content', '')
@@ -217,6 +224,10 @@ def _iter_role_tagged_rows(rows: list, *, visible_replies_only: bool = False):
             # verbatim user-confirmed visit_facts; periodic extraction must not extract unpreviewed facts from diary bodies
             if _is_keyed_diary(msg):
                 continue
+            # Lines replayed from a finished mini game: the round is kept as a
+            # shared-experience card, and what was said inside it is the game.
+            if is_game_archive_tail_message(msg):
+                continue
             msg_type = msg.get('type')
             if msg_type not in ('human', 'ai'):
                 continue
@@ -247,6 +258,17 @@ def _iter_role_tagged_rows(rows: list, *, visible_replies_only: bool = False):
             from memory.long_term_sync import original_message_source
             identity, millis = original_message_source(msg, session_id, ts_raw)
             source = {'memory_source_id': identity, **({'memory_source_created_at': millis} if millis is not None else {})}
+            # Said while the screen was shared, or a reply relaying a system
+            # push: the fact prompt marks the line instead of dropping it.
+            context = message_line_context(msg, msg_type)
+            if context:
+                source['memory_line_context'] = context
+            playing_game = message_playing_game(msg, msg_type)
+            if playing_game is not None:
+                source['memory_playing_game'] = {
+                    'canonical': playing_game[0],
+                    'alias': playing_game[1],
+                }
         except (json.JSONDecodeError, TypeError):
             continue
         yield ts_raw, msg_type, text, source

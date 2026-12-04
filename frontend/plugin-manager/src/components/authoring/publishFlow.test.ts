@@ -21,6 +21,7 @@ function status(
     remote?: Partial<NonNullable<PublishStatus['remote']>> | null
     actions?: PublishStatus['actions']
     workspace?: PublishStatus['workspace']
+    plugin_dir_argument?: string | null
   } = {}
 ): PublishStatus {
   return {
@@ -37,6 +38,9 @@ function status(
       head: HEAD,
       detached: false,
       head_pushed: true,
+      push_command: null,
+      branch_argument: 'main',
+      upstream_argument: 'origin/main',
       worktree_clean: true,
       dirty_paths: [],
       tag_exists: false,
@@ -56,6 +60,7 @@ function status(
             tag: 'missing',
             ...overrides.remote,
           },
+    plugin_dir_argument: overrides.plugin_dir_argument === undefined ? '/work/hello_world' : overrides.plugin_dir_argument,
     workspace: overrides.workspace ?? null,
   }
 }
@@ -180,7 +185,7 @@ describe('publishFlow', () => {
     ['already_published', 'done', { key: 'marketVersionListed' }],
     ['pending_review', 'waiting', { key: 'marketVersionPendingReview', params: { candidate: 12 } }],
     ['rejected', 'todo', { key: 'marketVersionRejected', params: { candidate: 12 } }],
-    ['superseded', 'waiting', { key: 'marketVersionSuperseded' }],
+    ['superseded', 'failed', { key: 'marketVersionSuperseded' }],
   ] as const)('shows the Market answer %s', (marketStatus, state, detail) => {
     const flow = flowOf({
       status: status({ remote: published }),
@@ -193,7 +198,7 @@ describe('publishFlow', () => {
   it.each([
     ['verifying', 'waiting', { key: 'marketVersionVerifying' }],
     ['accepted', 'waiting', { key: 'marketVersionVerifying' }],
-    ['platform_attention', 'waiting', { key: 'marketVersionPlatformAttention' }],
+    ['platform_attention', 'failed', { key: 'marketVersionPlatformAttention' }],
     ['rejected', 'todo', { key: 'marketVersionRejectedReceipt' }],
     ['pending_review', 'waiting', { key: 'marketVersionAwaitingReview' }],
   ] as const)('shows the Market receipt status %s', (marketStatus, state, detail) => {
@@ -322,13 +327,23 @@ describe('publishFlow', () => {
 
   it('reports local git problems first and withholds the submission commit', () => {
     const flow = flowOf({
-      status: status({ repository: { head_pushed: false } }),
+      status: status({ repository: { head_pushed: false, push_command: 'git push origin HEAD' } }),
       submission: approved(),
       task: null,
     })
     expect(flow.currentStepId).toBe('repository')
-    expect(step(flow, 'repository').detail).toEqual({ key: 'publishRepoUnpushed' })
+    expect(step(flow, 'repository').detail).toEqual({
+      key: 'publishRepoUnpushed',
+      params: { command: 'git push origin HEAD' },
+    })
     expect(flow.pushedHead).toBeNull()
+  })
+
+  it('offers no command when the origin branch name cannot be quoted', () => {
+    // The server sends no command rather than a placeholder with the raw name.
+    const repository = { upstream: 'origin/a%PATH%&calc&', head_pushed: false, push_command: null }
+    const flow = flowOf({ status: status({ repository }), submission: approved(), task: null })
+    expect(step(flow, 'repository').detail).toEqual({ key: 'publishRepoUpstreamUnsafe' })
   })
 
   it('passes the full pushed HEAD to the submission', () => {
@@ -421,7 +436,10 @@ describe('publishFlow action blockers', () => {
 
   it('puts every local git problem the server gate refuses first, as hard', () => {
     const flow = flowOf({
-      status: status({ repository: { head_pushed: false }, remote: { verify: 'failure' } }),
+      status: status({
+        repository: { head_pushed: false, push_command: 'git push origin HEAD' },
+        remote: { verify: 'failure' },
+      }),
       submission: submission(),
       task: null,
     })
@@ -483,7 +501,14 @@ describe('publishFlow step 0 (toolchain)', () => {
     git: { installed: true, version: '2.55.0', user_name: 'Dev', user_email: 'dev@example.com' },
     uv: { installed: true, version: '0.12.18' },
     gh: { installed: true, version: '2.101.0', authenticated: true, login: 'octocat' },
-    source_checkout: true,
+    tool_environment: 'source',
+    tool_environment_error: null,
+    tool_environment_error_code: null,
+    tool_progress: null,
+    tools: {
+      state: 'source', packaged: false, uv_version: '0.13.6', python: '/usr/bin/python3', uv: '/usr/bin/uv',
+      progress: null, error_code: null, error_detail: null,
+    },
   })
   const tool = (flow: ReturnType<typeof publishFlow>, id: string) =>
     flow.toolchain.tools.find((item) => item.id === id)!
@@ -511,7 +536,7 @@ describe('publishFlow step 0 (toolchain)', () => {
       status: status(),
       submission: approved(),
       task: null,
-      toolchain: { ...ready(), source_checkout: false },
+      toolchain: { ...ready(), tool_environment: 'ready' },
     })
     expect(flow.toolchain.tools.map((item) => item.id)).toEqual([
       'git', 'gitIdentity', 'uv', 'gh', 'githubAccount',
@@ -519,6 +544,58 @@ describe('publishFlow step 0 (toolchain)', () => {
     expect(flow.toolchain.state).toBe('done')
     expect(flow.currentStepId).toBe('release')
     expect(flow.blockers.github).toEqual([])
+  })
+
+  it.each([
+    ['preparing', 'toolEnvironmentPreparing'],
+    ['missing', 'toolEnvironmentMissing'],
+    ['unavailable', 'toolEnvironmentUnavailable'],
+  ] as const)('hard-blocks every publish mode while the tool environment is %s', (environment, key) => {
+    const flow = flowOf({
+      status: status(),
+      submission: approved(),
+      task: null,
+      toolchain: { ...ready(), tool_environment: environment },
+    })
+    for (const blockers of [flow.blockers.github, flow.blockers.github_and_market, flow.blockers.market_notify]) {
+      expect(blockers).toContainEqual({ severity: 'hard', step: 'toolchain', reason: { key } })
+    }
+    // The step bar sends the user to the tools page instead of a later step.
+    expect(flow.toolchain.state).toBe('todo')
+    expect(flow.currentStepId).toBe('toolchain')
+  })
+
+  it('hard-blocks with the stored error when the tool environment failed', () => {
+    const flow = flowOf({
+      status: status(),
+      submission: approved(),
+      task: null,
+      toolchain: { ...ready(), tool_environment: 'failed', tool_environment_error: 'uv not found' },
+    })
+    expect(flow.blockers.github).toContainEqual({
+      severity: 'hard',
+      step: 'toolchain',
+      reason: { key: 'toolEnvironmentFailed', params: { error: 'uv not found' } },
+    })
+  })
+
+  it('hard-blocks with the localized reason when the failure has a known code', () => {
+    const flow = flowOf({
+      status: status(),
+      submission: approved(),
+      task: null,
+      toolchain: {
+        ...ready(),
+        tool_environment: 'failed',
+        tool_environment_error: 'GET https://pypi.org/... timed out',
+        tool_environment_error_code: 'download_failed',
+      },
+    })
+    expect(flow.blockers.github).toContainEqual({
+      severity: 'hard',
+      step: 'toolchain',
+      reason: { key: 'toolErrorDownloadFailed' },
+    })
   })
 
   it('becomes the current page and a hard blocker when a required tool is missing', () => {

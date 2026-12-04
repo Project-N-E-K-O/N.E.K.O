@@ -36,19 +36,35 @@ jobs:
       github.event.action == 'synchronize' &&
       contains(github.event.pull_request.labels.*.name, 'claude-converged')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Swap claude-converged back to claude-review
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-        run: gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review
+        # Same retry as require-codex's revert: nothing else swaps the label
+        # back if this fails, so the PR would stay converged on an unreviewed head.
+        # Worst case 3 x (30 s + 5 s) = 105 s, within the 5 min job limit.
+        run: |
+          for _ in 1 2 3; do
+            if timeout 30 gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Could not swap claude-converged back to claude-review after 3 attempts."
+          exit 1
 
   require-codex:
     if: >-
       github.event.action == 'labeled' &&
       github.event.label.name == 'claude-converged'
     runs-on: ubuntu-latest
+    # Worst case: 3 fetches x 3 attempts x (45 s + 5 s) = 450 s, plus 3 revert
+    # attempts x (30 s + 5 s) = 105 s, i.e. 555 s, so the fail-closed revert
+    # still runs before the job is killed.
+    timeout-minutes: 10
     steps:
       - name: Revert claude-converged unless Codex reviewed the head
         env:
@@ -58,16 +74,26 @@ jobs:
           CODEX: chatgpt-codex-connector[bot]
         run: |
           set -euo pipefail
+          # The revert is the fail-closed path, so it retries too.
           revert() {
-            gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review
+            for _ in 1 2 3; do
+              if timeout 30 gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review; then
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::error::Could not revert claude-converged after 3 attempts."
+            return 1
           }
-          # Retry transient API failures. If GitHub still cannot be read, fail
+          # Retry transient API failures; each attempt is capped at 45 s so a hung
+          # request counts as a failure instead of running into the job timeout
+          # before revert can run. If GitHub still cannot be read, fail
           # closed: revert the label (a PR must never stay converged unverified)
           # and fail the job so the error is visible instead of silent.
           fetch() {
             local out
             for _ in 1 2 3; do
-              if out=$("$@"); then
+              if out=$(timeout 45 "$@"); then
                 printf '%s\n' "$out"
                 return 0
               fi
@@ -75,18 +101,43 @@ jobs:
             done
             return 1
           }
+          # Codex comment filter, one output line per piece of evidence:
+          #   - Receipts: walk the body line by line. Each Codex heading line
+          #     ("Codex Review: …", "### 💡 Codex Review",
+          #     "### 🛡️ Codex Security Review", "## Codex Review Summary")
+          #     starts a section; a "Reviewed commit:" line counts only inside
+          #     a code-review section, so a security section's commit can never
+          #     be credited to a code review in the same comment.
+          #   - Review state: parse the whole JSON up to the closing "-->".
+          #     If it does not parse, print a marker line instead of dropping
+          #     it silently.
+          codex_filter='
+            .[] | select(.user.login == env.CODEX) | (.body // "")
+            | ( reduce (split("\n")[]) as $l ({sec: null, out: []};
+                  (if ($l | test("^\\s*(#+\\s*\\S*\\s*)?Codex (Security )?Review\\b"))
+                   then .sec = (if ($l | test("^\\s*(Codex Review:|#+\\s*\\S*\\s*Codex Review\\s*$)"))
+                                then "code" else "other" end)
+                   else . end)
+                  | if .sec == "code"
+                    then .out += [$l | capture("Reviewed commit:[*` ]*(?<s>[0-9a-f]{7,40})") | .s]
+                    else . end)
+                | .out[] ),
+              ( capture("codex-review-state:v1 (?<j>\\{.*\\})\\s*-->") | .j
+                | (try fromjson catch null)
+                | if . == null then "STATE_PARSE_ERROR"
+                  else (.code_review // {} | select(.status == "completed") | .commit_sha // empty)
+                  end )'
           if ! head=$(fetch gh api "repos/$REPO/pulls/$PR" --jq .head.sha) ||
              ! reviews=$(fetch gh api "repos/$REPO/pulls/$PR/reviews" --paginate \
                  --jq '.[] | select(.user.login == env.CODEX) | .commit_id') ||
              ! comments=$(fetch gh api "repos/$REPO/issues/$PR/comments" --paginate \
-                 --jq '.[] | select(.user.login == env.CODEX) | .body
-                       | ((select(test("(?m)^\\s*(Codex Review:|#+\\s*\\S*\\s*Codex Review\\s*$)"))
-                           | capture("Reviewed commit:[*` ]*(?<s>[0-9a-f]{7,40})") | .s) // empty),
-                         ((capture("codex-review-state:v1 (?<j>\\{.*?\\}\\})") | .j | fromjson
-                           | .code_review | select(.status == "completed") | .commit_sha) // empty)'); then
+                 --jq "$codex_filter"); then
             echo "::error::Could not read the PR or its Codex reviews; reverting claude-converged to be safe."
             revert
             exit 1
+          fi
+          if grep -qx STATE_PARSE_ERROR <<<"$comments"; then
+            echo "::warning::A Codex review-state comment could not be parsed; it was not counted as evidence."
           fi
           shas=$(printf '%s\n%s\n' "$reviews" "$comments" | grep -E '^[0-9a-f]{7,40}$' || true)
           for sha in $shas; do

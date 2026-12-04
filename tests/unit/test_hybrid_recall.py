@@ -1008,6 +1008,7 @@ class TestArchiveLoadShedsVectors(_ArchiveTmpCase):
             "created_at": "2026-07-01T12:00:00",
             "event_start_at": "2026-07-01T12:00:00", "event_end_at": None,
             "subject_kind": None, "subject_id": None, "scope": None,
+            "event_when_raw": {"offset": 0, "unit": "day"},
             # nothing on the recall path reads any of these
             "embedding": "AAAAAAAAAAA=",
             "embedding_text_sha256": "a" * 64,
@@ -1015,7 +1016,6 @@ class TestArchiveLoadShedsVectors(_ArchiveTmpCase):
             "importance": 3, "hash": "b" * 32, "schema_version": 2,
             "absorbed": True, "signal_processed": True, "tags": [],
             "source": "user_observation", "speaker_id": None,
-            "event_when_raw": {"offset": 0, "unit": "day"},
         }])
         rows = await _aload_archive_facts(self._store(), "testcat")
         self.assertEqual(len(rows), 1)
@@ -1026,6 +1026,8 @@ class TestArchiveLoadShedsVectors(_ArchiveTmpCase):
         self.assertEqual(row["id"], "fa_1")
         self.assertEqual(row["entity"], "master")
         self.assertEqual(row["created_at"], "2026-07-01T12:00:00")
+        # The passive context reads it to tell a dated status fact from one about the person.
+        self.assertEqual(row["event_when_raw"], {"offset": 0, "unit": "day"})
 
         # Everything else is gone — including the embedding fingerprints. The
         # projected row is a recall candidate, not a persistence record; the
@@ -1035,7 +1037,7 @@ class TestArchiveLoadShedsVectors(_ArchiveTmpCase):
         for dropped in (
             "embedding", "embedding_text_sha256", "embedding_model_id",
             "importance", "hash", "schema_version", "absorbed",
-            "signal_processed", "tags", "source", "event_when_raw",
+            "signal_processed", "tags", "source", "speaker_id",
         ):
             self.assertNotIn(dropped, row)
 
@@ -1832,6 +1834,44 @@ class TestVectorDecodeCache(unittest.IsolatedAsyncioTestCase):
             [(d["id"], round(s, 6)) for d, s in cold],
             [(d["id"], round(s, 6)) for d, s in warm],
         )
+
+
+# ── emb_svc log label ────────────────────────────────────────────────
+
+
+def _service_in_state(state):
+    from memory.embeddings import EmbeddingService
+    svc = EmbeddingService(model_dir="", enabled=False, ram_gb=0.0, has_vnni=False)
+    svc._state = state
+    return svc
+
+
+def test_embedding_service_state_splits_init_and_loading():
+    from memory import hybrid_recall as hr
+    from memory.embeddings import EmbeddingState
+
+    for state, label in (
+        (EmbeddingState.INIT, "not_ready:init"),
+        (EmbeddingState.LOADING, "not_ready:loading"),
+        (EmbeddingState.READY, "ready"),
+    ):
+        svc = _service_in_state(state)
+        with patch("memory.embeddings.get_embedding_service", return_value=svc):
+            assert hr._embedding_service_state() == label
+
+
+def test_embedding_service_state_disabled_and_errors():
+    from memory import hybrid_recall as hr
+
+    disabled = MagicMock()
+    disabled.is_available.return_value = False
+    disabled.is_disabled.return_value = True
+    disabled.disable_reason.return_value = "user_disabled_via_config"
+    with patch("memory.embeddings.get_embedding_service", return_value=disabled):
+        assert hr._embedding_service_state() == "disabled:user_disabled_via_config"
+
+    with patch("memory.embeddings.get_embedding_service", side_effect=RuntimeError("x")):
+        assert hr._embedding_service_state() == "unknown(RuntimeError)"
 
 
 if __name__ == "__main__":

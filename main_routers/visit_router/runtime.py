@@ -1829,6 +1829,8 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
             return
         await self.push(
             "started",
+            peer_name=self.peer.ui_display if self.peer is not None else None,
+            peer_short_id=self.peer.short_id if self.peer is not None else None,
             peer_crop=self.room.peer_crop if self.side == "host" and self.room else None,
             cat_scene=VISIT_CAT_SCENE_VERSION if self.cat_scene_active else None,
             self_cat_asset=self.cat_asset if self.cat_scene_active else None,
@@ -1892,7 +1894,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
             return
         from config.prompts.prompts_visit import build_visit_instructions, get_family_neutral_term
         from main_logic.visit.room import VisitRoom
-        from main_logic.visit.sanitize import neutralize_display_name
+        from main_logic.visit.sanitize import sanitize_display_name
         from main_logic.visit.subjects import derive_short_code, resolve_visit_recall_subjects
         from main_routers.visit_router.local_context import (
             prompt_lang,
@@ -1912,10 +1914,9 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
         self.family_names = tuple(getattr(ctx, "family_names", ()) or ())
         self.char_names = tuple(getattr(ctx, "char_names", ()) or ())
         protected = protected_live_display_names(self.lang, self.family_names)
-        peer.display = neutralize_display_name(
-            peer.raw_display, protected_names=protected,
-            generic_label=self.speaker_label("peer_cat"), short_code=derive_short_code(peer.uid),
-        )
+        ui_display = sanitize_display_name(peer.raw_display, protected_names=protected) or ""
+        peer.ui_display = ui_display
+        peer.display = ui_display or f"{self.speaker_label('peer_cat')} {derive_short_code(peer.uid)}".strip()
         memory_protected = protected_display_names(self.lang, self.family_names, self.char_names)
         subjects = resolve_visit_recall_subjects({
             "own_uid": creds.visit_uid, "peer_uid": peer.uid, "peer_char_tag": peer.char_tag,
@@ -2051,7 +2052,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
         try:
             await PeerRoster(self.config_dir, own_uid=creds.visit_uid).upsert(
                 peer.uid, self.lanlan_name, pair_id=pair_id, peer_char_id=peer_char_id,
-                char_tag=peer.char_tag, display_name=peer.display, now=self.wall(),
+                char_tag=peer.char_tag, display_name=peer.ui_display, now=self.wall(),
                 visit_id=self.visit_id,
             )
         except Exception as exc:  # noqa: BLE001 - Rosters are auxiliary; failures cannot affect opened transcripts.
@@ -2439,22 +2440,22 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
         except Exception as exc:  # noqa: BLE001 - Every finalization step is best effort; always deregister at the end.
             logger.error("visit %s: exit flow failed: %r", self.visit_id[:6], exc)
         finally:
-            if self._shutdown_started:
-                # Shutdown cancelled finalization: shutdown() handles files/takeover/deregistration in file-first order;
-                # never run concurrent teardown closing/deregistering before archival.
-                return
-            if not self._files_done:
-                # Prior steps failed: transcript/spool closure remains mandatory; shutdown handles its own path.
-                try:
-                    await self._finish_files(reason)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("visit %s: files not finalized: %r", self.visit_id[:6], exc)
-            if not self._handback_started:
-                # Intermediate failure/cancellation stops waiting for unqueued segments but still returns callbacks, neither dropping nor withholding forever.
-                if self.handoff is not None:
-                    self.handoff.abandon()
-                self._start_handback()
-            await self._teardown()
+            # Shutdown cancelled finalization: shutdown() handles files/takeover/deregistration in file-first order;
+            # never run concurrent teardown closing/deregistering before archival. Skip via a guard, not ``return``:
+            # returning from ``finally`` would swallow the in-flight CancelledError/BaseException (issue #3792).
+            if not self._shutdown_started:
+                if not self._files_done:
+                    # Prior steps failed: transcript/spool closure remains mandatory; shutdown handles its own path.
+                    try:
+                        await self._finish_files(reason)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.error("visit %s: files not finalized: %r", self.visit_id[:6], exc)
+                if not self._handback_started:
+                    # Intermediate failure/cancellation stops waiting for unqueued segments but still returns callbacks, neither dropping nor withholding forever.
+                    if self.handoff is not None:
+                        self.handoff.abandon()
+                    self._start_handback()
+                await self._teardown()
 
     def _start_handback(self) -> None:
         self._handback_started = True
@@ -3278,7 +3279,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
             "tier": creds.tier if creds else None,
             "crop": self.crop,
             "peer": None if peer is None else {
-                "cat_name": peer.display, "short_id": peer.short_id, "human_label": None,
+                "cat_name": peer.ui_display, "short_id": peer.short_id, "human_label": None,
                 "lang": peer.lang, "hidden": bool(self.room.peer_hidden) if self.room else False,
             },
             # Page reloads (before the transport page rejoins the room) also count as reconnecting: no page can send or receive frames then.

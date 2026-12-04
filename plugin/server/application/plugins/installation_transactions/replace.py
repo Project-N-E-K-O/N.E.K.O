@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -74,6 +75,23 @@ def _revoke_hot_reload_recovery(plugin_id: str) -> None:
     from plugin.server.application.plugins.lifecycle_service import revoke_hot_reload_recovery
 
     revoke_hot_reload_recovery(plugin_id)
+
+
+def _snapshot_permissions(plugin_id: str):
+    from plugin.server.application.plugins.permission_service import (
+        PermissionSnapshot,
+        snapshot_permissions,
+    )
+
+    if not plugin_id:
+        return PermissionSnapshot("unusable")
+    return snapshot_permissions(plugin_id)
+
+
+def _drop_grants(plugin_id: str) -> bool:
+    from plugin.server.application.plugins.permission_service import forget_plugin_grants
+
+    return forget_plugin_grants((plugin_id,))
 
 
 async def _start_plugin(plugin_id: str) -> None:
@@ -342,6 +360,55 @@ def _validate_replacement_targets(
         )
 
 
+def _needs_lock_dependencies(target_dir: Path) -> bool:
+    """Whether the new install waits for its uv.lock dependencies to be confirmed.
+
+    Then a running plugin is not restarted: the start would refuse with
+    PLUGIN_PYTHON_DEPENDENCIES_PENDING and roll a valid upgrade back before
+    the user could install them. The new version stays installed and
+    stopped; starting it offers the install.
+    """
+    from plugin.server.application.plugin_lock_dependencies import dependencies_pending
+
+    return dependencies_pending(target_dir)
+
+
+def _carry_over_locked_vendor(backup_dir: Path, target_dir: Path) -> None:
+    """Keep the dependencies the host installed from uv.lock when the lock did not change.
+
+    Only when the new package ships no vendor/ but a uv.lock with the same
+    digest as the one recorded in the old vendor/'s marker: a vendor/ the old
+    package shipped or a user copied in has no marker and is never carried
+    over. Copied, not moved, so a rollback still finds the backup complete.
+    A failed copy leaves the new install without vendor/: the plugin then
+    asks for its dependencies again, as after a lock change.
+    """
+    import secrets
+
+    from plugin.neko_plugin_cli.core.uv_lock_install import VENDOR_DIR_NAME, vendor_matches_lock
+    from plugin.utils.source_paths import VENDOR_SYNC_STAGING_PREFIX
+
+    if not vendor_matches_lock(backup_dir, target_dir):
+        return
+    destination = target_dir / VENDOR_DIR_NAME
+    # Copied beside vendor/ and renamed into place: a copy that fails halfway
+    # (and a cleanup that fails too) never sits at vendor/, where it would
+    # read as a shipped vendor/ and block installing from the lock.
+    staging = target_dir / f"{VENDOR_SYNC_STAGING_PREFIX}{secrets.token_hex(4)}"
+    try:
+        shutil.copytree(backup_dir / VENDOR_DIR_NAME, staging, symlinks=True)
+        if destination.is_dir():
+            destination.rmdir()  # vendor_matches_lock() allows only an empty one here
+        staging.rename(destination)
+    except OSError as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        logger.warning(
+            "carrying over the lock-installed vendor/ failed plugin_dir={} err_type={}",
+            target_dir.name,
+            type(exc).__name__,
+        )
+
+
 async def replace_plugin(
     *,
     layout: PluginLayout,
@@ -349,6 +416,10 @@ async def replace_plugin(
     additional_targets: tuple[Path, ...] = (),
     preserve_targets: tuple[Path, ...] = (),
     initialize_runtime_config: bool = True,
+    install_changed_permissions: Callable[[], bool] | None = None,
+    # Rollback only: puts the previous install source back and returns
+    # whether it is back (anything falsy counts as not restored).
+    restore_source_before_restart: Callable[[], Awaitable[bool]] | None = None,
     validate_backup: Callable[[Path], Awaitable[None]] | None = None,
     validate_channel_specific: Callable[[], Awaitable[None]] | None = None,
     on_rollback_start: Callable[[], None] | None = None,
@@ -372,6 +443,10 @@ async def replace_plugin(
             ensure_plugin_layout_runtime_config,
             layout,
         )
+    # Taken before anything changes (stopping does not touch grants): a
+    # restart below reconciles the stored grants with the new source, so a
+    # rollback must put the old source's grants back. Never raises.
+    permissions_before = await asyncio.to_thread(_snapshot_permissions, plugin_id)
     was_running = await _plugin_is_running(plugin_id)
     if was_running:
         await _stop_plugin(plugin_id)
@@ -437,9 +512,11 @@ async def replace_plugin(
             if backup is not None:
                 await merge_directory_contents(backup, target)
         await _restore_manifest_adjacent_profiles(backup_dir, target_dir)
+        await asyncio.to_thread(_carry_over_locked_vendor, backup_dir, target_dir)
         stage = "invalidate_cache"
         await asyncio.to_thread(_evict_replaced_plugin_modules, plugin_id)
-        if was_running:
+        restarted = was_running and not await asyncio.to_thread(_needs_lock_dependencies, target_dir)
+        if restarted:
             stage = "restart"
             await _start_plugin(plugin_id)
         # New source is installed: recovery grants from an earlier failed automatic reload no longer apply. Do this after
@@ -456,7 +533,7 @@ async def replace_plugin(
                     type(exc).__name__,
                 )
         return ReplacePluginResult(
-            restarted=was_running,
+            restarted=restarted,
             rollback_status="not_needed",
             install_result=install_result,
             backup_dir=backup_dir,
@@ -481,7 +558,58 @@ async def replace_plugin(
                 plugin_id,
                 type(eviction_exc).__name__,
             )
-        if was_running:
+        # The source and the grants go back before the old plugin restarts:
+        # its start reconciles the grants with the recorded source and hands
+        # them to the plugin, so both must already be the old package's. The
+        # source goes back only with the old code: while the new code stays
+        # on disk the lock keeps naming it, so its start drops the grants.
+        source_restored = True
+        if restore_source_before_restart is not None:
+            if code_restored:
+                try:
+                    source_restored = bool(await restore_source_before_restart())
+                except Exception as source_exc:
+                    source_restored = False
+                    logger.error(
+                        "plugin rollback source restore failed plugin_id={} err_type={}",
+                        plugin_id,
+                        type(source_exc).__name__,
+                    )
+            else:
+                source_restored = False
+            if not source_restored:
+                restored = False
+        # Grants change only through a plugin start (which reconciles them)
+        # or through ``install_new`` when the caller reports that it dropped
+        # them; without either, a missing snapshot does not make this
+        # incomplete.
+        if code_restored and not await asyncio.to_thread(
+            functools.partial(
+                permissions_before.restore,
+                plugin_id,
+                store_may_have_changed=was_running
+                or (
+                    install_changed_permissions is not None
+                    and install_changed_permissions()
+                ),
+            )
+        ):
+            restored = False
+        # Nothing is restarted unless the previous code and its source are
+        # both back: with the code directory not restored, what is on disk
+        # (possibly the new code) may not match the recorded source and
+        # grants; with the source not restored, the previous code would run
+        # under the new package's source. The plugin stays stopped and the
+        # rollback is incomplete.
+        if was_running and not (code_restored and source_restored):
+            restored = False
+            logger.error(
+                "plugin rollback restart skipped plugin_id={} code_restored={} source_restored={}",
+                plugin_id,
+                code_restored,
+                source_restored,
+            )
+        elif was_running:
             try:
                 await _start_plugin(plugin_id)
             except Exception as restart_exc:
@@ -495,6 +623,15 @@ async def replace_plugin(
             # Old source was not restored exactly: the failed new package may remain, so old grants cannot authorize autostart.
             # Inspect only the plugin code directory; auxiliary directories, cache cleanup, and restart failures do not change source identity.
             _revoke_hot_reload_recovery(plugin_id)
+            # The new code may still be on disk while the recorded source
+            # and grants are the previous package's: drop the grants as a
+            # source change would, so a later start does not hand them to
+            # it. Never raises; the rollback is already incomplete.
+            if not await asyncio.to_thread(_drop_grants, plugin_id):
+                logger.error(
+                    "plugin rollback could not drop grants left with the new code plugin_id={}",
+                    plugin_id,
+                )
         raise ReplacePluginError(
             stage=stage,
             rollback_status="completed" if restored else "incomplete",

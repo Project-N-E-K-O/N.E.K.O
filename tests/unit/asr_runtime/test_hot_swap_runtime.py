@@ -57,12 +57,14 @@ class _HotSwapRuntimeStub:
         resource_optimization_enabled: bool,
         user_language: str | None = None,
         provider_preference: str | None = None,
+        asr_config: object = None,
     ) -> AsrStartResult:
         _ = (
             route_key,
             resource_optimization_enabled,
             user_language,
             provider_preference,
+            asr_config,
         )
         self.active_provider = (
             "provider-b" if self.start_status is AsrStartStatus.READY else None

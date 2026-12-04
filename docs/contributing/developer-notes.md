@@ -22,7 +22,7 @@ The runtime locale set is:
 en, ja, ko, zh-CN, zh-TW, ru, pt, es
 ```
 
-A user-visible i18n change updates every file in `static/locales/`. Plugin-manager locale changes follow their own synchronized locale group. CI enforces lockstep diffs.
+A user-visible i18n change updates every file in `static/locales/`. Plugin-manager locale changes follow their own synchronized locale groups (`frontend/plugin-manager/src/i18n/locales/` and per-module directories such as `power/` and `authoring/`). CI enforces lockstep diffs. Do not put frontend UI copy or user-facing API error prose into backend Python modules or `config/prompts/prompts_*.py` — return stable structured keys + interpolation params (plus an optional single-language English fallback) from the backend and localize them in the frontend. `scripts/check_prompt_hygiene.py` provides a heuristic CI guardrail covering multi-language dicts outside `config/`, UI naming/HTML in `config/prompts/`, and `HTTPException`/UI payload references to `config.prompts`; plain single-language strings still rely on code review.
 
 ### Privacy-sensitive output
 
@@ -50,7 +50,7 @@ Provider/backend/feature implementations remain structurally paired. Review peer
 - Blocking work must not run directly in async handlers.
 - Sync configuration writes used during startup should have an async `a*` counterpart for async paths.
 - Main package layering and `main_logic/core/` facade contracts are CI-enforced.
-- Do not pass `temperature=` to restricted LLM construction/call sites; observe output, timeout, and input budgets.
+- Repository code does not set a model `temperature`, apart from the exemptions listed with reasons in `scripts/check_no_temperature.py` such as realtime voice sessions (CI-enforced over the whole repository); observe output, timeout, and input budgets.
 
 ## Memory
 

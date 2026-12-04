@@ -43,6 +43,7 @@ from memory.anti_repeat_effects import (
 )
 from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
 from utils.logger_config import get_module_logger
+from utils.prompt_fence import fence_safe
 from utils.tokenize import count_tokens
 
 logger = get_module_logger(__name__, "Main")
@@ -174,9 +175,11 @@ def _render_work_break_prompt(
         lang,
         WORK_BREAK_GENERIC_WORK_LABEL,
     )
+    # The name and the app label are outside text placed inside the notice
+    # block; fence_safe keeps them from closing it.
     rendered = template.format(
-        master=master_name or "",
-        app=app_label,
+        master=fence_safe(master_name),
+        app=fence_safe(app_label),
         minutes=pending.minutes,
         seed=seed,
     )
@@ -215,9 +218,9 @@ def _render_anti_slack_prompt(
         WORK_BREAK_GENERIC_LEISURE_LABEL,
     )
     return template.format(
-        master=master_name or "",
-        prev_app=prev_app_label,
-        new_app=new_app_label,
+        master=fence_safe(master_name),
+        prev_app=fence_safe(prev_app_label),
+        new_app=fence_safe(new_app_label),
         minutes=pending.minutes,
     )
 
@@ -253,13 +256,14 @@ def _render_work_break_game_invite_prompt(
         lang,
         WORK_BREAK_GENERIC_WORK_LABEL,
     )
+    story = theater_story or {}
     return template.format(
-        master=master_name or "",
-        app=app_label,
+        master=fence_safe(master_name),
+        app=fence_safe(app_label),
         minutes=pending.minutes,
-        story_title=(theater_story or {}).get("title", ""),
-        story_background=(theater_story or {}).get("background", ""),
-        story_invitation=(theater_story or {}).get("invitation", ""),
+        story_title=fence_safe(story.get("title", "")),
+        story_background=fence_safe(story.get("background", "")),
+        story_invitation=fence_safe(story.get("invitation", "")),
     )
 
 
@@ -299,14 +303,14 @@ async def _deliver_break_reminder_via_llm(
     # crashing the whole proactive_chat round, and the source pending stays
     # armed for the next attempt once config is fixed.
     try:
-        correction_config = await config_manager.aget_model_api_config("correction")
-        correction_model = correction_config.get("model")
-        correction_base_url = correction_config.get("base_url")
-        correction_api_key = correction_config.get("api_key")
-        correction_provider_type = correction_config.get("provider_type")
-        if not correction_model or not correction_api_key:
+        chat_config = await config_manager.aget_model_api_config("conversation")
+        chat_model = chat_config.get("model")
+        chat_base_url = chat_config.get("base_url")
+        chat_api_key = chat_config.get("api_key")
+        chat_provider_type = chat_config.get("provider_type")
+        if not chat_model or (not chat_api_key and chat_provider_type != 'chatgpt'):
             logger.warning(
-                "[%s] break reminder skipped: correction model misconfigured",
+                "[%s] break reminder skipped: conversation model misconfigured",
                 lanlan_name,
             )
             return BreakReminderDeliveryResult()
@@ -358,7 +362,7 @@ async def _deliver_break_reminder_via_llm(
 
     print(
         f"\n{'=' * 60}\n[BREAK-REMINDER] channel={channel} lang={lang} "
-        f"model={correction_model}\n{'=' * 60}\n{system_prompt}\n{'=' * 60}\n"
+        f"model={chat_model}\n{'=' * 60}\n{system_prompt}\n{'=' * 60}\n"
     )
 
     from utils.token_tracker import set_call_type
@@ -372,11 +376,10 @@ async def _deliver_break_reminder_via_llm(
     try:
         async with asyncio.timeout(timeout_seconds):
             async with await create_chat_llm_async(
-                correction_model,
-                correction_base_url,
-                correction_api_key,
-                provider_type=correction_provider_type,
-                temperature=1.0,
+                chat_model,
+                chat_base_url,
+                chat_api_key,
+                provider_type=chat_provider_type,
                 max_completion_tokens=PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
                 streaming=True,
                 timeout=timeout_seconds,
@@ -506,11 +509,10 @@ async def _deliver_break_reminder_via_llm(
         try:
             async with asyncio.timeout(regen_timeout):
                 async with await create_chat_llm_async(
-                    correction_model,
-                    correction_base_url,
-                    correction_api_key,
-                    provider_type=correction_provider_type,
-                    temperature=1.0,
+                    chat_model,
+                    chat_base_url,
+                    chat_api_key,
+                    provider_type=chat_provider_type,
                     max_completion_tokens=PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
                     timeout=regen_timeout,
                 ) as regen_llm:

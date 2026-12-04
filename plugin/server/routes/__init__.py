@@ -15,6 +15,7 @@ from plugin.server.routes.media import router as media_router
 from plugin.server.routes.frontend import router as frontend_router
 from plugin.server.routes.websocket import router as websocket_router
 from plugin.server.routes.plugin_ui import router as plugin_ui_router
+from plugin.server.routes.plugin_service_proxy import router as plugin_service_proxy_router
 from plugin.server.routes.plugin_cli import router as plugin_cli_router
 from plugin.server.routes.llm_tools import router as llm_tools_router
 from plugin.server.routes.market_bridge import router as market_bridge_router
@@ -40,6 +41,7 @@ __all__ = [
     'frontend_router',
     'websocket_router',
     'plugin_ui_router',
+    'plugin_service_proxy_router',
     'plugin_cli_router',
     'llm_tools_router',
     'market_bridge_router',

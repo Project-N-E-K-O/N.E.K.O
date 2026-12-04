@@ -12,6 +12,7 @@
 - `main_logic/activity/state_machine.py`：状态迁移和规则判断；
 - `main_logic/activity/snapshot.py`：公开快照数据结构；
 - `main_logic/activity/system_signals.py`：系统信号采集；
+- `main_logic/activity/system_presence.py`、`system_presence_windows.py`：本机会话在场检测（睡眠、锁屏、熄屏），供主动搭话入口门使用，见下文“系统在场门”；
 - `main_logic/activity/llm_enrichment.py`：可选 LLM enrichment；
 - `main_logic/activity/activity_guess_gate.py`：活动猜测的调用门；
 - `main_logic/core/manager.py`：创建并持有 tracker；
@@ -54,6 +55,18 @@ conversation/system/voice signals
 ```
 
 主动对话对 snapshot 的具体消费位于 `main_logic/core/proactive.py` 及相关 system-router 流程。不要在 tracker 内直接发送消息；它只提供状态。
+
+## 系统在场门（2026-12-03 补记，PR #3925）
+
+`system_presence` 不经过 `UserActivityTracker` 和 `ActivitySnapshot`，是主动搭话入口上一道独立的门：
+
+- `get_system_inactive_reason(voice_session_active=...)` 返回一个简短原因字符串或 `None`。系统睡眠、会话锁屏、显示器关闭时拦下；显示器重新点亮、解锁或从睡眠恢复后，`SYSTEM_RETURN_QUIET_SECONDS`（60 秒）内也拦下。`voice_session_active` 为真时只按锁屏和睡眠拦。
+- 目前只有 Windows 有通知来源：`system_presence_windows.py` 在后台线程里订阅本会话的显示器开关、锁屏/解锁和连接/断开通知，以及睡眠/恢复通知；首次调用时懒启动。其他平台一律返回 `None`。
+- 失败一律放行：本进程没先观察到“显示器亮、会话已解锁”之前不拦；会话断开后回到未启用状态；监听线程出错时标记失败并放行。
+- 调用方是 `main_routers/system_router/proactive_chat_flow.py`：仅当请求来自本机回环且不是远程部署时才查询，拦下时返回 `PASS_SYSTEM_INACTIVE`（定义在 `main_logic/proactive_chat/contracts.py`）。
+- 前端 `static/app/app-proactive.js` 另有一道唤醒判定：主动搭话定时器迟到超过一个基础间隔（且不少于 120 秒）时视为刚从睡眠恢复，丢弃这次触发并至少静默 60 秒后重新排期；收到 `PASS_SYSTEM_INACTIVE` 不计为一次尝试，不抬高退避级别。
+
+相关测试：`tests/unit/test_system_presence.py`、`tests/unit/test_system_presence_windows.py`、`tests/unit/test_proactive_system_sleep_frontend.py`。
 
 ## 验证
 

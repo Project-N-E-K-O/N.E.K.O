@@ -48,6 +48,38 @@
         node.setAttribute('aria-label', node.textContent);
         node.setAttribute('data-i18n', key);
         node.setAttribute('data-i18n-aria', key);
+        syncStatusOverflow();
+    }
+    // The status chip is not a control: it only becomes focusable (and gets a hover tooltip)
+    // while its text is cut off by the ellipsis, so keyboard and mouse users can read the full text.
+    function syncStatusOverflow() {
+        var node = $('theater-selector-status');
+        if (!node || !node.classList.contains('theater-status')) return;
+        var focused = document.activeElement === node;
+        // While focused the chip may be expanded in place, so measurements no longer reflect truncation;
+        // keep it focusable until blur re-runs this check (removing tabindex would drop focus).
+        var truncated = focused ? node.hasAttribute('tabindex') : node.scrollWidth > node.clientWidth + 1;
+        if (truncated) {
+            node.setAttribute('tabindex', '0');
+            node.setAttribute('title', node.textContent);
+        } else {
+            node.removeAttribute('tabindex');
+            node.removeAttribute('title');
+        }
+    }
+    function watchStatusOverflow() {
+        var node = $('theater-selector-status');
+        if (!node || !node.classList.contains('theater-status')) return;
+        node.addEventListener('blur', syncStatusOverflow);
+        // i18n rewrites the text through data-i18n without calling setStatus.
+        if (typeof MutationObserver !== 'undefined') {
+            new MutationObserver(syncStatusOverflow).observe(node, { childList: true, characterData: true, subtree: true });
+        }
+        if (typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(syncStatusOverflow).observe(node);
+        }
+        window.addEventListener('resize', syncStatusOverflow);
+        syncStatusOverflow();
     }
     function setFeedback(text, isError) {
         var node = $('theater-inline-feedback');
@@ -778,7 +810,7 @@
         var targetCharacterEpoch = characterEpoch;
         var confirmed = await showModal({
             title: t('theater.forgetStoryMemoryTitle', '忘记该剧本？'),
-            body: t('theater.forgetStoryMemoryBody', '这会删除当前猫娘对该剧本的摘要、时间索引和完整演绎档案，但不会删除剧本或当前进度。'),
+            body: t('theater.forgetStoryMemoryBody', '这会删除当前猫娘对该剧本的摘要、共同经历、时间索引和完整演绎档案，但不会删除剧本或当前进度。'),
             cancelLabel: t('common.cancel', '取消'),
             confirmLabel: t('theater.forgetStoryMemory', '忘记该剧本'),
             danger: true
@@ -826,7 +858,7 @@
             while (state.pendingEnd === receipt) {
                 var remember = await showModal({
                     title: t('theater.rememberPerformanceTitle', '是否让 N.E.K.O 记下本次演绎内容？'),
-                    body: t('theater.rememberPerformanceRetentionBody', '猫娘的日常记忆只保留公开摘要，完整公开演绎保存在小剧场档案中；隐藏数值与路线条件不会写入。'),
+                    body: t('theater.rememberPerformanceRetentionBody', '猫娘的日常记忆只保留公开摘要，这份摘要也会作为你们的共同经历长期保留，以后聊天时她可能会想起；完整公开演绎保存在小剧场档案中。隐藏数值与路线条件不会写入。选择暂不记录则不会写入；之后忘记该剧本时，这些内容会一并清除。'),
                     cancelLabel: t('theater.skipMemory', '暂不记录'), confirmLabel: t('theater.saveMemory', '记下本次演绎'),
                     persistent: true, keepError: archiveFailed
                 });
@@ -980,18 +1012,77 @@
             else if (!event.shiftKey && index === buttons.length - 1) { event.preventDefault(); buttons[0].focus(); }
         });
     }
+    // Publish the named selector window in the shared registry used by common_dialogs.js
+    // openOrFocusWindow, so windows without its handle (e.g. a market window) can focus it.
+    function registerSelectorNamedWindow() {
+        var name = 'neko_theater';
+        if (window.name !== name) return;
+        var key = 'neko:named-window:' + name;
+        var focusKey = 'neko:named-window-focus:' + name;
+        var timer = 0;
+        var channel = null;
+        function mark() {
+            try { window.localStorage.setItem(key, JSON.stringify({url: window.location.href, timestamp: Date.now()})); } catch (_) {}
+        }
+        var handledRequestIds = [];
+        function focusSelf(data) {
+            if (!data || data.windowName !== name || data.type !== 'neko:named-window-focus') return;
+            // The same request arrives over both BroadcastChannel and storage; handle it once.
+            if (data.requestId) {
+                if (handledRequestIds.indexOf(data.requestId) !== -1) return;
+                handledRequestIds.push(data.requestId);
+                if (handledRequestIds.length > 16) handledRequestIds.shift();
+            }
+            var api = window.nekoWindowControl;
+            var restored = api && typeof api.restore === 'function'
+                ? Promise.resolve().then(function () { return api.restore(); }).catch(function () {})
+                : Promise.resolve();
+            restored.then(function () {
+                try { window.focus(); } catch (_) {}
+                // The ack means "a live selector took over", so the market window may close.
+                // A failed restore still leaves this selector open, so it is acknowledged too.
+                if (data.requestId && channel) {
+                    try { channel.postMessage({type: 'neko:named-window-focus-ack', windowName: name, requestId: data.requestId}); } catch (_) {}
+                }
+            });
+        }
+        function start() {
+            mark();
+            if (!timer) timer = window.setInterval(mark, 1000);
+            if (!channel && typeof BroadcastChannel !== 'undefined') {
+                try { channel = new BroadcastChannel('neko:named-window'); channel.onmessage = function (event) { focusSelf(event.data); }; } catch (_) { channel = null; }
+            }
+        }
+        function stop() {
+            if (timer) { window.clearInterval(timer); timer = 0; }
+            try { window.localStorage.removeItem(key); } catch (_) {}
+            if (channel) { try { channel.close(); } catch (_) {} channel = null; }
+        }
+        window.addEventListener('storage', function (event) {
+            if (event.key !== focusKey || !event.newValue) return;
+            try { focusSelf(JSON.parse(event.newValue)); } catch (_) {}
+        });
+        window.addEventListener('pageshow', start);
+        window.addEventListener('pagehide', stop);
+        // Background tabs throttle the interval; refresh whenever the selector is seen again.
+        document.addEventListener('visibilitychange', function () { if (timer) mark(); });
+        window.addEventListener('focus', function () { if (timer) mark(); });
+        start();
+    }
     document.addEventListener('DOMContentLoaded', function () {
         // Market entry is only a connection page, never a local selector or end-receipt consumer.
         if (new URLSearchParams(window.location.search).has('market') && window.nekoTheaterMarket) {
             window.nekoTheaterMarket.redirectSelector();
             return;
         }
+        registerSelectorNamedWindow();
         if (typeof BroadcastChannel !== 'undefined') {
             try { state.channel = new BroadcastChannel('neko_page_channel'); state.channel.addEventListener('message', handleCrossWindowMessage); } catch (_) { state.channel = null; }
         }
         window.addEventListener('message', handleCrossWindowMessage);
         // 剧本列表通常先于 i18n 渲染完成；脚本写入的提示、徽章和记忆行没有 data-i18n，语言就绪后需重绘。
         window.addEventListener('localechange', function () { renderStories(); renderDetail(); });
+        watchStatusOverflow();
         bindModalKeyboard();
         $('theater-market-btn').addEventListener('click', function () {
             if (state.busy || state.pendingEnd || state.memoryPromptActive) return;

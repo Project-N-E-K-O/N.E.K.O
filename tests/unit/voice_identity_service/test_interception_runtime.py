@@ -317,23 +317,69 @@ async def test_unconfirmed_tse_retirement_blocks_factory_replacement() -> None:
 
 
 @pytest.mark.asyncio
-async def test_active_session_can_continue_past_one_second_with_new_frames() -> None:
+async def test_active_session_can_continue_past_one_second_with_new_frames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from main_logic.voice_identity_service import interception_runtime as interception_runtime_mod
+    from tests.fake_clock import patch_module_asyncio, patch_module_clock
+
+    now = 100.0
+    waiters: list[tuple[float, asyncio.Future[None]]] = []
+
+    async def fake_sleep(delay: float) -> None:
+        if delay <= 0:
+            await asyncio.sleep(0)
+            return
+        fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        waiters.append((now + delay, fut))
+        try:
+            await fut
+        finally:
+            waiters[:] = [(at, item) for at, item in waiters if item is not fut]
+
+    async def advance(seconds: float) -> None:
+        nonlocal now
+        # Let any freshly armed _expire_prefix task enter fake_sleep before advancing time.
+        await asyncio.sleep(0)
+        now += seconds
+        for at, fut in list(waiters):
+            if at <= now and not fut.done():
+                fut.set_result(None)
+        await asyncio.sleep(0)
+
+    patch_module_clock(monkeypatch, interception_runtime_mod, monotonic=lambda: now)
+    patch_module_asyncio(monkeypatch, interception_runtime_mod, sleep=fake_sleep)
+
     token = object()
     config = InterceptionRuntimeConfig(
         session_id="session", ingress_generation=1, profile_generation="profile",
         model_generation="model", config_generation="config",
         scoring_parameters_digest="a" * 64, window_samples=1600,
-        step_samples=400, guard_samples=200, prefix_deadline_seconds=0.05,
+        step_samples=400, guard_samples=200, prefix_deadline_seconds=1.0,
     )
     runtime = PrewireInterceptionFactory(
         config, score_backend=_Scorer(), classifier=_Classifier(), tse_factory=lambda stream: _Tse()
     ).create(token, ingress_token=None)
-    for _ in range(25):
-        result = await runtime.process(
-            b"\x01\x00" * 400, sample_rate_hz=16000,
-            generation=token, ingress_token=None, captured_at=None,
-        )
-        assert result.pcm16 == b"" or result.decision is InterceptionDecision.KEEP
-        await asyncio.sleep(0.01)
-    assert not runtime.retirement_confirmed or runtime._closed is False
-    await runtime.close()
+    initial_deadline: float | None = None
+    keep_count = 0
+    try:
+        for _ in range(25):
+            result = await runtime.process(
+                b"\x01\x00" * 400, sample_rate_hz=16000,
+                generation=token, ingress_token=None, captured_at=None,
+            )
+            if initial_deadline is None:
+                initial_deadline = runtime._capture_deadline
+            assert result.decision in {InterceptionDecision.PENDING, InterceptionDecision.KEEP}
+            if result.decision is InterceptionDecision.KEEP:
+                keep_count += 1
+            else:
+                assert result.pcm16 == b""
+            await advance(0.1)
+        assert initial_deadline is not None
+        assert now > initial_deadline
+        assert keep_count > 0
+        assert runtime._closed is False
+        assert not runtime.retirement_confirmed
+    finally:
+        await runtime.close()

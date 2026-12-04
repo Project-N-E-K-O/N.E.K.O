@@ -59,6 +59,7 @@ calls* — RFC §3.4 stays unchanged in shape.
 """  # noqa: DOCSTRING_CJK
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -68,7 +69,6 @@ try:
     from memory.embeddings import (
         decode_embedding,
         get_embedding_service,
-        is_cached_embedding_valid,
         parse_dim_from_model_id,
     )
 except ImportError:
@@ -79,7 +79,6 @@ except ImportError:
     from memory.embeddings_fallback import (
         decode_embedding,
         get_embedding_service,
-        is_cached_embedding_valid,
         parse_dim_from_model_id,
         _warn_once,
     )
@@ -94,6 +93,12 @@ logger = logging.getLogger(__name__)
 # slot to choose from. Lower would over-trust cosine; higher would
 # stuff the LLM prompt with more text than it can rank reliably.
 from config import RECALL_COARSE_OVERSAMPLE as COARSE_OVERSAMPLE  # noqa: E402
+
+# Native decision rerank (owner decision D18): candidates per single-choice
+# question (each with its own "none"), and the weight of the coarse rank added
+# to a candidate's score, highest for the first candidate down to 0 for the last.
+RECALL_DECISION_GROUP_SIZE = 16
+RECALL_DECISION_COARSE_PRIOR = 0.1
 
 
 class MemoryRecallReranker:
@@ -378,32 +383,22 @@ class MemoryRecallReranker:
         embedded_obs: list[dict] = []
         embedded_decoded: list = []
         unembedded: list[dict] = []
-        for o in observations:
-            # ``observations`` already passed through ``_hard_filter``,
-            # which guarantees every entry is a dict with non-empty
-            # text — no need for a defensive isinstance check here.
-            text = o.get('text', '')
-            if not is_cached_embedding_valid(o, text, model_id):
-                unembedded.append(o)
-                continue
-            cvec = decode_embedding(o.get('embedding'))
-            # A row that passes is_cached_embedding_valid but fails to
-            # decode (corrupt base64, or a future format we don't
-            # know) falls through to the unembedded pool rather than
-            # crashing the rerank.  is_cached_embedding_valid already
-            # tries to decode and checks dim, so this branch is mainly
-            # defence-in-depth for racey writes between validity check
-            # and rerank.
-            if cvec is None or cvec.size == 0:
-                unembedded.append(o)
-                continue
-            if target_dim is None:
-                target_dim = int(cvec.size)
-            elif cvec.size != target_dim:
-                # Mixed dims under a single model_id should be
-                # impossible (model_id encodes dim), but defend
-                # against it: drop to unembedded so the matmul stays
-                # rectangular.
+        # ``observations`` already passed through ``_hard_filter``, which
+        # guarantees every entry is a dict with non-empty text. One decode
+        # per row (the validity check's own vector, cached across calls),
+        # in a worker thread so a cold pool does not stall the event loop.
+        # A row without a valid vector, or whose dim disagrees with the
+        # first valid row's (impossible under one model_id, but keeps the
+        # matmul rectangular), falls through to the unembedded pool.
+        from memory.hybrid_recall import decode_cached_vectors, embedding_views
+        decoded, _norms, target_dim = await asyncio.to_thread(
+            decode_cached_vectors,
+            embedding_views(observations, lambda o: o.get('text', '')),
+            model_id,
+            target_dim,
+        )
+        for o, cvec in zip(observations, decoded):
+            if cvec is None:
                 unembedded.append(o)
                 continue
             embedded_obs.append(o)
@@ -526,20 +521,17 @@ class MemoryRecallReranker:
 
         target_dim = parse_dim_from_model_id(model_id)
 
-        # Decode candidate embeddings once, build (N, D)
-        indexed_decoded: list[tuple[int, "np.ndarray"]] = []
-        for i, o in enumerate(survivors):
-            text = o.get('text', '')
-            if not is_cached_embedding_valid(o, text, model_id):
-                continue
-            cvec = decode_embedding(o.get('embedding'))
-            if cvec is None or cvec.size == 0:
-                continue
-            if target_dim is None:
-                target_dim = int(cvec.size)
-            elif cvec.size != target_dim:
-                continue
-            indexed_decoded.append((i, cvec))
+        # Decode candidate embeddings once (cached, in a worker thread), build (N, D)
+        from memory.hybrid_recall import decode_cached_vectors, embedding_views
+        decoded, _norms, target_dim = await asyncio.to_thread(
+            decode_cached_vectors,
+            embedding_views(survivors, lambda o: o.get('text', '')),
+            model_id,
+            target_dim,
+        )
+        indexed_decoded: list[tuple[int, "np.ndarray"]] = [
+            (i, cvec) for i, cvec in enumerate(decoded) if cvec is not None
+        ]
 
         if not indexed_decoded:
             return []
@@ -608,6 +600,94 @@ class MemoryRecallReranker:
 
     # ── phase 3: LLM rerank ──────────────────────────────────────────
 
+    async def _native_group_rank(
+        self,
+        cand_entries: list[tuple[str, str]],
+        id_to_obs: dict[str, dict],
+        query_text: str,
+        *,
+        budget: int,
+        decision_config: dict,
+        config_manager,
+    ) -> list[dict] | None:
+        """Rank the candidates with one native decision request, or ``None`` on a miss.
+
+        A candidate scores its choice probability against its group's "none",
+        p / (p + p_none), plus a small prior for its coarse rank; ties keep the
+        coarse order. Question and option keys are generated (``g0``, ``m0``...)
+        so every native API accepts them whatever the candidate IDs hold.
+        """
+        from config import DECISION_STATE_MAX_TOKENS, RECALL_PER_CANDIDATE_MAX_TOKENS
+        from config.prompts.prompts_memory import (
+            RECALL_DECISION_GROUP_INSTRUCTIONS,
+            RECALL_DECISION_NONE,
+            RECALL_DECISION_STATE_HEADER,
+        )
+        from utils.decision_client import ChoiceQuestion, ask_site_questions
+        from utils.decision_client.routing import SITE_MEMORY_RECALL
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        if not cand_entries:
+            return None
+        query_budget = max(256, DECISION_STATE_MAX_TOKENS // 4)
+        state = RECALL_DECISION_STATE_HEADER + truncate_to_tokens(query_text, query_budget)
+        # The options of all groups together stay within DECISION_STATE_MAX_TOKENS,
+        # as the old per-candidate state did; candidates past it keep their
+        # coarse place behind the asked ones.
+        options: list[str] = []
+        used = 0
+        for cid, _line in cand_entries:
+            option = truncate_to_tokens(id_to_obs[cid].get('text', '') or '', RECALL_PER_CANDIDATE_MAX_TOKENS)
+            cost = count_tokens(option) + 1
+            if options and used + cost > DECISION_STATE_MAX_TOKENS:
+                break
+            options.append(option)
+            used += cost
+        questions: dict = {}
+        for start in range(0, len(options), RECALL_DECISION_GROUP_SIZE):
+            criteria: dict[str, str] = {}
+            for i in range(start, min(start + RECALL_DECISION_GROUP_SIZE, len(options))):
+                criteria[f"m{i}"] = options[i]
+            criteria["none"] = RECALL_DECISION_NONE
+            questions[f"g{start // RECALL_DECISION_GROUP_SIZE}"] = ChoiceQuestion(
+                instructions=RECALL_DECISION_GROUP_INSTRUCTIONS, criteria=criteria,
+            )
+        answers = await ask_site_questions(
+            SITE_MEMORY_RECALL,
+            state=state,
+            questions=questions,
+            chat_config=None,
+            decision_config=decision_config,
+            config_manager=config_manager,
+            rehost=False,
+            timeout=2.0,
+            call_type="memory_recall_rerank",
+        )
+        if not answers:
+            return None
+        score: dict[str, float] = {}
+        for answer in answers.values():
+            probs: dict[str, float] = {}
+            for key, value in (getattr(answer, 'probabilities', None) or {}).items():
+                try:
+                    probs[key] = float(value)
+                except (TypeError, ValueError):
+                    continue
+            if not probs:
+                # No probabilities to rank by: let the chat rerank order them.
+                return None
+            p_none = probs.get("none", 0.0)
+            for key, p in probs.items():
+                if key != "none":
+                    score[key] = p / (p + p_none) if (p + p_none) > 0 else 0.0
+        n = len(cand_entries)
+        scored = [
+            (score.get(f"m{i}", 0.0) + RECALL_DECISION_COARSE_PRIOR * (1.0 - i / max(1, n - 1)), i, cid)
+            for i, (cid, _line) in enumerate(cand_entries)
+        ]
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return [id_to_obs[cid] for _score, _i, cid in scored[:budget]]
+
     async def _fine_rank(
         self,
         candidates: list[dict],
@@ -642,16 +722,19 @@ class MemoryRecallReranker:
         )
         from utils.tokenize import truncate_to_tokens
         cand_lines = []
+        cand_entries: list[tuple[str, str]] = []
         id_to_obs: dict[str, dict] = {}
         for c in candidates:
             cid = c.get('id') or c.get('raw_id')
-            if not cid:
+            if not cid or cid in id_to_obs:
                 continue
             id_to_obs[cid] = c
             score = c.get('score', 0.0)
             # Truncate each candidate text to RECALL_PER_CANDIDATE_MAX_TOKENS.
             txt = truncate_to_tokens(c.get('text', '') or '', RECALL_PER_CANDIDATE_MAX_TOKENS)
-            cand_lines.append(f"[{cid}] (score={score:.2f}) {txt}")
+            line = f"[{cid}] (score={score:.2f}) {txt}"
+            cand_lines.append(line)
+            cand_entries.append((cid, line))
         if not cand_lines:
             return []
 
@@ -660,15 +743,58 @@ class MemoryRecallReranker:
         candidates_text = truncate_to_tokens(
             "\n".join(cand_lines), RECALL_CANDIDATES_TOTAL_MAX_TOKENS
         )
-        prompt = (
-            prompt_loader(lang)
-            .replace('{QUERY}', query_text)
-            .replace('{CANDIDATES}', candidates_text)
-            .replace('{BUDGET}', str(budget))
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        prompt = render_prompt_template(
+            prompt_loader(lang),
+            {
+                'QUERY': fence_safe(query_text),
+                'CANDIDATES': fence_safe(candidates_text),
+                'BUDGET': str(budget),
+            },
         )
 
         set_call_type("memory_recall_rerank")
-        api_config = await config_manager.aget_model_api_config('summary')
+        decision_config: dict | None = None
+        try:
+            decision_config = await config_manager.aget_model_api_config('decision')
+        except Exception:
+            decision_config = None
+
+        # Fast path: one decision request on a native zero-output Decisions API
+        # (owner decision D18): the candidates in coarse order, 16 to a single-choice
+        # question with a "none" option each, all questions in one request. Falls
+        # through to the `recognition` chat rerank below on any error or cooldown.
+        from utils.decision_client.routing import SITE_MEMORY_RECALL, native_decision_usable
+
+        if native_decision_usable(decision_config, SITE_MEMORY_RECALL):
+            try:
+                # Outer cap a little above the decision call's own 2.0 s, so a
+                # transient timeout reliably reaches the client's cooldown cache;
+                # upstream's ~5 s query_memory budget still has room for the chat.
+                ranked_native = await asyncio.wait_for(
+                    self._native_group_rank(
+                        cand_entries,
+                        id_to_obs,
+                        query_text,
+                        budget=budget,
+                        decision_config=decision_config,
+                        config_manager=config_manager,
+                    ),
+                    timeout=2.2,
+                )
+                if ranked_native:
+                    return ranked_native
+            except Exception as exc:
+                logger.warning(
+                    "[MemoryRecall] native decision rerank failed (%s); falling back to emotion chat LLM",
+                    type(exc).__name__,
+                )
+
+        # Non-native providers and native fallback rerank on the `emotion` (small) tier:
+        # recall sits on the user's reply path with an 8 s budget, so latency beats depth
+        # here; the rerank only orders candidates that coarse ranking already found.
+        api_config = await config_manager.aget_model_api_config('recognition')
         # timeout=8: recall runs in query_memory, whose upstream plugin/core/context.py
         # defaults to 5 s. Local 8 s allows connection/one failure; timeout raises
         # APITimeoutError, with outer handlers already falling back to coarse ranks.

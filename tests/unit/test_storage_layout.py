@@ -1054,11 +1054,12 @@ def test_a_symlinked_staging_parent_is_not_followed(tmp_path):
 
 @pytest.mark.unit
 def test_the_migration_body_runs_under_the_lock(tmp_path):
-    """Two threads can reach the migration, and they must not overlap.
+    """Concurrent callers of migrate_memory_files() must never overlap.
 
-    ``config_manager/__init__.py`` notes that ``_config_manager_migrated``
-    is not thread-safe, so both can enter. Unserialised they clear each
-    other's staging while it is still being copied.
+    While ``get_config_manager(migrate=True)`` now serialises outer runs via
+    ``_config_manager_migration_lock``, ``_MIGRATION_LOCK`` still guards direct
+    ``migrate_memory_files()`` callers as defense-in-depth so two runs never
+    clear each other's staging while it is still being copied.
 
     Asserted by observing the lock from inside the body rather than by
     racing two threads, which could pass by luck.

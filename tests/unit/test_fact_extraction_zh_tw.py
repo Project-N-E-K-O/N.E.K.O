@@ -19,7 +19,7 @@ Fact text is persisted to facts.json and indexed for BM25/embedding recall, so
 these two templates were the first to backfill: a wrong-language instruction here
 contaminates stored data rather than just one reply.
 
-The call sites in memory/facts.py already pass ``get_global_language_full()``, so a
+The call sites in memory/facts/ already pass ``get_global_language_full()``, so a
 zh-TW user's language code reaches these getters intact — what used to collapse it
 was a per-call-site line inside ``_localized_fact_extraction_prompt``. These tests
 pin both that the templates exist and that nothing reintroduces the collapse.

@@ -3,9 +3,13 @@
 `scripts/maintain_local.py` keeps local commits and upstream history together
 without replacing the checkout, automatically stashing changes, or publishing
 anything. It has no user-specific paths or account settings. It requires Python
-3.11, Git, and the official HTTPS repository configured as `origin` (Git transport
-rewrites such as `insteadOf` are supported); build/verify also use
-the existing Node and uv toolchains. Run it from a checkout, not an installed app.
+3.11, Git, and the official repository configured as `origin`, either as
+`https://github.com/Project-N-E-K-O/N.E.K.O.git` or in an equivalent SSH form:
+scp-like `[user@]github.com:Project-N-E-K-O/N.E.K.O.git`, or
+`ssh://[user@]github.com/Project-N-E-K-O/N.E.K.O.git` (also `git+ssh://` and
+`ssh+git://`). The `.git` suffix is optional and only the default ports (443
+for HTTPS, 22 for SSH) are accepted. Git transport rewrites such as `insteadOf`
+are also supported. Build/verify also use the existing Node and uv toolchains. Run it from a checkout, not an installed app.
 
 Use a persistent `local/…` branch for personal changes and explicit file lists
 when committing. Keep credentials, conversations, model downloads, and generated
@@ -39,7 +43,9 @@ there is no automatic ours/theirs resolution, reset, push, or deployment.
 `build` rebuilds both frontends with their lockfiles and records the source commit
 and output hashes in Git metadata. `verify --regression path/to/policy.json`
 executes a trusted local manifest and records each result. Without the flag it
-uses `local-desktop-ui/regression.json`, then the tracked example. The example
+uses `scripts/local_maintenance/regression.json`, then the legacy path
+`local-desktop-ui/regression.json`, then the tracked example
+`scripts/local_maintenance/regression.example.json`. The example
 checks the maintenance tool and committed, staged and unstaged whitespace; it is
 **not** a release gate for N.E.K.O. Add tests for changed upstream paths and local features. Verification
 does not substitute for real desktop, audio, or visual acceptance.

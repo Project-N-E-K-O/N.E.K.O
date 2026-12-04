@@ -79,6 +79,8 @@
 
     // Pet 窗口（/index）捕获头像后，通过 BC 广播给 Chat 窗口
     I.yuiGuideInterpageResources.addEventListener(window, 'chat-avatar-preview-updated', function (evt) {
+        // A follower's refresh is display-only, including on the shared broadcast channel.
+        if (I.isStandaloneChatPage()) return;
         // source === 'ipc' 表示此事件来自 BC 注入（setExternalAvatar），不回传避免循环
         var eventSource = evt.detail && evt.detail.source;
         if (eventSource === 'ipc' || eventSource === 'tutorial_override' || eventSource === 'tutorial_override_clear') return;

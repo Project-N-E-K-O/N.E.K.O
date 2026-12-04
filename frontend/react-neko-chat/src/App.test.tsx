@@ -17,7 +17,7 @@ import {
 import MessageList from './MessageList';
 import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './avatarTools';
 import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
-import { parseChatMessage, type CompactChatState } from './message-schema';
+import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
 import compactChatStyles from './styles.css?raw';
 
 describe('App', () => {
@@ -307,6 +307,43 @@ describe('App', () => {
     expect(container.querySelector('.composer-bottom-tools')).toBeNull();
     expect(container.querySelector('.send-button-circle')).toBeNull();
   });
+
+  it.each(['through a hidden capsule', 'directly from cat input'])(
+    'reveals the compact welcome caption without flashing when returning %s',
+    async (returnPath) => {
+      vi.useFakeTimers();
+      try {
+        const leavingOrReturning = parseChatWindowProps({
+          chatSurfaceMode: 'compact',
+          composerHidden: true,
+          goodbyeComposerHidden: true,
+        });
+        const { container, rerender } = render(<App compactChatState="input" />);
+        const caption = () => container.querySelector('.compact-chat-capsule-text');
+
+        rerender(<App {...leavingOrReturning} />);
+        expect(caption()).toBeEmptyDOMElement();
+
+        rerender(<App compactChatState="input" goodbyeComposerHidden catLocalTextOnly />);
+        expect(screen.getByPlaceholderText('Type a message...')).toBeInTheDocument();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+
+        if (returnPath === 'through a hidden capsule') {
+          rerender(<App {...leavingOrReturning} />);
+          expect(caption()).toBeEmptyDOMElement();
+        }
+
+        rerender(<App />);
+        expect(caption()).toBeEmptyDOMElement();
+        await act(async () => { await vi.advanceTimersByTimeAsync(18); });
+        expect(caption()?.textContent).toBe(DEFAULT_CHAT_EMPTY_STATE_FALLBACK.slice(0, 1));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(caption()?.textContent).toBe(DEFAULT_CHAT_EMPTY_STATE_FALLBACK);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('keeps compact cat chat text-only and in input state after submit', () => {
     const onComposerSubmit = vi.fn();
@@ -8005,7 +8042,7 @@ describe('App', () => {
     expect(compactChatStyles).toContain('--neko-ui-font: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;');
     expect(compactChatStyles).toContain('--neko-chat-content-font: "Neko Chat Hand", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;');
     expect(compactChatStyles).toMatch(
-      /\.message-block-text,\s*\.message-block-markdown,\s*\.composer-input,\s*\.compact-chat-capsule-text\s*\{[\s\S]*?font-family:\s*var\(--neko-chat-content-font\);/,
+      /\.message-block-text,\s*\.message-block-markdown,\s*\.composer-input,\s*\.compact-chat-capsule-text\s*\{[\s\S]*?font-family:\s*var\(--nts-font-family, var\(--neko-chat-content-font\)\);/,
     );
     expect(compactChatStyles).toMatch(
       /\.composer-choice-layer,\s*\.composer-visit-layer,\s*\.avatar-tool-manager-dialog\s*\{[\s\S]*?font-family:\s*var\(--neko-ui-font\);/,
@@ -8026,7 +8063,7 @@ describe('App', () => {
     );
     expect(compactChatStyles).toContain('border-width: 2px 1px 1px 1px;');
     expect(compactChatStyles).toContain('box-shadow: var(--compact-chat-surface-shadow);');
-    expect(steadyFrameRule).not.toContain('clip-path: inset(0 round 999px);');
+    expect(steadyFrameRule).not.toContain('clip-path:');
     expect(compactChatStyles).toMatch(
       /\.compact-chat-surface-frame::after\s*\{[\s\S]*?linear-gradient\(180deg[\s\S]*?inset -2px 0 4px/,
     );
@@ -8045,15 +8082,15 @@ describe('App', () => {
     );
   });
 
-  it('keeps the backdrop layer pill-clipped while compact reveal masks are active', () => {
+  it('clips the backdrop to the current frame corners while compact reveal masks are active', () => {
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-shell\.neko-compact-collapsing > \.compact-chat-surface-frame,\s*\.compact-chat-surface-shell\.neko-compact-expanding > \.compact-chat-surface-frame\s*\{[\s\S]*?-webkit-clip-path: inset\(0 round 999px\);[\s\S]*?clip-path: inset\(0 round 999px\);/,
+      /\.compact-chat-surface-shell\.neko-compact-collapsing > \.compact-chat-surface-frame,\s*\.compact-chat-surface-shell\.neko-compact-expanding > \.compact-chat-surface-frame\s*\{[\s\S]*?-webkit-clip-path: border-box;[\s\S]*?clip-path: border-box;/,
     );
   });
 
   it('frosts the backdrop while strengthening compact surface opacity', () => {
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-frame\s*\{[\s\S]*?background-clip: padding-box;[\s\S]*?background-color: rgba\(255, 255, 255, calc\(0\.035 \* var\(--neko-chat-opacity-factor, 1\)\)\);[\s\S]*?backdrop-filter: blur\(36px\) saturate\(0\.9\) contrast\(0\.78\) brightness\(1\.08\);/,
+      /\.compact-chat-surface-frame\s*\{[\s\S]*?background-clip: padding-box;[\s\S]*?background-color: rgba\(255, 255, 255, calc\(0\.035 \* var\(--neko-chat-opacity-factor, 1\)\)\);[\s\S]*?backdrop-filter: var\(--nts-glass-filter, var\(--nts-chat-blur, blur\(36px\) saturate\(0\.9\) contrast\(0\.78\) brightness\(1\.08\)\)\);/,
     );
     expect(compactChatStyles).toContain(
       'linear-gradient(180deg,\n      rgba(255, 255, 255, calc(0.58 * var(--neko-chat-opacity-factor, 1))),\n      rgba(242, 249, 255, calc(0.42 * var(--neko-chat-opacity-factor, 1))) 46%,\n      rgba(219, 238, 253, calc(0.48 * var(--neko-chat-opacity-factor, 1))))',
@@ -8068,7 +8105,7 @@ describe('App', () => {
       '--compact-chat-capsule-surface-bg:\n    linear-gradient(180deg,\n      rgba(31, 48, 66, calc(0.86 * var(--neko-chat-opacity-factor, 1))),\n      rgba(15, 29, 46, calc(0.82 * var(--neko-chat-opacity-factor, 1))) 58%,\n      rgba(8, 17, 30, calc(0.78 * var(--neko-chat-opacity-factor, 1))));',
     );
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-frame\[data-compact-chat-state="default"\]::before,[\s\S]*?\.compact-chat-surface-frame\[data-compact-chat-state="options"\]::before,[\s\S]*?\.compact-chat-surface-frame\[data-compact-chat-state="input"\]::before\s*\{[\s\S]*?background: var\(--compact-chat-capsule-surface-bg\);/,
+      /\.compact-chat-surface-frame\[data-compact-chat-state="default"\]::before,[\s\S]*?\.compact-chat-surface-frame\[data-compact-chat-state="options"\]::before,[\s\S]*?\.compact-chat-surface-frame\[data-compact-chat-state="input"\]::before\s*\{[^}]*?var\(--chat-theme-compact-input-fill, var\(--chat-theme-compact-background, var\(--compact-chat-capsule-surface-bg\)\)\);/,
     );
   });
 
@@ -8172,10 +8209,10 @@ describe('App', () => {
 
   it('keeps compact composer text legible over both light and dark backdrops', () => {
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?color: #2f526b;[\s\S]*?caret-color: #167fbd;[\s\S]*?0 1px 1px rgba\(255, 255, 255, 0\.94\),[\s\S]*?0 0 4px rgba\(255, 255, 255, 0\.72\);/,
+      /\.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?color: var\(--nts-input-text, var\(--chat-theme-workshop-compact-input-text, #2f526b\)\);[\s\S]*?caret-color: #167fbd;[\s\S]*?0 1px 1px rgba\(255, 255, 255, 0\.94\),[\s\S]*?0 0 4px rgba\(255, 255, 255, 0\.72\);/,
     );
     expect(compactChatStyles).toMatch(
-      /\[data-theme="dark"\] \.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?caret-color: #74d7ff;[\s\S]*?text-shadow: 0 1px 2px rgba\(0, 0, 0, 0\.42\);/,
+      /\[data-theme="dark"\] \.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?color: var\(--nts-input-text, var\(--chat-theme-workshop-compact-input-text, #e9f4ff\)\);[\s\S]*?caret-color: #74d7ff;[\s\S]*?text-shadow: 0 1px 2px rgba\(0, 0, 0, 0\.42\);/,
     );
   });
 
@@ -10156,13 +10193,15 @@ describe('App', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const toolToggle = screen.getByRole('button', { name: '更多工具' });
+    fireEvent.click(toolToggle);
     const input = screen.getByPlaceholderText('Type a message...');
     fireEvent.change(input, { target: { value: 'Test compact send' } });
 
     expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
     const sendButton = screen.getByRole('button', { name: 'Send' });
-    expect(sendButton.querySelector('img')).toHaveAttribute('src', '/static/icons/send_new_icon.png');
+    expect(sendButton).toBe(toolToggle);
+    expect(sendButton.querySelector('.compact-input-tool-toggle-face-send img')).toHaveAttribute('src', '/static/icons/send_new_icon.png');
     fireEvent.click(sendButton);
 
     expect(onComposerSubmit).toHaveBeenCalledWith({ text: 'Test compact send', submitMethod: 'button' });

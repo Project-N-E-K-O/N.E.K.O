@@ -5,7 +5,7 @@
 ### 远程首次连接与社区账户
 
 远程网页/Windows Electron 首次输入实例 key，之后复用连接会话。默认允许明文 HTTP（`http://宿主地址:48911`、`DISABLE_SSL=1`、SSH 隧道），配对页会提示 key 与会话未加密；条件允许时优先 HTTPS（`https://宿主地址:48912`）。设置 `NEKO_REQUIRE_HTTPS=1` 可拒绝明文远程配对与凭证。浏览器只在 HTTPS 或 `localhost` 下允许麦克风，`http://IP` 访问时语音输入不可用。
-管理员运行 docker compose exec --user neko -w /app neko-main uv run python -m utils.instance_access
+管理员运行 docker compose exec --user neko -w /app neko-main uv run --no-sync python -m utils.instance_access
 配置HTTPS public origin即声明外层TLS网关：80端口关闭或仅HTTPS重定向，不可转发同Host明文请求，私有HTTP upstream不能暴露；Host相等不代表请求已加密。
 取得持久化凭证；服务不在日志打印。多服务共享存储或设置同一 NEKO_INSTANCE_ACCESS_KEY。
 外置 nginx/NAS 鉴权可叠加。匿名账户查询/API/WS 拒绝，授权后账户响应不含 Linux 路径或社区令牌。
@@ -68,6 +68,8 @@ bash docker/nginx/test-render.sh
 环境变量用于首次启动时生成持久化初始配置。之后以 `/home/neko/.local/share/N.E.K.O/config` 中的运行时配置为准；只有显式设置 `NEKO_FORCE_ENV_UPDATE` 才会用环境变量重新生成并覆盖该初始配置。
 
 #### 核心 API 配置
+
+> 设置页上「核心 API」叫「语音模型供应商」，「辅助 API」叫「通用模型供应商」；环境变量名不变。
 
 | 环境变量 | 说明 | 默认值 | 示例 |
 |---------|------|--------|------|
@@ -350,7 +352,7 @@ sudo sh backup.sh --container neko-2 --home ./neko-home-2    # 多实例
 
 备份产物默认只有本人可读（`umask 077`：目录 700、归档 600）：归档里有 API Key 与 TLS 私钥。
 
-产出三件：`neko-backup-<UTC>.tar.gz`、`.sha256`（`sha256sum -c` 可验证）、`.manifest.txt`（文件清单）。
+产出三件：`neko-backup-<容器名>-<UTC>-<PID>.tar.gz`、`.sha256`（`sha256sum -c` 可验证）、`.manifest.txt`（文件清单）。按实例名隔离归档前缀，多实例共用同一 `--out` 目录时 `--keep` 轮转不会误删其它实例的备份。旧版命名（`neko-backup-<UTC>-<PID>.tar.gz`，无容器名前缀）不会参与新轮转规则，升级后如有需要可手动清理。
 
 **恢复**（脚本每次都会把这几步印在输出结尾）：
 

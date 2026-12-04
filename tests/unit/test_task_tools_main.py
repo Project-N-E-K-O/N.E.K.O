@@ -1,4 +1,4 @@
-"""Main-service side of NekoClaw: the two task tools and the check of a turn.
+"""Main-service side of NekoPower: the two task tools and the check of a turn.
 
 The agent process is stood in for by an ``httpx.MockTransport`` (the task
 tools) and by a recorded call (the turn check). Nothing here calls a model:
@@ -12,12 +12,14 @@ import asyncio
 import json
 import logging
 from queue import Queue
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from config import TOOL_SERVER_PORT
-from config.nekoclaw_settings import TASK_TOOL_TIMEOUT_SECONDS
+from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
+from config.prompts.prompts_nekopower_enable import ENABLE_NEKOPOWER_TOOL_NAME
 from config.prompts.prompts_task_tools import (
     DISPATCH_TOOL_DESCRIPTION,
     DISPATCH_TOOL_NAME,
@@ -134,7 +136,7 @@ def agent_process(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Whether NekoClaw is on for a session
+# Whether NekoPower is on for a session
 # ---------------------------------------------------------------------------
 
 
@@ -144,13 +146,14 @@ def agent_process(monkeypatch):
         ({"agent_enabled": True, "user_plugin_enabled": True}, True),
         ({"agent_enabled": True, "user_plugin_enabled": False, "computer_use_enabled": True}, True),
         ({"agent_enabled": True, "user_plugin_enabled": False, "browser_use_enabled": True}, True),
-        # The master switch alone offers nothing to do anything with.
-        ({"agent_enabled": True, "user_plugin_enabled": False}, False),
+        # The master switch alone is enough: the task agent starts with it.
+        ({"agent_enabled": True, "user_plugin_enabled": False}, True),
+        ({"agent_enabled": True, "user_plugin_enabled": False, "computer_use_enabled": False, "browser_use_enabled": False}, True),
         # A capability switch left on under a master switch that is off.
         ({"agent_enabled": False, "user_plugin_enabled": True, "computer_use_enabled": True}, False),
     ],
 )
-def test_nekoclaw_is_on_with_the_master_switch_and_one_capability(flags, expected):
+def test_nekopower_is_on_with_the_master_switch_alone(flags, expected):
     assert _manager(**flags)._is_agent_enabled() is expected
 
 
@@ -159,7 +162,7 @@ def test_nekoclaw_is_on_with_the_master_switch_and_one_capability(flags, expecte
 # ---------------------------------------------------------------------------
 
 
-def test_both_tools_are_registered_in_the_session_language_while_nekoclaw_is_on():
+def test_both_tools_are_registered_in_the_session_language_while_nekopower_is_on():
     manager = _manager(lang="zh-TW")
 
     manager._register_builtin_tools()
@@ -172,7 +175,7 @@ def test_both_tools_are_registered_in_the_session_language_while_nekoclaw_is_on(
     assert manager.tool_registry.get("recall_memory") is not None
 
 
-def test_a_session_without_nekoclaw_does_not_carry_the_tools():
+def test_a_session_without_nekopower_does_not_carry_the_tools():
     manager = _manager(agent_enabled=False)
 
     manager._register_builtin_tools()
@@ -224,7 +227,12 @@ def test_a_switch_change_reaches_the_live_session_once():
     manager.update_agent_flags({"agent_enabled": True})
     assert len(manager.fired) == 1
 
+    # With the master switch on, a capability switch going off changes nothing for the session.
     manager.update_agent_flags({"user_plugin_enabled": False})
+    assert manager.tool_registry.get(DISPATCH_TOOL_NAME) is not None
+    assert len(manager.fired) == 1
+
+    manager.update_agent_flags({"agent_enabled": False})
     assert manager.tool_registry.get(DISPATCH_TOOL_NAME) is None
     assert len(manager.fired) == 2
 
@@ -247,7 +255,10 @@ def test_that_switch_holds_when_a_switch_update_registers_them_directly(monkeypa
 
     assert manager.tool_registry.get(DISPATCH_TOOL_NAME) is None
     assert manager.tool_registry.get(QUERY_TOOL_NAME) is None
-    assert manager.fired == []
+    # The one change synced is enable_nekopower going away, offered while the master
+    # switch was off (#4155): not a task tool coming in.
+    assert manager.tool_registry.get(ENABLE_NEKOPOWER_TOOL_NAME) is None
+    assert len(manager.fired) == 1
 
 
 def test_the_switch_set_later_takes_the_two_tools_out_again(monkeypatch):
@@ -292,7 +303,7 @@ async def test_dispatching_is_one_request_and_returns_the_receipt(agent_process,
     assert receipt == "已受理：订闹钟。"
     assert process.requests == [
         {
-            "url": f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekoclaw/dispatch",
+            "url": f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekopower/dispatch",
             "body": {
                 "text": "订一个明早七点的闹钟",
                 "lanlan_name": "Lan",
@@ -389,7 +400,7 @@ async def test_a_dispatch_that_went_out_unanswered_is_told_as_not_known(agent_pr
 async def test_the_time_limit_is_on_the_whole_request_not_on_each_of_its_phases(monkeypatch):
     # The HTTP client times connecting, sending and reading each on their
     # own: a request slow in every phase would take several times the limit.
-    monkeypatch.setattr("config.nekoclaw_settings.TASK_TOOL_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr("config.nekopower_settings.TASK_TOOL_TIMEOUT_SECONDS", 0.1)
     given: list[float] = []
 
     class _SlowInEveryPhase:
@@ -435,7 +446,7 @@ async def test_querying_is_one_request_and_returns_the_answer(agent_process, log
     assert answer == "在办：订闹钟。"
     assert process.requests == [
         {
-            "url": f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekoclaw/query",
+            "url": f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekopower/query",
             "body": {"text": "闹钟订好了吗", "lanlan_name": "Lan", "language": "zh"},
         }
     ]
@@ -450,6 +461,23 @@ async def test_a_query_without_a_question_asks_what_is_under_way(agent_process):
 
     assert await manager._handle_query_tasks_call({}) == "Nothing is under way."
     assert process.requests[0]["body"]["text"] == ""
+    assert "id" not in process.requests[0]["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_query_with_id_forwards_trimmed_id_to_agent_server(agent_process):
+    process = agent_process(lambda request: httpx.Response(200, json={"text": "[abc123] full detail"}))
+    manager = _manager(lang="zh")
+
+    answer = await manager._handle_query_tasks_call({"id": "  abc123  "})
+
+    assert answer == "[abc123] full detail"
+    assert process.requests == [
+        {
+            "url": f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekopower/query",
+            "body": {"text": "", "lanlan_name": "Lan", "language": "zh", "id": "abc123"},
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -543,7 +571,7 @@ def test_a_task_tool_comes_back_once_another_sources_tool_gives_its_name_up(name
     assert manager.fired
 
 
-def test_removing_the_task_tools_themselves_or_with_nekoclaw_off_brings_nothing_back():
+def test_removing_the_task_tools_themselves_or_with_nekopower_off_brings_nothing_back():
     manager = _manager()
     manager._register_builtin_tools()
     assert manager.unregister_tool(DISPATCH_TOOL_NAME) is True
@@ -940,7 +968,15 @@ def connector(monkeypatch):
     def start():
         triggers: list[str] = []
 
-        async def turn_check(lanlan_name, trigger, messages, *, conversation_id=None, language=None):
+        async def turn_check(
+            lanlan_name,
+            trigger,
+            messages,
+            *,
+            conversation_id=None,
+            language=None,
+            settings_write_generation=None,
+        ):
             triggers.append(trigger)
             return True
 
@@ -1042,7 +1078,7 @@ def test_the_latest_user_message_and_everything_she_said_after_it():
         {"role": "assistant", "content": ""},
     ]
 
-    assert cross_server._turn_to_check(messages) == ("帮我订个闹钟", "好的\n这就去", True)
+    assert cross_server._turn_to_check(messages) == ("帮我订个闹钟", "好的\n这就去", True, None)
 
 
 @pytest.mark.parametrize(
@@ -1078,8 +1114,41 @@ _EXCHANGE = [{"role": "user", "content": "帮我订个闹钟"}, {"role": "assist
 
 
 @pytest.mark.asyncio
-async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
+@pytest.mark.parametrize(("metadata", "expected"), [
+    ({"chat_original_source": {"recordId": "a" * 32}}, "chat_original:" + "a" * 32),
+    ({"memory_message_id": "b" * 32}, "memory_message:" + "b" * 32),
+    ({}, None),
+])
+async def test_turn_check_uses_only_the_selected_user_message_ref(published, metadata, expected):
     calls, _ = published
+    previous = {"role": "user", "content": "same words", "metadata": {"memory_message_id": "c" * 32}}
+    messages = [previous, {**previous, "metadata": metadata}, _EXCHANGE[1]]
+    assert await cross_server._publish_turn_check_with_fallback("Lan", "turn_end", messages)
+    assert calls[0].get("source_message_ref") == expected
+
+
+@pytest.mark.asyncio
+async def test_dispatch_uses_the_emitting_reply_even_after_the_next_input(agent_process):
+    process = agent_process(lambda request: httpx.Response(200, json={"kind": "accepted", "text": "OK"}))
+    manager = _manager()
+    manager._register_task_tools()
+    manager._latest_user_utterance = "a newer input"
+    arguments = {"task": "set a timer", "source_message_ref": "from the model"}
+    owner = SimpleNamespace(observation_input_id="a" * 32, speech_id="earlier")
+    await manager._on_tool_call(ToolCall(DISPATCH_TOOL_NAME, arguments, reply_owner=owner))
+    await manager._on_tool_call(ToolCall(DISPATCH_TOOL_NAME, arguments))
+    first, second = [request["body"] for request in process.requests]
+    assert first["source_message_ref"] == "conversation_input:" + "a" * 32
+    assert first["conversation_id"] == "earlier" and first["user_text"] == ""
+    assert "source_message_ref" not in second
+
+
+@pytest.mark.asyncio
+async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
+    from main_logic.self_settings.service import get_settings_write_generation
+
+    calls, _ = published
+    expected_gen = get_settings_write_generation("Lan")
 
     sent = await cross_server._publish_turn_check_with_fallback(
         "Lan", "turn_end", _EXCHANGE, conversation_id="conv-1", language="zh-TW"
@@ -1096,8 +1165,46 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
             "conversation_id": "conv-1",
             "external_intent": 0.42,
             "language": "zh-TW",
+            "settings_write_generation": expected_gen,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_publish_analyze_reliably_cleans_up_ack_waiter_on_cancellation(monkeypatch):
+    import threading
+    from main_logic import agent_event_bus as bus
+
+    loop = asyncio.get_running_loop()
+    sent_event = asyncio.Event()
+
+    class _FakeBridge:
+        owner_loop = loop
+        owner_thread_id = threading.get_ident()
+
+        async def publish_analyze_request(self, event):
+            sent_event.set()
+            return True
+
+    monkeypatch.setattr(bus, "_main_bridge_ref", _FakeBridge())
+    event_id = "cancel-waiter-cleanup-id"
+    task = asyncio.create_task(
+        bus._publish_analyze_reliably(
+            event_id,
+            {"event_type": "turn_check_request", "event_id": event_id},
+            lanlan_name="Lan",
+            label="turn_check_request",
+            ack_timeout_s=5.0,
+            retries=1,
+        )
+    )
+    await sent_event.wait()
+    await asyncio.sleep(0)
+    assert event_id in bus._ack_waiters
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert event_id not in bus._ack_waiters
 
 
 @pytest.mark.asyncio
@@ -1195,3 +1302,392 @@ async def test_the_end_of_a_reports_speech_is_only_for_its_own_turn(given):
         await manager.handle_proactive_complete(expected_speech_id=given, expected_user_engagement_time=100.0)
 
     assert asked == ["speech-1" if given is None else given]
+
+
+# ---------------------------------------------------------------------------
+# PR 4: Fable §8.2 self_settings definitive status & cross_server ON/OFF split
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "status", "acted", "expected"),
+    [
+        ("set", "applied", True, True),
+        ("set", "card_sent", True, True),
+        ("undo", "rolled_back", True, True),
+        ("set", "unchanged", False, True),
+        ("set", "denied", False, True),
+        ("set", "guided", False, True),
+        ("set", "blocked", False, True),
+        ("undo", "denied", False, True),
+        # Read-only queries and error outcomes must NOT suppress turn-check.
+        ("list", "listed", False, False),
+        ("get", "got", False, False),
+        ("get", "denied", False, False),
+        ("set", "invalid", False, False),
+        ("set", "unavailable", False, False),
+        ("set", "failed", False, False),
+        ("undo", "nothing_to_undo", False, False),
+    ],
+)
+async def test_self_settings_tool_marks_acted_on_definitive_write_outcomes_only(
+    monkeypatch, action, status, acted, expected
+):
+    from main_logic.self_settings import service as self_settings_service
+
+    manager = _manager()
+    manager._register_builtin_tools()
+    manager._latest_user_utterance = "帮我打开字幕"
+    manager.current_speech_id = "speech-def"
+    manager._turn_acted_through_tools = False
+
+    async def _fake_exec(**kwargs):
+        if kwargs.get("return_result"):
+            return {"status": status, "text": "ok", "acted": acted}
+        return ("ok", acted)
+
+    monkeypatch.setattr(self_settings_service, "execute_tool_call", _fake_exec)
+    await manager._on_tool_call(
+        ToolCall(
+            call_id="ss-1",
+            name="self_settings",
+            arguments={"action": action, "request": "字幕"},
+            reply_owner=SimpleNamespace(speech_id="speech-def"),
+        )
+    )
+    assert manager._turn_acted_through_tools is expected
+
+    # Stale turn NEVER marks _turn_acted_through_tools even for definitive statuses.
+    manager._turn_acted_through_tools = False
+    await manager._on_tool_call(
+        ToolCall(
+            call_id="ss-stale",
+            name="self_settings",
+            arguments={"action": "set", "request": "字幕"},
+            reply_owner=SimpleNamespace(speech_id="older-speech"),
+        )
+    )
+    assert manager._turn_acted_through_tools is False
+
+
+@pytest.mark.asyncio
+async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight_supersession(monkeypatch):
+    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+        return True, "", {}
+
+    on_calls: list[str] = []
+    off_calls: list[dict] = []
+    started_events: list[asyncio.Event] = []
+    cancelled_events: list[asyncio.Event] = []
+    allow_finish = asyncio.Event()
+
+    async def fake_on(
+        lanlan_name,
+        trigger,
+        messages,
+        *,
+        conversation_id=None,
+        language=None,
+        settings_write_generation=None,
+    ):
+        on_calls.append(trigger)
+        return True
+
+    async def fake_off(
+        lanlan_name,
+        *,
+        user_text,
+        reply_text,
+        conversation_id=None,
+        language=None,
+        source_message_ref=None,
+        initial_write_generation=None,
+    ):
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        started_events.append(started)
+        cancelled_events.append(cancelled)
+        off_calls.append(
+            {
+                "user_text": user_text,
+                "conversation_id": conversation_id,
+                "initial_write_generation": initial_write_generation,
+            }
+        )
+        started.set()
+        try:
+            await allow_finish.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", fake_on)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", fake_off)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            agent_enabled_provider=lambda: False,
+            conversation_id_provider=lambda: "conv-off-1",
+        )
+    )
+    try:
+        # 1. Ordinary chitchat while OFF: 0 calls to ON or OFF sidecar.
+        for item in (_said("今天好累啊"), _replied("辛苦啦"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert on_calls == []
+        assert off_calls == []
+
+        # 2. Setting cue while OFF: spawns local sidecar ONLY (strictly mutually exclusive with ON).
+        for item in (_said("帮我打开悬浮字幕"), _replied("好，这就开"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(started_events) == 1
+        await asyncio.wait_for(started_events[0].wait(), timeout=2.0)
+        assert on_calls == []
+        assert len(off_calls) == 1 and off_calls[0]["conversation_id"] == "conv-off-1"
+
+        # 3. R2-2: Follow-up user transcript ("谢谢") MUST NOT cancel the in-flight local turn check.
+        queue.put_nowait(_said("谢谢"))
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert cancelled_events[0].is_set() is False
+
+        # 4. R3-2 & R3-16: Completing a polite chitchat turn ("谢谢" / "不客气") MUST NOT cancel slot #0;
+        # only a subsequent settings-like turn supersedes and cancels slot #0, spawning slot #1.
+        for item in (_replied("不客气"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not cancelled_events[0].is_set()
+        for item in (_said("把反套话关掉"), _replied("好，关掉"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(cancelled_events[0].wait(), timeout=2.0)
+        assert len(started_events) == 2
+        await asyncio.wait_for(started_events[1].wait(), timeout=2.0)
+
+        # 5. renew session MUST NOT cancel the in-flight local turn check (#1).
+        queue.put_nowait({"type": "system", "data": "renew session"})
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not cancelled_events[1].is_set()
+
+        # 6. session end without acted_through_tools MUST NOT cancel #1, while
+        # session end with acted_through_tools DOES cancel it cleanly; connector teardown
+        # cancels any subsequently spawned local turn check (#2).
+        queue.put_nowait({"type": "system", "data": "session end"})
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not cancelled_events[1].is_set()
+
+        queue.put_nowait({"type": "system", "data": "session end", "acted_through_tools": True})
+        await _drained(queue)
+        await asyncio.wait_for(cancelled_events[1].wait(), timeout=2.0)
+
+        for item in (_said("帮我打开悬浮字幕"), _replied("马上"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(started_events) == 3
+        await asyncio.wait_for(started_events[2].wait(), timeout=2.0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.wait_for(cancelled_events[2].wait(), timeout=2.0)
+    finally:
+        allow_finish.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_r2_4_snapshot_settings_write_generation_before_original_output_finish(monkeypatch):
+    from main_logic.self_settings import service as ss_service, turn_check as ss_turn_check
+
+    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+        return True, "", {}
+
+    on_captured: list[dict] = []
+    off_captured: list[dict] = []
+    off_done = asyncio.Event()
+    agent_enabled = [True]
+    conv_seq = [1]
+
+    async def fake_on(
+        lanlan_name,
+        trigger,
+        messages,
+        *,
+        conversation_id=None,
+        language=None,
+        settings_write_generation=None,
+    ):
+        on_captured.append(
+            {
+                "trigger": trigger,
+                "conversation_id": conversation_id,
+                "settings_write_generation": settings_write_generation,
+                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+            }
+        )
+        return True
+
+    async def fake_off(
+        lanlan_name,
+        *,
+        user_text,
+        reply_text,
+        conversation_id=None,
+        language=None,
+        source_message_ref=None,
+        initial_write_generation=None,
+    ):
+        off_captured.append(
+            {
+                "conversation_id": conversation_id,
+                "initial_write_generation": initial_write_generation,
+                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+            }
+        )
+        off_done.set()
+
+    orig_finish = cross_server.AssistantOriginalBuffer.finish
+
+    async def finish_with_concurrent_write(self, name, *args, **kwargs):
+        # Simulate both a setting write AND a conversation switch occurring while finish() awaits.
+        ss_service.bump_settings_write_generation(name, scope="global")
+        conv_seq[0] += 1
+        return await orig_finish(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", fake_on)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", fake_off)
+    monkeypatch.setattr(cross_server.AssistantOriginalBuffer, "finish", finish_with_concurrent_write)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            agent_enabled_provider=lambda: agent_enabled[0],
+            conversation_id_provider=lambda: f"conv-r2-4-{conv_seq[0]}",
+        )
+    )
+    try:
+        # 1. NekoPower ON turn_end captures generation AND conversation_id BEFORE finish() runs.
+        gen_before_on = ss_service.get_settings_write_generation("Lan")
+        cid_before_on = f"conv-r2-4-{conv_seq[0]}"
+        for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(on_captured) == 1
+        assert on_captured[0]["trigger"] == "turn_end"
+        assert on_captured[0]["conversation_id"] == cid_before_on
+        assert on_captured[0]["settings_write_generation"] == gen_before_on
+        assert on_captured[0]["current_gen"] > gen_before_on
+
+        # 2. NekoPower OFF turn_end captures generation AND conversation_id BEFORE finish() runs.
+        agent_enabled[0] = False
+        gen_before_off = ss_service.get_settings_write_generation("Lan")
+        cid_before_off = f"conv-r2-4-{conv_seq[0]}"
+        for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(off_done.wait(), timeout=2.0)
+        assert len(off_captured) == 1
+        assert off_captured[0]["conversation_id"] == cid_before_off
+        assert off_captured[0]["initial_write_generation"] == gen_before_off
+        assert off_captured[0]["current_gen"] > gen_before_off
+
+        # Passing that pre-finish generation into run_local_self_settings_turn_check aborts as stale BEFORE calling LLM.
+        llm_called = False
+
+        class _FailLLM:
+            async def complete(self, *args, **kwargs):
+                nonlocal llm_called
+                llm_called = True
+                raise AssertionError("stale local turn check must abort before Stage 1 LLM")
+
+        stale_out = await ss_turn_check.run_local_self_settings_turn_check(
+            lanlan_name="Lan",
+            user_text="帮我打开悬浮字幕",
+            reply_text="好的",
+            lang="zh",
+            conversation_id=cid_before_off,
+            llm=_FailLLM(),
+            initial_write_generation=gen_before_off,
+        )
+        assert stale_out.aborted_stale is True
+        assert stale_out.reason == "stale"
+        assert llm_called is False
+
+        # 3. NekoPower ON session_end (cut off mid-turn) also captures generation AND conversation_id BEFORE finish().
+        agent_enabled[0] = True
+        gen_before_se = ss_service.get_settings_write_generation("Lan")
+        cid_before_se = f"conv-r2-4-{conv_seq[0]}"
+        for item in (_said("帮我打开字幕"), _replied("好"), {"type": "system", "data": "session end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(on_captured) == 2
+        assert on_captured[1]["trigger"] == "session_end"
+        assert on_captured[1]["conversation_id"] == cid_before_se
+        assert on_captured[1]["settings_write_generation"] == gen_before_se
+        assert on_captured[1]["current_gen"] > gen_before_se
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_cleanup(monkeypatch):
+    import time
+
+    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+        return True, "", {}
+
+    started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def stubborn_local_check(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.sleep(30.0)
+        except asyncio.CancelledError:
+            # Simulate slow async cleanup inside a cancelled task that exceeds drain budget.
+            await release_cleanup.wait()
+            raise
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", stubborn_local_check)
+    monkeypatch.setattr(cross_server, "LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S", 0.05)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            agent_enabled_provider=lambda: False,
+            conversation_id_provider=lambda: "conv-r3-3",
+        )
+    )
+    try:
+        for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+
+        t0 = time.monotonic()
+        task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=1.0)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.8
+    finally:
+        release_cleanup.set()
+        await asyncio.sleep(0.02)

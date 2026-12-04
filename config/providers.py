@@ -26,6 +26,7 @@ hard-coding their own.
 from __future__ import annotations
 
 import copy
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -47,7 +48,7 @@ EXTRA_BODY_OPENAI_THINKING = {"enable_thinking": True}
 #   - Nested {"reasoning": {"effort": ...}} belongs to OpenRouter / Responses API; Chat
 #     Completions returns 400 Unknown parameter: 'reasoning'; native accepts top-level reasoning_effort only.
 #   - Effort levels vary by model; there is no universal minimum:
-#       gpt-5.6-luna / gpt-5.6-terra → none / low / medium / high / xhigh (no minimal).
+#       gpt-5.6-luna / gpt-5.6-terra / gpt-6-luna → none / low / medium / high / xhigh (no minimal).
 #       gpt-5-nano                   → minimal / low / medium / high (no none).
 #     Thus thinking-off requires two constant groups; focused cognition uses low for both, supported by both families.
 EXTRA_BODY_OPENAI_NATIVE = {"reasoning_effort": "none"}
@@ -112,6 +113,12 @@ EXTRA_BODY_OPENROUTER_LOW = {"reasoning": {"effort": "low"}}
 # Documentation: https://platform.minimax.io/docs/guides/text-m3-function-call
 #      https://platform.minimax.io/docs/api-reference/text-openai-api
 EXTRA_BODY_MINIMAX = {"reasoning_split": True}
+# M3.1-Flash cannot turn thinking off either (see its MODELS_EXTRA_BODY_MAP entry): run it
+# at the lowest effort and keep reasoning_split so the chain of thought stays out of
+# content, as for M2.x. Both fields pass parameter validation (observed 2026-12-04,
+# api.minimax.io; reasoning_split is type-checked as a bool). Kept out of
+# _THINKING_ENABLE_FORM: focused cognition sends the same body.
+EXTRA_BODY_MINIMAX_LOW = {"reasoning_effort": "low", "reasoning_split": True}
 
 # Step reasoning_effort does not support none: three-level models accept low / medium / high,
 # while step-3.5-flash-2603 accepts low / high only. Flash family and step-5-preview cannot disable
@@ -119,6 +126,17 @@ EXTRA_BODY_MINIMAX = {"reasoning_split": True}
 # _THINKING_ENABLE_FORM (no focused-cognition switch).
 # Documentation: https://platform.stepfun.ai/docs/en/api-reference/chat/chat-completion-create
 EXTRA_BODY_STEP_LOW = {"reasoning_effort": "low"}
+
+# Kimi K3 always thinks; docs ask for top-level reasoning_effort (low / high / max, default
+# max) and no thinking field, yet the live API still honours thinking.disabled (observed
+# 2026-11-22: 0 reasoning tokens, 12-14 completion tokens vs 34-36 at reasoning_effort=low).
+# Owner chose the cheaper, undocumented off form; recheck if Kimi starts rejecting it.
+# Focused cognition must not send thinking.enabled alone (that runs at max), so it pairs
+# with the documented low effort like the other providers. Distinct object from
+# EXTRA_BODY_CLAUDE because _THINKING_ENABLE_FORM pairs by id().
+# Documentation: https://platform.kimi.com/docs/guide/use-reasoning-effort
+EXTRA_BODY_KIMI_K3 = {"thinking": {"type": "disabled"}}
+EXTRA_BODY_KIMI_K3_THINKING = {"reasoning_effort": "low"}
 
 # Unified agent-call switch: whether to load extra_body.
 # Enabled by default; with MODELS_EXTRA_BODY_MAP, disables thinking by default.
@@ -132,6 +150,8 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "gpt-5.6-terra": EXTRA_BODY_OPENAI_NATIVE,
     "gpt-5.6-sol": EXTRA_BODY_OPENAI_NATIVE,
     "gpt-5-nano": EXTRA_BODY_OPENAI_NATIVE_MINIMAL,
+    # gpt-5-nano's replacement (it shuts down 2026-12-11): none / low / medium / high / xhigh.
+    "gpt-6-luna": EXTRA_BODY_OPENAI_NATIVE,
     # Qwen family.
     "qwen-flash": EXTRA_BODY_OPENAI,
     "qwen3.6-flash": EXTRA_BODY_OPENAI,
@@ -149,6 +169,10 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "qwen3.7-flash": EXTRA_BODY_OPENAI,
     "qwen3.7-flash-2026-07-15": EXTRA_BODY_OPENAI,
     "qwen3.8-flash": EXTRA_BODY_OPENAI,
+    # Subscriptions & plans (Bailian Token Plan): same DashScope dialect as the family;
+    # not yet tested with a real plan key.
+    "qwen3.8-max": EXTRA_BODY_OPENAI,
+    "qwen4-max": EXTRA_BODY_OPENAI,
     # Non-realtime omni models (realtime has -realtime suffix and WebSocket, bypassing this table):
     # same protocol as ordinary text models with additional audio/video input and text-only output; thinking defaults on,
     # and enable_thinking=False works (observed 2026-10-07).
@@ -161,22 +185,51 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "glm-5v-turbo": EXTRA_BODY_CLAUDE,
     "glm-5.1": EXTRA_BODY_CLAUDE,
     "glm-5.2": EXTRA_BODY_CLAUDE,
+    # GLM Coding Plan defaults; family dialect, not yet tested with a real plan key.
+    "glm-5.3": EXTRA_BODY_CLAUDE,
+    "glm-5.4": EXTRA_BODY_CLAUDE,
+    # glm-5.3-flash always thinks: thinking.type=disabled returns 400 code 1210
+    # ("始终思考，不支持关闭思考；请使用 low、high 或 max", observed 2026-11-22).
+    # reasoning_effort=low is the floor, for ordinary and focused turns alike.
+    "glm-5.3-flash": EXTRA_BODY_STEP_LOW,
     # Kimi family.
     "kimi-k2-0905-preview": EXTRA_BODY_CLAUDE,
     "kimi-k2.5": EXTRA_BODY_CLAUDE,
     "kimi-k2.6": EXTRA_BODY_CLAUDE,
-    "kimi-k3": EXTRA_BODY_CLAUDE,
+    "kimi-k3": EXTRA_BODY_KIMI_K3,
+    # K3.1 Pro cannot turn thinking off (Kimi docs); low effort is the floor. Listed for
+    # the plan gateways that offer it (OpenCode Go, Ollama Cloud); not yet tested there.
+    "kimi-k3.1-pro": EXTRA_BODY_KIMI_K3_THINKING,
     # MiniMax family.
     "MiniMax-M2.5": EXTRA_BODY_MINIMAX,
     "MiniMax-M2.7": EXTRA_BODY_MINIMAX,
     "MiniMax-M3": EXTRA_BODY_CLAUDE,
+    # MiniMax M Plan default. Thinking cannot be turned off: thinking.type=disabled (and
+    # reasoning_effort=none) returns 400 code 2013 "requires adaptive thinking"; accepted
+    # efforts are low / medium / high / xhigh / max (observed 2026-12-04, api.minimax.io).
+    # low is the floor, for ordinary and focused turns alike. Image input is accepted (a
+    # valid PNG passes validation; a corrupt one returns 400 "invalid image content").
+    "MiniMax-M3.1-Flash": EXTRA_BODY_MINIMAX_LOW,
+    # MiMo V2.6 (V2.5 was retired 2026-10-21). MiMo documents a `thinking` request
+    # field; the thinking.type form is assumed, not yet tested with a real key.
+    "mimo-v2.6-pro": EXTRA_BODY_CLAUDE,
+    "mimo-v2.6-flash": EXTRA_BODY_CLAUDE,
+    "mimo-v2.6-pro-ultraspeed": EXTRA_BODY_CLAUDE,
     "MiniMax-Text-01": EXTRA_BODY_MINIMAX,
     # Silicon
     "zai-org/GLM-4.6V": EXTRA_BODY_OPENAI,
     "deepseek-ai/DeepSeek-V3.2": EXTRA_BODY_OPENAI,
     "deepseek-ai/DeepSeek-V4-Flash": EXTRA_BODY_OPENAI,
+    # V4.1 Flash reads images; enable_thinking=False reaches 0 reasoning tokens (2026-11-22).
+    "deepseek-ai/DeepSeek-V4.1-Flash": EXTRA_BODY_OPENAI,
     "Qwen/Qwen3.5-397B-A17B": EXTRA_BODY_OPENAI,
     "Qwen/Qwen3.5-122B-A10B": EXTRA_BODY_OPENAI,
+    # Former silicon recognition preset; hybrid thinking defaults on, so the regular
+    # form must send enable_thinking=False. Kept for configs that still name it.
+    "Qwen/Qwen3.5-35B-A3B": EXTRA_BODY_OPENAI,
+    # The silicon recognition preset since 2026-11-23, Qwen/Qwen3-VL-30B-A3B-Instruct, is
+    # deliberately NOT listed: it never thinks (0 reasoning tokens) and SiliconFlow rejects
+    # enable_thinking for it with 400 code 20015 "does not support parameter".
     # Official DeepSeek (api.deepseek.com): V4 defaults thinking on, using thinking.type dialect,
     # matching GLM/Kimi/Doubao, so reuse EXTRA_BODY_CLAUDE. Reseller gateways use different
     # model keys (SiliconFlow deepseek-ai/…, OpenRouter deepseek/…) and their own dialects,
@@ -188,6 +241,9 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "deepseek-v4-flash": EXTRA_BODY_CLAUDE,
     "deepseek-v4-flash-vision-exp": EXTRA_BODY_CLAUDE,
     "deepseek-v4-pro": EXTRA_BODY_CLAUDE,
+    # The V4.1 Flash id that plan gateways (Bailian Token Plan, Ark and Qianfan plans,
+    # Ollama Cloud) list; same dialect as the official endpoint, not yet tested there.
+    "deepseek-v4.1-flash": EXTRA_BODY_CLAUDE,
     # Step
     "step-2-mini": {"tools": [{"type": "web_search", "function": {"description": "这个web_search用来搜索互联网的信息"}}]},
     # reasoning_effort lacks none; thinking cannot disable, so ordinary and focused modes both use low.
@@ -198,6 +254,7 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     # Free service (lanlan.tech / lanlan.app, fixed free-model name) uses thinking.type style,
     # normally sending disabled; focus_extra_body flips it to enabled for focused cognition.
     "free-model": EXTRA_BODY_CLAUDE,
+    "free-memory-model": EXTRA_BODY_CLAUDE,
     # Claude family (native Anthropic: enabling requires adaptive; no switch in this PR, see EXTRA_BODY_ANTHROPIC).
     "claude-sonnet-5-5": EXTRA_BODY_ANTHROPIC_BETWEEN_TOOLS,
     "claude-haiku-5-5": EXTRA_BODY_ANTHROPIC,
@@ -212,6 +269,10 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "doubao-seed-2-0-pro-260215": EXTRA_BODY_CLAUDE,
     "doubao-seed-2-0-lite-260428": EXTRA_BODY_CLAUDE,
     "doubao-seed-2-0-mini-260428": EXTRA_BODY_CLAUDE,
+    # Ark Coding Plan ids; Ark's thinking.type dialect, not yet tested with a real plan key.
+    "doubao-seed-2.1-pro": EXTRA_BODY_CLAUDE,
+    "doubao-seed-2.1-lite": EXTRA_BODY_CLAUDE,
+    "doubao-seed-2.0-mini": EXTRA_BODY_CLAUDE,
     # Gemini family.
     "gemini-2.5-flash": EXTRA_BODY_GEMINI,
     "gemini-2.5-flash-lite": EXTRA_BODY_GEMINI,
@@ -282,6 +343,7 @@ _THINKING_ENABLE_FORM: dict[int, dict] = {
     id(EXTRA_BODY_GEMINI_3_MINIMAL): EXTRA_BODY_GEMINI_3_THINKING,
     id(EXTRA_BODY_OPENROUTER): EXTRA_BODY_OPENROUTER_THINKING,
     id(EXTRA_BODY_OPENROUTER_MINIMAL): EXTRA_BODY_OPENROUTER_THINKING,
+    id(EXTRA_BODY_KIMI_K3): EXTRA_BODY_KIMI_K3_THINKING,
 }
 
 # model → focused-cognition extra_body, derived from MODELS_EXTRA_BODY_MAP with one shared model list
@@ -303,7 +365,8 @@ def focus_extra_body(model: str, base_url: str | None = None) -> dict | None:
     provider's own dialect (see ``_THINKING_ENABLE_FORM`` and the paired
     ``EXTRA_BODY_*_THINKING`` constants):
       - enable_thinking: False -> True                  (Qwen / Silicon / free OpenAI-shape)
-      - thinking.type: disabled -> enabled              (GLM / Kimi / Doubao / Claude / free)
+      - thinking.type: disabled -> enabled              (GLM / Kimi K2 / Doubao / Claude / free)
+      - thinking.disabled -> reasoning_effort: low      (Kimi K3; enabled alone runs at max)
       - thinking_budget: 0 -> 800 (low fixed budget)    (Gemini 2.5)
       - thinking_level low (kept minimal), include_thoughts->True (Gemini 3)
       - reasoning.effort: none|minimal -> low           (OpenRouter; minimal
@@ -345,6 +408,7 @@ UPSTREAM_REASONING_FLOOR: dict[str, str] = {
     "gemini-3.7-flash": "low",
     "gemini-3.8-flash": "low",
     "gpt-5-nano": "minimal",
+    "minimax-m3.1-flash": "low",
 }
 UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
     ("claude-", "low"),
@@ -355,7 +419,8 @@ UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
 def reasoning_effort_floor(model: str) -> str | None:
     """Lowest effort the model's upstream vendor accepts, or ``None`` if unrestricted."""
     # Router prefix and variant suffix ("google/…", "…:flex", "…:free") do not change the upstream model.
-    upstream = (model or "").rsplit("/", 1)[-1].split(":", 1)[0]
+    # Case does not either: floor keys are lowercase, vendor ids may not be ("MiniMax-M3.1-Flash").
+    upstream = (model or "").rsplit("/", 1)[-1].split(":", 1)[0].lower()
     floor = UPSTREAM_REASONING_FLOOR.get(upstream)
     if floor is not None:
         return floor
@@ -469,6 +534,9 @@ ATLASCLOUD_REASONING_EFFORT: dict[str, tuple[str, str]] = {
     "google/gemini-3-flash-preview": ("minimal", "low"),
     "google/gemini-3.1-flash-lite": ("minimal", "low"),
     "google/gemini-3.5-flash": ("minimal", "low"),
+    # Atlas Cloud recognition default; not measured on Atlas, placed with 3.1-flash-lite /
+    # 3.5-flash (0 reasoning tokens at minimal there) and on the Gemini 3.x minimal floor.
+    "google/gemini-3.5-flash-lite": ("minimal", "low"),
     "google/gemini-3.8-flash": ("low", "low"),
 }
 _ATLASCLOUD_REASONING = RouterReasoningConfig(
@@ -481,12 +549,35 @@ _ATLASCLOUD_REASONING = RouterReasoningConfig(
     },
     efforts=ATLASCLOUD_REASONING_EFFORT,
 )
+# Subscription plan gateways that list upstream models under their own ids. They pass
+# the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
+# only the ids are mapped onto registry entries; the body is sent unchanged.
+_TENCENT_TOKEN_PLAN_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={
+        "deepseek-v4.1-flash-1017": "deepseek-v4.1-flash",
+        "deepseek-v4-pro-0813": "deepseek-v4-pro",
+        "minimax-m3": "MiniMax-M3",
+        "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
+    },
+)
+_LOWERCASE_MINIMAX_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={
+        "minimax-m3": "MiniMax-M3",
+        "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
+    },
+)
+
 ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "router.requesty.ai": _REQUESTY_REASONING,
     "router.eu.requesty.ai": _REQUESTY_REASONING,
     "api.opper.ai": _OPPER_REASONING,
     "api.orcarouter.ai": _ORCAROUTER_REASONING,
     "api.atlascloud.ai": _ATLASCLOUD_REASONING,
+    "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
+    "ollama.com": _LOWERCASE_MINIMAX_REASONING,
+    "opencode.ai": _LOWERCASE_MINIMAX_REASONING,
 }
 
 
@@ -578,6 +669,11 @@ def rewrite_router_reasoning(
 EXTRA_BODY_DEEPSEEK_MEMORY_THINKING = {"reasoning_effort": "low"}
 EXTRA_BODY_DASHSCOPE_MEMORY_THINKING = {"thinking_budget": 4096}
 EXTRA_BODY_SILICON_MEMORY_THINKING = {"enable_thinking": True, "thinking_budget": 4096}
+# Kimi (api.moonshot.cn): K3 always thinks and defaults to reasoning_effort=max, so native
+# thinking on memory calls runs at max. The documented low effort bounds it; kimi-k2.6
+# accepts the field without error (observed 2026-11-22).
+# Documentation: https://platform.kimi.com/docs/guide/use-reasoning-effort
+EXTRA_BODY_KIMI_MEMORY_THINKING = {"reasoning_effort": "low"}
 
 
 def memory_thinking_extra_body(base_url: str | None, output_cap: int) -> dict | None:
@@ -636,8 +732,10 @@ class CacheProviderConfig:
     requires_header: bool
     # Whether request body needs body-level cache markers (Anthropic-style
     # cache_control: {"type": "ephemeral"}). Independent of requires_header:
-    # providers may need neither, either one, or both. get_cache_kwargs uses this
-    # to pass enable_cache_control=True to ChatOpenAI, consumed by _params().
+    # providers may need neither, either one, or both. get_cache_kwargs reports
+    # this provider/model capability as enable_cache_control, while
+    # create_chat_llm activates it on ChatOpenAI only when callers opt in via
+    # explicit_cache=True or cache_conversation=True.
     #
     # Warning: never enable this for Anthropic's own OpenAI-compatible endpoint (api.anthropic.com via OpenAI
     # SDK; see utils.llm_client.create_chat_llm's anthropic branch): that compatibility
@@ -666,6 +764,29 @@ class CacheProviderConfig:
     # Memory-system thinking-enabled calls use this extra_body to reduce thinking (endpoint dialect; see
     # observations above memory_thinking_extra_body); None = native thinking.
     memory_thinking_extra_body: dict | None = None
+    body_flag_model_prefixes: tuple[str, ...] = ()
+    body_flag_model_excludes: tuple[str, ...] = ()
+
+    def supports_body_cache_for_model(self, model: str | None) -> bool:
+        """Return whether body-level cache_control is safe/supported for ``model``."""
+        if not self.requires_body_flag:
+            return False
+        if not self.body_flag_model_prefixes and not self.body_flag_model_excludes:
+            return True
+        if not model:
+            return False
+        normalized = model.strip().lower()
+        if not normalized:
+            return False
+        if self.body_flag_model_prefixes and not any(
+            normalized.startswith(prefix) for prefix in self.body_flag_model_prefixes
+        ):
+            return False
+        if self.body_flag_model_excludes and any(
+            token in normalized for token in self.body_flag_model_excludes
+        ):
+            return False
+        return True
 
     # Support dictionary-style config["xxx"] access in tests.
     def __getitem__(self, key: str) -> Any:
@@ -675,9 +796,43 @@ class CacheProviderConfig:
         return getattr(self, key, default)
 
 
+_DASHSCOPE_EXPLICIT_CACHE_PREFIXES: tuple[str, ...] = ("qwen",)
+_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES: tuple[str, ...] = (
+    "long",
+    "ocr",
+    "audio",
+    "tts",
+    "asr",
+    "-mt",
+)
+
+
 CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
-    # qwen_intl / qwen_us must precede qwen: resolve_cache_provider matches substrings
-    # in dict order, so regional domains must first match their own configuration.
+    # qwen_intl / qwen_us / qwen_coding_intl must precede qwen so regional and
+    # coding hostnames match their own entries before dashscope.aliyuncs.com;
+    # qwen_token_plan* use maas.aliyuncs.com and sit alongside them for grouping.
+    #
+    # DashScope implicit cache hit rate is very low in practice, so DashScope
+    # OpenAI-compatible entries advertise requires_body_flag=True for explicit
+    # cache_control: {"type": "ephemeral"} breakpoints, further gated by
+    # body_flag_model_prefixes/excludes. create_chat_llm activates
+    # enable_cache_control only for multi-turn opt-in callers (explicit_cache=True)
+    # so one-shot calls do not pay explicit cache-write charges.
+    #
+    # Live China Mainland verification (2026-11-28 & 2026-11-30, dashscope.aliyuncs.com):
+    #   - qwen3.8-flash: explicit cache_control hits ~100% of marked prefix (vs
+    #     ~67% implicit); DashScope applies breakpoints at message boundaries, so
+    #     static and dynamic system text must split into separate system messages.
+    #   - qwen3.8-omni-flash: accepts cache_control (HTTP 200) and falls back to
+    #     implicit caching with no explicit cache-write charge.
+    #   - qwen3-vl-plus, kimi-k3.1-pro, deepseek-v4.1-flash, glm-5.3, MiniMax-M2.5:
+    #     dual system + array content + cache_control return HTTP 200 (2026-11-30);
+    #     third-party SKUs stay off the qwen allowlist until multi-turn billing/hit
+    #     behavior is verified.
+    #   - qwen-long: dual plain system returns HTTP 200, but array content blocks
+    #     return HTTP 400 (Input should be a valid string); excluded explicitly.
+    #   - x-dashscope-session-cache: enable is a verified no-op on Chat Completions
+    #     (both implicit and explicit) and is retained here for compatibility.
     "qwen_intl": CacheProviderConfig(
         provider_id="qwen_intl",
         memory_thinking_extra_body=EXTRA_BODY_DASHSCOPE_MEMORY_THINKING,
@@ -686,6 +841,9 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         base_url_pattern="dashscope-intl.aliyuncs.com",
         cache_mode="session",
         requires_header=True,
+        requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -702,6 +860,66 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         base_url_pattern="dashscope-us.aliyuncs.com",
         cache_mode="session",
         requires_header=True,
+        requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
+        header_name="x-dashscope-session-cache",
+        header_value="enable",
+        min_cache_tokens=1024,
+        auto_cache=True,
+        cache_price=0.10,
+        creation_price=0.125,
+        cached_token_field="prompt_tokens_details.cached_tokens",
+    ),
+    "qwen_coding_intl": CacheProviderConfig(
+        provider_id="qwen_coding_intl",
+        memory_thinking_extra_body=EXTRA_BODY_DASHSCOPE_MEMORY_THINKING,
+        name="阿里云 DashScope Coding Plan (Intl)",
+        base_url="https://coding-intl.dashscope.aliyuncs.com/v1",
+        base_url_pattern="coding-intl.dashscope.aliyuncs.com",
+        cache_mode="session",
+        requires_header=True,
+        requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
+        header_name="x-dashscope-session-cache",
+        header_value="enable",
+        min_cache_tokens=1024,
+        auto_cache=True,
+        cache_price=0.10,
+        creation_price=0.125,
+        cached_token_field="prompt_tokens_details.cached_tokens",
+    ),
+    "qwen_token_plan_intl": CacheProviderConfig(
+        provider_id="qwen_token_plan_intl",
+        memory_thinking_extra_body=EXTRA_BODY_DASHSCOPE_MEMORY_THINKING,
+        name="阿里云百炼 Token Plan (Intl)",
+        base_url="https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        base_url_pattern="token-plan.ap-southeast-1.maas.aliyuncs.com",
+        cache_mode="session",
+        requires_header=True,
+        requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
+        header_name="x-dashscope-session-cache",
+        header_value="enable",
+        min_cache_tokens=1024,
+        auto_cache=True,
+        cache_price=0.10,
+        creation_price=0.125,
+        cached_token_field="prompt_tokens_details.cached_tokens",
+    ),
+    "qwen_token_plan": CacheProviderConfig(
+        provider_id="qwen_token_plan",
+        memory_thinking_extra_body=EXTRA_BODY_DASHSCOPE_MEMORY_THINKING,
+        name="阿里云百炼 Token Plan",
+        base_url="https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        base_url_pattern="token-plan.cn-beijing.maas.aliyuncs.com",
+        cache_mode="session",
+        requires_header=True,
+        requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -718,6 +936,9 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         base_url_pattern="dashscope.aliyuncs.com",
         cache_mode="session",
         requires_header=True,
+        requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -826,6 +1047,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         requires_header=False,
         min_cache_tokens=1024,
         cached_token_field="prompt_cache_hit_tokens",
+        memory_thinking_extra_body=EXTRA_BODY_KIMI_MEMORY_THINKING,
     ),
     "grok": CacheProviderConfig(
         provider_id="grok",
@@ -847,38 +1069,123 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
+    # OpenCode Go asks every request of a session to carry the same x-opencode-session
+    # header. The value is made once per process, so when the main and agent servers
+    # run as separate processes each sends its own; whether OpenCode wants one value
+    # across processes is on the PR's list of checks with a real subscription.
+    "opencode_go": CacheProviderConfig(
+        provider_id="opencode_go",
+        name="OpenCode Go",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        base_url_pattern="opencode.ai/inference/go",
+        cache_mode="upstream",
+        requires_header=True,
+        header_name="x-opencode-session",
+        header_value=f"ses_{uuid.uuid4().hex}",
+    ),
+    "anthropic": CacheProviderConfig(
+        provider_id="anthropic",
+        name="Anthropic Claude",
+        base_url="https://api.anthropic.com",
+        base_url_pattern="api.anthropic.com",
+        cache_mode="explicit",
+        requires_header=False,
+        requires_body_flag=True,
+        min_cache_tokens=1024,
+        auto_cache=False,
+        cache_price=0.10,
+        creation_price=1.25,
+        cached_token_field="cache_read_input_tokens",
+        token_limit_field="max_tokens",
+    ),
 }
 
 
-def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
-    """Identify the provider by base_url substring matching."""
+def _resolve_cache_provider_with_match(
+    base_url: str | None,
+) -> tuple[CacheProviderConfig | None, bool]:
+    """Return ``(provider, host_matched)`` for ``base_url``.
+
+    Host/workspace matches set ``host_matched=True`` so explicit body-level
+    ``cache_control`` only fires on verified endpoints, while legacy substring
+    fallback still preserves headers, token limits, and thinking budgets on
+    path-encoded relays across all providers.
+    """
     if not base_url:
-        return None
+        return None, False
+    stripped = base_url.strip()
+    if not stripped:
+        return None, False
+    try:
+        parsed = urlsplit(stripped)
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+    except ValueError:
+        host = ""
+        path = ""
+    if host:
+        for provider in CACHE_PROVIDERS.values():
+            pattern = provider.base_url_pattern.lower()
+            if "/" in pattern:
+                pat_host, _, pat_path = pattern.partition("/")
+                pat_prefix = "/" + pat_path
+                if (
+                    (host == pat_host or host.endswith("." + pat_host))
+                    and (path == pat_prefix or path.startswith(pat_prefix + "/"))
+                ):
+                    return provider, True
+            elif host == pattern or host.endswith("." + pattern):
+                return provider, True
+        if host.endswith(".maas.aliyuncs.com"):
+            labels = host[: -len(".maas.aliyuncs.com")].split(".")
+            if len(labels) == 2 and all(labels):
+                region = labels[1]
+                if region.startswith("us-"):
+                    return CACHE_PROVIDERS["qwen_us"], True
+                if region.startswith("cn-") and region != "cn-hongkong":
+                    return CACHE_PROVIDERS["qwen"], True
+                return CACHE_PROVIDERS["qwen_intl"], True
+    # Legacy substring fallback for path-encoded relays / malformed URLs: matches
+    # standard CACHE_PROVIDERS patterns (two-label maas.aliyuncs.com workspace
+    # subdomains only match by hostname above) to keep session headers,
+    # token_limit_field, and memory_thinking_extra_body intact while leaving
+    # host_matched=False so explicit cache_control never fires.
+    lower_url = stripped.lower()
     for provider in CACHE_PROVIDERS.values():
-        if provider.base_url_pattern in base_url:
-            return provider
-    return None
+        if provider.base_url_pattern.lower() in lower_url:
+            return provider, False
+    return None, False
 
 
-def get_cache_kwargs(base_url: str | None) -> dict[str, Any]:
-    """Return the cache-related kwargs needed when constructing ChatOpenAI.
+def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
+    """Identify the provider by hostname or legacy URL substring fallback."""
+    provider, _ = _resolve_cache_provider_with_match(base_url)
+    return provider
+
+
+def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str, Any]:
+    """Return the cache-related kwargs for constructing an LLM client.
 
     Two *orthogonal* cache-engagement mechanisms, keyed off the resolved
     provider — a provider may need neither, either, or both:
 
       - ``requires_header`` → inject the provider's session-cache header
-        (e.g. DashScope ``x-dashscope-session-cache: enable``). Header-only
-        providers (qwen) DO NOT get ``enable_cache_control``; their caching is
-        engaged entirely by the header.
-      - ``requires_body_flag`` → set ``enable_cache_control`` so
-        ``ChatOpenAI._params`` stamps an Anthropic-style
-        ``cache_control: {"type": "ephemeral"}`` marker onto the cache
-        breakpoint message (Anthropic direct / Anthropic-compat gateways).
+        (e.g. DashScope ``x-dashscope-session-cache: enable`` or OpenCode Go
+        ``x-opencode-session``).
+      - ``requires_body_flag`` + optional model allowlist/excludes → advertise
+        explicit body-level ``cache_control: {"type": "ephemeral"}`` support
+        for ``model`` when ``base_url`` matches by hostname (DashScope
+        OpenAI-compatible Qwen models; direct ``api.anthropic.com`` uses
+        ``ChatAnthropic`` rather than ``ChatOpenAI``).
+        ``create_chat_llm`` activates this capability on ``ChatOpenAI`` only
+        when a caller opts in via ``explicit_cache=True`` /
+        ``cache_conversation=True`` so one-shot calls keep platform implicit
+        caching without paying explicit cache-write charges.
 
     Returns:
         {"default_headers": dict, "enable_cache_control": bool}
     """
-    provider = resolve_cache_provider(base_url)
+    provider, host_matched = _resolve_cache_provider_with_match(base_url)
     if provider is None:
         return {"default_headers": {}, "enable_cache_control": False}
     headers: dict[str, str] = {}
@@ -886,7 +1193,7 @@ def get_cache_kwargs(base_url: str | None) -> dict[str, Any]:
         headers[provider.header_name] = provider.header_value or ""
     return {
         "default_headers": headers,
-        "enable_cache_control": provider.requires_body_flag,
+        "enable_cache_control": host_matched and provider.supports_body_cache_for_model(model),
     }
 
 

@@ -160,9 +160,32 @@ def _unframed_messages(source, path="synthetic.py"):
         # those dictionaries are not new model inputs.
         parent = parents.get(message)
         while parent is not None and not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if (isinstance(message, ast.Dict) and isinstance(parent, ast.Call)
-                    and isinstance(parent.func, ast.Name) and parent.func.id in {"trace_event", "count_tokens"}):
-                break
+            if isinstance(message, ast.Dict) and isinstance(parent, ast.Call):
+                call_name = (
+                    parent.func.id
+                    if isinstance(parent.func, ast.Name)
+                    else (
+                        parent.func.attr
+                        if isinstance(parent.func, ast.Attribute)
+                        and isinstance(parent.func.value, ast.Name)
+                        and parent.func.value.id in {"_ev", "_actor", "_wf", "_gen"}
+                        else ""
+                    )
+                )
+                if call_name in {"trace_event", "count_tokens"}:
+                    break
+                # Only allow transparent serialization (`json.dumps(...)`) between a
+                # logged/counted message dict and trace_event/count_tokens; stop at any
+                # other call boundary so an inner model call is never exempted.
+                is_json_dumps = (
+                    isinstance(parent.func, ast.Attribute)
+                    and isinstance(parent.func.value, ast.Name)
+                    and parent.func.value.id == "json"
+                    and parent.func.attr == "dumps"
+                )
+                if not is_json_dumps:
+                    parent = None
+                    break
             parent = parents.get(parent)
         else:
             parent = None
@@ -170,7 +193,7 @@ def _unframed_messages(source, path="synthetic.py"):
             continue
         # This constructs a temporary message solely to count an already
         # rendered argument; it is not dispatched to a model.
-        if (path == "services/theater/numeric_v2_actor.py" and
+        if (path in {"services/theater/numeric_v2_actor.py", "services/theater/_numeric_v2_actor_prompts.py"} and
                 any(getattr(scope, "name", "") == "_prompt_token_counter" for scope in enclosing(message))):
             continue
         checked += 1
@@ -247,7 +270,13 @@ def test_model_boundary_guard_accepts_framed_data(source):
     assert not _unframed_messages(source)[0]
 
 
-@pytest.mark.parametrize("path", ["services/theater/numeric_v2_actor.py", "services/theater/numeric_v2_evaluator.py"])
+@pytest.mark.parametrize("path", [
+    "services/theater/numeric_v2_actor.py",
+    "services/theater/_numeric_v2_actor_prompts.py",
+    "services/theater/numeric_v2_evaluator.py",
+    "services/theater/_numeric_v2_evaluator_prompts.py",
+    "services/theater_workshop/sdk/generation/_numeric_v2_prompts.py",
+])
 @pytest.mark.parametrize("assignment", [
     "human_prefix = player_input",
     "human_prefix = '裸数据'",
@@ -271,3 +300,14 @@ def test_prefix_helper_is_checked_including_parameter_reassignment(changed):
               "human_prefix, data = prefix_builder('固定说明：\\n')\n"
               "HumanMessage(content=human_prefix + prompt_data_block('审核数据', data))")
     assert bool(_unframed_messages(source)[0]) is changed
+
+
+@pytest.mark.parametrize("alias", ["_ev", "_actor", "_wf", "_gen"])
+def test_logging_or_token_count_exemption_stops_at_nested_model_call(alias):
+    direct_trace = f"{alias}.trace_event('diag', payload={{'role': 'user', 'content': raw}})"
+    direct_count = f"{alias}.count_tokens(json.dumps([{{'role': 'user', 'content': raw}}]))"
+    nested_model_call = f"{alias}.trace_event('diag', result=llm.ainvoke([{{'role': 'user', 'content': raw}}]))"
+
+    assert not _unframed_messages(direct_trace)[0]
+    assert not _unframed_messages(direct_count)[0]
+    assert _unframed_messages(nested_model_call)[0]
