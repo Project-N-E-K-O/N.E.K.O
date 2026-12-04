@@ -206,6 +206,52 @@ def test_a_streamed_reply_is_read_in_the_other_two_formats_the_product_speaks():
     unread = instrument.reply_from_stream(_typed_events([{"type": "words", "said": "你好"}]))
     assert unread["undecoded"] is True and "你好" in unread["raw"] and unread["text"] == ""
     assert "undecoded" not in instrument.reply_from_stream(_typed_events(messages))
+    # What counts is whether an answer, or the end of one, was read; not whether an event looked
+    # familiar. A count of tokens beside words nobody could read is still an unread reply ...
+    counted = instrument.reply_from_stream(_typed_events([{"type": "words", "said": "你好"}, {"type": "tally", "usage": {"total_tokens": 7}}]))
+    assert counted["undecoded"] is True and counted["usage"] == {"total_tokens": 7} and "你好" in counted["raw"]
+    # ... and so is a Responses stream that opens as usual and then brings a kind of content not known here,
+    opened = {"type": "response.created", "response": {"id": "r2", "status": "in_progress"}}
+    spoken = instrument.reply_from_stream(_typed_events([opened, {"type": "response.audio.delta", "delta": "UklGRg=="}]))
+    assert spoken["undecoded"] is True and "response.audio.delta" in spoken["raw"]
+    # or an Anthropic one that only ever starts.
+    only_started = instrument.reply_from_stream(_typed_events(messages[:1] + [{"type": "ping"}]))
+    assert only_started["undecoded"] is True and only_started["usage"] == {"input_tokens": 30, "output_tokens": 1}
+    # An answer that ended with nothing in it was read all the same, and is not marked.
+    nothing_said = [opened, {"type": "response.completed", "response": {"status": "completed", "output": []}}]
+    assert instrument.reply_from_stream(_typed_events(nothing_said)) == {"text": "", "finish_reason": "completed"}
+    assert instrument.reply_from_stream(_typed_events([{"type": "message_stop"}])) == {"text": ""}
+    # An event whose kind is not even a word is passed over like any other that is not known.
+    assert instrument.reply_from_stream(_typed_events([{"type": ["text", "delta"], "said": "你好"}]))["undecoded"] is True
+
+
+def test_a_reply_that_cannot_be_read_never_fails_the_call_it_was_read_for(monkeypatch):
+    # The reply is put together while the product's own response is being closed. Whatever goes
+    # wrong in the reading stays in the record; the close ends as it would have without a recorder.
+    capture = instrument._StreamCapture()
+    capture.add(b"data: {}\n\n")
+
+    def broken(raw, *, truncated=False):
+        raise TypeError("unhashable type: 'list'")
+
+    monkeypatch.setattr(instrument, "reply_from_stream", broken)
+    kept = capture.reply()
+    assert kept["undecoded"] is True and kept["raw"].startswith("data: {}") and kept["read_error"].startswith("TypeError")
+
+
+def test_what_is_kept_of_an_unread_reply_is_cut_with_the_mark_the_reader_knows():
+    # Cut without a mark, most of a key standing right before the cut would be read out as it is:
+    # the reader of the record takes such a piece away only where it sees the mark of a cut.
+    from tests.nekobox import mcp_server
+
+    page = ("<html>" + "x" * 1994 + "0123456789").encode("utf-8")
+    kept = instrument.reply_from_stream(page)["raw"]
+    assert kept == "<html>" + "x" * 1994 + "...<10 more chars>" and mcp_server._CUT_MARKS.search(kept)
+    events = _typed_events([{"type": "words", "said": "y" * 3000}])
+    unread = instrument.reply_from_stream(events)["raw"]
+    assert len(unread) < 2100 and mcp_server._CUT_MARKS.search(unread) and unread.endswith(" more chars>")
+    # Short enough to be kept whole: nothing is added.
+    assert instrument.reply_from_stream(b"<html>bad gateway</html>") == {"raw": "<html>bad gateway</html>"}
 
 
 def test_a_plain_reply_is_read_in_the_other_two_formats_the_product_speaks():
@@ -252,6 +298,22 @@ def test_a_stack_does_not_start_in_a_run_directory_where_another_still_lives(tmp
     second = child_main._hold_stack(run)
     assert second.held and len(waits) == 1
     second.release()
+    freed = runctl.hold_stack(run)
+    assert freed is not None
+    freed.release()
+
+    # With the lock had, the orchestrator that started this stack has to be there still. Killed
+    # while the stack was coming up, it may have been followed by another that found the lock
+    # free, put the run back and let go; a stack that started now would write into that run.
+    with_its_orchestrator = child_main._hold_stack(run, os.getpid())
+    assert with_its_orchestrator.held
+    with_its_orchestrator.release()
+    asked = []
+    monkeypatch.setattr(child_main, "_is_there", lambda pid: bool(asked.append(pid)))
+    with pytest.raises(SystemExit, match=r"orchestrator that started this stack \(process 424242\) is gone"):
+        child_main._hold_stack(run, 424242)
+    assert asked == [424242]
+    # It let go on its way out: the run directory is free for the stack that belongs there.
     freed = runctl.hold_stack(run)
     assert freed is not None
     freed.release()

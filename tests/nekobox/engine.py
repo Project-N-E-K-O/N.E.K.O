@@ -49,7 +49,7 @@ from typing import Any
 
 import httpx
 
-from tests.nekobox import keys, loops, paths, realroot, records, runctl, snapshots
+from tests.nekobox import filelock, keys, loops, paths, realroot, records, runctl, snapshots
 from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfig, parse_run_config
 from tests.nekobox.frontend.headless import FrontendError, HeadlessFrontend, Turn
 from tests.nekobox.frontend.proactive import MIN_SECONDS_AFTER_USER_INPUT, ProactiveTimer
@@ -663,8 +663,13 @@ class Engine:
         if owner is not None:
             owner.release()
 
-    def _wait_for_the_last_stack(self) -> None:
+    def _wait_for_the_last_stack(self) -> filelock.HeldLock:
         """Go on only once the stack of the leg before is gone; refuse when it does not go.
+
+        Returns the stack's lock, held. It is kept until everything is back
+        in place: a stack that was still coming up when its orchestrator was
+        killed has not asked for the lock yet, and would get it, and write,
+        the moment it were let go.
 
         An orchestrator that was killed lets go of the run directory at once.
         The stack it started notices seconds later and then winds down, and
@@ -678,8 +683,7 @@ class Engine:
         while True:
             free = runctl.hold_stack(self.run_dir)
             if free is not None:
-                free.release()
-                return
+                return free
             if time.monotonic() >= deadline:
                 holder = runctl.stack_holder(self.run_dir).get("pid")
                 raise EngineError(
@@ -717,20 +721,8 @@ class Engine:
             raise EngineError(f"the record of {self.run_dir} is not what the snapshot of day {day} left: {exc}") from exc
         return day, checkpoint
 
-    def _prepare_resume(self) -> None:
-        """Put the run back to its latest end-of-day snapshot and take up its state from there."""
-        # The run directory is this orchestrator's from before the checkpoint is
-        # chosen. Chosen first, it could be a day behind by the time the lock is
-        # had: another orchestrator may have run a day and let go in between,
-        # and that finished day would be put back and run a second time.
-        self._take_ownership()
-        try:
-            day, checkpoint = self._resumable_checkpoint()
-            self._wait_for_the_last_stack()
-        except BaseException:
-            # Nothing was written; the directory is nobody's again.
-            self._release_ownership()
-            raise
+    def _put_back(self, day: int, checkpoint: dict[str, Any]) -> tuple[Any, Path, dict[str, int], dict[str, int] | None]:
+        """Put the data root, the record and the stack's logs back to where the checkpoint of ``day`` left them."""
         restored = snapshots.restore_root(self.run_dir, self.layout.root, day)
         discarded = snapshots.new_discard_dir(self.layout.record)
         cut = snapshots.cut_back_streams(
@@ -746,6 +738,27 @@ class Engine:
             cut_logs = snapshots.cut_back_streams(
                 self.layout.root / "logs", checkpoint["log_offsets"], discarded=discarded / "logs"
             )
+        return restored, discarded, cut, cut_logs
+
+    def _prepare_resume(self) -> None:
+        """Put the run back to its latest end-of-day snapshot and take up its state from there."""
+        # The run directory is this orchestrator's from before the checkpoint is
+        # chosen. Chosen first, it could be a day behind by the time the lock is
+        # had: another orchestrator may have run a day and let go in between,
+        # and that finished day would be put back and run a second time.
+        self._take_ownership()
+        try:
+            day, checkpoint = self._resumable_checkpoint()
+            no_stack = self._wait_for_the_last_stack()
+        except BaseException:
+            # Nothing was written; the directory is nobody's again.
+            self._release_ownership()
+            raise
+        try:
+            restored, discarded, cut, cut_logs = self._put_back(day, checkpoint)
+        finally:
+            # Let go only now, whether it worked or not: the next stack this orchestrator starts asks for it.
+            no_stack.release()
         self.recorder = RunRecorder(self.layout.record)
         self.ledger = Ledger.load(self.persona, self.recorder.path("ledger.jsonl"))
         for row in self.recorder.read_stream("conversation"):

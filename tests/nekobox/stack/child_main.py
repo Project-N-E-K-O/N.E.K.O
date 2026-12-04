@@ -59,12 +59,11 @@ def _log(message: str) -> None:
 
 def _watch_parent(parent_pid: int, on_gone) -> None:
     """Exit when the orchestrator is gone, so no stack is left holding ports."""
-    import psutil
 
     def watch() -> None:
         while True:
             _real_sleep(PARENT_POLL_SECONDS)
-            if not psutil.pid_exists(parent_pid):
+            if not _is_there(parent_pid):
                 _log(f"parent {parent_pid} is gone; shutting down")
                 on_gone()
                 _real_sleep(40.0)
@@ -73,18 +72,34 @@ def _watch_parent(parent_pid: int, on_gone) -> None:
     threading.Thread(target=watch, name="nekobox-parent-watch", daemon=True).start()
 
 
-def _hold_stack(run_dir: Path):
+def _is_there(pid: int) -> bool:
+    import psutil
+
+    return psutil.pid_exists(pid)
+
+
+def _hold_stack(run_dir: Path, parent_pid: int = 0):
     """Be the one stack in the run directory until this process is gone, or do not start.
 
     Whoever takes the run up again asks for the same lock before putting the
     data root back to a snapshot, so as not to do it under a stack that is
     still winding down after its orchestrator was killed.
+
+    With the lock had, the orchestrator that started this process has to be
+    there still. Killed while this process was coming up, it may have been
+    followed by another that found the lock free, put the run back and let
+    go: this stack would then start writing into a run it is no part of.
     """
     from tests.nekobox import runctl
 
     for attempt in range(STACK_LOCK_ATTEMPTS):
         held = runctl.hold_stack(run_dir)
         if held is not None:
+            if parent_pid and not _is_there(parent_pid):
+                held.release()
+                raise SystemExit(
+                    f"the orchestrator that started this stack (process {parent_pid}) is gone; it does not start"
+                )
             return held
         if attempt + 1 < STACK_LOCK_ATTEMPTS:
             _real_sleep(0.5)
@@ -254,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     if sys.path[0:1] != [str(repo_root)]:
         sys.path.insert(0, str(repo_root))
     _require_isolated_environment(root)
-    stack_lock = _hold_stack(Path(config["run_dir"]))
+    stack_lock = _hold_stack(Path(config["run_dir"]), int(config.get("parent_pid") or 0))
 
     # 1. Clock first.
     from tests.nekobox.clock.sim_clock import SimClock

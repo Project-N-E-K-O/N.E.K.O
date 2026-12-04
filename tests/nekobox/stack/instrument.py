@@ -240,29 +240,29 @@ class _StreamedReply:
             self.fields["usage"] = {**self.fields.get("usage", {}), **usage}
 
     def take(self, chunk: dict[str, Any]) -> None:
+        """Add one event. It counts as understood only when an answer, or the end of one, was read from it."""
         kind = chunk.get("type")
         choices = chunk.get("choices")
-        known = isinstance(choices, list)
+        read = False
         if isinstance(chunk.get("usage"), dict):
+            # How much was used is not what was answered: an event that says only that is not a reply read.
             self._usage(chunk["usage"])
-            known = True
         if isinstance(chunk.get("error"), (dict, str)):
             self.fields["error"] = chunk["error"]
-            known = True
+            read = True
         elif kind == "error":
             # The Responses format says an error at the top of the event, not under a key of that name.
             self.fields["error"] = {key: chunk[key] for key in ("code", "message") if chunk.get(key)}
-            known = True
+            read = True
         if isinstance(choices, list):
             if choices and isinstance(choices[0], dict):
                 self._chat_completion(choices[0])
+                read = True
         elif isinstance(kind, str) and kind.startswith("response."):
-            known = True
-            self._responses(kind, chunk)
-        elif kind in _ANTHROPIC_EVENTS:
-            known = True
-            self._anthropic(kind, chunk)
-        self.understood += known
+            read = self._responses(kind, chunk) or read
+        elif isinstance(kind, str) and kind in _ANTHROPIC_EVENTS:
+            read = self._anthropic(kind, chunk) or read
+        self.understood += read
 
     def _chat_completion(self, choice: dict[str, Any]) -> None:
         if choice.get("finish_reason"):
@@ -282,60 +282,78 @@ class _StreamedReply:
             slot["name"] += str(function.get("name") or "")
             slot["arguments"] += str(function.get("arguments") or "")
 
-    def _anthropic(self, kind: str, chunk: dict[str, Any]) -> None:
+    def _anthropic(self, kind: str, chunk: dict[str, Any]) -> bool:
+        """Read one Anthropic event. True when it brought part of the answer or said that it had ended."""
         if kind == "message_start":
             message = chunk.get("message")
             if isinstance(message, dict):
                 self._usage(message.get("usage"))
-        elif kind == "content_block_start":
+            return False
+        if kind == "content_block_start":
             block = chunk.get("content_block")
             if not isinstance(block, dict):
-                return
+                return False
             if block.get("type") == "tool_use":
                 slot = self._call(chunk.get("index"))
                 slot["name"] = str(block.get("name") or "")
                 if block.get("input"):
                     slot["arguments"] = _as_text(block["input"])
-            elif block.get("type") == "text" and isinstance(block.get("text"), str):
+                return True
+            if block.get("type") == "text" and isinstance(block.get("text"), str):
                 self.text.append(block["text"])
-            elif block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
+                return True
+            if block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
                 self.reasoning.append(block["thinking"])
-        elif kind == "content_block_delta":
+                return True
+            return False
+        if kind == "content_block_delta":
             delta = chunk.get("delta")
             if not isinstance(delta, dict):
-                return
+                return False
             if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
                 self.text.append(delta["text"])
-            elif delta.get("type") == "thinking_delta" and isinstance(delta.get("thinking"), str):
+                return True
+            if delta.get("type") == "thinking_delta" and isinstance(delta.get("thinking"), str):
                 self.reasoning.append(delta["thinking"])
-            elif delta.get("type") == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                return True
+            if delta.get("type") == "input_json_delta" and isinstance(delta.get("partial_json"), str):
                 self._call(chunk.get("index"))["arguments"] += delta["partial_json"]
-        elif kind == "message_delta":
+                return True
+            return False
+        if kind == "message_delta":
             delta = chunk.get("delta")
             if isinstance(delta, dict) and delta.get("stop_reason"):
                 self.fields["finish_reason"] = delta["stop_reason"]
+            return isinstance(delta, dict)
+        return kind == "message_stop"
 
-    def _responses(self, kind: str, chunk: dict[str, Any]) -> None:
+    def _responses(self, kind: str, chunk: dict[str, Any]) -> bool:
+        """Read one Responses event. True when it brought part of the answer or said that it had ended."""
         delta = chunk.get("delta")
         if kind in ("response.output_text.delta", "response.refusal.delta"):
             if isinstance(delta, str):
                 self.text.append(delta)
-        elif kind in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+            return isinstance(delta, str)
+        if kind in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
             if isinstance(delta, str):
                 self.reasoning.append(delta)
-        elif kind == "response.output_item.added":
+            return isinstance(delta, str)
+        if kind == "response.output_item.added":
             item = chunk.get("item")
-            if isinstance(item, dict) and item.get("type") == "function_call":
-                slot = self._call(chunk.get("output_index"))
-                slot["name"] = str(item.get("name") or "")
-                slot["arguments"] = _as_text(item.get("arguments") or "")
-        elif kind == "response.function_call_arguments.delta":
+            if not (isinstance(item, dict) and item.get("type") == "function_call"):
+                return False
+            slot = self._call(chunk.get("output_index"))
+            slot["name"] = str(item.get("name") or "")
+            slot["arguments"] = _as_text(item.get("arguments") or "")
+            return True
+        if kind == "response.function_call_arguments.delta":
             if isinstance(delta, str):
                 self._call(chunk.get("output_index"))["arguments"] += delta
-        elif kind in _RESPONSE_ENDS:
+            return isinstance(delta, str)
+        if kind in _RESPONSE_ENDS:
             response = chunk.get("response")
             if not isinstance(response, dict):
-                return
+                return False
             self._usage(response.get("usage"))
             if response.get("status"):
                 self.fields["finish_reason"] = response["status"]
@@ -351,6 +369,9 @@ class _StreamedReply:
                 self.reasoning.append(whole["reasoning"])
             if whole.get("tool_calls"):
                 self.tool_calls = dict(enumerate(whole["tool_calls"]))
+            return True
+        # Any other event of this format (created, in progress, a kind of content not known here).
+        return False
 
     def reply(self) -> dict[str, Any]:
         reply = dict(self.fields)
@@ -360,6 +381,16 @@ class _StreamedReply:
         if self.tool_calls:
             reply["tool_calls"] = [self.tool_calls[index] for index in sorted(self.tool_calls)]
         return reply
+
+
+def _raw_preview(raw: bytes) -> str:
+    """The beginning of a body that could not be read as a reply, for the record.
+
+    Cut with the mark every other cut in the record carries. Whoever reads
+    the record out goes by that mark to take away what stands right before
+    a cut and may be most of a key.
+    """
+    return _truncate(raw.decode("utf-8", errors="replace"), 2000)
 
 
 def reply_from_stream(raw: bytes, *, truncated: bool = False) -> dict[str, Any] | None:
@@ -391,14 +422,14 @@ def reply_from_stream(raw: bytes, *, truncated: bool = False) -> dict[str, Any] 
         try:
             return reply_from_json(json.loads(raw))
         except ValueError:
-            return {"raw": raw[:2000].decode("utf-8", errors="replace")}
+            return {"raw": _raw_preview(raw)}
     reply = built.reply()
     if not built.understood:
         # Events, and not one in a format known here. What came is kept as it
         # came: an answer that could not be read must not be on record as an
         # answer that said nothing.
         reply["undecoded"] = True
-        reply["raw"] = raw[:2000].decode("utf-8", errors="replace")
+        reply["raw"] = _raw_preview(raw)
     if truncated:
         reply["capture_truncated"] = True
     return reply
@@ -422,7 +453,11 @@ class _StreamCapture:
         self.size += len(chunk)
 
     def reply(self) -> dict[str, Any] | None:
-        return reply_from_stream(b"".join(self.chunks), truncated=self.truncated)
+        raw = b"".join(self.chunks)
+        try:
+            return reply_from_stream(raw, truncated=self.truncated)
+        except Exception as exc:  # noqa: BLE001 - asked for as the product's own call is closed, which must end as it would
+            return {"undecoded": True, "raw": _raw_preview(raw), "read_error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
 class CallTracker:

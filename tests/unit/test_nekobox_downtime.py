@@ -678,10 +678,25 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
     # It goes while the next resume is waiting for it, and that resume goes on.
     second = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
     second._build_plan()
+    held_while_put_back = []
+    real_restore = snapshots.restore_root
+
+    def restore(run_dir, root, day):
+        held_while_put_back.append(runctl.hold_stack(run_dir) is None)
+        return real_restore(run_dir, root, day)
+
     with monkeypatch.context() as patch:
+        patch.setattr(snapshots, "restore_root", restore)
         patch_module_clock(patch, engine_module, sleep=lambda _seconds: old_stack.release())
         second._prepare_resume()
     assert not old_stack.held
+    # The stack's lock is this orchestrator's from the moment the old stack is gone until everything
+    # is back in place. A stack that was still coming up when its orchestrator was killed has not
+    # asked for the lock yet, and would get it, and write, the moment it were let go.
+    assert held_while_put_back == [True]
+    free = runctl.hold_stack(first.run_dir)
+    assert free is not None
+    free.release()
     # A run that is going again has no summary: the old one is with the rest of what was set aside.
     assert not (second.layout.record / "summary.json").exists()
     assert json.loads((second.layout.record / "discarded" / "01" / "summary.json").read_bytes())["stopped_on_request"] is True
@@ -764,6 +779,22 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
     conversation.write_bytes(whole)
     fourth._prepare_resume()
     fourth._release_ownership()
+
+    # Putting things back fails half way: the stack's lock is let go all the same.
+    fifth = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
+    fifth._build_plan()
+
+    def no_room(run_dir, root, day):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(snapshots, "restore_root", no_room)
+        with pytest.raises(OSError, match="No space left"):
+            fifth._prepare_resume()
+    free = runctl.hold_stack(first.run_dir)
+    assert free is not None
+    free.release()
+    fifth._release_ownership()
 
 
 async def test_a_closure_on_its_way_when_the_day_ended_is_carried_out_after_a_resume(tmp_path):
