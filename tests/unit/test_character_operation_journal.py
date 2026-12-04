@@ -345,6 +345,35 @@ async def test_delete_killed_right_after_the_card_left_its_place_puts_the_card_b
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_delete_rollback_at_launch_restores_memory_that_appeared_after_the_snapshot(stage):
+    """A memory file written between the snapshot and its removal is backed up late."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Gone")
+    late_file = Path(cm.memory_dir) / "facts_Gone.json"
+    real_snapshot = crud._snapshot_existing_paths
+
+    def snapshot_then_late_write(targets, backup_root):
+        records = real_snapshot(targets, backup_root)
+        late_file.write_text("written late", encoding="utf-8")
+        return records
+
+    with (
+        patch.object(crud, "_snapshot_existing_paths", snapshot_then_late_write),
+        _kill_on_save(cm, lambda roster: "Gone" not in roster),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.delete_catgirl("Gone")
+    assert not late_file.exists()
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["rolled_back"]
+    assert late_file.read_text(encoding="utf-8") == "written late"
+    assert _facts(cm, "Gone") == {"note": "history"}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_delete_rollback_at_launch_keeps_an_older_tombstone_of_the_same_name(stage):
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Gone")
@@ -514,14 +543,15 @@ def test_missing_backup_removes_nothing(tmp_path):
 
 
 @pytest.mark.unit
-def test_journal_target_outside_the_data_root_is_refused(tmp_path):
+@pytest.mark.parametrize("base", ("data_root", "absolute"))
+def test_journal_target_outside_the_data_root_is_refused(tmp_path, base):
     cm, journal, root = _interrupted_rename(tmp_path)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("keep", encoding="utf-8")
     payload = _read_journal(journal)
-    payload["records"].append({"target": {"base": "data_root", "path": "../outside"}, "backup": None})
-    payload["records"].append({"target": {"base": "absolute", "path": str(outside)}, "backup": None})
+    escaping = "../outside" if base == "data_root" else str(outside)
+    payload["records"].append({"target": {"base": base, "path": escaping}, "backup": None})
     (journal.path / JOURNAL_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
 
     reports = recover_pending_character_operations(cm)
