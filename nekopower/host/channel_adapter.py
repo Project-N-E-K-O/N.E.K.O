@@ -4351,6 +4351,19 @@ class ExternalChannelAdapter:
                 )
             raise
 
+        if (
+            not result.ok
+            and turn_state.get("prompt_builder_transient_error")
+            and not result.tool_used
+            and int(getattr(result, "tokens_used", 0) or 0) <= 0
+        ):
+            result = DialogueTurnResult(
+                ok=False,
+                fallback=False,
+                session_id=result.session_id,
+                reason="governance_unavailable",
+            )
+
         # Atomically settle pre-turn budget reservation with actual measured consumption
         # (or release it cleanly when the turn never started, e.g. session_busy).
         if self._governance is not None:
@@ -4389,19 +4402,20 @@ class ExternalChannelAdapter:
                 reference_id=str(result.session_id or "dialogue_turn"),
             )
             if settle_task is not None:
-                await asyncio.shield(settle_task)
+                try:
+                    await asyncio.shield(settle_task)
+                except asyncio.CancelledError:
+                    if not result.ok:
+                        _release_unconfirmed_notices(schedule_retry=True)
+                        if (
+                            consumed_effect_row_id > 0
+                            and not result.tool_used
+                            and int(getattr(result, "tokens_used", 0) or 0) <= 0
+                            and _is_retriable_pre_execution_reason(str(result.reason or ""))
+                        ):
+                            _schedule_dialogue_grant_restore("cancelled_during_settlement")
+                    raise
         if not result.ok:
-            if (
-                turn_state.get("prompt_builder_transient_error")
-                and not result.tool_used
-                and int(getattr(result, "tokens_used", 0) or 0) <= 0
-            ):
-                result = DialogueTurnResult(
-                    ok=False,
-                    fallback=False,
-                    session_id=result.session_id,
-                    reason="governance_unavailable",
-                )
             released_notice_ids = _release_unconfirmed_notices()
             logger.warning(
                 "[Messenger] dialogue turn did not succeed for %s (reason=%s, retried=%s)",

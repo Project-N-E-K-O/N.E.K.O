@@ -5815,6 +5815,65 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             )
             assert u_eff_after is not None and str(u_eff_after["effect_kind"]) == "action"
             assert json.loads(str(u_eff_after["payload_json"] or "{}")).get("waiting_msg_ids") == [m_sum2]
+            # Codex P2 PRRT_kwDOPD8VW86_u-MO:
+            # Cancelling process_batch while awaiting settlement after session_busy restores m_sum2 grant.
+            settle_entered_u = asyncio.Event()
+            settle_release_u = asyncio.Event()
+            orig_settle_u = host.governance.settle_budget_reservation
+
+            async def _slow_settle_u(*args: Any, **kwargs: Any) -> tuple[int, ...]:
+                settle_entered_u.set()
+                await settle_release_u.wait()
+                return await orig_settle_u(*args, **kwargs)
+
+            async def _busy_turn_u(**kwargs: Any) -> DialogueTurnResult:
+                return DialogueTurnResult(ok=False, fallback=True, session_id="sess_busy_u", reason="session_busy")
+
+            host.governance.settle_budget_reservation = _slow_settle_u  # type: ignore[method-assign]
+            host.channels.run_dialogue_turn = _busy_turn_u  # type: ignore[method-assign]
+            try:
+                u_cancel_task = asyncio.create_task(
+                    host.channel_adapter.process_batch(
+                        [
+                            {
+                                "id": m_sum2,
+                                "event_id": f"M{m_sum2}",
+                                "plugin_id": "qq-bridge",
+                                "platform": "qq",
+                                "chat_type": "group",
+                                "external_chat_id": "g2",
+                                "channel_slug": grp2_slug,
+                                "channel_kind": "ext_qq_group",
+                                "session_key": "g2",
+                                "lanlan_name": "Xiao8",
+                                "sender_id": "alice",
+                                "sender_name": "Alice",
+                                "text": "msg two",
+                                "mentioned": True,
+                            }
+                        ]
+                    )
+                )
+                await asyncio.wait_for(settle_entered_u.wait(), timeout=5.0)
+                u_cancel_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await u_cancel_task
+                settle_release_u.set()
+                bg_u = list(host.governance._bg_tasks)
+                if bg_u:
+                    await asyncio.gather(*bg_u, return_exceptions=True)
+            finally:
+                settle_release_u.set()
+                host.governance.settle_budget_reservation = orig_settle_u  # type: ignore[method-assign]
+                host.channels.run_dialogue_turn = orig_run_u  # type: ignore[method-assign]
+            u_eff_cancel = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT effect_kind, payload_json FROM owner_effects WHERE approval_id = ?",
+                    (pend_sum[0]["id"],),
+                ).fetchone()
+            )
+            assert u_eff_cancel is not None and str(u_eff_cancel["effect_kind"]) == "action"
+            assert json.loads(str(u_eff_cancel["payload_json"] or "{}")).get("waiting_msg_ids") == [m_sum2]
             await host.ledger.run(
                 lambda conn: conn.execute(
                     "UPDATE owner_effects SET effect_kind = 'action_consumed' WHERE approval_id = ?",
