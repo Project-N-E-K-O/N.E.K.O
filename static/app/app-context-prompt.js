@@ -270,11 +270,6 @@
         }
         // 请她离开模式：所有主动搭话已静默，弹窗无意义
         if (window.__nekoGoodbyeSilentState && window.__nekoGoodbyeSilentState.active) return;
-        // 教程抑制期间：暂存信号（不标已弹），收口后由 active:false 事件重放。
-        if (_isHomeTutorialSuppressing()) {
-            _pendingContexts.add(context);
-            return;
-        }
         // settings 还没合并就绪（branch 未决议，nekoTelemetryBranch 为 undefined）：暂存
         // 这次事件，等 neko:telemetry-branch-resolved 再重放。不能直接丢——后端一次性推送
         // 不会重发。GET 失败时 branch 永远 undefined、该事件也永不重放，等于 fail-closed
@@ -284,8 +279,15 @@
             return;
         }
         // Checked only once settings are merged: before that the value may be
-        // a stale local copy that the server is about to replace.
+        // a stale local copy that the server is about to replace. Checked
+        // before tutorial buffering, so a signal that arrives while the switch
+        // is off is dropped, not replayed after a later re-enable.
         if (!_isEnabled()) { syncSetting(); return; }
+        // 教程抑制期间：暂存信号（不标已弹），收口后由 active:false 事件重放。
+        if (_isHomeTutorialSuppressing()) {
+            _pendingContexts.add(context);
+            return;
+        }
         if (typeof window.showDecisionPrompt !== 'function') return;
         // 已有弹窗开着：暂存这次，等当前弹窗关掉（finally 里 drain）再重放，别直接丢
         // ——否则用户开着 play 弹窗时切到工作，work 信号会被吞且不再重试。同类重复入

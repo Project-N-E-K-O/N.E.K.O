@@ -414,3 +414,40 @@ test('a tutorial ending before settings are merged keeps the waiting signal', as
   h.prompts[0].resolve('decline');
   await tick();
 });
+for (const context of ['work', 'play']) {
+  test(`a ${context} signal received while off during a tutorial is not replayed after re-enabling`, async () => {
+    const h = boot({enabled: false});
+    if (context === 'play') h.window.appState.proactiveVisionChatEnabled = false;
+    h.events.get('neko:home-tutorial-features-suppressed')({detail: {active: true}});
+    await h.window.appContextPrompt.handle(context);
+    // Re-enabled from another window while the tutorial still runs.
+    h.window.appState.activityContextPromptEnabled = true;
+    h.events.get('neko:home-tutorial-features-suppressed')({detail: {active: false}});
+    await tick();
+    assert.equal(h.prompts.length, 0);
+  });
+}
+for (const configFirst of [true, false]) {
+  test(`PNGTuber settings popup refreshes the switch on show (popup config loaded ${configFirst ? 'first' : 'later'})`, () => {
+    const checkbox = {checked: true};
+    const window = {activityContextPromptEnabled: true, addEventListener() {}, updateChatModeStyle() {}};
+    const document = {getElementById() {return {};}, querySelector(selector) {return selector === '#pngtuber-activity-context-prompt' ? checkbox : null;}};
+    const sandbox = {window, document, requestAnimationFrame(fn) {fn();}, PNGTuberManager: class {}};
+    vm.createContext(sandbox);
+    const run = file => vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), sandbox);
+    const core = fs.readFileSync(path.join(root, 'static/pngtuber-core.js'), 'utf8');
+    const start = core.indexOf('    let pngtuberSettingsPopupShowSync = null;');
+    const end = core.indexOf('    function isYuiGuideFloatingToolbarSuppressed(');
+    assert.ok(start > 0 && end > start);
+    run('static/avatar/avatar-ui-popup.js');
+    if (configFirst) run('static/avatar/avatar-ui-popup-config.js');
+    vm.runInContext(core.slice(start, end) + '\napplyPNGTuberAvatarUiMixins();', sandbox);
+    if (!configFirst) run('static/avatar/avatar-ui-popup-config.js');
+    const manager = new sandbox.PNGTuberManager();
+    for (const enabled of [false, true, false]) {
+      window.activityContextPromptEnabled = enabled;
+      manager._onPopupShow({querySelector() {return null;}}, 'settings');
+      assert.equal(checkbox.checked, enabled);
+    }
+  });
+}
