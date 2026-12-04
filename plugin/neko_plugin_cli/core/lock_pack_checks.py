@@ -99,8 +99,7 @@ def _check_current(plugin_dir: Path, uv: str | None, python: str, run: Runner, r
         result = run(
             uv_lock_check_command(uv, plugin_dir, python),
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            # The developer's index settings are not the lock's: the lock is
-            # checked against what it records, as the plugin's configuration says.
+            # Checked the same whatever index the developer's environment names.
             env=without_index_env(os.environ),
         )
     except OSError as exc:
@@ -134,15 +133,16 @@ def _check_packages(lock: Mapping[str, object], version: tuple[int, int, int], r
         name, package_version = key
         if canonicalize_name(name) in HOST_PROVIDED_REQUIREMENT_NAMES or _is_project(package):
             continue
-        families = [family for family, _environment in _PLATFORMS if key in needed[family]]
-        if not families:
-            continue  # not installed anywhere N.E.K.O runs
-        source = package.get("source")
         label = f"{name} {package_version}".strip()
-        problem = _source_problem(source)
+        # Every package of the lock, needed or not: the host refuses the
+        # whole lock over one such source (unpinned_lock_sources), as sync does.
+        problem = _source_problem(package.get("source"))
         if problem is not None:
             report.errors.append(f"{label} {problem}")
             continue
+        families = [family for family, _environment in _PLATFORMS if key in needed[family]]
+        if not families:
+            continue  # not installed anywhere N.E.K.O runs
         wheels = [_wheel_name(wheel) for wheel in package.get("wheels") or [] if isinstance(wheel, dict)]
         wheels = [wheel for wheel in wheels if wheel]
         if not wheels:
@@ -233,6 +233,8 @@ def _needed_on(
             name = entry.get("name")
             if not isinstance(name, str) or not _applies(entry.get("marker"), environment):
                 continue
+            if canonicalize_name(name) in HOST_PROVIDED_REQUIREMENT_NAMES:
+                continue  # pruned with what only it needs, as uv export --prune does
             candidates = by_name.get(canonicalize_name(name), [])
             wanted = entry.get("version")
             if isinstance(wanted, str):

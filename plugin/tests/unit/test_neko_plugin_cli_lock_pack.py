@@ -124,6 +124,26 @@ def test_git_path_and_url_dependencies_block_packing(tmp_path, source, said):
     assert report.errors[0].startswith("dep 1.0 ") and said in report.errors[0]
 
 
+def test_a_git_package_only_a_dev_group_needs_still_blocks_packing(tmp_path):
+    # The host refuses the whole lock over it, needed at runtime or not.
+    lock = _lock(_registry("pure", "pure-1.0-py3-none-any.whl")) + (
+        '[package.dev-dependencies]\ndev = [{ name = "devgit" }]\n\n'
+        '[[package]]\nname = "devgit"\nversion = "1.0"\nsource = { git = "https://github.com/x/devgit#abc" }\n'
+    )
+    report = _check(tmp_path, lock)
+    assert len(report.errors) == 1 and report.errors[0].startswith("devgit 1.0 comes from git")
+
+
+def test_what_only_the_host_package_needs_is_not_checked(tmp_path):
+    host = (
+        'name = "n-e-k-o"\nversion = "0.7"\nsource = { registry = "https://pypi.org/simple" }\n'
+        'dependencies = [{ name = "hostonly" }]\n'
+        'wheels = [{ url = "https://files.example/n_e_k_o-0.7-py3-none-any.whl", hash = "sha256:00", size = 1 }]\n'
+    )
+    report = _check(tmp_path, _lock(host, _registry("hostonly"), root_deps='{ name = "n-e-k-o" }'))
+    assert report.errors == []
+
+
 def test_another_index_blocks_packing_but_pypi_mirrors_do_not(tmp_path):
     report = _check(tmp_path, _lock(
         _registry("private", "private-1.0-py3-none-any.whl", registry="https://pypi.corp.example/simple"),

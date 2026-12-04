@@ -38,7 +38,9 @@ from .uv_lock_install import (
     unpinned_requirements,
     uv_export_command,
     uv_install_command,
+    without_index_env,
 )
+from .lock_pack_checks import uv_lock_check_command
 
 try:
     import tomllib
@@ -1406,15 +1408,23 @@ def _install_locked(plugin_dir: Path, target: Path, args: VendorSyncOptions) -> 
             file=sys.stderr,
         )
         return 1
+    check = _run_lock_command(
+        uv_lock_check_command(uv, plugin_dir, args.python), "uv lock --check", without_index_env(git_env()), args,
+    )
+    if check is None or check.returncode != 0:
+        # --frozen would install the old lock as it is.
+        emit(
+            f"[FAIL] {LOCK_FILE_NAME} is out of date with pyproject.toml: run `uv lock` in "
+            f"{plugin_dir}, then sync again.",
+            file=sys.stderr,
+        )
+        return 1
     env = lock_install_env(git_env(), args.index_url or lock_index_url())
     with tempfile.TemporaryDirectory(prefix="neko-lock-sync-") as temporary:
         requirements = Path(temporary) / "requirements.txt"
         result = _run_lock_command(uv_export_command(uv, plugin_dir, requirements), "uv export", env, args)
         if result is None or result.returncode != 0:
-            emit(
-                f"[FAIL] Could not export {LOCK_FILE_NAME}; if pyproject.toml changed, run `uv lock` first.",
-                file=sys.stderr,
-            )
+            emit(f"[FAIL] Could not export {LOCK_FILE_NAME}.", file=sys.stderr)
             return 1
         try:
             exported = requirements.read_text(encoding="utf-8")

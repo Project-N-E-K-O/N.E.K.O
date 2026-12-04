@@ -37,10 +37,13 @@ class FakeUv:
         self.commands: list[list[str]] = []
         self.envs: list[dict[str, str]] = []
         self.fail_install = False
+        self.stale = False
 
     def __call__(self, command, **kwargs):
         self.commands.append(command)
         self.envs.append(kwargs.get("env") or {})
+        if command[1] == "lock":
+            return subprocess.CompletedProcess(command, 1 if self.stale else 0, "needs to be updated", None)
         if command[1] == "export":
             Path(command[command.index("--output-file") + 1]).write_text(
                 "orjson==3.13.0 \\\n    --hash=sha256:" + "0" * 64 + "\n", encoding="utf-8",
@@ -89,7 +92,9 @@ def _sync(plugin_dir: Path, **kwargs) -> int:
 def test_a_locked_plugin_installs_the_lock_with_the_hosts_uv_arguments(uv, plugin_dir):
     assert _sync(plugin_dir) == 0
 
-    export, install = uv.commands
+    check, export, install = uv.commands
+    assert check[:4] == ["/bin/uv", "lock", "--check", "--offline"]
+    assert check[check.index("--python") + 1] == "/host/python"
     assert export[:2] == ["/bin/uv", "export"]
     for switch in ("--no-config", "--frozen", "--no-default-groups", "--no-emit-project"):
         assert switch in export
@@ -125,13 +130,24 @@ def test_uv_gets_one_index_and_none_of_the_developers_others(uv, plugin_dir, mon
     monkeypatch.setenv("UV_EXTRA_INDEX_URL", "https://extra.example/simple")
     monkeypatch.setenv("PIP_INDEX_URL", "https://pip.example/simple")
     assert _sync(plugin_dir) == 0
-    for env in uv.envs:
+    check_env, *install_envs = uv.envs
+    # The lock check needs no index at all.
+    assert not {"UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "PIP_INDEX_URL"} & set(check_env)
+    for env in install_envs:
         assert env["UV_DEFAULT_INDEX"] == "https://dev-mirror.example/simple"
         assert not {"UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "PIP_INDEX_URL"} & set(env)
 
     uv.envs.clear()
     assert _sync(plugin_dir, index_url="https://chosen.example/simple") == 0
-    assert {env["UV_DEFAULT_INDEX"] for env in uv.envs} == {"https://chosen.example/simple"}
+    assert {env["UV_DEFAULT_INDEX"] for env in uv.envs[1:]} == {"https://chosen.example/simple"}
+
+
+def test_an_out_of_date_lock_is_refused_instead_of_installed(uv, plugin_dir, capsys):
+    uv.stale = True
+    assert _sync(plugin_dir) == 1
+    assert [command[1] for command in uv.commands] == ["lock"]
+    assert "run `uv lock`" in capsys.readouterr().err
+    assert (plugin_dir / "vendor" / "dropped_pkg").is_dir()
 
 
 def test_the_developers_default_index_else_pypi():
