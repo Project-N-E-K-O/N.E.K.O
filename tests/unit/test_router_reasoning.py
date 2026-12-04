@@ -436,7 +436,14 @@ def test_atlascloud_rules_stay_on_the_atlas_host(endpoint):
 
 @pytest.mark.unit
 def test_standardcompute_routed_id_turns_thinking_off_and_focus_on():
-    """The routed StandardCompute id sends the OpenRouter dialect on its own host."""
-    endpoint = 'https://api.stdcmpt.com/v1'
-    assert P.get_extra_body('StandardCompute', endpoint) == {'reasoning': {'effort': 'none'}}
-    assert focus_extra_body('StandardCompute', endpoint) == {'reasoning': {'effort': 'low'}}
+    """Every Standard Compute profile default sends the OpenRouter dialect on its own host."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['standardcompute']
+    endpoint = profile['OPENROUTER_URL']
+    assert endpoint == 'https://api.stdcmpt.com/v1'
+    models = {v for k, v in profile.items() if k.endswith('_MODEL')}
+    assert 'StandardCompute' in models
+    for model in models:
+        assert P.get_extra_body(model, endpoint) == {'reasoning': {'effort': 'none'}}, model
+        assert focus_extra_body(model, endpoint) == {'reasoning': {'effort': 'low'}}, model

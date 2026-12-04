@@ -273,29 +273,34 @@ def test_opper_readback_uses_only_its_dedicated_key(
 
 @pytest.mark.unit
 @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
-@pytest.mark.parametrize('atlascloud_key', ['', 'apikey-atlascloud-dedicated'])
-def test_atlascloud_readback_uses_only_its_dedicated_key(
-    config_manager, core_config_router, core_provider, atlascloud_key,
+@pytest.mark.parametrize(('assist_provider', 'key_field'), [
+    ('atlascloud', 'assistApiKeyAtlascloud'),
+    ('standardcompute', 'assistApiKeyStandardcompute'),
+])
+@pytest.mark.parametrize('use_dedicated_key', [False, True])
+def test_assist_only_gateway_readback_uses_only_its_dedicated_key(
+    config_manager, core_config_router, core_provider, assist_provider, key_field, use_dedicated_key,
 ):
-    """An unrelated core credential must not appear as a configured Atlas Cloud key."""
+    """An unrelated core credential must not appear as a configured assist-only gateway key."""
     core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+    dedicated_key = f'apikey-{assist_provider}-dedicated' if use_dedicated_key else ''
     _write_core_config(config_manager, {
         'coreApi': core_provider,
         'coreApiKey': core_key,
-        'assistApi': 'atlascloud',
-        'assistApiKeyAtlascloud': atlascloud_key,
+        'assistApi': assist_provider,
+        key_field: dedicated_key,
     })
     response = asyncio.run(core_config_router.get_core_config_api())
     assert response['success'] is True
-    assert response['assistApi'] == 'atlascloud'
-    assert response['assistApiKeyAtlascloud'] == (
-        core_config_router.CORE_CONFIG_SECRET_SENTINEL if atlascloud_key else ''
+    assert response['assistApi'] == assist_provider
+    assert response[key_field] == (
+        core_config_router.CORE_CONFIG_SECRET_SENTINEL if dedicated_key else ''
     )
     assert response['assist_api_key_display'] == (
-        core_config_router.mask_core_config_secret_for_display(atlascloud_key)
+        core_config_router.mask_core_config_secret_for_display(dedicated_key)
     )
     assert 'sk-other-core' not in json.dumps(response)
-    assert 'apikey-atlascloud-dedicated' not in json.dumps(response)
+    assert f'apikey-{assist_provider}-dedicated' not in json.dumps(response)
 
 
 @pytest.mark.unit

@@ -298,9 +298,10 @@ DEFAULT_ASSIST_API_PROFILES = {
     'standardcompute': {
         'OPENROUTER_URL': "https://api.stdcmpt.com/v1",
         'CONVERSATION_MODEL': "StandardCompute",
-        'SUMMARY_MODEL': "StandardCompute",
-        'CORRECTION_MODEL': "StandardCompute",
-        'EMOTION_MODEL': "StandardCompute",
+        'MEMORY_MODEL': "StandardCompute",
+        'RECOGNITION_MODEL': "StandardCompute",
+        'DECISION_MODEL': "StandardCompute",
+        'DECISION_PROTOCOL': "chat_fallback",
         'VISION_MODEL': "StandardCompute",
         'AGENT_MODEL': "StandardCompute",
     },

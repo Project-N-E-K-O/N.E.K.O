@@ -387,9 +387,10 @@
       "description": "模型路由网关，OpenAI 兼容接口，默认按偏好自动选择模型，国内版不支持",
       "openrouter_url": "https://api.stdcmpt.com/v1",
       "conversation_model": "StandardCompute",
-      "summary_model": "StandardCompute",
-      "correction_model": "StandardCompute",
-      "emotion_model": "StandardCompute",
+      "memory_model": "StandardCompute",
+      "recognition_model": "StandardCompute",
+      "decision_model": "StandardCompute",
+      "decision_protocol": "chat_fallback",
       "vision_model": "StandardCompute",
       "agent_model": "StandardCompute"
     },

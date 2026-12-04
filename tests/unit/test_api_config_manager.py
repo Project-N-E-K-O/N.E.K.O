@@ -502,7 +502,7 @@ class TestStandardComputeResolution:
         assert cfg['ASSIST_API_KEY_STANDARDCOMPUTE'] == sc_key
         assert cfg['OPENROUTER_API_KEY'] == sc_key
         assert cfg['AGENT_MODEL_API_KEY'] == sc_key
-        for task in ('conversation', 'summary', 'correction', 'emotion', 'vision', 'agent'):
+        for task in ('conversation', 'memory', 'recognition', 'decision', 'vision', 'agent'):
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == sc_key, task
             assert resolved['base_url'] == 'https://api.stdcmpt.com/v1', task
