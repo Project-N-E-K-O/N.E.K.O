@@ -1591,7 +1591,10 @@
     // own confirm click (desktop). This window has no handle to it and no user gesture to open
     // one, so the receipt goes over the page channel instead; the selector asks again with
     // 'theater:selector-ready' once it has loaded.
-    var endSelectorElsewhere = false;   // set by requestEnd for the end it is running
+    // Handed from requestEnd to returnToSelector. Each requestEnd keeps its own value
+    // (selectorElsewhere) and sets this right before its synchronous returnToSelector call,
+    // so a second requestEnd entering while the first awaits /end cannot change the first's.
+    var endSelectorElsewhere = false;
     function returnToSelector(receipt, clearReason, preparedSelector) {
         var selectorElsewhere = endSelectorElsewhere;
         endSelectorElsewhere = false;
@@ -1673,8 +1676,9 @@
         // window.open would be blocked by the desktop window policy) and hands it over.
         var handedSelector = options && options.selector || null;
         // Desktop relay: the selector was opened in the pet window (see returnToSelector).
-        endSelectorElsewhere = !!(options && options.selectorElsewhere === true);
+        var selectorElsewhere = !!(options && options.selectorElsewhere === true);
         if (state.sessionStatus === 'ended' || state.phase === 'ended') {
+            endSelectorElsewhere = selectorElsewhere;
             return returnToSelector(state.pendingEnd, 'natural-ending-return');
         }
         var requestedStoryId = state.storyId;
@@ -1709,6 +1713,7 @@
             return true;
         }
         if (state.sessionStatus === 'ended' || state.phase === 'ended') {
+            endSelectorElsewhere = selectorElsewhere;
             return returnToSelector(state.pendingEnd, 'natural-ending-return', preparedSelector);
         }
         var endToken = {};
@@ -1752,6 +1757,7 @@
                     story_id: state.storyId, session_id: state.sessionId, revision: state.revision,
                     end_receipt_id: refreshed.end_receipt_id, archive_request_id: refreshed.archive_request_id || ''
                 } : state.pendingEnd;
+                endSelectorElsewhere = selectorElsewhere;
                 return returnToSelector(endedReceipt, 'user-ended', preparedSelector);
             }
             requestedRevision = state.revision;
@@ -1789,6 +1795,7 @@
             archive_request_id: result.archive_request_id || ''
         };
         state.revision = result.session.revision;
+        endSelectorElsewhere = selectorElsewhere;
         return returnToSelector(receipt, 'user-ended', preparedSelector);
     }
     async function restorePointer() {

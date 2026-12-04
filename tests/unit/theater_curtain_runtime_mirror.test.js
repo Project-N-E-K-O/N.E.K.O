@@ -66,5 +66,13 @@ test('a relayed end whose selector opened in the pet window hands the receipt ov
     assert.match(fn.slice(0, 1400), /if \(!preparedSelector && selectorElsewhere\) \{\s*var relayedReceipt = state\.pendingEnd;\s*sendPendingEnd\(null\);\s*clear\(clearReason\);\s*pendingSelectorEnd = relayedReceipt \? \{target: null, receipt: relayedReceipt\} : null;\s*return true;/);
     // A selector that loads later asks with selector-ready and gets the broadcast receipt again.
     assert.match(runtimeSource, /pendingSelectorEnd\.target === target \|\| pendingSelectorEnd\.target === null/);
-    assert.match(runtimeSource, /endSelectorElsewhere = !!\(options && options\.selectorElsewhere === true\);/);
+    // Each requestEnd keeps its own flag and hands it over right before each returnToSelector call,
+    // so a second request entering while the first awaits /end cannot overwrite it.
+    const req = runtimeSource.slice(runtimeSource.indexOf('async function requestEnd(options)'));
+    const body = req.slice(0, req.indexOf('async function restorePointer()'));
+    assert.match(body, /var selectorElsewhere = !!\(options && options\.selectorElsewhere === true\);/);
+    const calls = body.match(/return returnToSelector\(/g) || [];
+    const handed = body.match(/endSelectorElsewhere = selectorElsewhere;\s*return returnToSelector\(/g) || [];
+    assert.ok(calls.length >= 4 && handed.length === calls.length, calls.length + ' calls, ' + handed.length + ' handed over');
+    assert.doesNotMatch(body, /endSelectorElsewhere = !!\(options/);
 });
