@@ -44,6 +44,21 @@ turn every uv upgrade into a failure without the file being any less correct.
 
 The check reads only the two files: it does not run uv and needs no network.
 
+Known limits
+------------
+* Reachability ignores the markers on dependency edges. If the lock ever
+  holds a package that can only be reached through mutually exclusive
+  conditions, ``uv export`` leaves it out while this check expects it, and
+  re-exporting will not clear the error. Today the two agree exactly (checked
+  against uv 0.13.13). If that changes, compare with a fresh ``uv export`` and
+  teach ``locked_packages`` to drop such packages.
+* Only the line shapes ``uv export`` currently writes for this project are
+  understood: ``name==version``, local ``.whl`` paths and ``-e .``. A local
+  directory dependency (such as ``./deps/rapidocr_pillow``, today only in a
+  dependency group) or a ``name @ git+...`` URL in the main dependencies would
+  stop the check with exit code 2 ("unrecognized entry") until
+  ``parse_requirements`` learns that shape.
+
 Usage
 -----
     python scripts/check_requirements_lock_sync.py
@@ -195,7 +210,7 @@ def compare(
 
 def check(root: Path) -> list[str]:
     """Compare ``requirements.txt`` with ``uv.lock`` under *root*."""
-    requirements = parse_requirements((root / "requirements.txt").read_text(encoding="utf-8"))
+    requirements = parse_requirements((root / "requirements.txt").read_text(encoding="utf-8-sig"))
     with (root / "uv.lock").open("rb") as handle:
         lock = tomllib.load(handle)
     return compare(requirements, locked_packages(lock))
@@ -213,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         problems = check(args.root)
-    except (OSError, tomllib.TOMLDecodeError, ParseError, KeyError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ParseError, KeyError) as exc:
         print(f"check_requirements_lock_sync: cannot compare: {exc!r}", file=sys.stderr)
         return 2
 

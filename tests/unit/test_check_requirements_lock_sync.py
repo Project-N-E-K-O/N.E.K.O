@@ -255,6 +255,20 @@ def test_real_files_each_kind_of_drift_is_caught(tmp_path):
         f"missing from requirements.txt: certifi=={line.group(1)} (in uv.lock)"
     ]
     # Added package that the lock does not contain.
-    assert run(text + "rsa==4.9.1\n") == ["only in requirements.txt: rsa==4.9.1"]
+    assert run(text + "zz-not-a-real-package==0.0.0\n") == ["only in requirements.txt: zz-not-a-real-package==0.0.0"]
     # Restored.
     assert run(text) == []
+
+
+@pytest.mark.unit
+def test_utf8_bom_is_accepted(tmp_path):
+    _write(tmp_path, _REQUIREMENTS)
+    (tmp_path / "requirements.txt").write_bytes(b"\xef\xbb\xbf" + _REQUIREMENTS.encode("utf-8"))
+    assert MOD.check(tmp_path) == []
+
+
+@pytest.mark.unit
+def test_main_returns_2_on_undecodable_requirements(tmp_path):
+    _write(tmp_path, _REQUIREMENTS)
+    (tmp_path / "requirements.txt").write_bytes(b"httpx==0.28.1\n\xff\xfe\n")
+    assert MOD.main(["--root", str(tmp_path)]) == 2
