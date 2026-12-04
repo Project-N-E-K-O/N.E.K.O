@@ -1330,6 +1330,11 @@ class _StreamingMixin:
         self._conversation_history.append(user_message)
         history_replacement_index = len(self._conversation_history) - 1
         user_message_ref = [user_message]
+        # Drop the bare local binding once boxed into user_message_ref so any
+        # downstream code in stream_text must read user_message_ref[0] (which
+        # follows image eviction and history replacement) rather than a stale
+        # HumanMessage object.
+        del user_message
         _active_user_message_refs = getattr(self, "_active_user_message_refs", None)
         if _active_user_message_refs is None:
             _active_user_message_refs = self._active_user_message_refs = {}
