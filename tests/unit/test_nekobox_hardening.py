@@ -280,10 +280,13 @@ def test_a_process_id_given_to_another_program_is_not_the_orchestrator(tmp_path,
         # Started through a launcher script: the process carries the script's name, the interpreter runs.
         (("/venv/bin/python3", "pytest"), "running"),
         (("C:/Windows/notepad.exe", "notepad.exe"), "died"),
+        # Only the executable can say that it is not Python. When that cannot be read, the name
+        # does not settle it (it may be a launcher script's): not called dead on a guess.
         ((None, "python.exe"), "running"),
-        ((None, "notepad.exe"), "died"),
-        # Nothing can be read of it: not called dead on a guess.
+        ((None, "pytest"), "running"),
+        ((None, "notepad.exe"), "running"),
         ((None, None), "running"),
+        (("", "notepad.exe"), "running"),
     ]
     for (executable, name), state in expected:
         monkeypatch.setattr(psutil, "Process", process_like(executable, name))

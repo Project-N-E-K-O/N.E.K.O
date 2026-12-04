@@ -106,20 +106,18 @@ def process_started(pid: int) -> float | None:
 
 
 def _is_python(process: Any) -> bool:
-    """Whether a process is a Python interpreter, as far as can be told; True when it cannot be told.
+    """Whether a process is a Python interpreter; True also when that cannot be told.
 
-    Its executable is asked first: started through a launcher script, a
-    process can carry the script's name while it is the interpreter that
-    runs. The process name is the second choice.
+    Only its executable can say that it is not one. Its name cannot: started
+    through a launcher script, a process carries the script's name while the
+    interpreter runs it. So a process whose executable cannot be read is
+    taken for one that may be an orchestrator, whatever it is called.
     """
-    for read in (process.exe, process.name):
-        try:
-            value = os.path.basename(str(read() or "")).lower()
-        except Exception:  # noqa: BLE001 - no permission, gone meanwhile: cannot tell from this one
-            continue
-        if value:
-            return value.startswith("python")
-    return True
+    try:
+        executable = os.path.basename(str(process.exe() or "")).lower()
+    except Exception:  # noqa: BLE001 - no permission, gone meanwhile: cannot tell
+        return True
+    return executable.startswith("python") if executable else True
 
 
 def _pid_alive(pid: int, *, started: float | None = None) -> bool:
