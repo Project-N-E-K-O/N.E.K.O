@@ -34,7 +34,8 @@ from plugin.server.infrastructure.mutation_auth import (
 
 router = APIRouter(prefix="/plugin-projects", dependencies=[require_admin])
 mutation_router = APIRouter(route_class=PluginMutationGuardedRoute)
-# Routes that set the development state: every caller must send the token.
+# Routes that set the development state or write and install the project's Python
+# packages: every caller must send the token.
 token_router = APIRouter(route_class=PluginTokenMutationGuardedRoute)
 
 
@@ -360,14 +361,14 @@ async def read_project_python_packages(project_id: str):
     return await _call(asyncio.to_thread(python_packages.read_packages, project_id))
 
 
-@mutation_router.put("/{project_id}/python-packages/requirements")
+@token_router.put("/{project_id}/python-packages/requirements")
 async def save_project_python_requirements(project_id: str, body: PythonRequirementsRequest):
     return await _call(python_packages.save_project_requirements(
         project_id, body.requirements, body.revision
     ))
 
 
-@mutation_router.post("/{project_id}/python-packages/tasks", status_code=202)
+@token_router.post("/{project_id}/python-packages/tasks", status_code=202)
 async def start_project_python_package_task(project_id: str, body: PythonPackageTaskRequest):
     return await _call(python_packages.start_task(project_id, body.operation, body.revision))
 
@@ -377,7 +378,7 @@ async def read_project_python_package_task(project_id: str, task_id: str):
     return await _call(asyncio.to_thread(python_packages.read_task, project_id, task_id))
 
 
-@mutation_router.post("/{project_id}/python-packages/tasks/{task_id}/cancel")
+@token_router.post("/{project_id}/python-packages/tasks/{task_id}/cancel")
 async def cancel_project_python_package_task(project_id: str, task_id: str):
     return await _call(python_packages.cancel_task(project_id, task_id))
 
