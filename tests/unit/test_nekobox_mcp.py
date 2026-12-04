@@ -256,6 +256,20 @@ async def test_starting_and_resuming_launch_the_command_line_as_a_process_of_its
     assert launched[1][0] == ["resume", "--run", RUN] and resumed["run"] == RUN
     runctl.write_progress(run_dir, {"state": "running", "pid": __import__("os").getpid()})
     await _refused("resume_run", {"run": RUN}, "still going")
+    # A run whose orchestrator held the directory's lock is judged by the lock. Its progress may say
+    # "running" under a process id that some other program has by now: nobody holds the lock, so it
+    # can be resumed ...
+    runctl.write_progress(run_dir, {"state": "running", "pid": __import__("os").getpid(), "owner_lock": True})
+    resumed = await _ok("resume_run", {"run": RUN})
+    assert launched[2][0] == ["resume", "--run", RUN] and resumed["run"] == RUN
+    # ... and while an orchestrator does hold it, it cannot, whatever the progress file says.
+    runctl.write_progress(run_dir, {"state": "stopped", "pid": 0, "owner_lock": True})
+    held = runctl.hold_run(run_dir)
+    try:
+        await _refused("resume_run", {"run": RUN}, "still going")
+    finally:
+        held.release()
+    assert len(launched) == 3
 
 
 async def test_the_conversation_is_read_by_day_and_by_session(run_dir):

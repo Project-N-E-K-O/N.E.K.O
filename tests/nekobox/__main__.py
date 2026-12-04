@@ -140,8 +140,8 @@ def cmd_resume(args: argparse.Namespace) -> int:
     from tests.nekobox.engine import Engine
 
     run_dir = runctl.resolve_run_dir(args.run)
-    progress = runctl.read_progress(run_dir)
-    if progress.get("state") in runctl.LIVE_STATES:
+    if runctl.orchestrator_at_work(run_dir):
+        progress = runctl.read_progress(run_dir)
         print(f"nekobox: run {run_dir.name} is still going (pid {progress.get('pid')}); stop it first", file=sys.stderr)
         return 2
     return _run_engine(lambda: Engine.for_resume(run_dir))

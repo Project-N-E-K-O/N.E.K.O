@@ -253,6 +253,57 @@ def test_a_process_id_given_to_another_program_is_not_the_orchestrator(tmp_path)
     assert runctl.process_started(2 ** 22 + 31337) is None
 
 
+def test_whether_a_run_can_be_resumed_is_asked_of_its_lock_when_it_has_one(tmp_path):
+    run = tmp_path / "run"
+    # Of before the lock: the progress file is all there is to go by.
+    runctl.write_progress(run, {"state": "running", "pid": os.getpid()})
+    assert runctl.orchestrator_at_work(run) is True
+    runctl.write_progress(run, {"state": "stopped", "pid": 0})
+    assert runctl.orchestrator_at_work(run) is False
+    # With the lock: "running" under a number another program has now does not keep the run from
+    # being taken up, and "stopped" does not let it be taken up from under an orchestrator at work.
+    runctl.write_progress(run, {"state": "running", "pid": os.getpid(), "owner_lock": True})
+    assert runctl.orchestrator_at_work(run) is False
+    held = runctl.hold_run(run)
+    try:
+        runctl.write_progress(run, {"state": "stopped", "pid": 0, "owner_lock": True})
+        assert runctl.orchestrator_at_work(run) is True
+    finally:
+        held.release()
+    # Asking does not keep the lock.
+    assert runctl.orchestrator_at_work(run) is False
+    again = runctl.hold_run(run)
+    assert again is not None
+    again.release()
+
+
+async def test_an_orchestrator_says_in_its_progress_that_it_holds_the_lock_and_waits_out_someone_asking(tmp_path, monkeypatch):
+    from tests.nekobox import engine as engine_module
+
+    engine = _engine(tmp_path)
+    monkeypatch.setattr(engine_module, "OWNERSHIP_RETRY_SECONDS", 0.0)
+    # Somebody asking whether the run can be resumed has the lock for an instant.
+    asking = [runctl.hold_run(engine.run_dir)]
+    real_hold = runctl.hold_run
+
+    def hold_run(run_dir):
+        if asking:
+            asking.pop().release()
+            return None
+        return real_hold(run_dir)
+
+    monkeypatch.setattr(runctl, "hold_run", hold_run)
+    engine._take_ownership()
+    try:
+        engine._write_progress("running")
+        assert runctl.read_progress(engine.run_dir)["owner_lock"] is True
+        assert runctl.orchestrator_at_work(engine.run_dir) is True
+    finally:
+        engine._release_ownership()
+    monkeypatch.setattr(runctl, "hold_run", real_hold)
+    assert runctl.orchestrator_at_work(engine.run_dir) is False
+
+
 def test_a_progress_file_that_is_not_a_progress_document_is_unknown_not_a_crash(tmp_path):
     run = tmp_path / "run"
     (run / "record").mkdir(parents=True)

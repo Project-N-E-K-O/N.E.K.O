@@ -193,9 +193,9 @@ def start_run_impl(
 
 def resume_run_impl(run: str) -> dict[str, Any]:
     run_dir = _run(run)
-    progress = runctl.read_progress(run_dir)
-    if progress.get("state") in runctl.LIVE_STATES:
-        raise NekoboxToolError(f"run {run_dir.name} is still going (state {progress.get('state')}); stop it first")
+    if runctl.orchestrator_at_work(run_dir):
+        state = runctl.read_progress(run_dir).get("state")
+        raise NekoboxToolError(f"run {run_dir.name} is still going (state {state}); stop it first")
     if snapshots.latest_resumable(run_dir) is None:
         raise NekoboxToolError(f"run {run_dir.name} has no end-of-day snapshot to resume from")
     return {**runctl.spawn(["resume", "--run", run_dir.name], log_name=f"resume-{run_dir.name}"), "run": run_dir.name}

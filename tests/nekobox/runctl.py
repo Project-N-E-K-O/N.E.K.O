@@ -175,6 +175,25 @@ def read_progress(run_dir: Path) -> dict[str, Any]:
     return progress
 
 
+def orchestrator_at_work(run_dir: Path) -> bool:
+    """Whether an orchestrator is at work in ``run_dir`` right now: the question a resume asks.
+
+    A run whose orchestrator holds the directory's lock says so in its
+    progress, and then the lock is the answer: it is held exactly as long as
+    that process lives, whatever the progress file was last able to say and
+    whoever has that process's number now. A run of before the lock (or one
+    whose progress cannot be read) is judged by its progress, as it was.
+    """
+    progress = read_progress(run_dir)
+    if progress.get("owner_lock") is True:
+        lock = hold_run(run_dir)
+        if lock is None:
+            return True
+        lock.release()
+        return False
+    return progress.get("state") in LIVE_STATES
+
+
 def resolve_run_dir(name: str) -> Path:
     """A run directory by its directory name (or an unambiguous start of it) below the runs directory."""
     if not name or name == "." or any(part in name for part in ("/", "\\", "..")):
@@ -247,6 +266,7 @@ __all__ = [
     "flag_path",
     "hold_run",
     "list_run_dirs",
+    "orchestrator_at_work",
     "process_started",
     "read_progress",
     "resolve_run_dir",

@@ -85,6 +85,9 @@ LIMIT_STATUS_CODES = frozenset({"API_QUOTA_TIME", "API_RATE_LIMIT", "API_RATE_LI
 #: What the stack is told the graphics card is doing while a game is in front.
 GAMING_GPU_PERCENT = 72.0
 CHECKPOINT_VERSION = 1
+#: Taking the run directory: how often it is tried, and how long between tries.
+OWNERSHIP_ATTEMPTS = 5
+OWNERSHIP_RETRY_SECONDS = 0.2
 #: Record files that are whole documents, not streams: a resume leaves them alone.
 _DOCUMENT_FILES = frozenset({"run_config.json", "plan.json", "progress.json", "wakes.json", records.FINDINGS_FILE})
 #: Documents about how the run ended. A run that is taken up again has not ended:
@@ -498,6 +501,8 @@ class Engine:
                 "run_dir": str(self.run_dir),
                 "pid": os.getpid(),
                 "pid_started": runctl.process_started(os.getpid()),
+                # Says that whether this orchestrator lives can be read off the directory's lock.
+                "owner_lock": self._owner is not None,
                 "sim_time": self.sim_now().isoformat(timespec="seconds"),
                 "sim_day": logical_day(self.sim_now(), self.config.start),
                 "days": self.config.days,
@@ -625,7 +630,14 @@ class Engine:
         """Become the one orchestrator of the run directory, or refuse to go on."""
         if self._owner is not None:
             return
-        self._owner = runctl.hold_run(self.run_dir)
+        # More than one try: whoever asks whether a run can be resumed holds
+        # the lock for the instant of asking, and that is not an orchestrator.
+        for attempt in range(OWNERSHIP_ATTEMPTS):
+            self._owner = runctl.hold_run(self.run_dir)
+            if self._owner is not None:
+                break
+            if attempt + 1 < OWNERSHIP_ATTEMPTS:
+                time.sleep(OWNERSHIP_RETRY_SECONDS)
         if self._owner is None:
             raise EngineError(
                 f"another orchestrator is at work in {self.run_dir}; a run directory has one at a time"
