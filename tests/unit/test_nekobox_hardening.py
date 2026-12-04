@@ -178,6 +178,14 @@ def test_a_window_title_is_the_library_s_only_when_it_is_that_title():
     # Cut where the pattern that finds titles stops: at its length, or at a character it does not cross.
     assert title_is_from("x" * 120, known) and not title_is_from("x" * 119, known)
     assert title_is_from("He said ", known) and not title_is_from("He sa", known)
+    # A window the product has no name for is named by its process, in lower case. The simulated
+    # desktop gave it that process name, so it is the library's; another program's is not.
+    processes = {"potplayermini64.exe", "chrome.exe"}
+    assert title_is_from("potplayermini64.exe (entertainment/video)", known, processes)
+    assert title_is_from("PotPlayerMini64.exe", known, processes)
+    assert not title_is_from("potplayermini64.exe (entertainment/video)", known)
+    assert not title_is_from("notepad.exe (work/editor)", known, processes)
+    assert not title_is_from("potplayermini64.exe - some real file.mkv", known, processes)
 
 
 def test_only_what_was_sent_to_the_model_counts_as_what_the_stack_was_shown(tmp_path):
@@ -187,13 +195,16 @@ def test_only_what_was_sent_to_the_model_counts_as_what_the_stack_was_shown(tmp_
         {"request": {"messages": [{"role": "user", "content": "window_title: Stardew Valley"}]},
          "response": {"text": "window_title: Somebody's real browser tab - Chrome"}},
         {"request": {"messages": [{"role": "user", "content": "active_window: Stardew Valley Wiki - Browser"}]}, "response": None},
+        # The product naming the window by the process the library gave it.
+        {"request": {"messages": [{"role": "user", "content": "active_window: potplayermini64.exe (entertainment/video)"}]}, "response": None},
     ]
     (engine.layout.record / "neko_llm_calls.jsonl").write_bytes(
         "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines).encode("utf-8") + b'{"request": {"mess'
     )
     evidence = engine._prompt_evidence()
-    assert evidence["requests_recorded"] == 2 and evidence["requests_with_reply_recorded"] == 1
+    assert evidence["requests_recorded"] == 3 and evidence["requests_with_reply_recorded"] == 1
     assert evidence["window_titles_not_from_library"] == ["Stardew Valley Wiki - Browser"]
+    assert evidence["window_titles_in_prompts"]["potplayermini64.exe (entertainment/video)"] == 1
     assert "Somebody's real browser tab - Chrome" not in evidence["window_titles_in_prompts"]
 
 

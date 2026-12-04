@@ -108,16 +108,25 @@ _TITLE_CAPTURE_LIMIT = 120
 _TITLE_KIND_NOTE = re.compile(r" \([^()]{1,60}\)$")
 
 
-def title_is_from(title: str, known: set[str]) -> bool:
-    """Whether a window title found in a prompt is one of ``known``, the picture library's titles.
+def title_is_from(title: str, known: set[str], processes: frozenset[str] | set[str] = frozenset()) -> bool:
+    """Whether what a prompt names as the window in front comes from the picture library.
 
-    It is when it is one of them as it stands, or with the product's note of
-    the window's kind after it, or cut where the pattern that finds titles
-    stops: at its length limit, or at a character it does not cross. Sharing
-    a beginning with a library title is not enough: "Stardew Valley Wiki -
-    Browser" is not the game.
+    ``known`` are the library's window titles, ``processes`` its process
+    names in lower case. A title counts when it is one of the titles as it
+    stands, or with the product's note of the window's kind after it, or cut
+    where the pattern that finds titles stops: at its length limit, or at a
+    character it does not cross. Sharing a beginning with a library title is
+    not enough: "Stardew Valley Wiki - Browser" is not the game.
+
+    For a window it has no name of its own for, the product names the
+    process instead, in lower case ("potplayermini64.exe
+    (entertainment/video)"). The simulated desktop gave it that process
+    name too, so that is the library's as well.
     """
-    for candidate in (title, title.strip(), _TITLE_KIND_NOTE.sub("", title.strip())):
+    bare = _TITLE_KIND_NOTE.sub("", title.strip())
+    if bare.lower() in processes:
+        return True
+    for candidate in (title, title.strip(), bare):
         if candidate in known:
             return True
         for name in known:
@@ -1787,11 +1796,15 @@ class Engine:
         # Every window title a prompt mentions has to come from the picture
         # library: one that does not would be the real machine showing through.
         known: set[str] = set()
+        processes: set[str] = set()
         if self.library is not None:
             for scene in self.library.scenes:
                 if scene.screen is not None:
                     known.add(scene.screen.window_title)
-        foreign = sorted(title for title in window_titles if not title_is_from(title, known))
+                    process_name = str(getattr(scene.screen, "process_name", "") or "")
+                    if process_name:
+                        processes.add(process_name.lower())
+        foreign = sorted(title for title in window_titles if not title_is_from(title, known, processes))
         return {
             "requests_recorded": requests,
             "requests_with_reply_recorded": with_reply,
