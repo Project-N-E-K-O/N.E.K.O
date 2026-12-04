@@ -2075,8 +2075,16 @@ class TaskBrain:
         ended = [seen for seen, _said in looked if seen.status not in ACTIVE_STATUSES]
         active = [seen for seen, _said in looked if seen.status in ACTIVE_STATUSES]
         waiting = {seen.id: said for seen, said in looked if seen.status in ACTIVE_STATUSES}
-        # Where the work on each is at, as the HUD card shows it.
-        at = {item.id: await self._where_it_is_at(item) for item in active}
+        # Where the work on each is at, as the HUD card shows it. Not read for one whose
+        # line is what it asks the user (``waiting_row``): the question, and the answers on
+        # offer at its end, take that line; the detail view by its id tells both.
+        def asks(commission: Commission) -> bool:
+            if commission.status != "waiting_user":
+                return False
+            question = commission.question() or {}
+            return question.get("kind") == "permission" or bool(pending_question_text(commission, lang))
+
+        at = {item.id: await self._where_it_is_at(item) for item in active if not asks(item)}
         recent = [*ended, *recent]
         listed = [*active, *recent]
         list_truncated = total_available > len(listed)
@@ -2176,11 +2184,12 @@ class TaskBrain:
 
         As the HUD card shows them, read from the ledger: no model is
         asked. What it is doing only while it is worked on (not while it
-        rests, waits for its turn or for the user, or is stuck); the
-        milestone while the commission is under way at all. A plugin
-        called directly has neither.
+        rests, waits for its turn or for the user); the milestone while the
+        commission is under way, as the card shows it: not while it is stuck,
+        when what it is stuck on is told instead. A plugin called directly
+        has neither.
         """
-        if commission.route != "task_agent" or commission.status not in ACTIVE_STATUSES:
+        if commission.route != "task_agent" or commission.status not in UNDER_WAY_STATUSES:
             return "", ""
         from nekopower.host.commission_archive import extract_doing_step
 

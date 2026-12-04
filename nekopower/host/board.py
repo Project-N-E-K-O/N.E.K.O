@@ -305,6 +305,12 @@ def _step(call: dict[str, Any], *, for_a_model: bool = False) -> str:
         if isinstance(value, str) and value.strip():
             if for_a_model and key in _NOT_FOR_A_MODEL:
                 return name
+            if for_a_model:
+                # An address may stand where a path does: what follows its "?" (a signature,
+                # a token) is not told to a model.
+                value = value.split("?", 1)[0]
+                if not value.strip():
+                    return name
             if key in _PATH_KEYS:
                 # The end of a path says which file; its beginning is the same for all.
                 value = "/".join(PurePath(value.replace("\\", "/")).parts[-2:])

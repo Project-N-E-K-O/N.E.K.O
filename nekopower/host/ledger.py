@@ -7976,41 +7976,43 @@ class Ledger:
         )
 
     @staticmethod
-    def _read_latest_milestone_conn(conn: sqlite3.Connection, commission_id: str, events_each: int) -> str:
+    def _read_latest_milestone_conn(conn: sqlite3.Connection, commission_id: str) -> str:
         """Read the summary of the latest ``progress`` report of ``commission_id``; empty for none."""
-        rows = conn.execute(
-            "SELECT type, payload FROM events WHERE commission_id = ? AND type IN ('report', 'status') "
-            "ORDER BY seq DESC LIMIT ?",
-            (commission_id, max(1, int(events_each))),
-        ).fetchall()
-        for row in rows:
+        found_at, summary = None, ""
+        # Newest first, and no further back than the first that says something: the
+        # reports of a commission are few, however many rounds it went through.
+        for row in conn.execute(
+            "SELECT seq, payload FROM events WHERE commission_id = ? AND type = 'report' ORDER BY seq DESC",
+            (commission_id,),
+        ):
             payload = _load(row["payload"])
-            if row["type"] == "status":
-                # Taken up again after it was over, at once or by way of the
-                # queue: what was reported before was of the work before.
-                # (Stuck and taken up again is the same work going on.)
-                if payload.get("from") in ("done", "failed", "cancelled"):
-                    return ""
-                continue
             if payload.get("status") != "progress":
                 continue
             summary = " ".join(str(payload.get("summary") or "").split())
             if summary:
-                return summary
-        return ""
+                found_at = row["seq"]
+                break
+        if found_at is None:
+            return ""
+        # Taken up again since, after it was over, at once or by way of the queue: what
+        # was reported before was of the work before. (Stuck and taken up again is the
+        # same work going on.) Only the changes of status since it are looked at.
+        for row in conn.execute(
+            "SELECT payload FROM events WHERE commission_id = ? AND type = 'status' AND seq > ?",
+            (commission_id, found_at),
+        ):
+            if _load(row["payload"]).get("from") in ("done", "failed", "cancelled"):
+                return ""
+        return summary
 
     async def latest_milestone(self, commission_id: str) -> str:
         """Return the latest milestone a commission's task agent reported while it went on working; empty for none.
 
         That is the summary of its latest ``report`` with status
-        ``progress``, as the HUD and a query tell where the work is at.
-        Looked for among the latest ``MILESTONE_EVENTS`` reports and status
-        changes, and not before the commission was last taken up again
-        after it was over.
+        ``progress``, as the HUD and a query tell where the work is at;
+        none where the commission was over and taken up again since.
         """
-        from config.nekopower_settings import MILESTONE_EVENTS
-
-        return await self.run(lambda conn: self._read_latest_milestone_conn(conn, commission_id, MILESTONE_EVENTS))
+        return await self.run(lambda conn: self._read_latest_milestone_conn(conn, commission_id))
 
     def _save_archive_full_result_conn(
         self,

@@ -75,6 +75,21 @@ async def test_the_latest_milestone_is_the_latest_progress_report_of_the_work_un
     assert await host.ledger.latest_milestone(commission.id) == ""
 
 
+async def test_the_latest_milestone_is_read_however_many_rounds_came_after_it(host: NekoPowerHost) -> None:
+    import json
+
+    commission = await _working(host)
+    await _report(host, commission.id, "progress", "Scanned 2,314 files.")
+    # Many questions and answers after it: each a report and two changes of status.
+    for number in range(40):
+        await _report(host, commission.id, "waiting", f"Question {number}?")
+        question = {"kind": "report", "question": f"Question {number}?", "id": f"q{number}"}
+        await host.ledger.transition(commission.id, "waiting_user", pending_question=json.dumps(question))
+        await host.ledger.transition(commission.id, "working")
+
+    assert await host.ledger.latest_milestone(commission.id) == "Scanned 2,314 files."
+
+
 async def test_a_progress_report_goes_to_the_hud_of_its_commission(tmp_path: Path) -> None:
     told: list[tuple[str, str]] = []
     host = NekoPowerHost(root=tmp_path / "np", on_milestone=lambda cid, text: told.append((cid, text)))
@@ -96,12 +111,16 @@ async def test_a_progress_report_goes_to_the_hud_of_its_commission(tmp_path: Pat
         await manager._on_report(session(), {"status": "progress", "summary": "very long words " * 200})
         assert count_tokens(told[-1][1]) <= MILESTONE_MAX_TOKENS
 
-        # Not of a copy, nor of a session that handed its commission over, nor an empty one.
+        # Of a copy too (it works on a commission of its own, queued behind the session it was
+        # made of), and of a session that handed its commission over: the ledger has each under
+        # the commission, and the card says what a query reads back.
         before = len(told)
-        await manager._on_report(session(carries_on_for="c0"), {"status": "progress", "summary": "copy"})
+        await manager._on_report(session(commission_id="c2", carries_on_for="c0"), {"status": "progress", "summary": "copy"})
         await manager._on_report(session(handing_over=object()), {"status": "progress", "summary": "handed"})
+        assert told[before:] == [("c2", "copy"), ("c1", "handed")]
+        # Nothing of an empty one.
         await manager._on_report(session(), {"status": "progress", "summary": "   "})
-        assert len(told) == before
+        assert len(told) == before + 2
 
         # A listener that fails disturbs nothing.
         def broken(_cid: str, _text: str) -> None:
@@ -149,6 +168,8 @@ async def test_a_query_tells_what_the_work_under_way_is_doing_and_its_latest_mil
         ("browser_navigate", {"url": "https://example.com/reset?token=abc123secret"}, "abc123secret", "browser_navigate"),
         ("grep", {"pattern": "ghp_0123456789abcdef"}, "ghp_0123456789abcdef", "grep"),
         ("more_tools", {"tool": "web_fetch", "arguments": {"url": "https://example.com/?key=hidden-key"}}, "hidden-key", "web_fetch"),
+        # An address where a path stands: what follows its "?" is not told.
+        ("read", {"file_path": "https://bucket.example.com/x/file.zip?X-Amz-Signature=cafe1234"}, "cafe1234", "read: x/file.zip"),
     ],
 )
 async def test_what_a_call_was_made_on_that_may_carry_a_secret_is_not_told_to_her(
@@ -201,6 +222,72 @@ async def test_a_query_tells_no_doing_of_work_nobody_is_at_and_nothing_of_work_t
     (finished_row,) = [line for line in lines if "Rename the photos" in line]
     assert "latest progress" not in finished_row
     assert finished_row.endswith("result: All 40 photos renamed.")
+
+
+async def test_a_stuck_commission_tells_what_it_is_stuck_on_and_no_milestone(host: NekoPowerHost) -> None:
+    commission = await _working(host, title="Fetch the report")
+    await _report(host, commission.id, "progress", "Half of it is fetched.")
+    await host.ledger.transition(commission.id, "blocked", reason="the server refuses the login")
+
+    listed = await host.query("", lanlan_name="Lan", lang="en")
+    detail = await host.query("", lanlan_name="Lan", lang="en", commission_id=commission.id)
+
+    # As the HUD card, which shows no milestone while it is stuck.
+    assert "latest progress" not in listed.text and "latest progress" not in detail.text
+    assert "the server refuses the login" in listed.text and "the server refuses the login" in detail.text
+
+
+async def test_the_line_of_one_that_asks_the_user_is_its_question_and_reads_nothing_more(
+    host: NekoPowerHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    commission = await _working(host, title="Sort the videos")
+    await _report(host, commission.id, "progress", "The pictures are sorted.")
+    question = {"kind": "report", "question": "Which folder do the videos go to?", "id": "q1"}
+    await host.ledger.transition(commission.id, "waiting_user", pending_question=json.dumps(question))
+    reads: list[str] = []
+    real = host.ledger.latest_milestone
+
+    async def counted(commission_id: str) -> str:
+        reads.append(commission_id)
+        return await real(commission_id)
+
+    monkeypatch.setattr(host.ledger, "latest_milestone", counted)
+
+    listed = await host.query("", lanlan_name="Lan", lang="en")
+    (row,) = [line for line in listed.text.splitlines() if line.startswith("- ")]
+    assert "Which folder do the videos go to?" in row and "latest progress" not in row
+    assert reads == []
+
+    # The detail view tells both.
+    detail = await host.query("", lanlan_name="Lan", lang="en", commission_id=commission.id)
+    assert "latest progress its familiar reported: The pictures are sorted." in detail.text.splitlines()
+    assert "Which folder do the videos go to?" in detail.text
+
+
+async def test_the_detail_view_keeps_the_end_of_a_question_with_where_the_work_is_at_full(host: NekoPowerHost) -> None:
+    import json
+
+    from config.nekopower_settings import QUERY_DETAIL_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    commission = await _working(host, title="Plan the trip")
+    await host.ledger.update(commission.id, dispatch_text="Plan the trip with every stop and every train " * 25)
+    await _report(host, commission.id, "progress", "Booked the trains and two of the hotels so far. " * 30)
+    asked = "Which of these hotels near the station do you want for the last night? " * 60 + "Answer A, B or C."
+    await host.ledger.transition(
+        commission.id, "waiting_user", pending_question=json.dumps({"kind": "report", "question": asked, "id": "q1"})
+    )
+
+    detail = await host.query("", lanlan_name="Lan", lang="en", commission_id=commission.id)
+
+    # Longer than the view was before it told where the work is at, and its end, where the
+    # answers on offer are, is there all the same.
+    assert count_tokens(detail.text) > 1200
+    assert count_tokens(detail.text) <= QUERY_DETAIL_MAX_TOKENS
+    assert detail.text.endswith("Answer A, B or C.")
+    assert any(line.startswith("latest progress its familiar reported: ") for line in detail.text.splitlines())
 
 
 async def test_a_plugin_called_directly_has_no_doing_and_no_milestone(host: NekoPowerHost) -> None:

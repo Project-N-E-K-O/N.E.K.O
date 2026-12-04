@@ -2451,7 +2451,7 @@ async def test_query_lists_only_her_own_commissions(server, hosts, tmp_path):
     assert other.text == "没有任务记录。"
 
 
-async def test_query_view_has_at_most_eight_rows_and_840_tokens(server, hosts, tmp_path):
+async def test_query_view_has_at_most_eight_rows_and_860_tokens(server, hosts, tmp_path):
     from config.nekopower_settings import (
         QUERY_LEDGER_ROWS,
         QUERY_PERMISSION_ROW_MAX_TOKENS,
@@ -2462,18 +2462,19 @@ async def test_query_view_has_at_most_eight_rows_and_840_tokens(server, hosts, t
     )
     from utils.tokenize import count_tokens
 
-    assert (QUERY_LEDGER_ROWS, QUERY_RESULT_MAX_TOKENS) == (8, 840)
+    assert (QUERY_LEDGER_ROWS, QUERY_RESULT_MAX_TOKENS) == (8, 860)
     # A line was given the room for what its commission used when that was added to it (80 and 120
     # before), and the whole answer (400 before) the room for that in every line: 520. Then the whole
-    # answer 320 more for where the work under way is at: two lines of it at their longest
-    # (QUERY_PROGRESS_MAX_TOKENS each), or six to eight at what such a line measured (36 to 50).
+    # answer 340 more for where the work under way is at: two lines of it at their longest
+    # (QUERY_PROGRESS_MAX_TOKENS each), or six to nine at what such a line measured (36 to 50).
     assert (QUERY_ROW_MAX_TOKENS, QUERY_PERMISSION_ROW_MAX_TOKENS, QUERY_USAGE_MAX_TOKENS) == (100, 150, 16)
-    assert QUERY_PROGRESS_MAX_TOKENS == 130
+    # Room for what is being done (60 at most) and the milestone (80 at most), with their labels.
+    assert QUERY_PROGRESS_MAX_TOKENS == 170
     before_usage, before_progress = 400, 520
     assert before_progress - before_usage <= QUERY_LEDGER_ROWS * QUERY_USAGE_MAX_TOKENS
     for_progress = QUERY_RESULT_MAX_TOKENS - before_progress
     assert 2 * QUERY_PROGRESS_MAX_TOKENS <= for_progress < 3 * QUERY_PROGRESS_MAX_TOKENS
-    assert 6 * 50 <= for_progress and for_progress < 9 * 36
+    assert 6 * 50 <= for_progress < 10 * 36
     host = _host(hosts, tmp_path, server, FakeDecisionLLM())
     long = "很长很长的结果 " * 300
     for number in range(20):

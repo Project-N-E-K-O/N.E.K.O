@@ -4655,15 +4655,15 @@ class TaskAgentManager(
     def _push_milestone(self, session: _Session, summary: str) -> None:
         """Tell the HUD the milestone a task agent reported while it goes on working.
 
-        It is on record already, as the report it is (``Ledger.latest_milestone``
-        reads it back for a query). Not of a copy, whose work is the
-        session's it was made of, nor of a session that handed its
-        commission over: whoever has it now tells of it.
+        It is on record already, as the report it is, under the commission
+        its session works on (``Ledger.latest_milestone`` reads it back for a
+        query, and for a card made anew). So the card is told whatever session
+        reported it, a copy too: a copy works on a commission of its own,
+        queued behind the session it was made of, and that commission's card
+        and a query are to say the same of it.
         """
         callback = getattr(self, "_on_milestone", None)
         if callback is None or self._closed:
-            return
-        if session.carries_on_for is not None or session.handing_over is not None:
             return
         from config.nekopower_settings import MILESTONE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
