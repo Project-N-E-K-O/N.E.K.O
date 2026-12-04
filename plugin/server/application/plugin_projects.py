@@ -734,6 +734,19 @@ async def _set_development_locked(project_id: str, in_development: bool) -> Auth
         PluginLifecycleService,
         plugin_is_running_sync,
     )
+    from plugin.server.application.plugin_project_commands import require_project_available
+
+    current = next(
+        (item for item in await asyncio.to_thread(store.list_records) if item.project_id == project_id),
+        None,
+    )
+    if current is not None and current.in_development != in_development:
+        running_id = await asyncio.to_thread(_project_plugin_id_sync, project_id)
+        if running_id is not None and await asyncio.to_thread(plugin_is_running_sync, running_id):
+            # A build, check or dependency task holds the project: the reload
+            # below would be refused. Refuse the switch before saving it, so the
+            # running plugin is neither stopped nor left on the old state.
+            await asyncio.to_thread(require_project_available, project_id)
 
     before, after = await asyncio.to_thread(
         store.update_record, project_id, in_development=in_development
@@ -748,6 +761,14 @@ async def _set_development_locked(project_id: str, in_development: bool) -> Auth
             try:
                 await lifecycle.reload_plugin(plugin_id, only_if_running=True)
             except Exception as exc:  # noqa: BLE001 - every failed reload takes the same recovery
+                if isinstance(exc, ServerDomainError) and exc.code == Code.PLUGIN_OPERATION_BUSY:
+                    # The project was taken after the check above (another
+                    # process): the running instance is healthy, so keep it and
+                    # put the record back; the caller retries once it is free.
+                    await asyncio.to_thread(
+                        store.update_record, project_id, in_development=before.in_development
+                    )
+                    raise
                 # Not only domain errors: a preflight can raise others (a .py
                 # link that loops raises RuntimeError on Python 3.11). A
                 # cancellation is no Exception and still propagates.
