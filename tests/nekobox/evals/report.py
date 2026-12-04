@@ -1102,7 +1102,10 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     """
     rows = []
     regressions = []
-    unfinished = {**_unfinished_parts(old, "基线"), **_unfinished_parts(new, "这次")}
+    unfinished = _unfinished_parts(old, "基线")
+    for name, note in _unfinished_parts(new, "这次").items():
+        # Unfinished in both: both are said, or the page would show the baseline as one that needs no more judging.
+        unfinished[name] = f"{unfinished[name]}；{note}" if name in unfinished else note
     other_task = _other_task(new, old)
     same_judge = (new.get("judge_used") or "").split(":")[0] == (old.get("judge_used") or "").split(":")[0]
     # A report a judge only half finished is made of other things than one it finished.

@@ -2153,6 +2153,17 @@ def test_two_reports_made_of_other_parts_do_not_have_totals_to_set_side_by_side(
     few["scores"]["parts"]["use_accuracy"] = 0.0
     result = report_module.compare(old, few)
     assert set(result["unfinished_parts"]) == {"use_accuracy", "image_reading"} and "基线" in result["unfinished_parts"]["use_accuracy"]
+    # A part neither judge finished: what is said of the baseline is not written over by what is said of this run.
+    fewer = json.loads(json.dumps(few))
+    fewer["blackbox"]["audit"]["judged_sessions"] = 2
+    result = report_module.compare(fewer, few)
+    sessions = few["tasks"]["conversation_audit"]
+    assert sessions > 2
+    assert result["unfinished_parts"]["use_accuracy"] == f"基线的会话只判了 1/{sessions} 个；这次的会话只判了 2/{sessions} 个"
+    assert f"- image_reading：基线的会话只判了 1/{sessions} 个；这次的会话只判了 2/{sessions} 个，这一项的差不算回落" in report_module.comparison_markdown(result)
+    # ... and a part only one of them left unfinished keeps its one note beside it.
+    fewer["blackbox"]["probes"].update(answered=2, judged=1)
+    assert report_module.compare(fewer, few)["unfinished_parts"]["probes"] == "这次的回访题只判了 1/2 道"
 
 
 # ------------------------------------------------ what the second review round found
