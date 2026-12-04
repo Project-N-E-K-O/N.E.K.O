@@ -112,47 +112,74 @@ CONTENT_REGION_ENV = "NEKO_IS_CHINA_REGION"
 
 
 class PortReservation:
-    """A block of ports held for one run, so that two runs started together do not pick the same one.
+    """The ports of one run, held so that no other run started meanwhile picks any of them.
 
     Whether a port is free can only be asked, not held: two orchestrators that
     ask in the same second both hear "free" and the second stack fails to
-    bind. The reservation is the operating system's lock on a file named
-    after the block's base (see :mod:`tests.nekobox.filelock`): one process
-    has it at a time, and it is free again the moment that process is gone.
+    bind; and while a run's application is closed (overnight, a day away) its
+    ports are free for anybody who asks. So every port of a run's plan is
+    reserved for as long as the run lasts, with the operating system's lock
+    on a file named after the port (see :mod:`tests.nekobox.filelock`): one
+    process has it at a time, and it is free again the moment that process
+    is gone. By port, not by the block's base: two bases a few numbers apart
+    give plans that share ports.
     """
 
-    def __init__(self, lock: filelock.HeldLock) -> None:
-        self._lock = lock
-        self.path = lock.path
+    def __init__(self, locks: list[filelock.HeldLock]) -> None:
+        self._locks = list(locks)
+        self.paths = [lock.path for lock in self._locks]
 
     def release(self) -> None:
-        self._lock.release()
+        for lock in self._locks:
+            lock.release()
+
+
+def _hold_ports(directory: Path, ports: list[int]) -> list[filelock.HeldLock] | None:
+    """Reserve every one of ``ports``, or none of them: None when another run has any."""
+    note = {"pid": os.getpid(), "since": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    held: list[filelock.HeldLock] = []
+    try:
+        for port in ports:
+            lock = filelock.try_hold(directory / f"{port}.lock", note=note)
+            if lock is None:
+                break
+            held.append(lock)
+        else:
+            return held
+    except BaseException:
+        for lock in held:
+            lock.release()
+        raise
+    for lock in held:
+        lock.release()
+    return None
 
 
 def reserve_ports(
     plan_for_base, base: int, *, attempts: int = 8, step: int = 100, lock_dir: Path | None = None
 ) -> tuple[dict[str, int], PortReservation]:
-    """The first port plan from ``base`` that no other run holds and whose bound ports are free.
+    """The first port plan from ``base`` none of whose ports another run holds and whose bound ports are free.
 
     Returns the plan and its reservation; release the reservation when the run is over.
     """
     directory = lock_dir or (paths.data_dir() / "port_locks")
     for attempt in range(attempts):
-        candidate = base + attempt * step
-        lock = filelock.try_hold(
-            directory / f"{candidate}.lock", note={"pid": os.getpid(), "since": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        )
-        if lock is None:
-            continue  # another run has this block
+        plan = plan_for_base(base + attempt * step)
+        ports = sorted({int(port) for port in plan.values()})
+        if not all(0 < port < 65536 for port in ports):
+            continue  # a later block of a plan that started near the top of the range
+        locks = _hold_ports(directory, ports)
+        if locks is None:
+            continue  # another run has one of these ports
+        reservation = PortReservation(locks)
         try:
-            plan = plan_for_base(candidate)
             free = all(port_is_free(plan[name]) for name in _BOUND_PORTS)
         except BaseException:
-            lock.release()
+            reservation.release()
             raise
         if free:
-            return plan, PortReservation(lock)
-        lock.release()
+            return plan, reservation
+        reservation.release()
     raise StackError(f"no free port block found from {base} in {attempts} attempts")
 
 

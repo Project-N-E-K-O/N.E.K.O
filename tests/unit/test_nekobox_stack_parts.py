@@ -476,15 +476,17 @@ def test_two_runs_started_together_do_not_get_the_same_ports(tmp_path, monkeypat
     first_plan, first = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     second_plan, second = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     assert first_plan["main"] == 39011 and second_plan["main"] == 39111
-    assert filelock.read_note(first.path)["pid"] == os.getpid()
+    # Every port of the plan is held, each under its own name.
+    assert sorted(path.name for path in first.paths) == sorted(f"{port}.lock" for port in set(first_plan.values()))
+    assert all(filelock.read_note(path)["pid"] == os.getpid() for path in first.paths)
     first.release()
     third_plan, third = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     assert third_plan["main"] == 39011
     for reservation in (second, third):
         reservation.release()
     third.release()  # releasing twice is harmless
-    # What a run that is over leaves behind is a file, not a hold: the block is free.
-    assert (tmp_path / "39000.lock").is_file()
+    # What a run that is over leaves behind is files, not a hold: the block is free.
+    assert (tmp_path / "39011.lock").is_file()
     plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     assert plan["main"] == 39011
     reservation.release()
@@ -492,10 +494,27 @@ def test_two_runs_started_together_do_not_get_the_same_ports(tmp_path, monkeypat
     monkeypatch.setattr(process, "port_is_free", lambda port: not 39000 <= port < 39100)
     plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     assert plan["main"] == 39111
-    passed_over = filelock.try_hold(tmp_path / "39000.lock")
+    passed_over = filelock.try_hold(tmp_path / "39011.lock")
     assert passed_over is not None
     passed_over.release()
     reservation.release()
+    # Two bases a few numbers apart give plans that share ports. The second run does not get
+    # a plan with a port the first one holds, though the first one's application may be closed
+    # at that moment and all its ports free for the asking.
+    monkeypatch.setattr(process, "port_is_free", lambda port: 0 < port < 65536)
+    one_plan, one = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    shared = set(one_plan.values()) & set(plan_for(39001).values())
+    assert shared, "the two plans are expected to overlap"
+    other_plan, other = process.reserve_ports(plan_for, 39001, lock_dir=tmp_path)
+    assert not set(one_plan.values()) & set(other_plan.values()) and other_plan["main"] == 39112
+    # A port held by someone makes the whole plan unavailable, and none of its other ports stays held.
+    third_plan, third_one = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    assert third_plan["main"] == 39211
+    for reservation in (one, other, third_one):
+        reservation.release()
+    again_plan, again = process.reserve_ports(plan_for, 39001, lock_dir=tmp_path)
+    assert again_plan["main"] == 39012
+    again.release()
     monkeypatch.setattr(process, "port_is_free", lambda port: 0 < port < 65536)
     with pytest.raises(process.StackError, match="no free port block"):
         process.reserve_ports(plan_for, 70000, attempts=1, lock_dir=tmp_path)
