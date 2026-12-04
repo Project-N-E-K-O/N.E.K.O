@@ -208,6 +208,25 @@ def _expr_embeds_tracked_name(expr: ast.AST | None, tracked: set[str]) -> bool:
         return _expr_embeds_tracked_name(expr.value, tracked)
     if isinstance(expr, ast.BoolOp):
         return any(_expr_embeds_tracked_name(v, tracked) for v in expr.values)
+    if isinstance(expr, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        inner_tracked = set(tracked)
+        for idx, gen in enumerate(expr.generators):
+            iter_tracked = tracked if idx == 0 else inner_tracked
+            target_names = _extract_target_names(gen.target)
+            if _expr_embeds_tracked_name(gen.iter, iter_tracked):
+                # A GeneratorExp keeps its outermost iterator frame alive across
+                # boxing even if its element transforms the item (e.g. .content).
+                if isinstance(expr, ast.GeneratorExp):
+                    return True
+                inner_tracked |= target_names
+            else:
+                inner_tracked -= target_names
+        if isinstance(expr, ast.DictComp):
+            return (
+                _expr_embeds_tracked_name(expr.key, inner_tracked)
+                or _expr_embeds_tracked_name(expr.value, inner_tracked)
+            )
+        return _expr_embeds_tracked_name(expr.elt, inner_tracked)
     return False
 
 
@@ -350,19 +369,55 @@ def _scan_node_for_forbidden(
         _scan_node_for_forbidden(child, forbidden, allow_rebind=allow_rebind, violations=violations)
 
 
+def _scan_pre_box_node(
+    node: ast.AST,
+    forbidden: set[str],
+    violations: list[str],
+) -> None:
+    """Reject deferred scopes defined before boxing that capture ``forbidden`` names.
+
+    Preserves comprehension target shadowing for eager comprehensions so
+    ``[lambda: user_message.content for user_message in self._history]`` is
+    accepted, while ``GeneratorExp`` and tainted loop targets are flagged.
+    """
+    if not forbidden:
+        return
+
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)):
+        _scan_node_for_forbidden(node, forbidden, allow_rebind=True, violations=violations)
+        return
+
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)):
+        inner_forbidden = set(forbidden)
+        for idx, gen in enumerate(node.generators):
+            iter_forbidden = forbidden if idx == 0 else inner_forbidden
+            _scan_pre_box_node(gen.iter, iter_forbidden, violations)
+            target_names = _extract_target_names(gen.target)
+            if _expr_embeds_tracked_name(gen.iter, iter_forbidden):
+                inner_forbidden |= target_names
+            else:
+                inner_forbidden -= target_names
+            for cond in gen.ifs:
+                _scan_pre_box_node(cond, inner_forbidden, violations)
+        if isinstance(node, ast.DictComp):
+            _scan_pre_box_node(node.key, inner_forbidden, violations)
+            _scan_pre_box_node(node.value, inner_forbidden, violations)
+        else:
+            _scan_pre_box_node(node.elt, inner_forbidden, violations)
+        return
+
+    for child in ast.iter_child_nodes(node):
+        _scan_pre_box_node(child, forbidden, violations)
+
+
 def _scan_pre_box_nested_scopes(
     stmts: list[ast.stmt],
     forbidden: set[str],
     violations: list[str],
 ) -> None:
-    """Reject closures defined before boxing that capture ``user_message``."""
-    stack: list[ast.AST] = list(stmts)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            _scan_node_for_forbidden(node, forbidden, allow_rebind=True, violations=violations)
-            continue
-        stack.extend(ast.iter_child_nodes(node))
+    """Reject closures and generators defined before boxing that capture ``user_message``."""
+    for stmt in stmts:
+        _scan_pre_box_node(stmt, forbidden, violations)
 
 
 def _find_bare_user_message_violations(tree: ast.Module) -> list[str]:
@@ -445,6 +500,16 @@ def _check_source(source: str) -> list[str]:
             "    del user_message\n"
             "    return pre_outer(user_message_ref[0])\n",
             id="pre_box_shadowed_nested_closure",
+        ),
+        pytest.param(
+            "async def stream_text(self):\n"
+            "    user_message = HumanMessage(content='hi')\n"
+            "    callbacks = [lambda: user_message.content for user_message in self._history]\n"
+            "    gen = (user_message.content for user_message in self._history)\n"
+            "    user_message_ref = [user_message]\n"
+            "    del user_message\n"
+            "    return callbacks, list(gen), user_message_ref[0]\n",
+            id="pre_box_comp_and_genexp_shadowing",
         ),
     ],
 )
@@ -547,6 +612,46 @@ def test_guard_accepts_safe_patterns(source: str):
             "    self._settle(saved[0])\n",
             "forbidden reference to 'saved'",
             id="pre_box_list_alias_read_after_boxing",
+        ),
+        pytest.param(
+            "async def stream_text(self):\n"
+            "    user_message = HumanMessage(content='hi')\n"
+            "    saved = (msg for msg in [user_message])\n"
+            "    user_message_ref = [user_message]\n"
+            "    del user_message\n"
+            "    self._settle(next(saved))\n",
+            "forbidden reference to 'saved'",
+            id="pre_box_genexp_alias_read_after_boxing",
+        ),
+        pytest.param(
+            "async def stream_text(self):\n"
+            "    user_message = HumanMessage(content='hi')\n"
+            "    saved = [msg for msg in [user_message]]\n"
+            "    user_message_ref = [user_message]\n"
+            "    del user_message\n"
+            "    self._settle(saved[0])\n",
+            "forbidden reference to 'saved'",
+            id="pre_box_listcomp_alias_read_after_boxing",
+        ),
+        pytest.param(
+            "async def stream_text(self):\n"
+            "    user_message = HumanMessage(content='hi')\n"
+            "    callbacks = [lambda: user_message.content for _ in self._history]\n"
+            "    user_message_ref = [user_message]\n"
+            "    del user_message\n"
+            "    return [cb() for cb in callbacks]\n",
+            "forbidden reference to 'user_message'",
+            id="pre_box_listcomp_unshadowed_lambda_capture",
+        ),
+        pytest.param(
+            "async def stream_text(self):\n"
+            "    user_message = HumanMessage(content='hi')\n"
+            "    callbacks = [lambda: msg for msg in [user_message]]\n"
+            "    user_message_ref = [user_message]\n"
+            "    del user_message\n"
+            "    return [cb() for cb in callbacks]\n",
+            "forbidden reference to 'msg'",
+            id="pre_box_listcomp_tainted_target_lambda_capture",
         ),
         pytest.param(
             "async def stream_text(self):\n"
