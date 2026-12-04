@@ -4,8 +4,10 @@
         "active": "사용 중",
         "chooseFile": "파일 선택",
         "effectsHint": "테마에서 지원하는 경우 유리 흐림과 움직임 효과를 추가합니다.",
+
         "liquidGlass": "액체 유리(WebGL 굴절)",
-        "liquidGlassHint": "WebGL2를 사용할 수 있으면 전체 채팅 창에서 실제 굴절을 렌더링합니다.",
+
+        "liquidGlassHint": "전체 채팅 창에서 실제 굴절을 렌더링합니다. WebGL2와 글래스 테마, 추가 효과 활성화가 필요합니다.",
         "effects": "추가 유리 및 애니메이션 효과 사용",
         "title": "테마 팩",
         "current": "설치된 테마",
@@ -4452,7 +4454,6 @@
             "autoCatTooltip": "일정 시간 활동이 없으면 자동으로 새끼 고양이가 됩니다",
             "gravityCat": "중력 고양이",
             "gravityCatTooltip": "고양이 모드에 들어갈 때 Playground 중력 모드를 사용합니다",
-            "yarnMass": "털실 공 무게",
             "catAudio": "고양이 효과음",
             "catAudioTooltip": "고양이 모드일 때 고양이 울음소리 등 효과음을 재생합니다",
             "proactiveChat": "사전 예방적 채팅",

@@ -134,6 +134,7 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
       dark: nextTheme.dark,
       refraction: Math.max(0.55, nextTheme.refraction),
       dispersion: nextTheme.dispersion,
+      blur: nextTheme.blur,
     });
     let nextTheme = theme;
     renderer?.setMotionSource(jelly);

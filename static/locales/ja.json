@@ -4,8 +4,10 @@
         "active": "使用中",
         "chooseFile": "ファイルを選択",
         "effectsHint": "対応テーマでガラスのぼかしとアニメーションを追加します。",
+
         "liquidGlass": "リキッドグラス（WebGL屈折）",
-        "liquidGlassHint": "WebGL2 が利用可能な場合、フルチャットウィンドウで本物の屈折を描画します。",
+
+        "liquidGlassHint": "フルチャットウィンドウで本物の屈折を描画します。WebGL2 に加え、ガラステーマと追加効果の有効化が必要です。",
         "effects": "追加のガラス効果とアニメーションを有効にする",
         "title": "テーマパック",
         "current": "インストール済みのテーマ",
@@ -4452,7 +4454,6 @@
             "autoCatTooltip": "しばらく操作がないと自動的に子猫になります",
             "gravityCat": "重力ねこ",
             "gravityCatTooltip": "猫モードに入るときPlaygroundの重力モードを使います",
-            "yarnMass": "毛糸玉の重さ",
             "catAudio": "猫の効果音",
             "catAudioTooltip": "猫モード中に猫の鳴き声などの効果音を再生します",
             "proactiveChat": "自発的会話",
