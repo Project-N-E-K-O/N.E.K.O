@@ -330,7 +330,11 @@ def get_config_manager(app_name=None, *, migrate=True):
             _config_manager = ConfigManager(app_name)
             _config_manager_migrated = False
         manager = _config_manager
-        if not migrate or _config_manager_migrated:
+        if (
+            not migrate
+            or _config_manager_migrated
+            or bool(getattr(manager, "recovery_committed_root_unavailable", False))
+        ):
             return manager
     return _ensure_config_manager_migrated(app_name, create_if_missing=True)
 
@@ -439,8 +443,9 @@ def get_plugins_directory(app_name=None):
     # Reuse the singleton only when the root is pinned by env, it belongs to the requested
     # app, it still matches the storage env and its root is still usable; otherwise build
     # a throwaway manager and leave the singleton alone. Run the filesystem probes outside
-    # _config_manager_lock so a slow network/removable root cannot stall get_config_manager(),
-    # then re-confirm singleton identity under the lock before reusing it.
+    # _config_manager_lock so a slow network/removable root cannot stall get_config_manager()
+    # when the singleton already exists (initial singleton construction still runs under
+    # _config_manager_lock), then re-confirm singleton identity under the lock before reusing it.
     requested_app_name = app_name if app_name is not None else APP_NAME
     manager = None
     for _ in range(3):

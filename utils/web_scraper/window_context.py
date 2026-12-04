@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import platform
 import re
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Optional, Union
 
 from ._shared import is_china_region, logger
 from .search_gateway import search_via_plugin
@@ -188,7 +188,7 @@ async def fetch_window_context_content(limit: int = 5) -> Dict[str, Any]:
         sanitized_title = title_result['sanitized']
         raw_title = title_result['raw']
         
-        # Clean window titles to remove sensitive information before sending to the LLM.
+        # Clean window titles to remove sensitive information before sending to the search plugin.
         cleaned_title = clean_window_title(raw_title)
         
         # Submit one stable cleaned query. The search plugin owns caching, throttling, cooldowns, and

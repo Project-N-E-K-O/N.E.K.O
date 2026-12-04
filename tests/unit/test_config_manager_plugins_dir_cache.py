@@ -1032,3 +1032,53 @@ def test_forked_child_gets_fresh_config_manager_migration_lock(_isolated_config_
         thread.join(timeout=10)
 
     assert child_acquired == b"1"
+
+
+def test_get_config_manager_recovery_mode_skips_migration_lock(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recovery-mode singletons return under _config_manager_lock without queueing on migration."""
+    singleton = get_config_manager(migrate=False)
+    monkeypatch.setattr(singleton, "recovery_committed_root_unavailable", True)
+
+    migration_entered = threading.Event()
+    release_migration = threading.Event()
+
+    def hold_migration_lock() -> None:
+        with config_manager_module._config_manager_migration_lock:
+            migration_entered.set()
+            release_migration.wait(timeout=10)
+
+    holder = threading.Thread(target=hold_migration_lock, daemon=True)
+    holder.start()
+    try:
+        assert migration_entered.wait(timeout=10)
+        done = threading.Event()
+        result: list[object] = []
+        errors: list[BaseException] = []
+
+        def read_recovery_singleton() -> None:
+            try:
+                result.append(get_config_manager(migrate=True))
+            except BaseException as exc:  # pragma: no cover - surfaced by assertion
+                errors.append(exc)
+            finally:
+                done.set()
+
+        reader = threading.Thread(target=read_recovery_singleton, daemon=True)
+        reader.start()
+        try:
+            assert done.wait(timeout=5), (
+                "recovery-mode get_config_manager blocked on _config_manager_migration_lock"
+            )
+            reader.join(timeout=5)
+        finally:
+            release_migration.set()
+
+        assert not errors
+        assert result == [singleton]
+        assert config_manager_module._config_manager_migrated is False
+    finally:
+        release_migration.set()
+        holder.join(timeout=10)
