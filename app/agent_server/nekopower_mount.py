@@ -1452,10 +1452,21 @@ class HttpMemoryBridge:
         platform: str,
         sender_id: str,
         messages: Sequence[str],
+        message_provenance: Optional[Sequence[Dict[str, Any]]] = None,
         language: Optional[str] = None,
     ) -> Dict[str, Any]:
         encoded = self._encode_name(lanlan_name)
-        clean_msgs = [str(m).strip() for m in (messages or ()) if isinstance(m, str) and m.strip()][:40]
+        raw_prov = list(message_provenance) if message_provenance is not None else None
+        clean_msgs: list[str] = []
+        clean_prov: list[Dict[str, Any]] = []
+        for idx, m in enumerate(messages or ()):
+            if len(clean_msgs) >= 40:
+                break
+            if isinstance(m, str) and m.strip():
+                clean_msgs.append(m.strip())
+                if raw_prov is not None:
+                    entry = raw_prov[idx] if idx < len(raw_prov) and isinstance(raw_prov[idx], dict) else {}
+                    clean_prov.append(entry)
         if not encoded or not platform or not sender_id or not clean_msgs:
             return {"ok": False, "processed": 0, "reason": "invalid_request"}
         body: Dict[str, Any] = {
@@ -1463,6 +1474,8 @@ class HttpMemoryBridge:
             "sender_id": str(sender_id).strip(),
             "messages": clean_msgs,
         }
+        if raw_prov is not None:
+            body["message_provenance"] = clean_prov
         if language:
             body["language"] = str(language)
         try:

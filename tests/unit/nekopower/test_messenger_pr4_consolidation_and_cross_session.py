@@ -588,6 +588,13 @@ async def test_cross_session_direction_matrix_and_dialogue_note_delivery(tmp_pat
         assert await ledger.select(session_id=s_dlg.id) == []
         assert await ledger.wakes_due(due_by=clock.now + 10.0, limit=10) == []
 
+        # message_session to dialogue rejects notify_when_done=True instead of promising an unfulfillable notice!
+        with pytest.raises(RuntimeError, match="does not support notify_when_done"):
+            await ta._cb_session_send(
+                s_t0_clean.id,
+                {"to": s_dlg.name, "message": "Notify me?", "notify_when_done": True},
+            )
+
         # Permanent failure from deliver_dialogue_note (e.g. missing binding after rotation) voids wake -> dropped!
         clock.advance(65.0)
         await ta._cb_session_send(s_t0_clean.id, {"to": s_dlg.name, "message": "Note for rotated session"})
@@ -2035,10 +2042,44 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
                 return "delivered"
 
         bh = _BatchHarness()
+        kicks: list[int] = []
+        bh._waker = SimpleNamespace(kick=lambda: kicks.append(1))
         hb1 = await bh._file_for_notes(dlg_batch, due_all, still_wanted=lambda: True)
-        assert hb1.outcome == "handed"
+        assert hb1.outcome == "held" and hb1.retry_in <= 0.1
+        assert len(kicks) == 1
         assert delivered_batches == [1]  # Only first fits under 4000-token prompt cap
         still_pending = [w for w in await ledger.wakes_due(due_by=clock.now + 1.0) if w.message_id in note_ids]
         assert len(still_pending) == 2
+
+        # 6. extract_owner_dm_messages preserves original message provenance for trusted_message_source().
+        from app.memory_server import received_extraction
+        from memory.long_term_sync import trusted_message_source
+
+        captured_hms: list = []
+
+        async def _fake_extract(msgs, name, *, fail_closed=True):
+            captured_hms.extend(msgs)
+
+        orig_fs = received_extraction.runtime.fact_store
+        orig_queue = None
+        try:
+            received_extraction.runtime.fact_store = SimpleNamespace(extract_facts=_fake_extract)
+            from app.memory_server import long_term_sync as _lts_mod
+
+            orig_queue = _lts_mod.queue_capture_after_extraction
+            _lts_mod.queue_capture_after_extraction = lambda _name: None
+            count_ext = await received_extraction.extract_owner_dm_messages(
+                "小满",
+                ["I live in Kyoto now."],
+                message_provenance=[{"source_id": "owner_dm:dm_slug:M42", "created_at": 1_800_000_123.0}],
+            )
+            assert count_ext == 1 and len(captured_hms) == 1
+            src_id, src_at = trusted_message_source(captured_hms[0])
+            assert src_id == "owner_dm:dm_slug:M42"
+            assert src_at == 1_800_000_123.0
+        finally:
+            received_extraction.runtime.fact_store = orig_fs
+            if orig_queue is not None:
+                _lts_mod.queue_capture_after_extraction = orig_queue
     finally:
         await ledger.close()

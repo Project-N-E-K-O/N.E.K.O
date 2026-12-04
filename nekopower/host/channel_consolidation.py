@@ -544,10 +544,10 @@ class ChannelConsolidator:
             if pinned_end_id > cursor_id and not any(int(r["id"]) <= pinned_end_id for r in raw_rows):
                 pinned_end_id = 0
 
-        def _pack_window() -> tuple[list[dict[str, Any]], list[str], list[tuple[int, str]], int]:
+        def _pack_window() -> tuple[list[dict[str, Any]], list[str], list[tuple[int, str, float]], int]:
             selected_rows: list[dict[str, Any]] = []
             formatted_lines: list[str] = []
-            owner_msgs: list[tuple[int, str]] = []
+            owner_msgs: list[tuple[int, str, float]] = []
             used_tokens = 0
             for row in raw_rows:
                 if pinned_end_id > cursor_id and int(row["id"]) > pinned_end_id:
@@ -587,7 +587,7 @@ class ChannelConsolidator:
                 formatted_lines.append(line)
                 used_tokens += tok
                 if is_owner_inbound:
-                    owner_msgs.append((int(row["id"]), row_text))
+                    owner_msgs.append((int(row["id"]), row_text, ts_val))
             last_id = int(selected_rows[-1]["id"]) if selected_rows else cursor_id
             return selected_rows, formatted_lines, owner_msgs, last_id
 
@@ -803,16 +803,23 @@ class ChannelConsolidator:
 
             # Stage-1 owner-only HumanMessage extraction in <=40 batches, resuming after
             # ``extracted_done_id`` so partial failures never duplicate already-extracted facts.
-            pending_owner_msgs = [(mid, txt) for mid, txt in owner_inbound_msgs if mid > extracted_done_id]
+            pending_owner_msgs = [
+                (mid, txt, ts) for mid, txt, ts in owner_inbound_msgs if mid > extracted_done_id
+            ]
             for idx in range(0, len(pending_owner_msgs), _OWNER_EXTRACT_BATCH_SIZE):
                 chunk_pairs = pending_owner_msgs[idx : idx + _OWNER_EXTRACT_BATCH_SIZE]
-                chunk_texts = [txt for _, txt in chunk_pairs]
+                chunk_texts = [txt for _, txt, _ in chunk_pairs]
+                chunk_prov = [
+                    {"source_id": f"owner_dm:{channel_slug}:M{mid}", "created_at": ts}
+                    for mid, _, ts in chunk_pairs
+                ]
                 chunk_last_id = chunk_pairs[-1][0]
                 ext_res = await self._memory_bridge.extract_owner_dm_facts(
                     lanlan_name,
                     platform=platform,
                     sender_id=dm_peer_id,
                     messages=chunk_texts,
+                    message_provenance=chunk_prov,
                 )
                 if not isinstance(ext_res, dict) or not ext_res.get("ok"):
                     logger.warning("[ChannelConsolidation] owner_dm_extract failed for %s: %r", channel_slug, ext_res)

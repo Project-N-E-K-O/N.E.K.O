@@ -859,10 +859,16 @@ async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
     }
 
 
+class OwnerDmMessageProvenance(BaseModel):
+    source_id: str = Field(default="", max_length=256)
+    created_at: float | None = None
+
+
 class OwnerDmExtractRequest(BaseModel):
     platform: str = Field(min_length=1, max_length=64)
     sender_id: str = Field(min_length=1, max_length=128)
     messages: list[str] = Field(min_length=1, max_length=40)
+    message_provenance: list[OwnerDmMessageProvenance] | None = Field(default=None, max_length=40)
     language: str | None = Field(default=None, max_length=32)
 
 
@@ -897,7 +903,14 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     if not isinstance(profile, dict) or not profile.get("is_owner"):
         raise HTTPException(status_code=403, detail={"ok": False, "reason": "not_verified_owner"})
 
-    clean_messages = [m.strip() for m in req.messages if isinstance(m, str) and m.strip()]
+    raw_prov = req.message_provenance if isinstance(req.message_provenance, list) else None
+    clean_messages: list[str] = []
+    clean_prov: list[dict] = []
+    for idx, m in enumerate(req.messages):
+        if isinstance(m, str) and m.strip():
+            clean_messages.append(m.strip())
+            if raw_prov is not None:
+                clean_prov.append(raw_prov[idx].model_dump() if idx < len(raw_prov) else {})
     if not clean_messages:
         raise HTTPException(status_code=422, detail={"ok": False, "reason": "empty_messages"})
 
@@ -908,7 +921,14 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     )
     try:
         with language_context(memory_language):
-            processed = await extract_owner_dm_messages(lanlan_name, clean_messages)
+            if raw_prov is not None:
+                processed = await extract_owner_dm_messages(
+                    lanlan_name,
+                    clean_messages,
+                    message_provenance=clean_prov,
+                )
+            else:
+                processed = await extract_owner_dm_messages(lanlan_name, clean_messages)
     except (FactExtractionFailed, FactEvidenceUnavailable, MaintenanceModeError) as exc:
         logger.warning(f"[OwnerDmExtract] {lanlan_name}: 提取失败，fail-closed: {type(exc).__name__}")
         raise HTTPException(status_code=503, detail={"ok": False, "reason": "extraction_failed"}) from exc

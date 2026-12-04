@@ -436,6 +436,7 @@ class MemoryBridge(Protocol):
         platform: str,
         sender_id: str,
         messages: Sequence[str],
+        message_provenance: Sequence[dict[str, Any]] | None = None,
         language: str | None = None,
     ) -> dict[str, Any]:
         """Run Stage-1 private fact extraction on verified-owner DM human messages (Decision 1C)."""
@@ -580,9 +581,10 @@ class NullMemoryBridge:
         platform: str,
         sender_id: str,
         messages: Sequence[str],
+        message_provenance: Sequence[dict[str, Any]] | None = None,
         language: str | None = None,
     ) -> dict[str, Any]:
-        del lanlan_name, platform, sender_id, messages, language
+        del lanlan_name, platform, sender_id, messages, message_provenance, language
         return {"ok": False, "processed": 0, "reason": "unavailable"}
 
     async def ask_main_side_answer(

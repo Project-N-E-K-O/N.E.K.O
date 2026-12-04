@@ -927,6 +927,9 @@ class MessagingMixin:
                 await self._ledger.wakes_void(remaining_ids, COMMISSION_OVER_REASON)
                 return Handover("dropped")
             framed_body = "\n\n".join(framed_parts)
+            # Re-check stop/switch state right before delivery (no await between here and deliver).
+            if (still_wanted is not None and not still_wanted()) or not self._is_switched_on():
+                return Handover("held", WAKE_HELD_RETRY_SECONDS)
             try:
                 outcome = await deliver(target, framed_body, batch_notes)
             except asyncio.CancelledError:
@@ -941,6 +944,13 @@ class MessagingMixin:
                     delivered_wakes.pop(next(iter(delivered_wakes)), None)
                 if not await _complete_dialogue_wakes(batch_ids):
                     return Handover("held", WAKE_HELD_RETRY_SECONDS)
+                if len(batch_ids) < len(remaining_wakes):
+                    # Schedule an immediate follow-up wake pass for notes deferred by the
+                    # token budget so SessionWakes.flush() never exits with due notes stranded.
+                    waker = getattr(self, "_waker", None)
+                    if waker is not None and callable(getattr(waker, "kick", None)):
+                        waker.kick()
+                    return Handover("held", 0.05)
                 return Handover("handed")
             if isinstance(outcome, str) and outcome.startswith("permanent:"):
                 reason = outcome.partition(":")[2] or "dialogue_target_unavailable"
@@ -1432,6 +1442,8 @@ class MessagingMixin:
                 raise RuntimeError("message_session to dialogue is forbidden for T2 or externally tainted sessions")
             if str(target.lanlan_name or "").strip() != str(caller.lanlan_name or "").strip():
                 raise RuntimeError("message_session to dialogue requires matching character")
+            if bool(payload.get("notify_when_done")):
+                raise RuntimeError("message_session to dialogue does not support notify_when_done")
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):

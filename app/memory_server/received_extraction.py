@@ -104,7 +104,11 @@ async def extract_received(name, uid):
 OWNER_DM_MESSAGE_MAX_TOKENS = 400
 
 
-async def extract_owner_dm_messages(name: str, raw_messages: list[str]) -> int:
+async def extract_owner_dm_messages(
+    name: str,
+    raw_messages: list[str],
+    message_provenance: list[dict] | None = None,
+) -> int:
     """Run Stage-1 private fact extraction on verified-owner DM human messages (Decision 1C).
 
     Only owner-sent ``HumanMessage`` utterances are accepted (capped at
@@ -113,13 +117,25 @@ async def extract_owner_dm_messages(name: str, raw_messages: list[str]) -> int:
     ``FactExtractionFailed`` / ``FactEvidenceUnavailable`` fail-closed so the
     caller keeps its consolidation cursor intact for retry.
     """
+    from memory.long_term_sync import iso as _sync_iso
+
     unread: list[HumanMessage] = []
-    for raw in (raw_messages or ())[:MAX_ENTRIES_PER_RUN]:
+    prov_list = message_provenance if isinstance(message_provenance, list) else None
+    for idx, raw in enumerate((raw_messages or ())[:MAX_ENTRIES_PER_RUN]):
         if not isinstance(raw, str):
             continue
         cleaned = truncate_to_tokens(raw.strip(), OWNER_DM_MESSAGE_MAX_TOKENS)
-        if cleaned:
-            unread.append(HumanMessage(content=cleaned))
+        if not cleaned:
+            continue
+        extra: dict = {}
+        if prov_list is not None and idx < len(prov_list) and isinstance(prov_list[idx], dict):
+            sid = str(prov_list[idx].get("source_id") or "").strip()
+            if sid:
+                extra["memory_source_id"] = sid
+            raw_ts = prov_list[idx].get("created_at")
+            if type(raw_ts) in (int, float) and _sync_iso(raw_ts) is not None:
+                extra["memory_source_created_at"] = float(raw_ts)
+        unread.append(HumanMessage(content=cleaned, additional_kwargs=extra))
     if not unread:
         return 0
     await runtime.fact_store.extract_facts(unread, name, fail_closed=True)
