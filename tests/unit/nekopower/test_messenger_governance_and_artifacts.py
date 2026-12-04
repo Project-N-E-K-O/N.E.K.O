@@ -5774,10 +5774,47 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             assert u_res is not None and not u_res.ok and u_res.reason == "governance_unavailable"
             u_eff = await host.ledger.run(
                 lambda conn: conn.execute(
-                    "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (pend_sum[0]["id"],)
+                    "SELECT effect_kind, payload_json FROM owner_effects WHERE approval_id = ?",
+                    (pend_sum[0]["id"],),
                 ).fetchone()
             )
             assert u_eff is not None and str(u_eff["effect_kind"]) == "action"
+            restored_payload = json.loads(str(u_eff["payload_json"] or "{}"))
+            assert sorted(restored_payload.get("waiting_msg_ids") or []) == sorted([m_sum1, m_sum2])
+            # Retry m_sum1: MUST execute cleanly using the restored grant without creating any new approval card.
+            host.channels.run_dialogue_turn = _invoke_prompt_builder_then_runtime_err  # type: ignore[method-assign]
+            try:
+                u_retry = await host.channel_adapter.process_batch(
+                    [
+                        {
+                            "id": m_sum1,
+                            "event_id": f"M{m_sum1}",
+                            "plugin_id": "qq-bridge",
+                            "platform": "qq",
+                            "chat_type": "group",
+                            "external_chat_id": "g2",
+                            "channel_slug": grp2_slug,
+                            "channel_kind": "ext_qq_group",
+                            "session_key": "g2",
+                            "lanlan_name": "Xiao8",
+                            "sender_id": "alice",
+                            "sender_name": "Alice",
+                            "text": "msg one",
+                            "mentioned": True,
+                        }
+                    ]
+                )
+            finally:
+                host.channels.run_dialogue_turn = orig_run_u  # type: ignore[method-assign]
+            assert u_retry is not None and u_retry.ok is True
+            u_eff_after = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT effect_kind, payload_json FROM owner_effects WHERE approval_id = ?",
+                    (pend_sum[0]["id"],),
+                ).fetchone()
+            )
+            assert u_eff_after is not None and str(u_eff_after["effect_kind"]) == "action"
+            assert json.loads(str(u_eff_after["payload_json"] or "{}")).get("waiting_msg_ids") == [m_sum2]
             await host.ledger.run(
                 lambda conn: conn.execute(
                     "UPDATE owner_effects SET effect_kind = 'action_consumed' WHERE approval_id = ?",
