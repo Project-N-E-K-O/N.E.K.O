@@ -4929,6 +4929,9 @@
                 "ultraHighRisk": "고위험",
                 "limitAdjustment": "임시 한도 조정",
                 "atRequestTime": "요청 시점 기준",
+                "durationLabel": "유효 기간",
+                "durationHours": "{{hours}}시간",
+                "untilUtcMidnight": "당일 UTC 자정까지",
                 "evidenceLabel": "근거"
             },
             "settings": {

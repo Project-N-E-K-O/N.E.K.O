@@ -2653,7 +2653,13 @@ class GovernanceEngine:
             unit = str(payload.get("unit") or "").strip()
             delta_str = f"{float(raw_delta):+g}" if isinstance(raw_delta, (int, float)) else str(raw_delta or "")
             unit_part = f" {unit}" if unit else ""
-            change_summary = f"{lk} {delta_str}{unit_part}".strip()
+            raw_dur = payload.get("duration_hours")
+            dur_str = (
+                f"for {float(raw_dur):g}h"
+                if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and float(raw_dur) > 0
+                else "until UTC midnight"
+            )
+            change_summary = f"{lk} {delta_str}{unit_part} ({dur_str})".strip()
             line = f"{change_summary} — {reason_text}" if reason_text and change_summary not in reason_text else change_summary
         elif kind == "action" and payload.get("args_summary"):
             tool_label = str(payload.get("tool") or approval.get("action_kind") or q_id)

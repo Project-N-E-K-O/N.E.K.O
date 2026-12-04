@@ -3291,9 +3291,125 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         r_adm_replay = await host.channel_adapter.process_batch(adm_batch)
         assert r_adm_replay is not None and r_adm_replay.ok is True
         assert replayed_turns == ["g1"]
+
+        # (j) CodeRabbit follow-up #4797955283: Cancelling caller while _restore_dialogue_grant is
+        # mid-retry still finishes in a tracked background task so replay preserves the approval.
+        now[0] += 3700.0
+        m_res2 = await _seed_channel_message(
+            host,
+            channel_slug=grp_slug,
+            external_chat_id="g1",
+            text="hello restore cancel shield",
+            created_at=now[0],
+        )
+        res2_batch = [
+            {
+                "id": m_res2,
+                "event_id": "evt_restore_shield",
+                "plugin_id": "qq-bridge",
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "g1",
+                "channel_slug": grp_slug,
+                "channel_kind": "ext_qq_group",
+                "session_key": "g1",
+                "lanlan_name": "Xiao8",
+                "sender_id": "admission_cancel_user",
+                "sender_name": "AdmUser",
+                "text": "hello restore cancel shield",
+                "mentioned": True,
+            }
+        ]
+        r_s0 = await host.channel_adapter.process_batch(res2_batch)
+        assert r_s0 is not None and r_s0.reason == "awaiting_approval"
+        pend_s = await host.governance.list_approvals(status="pending")
+        s_card = next(
+            c
+            for c in pend_s
+            if c["action_kind"] == "dialogue_turn"
+            and c.get("requester_channel_slug") == grp_slug
+            and m_res2 in list((c.get("payload") or {}).get("waiting_msg_ids") or [])
+        )
+        orig_wake_s = host.governance._on_requester_wake
+        host.governance._on_requester_wake = None
+        try:
+            s_ok = await host.governance.resolve_approval_desktop(s_card["id"], "once", decided_by="desktop_ui")
+        finally:
+            host.governance._on_requester_wake = orig_wake_s
+        assert s_ok is not None and s_ok["status"] == "approved"
+
+        restore_entered = asyncio.Event()
+        restore_release = asyncio.Event()
+        orig_restore_fn = host.governance.restore_approved_dialogue_messages
+        busy_s = {"done": False}
+        replayed_s: list[str] = []
+
+        async def _busy_then_ok_s(**kwargs: Any) -> DialogueTurnResult:
+            if not busy_s["done"]:
+                busy_s["done"] = True
+                return DialogueTurnResult(ok=False, fallback=True, reason="session_busy")
+            replayed_s.append(str(kwargs.get("session_key") or ""))
+            return DialogueTurnResult(ok=True, fallback=False, text="shielded ok", session_id="sess_s_ok")
+
+        async def _fail_eval_on_retry(*args: Any, **kwargs: Any) -> Any:
+            if busy_s["done"]:
+                raise RuntimeError("transient governance unavailable")
+            return await orig_eval_h(*args, **kwargs)
+
+        async def _gated_restore(*args: Any, **kwargs: Any) -> Any:
+            restore_entered.set()
+            await restore_release.wait()
+            return await orig_restore_fn(*args, **kwargs)
+
+        host.channels.run_dialogue_turn = _busy_then_ok_s  # type: ignore[method-assign]
+        host.governance.evaluate_action = _fail_eval_on_retry  # type: ignore[method-assign]
+        host.governance.restore_approved_dialogue_messages = _gated_restore  # type: ignore[method-assign]
+        res2_approved_batch = [{**res2_batch[0], "approved_dialogue_card_id": s_card["id"]}]
+        t_sh = asyncio.create_task(host.channel_adapter.process_batch(res2_approved_batch))
+        try:
+            await asyncio.wait_for(restore_entered.wait(), timeout=5.0)
+            t_sh.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t_sh
+        finally:
+            restore_release.set()
+            host.governance.restore_approved_dialogue_messages = orig_restore_fn  # type: ignore[method-assign]
+            host.governance.evaluate_action = orig_eval_h  # type: ignore[method-assign]
+        while host.governance._bg_tasks:
+            await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+        r_s_replay = await host.channel_adapter.process_batch(res2_approved_batch)
+        assert r_s_replay is not None and r_s_replay.ok is True
+        assert replayed_s == ["g1"]
     finally:
         host.channels.run_dialogue_turn = orig_turn_h  # type: ignore[method-assign]
         host.governance.evaluate_action = orig_eval_h  # type: ignore[method-assign]
         await host.governance.delete_policy(pol_adm["id"])
+
+    # (i) Codex P2 (PRRT_kwDOPD8VW86_n-Kg): Desktop limit_raise cards surface authoritative grant duration
+    # for both explicit duration_hours (e.g. 720h) and default until-UTC-midnight expiry.
+    now[0] += 90000.0
+    lr_long = await host.governance.request_limit_raise(
+        limit_key="dialogue_external_max_requests",
+        delta=2.0,
+        scope_key=grp_slug,
+        duration_hours=720.0,
+        reason="month-long campaign",
+        requester_channel_slug=grp_slug,
+    )
+    row_long = host.governance.build_desktop_question_row(lr_long)
+    assert "(for 720h)" in row_long["question"]["line"]
+    assert float(row_long["question"]["detail"]["duration_hours"]) == 720.0
+
+    lr_midnight = await host.governance.request_limit_raise(
+        limit_key="dialogue_external_max_requests",
+        delta=1.0,
+        scope_key=grp_slug,
+        duration_hours=None,
+        reason="short spike",
+        requester_channel_slug=grp_slug,
+    )
+    row_midnight = host.governance.build_desktop_question_row(lr_midnight)
+    assert "(until UTC midnight)" in row_midnight["question"]["line"]
+    assert row_midnight["question"]["detail"]["duration_hours"] is None
 
     await host.shutdown()

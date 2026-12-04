@@ -3074,45 +3074,43 @@ class ExternalChannelAdapter:
             if isinstance(it.get("id"), int) and not it.get("is_system_wake")
         ]
 
-        async def _restore_dialogue_grant(restore_reason: str) -> None:
+        def _launch_dialogue_grant_restore(restore_reason: str) -> asyncio.Task[Any] | None:
             nonlocal consumed_effect_row_id
             if self._governance is None or consumed_effect_row_id <= 0:
-                return
-            eff_id = consumed_effect_row_id
-            consumed_effect_row_id = 0
-            try:
-                await self._governance.restore_approved_dialogue_messages(
-                    effect_row_id=eff_id,
-                    msg_ids=batch_in_ids,
-                    approval_id=consumed_appr_id,
-                    channel_slug=channel_slug,
-                    reason=restore_reason,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "[Messenger] failed to restore dialogue_turn approval for %s (exc_type=%s)",
-                    channel_slug,
-                    type(exc).__name__,
-                )
-
-        def _schedule_dialogue_grant_restore(restore_reason: str) -> None:
-            nonlocal consumed_effect_row_id
-            if self._governance is None or consumed_effect_row_id <= 0:
-                return
+                return None
             eff_id = consumed_effect_row_id
             appr_id_saved = consumed_appr_id
             consumed_effect_row_id = 0
-            track_bg = getattr(self._governance, "_track_bg_task", None)
-            if callable(track_bg):
-                track_bg(
-                    self._governance.restore_approved_dialogue_messages(
+
+            async def _run_restore() -> None:
+                try:
+                    await self._governance.restore_approved_dialogue_messages(  # type: ignore[union-attr]
                         effect_row_id=eff_id,
                         msg_ids=batch_in_ids,
                         approval_id=appr_id_saved,
                         channel_slug=channel_slug,
                         reason=restore_reason,
                     )
-                )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[Messenger] failed to restore dialogue_turn approval for %s (exc_type=%s)",
+                        channel_slug,
+                        type(exc).__name__,
+                    )
+
+            track_bg = getattr(self._governance, "_track_bg_task", None)
+            if callable(track_bg):
+                return track_bg(_run_restore())
+            return asyncio.create_task(_run_restore())
+
+        async def _restore_dialogue_grant(restore_reason: str) -> None:
+            task = _launch_dialogue_grant_restore(restore_reason)
+            if task is None:
+                return
+            await asyncio.shield(task)
+
+        def _schedule_dialogue_grant_restore(restore_reason: str) -> None:
+            _launch_dialogue_grant_restore(restore_reason)
 
         try:
             authorized_now, live_policy_row, auth_unavailable = await self._check_authorization_with_retry(

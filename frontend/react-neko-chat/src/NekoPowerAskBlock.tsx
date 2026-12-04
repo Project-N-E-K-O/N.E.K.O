@@ -95,6 +95,7 @@ export interface GovernanceApprovalView {
   limitKey: string;
   delta: number | null;
   proposedEffective: number | null;
+  durationHours: number | null;
   unit: string;
   reason: string;
   evidenceExcerpt: string;
@@ -437,6 +438,10 @@ export function askView(question: Record<string, unknown>) {
     limitKey: text(detail.limit_key),
     delta: typeof detail.delta === 'number' ? detail.delta : null,
     proposedEffective: typeof detail.proposed_effective === 'number' ? detail.proposed_effective : null,
+    durationHours:
+      typeof detail.duration_hours === 'number' && Number.isFinite(detail.duration_hours) && detail.duration_hours > 0
+        ? detail.duration_hours
+        : null,
     unit: text(detail.unit),
     reason: text(detail.reason) || text(question.line),
     evidenceExcerpt: text(detail.evidence_excerpt),
@@ -794,6 +799,14 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
                 {gov.proposedEffective != null
                   ? ` → ${gov.proposedEffective}${gov.unit ? ` ${gov.unit}` : ''} (${i18n('agent.ask.governance.atRequestTime', 'at request time')})`
                   : ''})
+              </p>
+            ) : null}
+            {gov.approvalKind === 'limit_raise' ? (
+              <p className="nekopower-ask-cwd" data-governance-duration="true">
+                {i18n('agent.ask.governance.durationLabel', 'Duration')}:{' '}
+                {gov.durationHours != null
+                  ? i18n('agent.ask.governance.durationHours', '{{hours}}h', { hours: String(gov.durationHours) })
+                  : i18n('agent.ask.governance.untilUtcMidnight', 'until UTC midnight')}
               </p>
             ) : null}
             {gov.evidenceExcerpt ? (

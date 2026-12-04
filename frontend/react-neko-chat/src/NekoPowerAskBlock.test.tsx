@@ -1140,8 +1140,30 @@ describe('the question above the composer of the compact chat', () => {
     expect(limitText).toContain('+3');
     expect(limitText).toContain('9 requests');
     expect(limitText).toContain('at request time');
+    expect(full.container.querySelector('[data-governance-duration="true"]')?.textContent).toContain('until UTC midnight');
     expect(full.container.querySelector('[data-ask-open-detail]')).toBeNull();
     full.unmount();
+
+    const longRaiseQuestion = {
+      ...govQuestion,
+      id: 'Q11223345',
+      detail: {
+        ...govQuestion.detail,
+        approval_id: 'Q11223345',
+        duration_hours: 720,
+      },
+    };
+    const longMsg = ask(longRaiseQuestion, {}, 'approval:Q11223345');
+    const longFull = render(
+      <MessageBlockView
+        block={longMsg.blocks[0]}
+        message={longMsg}
+        onOpenPowerDetail={onOpenPowerDetail}
+        presentation="card"
+      />,
+    );
+    expect(longFull.container.querySelector('[data-governance-duration="true"]')?.textContent).toContain('720h');
+    longFull.unmount();
 
     const compact = show(msg, 'bubble');
     const onceBtn = compact.at('[data-choice="once"]');

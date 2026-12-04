@@ -4929,6 +4929,9 @@
                 "ultraHighRisk": "高风险",
                 "limitAdjustment": "临时限额调整",
                 "atRequestTime": "申请时预估",
+                "durationLabel": "有效时长",
+                "durationHours": "{{hours}} 小时",
+                "untilUtcMidnight": "至当日 UTC 零点",
                 "evidenceLabel": "依据"
             },
             "settings": {

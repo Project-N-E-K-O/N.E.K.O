@@ -429,6 +429,9 @@
             limitKey: text(detail.limit_key),
             delta: typeof detail.delta === 'number' ? detail.delta : null,
             proposedEffective: typeof detail.proposed_effective === 'number' ? detail.proposed_effective : null,
+            durationHours: (typeof detail.duration_hours === 'number' && isFinite(detail.duration_hours) && detail.duration_hours > 0)
+                ? detail.duration_hours
+                : null,
             unit: text(detail.unit),
             reason: text(detail.reason) || text(asked.line),
             evidenceExcerpt: text(detail.evidence_excerpt)
@@ -1097,7 +1100,20 @@
                 if (gov.approvalKind === 'limit_raise' && gov.limitKey && gov.delta != null) {
                     var sign = gov.delta >= 0 ? '+' : '';
                     var deltaText = gov.limitKey + ' ' + sign + gov.delta + (gov.unit ? ' ' + gov.unit : '');
+                    if (gov.proposedEffective != null) {
+                        deltaText += ' → ' + gov.proposedEffective + (gov.unit ? ' ' + gov.unit : '')
+                            + ' (' + tr('agent.ask.governance.atRequestTime', 'at request time') + ')';
+                    }
                     govMeta.appendChild(el('span', { fontFamily: 'monospace' }, deltaText));
+                }
+                if (gov.approvalKind === 'limit_raise') {
+                    var durationText = tr('agent.ask.governance.durationLabel', 'Duration') + ': '
+                        + (gov.durationHours != null
+                            ? tr('agent.ask.governance.durationHours', '{{hours}}h', { hours: gov.durationHours })
+                            : tr('agent.ask.governance.untilUtcMidnight', 'until UTC midnight'));
+                    var durEl = el('span', null, durationText);
+                    durEl.setAttribute('data-governance-duration', 'true');
+                    govMeta.appendChild(durEl);
                 }
                 if (gov.desktopOnly) {
                     govMeta.appendChild(el('span', { color: 'var(--neko-popup-error, #dc2626)' }, tr('agent.ask.governance.desktopOnly', 'Desktop only')));

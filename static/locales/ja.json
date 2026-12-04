@@ -4929,6 +4929,9 @@
                 "ultraHighRisk": "高リスク",
                 "limitAdjustment": "一時的な上限調整",
                 "atRequestTime": "申請時見込み",
+                "durationLabel": "有効期間",
+                "durationHours": "{{hours}} 時間",
+                "untilUtcMidnight": "当日の UTC 0 時まで",
                 "evidenceLabel": "根拠"
             },
             "settings": {

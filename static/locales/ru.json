@@ -4929,6 +4929,9 @@
                 "ultraHighRisk": "Высокий риск",
                 "limitAdjustment": "Временное изменение лимита",
                 "atRequestTime": "на момент запроса",
+                "durationLabel": "Срок действия",
+                "durationHours": "{{hours}} ч",
+                "untilUtcMidnight": "до полуночи UTC",
                 "evidenceLabel": "Основание"
             },
             "settings": {

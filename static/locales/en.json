@@ -4929,6 +4929,9 @@
                 "ultraHighRisk": "High risk",
                 "limitAdjustment": "Temporary limit adjustment",
                 "atRequestTime": "at request time",
+                "durationLabel": "Duration",
+                "durationHours": "{{hours}}h",
+                "untilUtcMidnight": "until UTC midnight",
                 "evidenceLabel": "Evidence"
             },
             "settings": {
