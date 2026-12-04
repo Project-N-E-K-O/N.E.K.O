@@ -888,6 +888,24 @@ class ThemePackageStore:
     def active(self) -> ThemePackage | None:
         return self.active_selection()[0]
 
+    def webgl_enabled(self) -> bool:
+        """Read the cross-partition Liquid Glass preference (default: on)."""
+        try:
+            return (self.root / "webgl").read_text(encoding="ascii").strip() != "0"
+        except (OSError, UnicodeError):
+            return True
+
+    def webgl_configured(self) -> bool:
+        """Whether a Liquid Glass preference has been persisted yet."""
+        try:
+            return (self.root / "webgl").read_text(encoding="ascii").strip() in {"0", "1"}
+        except (OSError, UnicodeError):
+            return False
+
+    def set_webgl_enabled(self, enabled: bool) -> None:
+        with _store_lock:
+            atomic_write_text(self.root / "webgl", "1" if enabled else "0")
+
     def set_active_package(self, digest: str | None, effects_enabled: bool = False) -> None:
         with _store_lock:
             if digest is not None:

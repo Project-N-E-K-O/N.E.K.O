@@ -2,13 +2,15 @@
  * Theme-driven scene painter for the liquid-glass stage.
  *
  * Lens paints its demo artwork from fixed palettes. N.E.K.O instead paints
- * the *chat's own* background field — the same CSS custom properties the
- * theme package emits (--nts-chat-bg, --nts-chat-gradient, optional image) —
- * then layers the Lens ribbon technique on a palette derived from those
- * colors, so the WebGL scene and the CSS fallback show the same world.
+ * the *chat's own* background field — the CSS custom properties the theme
+ * package emits (--nts-chat-bg, --nts-chat-gradient, optional image) — then
+ * layers a Lens-inspired ribbon technique on a palette derived from those
+ * colors. Material colors are also exported for the WebGL renderer.
  */
 
 import type { Artwork, ScenePaintInfo } from './renderer';
+
+export type Rgb = [number, number, number];
 
 export interface GlassSceneTheme {
   dark: boolean;
@@ -18,10 +20,34 @@ export interface GlassSceneTheme {
   gradient: { angle: number; stops: Array<{ color: string; position: number }> };
   /** Optional background image URL (chat.image). */
   image: string | null;
+  imageFit: 'cover' | 'contain';
+  imagePosition: 'center' | 'top' | 'bottom' | 'left' | 'right';
+  imageRepeat: 'no-repeat' | 'repeat' | 'repeat-x' | 'repeat-y';
+  /** 0 darkens the image to black; 1 leaves it at its original brightness. */
+  imageBrightness: number;
   /** Glass material fields (0-1) from the theme package. */
   refraction: number;
   dispersion: number;
+  /** Shader blur radius is this value * 10 CSS pixels. */
   blur: number;
+  thickness: number;
+  /** Normalized RGB colors consumed by the WebGL material compositor. */
+  tint: Rgb;
+  rim: Rgb;
+  highlight: Rgb;
+  emission: Rgb;
+}
+
+/** Renderer-facing subset of GlassSceneTheme. */
+export interface GlassMaterial {
+  refraction: number;
+  dispersion: number;
+  blur: number;
+  tint: Rgb;
+  rim: Rgb;
+  highlight: Rgb;
+  emission: Rgb;
+  thickness: number;
 }
 
 interface Rgba {
@@ -42,9 +68,18 @@ const FALLBACK_LIGHT: GlassSceneTheme = {
     ],
   },
   image: null,
+  imageFit: 'cover',
+  imagePosition: 'center',
+  imageRepeat: 'no-repeat',
+  imageBrightness: 1,
   refraction: 0.85,
   dispersion: 0.65,
   blur: 0.24,
+  thickness: 0.85,
+  tint: [0.96, 0.98, 1],
+  rim: [1, 1, 1],
+  highlight: [1, 1, 1],
+  emission: [0.32, 0.73, 0.51],
 };
 
 const FALLBACK_DARK: GlassSceneTheme = {
@@ -58,9 +93,18 @@ const FALLBACK_DARK: GlassSceneTheme = {
     ],
   },
   image: null,
+  imageFit: 'cover',
+  imagePosition: 'center',
+  imageRepeat: 'no-repeat',
+  imageBrightness: 1,
   refraction: 0.8,
   dispersion: 0.55,
   blur: 0.24,
+  thickness: 0.85,
+  tint: [0.14, 0.24, 0.35],
+  rim: [0.66, 0.78, 0.89],
+  highlight: [0.84, 0.91, 0.96],
+  emission: [0.32, 0.73, 0.51],
 };
 
 function cssVar(style: CSSStyleDeclaration, name: string): string {
@@ -88,41 +132,93 @@ function splitTopLevel(value: string): string[] {
 
 export function parseGradient(value: string): { angle: number; stops: Array<{ color: string; position: number }> } | null {
   if (!value || value === 'none') return null;
-  const match = /^linear-gradient\(\s*([\d.]+)deg\s*,\s*(.+)\)$/.exec(value.replace(/\s+/g, ' ').trim());
+  const match = /^linear-gradient\((.*)\)$/i.exec(value.replace(/\s+/g, ' ').trim());
   if (!match) return null;
-  const angle = Number(match[1]);
+  const parts = splitTopLevel(match[1]);
+  const first = parts[0] ?? '';
+  const angleMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))deg$/i.exec(first);
+  // CSS defaults an omitted linear-gradient angle to 180deg. The backend
+  // accepts that form even though the bundled Lens theme spells out 165deg.
+  const angle = angleMatch ? Number(angleMatch[1]) : 180;
   if (!Number.isFinite(angle)) return null;
-  const stops = splitTopLevel(match[2]).map(part => {
-    const segments = part.split(/\s+(?![^(]*\))/);
-    const color = segments[0] || part;
-    const position = Number(segments[1]?.replace('%', ''));
+  if (angleMatch) parts.shift();
+  if (parts.length < 2 || parts.length > 8) return null;
+  const stops = parts.map((part, index) => {
+    const positionMatch = /^(.*?)\s+([\d.]+)%$/.exec(part);
+    const color = positionMatch ? positionMatch[1] : part;
+    // The backend permits omitted stop positions. Distribute them evenly so
+    // valid packages do not silently fall back to the built-in palette.
+    const position = positionMatch ? Number(positionMatch[2]) : index * 100 / (parts.length - 1);
     return {
       color,
       position: Number.isFinite(position) ? position / 100 : Number.NaN,
     };
-  }).filter(stop => stop.position === stop.position); // drop NaN
-  if (stops.length < 2) return null;
+  });
+  if (stops.some(stop => Number.isNaN(stop.position))) return null;
   return { angle, stops };
 }
 
 export function parseColor(value: string): Rgba | null {
   if (!value) return null;
-  const hex = /^#(?:([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?|([0-9a-f])([0-9a-f])([0-9a-f]))$/i.exec(value.trim());
+  const normalized = value.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (normalized === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+  const hex = /^#(?:([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?|([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])?)$/i.exec(normalized);
   if (hex) {
     const r = parseInt(hex[1] ?? hex[5] + hex[5], 16);
     const g = parseInt(hex[2] ?? hex[6] + hex[6], 16);
     const b = parseInt(hex[3] ?? hex[7] + hex[7], 16);
     // hex[4] is already the full two-digit alpha — doubling it produced
     // values far above 1 (#8080 → 129).
-    const a = hex[4] ? parseInt(hex[4], 16) / 255 : 1;
+    const a = hex[4] ? parseInt(hex[4], 16) / 255 : hex[8] ? parseInt(hex[8], 16) / 15 : 1;
     return { r, g, b, a };
   }
-  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.%]+))?\s*\)$/.exec(value.replace(/\s+/g, ' ').trim());
-  if (rgb) {
-    const a = rgb[4] === undefined ? 1 : rgb[4].endsWith('%') ? Number(rgb[4].slice(0, -1)) / 100 : Number(rgb[4]);
-    return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]), a: Number.isFinite(a) ? a : 1 };
+  const fn = /^(rgba?|hsla?)\((.*)\)$/i.exec(normalized);
+  if (!fn) return null;
+  const name = fn[1];
+  const body = fn[2];
+  let parts = splitTopLevel(body);
+  if (parts.length === 1) {
+    parts = body.replace(/\//g, ' / ').trim().split(/\s+/).filter(part => part !== '/');
   }
-  return null;
+  if (parts.length < 3 || parts.length > 4) return null;
+  const alphaPart = parts[3]?.replace(/\s/g, '');
+  const alpha = alphaPart === undefined
+    ? 1
+    : alphaPart.endsWith('%') ? Number(alphaPart.slice(0, -1)) / 100 : Number(alphaPart);
+  if (!Number.isFinite(alpha)) return null;
+  const channel = (part: string, maximum: number): number => {
+    const value = Number(part.replace('%', ''));
+    return part.endsWith('%') ? value * maximum / 100 : value;
+  };
+  if (name.startsWith('rgb')) {
+    const rgb = parts.slice(0, 3).map(part => channel(part, 255));
+    if (rgb.some(value => !Number.isFinite(value))) return null;
+    return { r: rgb[0], g: rgb[1], b: rgb[2], a: alpha };
+  }
+  const hue = Number(parts[0].replace(/deg$/, ''));
+  const saturation = channel(parts[1], 1);
+  const lightness = channel(parts[2], 1);
+  if (![hue, saturation, lightness].every(Number.isFinite)) return null;
+  const h = ((hue % 360) + 360) % 360 / 360;
+  const s = Math.min(1, Math.max(0, saturation));
+  const l = Math.min(1, Math.max(0, lightness));
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hueChannel = (t: number): number => {
+    let value = t;
+    if (value < 0) value += 1;
+    if (value > 1) value -= 1;
+    if (value < 1 / 6) return p + (q - p) * 6 * value;
+    if (value < 1 / 2) return q;
+    if (value < 2 / 3) return p + (q - p) * (2 / 3 - value) * 6;
+    return p;
+  };
+  return {
+    r: hueChannel(h + 1 / 3) * 255,
+    g: hueChannel(h) * 255,
+    b: hueChannel(h - 1 / 3) * 255,
+    a: alpha,
+  };
 }
 
 export function toCssColor(color: Rgba): string {
@@ -138,12 +234,43 @@ export function mixColors(a: Rgba, b: Rgba, t: number): Rgba {
   };
 }
 
+function normalizedRgb(value: string | undefined, fallback: Rgb): Rgb {
+  const parsed = value ? parseColor(value) : null;
+  if (!parsed || parsed.a <= 0) return fallback;
+  const component = (channel: number): number => Math.min(1, Math.max(0, channel / 255));
+  return [component(parsed.r), component(parsed.g), component(parsed.b)];
+}
+
+function parseBlur(value: string): number | null {
+  if (value === 'none') return 0;
+  const match = /(?:^|[\s,])blur\(\s*([\d.]+)px\s*\)/i.exec(value);
+  // The renderer multiplies this value by 10 to get CSS pixels. Preserve
+  // blur(18px) as 1.8 instead of clamping it to 1; backend values cap at 24px.
+  if (!match) return value === '' ? null : 0;
+  const pixels = Number(match[1]);
+  return Number.isFinite(pixels) ? Math.min(2.4, Math.max(0, pixels / 10)) : null;
+}
+
+/** Copy only the material fields the renderer consumes. */
+export function glassMaterialFromTheme(theme: GlassSceneTheme): GlassMaterial {
+  return {
+    refraction: theme.refraction,
+    dispersion: theme.dispersion,
+    blur: theme.blur,
+    tint: theme.tint,
+    rim: theme.rim,
+    highlight: theme.highlight,
+    emission: theme.emission,
+    thickness: theme.thickness,
+  };
+}
+
 /** Parse the theme's glass material out of the CSS custom properties. */
 export function readGlassSceneTheme(root: Document | HTMLElement = document): GlassSceneTheme {
   const style = getComputedStyle(root instanceof Document ? root.documentElement : root);
   const dark = root instanceof Document
     ? root.documentElement.dataset.theme === 'dark'
-    : root.closest?.('[data-theme="dark"]') !== null;
+    : root.closest?.('[data-theme="dark"]') != null;
   const fallback = dark ? FALLBACK_DARK : FALLBACK_LIGHT;
   const gradient = parseGradient(cssVar(style, '--nts-chat-gradient'))
     ?? parseGradient(cssVar(style, '--chat-theme-gradient'))
@@ -157,30 +284,151 @@ export function readGlassSceneTheme(root: Document | HTMLElement = document): Gl
     const parsed = raw === '' ? Number.NaN : Number(raw);
     return Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : fallbackValue;
   };
+  const choiceVar = <T extends string>(name: string, allowed: readonly T[], fallbackValue: T): T => {
+    const value = cssVar(style, name);
+    return allowed.includes(value as T) ? value as T : fallbackValue;
+  };
+  const tintValue = cssVar(style, '--nts-glass-tint')
+    || cssVar(style, '--nts-panel-glass-tint')
+    || cssVar(style, '--nts-bubble-glass-tint');
+  const rimValue = cssVar(style, '--nts-glass-rim');
+  const highlightValue = cssVar(style, '--nts-glass-highlight');
+  const emissionValue = cssVar(style, '--nts-panel-glow-color');
+  const glassFilter = cssVar(style, '--nts-glass-filter');
+  const chatBlur = cssVar(style, '--nts-chat-blur');
+  const parsedBlur = glassFilter
+    ? parseBlur(glassFilter)
+    : chatBlur ? parseBlur(chatBlur) : null;
   return {
     dark,
     background,
     gradient,
     image,
-    refraction: numberVar('--nts-glass-thickness', fallback.refraction),
+    imageFit: choiceVar('--nts-chat-bg-fit', ['cover', 'contain'] as const, fallback.imageFit),
+    imagePosition: choiceVar('--nts-chat-bg-position', ['center', 'top', 'bottom', 'left', 'right'] as const, fallback.imagePosition),
+    imageRepeat: choiceVar('--nts-chat-bg-repeat', ['no-repeat', 'repeat', 'repeat-x', 'repeat-y'] as const, fallback.imageRepeat),
+    imageBrightness: numberVar('--nts-chat-bg-image-brightness', fallback.imageBrightness),
+    refraction: numberVar('--nts-glass-lens', fallback.refraction),
     dispersion: numberVar('--nts-glass-dispersion', fallback.dispersion),
-    blur: numberVar('--nts-glass-fog', fallback.blur),
+    blur: parsedBlur ?? fallback.blur,
+    thickness: numberVar('--nts-glass-thickness', fallback.thickness),
+    tint: normalizedRgb(tintValue, fallback.tint),
+    rim: normalizedRgb(rimValue, fallback.rim),
+    highlight: normalizedRgb(highlightValue, fallback.highlight),
+    emission: normalizedRgb(emissionValue, normalizedRgb(rimValue, fallback.emission)),
   };
 }
 
-const imageCache = new Map<string, HTMLImageElement>();
+const imageCache = new Map<string, { image: HTMLImageElement; listeners: Set<() => void> }>();
+const MAX_IMAGE_CACHE_ENTRIES = 8;
+
+function rememberImage(src: string, entry: { image: HTMLImageElement; listeners: Set<() => void> }): void {
+  // Map insertion order doubles as LRU order: a cache hit moves to the end.
+  imageCache.delete(src);
+  imageCache.set(src, entry);
+  while (imageCache.size > MAX_IMAGE_CACHE_ENTRIES) {
+    let oldestCompleted: string | undefined;
+    for (const [cachedSrc, cached] of imageCache) {
+      // Never evict an in-flight entry: its listeners still need the load or
+      // error callback. Pending images may temporarily overflow the cap.
+      if (cachedSrc !== src && cached.image.complete) {
+        oldestCompleted = cachedSrc;
+        break;
+      }
+    }
+    if (oldestCompleted === undefined) break;
+    imageCache.delete(oldestCompleted);
+  }
+}
 
 function loadImage(src: string, onLoad: () => void): HTMLImageElement | null {
-  const cached = imageCache.get(src);
-  if (cached?.complete && cached.naturalWidth > 0) return cached;
+  let cached = imageCache.get(src);
+  if (cached) {
+    if (cached.image.complete) {
+      if (cached.image.naturalWidth > 0) {
+        rememberImage(src, cached);
+        return cached.image;
+      }
+      // A failed image must not leave listeners attached forever or block a
+      // later theme from retrying the same URL.
+      imageCache.delete(src);
+      cached.listeners.clear();
+      cached = undefined;
+    } else {
+      rememberImage(src, cached);
+    }
+  }
   if (!cached) {
     const image = new Image();
     image.decoding = 'async';
-    image.addEventListener('load', onLoad, { once: true });
+    cached = { image, listeners: new Set() };
+    const entry = cached;
+    image.addEventListener('load', () => {
+      if (imageCache.get(src) === entry || !imageCache.has(src)) rememberImage(src, entry);
+      const listeners = entry.listeners;
+      listeners?.forEach(listener => listener());
+      listeners?.clear();
+    }, { once: true });
+    image.addEventListener('error', () => {
+      if (imageCache.get(src) === entry) imageCache.delete(src);
+      // The fallback scene is already painted. Notifying here would ask the
+      // renderer to retry the same failed URL immediately and can loop on 404.
+      entry.listeners.clear();
+    }, { once: true });
     image.src = src;
-    imageCache.set(src, image);
+    rememberImage(src, entry);
+  }
+  cached.listeners.add(onLoad);
+  if (cached.image.complete && cached.image.naturalWidth > 0) {
+    cached.listeners.delete(onLoad);
+    return cached.image;
   }
   return null;
+}
+
+function rgba(color: Rgb, alpha: number): string {
+  return `rgba(${color.map(channel => Math.round(channel * 255)).join(',')},${alpha})`;
+}
+
+function drawThemeImage(
+  ctx: CanvasRenderingContext2D,
+  theme: GlassSceneTheme,
+  width: number,
+  height: number,
+  onImageLoad?: () => void,
+): void {
+  if (!theme.image) return;
+  const image = loadImage(theme.image, onImageLoad ?? (() => {}));
+  if (image && image.naturalWidth > 0 && image.naturalHeight > 0) {
+    const scale = theme.imageFit === 'contain'
+      ? Math.min(width / image.naturalWidth, height / image.naturalHeight)
+      : Math.max(width / image.naturalWidth, height / image.naturalHeight);
+    const iw = image.naturalWidth * scale;
+    const ih = image.naturalHeight * scale;
+    const x = theme.imagePosition === 'left' ? 0
+      : theme.imagePosition === 'right' ? width - iw : (width - iw) / 2;
+    const y = theme.imagePosition === 'top' ? 0
+      : theme.imagePosition === 'bottom' ? height - ih : (height - ih) / 2;
+    const repeatX = theme.imageRepeat === 'repeat' || theme.imageRepeat === 'repeat-x';
+    const repeatY = theme.imageRepeat === 'repeat' || theme.imageRepeat === 'repeat-y';
+    if (!repeatX && !repeatY) {
+      ctx.drawImage(image, x, y, iw, ih);
+    } else {
+      const startX = repeatX ? ((x % iw) + iw) % iw - iw : x;
+      const startY = repeatY ? ((y % ih) + ih) % ih - ih : y;
+      for (let tileX = startX; tileX < width; tileX += iw) {
+        for (let tileY = startY; tileY < height; tileY += ih) {
+          ctx.drawImage(image, tileX, tileY, iw, ih);
+        }
+      }
+    }
+  }
+  // Match the CSS shade layer: it is above the image (and base fill) but
+  // below the theme gradient. A missing image does not emit that CSS layer.
+  if (theme.imageBrightness < 1) {
+    ctx.fillStyle = `rgba(0,0,0,${1 - theme.imageBrightness})`;
+    ctx.fillRect(0, 0, width, height);
+  }
 }
 
 /** A palette of six colors from the theme's own gradient and fill. */
@@ -204,7 +452,7 @@ export function paletteFromTheme(theme: GlassSceneTheme): string[] {
 
 /**
  * Paint the chat background field: base fill, optional image, theme gradient
- * overlay, then the Lens ribbon/glow technique over the derived palette.
+ * overlay, then the Lens-inspired ribbon/glow technique over the derived palette.
  */
 export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void): Artwork {
   return (ctx: CanvasRenderingContext2D, { width: w, height: h, dpr }: ScenePaintInfo) => {
@@ -222,16 +470,8 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
     base.addColorStop(1, p[5]);
     ctx.fillStyle = base;
     ctx.fillRect(0, 0, w, h);
-    // Optional theme background image, drawn cover-fit beneath the ribbons.
-    if (theme.image && onImageLoad) {
-      const image = loadImage(theme.image, onImageLoad);
-      if (image) {
-        const scale = Math.max(w / image.naturalWidth, h / image.naturalHeight);
-        const iw = image.naturalWidth * scale;
-        const ih = image.naturalHeight * scale;
-        ctx.drawImage(image, (w - iw) / 2, (h - ih) / 2, iw, ih);
-      }
-    }
+    // Optional theme background image, using chat.image_* layout fields.
+    drawThemeImage(ctx, theme, w, h, onImageLoad);
     // The theme gradient rides on top of the base so both windows agree on hue.
     const overlay = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
     for (const stop of theme.gradient.stops) {
@@ -243,7 +483,7 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
     }
     ctx.fillStyle = overlay;
     ctx.fillRect(0, 0, w, h);
-    // Lens ribbon technique, verbatim geometry with the derived palette.
+    // Lens-inspired ribbon geometry with the derived palette.
     const ribbon = (offset: number, color1: string, color2: string) => {
       const contour = new Path2D();
       contour.moveTo(-w * 0.1, h * (0.98 + offset));
@@ -257,7 +497,7 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
       g.addColorStop(0.48, color2);
       g.addColorStop(1, p[5]);
       ctx.save();
-      ctx.shadowColor = theme.dark ? '#0b23484a' : '#38486830';
+      ctx.shadowColor = rgba(theme.tint, theme.dark ? 0.18 : 0.12);
       ctx.shadowBlur = 27 * dpr;
       ctx.shadowOffsetY = -7 * dpr;
       ctx.fillStyle = g;
@@ -266,18 +506,18 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
       ctx.save();
       ctx.clip(shape);
       ctx.filter = `blur(${15 * dpr}px)`;
-      ctx.strokeStyle = theme.dark ? '#bce9ff24' : '#ffffff45';
+      ctx.strokeStyle = rgba(theme.highlight, theme.dark ? 0.14 : 0.28);
       ctx.lineWidth = 37 * dpr;
       ctx.stroke(contour);
       ctx.filter = 'none';
-      ctx.strokeStyle = '#ffffff25';
+      ctx.strokeStyle = rgba(theme.rim, 0.15);
       ctx.lineWidth = 1.2 * dpr;
       ctx.stroke(contour);
       const roll = ctx.createLinearGradient(0, h * (0.25 + offset), w * 0.7, h * (1.08 + offset));
       roll.addColorStop(0, '#ffffff00');
       roll.addColorStop(0.45, '#ffffff00');
-      roll.addColorStop(0.72, '#324e7e13');
-      roll.addColorStop(1, '#ffffff1c');
+      roll.addColorStop(0.72, rgba(theme.tint, 0.08));
+      roll.addColorStop(1, rgba(theme.highlight, 0.11));
       ctx.fillStyle = roll;
       ctx.fill(shape);
       ctx.restore();
@@ -287,7 +527,7 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
     ribbon(0.18, p[3], p[4]);
     ribbon(0.44, p[4], p[5]);
     const glow = ctx.createRadialGradient(w * 0.12, h * 0.08, 0, w * 0.12, h * 0.08, w * 0.85);
-    glow.addColorStop(0, theme.dark ? '#ffffff26' : '#ffffff55');
+    glow.addColorStop(0, rgba(theme.highlight, theme.dark ? 0.15 : 0.33));
     glow.addColorStop(1, '#ffffff00');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, w, h);

@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseColor, parseGradient, paletteFromTheme, readGlassSceneTheme, toCssColor } from './scene';
+import {
+  glassMaterialFromTheme,
+  paintThemeScene,
+  parseColor,
+  parseGradient,
+  paletteFromTheme,
+  readGlassSceneTheme,
+  toCssColor,
+  type GlassSceneTheme,
+} from './scene';
 
 function stubComputedStyle(vars: Record<string, string>, dark: boolean) {
   const getComputedStyle = vi.fn(() => ({
@@ -10,6 +19,34 @@ function stubComputedStyle(vars: Record<string, string>, dark: boolean) {
   if (dark) root.dataset.theme = 'dark';
   vi.spyOn(document, 'documentElement', 'get').mockReturnValue(root);
   return root;
+}
+
+function sceneTheme(overrides: Partial<GlassSceneTheme> = {}): GlassSceneTheme {
+  return {
+    dark: false,
+    background: '#f7f8fa',
+    gradient: {
+      angle: 165,
+      stops: [
+        { color: 'rgba(181,216,255,0.32)', position: 0 },
+        { color: 'rgba(255,214,182,0.26)', position: 1 },
+      ],
+    },
+    image: null,
+    imageFit: 'cover',
+    imagePosition: 'center',
+    imageRepeat: 'no-repeat',
+    imageBrightness: 1,
+    refraction: 0.85,
+    dispersion: 0.65,
+    blur: 0.24,
+    thickness: 0.85,
+    tint: [0.96, 0.98, 1],
+    rim: [1, 1, 1],
+    highlight: [1, 1, 1],
+    emission: [0.32, 0.73, 0.51],
+    ...overrides,
+  };
 }
 
 afterEach(() => {
@@ -35,10 +72,24 @@ describe('parseGradient', () => {
     expect(parsed!.stops[1].position).toBe(0.25);
   });
 
-  it('rejects non-linear or empty values', () => {
+  it('defaults an omitted angle to 180deg and distributes omitted stop positions', () => {
+    const parsed = parseGradient('linear-gradient(#123456, hsl(210, 40%, 50%), rgba(1, 2, 3, 0.5))');
+    expect(parsed).toEqual({
+      angle: 180,
+      stops: [
+        { color: '#123456', position: 0 },
+        { color: 'hsl(210, 40%, 50%)', position: 0.5 },
+        { color: 'rgba(1, 2, 3, 0.5)', position: 1 },
+      ],
+    });
+  });
+
+  it('rejects non-linear, empty and out-of-range stop counts', () => {
     expect(parseGradient('none')).toBeNull();
     expect(parseGradient('radial-gradient(circle, red, blue)')).toBeNull();
     expect(parseGradient('')).toBeNull();
+    expect(parseGradient('linear-gradient(#fff)')).toBeNull();
+    expect(parseGradient('linear-gradient(#fff, #000, #111, #222, #333, #444, #555, #666, #777)')).toBeNull();
   });
 });
 
@@ -50,6 +101,17 @@ describe('parseColor', () => {
     expect(parseColor('rgb(1 2 3 / 50%)')).toEqual({ r: 1, g: 2, b: 3, a: 0.5 });
   });
 
+  it('reads four-digit hex, transparent, hsl and hsla forms emitted by the backend', () => {
+    expect(parseColor('#f008')).toEqual({ r: 255, g: 0, b: 0, a: 8 / 15 });
+    expect(parseColor('transparent')).toEqual({ r: 0, g: 0, b: 0, a: 0 });
+    expect(parseColor('hsl(120, 100%, 50%)')).toEqual({ r: 0, g: 255, b: 0, a: 1 });
+    const hsla = parseColor('hsla(240, 100%, 50%, 0.25)')!;
+    expect(hsla.r).toBeCloseTo(0);
+    expect(hsla.g).toBeCloseTo(0);
+    expect(hsla.b).toBeCloseTo(255);
+    expect(hsla.a).toBe(0.25);
+  });
+
   it('round-trips through toCssColor', () => {
     const color = parseColor('#2875ed')!;
     expect(toCssColor(color)).toBe('rgba(40,117,237,1)');
@@ -57,19 +119,83 @@ describe('parseColor', () => {
 });
 
 describe('readGlassSceneTheme', () => {
-  it('maps the liquid-glass-lens theme package vars onto the scene theme', () => {
+  it('maps non-default package vars onto material and image-layout fields', () => {
     stubComputedStyle({
-      '--nts-chat-bg': '#f7f8fa',
-      '--nts-chat-gradient': 'linear-gradient(165deg, rgba(181,216,255,0.32) 0%, rgba(255,214,182,0.26) 100%)',
-      '--nts-glass-thickness': '0.85',
-      '--nts-glass-dispersion': '0.65',
+      '--nts-chat-bg': '#101820',
+      '--nts-chat-gradient': 'linear-gradient(#123456, hsl(210, 40%, 50%), rgba(1, 2, 3, 0.5))',
+      '--nts-chat-bg-image': 'url("/api/theme-packages/image/abc123/waves.png")',
+      '--nts-chat-bg-fit': 'contain',
+      '--nts-chat-bg-position': 'right',
+      '--nts-chat-bg-repeat': 'repeat-y',
+      '--nts-chat-bg-image-brightness': '0.42',
+      '--nts-glass-lens': '0.31',
+      '--nts-glass-thickness': '0.72',
+      '--nts-glass-dispersion': '0.22',
+      '--nts-glass-filter': 'blur(18px) saturate(1.2)',
+      '--nts-glass-tint': 'hsl(120, 100%, 50%)',
+      '--nts-glass-rim': 'rgb(12, 34, 56)',
+      '--nts-glass-highlight': '#80ff40',
+      '--nts-panel-glow-color': '#ff4000',
+    }, true);
+    const theme = readGlassSceneTheme();
+    expect(theme.dark).toBe(true);
+    expect(theme.background).toBe('#101820');
+    expect(theme.gradient.angle).toBe(180);
+    expect(theme.gradient.stops.map(stop => stop.position)).toEqual([0, 0.5, 1]);
+    expect(theme.image).toBe('/api/theme-packages/image/abc123/waves.png');
+    expect(theme.imageFit).toBe('contain');
+    expect(theme.imagePosition).toBe('right');
+    expect(theme.imageRepeat).toBe('repeat-y');
+    expect(theme.imageBrightness).toBe(0.42);
+    expect(theme.refraction).toBe(0.31);
+    expect(theme.thickness).toBe(0.72);
+    expect(theme.dispersion).toBe(0.22);
+    expect(theme.blur).toBe(1.8);
+    expect(theme.tint).toEqual([0, 1, 0]);
+    expect(theme.rim).toEqual([12 / 255, 34 / 255, 56 / 255]);
+    expect(theme.highlight).toEqual([128 / 255, 1, 64 / 255]);
+    expect(theme.emission).toEqual([1, 64 / 255, 0]);
+    expect(glassMaterialFromTheme(theme)).toEqual({
+      refraction: 0.31,
+      dispersion: 0.22,
+      blur: 1.8,
+      tint: [0, 1, 0],
+      rim: [12 / 255, 34 / 255, 56 / 255],
+      highlight: [128 / 255, 1, 64 / 255],
+      emission: [1, 64 / 255, 0],
+      thickness: 0.72,
+    });
+  });
+
+  it('uses panel and bubble tints only when chat tint is absent', () => {
+    stubComputedStyle({
+      '--nts-panel-glass-tint': '#ff0000',
+      '--nts-bubble-glass-tint': '#00ff00',
+    }, false);
+    expect(readGlassSceneTheme().tint).toEqual([1, 0, 0]);
+    stubComputedStyle({ '--nts-bubble-glass-tint': '#00ff00' }, false);
+    expect(readGlassSceneTheme().tint).toEqual([0, 1, 0]);
+  });
+
+  it('treats transparent material colors as no override', () => {
+    stubComputedStyle({
+      '--nts-glass-tint': 'transparent',
+      '--nts-glass-rim': 'rgba(1, 2, 3, 0)',
+      '--nts-glass-highlight': '#fff0',
     }, false);
     const theme = readGlassSceneTheme();
-    expect(theme.dark).toBe(false);
-    expect(theme.background).toBe('#f7f8fa');
-    expect(theme.refraction).toBe(0.85);
-    expect(theme.dispersion).toBe(0.65);
-    expect(theme.image).toBeNull();
+    expect(theme.tint).toEqual([0.96, 0.98, 1]);
+    expect(theme.rim).toEqual([1, 1, 1]);
+    expect(theme.highlight).toEqual([1, 1, 1]);
+  });
+
+  it('uses chat blur only when glass filter is absent and ignores nonexistent fog', () => {
+    stubComputedStyle({ '--nts-chat-blur': 'blur(18px)' }, false);
+    expect(readGlassSceneTheme().blur).toBe(1.8);
+    stubComputedStyle({ '--nts-glass-filter': 'none', '--nts-chat-blur': 'blur(18px)' }, false);
+    expect(readGlassSceneTheme().blur).toBe(0);
+    stubComputedStyle({ '--nts-glass-fog': '0.99' }, false);
+    expect(readGlassSceneTheme().blur).toBe(0.24);
   });
 
   it('detects dark mode and falls back when vars are missing', () => {
@@ -78,32 +204,174 @@ describe('readGlassSceneTheme', () => {
     expect(theme.dark).toBe(true);
     expect(theme.gradient.stops).toHaveLength(2);
     expect(theme.refraction).toBeGreaterThan(0);
+    expect(theme.imageFit).toBe('cover');
+    expect(theme.imagePosition).toBe('center');
+    expect(theme.imageRepeat).toBe('no-repeat');
+    expect(theme.imageBrightness).toBe(1);
+    expect(theme.thickness).toBe(0.85);
   });
 
-  it('extracts background image urls', () => {
+  it('extracts background image urls and rejects none', () => {
     stubComputedStyle({ '--nts-chat-bg-image': 'url("/api/theme-packages/image/abc123/waves.png")' }, false);
     expect(readGlassSceneTheme().image).toBe('/api/theme-packages/image/abc123/waves.png');
+    stubComputedStyle({ '--nts-chat-bg-image': 'none' }, false);
+    expect(readGlassSceneTheme().image).toBeNull();
+  });
+});
+
+describe('paintThemeScene', () => {
+  function canvasStub(naturalWidth = 100, naturalHeight = 200) {
+    class FakeImage {
+      complete = true;
+      naturalWidth = naturalWidth;
+      naturalHeight = naturalHeight;
+      decoding = '';
+      src = '';
+      addEventListener() {}
+    }
+    vi.stubGlobal('Image', FakeImage);
+    vi.stubGlobal('Path2D', class {
+      moveTo() {}
+      bezierCurveTo() {}
+      lineTo() {}
+      closePath() {}
+    });
+    const drawImage = vi.fn();
+    const fills: Array<{ style: unknown; args: number[] }> = [];
+    const gradient = { addColorStop: vi.fn() };
+    const ctx = {
+      drawImage,
+      fillRect: vi.fn((...args: number[]) => fills.push({ style: ctx.fillStyle, args })),
+      createLinearGradient: vi.fn(() => gradient),
+      createRadialGradient: vi.fn(() => gradient),
+      save: vi.fn(),
+      restore: vi.fn(),
+      clip: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, drawImage, fills };
+  }
+
+  it('honors contain/right image placement and image brightness', () => {
+    const { ctx, drawImage, fills } = canvasStub();
+    const theme = sceneTheme({
+      image: '/contain-right.png',
+      imageFit: 'contain',
+      imagePosition: 'right',
+      imageBrightness: 0.5,
+    });
+    paintThemeScene(theme)(ctx, { width: 300, height: 200, dpr: 1, scene: 'lens' });
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 200, 0, 100, 200);
+    expect(fills).toContainEqual({ style: 'rgba(0,0,0,0.5)', args: [0, 0, 300, 200] });
+  });
+
+  it('honors repeat-y and top placement', () => {
+    const { ctx, drawImage } = canvasStub(100, 50);
+    const theme = sceneTheme({
+      image: '/repeat-y.png',
+      imageFit: 'contain',
+      imagePosition: 'top',
+      imageRepeat: 'repeat-y',
+    });
+    paintThemeScene(theme)(ctx, { width: 100, height: 200, dpr: 1, scene: 'lens' });
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 100, 50);
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 50, 100, 50);
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 100, 100, 50);
+  });
+});
+
+describe('theme image cache', () => {
+  function installImageStub() {
+    class FakeImage {
+      static instances: FakeImage[] = [];
+      complete = false;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      decoding = '';
+      src = '';
+      private listeners = { load: new Set<() => void>(), error: new Set<() => void>() };
+
+      constructor() {
+        FakeImage.instances.push(this);
+      }
+
+      addEventListener(type: 'load' | 'error', listener: () => void) {
+        this.listeners[type].add(listener);
+      }
+
+      emitLoad() {
+        this.complete = true;
+        this.naturalWidth = 10;
+        this.naturalHeight = 10;
+        this.emit('load');
+      }
+
+      emitError() {
+        this.complete = true;
+        this.emit('error');
+      }
+
+      private emit(type: 'load' | 'error') {
+        const listeners = [...this.listeners[type]];
+        this.listeners[type].clear();
+        listeners.forEach(listener => listener());
+      }
+    }
+    vi.stubGlobal('Image', FakeImage);
+    vi.stubGlobal('Path2D', class {
+      moveTo() {}
+      bezierCurveTo() {}
+      lineTo() {}
+      closePath() {}
+    });
+    return FakeImage;
+  }
+
+  function paintImage(src: string) {
+    const gradient = { addColorStop: vi.fn() };
+    const fillRect = vi.fn();
+    const ctx = {
+      drawImage: vi.fn(),
+      fillRect,
+      createLinearGradient: vi.fn(() => gradient),
+      createRadialGradient: vi.fn(() => gradient),
+      save: vi.fn(),
+      restore: vi.fn(),
+      clip: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+    paintThemeScene(sceneTheme({ image: src }))(ctx, { width: 100, height: 100, dpr: 1, scene: 'lens' });
+    return { fillRect };
+  }
+
+  it('bounds the cache to eight LRU entries', () => {
+    const FakeImage = installImageStub();
+    for (let index = 0; index < 9; index += 1) {
+      paintImage(`/lru-${index}.png`);
+      FakeImage.instances[index].emitLoad();
+    }
+    expect(FakeImage.instances).toHaveLength(9);
+
+    paintImage('/lru-0.png');
+    expect(FakeImage.instances).toHaveLength(10);
+  });
+
+  it('drops failed images so a later paint retries the URL', () => {
+    const FakeImage = installImageStub();
+    const { fillRect } = paintImage('/retry-after-error.png');
+    const paintsBeforeError = fillRect.mock.calls.length;
+    FakeImage.instances[0].emitError();
+    expect(fillRect).toHaveBeenCalledTimes(paintsBeforeError);
+    paintImage('/retry-after-error.png');
+    expect(FakeImage.instances).toHaveLength(2);
   });
 });
 
 describe('paletteFromTheme', () => {
   it('derives six paintable colors from the theme gradient', () => {
-    const theme = {
-      dark: false,
-      background: '#f7f8fa',
-      gradient: {
-        angle: 165,
-        stops: [
-          { color: 'rgba(181,216,255,0.32)', position: 0 },
-          { color: 'rgba(255,214,182,0.26)', position: 1 },
-        ],
-      },
-      image: null,
-      refraction: 0.85,
-      dispersion: 0.65,
-      blur: 0.24,
-    };
-    const palette = paletteFromTheme(theme);
+    const palette = paletteFromTheme(sceneTheme());
     expect(palette).toHaveLength(6);
     for (const color of palette) expect(parseColor(color)).not.toBeNull();
   });

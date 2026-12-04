@@ -7,7 +7,7 @@ import zipfile
 import zlib
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -466,6 +466,79 @@ def test_install_select_switch_reset_and_detect_bad_integrity(tmp_path):
     assert store.active() is None
     store.set_active_package(None)
     assert (tmp_path / "active").read_text() == ""
+
+
+def test_webgl_preference_defaults_to_on_and_persists_across_store_instances(tmp_path):
+    store = ThemePackageStore(tmp_path)
+    assert store.webgl_enabled() is True
+    assert store.webgl_configured() is False
+    store.set_webgl_enabled(False)
+    assert ThemePackageStore(tmp_path).webgl_enabled() is False
+    assert ThemePackageStore(tmp_path).webgl_configured() is True
+    store.set_webgl_enabled(True)
+    assert ThemePackageStore(tmp_path).webgl_enabled() is True
+    (tmp_path / "webgl").write_text("corrupt", encoding="ascii")
+    assert store.webgl_enabled() is True
+    assert store.webgl_configured() is False
+
+
+def test_webgl_api_is_local_strict_and_independent_of_theme_selection(tmp_path, monkeypatch):
+    monkeypatch.setattr(theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path))
+    app = FastAPI()
+    app.include_router(theme_packages_router.router)
+    base = "/api/theme-packages"
+    headers = {
+        "Origin": "http://127.0.0.1:48911",
+        "Sec-Fetch-Site": "same-origin",
+        "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+    }
+    with TestClient(app, base_url="http://127.0.0.1:48911", client=("127.0.0.1", 12345)) as client:
+        assert client.get(base + "/webgl").json() == {"webgl_enabled": True, "webgl_configured": False}
+        assert client.put(base + "/webgl", json={"webgl_enabled": False}).status_code == 403
+        assert client.put(base + "/webgl", json={"webgl_enabled": "false"}, headers=headers).status_code == 422
+        assert client.put(base + "/webgl", json={"webgl_enabled": False}, headers=headers).status_code == 204
+        assert client.get(base + "/webgl").json() == {"webgl_enabled": False, "webgl_configured": True}
+        assert client.get(base).json() == {"packages": [], "active": None, "effects_enabled": False}
+        assert client.put(base + "/webgl", json={"webgl_enabled": True}, headers=headers).status_code == 204
+        assert client.get(base + "/webgl").json() == {"webgl_enabled": True, "webgl_configured": True}
+    with TestClient(app, client=("203.0.113.10", 12345)) as remote:
+        assert remote.get(base + "/webgl").status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_changes_stream_carries_initial_and_latest_webgl_without_fake_selection(tmp_path, monkeypatch):
+    monkeypatch.setattr(theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path))
+    app = FastAPI()
+    app.include_router(theme_packages_router.router)
+    request = Request({"type": "http", "app": app, "headers": []})
+    response = await theme_packages_router.selection_changes(request)
+    events = response.body_iterator.__aiter__()
+    try:
+        assert await anext(events) == 'event: webgl\ndata: {"webgl_enabled": true, "webgl_configured": false}\n\n'
+        assert await anext(events) == "event: selection\ndata: updated\n\n"
+        # Coalesce rapid writes and always publish the latest persisted value.
+        await theme_packages_router.set_webgl_enabled(
+            theme_packages_router.WebGLSelection(webgl_enabled=False), request,
+        )
+        await theme_packages_router.set_webgl_enabled(
+            theme_packages_router.WebGLSelection(webgl_enabled=True), request,
+        )
+        # The rapid false -> true changes coalesce back to the last emitted
+        # value, so they must not produce a redundant authoritative webgl event.
+        await theme_packages_router.set_active_package(
+            theme_packages_router.Selection(sha256=None), request,
+        )
+        assert await anext(events) == "event: selection\ndata: updated\n\n"
+        await theme_packages_router.set_webgl_enabled(
+            theme_packages_router.WebGLSelection(webgl_enabled=False), request,
+        )
+        assert await anext(events) == 'event: webgl\ndata: {"webgl_enabled": false, "webgl_configured": true}\n\n'
+        await theme_packages_router.set_webgl_enabled(
+            theme_packages_router.WebGLSelection(webgl_enabled=True), request,
+        )
+        assert await anext(events) == 'event: webgl\ndata: {"webgl_enabled": true, "webgl_configured": true}\n\n'
+    finally:
+        await events.aclose()
 
 
 def test_host_routes_require_local_same_origin_csrf_and_explicit_apply(tmp_path, monkeypatch):

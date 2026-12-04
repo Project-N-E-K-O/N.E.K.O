@@ -29,7 +29,22 @@ export interface GlassSettings {
   opaque: boolean;
   dark: boolean;
   scene: string;
+  /** Normalized RGB material colours supplied by a theme package. */
+  tint?: [number, number, number];
+  rim?: [number, number, number];
+  highlight?: [number, number, number];
+  emission?: [number, number, number];
+  /** Material depth multiplier (Lens thick default .90). */
+  thickness?: number;
 }
+
+type RGB = [number, number, number];
+
+const DEFAULT_TINT: RGB = [0.97, 0.985, 1];
+const DEFAULT_RIM: RGB = [1, 1, 1];
+const DEFAULT_HIGHLIGHT: RGB = [1, 1, 1];
+const DEFAULT_EMISSION: RGB = [0.32, 0.73, 0.51];
+const DEFAULT_THICKNESS = 0.9;
 
 export interface ScenePaintInfo {
   width: number;
@@ -57,6 +72,14 @@ export interface GlassRendererOptions {
   settings?: Partial<GlassSettings>;
   motionSource?: MotionSource;
   onState?: (state: GlassState) => void;
+}
+
+export interface GlassRenderStats {
+  lenses: number;
+  blits: number;
+  blitPixels: number;
+  unionPixels: number;
+  drawCalls: number;
 }
 
 const VERTEX = `#version 300 es
@@ -131,6 +154,10 @@ uniform float uOpacity;
 uniform float uOpticKind;
 uniform vec4 uOptic;
 uniform vec3 uEmission;
+uniform vec3 uTintColor;
+uniform vec3 uRimColor;
+uniform vec3 uHighlightColor;
+uniform float uThickness;
 uniform float uFlow;
 uniform float uZoom;
 uniform float uWaveTime;
@@ -194,7 +221,7 @@ void main(){
     surfaceDistance(p+vec2(e,0.))-surfaceDistance(p-vec2(e,0.)),
     surfaceDistance(p+vec2(0.,e))-surfaceDistance(p-vec2(0.,e))
   )+vec2(.00001));
-  float bevel = min(min(b.x,b.y)*.48,19.*uScale);
+  float bevel = min(min(b.x,b.y)*.48,19.*uScale*max(uThickness,.05));
   float edge = clamp(1.+d/bevel,0.,1.);
   float slope = pow(edge,1.65)*.94;
   vec2 faceNormal=clamp(p/max(b,vec2(1.)),vec2(-1.),vec2(1.))*.045*(1.-edge);
@@ -203,7 +230,7 @@ void main(){
   vec3 normal = vec3(normalXY,sqrt(max(1.-dot(normalXY,normalXY),.001)));
   // Snell's law: air (1.0) -> a glass-like medium (1.45).
   vec3 ray = refract(vec3(0.,0.,-1.),normal,1./1.45);
-  float thickness = (18.+uRefraction*57.)*uScale*(1.+uPressure*.13+uEnergy*.12);
+  float thickness = (18.+uThickness*57.)*uScale*(1.+uPressure*.13+uEnergy*.12);
   vec2 offset = ray.xy/max(-ray.z,.05)*thickness*uRefraction;
   offset -= p * .016 * uRefraction;
   offset *= 1.+filled*.85;
@@ -220,7 +247,7 @@ void main(){
   // Very slight saturation lift plus an adaptive, readable material tint.
   float luma = dot(c,vec3(.2126,.7152,.0722));
   c = mix(vec3(luma),c,1.035);
-  vec3 tint = mix(vec3(.97,.985,1.),vec3(.16,.24,.34),uDark);
+  vec3 tint = mix(uTintColor,vec3(.16,.24,.34),uDark);
   // Adaptive luma, like visionOS materials: over bright content the material
   // deepens so its own edges stay legible; over dark content it thins out
   // and lets the content read through. One centre tap is enough.
@@ -250,7 +277,7 @@ void main(){
   spec *= 1.-uCompare;
   vec3 environment=sampleScene(vPixel+n2*34.*uScale);
   c=mix(c,environment,fresnel*.12*(1.-uCompare));
-  c += mix(vec3(1.),environment,.18)*spec;
+  c += mix(uHighlightColor,environment,.18)*spec;
   // pow(x,2.) with a negative x is undefined in GLSL ES 3.00 — square by
   // hand everywhere the distance/face terms can go below zero.
   float causticX=(d+3.*uScale)/(1.65*uScale);
@@ -260,7 +287,7 @@ void main(){
   // toward the light — the watch-crystal signature of Apple's glass.
   float rimX = (d+3.1*uScale)/(1.35*uScale);
   float rim = exp(-rimX*rimX);
-  c += mix(vec3(1.),environment,.25)*rim*(.02+pow(max(dot(n2,light),0.),2.2)*.15+opposite*.05)*(1.-uCompare);
+  c += mix(uRimColor,environment,.25)*rim*(.02+pow(max(dot(n2,light),0.),2.2)*.15+opposite*.05)*(1.-uCompare);
   // A broad, quiet reflection follows the pointer inside the material.
   float glint = exp(-length((vPixel-uPointer)/vec2(180.,150.)/uScale)*2.);
   c += glint*.024*(.4+uHover)*(1.-uCompare);
@@ -345,6 +372,43 @@ function parseEmission(value: string): [number, number, number] | null {
     return [r / scale, g / scale, b / scale];
   }
   return null;
+}
+
+/** Style changes made by the jelly spring are motion uniforms, not layout.
+ * Everything else in the inline style remains a geometry invalidation. */
+function geometryStyleSignature(style: CSSStyleDeclaration): string {
+  return style.cssText.replace(/--(?:jelly-(?:matrix|opacity|scale)|glass-selection)\s*:[^;]*;?/g, '').trim();
+}
+
+function cornerRadius(value: string, width: number, height: number): number | null {
+  const parts = value.trim().split(/\s+/);
+  const resolve = (part: string | undefined, reference: number): number => {
+    if (!part) return Number.NaN;
+    const amount = parseFloat(part);
+    if (!Number.isFinite(amount)) return Number.NaN;
+    return part.endsWith('%') ? amount * reference / 100 : amount;
+  };
+  const horizontal = resolve(parts[0], width);
+  const vertical = resolve(parts[1] ?? parts[0], height);
+  if (!Number.isFinite(horizontal) || !Number.isFinite(vertical)) return null;
+  return Math.max(0, Math.min(horizontal, vertical));
+}
+
+interface PixelRect {
+  x: number;
+  y: number;
+  right: number;
+  top: number;
+}
+
+function unionRect(a: PixelRect | null, b: PixelRect): PixelRect {
+  if (!a) return { ...b };
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    right: Math.max(a.right, b.right),
+    top: Math.max(a.top, b.top),
+  };
 }
 
 function shader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
@@ -433,6 +497,12 @@ export class GlassRenderer {
   dpr = 1;
   private hasPointer = false;
   private lossTimes: number[] = [];
+  /** Generation of the current intentional loss request. Delayed browser
+   * events carry the generation in which they were queued. */
+  private lossGeneration = 0;
+  private lossObserved = false;
+  private lossRequested = false;
+  private resumePending = false;
   private contextExtension: WEBGL_lose_context | null = null;
   private programs: Record<string, ProgramBundle> = {};
   private buffer: WebGLBuffer | null = null;
@@ -454,6 +524,13 @@ export class GlassRenderer {
   private wasStreaming = new WeakSet<Element>();
   private opticsActive = false;
   private emission: [number, number, number] = [0.32, 0.73, 0.51];
+  private motionQuery: MediaQueryList;
+  private styleSignatures = new WeakMap<Element, string>();
+  /** Jelly-only transform updates refresh those elements instead of rescanning
+   * every lens in a long chat history. */
+  private rectTargets = new Set<Element>();
+  /** Per-frame compositing counters, useful for regression/perf tests. */
+  stats: GlassRenderStats = { lenses: 0, blits: 0, blitPixels: 0, unionPixels: 0, drawCalls: 0 };
   /** Window translucency from the theme (--nts-chat-opacity, default 1). */
   private windowOpacity = 1;
 
@@ -474,7 +551,8 @@ export class GlassRenderer {
       scene: 'aurora',
       ...options.settings,
     };
-    this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+    this.reducedMotion = this.motionQuery.matches;
     canvas.hidden = true;
     canvas.dataset.nekoLgState = 'idle';
     stage.classList.add('neko-lg-fallback');
@@ -485,8 +563,26 @@ export class GlassRenderer {
     this.resizeObserver.observe(stage);
     this.mutationObserver = new MutationObserver(records => {
       const now = performance.now();
+      let geometryChanged = false;
+      let lensCountChanged = false;
       for (const record of records) {
         if (record.type === 'attributes') {
+          if (record.attributeName === 'style' && record.target instanceof HTMLElement && record.target.hasAttribute('data-glass')) {
+            // PressBody writes its spring matrix into style every frame. That
+            // is shader motion, not DOM geometry; comparing the non-jelly
+            // style signature avoids a layout/readback feedback loop.
+            const signature = geometryStyleSignature(record.target.style);
+            if (this.styleSignatures.get(record.target) === signature) {
+              if (record.target.hasAttribute('data-neko-jelly')) {
+                this.rectTargets.add(record.target);
+                this.rectDirty = true;
+                this.invalidate(0, false);
+              }
+              continue;
+            }
+            this.styleSignatures.set(record.target, signature);
+          }
+          geometryChanged = true;
           // A row leaving the 'streaming' state just finished filling in:
           // remember the moment so the lens pass can flash its bubble full.
           if (record.attributeName === 'data-message-status' && record.oldValue === 'streaming') {
@@ -498,13 +594,18 @@ export class GlassRenderer {
           }
           continue;
         }
+        lensCountChanged ||= [...record.addedNodes, ...record.removedNodes].some(node =>
+          node instanceof Element && (node.matches('[data-glass]') || node.querySelector('[data-glass]') !== null),
+        );
+        geometryChanged = true;
         for (const node of record.addedNodes) {
           if (!(node instanceof Element)) continue;
           const bubble = node.matches('.message-bubble') ? node : node.querySelector('.message-bubble');
           if (bubble) this.pulses.set(bubble, now);
         }
       }
-      this.invalidate(600);
+      if (lensCountChanged) this.resize();
+      this.invalidate(600, geometryChanged);
     });
     this.mutationObserver.observe(stage, {
       subtree: true,
@@ -528,18 +629,30 @@ export class GlassRenderer {
       this.pointer.y = (r.height - e.clientY + r.top) * this.dpr;
       this.invalidate(this.reducedMotion ? 0 : 220, false);
     }, { signal, passive: true });
-    stage.addEventListener('pointerdown', () => this.invalidate(650), { signal, passive: true });
-    stage.addEventListener('pointerup', () => this.invalidate(650), { signal, passive: true });
+    stage.addEventListener('pointerdown', () => this.invalidate(650, false), { signal, passive: true });
+    stage.addEventListener('pointerup', () => this.invalidate(650, false), { signal, passive: true });
     // Scroll does not bubble, so capture it at the stage. Descendant overflow
     // viewports otherwise leave cached lens rectangles at their old positions.
     stage.addEventListener('scroll', () => this.invalidate(), { capture: true, signal, passive: true });
-    window.addEventListener('resize', () => this.invalidate(300), { signal, passive: true });
+    window.addEventListener('resize', () => {
+      this.resize();
+      this.invalidate(300);
+    }, { signal, passive: true });
+    this.motionQuery.addEventListener('change', () => {
+      this.reducedMotion = this.motionQuery.matches;
+      this.lastTime = 0;
+      this.invalidate(200);
+    }, { signal });
     document.addEventListener('visibilitychange', () => {
       this.lastTime = 0;
       if (!document.hidden) this.invalidate();
     }, { signal });
     canvas.addEventListener('webglcontextlost', e => {
+      if (this.destroyed) return;
       e.preventDefault();
+      const generation = this.lossGeneration;
+      this.lossObserved = true;
+      this.lossRequested = false;
       this.lost = true;
       // Weak GPUs (software rasterizers) can keep losing the context. After
       // three losses inside a minute, stop restoring and keep the CSS glass
@@ -547,7 +660,7 @@ export class GlassRenderer {
       const now = performance.now();
       // Self-inflicted losses (suspendGPU's loseContext while offscreen)
       // must not count toward the cap: they are expected, not GPU weakness.
-      if (!this.suspended) {
+      if (generation === this.lossGeneration && !this.suspended) {
         this.lossTimes = this.lossTimes.filter(t => now - t < 60000);
         this.lossTimes.push(now);
       }
@@ -556,19 +669,27 @@ export class GlassRenderer {
       canvas.hidden = true;
       stage.classList.remove('neko-lg-ready');
       stage.classList.add('neko-lg-fallback');
-      if (!this.suspended) {
+      if (this.resumePending) {
+        // A visibility flip can request re-entry while the intentional
+        // loseContext event is still queued. The lost handler completes that
+        // request instead of leaving the canvas stranded offscreen.
+        this.resumeGPU();
+      } else if (!this.suspended) {
         options.onState?.('lost');
         if (this.gpuLease?.active && this.lossTimes.length < 3) this.resumeGPU();
       }
     }, { signal });
     canvas.addEventListener('webglcontextrestored', () => {
-      if (this.destroyed || this.lossTimes.length >= 3) {
+      if (this.destroyed) return;
+      if (this.lossTimes.length >= 3) {
         this.contextExtension?.loseContext();
         if (!this.destroyed && !this.suspended) this.onState?.('lost');
         return;
       }
-      // Offscreen: stay down quietly; resumeGPU restores on re-entry.
-      if (!this.gpuLease?.active) return;
+      this.lossObserved = false;
+      this.lossRequested = false;
+      // Offscreen: stay down quietly unless a resume raced the queued loss.
+      if (!this.gpuLease?.active && !this.resumePending) return;
       this.startGPU();
     }, { signal });
     this.gpuLease = observeGPU(stage, () => this.resumeGPU(), () => this.suspendGPU());
@@ -578,16 +699,22 @@ export class GlassRenderer {
     if (this.destroyed) return;
     // Loss cap reached: permanent CSS fallback, never try to restore again.
     if (this.lossTimes.length >= 3) {
+      this.resumePending = false;
       this.onState?.('lost');
       return;
     }
+    this.resumePending = true;
     if (this.gl?.isContextLost()) {
-      // restoreContext() is a no-op on a healthy context, so requesting it
-      // unconditionally also covers the race where resumeGPU re-enters after
-      // suspendGPU's loseContext() but before the 'lost' event was observed
-      // (lossObserved still false — previously that wedged the fallback).
+      // A real loss is restored only after the browser has observed it. An
+      // intentional suspend may have queued loseContext without updating the
+      // GL query yet; waiting for webglcontextlost avoids reinitializing a
+      // context that is about to disappear.
       this.canvas.dataset.nekoLgState = 'restoring';
-      this.contextExtension?.restoreContext();
+      if (this.lossObserved) this.contextExtension?.restoreContext();
+      return;
+    }
+    if (this.lossRequested) {
+      this.canvas.dataset.nekoLgState = 'restoring';
       return;
     }
     this.startGPU();
@@ -597,7 +724,7 @@ export class GlassRenderer {
     try {
       // A context pending its 'lost' event must not be re-initialized here;
       // the restored path restarts us once the driver is actually back.
-      if (this.gl?.isContextLost()) {
+      if (this.gl?.isContextLost() || this.lossRequested) {
         this.canvas.dataset.nekoLgState = 'restoring';
         return;
       }
@@ -607,12 +734,13 @@ export class GlassRenderer {
         alpha: true,
         premultipliedAlpha: true,
         antialias: false,
-        preserveDrawingBuffer: true,
+        preserveDrawingBuffer: false,
         powerPreference: 'low-power',
       }) as WebGL2RenderingContext | null;
       if (!this.gl) throw new Error('WebGL2 unavailable');
       this.contextExtension = this.gl.getExtension('WEBGL_lose_context');
       this.suspended = false;
+      this.resumePending = false;
       this.lost = false;
       this.initGL();
       this.resize();
@@ -634,20 +762,25 @@ export class GlassRenderer {
       this.invalidate(150);
     } catch (error) {
       this.suspendGPU();
-      this.onState?.('lost');
       console.warn('Glass initialization failed', error);
     }
   }
 
   suspendGPU(): void {
+    if (this.destroyed) return;
     this.suspended = true;
+    this.resumePending = false;
+    const alreadyLost = !!this.gl?.isContextLost();
+    this.lossGeneration++;
+    this.lossObserved = alreadyLost;
+    this.lossRequested = !!this.contextExtension && !!this.gl && !alreadyLost;
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.canvas.hidden = true;
     this.canvas.dataset.nekoLgState = 'suspended';
     this.stage.classList.remove('neko-lg-ready');
     this.stage.classList.add('neko-lg-fallback');
-    if (this.gl && !this.gl.isContextLost()) this.contextExtension?.loseContext();
+    if (this.lossRequested) this.contextExtension?.loseContext();
     // Keep the CSS tier in charge while the GPU is down (canvas hidden):
     // otherwise data-liquid-glass stays 'webgl' and neutralizes the very
     // fallback layers that should be painting.
@@ -696,7 +829,12 @@ export class GlassRenderer {
     const gl = this.gl;
     if (this.destroyed || this.suspended || this.lost || !gl || gl.isContextLost()) return;
     const rect = this.stage.getBoundingClientRect();
-    this.dpr = Math.min(devicePixelRatio || 1, 1.75);
+    // Many lenses multiply fragment work. Keep the high-DPI tier for normal
+    // pages, but step down before large chat histories turn the GPU lease
+    // into a fill-rate problem.
+    const lensCount = this.stage.querySelectorAll('[data-glass]').length;
+    const dprCap = lensCount > 80 ? 1 : lensCount > 40 ? 1.25 : 1.75;
+    this.dpr = Math.min(devicePixelRatio || 1, dprCap);
     const width = Math.max(1, Math.round(rect.width * this.dpr));
     const height = Math.max(1, Math.round(rect.height * this.dpr));
     if (width === this.width && height === this.height) return;
@@ -713,7 +851,6 @@ export class GlassRenderer {
         // degrade to the CSS glass instead.
         console.warn('Liquid glass framebuffer incomplete; falling back to CSS glass.');
         this.suspendGPU();
-        this.onState?.('lost');
         return;
       }
     }
@@ -725,7 +862,7 @@ export class GlassRenderer {
   setScene(name: string): void {
     this.settings.scene = name;
     const gl = this.gl;
-    if (this.suspended || !gl || gl.isContextLost()) return;
+    if (this.destroyed || this.suspended || !gl || gl.isContextLost()) return;
     const art = document.createElement('canvas');
     art.width = this.width;
     art.height = this.height;
@@ -759,7 +896,10 @@ export class GlassRenderer {
   invalidate(duration = 0, geometry = true): void {
     if (this.destroyed || this.suspended || this.lost) return;
     this.dirty = true;
-    if (geometry) this.rectDirty = true;
+    if (geometry) {
+      this.rectDirty = true;
+      this.rectTargets.clear();
+    }
     this.animatingUntil = Math.max(this.animatingUntil, performance.now() + duration);
     if (!this.frame) this.frame = requestAnimationFrame(t => this.render(t));
   }
@@ -767,9 +907,17 @@ export class GlassRenderer {
   private readGeometry(): void {
     const stage = this.stage.getBoundingClientRect();
     const s = this.dpr;
-    // Fill-light colour for semantic glass; theme CSS may override per theme.
-    const emission = parseEmission(getComputedStyle(this.stage).getPropertyValue('--lg-emission'));
-    if (emission) this.emission = emission;
+    const targeted = this.rectTargets.size > 0;
+    const retained = targeted ? this.geometry.filter(item => !this.rectTargets.has(item.el)) : [];
+    const candidates = targeted
+      ? [...this.rectTargets]
+      : [...this.stage.querySelectorAll<HTMLElement>('[data-glass]')];
+    this.rectTargets.clear();
+    // Material fields come from the parsed theme package. The CSS custom
+    // property remains a backward-compatible fallback for older themes.
+    this.emission = [...(this.settings.emission
+      ?? parseEmission(getComputedStyle(this.stage).getPropertyValue('--lg-emission'))
+      ?? DEFAULT_EMISSION)];
     // Window translucency: themes emit --nts-chat-opacity on :root (the CSS
     // tier consumes it through --neko-chat-opacity-factor); the WebGL tier
     // applies it to the final composite instead.
@@ -827,7 +975,8 @@ export class GlassRenderer {
         top: (stage.bottom - top) * s,
       };
     };
-    this.geometry = [...this.stage.querySelectorAll<HTMLElement>('[data-glass]')]
+    const updated = candidates
+      .filter((el): el is HTMLElement => el instanceof HTMLElement)
       .filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden')
       .sort((a, b) => depth(a) - depth(b) || (rank[a.dataset.glass ?? ''] ?? 0) - (rank[b.dataset.glass ?? ''] ?? 0))
       .map(el => {
@@ -836,15 +985,19 @@ export class GlassRenderer {
         const kind = el.dataset.glass ?? '';
         const localW = el.offsetWidth;
         const localH = el.offsetHeight;
-        // `0` is a real square-corner value, not a parse failure — only fall
-        // back to 24 when the computed radius cannot be parsed at all.
-        const radiusRaw = parseFloat(cs.borderTopLeftRadius);
-        const radius = (Number.isFinite(radiusRaw)
-          ? Math.min(Math.max(radiusRaw, 0), localW / 2, localH / 2)
-          : Math.min(24, localW / 2, localH / 2)) * s;
+        // A single shader radius is conservative for non-uniform CSS corners:
+        // use the smallest resolved corner. Percentages resolve against the
+        // horizontal/vertical box dimensions, so `50%` remains circular.
+        const radii = [
+          cs.borderTopLeftRadius, cs.borderTopRightRadius,
+          cs.borderBottomRightRadius, cs.borderBottomLeftRadius,
+        ].map(value => cornerRadius(value, localW, localH)).filter((value): value is number => value !== null);
+        const radiusRaw = radii.length ? Math.min(...radii) : Math.min(24, localW / 2, localH / 2);
+        const radius = Math.min(Math.max(radiusRaw, 0), localW / 2, localH / 2) * s;
+        this.styleSignatures.set(el, geometryStyleSignature(el.style));
         const m = transformFor(el);
         const det = m.a * m.d - m.b * m.c;
-        const inverse = Math.abs(det) > 0.001 ? [m.d / det, m.b / det, m.c / det, m.a / det] : [1, 0, 0, 1];
+        const inverse = Math.abs(det) > 0.001 ? [m.d / det, -m.b / det, -m.c / det, m.a / det] : [1, 0, 0, 1];
         let opacity = 1;
         for (let parent: Element | null = el; parent && parent !== this.stage; parent = parent.parentElement) {
           opacity *= Number(getComputedStyle(parent).opacity);
@@ -863,6 +1016,8 @@ export class GlassRenderer {
           clip: clipFor(el),
         };
       });
+    this.geometry = [...retained, ...updated]
+      .sort((a, b) => depth(a.el) - depth(b.el) || (rank[a.kind] ?? 0) - (rank[b.kind] ?? 0));
     this.rectDirty = false;
   }
 
@@ -879,6 +1034,22 @@ export class GlassRenderer {
     gl.uniform4fv(p.uniforms.uQuad, quad);
   }
 
+  private paintBackground(framebuffer: WebGLFramebuffer | null): void {
+    const gl = this.gl!;
+    const p = this.programs.background;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.bindTexture(gl.TEXTURE_2D, this.textures.art);
+    this.use(p);
+    gl.uniform1i(p.uniforms.uArtwork, 0);
+    gl.uniform1f(p.uniforms.uTime, this.time);
+    // Pause freezes time, so the background never jumps back to an initial pose.
+    gl.uniform1f(p.uniforms.uAnimate, this.reducedMotion ? 0 : 1);
+    gl.uniform1f(p.uniforms.uGrid, this.settings.scene === 'grid' ? 1 : 0);
+    gl.uniform1f(p.uniforms.uBrightness, this.settings.brightness);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    this.stats.drawCalls++;
+  }
+
   private render(now: number): void {
     this.frame = 0;
     if (this.destroyed || this.suspended || this.lost || !this.gl || document.hidden || !this.visible) return;
@@ -892,23 +1063,16 @@ export class GlassRenderer {
     const lerp = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 13);
     this.smoothPointer.x += (this.pointer.x - this.smoothPointer.x) * lerp;
     this.smoothPointer.y += (this.pointer.y - this.smoothPointer.y) * lerp;
-    if (this.rectDirty || now < this.animatingUntil) this.readGeometry();
+    if (this.rectDirty) this.readGeometry();
     const gl = this.gl;
     const p = this.programs;
+    this.stats = { lenses: 0, blits: 0, blitPixels: 0, unionPixels: 0, drawCalls: 0 };
     gl.viewport(0, 0, this.width, this.height);
     gl.activeTexture(gl.TEXTURE0);
-    let source = this.targets[0];
-    let destination = this.targets[1];
-    gl.bindFramebuffer(gl.FRAMEBUFFER, source.framebuffer);
-    gl.bindTexture(gl.TEXTURE_2D, this.textures.art);
-    this.use(p.background);
-    gl.uniform1i(p.background.uniforms.uArtwork, 0);
-    gl.uniform1f(p.background.uniforms.uTime, this.time);
-    // Pause freezes time, so the background never jumps back to an initial pose.
-    gl.uniform1f(p.background.uniforms.uAnimate, this.reducedMotion ? 0 : 1);
-    gl.uniform1f(p.background.uniforms.uGrid, this.settings.scene === 'grid' ? 1 : 0);
-    gl.uniform1f(p.background.uniforms.uBrightness, this.settings.brightness);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    const source = this.targets[0];
+    const destination = this.targets[1];
+    let union: PixelRect | null = null;
+    this.paintBackground(source.framebuffer);
     if (!this.settings.opaque) {
       for (const g of this.geometry) {
         const pad = 36 * this.dpr;
@@ -919,9 +1083,9 @@ export class GlassRenderer {
         const width = right - x;
         const height = top - y;
         if (width <= 0 || height <= 0) continue;
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, source.framebuffer);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, destination.framebuffer);
-        gl.blitFramebuffer(0, 0, this.width, this.height, 0, 0, this.width, this.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        union = unionRect(union, { x, y, right, top });
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(x, y, width, height);
         gl.bindFramebuffer(gl.FRAMEBUFFER, destination.framebuffer);
         gl.bindTexture(gl.TEXTURE_2D, source.texture);
         this.use(p.lens, [x, y, width, height]);
@@ -940,6 +1104,10 @@ export class GlassRenderer {
         gl.uniform1f(u.uRefraction, this.settings.refraction);
         gl.uniform1f(u.uBlur, this.settings.blur);
         gl.uniform1f(u.uDispersion, this.settings.dispersion);
+        gl.uniform3fv(u.uTintColor, this.settings.tint ?? DEFAULT_TINT);
+        gl.uniform3fv(u.uRimColor, this.settings.rim ?? DEFAULT_RIM);
+        gl.uniform3fv(u.uHighlightColor, this.settings.highlight ?? DEFAULT_HIGHLIGHT);
+        gl.uniform1f(u.uThickness, this.settings.thickness ?? DEFAULT_THICKNESS);
         const tint: Record<string, number> = {
           panel: 0.14, dock: 0.095, small: 0.12, selected: 0.19, free: 0.012, menu: 0.60,
         };
@@ -955,19 +1123,22 @@ export class GlassRenderer {
         // All of it reads live from data attributes every frame — never cached
         // in geometry — so React stays the single source of truth.
         const el = g.el as HTMLElement;
+        const explicitProgress = el.dataset.lgProgress !== undefined;
         let opticKind = 0;
         let optic: [number, number, number, number] = [0, 0, 0, 0];
         let flow = -1;
         const streaming = el.dataset.lgStreaming !== undefined
           || el.dataset.messageStatus === 'streaming'
           || el.closest('[data-message-status="streaming"]') !== null;
-        if (el.dataset.lgProgress !== undefined) {
+        if (explicitProgress) {
           // Determinate channel for future callers (tool progress, loading).
           const level = Math.max(0, Math.min(1, Number(el.dataset.lgProgress) || 0));
           opticKind = 1;
           optic = [level, 0.55, 0, 0];
           this.opticsActive = true;
           this.wasStreaming.add(el);
+          this.completions.delete(el);
+          this.pulses.delete(el);
         } else if (streaming) {
           // Indeterminate fill: the liquid level breathes slowly instead of
           // faking a percentage; the meniscus wave and sparks keep it alive.
@@ -983,9 +1154,11 @@ export class GlassRenderer {
           this.completions.set(el, now);
         }
         const completed = this.completions.get(el);
-        if (completed !== undefined) {
+        if (!explicitProgress && completed !== undefined) {
           const age = (now - completed) / 900;
-          if (age < 1) {
+          if (this.reducedMotion) {
+            this.completions.delete(el);
+          } else if (age < 1) {
             opticKind = 1;
             optic = [Math.min(1, 0.55 + age * 0.7), 0.5 * (1 - age), 0, 0];
             flow = 1 - Math.pow(1 - age, 3);
@@ -995,9 +1168,11 @@ export class GlassRenderer {
           }
         }
         const pulsed = this.pulses.get(el);
-        if (pulsed !== undefined) {
+        if (!explicitProgress && pulsed !== undefined) {
           const age = (now - pulsed) / 700;
-          if (age < 1) {
+          if (this.reducedMotion) {
+            this.pulses.delete(el);
+          } else if (age < 1) {
             if (flow < 0) flow = 1 - Math.pow(1 - age, 3);
             if (opticKind === 0) optic = [0, 0, 0.4 * (1 - age), 0];
             this.opticsActive = true;
@@ -1014,17 +1189,30 @@ export class GlassRenderer {
         gl.uniform1f(u.uCompare, 0);
         gl.uniform1f(u.uHover, g.el instanceof Element && (g.el as Element).matches?.(':hover') ? 1 : 0);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
-        // Ping-pong linear RGBA targets. Never copy from the browser's managed
-        // display framebuffer: its color conversion can create rectangular seams.
-        [source, destination] = [destination, source];
+        this.stats.drawCalls++;
+        // Read back only this lens's padded rectangle. The source target is
+        // both the original scene and the accumulated composite, so the next
+        // lens can refract earlier lenses without a full-canvas ping-pong blit.
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, destination.framebuffer);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, source.framebuffer);
+        gl.blitFramebuffer(x, y, right, top, x, y, right, top, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        this.stats.lenses++;
+        this.stats.blits++;
+        this.stats.blitPixels += width * height;
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    if (union) {
+      this.stats.unionPixels = (union.right - union.x) * (union.top - union.y);
+    }
     gl.bindTexture(gl.TEXTURE_2D, source.texture);
     this.use(p.copy);
     gl.uniform1i(p.copy.uniforms.uScene, 0);
     gl.uniform1f(p.copy.uniforms.uOpacity, this.windowOpacity);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+    this.stats.drawCalls++;
+    gl.disable(gl.SCISSOR_TEST);
     this.dirty = false;
     // The 'theme' scene only animates while something is actually happening
     // (pointer, jelly, invalidate window) — idle means zero redraw cost, like
@@ -1039,6 +1227,7 @@ export class GlassRenderer {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
     cancelAnimationFrame(this.frame);
     this.abort.abort();
@@ -1046,6 +1235,7 @@ export class GlassRenderer {
     this.mutationObserver.disconnect();
     this.intersectionObserver.disconnect();
     this.gpuLease?.destroy();
+    this.stage.classList.remove('neko-lg-ready', 'neko-lg-fallback');
     const gl = this.gl;
     if (!gl) return;
     Object.values(this.programs || {}).forEach(bundle => gl.deleteProgram(bundle.p));
@@ -1053,7 +1243,6 @@ export class GlassRenderer {
     (this.targets || []).forEach(t => gl.deleteFramebuffer(t.framebuffer));
     gl.deleteBuffer(this.buffer);
     gl.deleteVertexArray(this.vao);
-    this.stage.classList.remove('neko-lg-ready', 'neko-lg-fallback');
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }

@@ -20,7 +20,7 @@ import { JellyPressController } from './jelly';
 import { GlassRenderer } from './renderer';
 import {
   createMockGL, installEnvironment, mockRect, pointerEvent, stubWebGL, RafDriver,
-  type MockGL,
+  type MediaState, type MockGL,
 } from './test-support';
 
 /* ------------------------------------------------------------------ *
@@ -76,15 +76,23 @@ interface Harness {
   mock: MockGL;
   stage: HTMLElement;
   canvas: HTMLCanvasElement;
-  mqState: { matches: boolean };
+  mqState: MediaState;
 }
 
 const cleanups: Array<() => void> = [];
+const renderers: GlassRenderer[] = [];
 afterEach(() => {
+  for (const renderer of renderers.splice(0)) renderer.destroy();
   for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+function createRenderer(...args: ConstructorParameters<typeof GlassRenderer>): GlassRenderer {
+  const renderer = new GlassRenderer(...args);
+  renderers.push(renderer);
+  return renderer;
+}
 
 function parseMatrix(el: HTMLElement): number[] {
   const value = el.style.getPropertyValue('--jelly-matrix') || '';
@@ -94,6 +102,10 @@ function parseMatrix(el: HTMLElement): number[] {
 
 function series(h: { mock: MockGL }, kind: string, name: string): number[][] {
   return h.mock.events[kind].filter(e => e.name === name).map(e => e.args);
+}
+
+function flushMutations(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 0));
 }
 
 function createHarness(): Harness {
@@ -193,7 +205,7 @@ describe('jelly DOM press/release trajectory (spring evidence)', () => {
     const jelly = new JellyPressController(renderer, { intensity });
     jelly.register(el);
     cleanups.push(() => { jelly.destroy(); stage.remove(); });
-    return { driver, jelly, el };
+    return { driver, jelly, el, mqState };
   }
 
   it('press + drag: translation follows clamp(dx*.12, ±5) with overshoot, settles at 5', () => {
@@ -276,6 +288,23 @@ describe('jelly DOM press/release trajectory (spring evidence)', () => {
     expect(reducedScale).toBeLessThan(normalScale);
   });
 
+  it('reduced-motion changes at runtime snap the active spring and soften the next press', () => {
+    const { driver, el, mqState } = setupJelly();
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    for (let i = 0; i < 20; i++) driver.step();
+    expect(parseMatrix(el)[0]).toBeGreaterThan(1.01);
+
+    mqState.setMatches(true);
+    driver.step();
+    expect(parseMatrix(el)[0]).toBeCloseTo(1, 5);
+
+    window.dispatchEvent(pointerEvent('pointerup', 100, 100) as Event);
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 145, 100) as Event);
+    for (let i = 0; i < 200; i++) driver.step();
+    expect(parseMatrix(el)[0]).toBeCloseTo(1 + 0.7 * 0.65 * 0.035, 3);
+  });
+
   it('grab is refused for interactive children (Lens parity: lens never steals the pointer)', () => {
     const { driver, el } = setupJelly();
     const button = document.createElement('button');
@@ -283,6 +312,8 @@ describe('jelly DOM press/release trajectory (spring evidence)', () => {
     button.dispatchEvent(pointerEvent('pointerdown', 110, 90) as Event);
     for (let i = 0; i < 30; i++) driver.step();
     expect(parseMatrix(el)[4]).toBe(0); // no gesture started — matrix never left identity
+    expect(el.dataset.held).toBeUndefined();
+    expect(driver.pending).toBe(0);
   });
 
   it('a second pointer cannot steer an active gesture (pointerId guard)', () => {
@@ -334,14 +365,14 @@ describe('jelly DOM press/release trajectory (spring evidence)', () => {
  * 3. Renderer dynamics against the recording mock GL
  * ================================================================== */
 describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
-  it('initial scene stays "aurora" when mounted the way useLiquidGlass mounts it', () => {
+  it('production mount enters the idle "theme" scene before the first frame', () => {
     const h = createHarness();
-    const renderer = new GlassRenderer(h.canvas, h.stage, {
+    const renderer = createRenderer(h.canvas, h.stage, {
       artwork: () => {},
       settings: { refraction: 0.9, dispersion: 0.65, blur: 0.24, dark: false },
     });
-    // useLiquidGlass never calls setScene('theme') on first mount — only
-    // refreshTheme() (stylesheet load / data-theme change) does.
+    // Mirror buildLiquidGlass: the renderer defaults to aurora, then the hook
+    // enters the idle theme scene before registering/tagging glass surfaces.
     expect(renderer.settings.scene).toBe('aurora');
     renderer.setScene('theme');
     expect(renderer.settings.scene).toBe('theme');
@@ -351,7 +382,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
   it('uPointer smooths toward the raw pointer with lerp = 1-exp(-dt*13)', () => {
     const h = createHarness();
     glassChild(h.stage);
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     h.driver.steps(1); // first frame renders with the ambient default pointer
     // Default ambient pointer: upper-left (0.25w, 0.85h).
@@ -378,7 +409,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
 
   it('scene "aurora" waves forever: uTime advances every frame and the loop never idles', () => {
     const h = createHarness();
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     h.driver.steps(60);
     const times = series(h, 'background', 'uTime').map(a => a[0]);
@@ -392,7 +423,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
 
   it('scene "theme" idles: loop halts after the animatingUntil window and uTime freezes', () => {
     const h = createHarness();
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12); // 200ms > 150ms initial window
@@ -422,7 +453,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     const h = createHarness();
     glassChild(h.stage);
     h.mqState.matches = true;
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12); // drain the 150ms initial window under reduced motion
@@ -446,14 +477,18 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
   it('Lens optics channels stay idle for plain glass: uWaveTime=0, uAccent alpha=0, uOpticKind=0', () => {
     const h = createHarness();
     glassChild(h.stage);
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     h.driver.steps(20);
-    expect(series(h, 'lens', 'uWaveTime').every(a => a[0] === 0)).toBe(true);
+    const waves = series(h, 'lens', 'uWaveTime');
+    expect(waves.length).toBeGreaterThan(0);
+    expect(waves.every(a => a[0] === 0)).toBe(true);
     const accents = series(h, 'lens', 'uAccent');
     expect(accents.length).toBeGreaterThan(0);
     expect(accents.every(a => a[3] === 0)).toBe(true); // --glass-selection never set → no tint
-    expect(series(h, 'lens', 'uOpticKind').every(a => a[0] === 0)).toBe(true);
+    const kinds = series(h, 'lens', 'uOpticKind');
+    expect(kinds.length).toBeGreaterThan(0);
+    expect(kinds.every(a => a[0] === 0)).toBe(true);
     renderer.destroy();
   });
 
@@ -461,7 +496,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     const h = createHarness();
     const el = glassChild(h.stage);
     el.style.borderTopLeftRadius = '0px'; // topbar / message-list are square on purpose
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     h.driver.steps(5);
     const radii = series(h, 'lens', 'uRadius').map(a => a[0]);
@@ -474,7 +509,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     const h = createHarness();
     const el = glassChild(h.stage); // 200×60: half-height clamp is 30
     el.style.borderTopLeftRadius = '40px';
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     h.driver.steps(5);
     const radii = series(h, 'lens', 'uRadius').map(a => a[0]);
@@ -486,7 +521,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
   it('window translucency: --nts-chat-opacity drives the copy pass uOpacity (premultiplied)', () => {
     const h = createHarness();
     glassChild(h.stage);
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     h.driver.steps(3);
     expect(series(h, 'copy', 'uOpacity').length).toBeGreaterThanOrEqual(3);
@@ -503,7 +538,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
   it('scroll (capture) invalidates geometry; pointermove does not force a geometry re-read', () => {
     const h = createHarness();
     glassChild(h.stage);
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     h.driver.steps(12); // drain the initial window
     const scroller = document.createElement('div');
@@ -521,7 +556,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
 
   it('pointerdown extends the animation window by 650ms (Lens press wake)', () => {
     const h = createHarness();
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme'); // allow idle so the wake is observable
     h.driver.steps(12); // drain initial 150ms window
@@ -535,7 +570,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
 
   it('subtree mutations (streaming bubbles) invalidate for 600ms', async () => {
     const h = createHarness();
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12);
@@ -551,7 +586,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
   it('jelly motion drives renderer frames and uBend deforms then decays (integration)', () => {
     const h = createHarness();
     const el = glassChild(h.stage);
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12); // settle to idle
@@ -601,7 +636,7 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
   it('a streaming bubble becomes progress glass: uOpticKind=1, sloshing fill, uWaveTime advances, theme never idles', async () => {
     const h = createHarness();
     const bubble = glassChild(h.stage);
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12); // drain the initial window → idle
@@ -638,7 +673,7 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
 
   it('row-level data-message-status works too: completion fills the vessel to full and sweeps one flow pulse', async () => {
     const h = createHarness();
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12);
@@ -656,7 +691,9 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
     mockRect(bubble, 100, 80, 200, 60);
     await settle();
     h.driver.steps(30);
-    expect(seriesSince(h, mark, 'uOpticKind').every(a => a[0] === 1)).toBe(true); // via closest()
+    const streamingKinds = seriesSince(h, mark, 'uOpticKind');
+    expect(streamingKinds.length).toBeGreaterThan(0);
+    expect(streamingKinds.every(a => a[0] === 1)).toBe(true); // via closest()
 
     const fillMark = h.mock.events.lens.length;
     row.dataset.messageStatus = 'sent'; // React flips the attribute
@@ -670,15 +707,21 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
 
     const quietMark = h.mock.events.lens.length;
     h.driver.steps(120); // 2s: pulse + completion age out
-    expect(seriesSince(h, quietMark, 'uOpticKind').every(a => a[0] === 0)).toBe(true);
-    expect(seriesSince(h, quietMark, 'uFlow').every(a => a[0] === -1)).toBe(true);
+    renderer.invalidate(); // explicitly sample the now-idle state
+    h.driver.steps(1);
+    const quietKinds = seriesSince(h, quietMark, 'uOpticKind');
+    const quietFlows = seriesSince(h, quietMark, 'uFlow');
+    expect(quietKinds.length).toBeGreaterThan(0);
+    expect(quietFlows.length).toBeGreaterThan(0);
+    expect(quietKinds.every(a => a[0] === 0)).toBe(true);
+    expect(quietFlows.every(a => a[0] === -1)).toBe(true);
     expect(h.driver.pending).toBe(0); // back to idle
     renderer.destroy();
   });
 
   it('a freshly appended bubble gets one perimeter pulse (uFlow + halo), then goes quiet', async () => {
     const h = createHarness();
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12);
@@ -692,7 +735,9 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
     await settle();
     h.driver.steps(40);
 
-    expect(series(h, 'lens', 'uOpticKind').every(a => a[0] === 0)).toBe(true);
+    const kinds = series(h, 'lens', 'uOpticKind');
+    expect(kinds.length).toBeGreaterThan(0);
+    expect(kinds.every(a => a[0] === 0)).toBe(true);
     const flows = series(h, 'lens', 'uFlow').map(a => a[0]);
     expect(Math.max(...flows)).toBeGreaterThan(0.3); // the sweep
     const halos = series(h, 'lens', 'uOptic').map(a => a[2]);
@@ -708,7 +753,7 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
   it('determinate data-lg-progress drives the fill level directly and keeps the pump alive', async () => {
     const h = createHarness();
     const bubble = glassChild(h.stage);
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12);
@@ -717,8 +762,12 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
     bubble.dataset.lgProgress = '0.42';
     await settle();
     h.driver.steps(30);
-    expect(seriesSince(h, mark, 'uOpticKind').every(a => a[0] === 1)).toBe(true);
-    expect(seriesSince(h, mark, 'uOptic').every(a => Math.abs(a[0] - 0.42) < 1e-9)).toBe(true);
+    const kinds = seriesSince(h, mark, 'uOpticKind');
+    const fills = seriesSince(h, mark, 'uOptic');
+    expect(kinds.length).toBeGreaterThan(0);
+    expect(fills.length).toBeGreaterThan(0);
+    expect(kinds.every(a => a[0] === 1)).toBe(true);
+    expect(fills.every(a => Math.abs(a[0] - 0.42) < 1e-9)).toBe(true);
     h.driver.steps(120);
     expect(h.driver.pending).toBe(1); // still animating — determinate glass is live glass
     renderer.destroy();
@@ -728,7 +777,7 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
     const h = createHarness();
     const bubble = glassChild(h.stage);
     h.mqState.matches = true;
-    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     renderer.setScene('theme');
     h.driver.steps(12);
@@ -738,11 +787,260 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
     bubble.dataset.messageStatus = 'streaming';
     await settle(); // invalidate(600) — frames run, but time never advances
     h.driver.steps(40);
-    expect(seriesSince(h, mark, 'uOpticKind').every(a => a[0] === 1)).toBe(true);
-    expect(seriesSince(h, mark, 'uWaveTime').every(a => a[0] === 0)).toBe(true);
-    expect(seriesSince(h, mark, 'uOptic').every(a => Math.abs(a[0] - 0.5) < 1e-9)).toBe(true);
+    const kinds = seriesSince(h, mark, 'uOpticKind');
+    const waves = seriesSince(h, mark, 'uWaveTime');
+    const fills = seriesSince(h, mark, 'uOptic');
+    expect(kinds.length).toBeGreaterThan(0);
+    expect(waves.length).toBeGreaterThan(0);
+    expect(fills.length).toBeGreaterThan(0);
+    expect(kinds.every(a => a[0] === 1)).toBe(true);
+    expect(waves.every(a => a[0] === 0)).toBe(true);
+    expect(fills.every(a => Math.abs(a[0] - 0.5) < 1e-9)).toBe(true);
     h.driver.steps(50);
     expect(h.driver.pending).toBe(0); // no idle burn under reduced motion
     renderer.destroy();
+  });
+});
+
+/* ================================================================== *
+ * 6. Renderer regression gates: matrix inverse, GPU lifecycle, resize,
+ *    material routing, semantic precedence and dirty-rect compositing.
+ * ================================================================== */
+describe('GlassRenderer regression gates', () => {
+  it('inverts a non-symmetric ancestor/child transform to the identity', () => {
+    const h = createHarness();
+    const wrapper = document.createElement('div');
+    const el = glassChild(h.stage);
+    wrapper.append(el);
+    h.stage.append(wrapper);
+    wrapper.style.transform = 'matrix(1.1,0.2,-0.1,0.9,0,0)';
+    el.style.transform = 'matrix(1.2,0.3,-0.2,0.8,0,0)';
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+
+    const inverse = series(h, 'lens', 'uInverse')[0];
+    expect(inverse).toHaveLength(4);
+    const [a, b, c, d] = inverse;
+    // uInverse is column-major. DOMMatrix uses row vectors [[a,c],[b,d]],
+    // so these four products are (inverse * original) for the composed matrix.
+    const original = { a: 1.1 * 1.2 + -0.1 * 0.3, b: 0.2 * 1.2 + 0.9 * 0.3, c: 1.1 * -0.2 + -0.1 * 0.8, d: 0.2 * -0.2 + 0.9 * 0.8 };
+    expect(a * original.a + c * original.b).toBeCloseTo(1, 10);
+    expect(a * original.c + c * original.d).toBeCloseTo(0, 10);
+    expect(b * original.a + d * original.b).toBeCloseTo(0, 10);
+    expect(b * original.c + d * original.d).toBeCloseTo(1, 10);
+  });
+
+  it('completes an immediate suspend→resume while loseContext is still queued', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+    expect(renderer.suspended).toBe(false);
+
+    renderer.suspendGPU();
+    expect(h.mock.isContextLost()).toBe(true);
+    renderer.resumeGPU(); // before webglcontextlost is delivered
+    expect(h.canvas.dataset.nekoLgState).toBe('restoring');
+    expect(h.mock.restoreContext).not.toHaveBeenCalled();
+
+    h.mock.dispatchContextLost(h.canvas);
+    expect(h.mock.restoreContext).toHaveBeenCalledTimes(1);
+    h.mock.dispatchContextRestored(h.canvas);
+    h.driver.steps(1);
+    expect(renderer.suspended).toBe(false);
+    expect(renderer.lost).toBe(false);
+    expect(h.canvas.hidden).toBe(false);
+    expect(h.canvas.dataset.nekoLgState).toBe('active');
+  });
+
+  it('honors reduced-motion changes after construction without reloading', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+
+    const mark = h.mock.events.background.length;
+    h.mqState.setMatches(true);
+    h.driver.steps(1);
+    const reduced = h.mock.events.background.slice(mark);
+    expect(reduced.length).toBeGreaterThan(0);
+    expect(reduced.filter(e => e.name === 'uAnimate').every(e => e.args[0] === 0)).toBe(true);
+    const frozen = reduced.filter(e => e.name === 'uTime').map(e => e.args[0]).pop() as number;
+    h.driver.steps(5);
+    expect(h.mock.events.background.slice(mark).filter(e => e.name === 'uTime').map(e => e.args[0]).every(v => v === frozen)).toBe(true);
+
+    const resumedMark = h.mock.events.background.length;
+    h.mqState.setMatches(false);
+    h.driver.steps(2);
+    const resumed = h.mock.events.background.slice(resumedMark);
+    expect(resumed.filter(e => e.name === 'uAnimate').every(e => e.args[0] === 1)).toBe(true);
+    expect(series(h, 'background', 'uTime').map(a => a[0]).pop()).toBeGreaterThan(frozen);
+  });
+
+  it('resizes the canvas and FBO textures on window resize and caps DPR for many lenses', () => {
+    const h = createHarness();
+    vi.stubGlobal('devicePixelRatio', 2);
+    glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    expect(h.canvas.width).toBe(1400); // 800 * min(2, 1.75)
+    expect(h.canvas.height).toBe(1050);
+
+    mockRect(h.stage, 0, 0, 400, 300);
+    window.dispatchEvent(new Event('resize'));
+    expect(h.canvas.width).toBe(700);
+    expect(h.canvas.height).toBe(525);
+
+    for (let i = 0; i < 50; i++) {
+      const el = document.createElement('div');
+      el.dataset.glass = 'free';
+      h.stage.append(el);
+      mockRect(el, 10 + (i % 10) * 35, 10 + Math.floor(i / 10) * 45, 20, 20);
+    }
+    window.dispatchEvent(new Event('resize'));
+    expect(renderer.dpr).toBe(1.25);
+    expect(h.canvas.width).toBe(500);
+    expect(h.canvas.height).toBe(375);
+    expect(h.mock.textureAllocations).toContainEqual({ width: 500, height: 375 });
+    expect(h.mock.contextOptions[0].preserveDrawingBuffer).toBe(false);
+  });
+
+  it('routes normalized theme material fields into lens shader uniforms', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, {
+      artwork: () => {},
+      settings: {
+        refraction: 0.4, dispersion: 0.2, blur: 0.1, dark: true,
+        tint: [0.1, 0.2, 0.3], rim: [0.4, 0.5, 0.6], highlight: [0.7, 0.8, 0.9],
+        emission: [0.2, 0.3, 0.4], thickness: 1.4,
+      },
+    });
+    renderer.startGPU();
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uTintColor')[0]).toEqual([0.1, 0.2, 0.3]);
+    expect(series(h, 'lens', 'uRimColor')[0]).toEqual([0.4, 0.5, 0.6]);
+    expect(series(h, 'lens', 'uHighlightColor')[0]).toEqual([0.7, 0.8, 0.9]);
+    expect(series(h, 'lens', 'uEmission')[0]).toEqual([0.2, 0.3, 0.4]);
+    expect(series(h, 'lens', 'uThickness')[0]).toEqual([1.4]);
+  });
+
+  it('resolves percentage border radii against both box dimensions', () => {
+    const h = createHarness();
+    const el = glassChild(h.stage); // 200×60
+    el.style.borderTopLeftRadius = '50%';
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uRadius')[0][0]).toBe(30); // min(100, 30)
+  });
+
+  it('explicit data-lg-progress wins over completion and pulse transients', async () => {
+    const h = createHarness();
+    const bubble = glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    bubble.dataset.messageStatus = 'streaming';
+    await flushMutations();
+    h.driver.steps(1);
+
+    const mark = h.mock.events.lens.length;
+    bubble.dataset.lgProgress = '0.42';
+    bubble.dataset.messageStatus = 'sent';
+    await flushMutations();
+    h.driver.steps(20);
+    const fills = h.mock.events.lens.slice(mark).filter(e => e.name === 'uOptic').map(e => e.args[0]);
+    expect(fills.length).toBeGreaterThan(0);
+    expect(fills.every(v => Math.abs(v - 0.42) < 1e-9)).toBe(true);
+  });
+
+  it('reduced-motion skips fresh-bubble pulses and completion transients', async () => {
+    const h = createHarness();
+    h.mqState.matches = true;
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+
+    const bubble = document.createElement('div');
+    bubble.className = 'message-bubble';
+    bubble.dataset.glass = 'free';
+    h.stage.append(bubble);
+    mockRect(bubble, 100, 80, 200, 60);
+    await flushMutations();
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uOpticKind').pop()?.[0]).toBe(0);
+    expect(series(h, 'lens', 'uFlow').pop()?.[0]).toBe(-1);
+
+    bubble.dataset.messageStatus = 'streaming';
+    await flushMutations();
+    h.driver.steps(1);
+    bubble.dataset.messageStatus = 'sent';
+    await flushMutations();
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uOpticKind').pop()?.[0]).toBe(0);
+    expect(series(h, 'lens', 'uOptic').pop()?.[0]).toBe(0);
+    expect(series(h, 'lens', 'uFlow').pop()?.[0]).toBe(-1);
+  });
+
+  it('jelly transform mutations reread only the moving lens, not the whole stage', async () => {
+    const h = createHarness();
+    const moving = glassChild(h.stage);
+    const stationary = glassChild(h.stage);
+    mockRect(stationary, 400, 80, 200, 60);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    await flushMutations(); // deliver startup class mutations before registering jelly
+    const jelly = new JellyPressController(renderer, { intensity: 0.7 });
+    renderer.setMotionSource(jelly);
+    jelly.register(moving);
+    cleanups.push(() => jelly.destroy());
+    h.driver.steps(1);
+    await flushMutations();
+    // Drain the geometry refresh queued by register()/its style mutation
+    // before measuring the gesture itself.
+    h.driver.steps(2);
+    await flushMutations();
+
+    const movingRect = vi.mocked(moving.getBoundingClientRect);
+    const stationaryRect = vi.mocked(stationary.getBoundingClientRect);
+    movingRect.mockClear();
+    stationaryRect.mockClear();
+    moving.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 145, 100) as Event);
+    h.driver.steps(5);
+    await flushMutations();
+    h.driver.step();
+    expect(movingRect).toHaveBeenCalled();
+    expect(stationaryRect).not.toHaveBeenCalled();
+  });
+
+  it('50 lenses blit only their padded dirty rectangles, not 50 full canvases', () => {
+    const h = createHarness();
+    for (let i = 0; i < 50; i++) {
+      const el = document.createElement('div');
+      el.dataset.glass = 'free';
+      h.stage.append(el);
+      mockRect(el, 10 + (i % 10) * 70, 10 + Math.floor(i / 10) * 80, 40, 20);
+    }
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+
+    expect(renderer.stats.lenses).toBe(50);
+    expect(renderer.stats.blits).toBe(50);
+    const lensBlits = h.mock.blits.slice(0, renderer.stats.blits);
+    const copiedPixels = lensBlits.reduce((sum, b) => sum + (b.src[2] - b.src[0]) * (b.src[3] - b.src[1]), 0);
+    expect(copiedPixels).toBe(renderer.stats.blitPixels);
+    expect(copiedPixels).toBeLessThan(50 * 800 * 600 / 10);
+    expect(lensBlits.every(b => b.src[2] - b.src[0] <= 112 && b.src[3] - b.src[1] <= 92)).toBe(true);
+    expect(renderer.stats.unionPixels).toBeLessThan(800 * 600);
   });
 });

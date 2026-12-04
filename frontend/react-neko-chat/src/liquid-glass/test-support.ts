@@ -15,10 +15,25 @@ export interface UniformEvent {
   args: number[];
 }
 
+export interface BlitEvent {
+  frame: number;
+  src: [number, number, number, number];
+  dst: [number, number, number, number];
+}
+
 export interface MockGL {
   gl: WebGL2RenderingContext;
   events: Record<string, UniformEvent[]>;
   lensDraws: () => number;
+  blits: BlitEvent[];
+  scissorCalls: [number, number, number, number][];
+  textureAllocations: { width: number; height: number }[];
+  contextOptions: WebGLContextAttributes[];
+  isContextLost: () => boolean;
+  loseContext: ReturnType<typeof vi.fn>;
+  restoreContext: ReturnType<typeof vi.fn>;
+  dispatchContextLost: (canvas: HTMLCanvasElement) => void;
+  dispatchContextRestored: (canvas: HTMLCanvasElement) => void;
 }
 
 /** Uniforms the renderer looks up per program (keys of p.uniforms.*). */
@@ -29,14 +44,23 @@ const UNIFORM_NAMES: Record<string, string[]> = {
     'uScene', 'uResolution', 'uQuad', 'uBox', 'uRadius', 'uScale', 'uLocalSize', 'uInverse',
     'uBend', 'uPressure', 'uEnergy', 'uPointer', 'uRefraction', 'uBlur', 'uDispersion',
     'uTint', 'uDark', 'uAccent', 'uOpacity', 'uOpticKind', 'uOptic', 'uEmission', 'uFlow',
+    'uTintColor', 'uRimColor', 'uHighlightColor', 'uThickness',
     'uZoom', 'uWaveTime', 'uCompare', 'uHover',
   ],
 };
 
 export function createMockGL(frameClock: { frameIndex: number }): MockGL {
   const events: Record<string, UniformEvent[]> = { background: [], copy: [], lens: [] };
+  const blits: BlitEvent[] = [];
+  const scissorCalls: [number, number, number, number][] = [];
+  const textureAllocations: { width: number; height: number }[] = [];
+  const contextOptions: WebGLContextAttributes[] = [];
   let lensDrawCount = 0;
   let currentKind = '';
+  let contextLost = false;
+  const loseContext = vi.fn(() => { contextLost = true; });
+  const restoreContext = vi.fn(() => { contextLost = false; });
+  const contextExtension = { loseContext, restoreContext };
   const record = (name: string | WebGLUniformLocation | null, ...args: number[]) => {
     if (typeof name !== 'string') return;
     events[currentKind].push({ frame: frameClock.frameIndex, name, args });
@@ -54,7 +78,7 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
     ARRAY_BUFFER: 1, STATIC_DRAW: 1, TEXTURE_2D: 1, TEXTURE_MIN_FILTER: 1, TEXTURE_MAG_FILTER: 1,
     TEXTURE_WRAP_S: 1, TEXTURE_WRAP_T: 1, LINEAR: 1, CLAMP_TO_EDGE: 1, RGBA: 1, UNSIGNED_BYTE: 1,
     FRAMEBUFFER: 36006, COLOR_ATTACHMENT0: 36064, FRAMEBUFFER_COMPLETE: 36053, DEPTH_TEST: 1,
-    BLEND: 1, TRIANGLES: 1, READ_FRAMEBUFFER: 36008, DRAW_FRAMEBUFFER: 36009,
+    BLEND: 1, TRIANGLES: 1, READ_FRAMEBUFFER: 36008, DRAW_FRAMEBUFFER: 36009, SCISSOR_TEST: 1,
     COLOR_BUFFER_BIT: 1, NEAREST: 1, FLOAT: 1, UNPACK_FLIP_Y_WEBGL: 1,
     // shader plumbing
     createShader: (type: number) => ({ __type: type, __src: '' }),
@@ -80,16 +104,24 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
     deleteBuffer: () => {}, deleteVertexArray: () => {},
     // textures
     createTexture: () => ({}), bindTexture: () => {}, texParameteri: () => {},
-    texImage2D: () => {}, pixelStorei: () => {}, deleteTexture: () => {},
+    texImage2D: (_target: number, _level: number, _internal: number, ...args: unknown[]) => {
+      if (args.length === 6) textureAllocations.push({ width: args[0] as number, height: args[1] as number });
+    }, pixelStorei: () => {}, deleteTexture: () => {},
     // framebuffers
     createFramebuffer: () => ({}), bindFramebuffer: () => {}, framebufferTexture2D: () => {},
-    checkFramebufferStatus: () => 36053, blitFramebuffer: () => {}, deleteFramebuffer: () => {},
+    checkFramebufferStatus: () => 36053,
+    blitFramebuffer: (
+      sx: number, sy: number, sr: number, st: number,
+      dx: number, dy: number, dr: number, dt: number,
+    ) => { blits.push({ frame: frameClock.frameIndex, src: [sx, sy, sr, st], dst: [dx, dy, dr, dt] }); },
+    deleteFramebuffer: () => {},
     // state
-    disable: () => {}, viewport: () => {}, activeTexture: () => {},
+    disable: () => {}, enable: () => {}, scissor: (x: number, y: number, w: number, h: number) => { scissorCalls.push([x, y, w, h]); },
+    viewport: () => {}, activeTexture: () => {},
     getAttribLocation: () => 0, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
     drawArrays: () => { if (currentKind === 'lens') lensDrawCount += 1; },
-    getExtension: () => ({ loseContext: () => {}, restoreContext: () => {} }),
-    isContextLost: () => false,
+    getExtension: (name: string) => name === 'WEBGL_lose_context' ? contextExtension : null,
+    isContextLost: () => contextLost,
     // uniform setters (recorded)
     uniform1i: (l: any, x: number) => record(l, x),
     uniform1f: (l: any, x: number) => record(l, x),
@@ -103,6 +135,21 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
     gl: gl as unknown as WebGL2RenderingContext,
     events,
     lensDraws: () => lensDrawCount,
+    blits,
+    scissorCalls,
+    textureAllocations,
+    contextOptions,
+    isContextLost: () => contextLost,
+    loseContext,
+    restoreContext,
+    dispatchContextLost: canvas => {
+      contextLost = true;
+      canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    },
+    dispatchContextRestored: canvas => {
+      contextLost = false;
+      canvas.dispatchEvent(new Event('webglcontextrestored'));
+    },
   };
 }
 
@@ -110,8 +157,15 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
  *  here so identity semantics are all readGeometry() ever exercises. */
 class DOMMatrixStub {
   a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
-  constructor(init?: { a: number; b: number; c: number; d: number; e: number; f: number }) {
-    if (init) { this.a = init.a; this.b = init.b; this.c = init.c; this.d = init.d; this.e = init.e; this.f = init.f; }
+  constructor(init?: string | { a: number; b: number; c: number; d: number; e: number; f: number }) {
+    if (typeof init === 'string') {
+      const values = init.match(/^matrix\(([^)]+)\)$/)?.[1].split(',').map(Number);
+      if (values?.length === 6) {
+        [this.a, this.b, this.c, this.d, this.e, this.f] = values;
+      }
+    } else if (init) {
+      this.a = init.a; this.b = init.b; this.c = init.c; this.d = init.d; this.e = init.e; this.f = init.f;
+    }
   }
   multiply(o: DOMMatrixStub): DOMMatrixStub {
     const r = new DOMMatrixStub();
@@ -125,16 +179,29 @@ class DOMMatrixStub {
   }
 }
 
-export function installEnvironment({ autoActivateIO = false } = {}): { driver: RafDriver; mqState: { matches: boolean } } {
+export interface MediaState {
+  matches: boolean;
+  setMatches: (matches: boolean) => void;
+}
+
+export function installEnvironment({ autoActivateIO = false } = {}): { driver: RafDriver; mqState: MediaState } {
   const driver = new RafDriver();
-  const mqState = { matches: false };
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  const mqState: MediaState = {
+    matches: false,
+    setMatches: matches => {
+      mqState.matches = matches;
+      for (const listener of listeners) listener({ matches } as MediaQueryListEvent);
+    },
+  };
+  const mediaQuery = {
+    get matches() { return mqState.matches; },
+    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.delete(listener),
+  };
   vi.stubGlobal('requestAnimationFrame', driver.raf);
   vi.stubGlobal('cancelAnimationFrame', driver.cancel);
-  vi.stubGlobal('matchMedia', () => ({
-    matches: mqState.matches,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  }));
+  vi.stubGlobal('matchMedia', () => mediaQuery);
   vi.spyOn(performance, 'now').mockImplementation(() => driver.time);
   class IOStub {
     constructor(private cb: (entries: { isIntersecting: boolean }[]) => void) {}
@@ -152,7 +219,9 @@ export function stubWebGL(mock: MockGL): void {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
     this: HTMLCanvasElement, type: string,
   ) {
-    return type === 'webgl2' ? mock.gl : null;
+    if (type !== 'webgl2') return null;
+    mock.contextOptions.push(arguments[1] as WebGLContextAttributes);
+    return mock.gl;
   });
 }
 

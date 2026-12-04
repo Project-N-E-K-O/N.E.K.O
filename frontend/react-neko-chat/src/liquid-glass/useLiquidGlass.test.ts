@@ -6,6 +6,7 @@ import {
   LIQUID_GLASS_CHANNEL,
   LIQUID_GLASS_STORAGE_KEY,
   readLiquidGlassEnabled,
+  resetLiquidGlassSupportCacheForTests,
   useLiquidGlass,
 } from './useLiquidGlass';
 
@@ -38,6 +39,36 @@ describe('liquid glass channel contract', () => {
   });
 });
 
+class MockChannel {
+  private listeners = new Map<string, Set<(event: { data: unknown }) => void>>();
+  close = vi.fn();
+  addEventListener(type: string, listener: (event: { data: unknown }) => void) {
+    const listeners = this.listeners.get(type) ?? new Set();
+    listeners.add(listener);
+    this.listeners.set(type, listeners);
+  }
+  removeEventListener(type: string, listener: (event: { data: unknown }) => void) {
+    this.listeners.get(type)?.delete(listener);
+  }
+  emit(data: unknown) {
+    for (const listener of this.listeners.get('message') ?? []) listener({ data });
+  }
+}
+
+class MockEventSource {
+  private listeners = new Map<string, Set<(event: { data: string }) => void>>();
+  close = vi.fn();
+  constructor(readonly url: string) {}
+  addEventListener(type: string, listener: (event: { data: string }) => void) {
+    const listeners = this.listeners.get(type) ?? new Set();
+    listeners.add(listener);
+    this.listeners.set(type, listeners);
+  }
+  emit(type: string, data: string) {
+    for (const listener of this.listeners.get(type) ?? []) listener({ data });
+  }
+}
+
 describe('glassThemeActive', () => {
   afterEach(() => {
     document.documentElement.style.removeProperty('--nts-glass-lens');
@@ -69,14 +100,39 @@ describe('glassThemeActive', () => {
  * ------------------------------------------------------------------ */
 describe('useLiquidGlass mount gating', () => {
   const cleanups: Array<() => void> = [];
+  const channels: MockChannel[] = [];
+  const sources: MockEventSource[] = [];
+  let fetchMock: ReturnType<typeof vi.fn>;
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  beforeEach(() => {
+    resetLiquidGlassSupportCacheForTests();
+    Object.defineProperty(window, 'electronShell', {
+      configurable: true,
+      value: { openExternal: () => undefined },
+    });
+    channels.length = 0;
+    sources.length = 0;
+    fetchMock = vi.fn(async () => ({
+      ok: true, json: async () => ({ webgl_enabled: true, webgl_configured: true }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('BroadcastChannel', class extends MockChannel {
+      constructor() { super(); channels.push(this); }
+    });
+    vi.stubGlobal('EventSource', class extends MockEventSource {
+      constructor(url: string) { super(url); sources.push(this); }
+    });
+  });
 
   afterEach(() => {
     cleanup();
     for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
+    vi.restoreAllMocks();
     document.documentElement.style.removeProperty('--nts-glass-lens');
     document.documentElement.removeAttribute('data-theme');
     window.localStorage.removeItem(LIQUID_GLASS_STORAGE_KEY);
+    delete (window as unknown as { electronShell?: unknown }).electronShell;
     vi.unstubAllGlobals();
   });
 
@@ -116,10 +172,32 @@ describe('useLiquidGlass mount gating', () => {
     expect(bubble.dataset.nekoJelly).toBeUndefined();
   });
 
+  it('retries negative capability probes instead of caching failure', () => {
+    setGlassTheme(true);
+    const { stage } = setup();
+    const probe = vi.mocked(HTMLCanvasElement.prototype.getContext);
+    probe.mockReturnValue(null);
+    const first = renderHook(() => useLiquidGlass({ current: stage }, true));
+    first.unmount();
+    const second = renderHook(() => useLiquidGlass({ current: stage }, true));
+    expect(probe).toHaveBeenCalledTimes(2);
+    second.unmount();
+  });
+
+  it('releases a probe context when another capability is missing', () => {
+    setGlassTheme(true);
+    const { stage } = setup();
+    const loseContext = vi.fn();
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+      getExtension: vi.fn(() => ({ loseContext })),
+    } as unknown as WebGL2RenderingContext);
+    vi.stubGlobal('ResizeObserver', undefined);
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    expect(loseContext).toHaveBeenCalledOnce();
+    unmount();
+  });
+
   it('without WebGL2 it degrades to jelly-on-CSS instead of nothing', async () => {
-    // NOTE: must run before any WebGL-positive test — supportsLiquidGlass()
-    // caches positive probes (a capability, not health), while negative
-    // probes are always re-run.
     setGlassTheme(true);
     const { stage, bubble } = setup({ webgl: false });
     const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
@@ -149,10 +227,118 @@ describe('useLiquidGlass mount gating', () => {
   it('the localStorage opt-out keeps even a glass theme on the CSS tier', () => {
     setGlassTheme(true);
     window.localStorage.setItem(LIQUID_GLASS_STORAGE_KEY, '0');
+    fetchMock.mockRejectedValue(new Error('offline'));
     const { stage, bubble } = setup();
     renderHook(() => useLiquidGlass({ current: stage }, true));
     expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
     expect(bubble.dataset.nekoJelly).toBeUndefined();
+  });
+
+  it('the backend preference overrides stale localStorage from another partition', async () => {
+    setGlassTheme(true);
+    window.localStorage.setItem(LIQUID_GLASS_STORAGE_KEY, '1');
+    fetchMock.mockResolvedValue({
+      ok: true, json: async () => ({ webgl_enabled: false, webgl_configured: true }),
+    });
+    const { stage, bubble } = setup();
+    renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledWith('/api/theme-packages/webgl', expect.any(Object));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    expect(bubble.dataset.nekoJelly).toBeUndefined();
+  });
+
+  it('consumes initial and changed WebGL SSE state across partitions', async () => {
+    setGlassTheme(true);
+    const { stage } = setup();
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    expect(sources).toHaveLength(1);
+    expect(sources[0].url).toBe('/api/theme-packages/changes');
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    act(() => sources[0].emit('webgl', JSON.stringify({ webgl_enabled: false })));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    act(() => sources[0].emit('webgl', JSON.stringify({ webgl_enabled: true })));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    unmount();
+    expect(sources[0].close).toHaveBeenCalledOnce();
+  });
+
+  it('does not re-enable an explicit off when localStorage is unavailable', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    setGlassTheme(true);
+    const { stage } = setup();
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    act(() => channels[0].emit('off'));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    document.documentElement.setAttribute('data-theme', 'dark');
+    await tick();
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    act(() => channels[0].emit('on'));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    unmount();
+  });
+
+  it('ignores a stale initial GET after an optimistic same-partition off', async () => {
+    let resolveFetch!: (value: unknown) => void;
+    fetchMock.mockReturnValue(new Promise(resolve => { resolveFetch = resolve; }));
+    setGlassTheme(true);
+    const { stage } = setup();
+    renderHook(() => useLiquidGlass({ current: stage }, true));
+    act(() => channels[0].emit('off'));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    await act(async () => {
+      resolveFetch({
+        ok: true, json: async () => ({ webgl_enabled: true, webgl_configured: true }),
+      });
+    });
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+  });
+
+  it('ignores an older GET when an authoritative SSE snapshot arrived first', async () => {
+    let resolveFetch!: (value: unknown) => void;
+    fetchMock.mockReturnValue(new Promise(resolve => { resolveFetch = resolve; }));
+    setGlassTheme(true);
+    const { stage } = setup();
+    renderHook(() => useLiquidGlass({ current: stage }, true));
+    act(() => sources[0].emit('webgl', JSON.stringify({ webgl_enabled: false })));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    await act(async () => {
+      resolveFetch({
+        ok: true, json: async () => ({ webgl_enabled: true, webgl_configured: true }),
+      });
+    });
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+  });
+
+  it('migrates a previous-release localStorage opt-out into an unconfigured backend', async () => {
+    setGlassTheme(true);
+    window.localStorage.setItem(LIQUID_GLASS_STORAGE_KEY, '0');
+    fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/api/config/page_config') {
+        return { ok: true, json: async () => ({ autostart_csrf_token: 'csrf' }) };
+      }
+      if (options?.method === 'PUT') {
+        expect(JSON.parse(String(options.body))).toEqual({ webgl_enabled: false });
+        expect(options.headers).toMatchObject({ 'X-CSRF-Token': 'csrf' });
+        return { ok: true };
+      }
+      return {
+        ok: true,
+        json: async () => ({ webgl_enabled: true, webgl_configured: false }),
+      };
+    });
+    const { stage } = setup();
+    renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/theme-packages/webgl', expect.objectContaining({ method: 'PUT' }),
+    );
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
   });
 
   it('a non-full surface (enabled=false) never mounts', () => {

@@ -8,24 +8,36 @@
  * Mounting is theme-gated: the GPU tier (and the jelly press gestures) only
  * engage while a glass theme package is active — a theme that emits
  * --nts-glass-lens on :root. The stock look never changes behind a user's
- * back; localStorage remains the opt-out.
+ * back; the backend WebGL preference is authoritative across Electron storage
+ * partitions, with localStorage/BroadcastChannel as the optimistic local path.
  */
 
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { GlassRenderer } from './renderer';
 import { JellyPressController } from './jelly';
-import { paintThemeScene, readGlassSceneTheme } from './scene';
+import { glassMaterialFromTheme, paintThemeScene, readGlassSceneTheme } from './scene';
 import { jellyElements, tagGlassSurfaces, untagGlassSurfaces } from './tagging';
 
 export const LIQUID_GLASS_STORAGE_KEY = 'neko.liquidGlass.webgl';
 export const LIQUID_GLASS_CHANNEL = 'neko:liquid-glass';
+let lastKnownLiquidGlassPreference: boolean | undefined;
+
+function readStoredLiquidGlassPreference(): boolean | null {
+  try {
+    const stored = window.localStorage?.getItem(LIQUID_GLASS_STORAGE_KEY);
+    if (stored == null) {
+      lastKnownLiquidGlassPreference = undefined;
+      return null;
+    }
+    lastKnownLiquidGlassPreference = stored !== '0';
+    return lastKnownLiquidGlassPreference;
+  } catch {
+    return lastKnownLiquidGlassPreference ?? null;
+  }
+}
 
 export function readLiquidGlassEnabled(): boolean {
-  try {
-    return (window.localStorage?.getItem(LIQUID_GLASS_STORAGE_KEY) ?? '1') !== '0';
-  } catch {
-    return true;
-  }
+  return readStoredLiquidGlassPreference() ?? true;
 }
 
 /**
@@ -53,24 +65,43 @@ export function glassThemeActive(root: Element = document.documentElement): bool
 function supportsLiquidGlass(): boolean {
   // Cache only positive results: a failed probe is cheap to retry (relevant
   // after an in-page context loss killed every WebGL2 context), while a
-  // confirmed-support result lets remounts skip the throwaway context.
+  // confirmed-support result lets remounts skip the throwaway context. A
+  // probe context is always released; a negative result remains retryable.
   if (supportsCache === true) return true;
-  const supported = typeof window !== 'undefined'
+  let context: WebGL2RenderingContext | null = null;
+  try {
+    context = document.createElement('canvas').getContext('webgl2') as WebGL2RenderingContext | null;
+  } catch {
+    // A blocked/unsupported probe is retried on the next mount attempt.
+  }
+  const supported = !!context
+    && typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && typeof IntersectionObserver !== 'undefined'
     && typeof ResizeObserver !== 'undefined'
-    && typeof MutationObserver !== 'undefined'
-    && (() => {
-      try {
-        return !!document.createElement('canvas').getContext('webgl2');
-      } catch {
-        return false;
-      }
-    })();
-  supportsCache = supported;
+    && typeof MutationObserver !== 'undefined';
+  if (supported) supportsCache = true;
+  try {
+    context?.getExtension('WEBGL_lose_context')?.loseContext();
+  } catch {
+    // Best-effort release; never turn a capability probe into a page error.
+  }
   return supported;
 }
 let supportsCache: boolean | null = null;
+
+function isElectronHost(): boolean {
+  const shell = (window as unknown as {
+    electronShell?: { openExternal?: unknown };
+  }).electronShell;
+  return !!shell && typeof shell.openExternal === 'function';
+}
+
+/** Test-only reset so capability-cache tests do not depend on file order. */
+export function resetLiquidGlassSupportCacheForTests(): void {
+  supportsCache = null;
+  lastKnownLiquidGlassPreference = undefined;
+}
 
 interface LiquidGlassHandle {
   renderer: GlassRenderer | null;
@@ -111,9 +142,7 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
     renderer = new GlassRenderer(canvas, stage, {
       artwork: paintThemeScene(theme, () => renderer?.setScene('theme')),
       settings: {
-        refraction: Math.max(0.55, theme.refraction),
-        dispersion: theme.dispersion,
-        blur: theme.blur,
+        ...glassMaterialFromTheme(theme),
         dark: theme.dark,
       },
       onState: state => {
@@ -130,13 +159,11 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
   let tagObserver: MutationObserver | null = null;
   let themeObserver: MutationObserver | null = null;
   try {
-    const applyTheme = () => renderer?.set({
-      dark: nextTheme.dark,
-      refraction: Math.max(0.55, nextTheme.refraction),
-      dispersion: nextTheme.dispersion,
-      blur: nextTheme.blur,
-    });
     let nextTheme = theme;
+    const applyTheme = () => renderer?.set({
+      ...glassMaterialFromTheme(nextTheme),
+      dark: nextTheme.dark,
+    });
     renderer?.setMotionSource(jelly);
     // The theme scene is idle-friendly: it only redraws inside wake windows.
     // Entering it right away avoids the renderer default ('aurora') running a
@@ -217,48 +244,97 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
  * is active. No WebGL2 degrades to jelly-on-CSS rather than nothing.
  */
 export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled: boolean): void {
+  // These refs survive effect re-runs (full-surface toggles, stage changes), so
+  // an explicit off cannot be lost when localStorage is unavailable.
+  const localPreference = useRef<boolean | null>(null);
+  const remotePreference = useRef<boolean | null>(null);
+  const optimisticPreference = useRef<boolean | null>(null);
+  const optimisticUntil = useRef(0);
+  const explicitLocalPreference = useRef<boolean | null>(null);
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
+    if (localPreference.current === null) {
+      explicitLocalPreference.current = readStoredLiquidGlassPreference();
+      localPreference.current = explicitLocalPreference.current ?? true;
+    }
     let handle: LiquidGlassHandle | null = null;
+    let disposed = false;
     const channel = typeof BroadcastChannel !== 'undefined'
       ? new BroadcastChannel(LIQUID_GLASS_CHANNEL)
       : null;
     const sheetAbort = new AbortController();
+    const fetchAbort = new AbortController();
+    let source: EventSource | null = null;
+    let optimisticTimer: ReturnType<typeof setTimeout> | null = null;
+    const preference = () => optimisticPreference.current
+      ?? remotePreference.current
+      ?? localPreference.current
+      ?? true;
     // Theme activity can flip at any moment (package selection reloads the
     // <link>, data-theme toggles dark mode): re-evaluate the mount each time.
-    const wantGlass = () => enabled && readLiquidGlassEnabled() && glassThemeActive();
+    const wantGlass = () => enabled && preference() && glassThemeActive();
     const syncMount = () => {
-      if (wantGlass() && !handle) {
+      const wanted = wantGlass();
+      if (wanted && !handle) {
         try {
           handle = mountLiquidGlass(stage, supportsLiquidGlass());
         } catch (error) {
           console.warn('Liquid glass mount failed, keeping CSS fallback.', error);
         }
-      } else if (!wantGlass() && handle) {
+      } else if (!wanted && handle) {
         handle.destroy();
         handle = null;
       }
     };
+    const clearOptimistic = () => {
+      optimisticPreference.current = null;
+      if (optimisticTimer !== null) clearTimeout(optimisticTimer);
+      optimisticTimer = null;
+    };
+    const scheduleOptimisticExpiry = () => {
+      if (optimisticTimer !== null) clearTimeout(optimisticTimer);
+      optimisticTimer = null;
+      if (optimisticPreference.current === null || remotePreference.current === null) return;
+      optimisticTimer = setTimeout(() => {
+        optimisticTimer = null;
+        optimisticPreference.current = null;
+        if (!disposed) syncMount();
+      }, Math.max(0, optimisticUntil.current - Date.now()));
+    };
+    const applyRemote = (value: boolean, authoritative = false, initial = false) => {
+      if (disposed) return;
+      remotePreference.current = value;
+      if (optimisticPreference.current === value || (authoritative && !initial)) {
+        clearOptimistic();
+        lastKnownLiquidGlassPreference = value;
+      } else if (optimisticPreference.current === null) {
+        lastKnownLiquidGlassPreference = value;
+      }
+      syncMount();
+      // A failed local PUT must not leave a stale optimistic override forever.
+      // Keep it only until the deadline (or until a later authoritative event).
+      scheduleOptimisticExpiry();
+    };
+    const applyLocal = (value: boolean) => {
+      localPreference.current = value;
+      optimisticPreference.current = value;
+      lastKnownLiquidGlassPreference = value;
+      optimisticUntil.current = Date.now() + 5000;
+      syncMount();
+      scheduleOptimisticExpiry();
+    };
     // Register the toggle listeners even when currently disabled, so a
     // window opened while the switch is off still receives later 'on'
     // broadcasts (the mount itself stays gated on the full-surface mode).
-    const toggle = (on: boolean) => {
-      if (!on) {
-        handle?.destroy();
-        handle = null;
-        return;
-      }
-      syncMount();
-    };
     const onChannelMessage = (event: MessageEvent) => {
-      if (event.data === 'off') toggle(false);
-      if (event.data === 'on') toggle(true);
+      if (event.data === 'off') applyLocal(false);
+      if (event.data === 'on') applyLocal(true);
     };
     channel?.addEventListener('message', onChannelMessage);
     const onStorage = (event: StorageEvent) => {
       if (event.key !== LIQUID_GLASS_STORAGE_KEY) return;
-      toggle((event.newValue ?? '1') !== '0');
+      applyLocal((event.newValue ?? '1') !== '0');
     };
     window.addEventListener('storage', onStorage);
     const onSheetChange = () => syncMount();
@@ -272,8 +348,87 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
     sheetArrival.observe(document.head, { childList: true, subtree: true });
     const themeAttrObserver = new MutationObserver(onSheetChange);
     themeAttrObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    const loadRemote = async () => {
+      try {
+        const response = await fetch('/api/theme-packages/webgl', {
+          cache: 'no-store', signal: fetchAbort.signal,
+        });
+        if (!response.ok) throw Error('failed');
+        const state = await response.json();
+        if (typeof state.webgl_enabled === 'boolean') {
+          // An SSE snapshot may have arrived while this GET was in flight.
+          // Never overwrite that authoritative state with an older response.
+          if (remotePreference.current !== null) return;
+          const local = explicitLocalPreference.current;
+          if (state.webgl_configured === false && local !== null && optimisticPreference.current === null) {
+            // Migrate the previous release's localStorage opt-out before the
+            // backend's default-on can silently re-enable an existing user.
+            optimisticPreference.current = local;
+            optimisticUntil.current = Date.now() + 5000;
+            syncMount();
+            scheduleOptimisticExpiry();
+            try {
+              const config = await fetch('/api/config/page_config', { cache: 'no-store', signal: fetchAbort.signal });
+              const token = (await config.json()).autostart_csrf_token;
+              if (!config.ok || !token) throw Error('failed');
+              if (remotePreference.current !== null) return;
+              const saved = await fetch('/api/theme-packages/webgl', {
+                method: 'PUT', cache: 'no-store', signal: fetchAbort.signal,
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+                body: JSON.stringify({ webgl_enabled: local }),
+              });
+              if (!saved.ok) throw Error('failed');
+              if (remotePreference.current === null) applyRemote(local, true, true);
+            } catch {
+              if (remotePreference.current === null) {
+                applyRemote(localPreference.current ?? local);
+              }
+            }
+          } else {
+            applyRemote(state.webgl_enabled, false, true);
+          }
+        }
+      } catch {
+        // Static previews/offline hosts retain the local preference. A live
+        // EventSource can still reconcile the authoritative value later.
+        if (!disposed && remotePreference.current === null) {
+          applyRemote(localPreference.current ?? true);
+        }
+      }
+    };
+    void loadRemote();
+    // Browser tabs share BroadcastChannel/storage and the persisted GET/PUT
+    // preference. Electron's full-chat window lives in another partition, so
+    // it is the only host that needs a long-lived server-sent event stream.
+    if (isElectronHost() && typeof EventSource === 'function') {
+      try {
+        source = new EventSource('/api/theme-packages/changes');
+        let receivedInitialWebGL = false;
+        source.addEventListener('webgl', event => {
+          try {
+            const state = JSON.parse((event as MessageEvent).data);
+            if (typeof state.webgl_enabled === 'boolean') {
+              // An unconfigured backend reports its default, not an
+              // authoritative choice. Let the GET migrate the old local value.
+              if (state.webgl_configured === false && explicitLocalPreference.current !== null) return;
+              const initial = !receivedInitialWebGL;
+              receivedInitialWebGL = true;
+              applyRemote(state.webgl_enabled, true, initial);
+            }
+          } catch {
+            // Ignore malformed events; the next snapshot/change reconciles.
+          }
+        });
+      } catch {
+        source = null;
+      }
+    }
     syncMount();
     return () => {
+      disposed = true;
+      fetchAbort.abort();
+      source?.close();
+      if (optimisticTimer !== null) clearTimeout(optimisticTimer);
       sheetAbort.abort();
       sheetArrival.disconnect();
       themeAttrObserver.disconnect();

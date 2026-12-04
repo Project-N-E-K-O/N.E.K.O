@@ -1,6 +1,7 @@
 """Host settings for installing and selecting local theme packages."""
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Annotated
 
@@ -37,6 +38,10 @@ class Selection(BaseModel):
     effects_enabled: StrictBool = False
 
 
+class WebGLSelection(BaseModel):
+    webgl_enabled: StrictBool
+
+
 def _store() -> ThemePackageStore:
     return ThemePackageStore(Path(get_runtime_config_path("theme-packages")))
 
@@ -58,6 +63,17 @@ def _error(exc: ThemePackageError) -> JSONResponse:
     code = str(exc)
     status = {"tooLarge": 413, "newer": 422, "changed": 409}.get(code, 400)
     return JSONResponse({"error": code}, status, headers=_NO_STORE)
+
+
+def _notify_changed(request: Request, *, selection_changed: bool = False) -> None:
+    if selection_changed:
+        request.app.state.theme_package_selection_revision = getattr(
+            request.app.state, "theme_package_selection_revision", 0,
+        ) + 1
+    event = getattr(request.app.state, "theme_package_changed", None)
+    request.app.state.theme_package_changed = asyncio.Event()
+    if event is not None:
+        event.set()
 
 
 async def _package_body(request: Request) -> bytes:
@@ -123,10 +139,23 @@ async def set_active_package(selection: Selection, request: Request):
         await run_in_threadpool(lambda: _store().set_active_package(selection.sha256, selection.effects_enabled))
     except (FileNotFoundError, ThemePackageError):
         raise HTTPException(404) from None
-    event = getattr(request.app.state, "theme_package_changed", None)
-    request.app.state.theme_package_changed = asyncio.Event()
-    if event is not None:
-        event.set()
+    _notify_changed(request, selection_changed=True)
+    return Response(status_code=204, headers=_NO_STORE)
+
+
+@router.get(f"{_API}/webgl", dependencies=[Depends(_require_local)])
+def get_webgl_enabled():
+    store = _store()
+    return JSONResponse({
+        "webgl_enabled": store.webgl_enabled(),
+        "webgl_configured": store.webgl_configured(),
+    }, headers=_NO_STORE)
+
+
+@router.put(f"{_API}/webgl", dependencies=[Depends(_require_settings_request)])
+async def set_webgl_enabled(selection: WebGLSelection, request: Request):
+    await run_in_threadpool(_store().set_webgl_enabled, selection.webgl_enabled)
+    _notify_changed(request)
     return Response(status_code=204, headers=_NO_STORE)
 
 
@@ -139,9 +168,22 @@ async def selection_changes(request: Request):
         state = request.app.state
         if not hasattr(state, "theme_package_changed"):
             state.theme_package_changed = asyncio.Event()
+        seen_selection_revision = None
+        last_webgl_enabled = None
         while True:
             changed = state.theme_package_changed
-            yield "event: selection\ndata: updated\n\n"
+            selection_revision = getattr(state, "theme_package_selection_revision", 0)
+            webgl_enabled = _store().webgl_enabled()
+            if last_webgl_enabled is None or webgl_enabled != last_webgl_enabled:
+                payload = json.dumps({
+                    "webgl_enabled": webgl_enabled,
+                    "webgl_configured": _store().webgl_configured(),
+                })
+                yield f"event: webgl\ndata: {payload}\n\n"
+                last_webgl_enabled = webgl_enabled
+            if seen_selection_revision != selection_revision:
+                yield "event: selection\ndata: updated\n\n"
+            seen_selection_revision = selection_revision
             await changed.wait()
 
     return StreamingResponse(events(), media_type="text/event-stream", headers=_NO_STORE)

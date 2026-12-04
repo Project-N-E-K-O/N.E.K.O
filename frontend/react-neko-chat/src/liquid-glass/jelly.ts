@@ -34,13 +34,15 @@ export class JellyPressController implements MotionSource {
   private last = 0;
   private gesture: { body: PressBody; id: number; startX: number; startY: number } | null = null;
   private reduced: boolean;
+  private motionQuery: MediaQueryList;
   private destroyed = false;
   private abort = new AbortController();
 
   constructor(renderer: GlassRenderer | null, { intensity = 0.7 } = {}) {
     this.renderer = renderer;
     this.intensity = intensity;
-    this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+    this.reduced = this.motionQuery.matches;
     const signal = this.abort.signal;
     window.addEventListener('pointermove', e => this.move(e), { signal, passive: true });
     window.addEventListener('pointerup', e => this.release(e), { signal, passive: true });
@@ -50,6 +52,11 @@ export class JellyPressController implements MotionSource {
     window.addEventListener('blur', () => this.cancel(), { signal });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.cancel(true);
+    }, { signal });
+    this.motionQuery.addEventListener('change', () => {
+      this.reduced = this.motionQuery.matches;
+      if (this.reduced) this.cancel(true);
+      else this.wake();
     }, { signal });
   }
 
@@ -72,6 +79,7 @@ export class JellyPressController implements MotionSource {
     element.dataset.nekoJelly = 'press';
     element.style.setProperty('--jelly-matrix', 'matrix(1,0,0,1,0,0)');
     element.addEventListener('pointerdown', e => this.grab(body, e), { signal: body.listeners.signal, passive: true });
+    this.renderer?.invalidate();
   }
 
   unregister(element: HTMLElement): void {
@@ -83,6 +91,7 @@ export class JellyPressController implements MotionSource {
     element.style.removeProperty('--jelly-matrix');
     delete element.dataset.held;
     element.style.removeProperty('--glass-selection');
+    this.renderer?.invalidate();
     if (this.gesture?.body === body) this.gesture = null;
   }
 
@@ -220,7 +229,7 @@ export class JellyPressController implements MotionSource {
       const active = (['x', 'y', 'press', 'stretch', 'bendX', 'bendY'] as const).some(key => b[key].moving);
       moving ||= active;
     }
-    this.renderer?.invalidate();
+    this.renderer?.invalidate(0, false);
     if (moving) this.wake();
     else this.last = 0;
   }

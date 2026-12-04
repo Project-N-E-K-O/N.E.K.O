@@ -21,30 +21,133 @@
     const t = key => window.t?.('themePackages.' + key) ?? key;
     const channelName = 'neko:theme-package';
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(channelName) : null;
-    // Liquid Glass (WebGL) switch: independent of Apply — takes effect in the
-    // open chat windows immediately via the 'neko:liquid-glass' channel.
+    // Liquid Glass (WebGL) switch: independent of Apply. Same-partition tabs
+    // update optimistically; the backend preference + SSE cross Electron's
+    // isolated /chat_full partition and survive restarts.
     const liquidGlassInput = byId('liquid-glass');
     const liquidGlassStorageKey = 'neko.liquidGlass.webgl';
     const liquidGlassChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('neko:liquid-glass') : null;
     if (liquidGlassInput) {
-        // A sandboxed/cookie-blocked host can make localStorage throw on read;
-        // default to "on" instead of breaking the whole settings page.
-        let storedLiquidGlass = '1';
-        try {
-            storedLiquidGlass = localStorage.getItem(liquidGlassStorageKey) ?? '1';
-        } catch {
-            // localStorage unavailable; keep the default.
-        }
-        liquidGlassInput.checked = storedLiquidGlass !== '0';
-        liquidGlassInput.addEventListener('change', () => {
-            const enabled = liquidGlassInput.checked;
+        let lastLiquidGlassPreference = null;
+        let storedLiquidGlassPreference = null;
+        let liquidGlassOverride = null;
+        let liquidGlassWrite = 0;
+        let remoteWebglSeen = false;
+        let remoteLiquidGlassPreference = null;
+
+        function storeLiquidGlass(enabled) {
+            lastLiquidGlassPreference = enabled;
+            liquidGlassInput.checked = enabled;
             try {
                 localStorage.setItem(liquidGlassStorageKey, enabled ? '1' : '0');
             } catch {
-                // localStorage unavailable in restricted hosts; the channel still notifies.
+                // Restricted hosts still keep the in-memory preference + backend state.
             }
+        }
+
+        function applyLiquidGlassLocal(enabled) {
+            liquidGlassOverride = enabled;
+            storeLiquidGlass(enabled);
+        }
+
+        function applyLiquidGlassRemote(enabled) {
+            // Ignore an older snapshot while a same-partition toggle is waiting
+            // for its PUT/SSE round trip; the matching event clears the override.
+            if (liquidGlassOverride !== null && liquidGlassOverride !== enabled) return;
+            liquidGlassOverride = null;
+            remoteLiquidGlassPreference = enabled;
+            storeLiquidGlass(enabled);
+        }
+
+        async function refreshLiquidGlass() {
+            const write = liquidGlassWrite;
+            try {
+                const state = await request('/webgl');
+                if (write === liquidGlassWrite && typeof state?.webgl_enabled === 'boolean') {
+                    // A live SSE snapshot is newer than this in-flight GET.
+                    if (remoteWebglSeen) return;
+                    if (state.webgl_configured === false && storedLiquidGlassPreference !== null
+                        && liquidGlassOverride === null) {
+                        // Migrate the previous release's per-partition switch.
+                        await request('/webgl', {
+                            method: 'PUT', type: 'application/json', keepalive: true,
+                            body: JSON.stringify({ webgl_enabled: storedLiquidGlassPreference }),
+                        });
+                        if (write === liquidGlassWrite && !remoteWebglSeen) {
+                            applyLiquidGlassRemote(storedLiquidGlassPreference);
+                        }
+                    } else {
+                        applyLiquidGlassRemote(state.webgl_enabled);
+                    }
+                }
+            } catch {
+                // The theme list has its own retry UI; keep the last known toggle.
+            }
+        }
+
+        if (lastLiquidGlassPreference === null) {
+            try {
+                const stored = localStorage.getItem(liquidGlassStorageKey);
+                storedLiquidGlassPreference = stored === null ? null : stored !== '0';
+                lastLiquidGlassPreference = storedLiquidGlassPreference ?? true;
+            } catch {
+                lastLiquidGlassPreference = true;
+            }
+        }
+        liquidGlassInput.checked = lastLiquidGlassPreference;
+        liquidGlassInput.addEventListener('change', async () => {
+            const enabled = liquidGlassInput.checked;
+            const write = ++liquidGlassWrite;
+            applyLiquidGlassLocal(enabled);
             if (liquidGlassChannel) liquidGlassChannel.postMessage(enabled ? 'on' : 'off');
+            try {
+                await request('/webgl', {
+                    method: 'PUT', type: 'application/json',
+                    body: JSON.stringify({ webgl_enabled: enabled }),
+                    keepalive: true,
+                });
+                if (write === liquidGlassWrite) liquidGlassOverride = null;
+            } catch {
+                if (write === liquidGlassWrite) {
+                    liquidGlassOverride = null;
+                    if (remoteLiquidGlassPreference === null) await refreshLiquidGlass();
+                    else applyLiquidGlassRemote(remoteLiquidGlassPreference);
+                    updateStatus(status, 'failed');
+                }
+            }
         });
+        liquidGlassChannel?.addEventListener('message', event => {
+            if (event.data === 'on') applyLiquidGlassLocal(true);
+            if (event.data === 'off') applyLiquidGlassLocal(false);
+        });
+        window.addEventListener('storage', event => {
+            if (event.key !== liquidGlassStorageKey) return;
+            applyLiquidGlassLocal((event.newValue ?? '1') !== '0');
+        });
+        // Same-partition browser tabs synchronize through BroadcastChannel and
+        // storage. Only Electron needs SSE: its /chat_full window uses a
+        // separate storage partition that cannot observe either channel.
+        const electronHost = !!(window.electronShell
+            && typeof window.electronShell.openExternal === 'function');
+        if (electronHost && typeof EventSource === 'function') {
+            const source = new EventSource(api + '/changes');
+            source.addEventListener('webgl', event => {
+                try {
+                    const state = JSON.parse(event.data);
+                    if (typeof state.webgl_enabled === 'boolean') {
+                        // The unconfigured default must not preempt migration of
+                        // the previous release's explicit localStorage choice.
+                        if (state.webgl_configured === false && storedLiquidGlassPreference !== null) return;
+                        remoteWebglSeen = true;
+                        applyLiquidGlassRemote(state.webgl_enabled);
+                    }
+                } catch {
+                    // Ignore malformed events; the next snapshot/change reconciles.
+                }
+            });
+            window.addEventListener('pagehide', () => source.close(), { once: true });
+        }
+        refreshLiquidGlass();
     }
     let candidate = null;
     let busy = false;
@@ -96,6 +199,7 @@
         }
         const response = await fetch(api + path, {
             method: options.method, body: options.body, headers, cache: 'no-store',
+            keepalive: options.keepalive,
         });
         if (!response.ok) {
             const { error } = await response.json().catch(() => ({}));

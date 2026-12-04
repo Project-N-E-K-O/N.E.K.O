@@ -10,10 +10,11 @@ Writes assets/themes/liquid-glass-lens.zip by default and prints its sha256.
 The ZIP is byte-for-byte reproducible: fixed entry order (manifest first, then
 sorted assets), fixed timestamps, and fixed compression level.
 
---preview regenerates preview.html next to this script: a standalone material
-preview embedding the rendered stylesheet (effects on) plus a faithful copy of
-the app's glass composite formulas, so the recipe can be judged in a browser
-without launching the Electron app.
+--preview rebuilds the source ZIP, then regenerates preview.html next to this
+script: a standalone material preview embedding the rendered stylesheet
+(effects on) plus a representative snapshot of the app's glass composite
+formulas. The snapshot is not generated from styles.css; verify it when those
+rules change.
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ _DEFAULT_OUTPUT = SRC.parent / "liquid-glass-lens.zip"
 _FIXED_DATE = (2026, 1, 1, 0, 0, 0)
 
 _PREVIEW_COMPOSITES = """\
-/* ==== glass composites: copied verbatim from styles.css:22-78 (theme-var driven) ==== */
+/* ==== glass composites: theme-var-driven snapshot of styles.css rules (verify when styles change) ==== */
 :root {
   --chat-theme-edge-glow: inset 0 0 var(--nts-panel-glow-size, 24px)
     color-mix(in srgb, var(--nts-panel-glow-color)
@@ -65,7 +66,7 @@ _PREVIEW_COMPOSITES = """\
 """
 
 _PREVIEW_SCAFFOLD = """\
-/* ==== preview scaffold: mirrors the app's composite + element paint paths ==== */
+/* ==== preview scaffold: representative app composite + element paint paths ==== */
 * { box-sizing: border-box; margin: 0; }
 html { font-family: var(--neko-ui-font, system-ui, "Segoe UI", sans-serif); }
 body { min-height: 100vh; }
@@ -194,7 +195,7 @@ _PREVIEW_BODY = """\
         <div class="message-bubble-tool">▍已接入 <b>Liquid Glass · Lens</b> 主题包 · v1.0.0</div>
         <div class="message-bubble-assistant">
           <div class="meta">N.E.K.O</div>
-          折射 0.90 · 雾化 0.24 · 色散 0.65 —— Lens 的「厚玻璃」配方移植完成。
+          镜深、厚度、色散与滤镜均由主题包字段驱动；这里展示的是当前配方的 CSS 材质预览。
           边缘是<b>窄而有方向</b>的反光，中心保持通透；指针移动时高光会跟着你走 ✧
         </div>
         <div class="message-bubble-user">
@@ -208,7 +209,7 @@ _PREVIEW_BODY = """\
         <div class="status">● 连接正常 · 玻璃呼吸中</div>
         <div class="message-bubble-user">
           <div class="meta">你</div>
-          那现在展示的就是完整形态吧？<a href="#">看看参数表</a>
+          这就是当前预览的效果吗？<a href="#">看看参数表</a>
         </div>
       </div>
       <div class="composer"><span class="ph">给 N.E.K.O 说点什么…</span><button class="send" type="button">➤</button></div>
@@ -262,7 +263,10 @@ def build_preview() -> None:
     sys.path.insert(0, str(SRC.parents[2]))
     from services.theme_packages import parse_package  # noqa: PLC0415
 
-    data = (SRC.parent / "liquid-glass-lens.zip").read_bytes()
+    # Never render a stale archive: the preview must reflect the checked-in
+    # manifest and resources even when those files changed without a rebuild.
+    digest = build(_DEFAULT_OUTPUT)
+    data = _DEFAULT_OUTPUT.read_bytes()
     css = parse_package(data).stylesheet(True)
     html = (
         "<!doctype html>\n<html lang=\"zh-CN\" data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n"
@@ -281,6 +285,7 @@ def build_preview() -> None:
     )
     (SRC / "preview.html").write_text(html, encoding="utf-8")
     print(f"preview written: {SRC / 'preview.html'}")
+    print(f"source zip sha256={digest}")
 
 
 def main() -> None:

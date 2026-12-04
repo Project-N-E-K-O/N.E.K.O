@@ -288,6 +288,22 @@ def theme_settings_app(tmp_path, monkeypatch):
     return app, store
 
 
+def _install_visible_test_theme(store: ThemePackageStore) -> str:
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("manifest.json", json.dumps({
+            "format_version": 1, "id": "liquid-glass-test", "name": "Liquid Glass Test",
+            "version": "1.0.0", "author": "", "description": "",
+        }))
+        archive.writestr("theme.json", json.dumps({
+            "vars": {"--nts-accent": "#112233"}, "dark_vars": {},
+        }))
+    package = data.getvalue()
+    digest = hashlib.sha256(package).hexdigest()
+    store.install(package, digest)
+    return digest
+
+
 @pytest.mark.parametrize("use_broadcast_channel", [True, False], ids=["broadcast", "storage"])
 def test_theme_settings_sync_active_state_without_discarding_pending_changes(
     page: Page, context: BrowserContext, theme_settings_app, use_broadcast_channel,
@@ -367,6 +383,172 @@ def test_theme_settings_sync_active_state_without_discarding_pending_changes(
         expect(peer.locator("#theme-effects")).not_to_be_checked()
         expect(peer.locator("#theme-apply")).to_be_disabled()
         peer.close()
+
+
+@pytest.mark.parametrize("use_broadcast_channel", [True, False], ids=["broadcast", "storage"])
+def test_liquid_glass_settings_sync_windows_and_persist(
+    page: Page, context: BrowserContext, theme_settings_app, use_broadcast_channel,
+):
+    app, store = theme_settings_app
+    _install_visible_test_theme(store)
+    if not use_broadcast_channel:
+        context.add_init_script("window.BroadcastChannel = undefined")
+    with _serve_app(app) as origin:
+        page.goto(origin + "/settings/theme-packages")
+        peer = context.new_page()
+        peer.goto(origin + "/settings/theme-packages")
+        toggle = page.locator("#theme-liquid-glass")
+        peer_toggle = peer.locator("#theme-liquid-glass")
+        expect(toggle).to_be_checked()
+        expect(peer_toggle).to_be_checked()
+        try:
+            with page.expect_response(
+                lambda response: response.url.endswith('/api/theme-packages/webgl')
+                and response.request.method == 'PUT',
+            ) as saved:
+                page.locator("#theme-liquid-glass-label").click()
+            assert saved.value.status == 204
+            expect(toggle).not_to_be_checked()
+            expect(peer_toggle).not_to_be_checked()
+            assert page.request.get(origin + "/api/theme-packages/webgl").json() == {
+                "webgl_enabled": False, "webgl_configured": True,
+            }
+            with peer.expect_response(
+                lambda response: response.url.endswith('/api/theme-packages/webgl')
+                and response.request.method == 'PUT',
+            ) as saved:
+                peer.locator("#theme-liquid-glass-label").click()
+            assert saved.value.status == 204
+            expect(toggle).to_be_checked()
+            expect(peer_toggle).to_be_checked()
+            assert page.request.get(origin + "/api/theme-packages/webgl").json() == {
+                "webgl_enabled": True, "webgl_configured": True,
+            }
+            with page.expect_response(
+                lambda response: response.url.endswith('/api/theme-packages/webgl')
+                and response.request.method == 'PUT',
+            ):
+                page.locator("#theme-liquid-glass-label").click()
+            page.reload()
+            expect(toggle).not_to_be_checked()
+        finally:
+            peer.close()
+            page.close()
+
+
+def test_liquid_glass_migrates_existing_local_opt_out(page: Page, context: BrowserContext, theme_settings_app):
+    app, store = theme_settings_app
+    _install_visible_test_theme(store)
+    context.add_init_script("localStorage.setItem('neko.liquidGlass.webgl', '0')")
+    with _serve_app(app) as origin:
+        try:
+            with page.expect_response(
+                lambda response: response.url.endswith('/api/theme-packages/webgl')
+                and response.request.method == 'PUT',
+            ) as saved:
+                page.goto(origin + "/settings/theme-packages")
+            assert saved.value.status == 204
+            expect(page.locator("#theme-liquid-glass")).not_to_be_checked()
+            assert page.request.get(origin + "/api/theme-packages/webgl").json() == {
+                "webgl_enabled": False, "webgl_configured": True,
+            }
+            page.reload()
+            expect(page.locator("#theme-liquid-glass")).not_to_be_checked()
+        finally:
+            page.close()
+
+
+def test_liquid_glass_settings_ignores_get_older_than_sse(page: Page, theme_settings_app):
+    app, store = theme_settings_app
+    _install_visible_test_theme(store)
+    store.set_webgl_enabled(False)
+    page.add_init_script("window.electronShell = {openExternal: async () => {}};")
+    pending_gets = []
+
+    def hold_get(route):
+        if route.request.method == "GET":
+            pending_gets.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/theme-packages/webgl", hold_get)
+    with _serve_app(app) as origin:
+        try:
+            with page.expect_request(
+                lambda request: request.url.endswith('/api/theme-packages/webgl')
+                and request.method == 'GET',
+            ):
+                page.goto(origin + "/settings/theme-packages", wait_until="domcontentloaded")
+            page.wait_for_timeout(100)
+            assert pending_gets
+            page.evaluate("""() => {
+                window.__webglSeen = [];
+                const source = new EventSource('/api/theme-packages/changes');
+                source.addEventListener('webgl', event => {
+                    window.__webglSeen.push(JSON.parse(event.data));
+                    source.close();
+                });
+            }""")
+            page.wait_for_function("window.__webglSeen.length === 1")
+            expect(page.locator("#theme-liquid-glass")).not_to_be_checked()
+            pending_gets[0].fulfill(
+                status=200, content_type="application/json",
+                body='{"webgl_enabled": true, "webgl_configured": true}',
+            )
+            page.wait_for_timeout(100)
+            expect(page.locator("#theme-liquid-glass")).not_to_be_checked()
+        finally:
+            page.close()
+
+
+def test_liquid_glass_sse_syncs_isolated_chat_partitions_and_restart(page: Page, theme_settings_chat_app):
+    app, store = theme_settings_chat_app
+    _install_visible_test_theme(store)
+    listen = """() => {
+        window.__liquidGlassEvents = [];
+        window.__liquidGlassSource = new EventSource('/api/theme-packages/changes');
+        window.__liquidGlassSource.addEventListener('webgl', event => {
+            window.__liquidGlassEvents.push(JSON.parse(event.data));
+        });
+    }"""
+    with _serve_app(app) as origin, ExitStack() as cleanup:
+        cleanup.callback(page.close)
+        page.goto(origin + "/settings/theme-packages")
+        isolated = page.context.browser.new_context()
+        cleanup.callback(isolated.close)
+        chat = isolated.new_page()
+        chat.goto(origin + "/chat_full")
+        chat.evaluate(listen)
+        chat.wait_for_function("window.__liquidGlassEvents.length === 1")
+        assert chat.evaluate("window.__liquidGlassEvents[0]") == {
+            "webgl_enabled": True, "webgl_configured": False,
+        }
+        assert chat.evaluate("localStorage.getItem('neko.liquidGlass.webgl')") is None
+
+        page.locator("#theme-liquid-glass-label").click()
+        chat.wait_for_function(
+            "window.__liquidGlassEvents.at(-1)?.webgl_enabled === false",
+        )
+        assert page.request.get(origin + "/api/theme-packages/webgl").json() == {
+            "webgl_enabled": False, "webgl_configured": True,
+        }
+        # BroadcastChannel/localStorage did not cross into this isolated context.
+        assert chat.evaluate("localStorage.getItem('neko.liquidGlass.webgl')") is None
+        isolated.close()
+
+        restarted = page.context.browser.new_context()
+        cleanup.callback(restarted.close)
+        fresh_chat = restarted.new_page()
+        fresh_chat.goto(origin + "/chat_full")
+        fresh_chat.evaluate(listen)
+        fresh_chat.wait_for_function("window.__liquidGlassEvents.length === 1")
+        assert fresh_chat.evaluate("window.__liquidGlassEvents[0]") == {
+            "webgl_enabled": False, "webgl_configured": True,
+        }
+        page.locator("#theme-liquid-glass-label").click()
+        fresh_chat.wait_for_function(
+            "window.__liquidGlassEvents.at(-1)?.webgl_enabled === true",
+        )
 
 
 @pytest.fixture
