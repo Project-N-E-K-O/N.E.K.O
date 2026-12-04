@@ -588,3 +588,20 @@ test('the description labels alone do not make a cached track a match', async ()
         'new music is asked for');
     h.stage({ kind: 'end', reason: 't' });
 });
+
+test('a network error after the request may have reached the backend keeps the drawing slot', async () => {
+    const IMAGE_ON = { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false } };
+    const h = createHost({ sources: IMAGE_ON });
+    const orig = h.window.nekoTheaterTransport;
+    h.window.nekoTheaterTransport = { requestJson(url, opts) {
+        if (url === '/api/theater-numeric/stage/cg') return Promise.reject(new Error('network'));   // the job may exist
+        return orig.requestJson(url, opts);
+    } };
+    h.stage(snapshot());
+    await settle();
+    h.stage({ kind: 'line', type: 'dialogue', text: '她牵起你的手。' });
+    await settle();
+    assert.equal(h.curtain.state().cgCount, 1);
+    assert.equal(h.curtain.state().cg, null, 'the illustration is given up, the slot is not');
+    h.stage({ kind: 'end', reason: 't' });
+});

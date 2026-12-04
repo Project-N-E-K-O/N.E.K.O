@@ -418,12 +418,21 @@
   // model vn-motion does not write Yui's gesture switches, so a gesture step only counts there
   // when the model has a binding for the action; every other step (expression, tilt, blink,
   // peek, shot, a nested action...) runs on any model.
+  function visibleBinding(id, foreign) {
+    var b = currentBindings()[id];
+    if (!b) return null;
+    if (!foreign) return b;
+    var mapped = b.exp3 ? exp3ToMotion(b.exp3) : null;
+    return mapped && mapped.kind === 'expression' ? b : null;
+  }
   function composeRunnable(action, depth) {
     var d = depth || 0;
     var steps = action.compose || [];
     var X = window.DemoVNExprAdapt;
     var foreign = !!(X && typeof X.active === 'function' && safe(function () { return X.active(); }, false));
-    var bound = !!currentBindings()[action.id];
+    // On a non-Yui model vn-motion writes no Yui gesture switch (Param74...), so a gesture binding
+    // (or an exp3 that maps to a gesture) shows nothing there; only an expression binding does.
+    var bound = !!visibleBinding(action.id, foreign);
     return steps.some(function (s) {
       if (!s) return false;
       if (s.use === 'gesture') return !!s.name && s.name !== 'none' && (!foreign || bound);
@@ -557,9 +566,10 @@
 
   function nowMs() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
 
-  function estimateMs(action, args) {
+  // stage: the stage move that actually runs (the requested action's, also when the pose falls back).
+  function estimateMs(action, args, stage) {
     if (!action) return 0;
-    var st = action.stage || {};
+    var st = stage || action.stage || {};
     var stageDur = st.peek ? 650 : (st.shot ? 450 : (st.exit ? 1050 : 0));
     var dur = (action.duration_ms || 600) * (args && args.speed ? (1 / args.speed) : 1);
     var tail = action.hold === 'none' ? 260 : 0;
@@ -710,7 +720,9 @@
     });
 
     // Record when this action finishes (including the pose-switch fade-out)
-    busyUntil = nowMs() + estimateMs(action, args) + (weight > 0.05 ? CROSS_OUT_MS : 0);
+    // The stage move that ran (stageOps, kept from the requested action) is part of the time: the
+    // fallback's pose only starts after it, and the next action must not cut the exit short.
+    busyUntil = nowMs() + estimateMs(action, args, stageOps) + (weight > 0.05 ? CROSS_OUT_MS : 0);
     report.busyMs = Math.round(busyUntil - nowMs());
     lastReport = report;
     return report;

@@ -140,3 +140,39 @@ test('a model with no layout yet: begin() fails before taking mouse tracking or 
     assert.equal(await h.window.DemoVNMotion.begin(), false);
     assert.deepEqual(h.mouse, [], 'mouse tracking was never switched off');
 });
+
+test('vn-actions on a non-Yui model: a gesture-bound wave is not taken as the fallback; the real vn-motion writes no Yui switch', { timeout: 5000 }, async () => {
+    const h = createHarness();
+    const ctx = h.window;
+    const M = ctx.DemoVNMotion;
+    assert.equal(await M.begin(), true);
+    const used = [];
+    const gesture = M.gesture, expression = M.expression;
+    M.gesture = function (n) { used.push('gesture:' + n); return gesture.apply(M, arguments); };
+    M.expression = function (n, o) { used.push('expr:' + n); return expression.apply(M, arguments); };
+    const libText = read('static/theater/curtain/vn/actions/library.json');
+    ctx.live2dManager.modelName = 'A';
+    ctx.document = { currentScript: { src: 'http://127.0.0.1/static/theater/curtain/vn/vn-actions.js?v=1' } };
+    ctx.CustomEvent = function CustomEvent() {};
+    ctx.unescape = unescape; ctx.encodeURIComponent = encodeURIComponent;
+    ctx.fetch = (url) => Promise.resolve(url.indexOf('library.json') >= 0
+        ? { ok: true, json: async () => JSON.parse(libText) }
+        : (url.indexOf('/bindings/A.json') >= 0 ? { ok: true, json: async () => ({ bindings: { 'gest.wave.right': { gesture: 'heart' } } }) }
+            : { ok: false, json: async () => null }));
+    vm.runInContext(read('static/theater/curtain/vn/vn-actions.js'), ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    const A = ctx.DemoVNActions;
+    try {
+        await A.RELOAD();
+        const rep = await A.play('gest.beckon', { now: true });
+        for (let i = 0; i < 12; i += 1) { h.advance(100); h.frame(); await new Promise((r) => setTimeout(r, 5)); }
+        assert.notEqual(rep.chain[rep.chain.length - 1], 'gest.wave.right', JSON.stringify(rep.chain));
+        assert.ok(!used.includes('gesture:heart'), JSON.stringify(used));
+        assert.ok(used.some((u) => u.startsWith('expr:')), 'the fallback plays a visible expression: ' + JSON.stringify(used));
+        assert.ok(!h.core.writes.includes('Param74'), 'no Yui gesture switch is written on this model');
+    } finally {
+        // Leave no timers behind (a pending gesture / queue would keep the process alive).
+        try { A.stop(); } catch (e) { /* ignore */ }
+        try { M.reset(); } catch (e) { /* ignore */ }
+    }
+});

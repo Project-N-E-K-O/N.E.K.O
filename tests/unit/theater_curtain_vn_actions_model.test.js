@@ -86,13 +86,24 @@ test('on a non-Yui model the fallback chain skips a gesture-only candidate it ca
     assert.ok(!rep2.fellBack || rep2.chain[rep2.chain.length - 1] === 'gest.wave.right', JSON.stringify(rep2.chain));
 });
 
-test("a fallback chosen for its binding plays that binding on a non-Yui model", async () => {
-    const h = await load({ foreign: true, model: 'A', bindingsFor: { A: { 'gest.wave.right': { gesture: 'heart' } } } });
-    await h.api.RELOAD();
-    const rep = await h.api.play('gest.beckon', { now: true });
-    assert.equal(rep.chain[rep.chain.length - 1], 'gest.wave.right', JSON.stringify(rep.chain));
-    assert.equal(rep.usedBinding, 'gesture:heart');
-    assert.ok(h.calls.includes('gesture:heart'));
+test("on a non-Yui model a gesture binding shows nothing: the chain goes on; an expression binding counts", async () => {
+    // vn-motion writes no Yui gesture switch on another model, so gesture:heart would be invisible.
+    const g = await load({ foreign: true, model: 'A', bindingsFor: { A: { 'gest.wave.right': { gesture: 'heart' } } } });
+    await g.api.RELOAD();
+    const rep = await g.api.play('gest.beckon', { now: true });
+    assert.notEqual(rep.chain[rep.chain.length - 1], 'gest.wave.right', JSON.stringify(rep.chain));
+    assert.ok(!g.calls.includes('gesture:heart'), JSON.stringify(g.calls));
+    // An exp3 binding that maps to an expression (by -> laugh) is visible on any model.
+    const e = await load({ foreign: true, model: 'A', bindingsFor: { A: { 'gest.wave.right': { exp3: 'expressions/by.exp3.json' } } } });
+    await e.api.RELOAD();
+    const rep2 = await e.api.play('gest.beckon', { now: true });
+    assert.equal(rep2.chain[rep2.chain.length - 1], 'gest.wave.right', JSON.stringify(rep2.chain));
+    assert.ok(e.calls.includes('expr:laugh'), JSON.stringify(e.calls));
+    // Yui: the gesture binding plays as before.
+    const y = await load({ foreign: false, model: 'A', bindingsFor: { A: { 'gest.beckon': { gesture: 'heart' } } } });
+    await y.api.RELOAD();
+    await y.api.play('gest.beckon', { now: true });
+    assert.ok(y.calls.includes('gesture:heart'));
 });
 
 test('an exit still takes her off stage when its wave falls back on a non-Yui model', async () => {
@@ -109,4 +120,18 @@ test("the requested action's binding is not followed by the fallback's", async (
     const rep = await h.api.play('gest.beckon', { now: true });
     assert.equal(rep.usedBinding, 'gesture:beckon_bound');
     assert.ok(!h.calls.includes('gesture:heart'), JSON.stringify(h.calls));
+});
+
+test('an exit kept from the requested action counts in the busy time', async () => {
+    const h = await load({ foreign: true });
+    const rep = await h.api.play('stage.leave', { now: true });
+    assert.equal(rep.fellBack, true);
+    // exit (1050 ms) + the fallback expression: the next action queues behind both.
+    assert.ok(rep.busyMs >= 1050 + 600, String(rep.busyMs));
+    assert.ok(h.api.remaining() >= 1500);
+    const next = h.api.play('stage.peek_side');   // not now: it must wait
+    await wait(300);
+    assert.ok(!h.calls.includes('peek:left'), 'the exit is not cut short');
+    assert.equal(h.api.queued().length, 1);
+    void next;
 });
