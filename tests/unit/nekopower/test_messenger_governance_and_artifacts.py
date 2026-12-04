@@ -6161,35 +6161,51 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
     from nekopower.host.channel import DialogueTurnResult
     from nekopower.host.channel_adapter import default_group_prefilter
 
-    # (a) CR PRRT_kwDOPD8VW86_v0Rm: malformed non-numeric usage metadata degrades to fallback estimate
-    # instead of raising ValueError and forcing default_group_prefilter to return False.
+    # (a) CR PRRT_kwDOPD8VW86_v0Rm & PRRT_kwDOPD8VW86_wfTu & PRRT_kwDOPD8VW86_wfUJ:
+    # malformed non-numeric usage metadata degrades cleanly to per-side fallback estimates
+    # while preserving any valid side (including measured 0) and exact output token estimation.
+    from utils.tokenize import count_tokens as _count_pf_tokens
+
     class _FakeCM:
         def get_model_api_config(self, tier: str) -> dict[str, Any]:
             assert tier == "recognition"
             return {"model": "test-recog", "api_key": "k-test", "base_url": "http://localhost"}
 
-    class _FakeLLM:
-        async def ainvoke(self, messages: Any) -> Any:
-            return types.SimpleNamespace(
-                content='{"reply": true}',
-                usage_metadata={
-                    "total_tokens": "not-a-number",
-                    "input_tokens": "unknown",
-                    "output_tokens": None,
-                },
-                response_metadata={},
-            )
-
+    pf_reply_content = '{"reply": true}'
+    est_reply_out = max(1, _count_pf_tokens(pf_reply_content))
+    usage_cases: list[tuple[dict[str, Any], str]] = [
+        ({"total_tokens": "not-a-number", "input_tokens": "unknown", "output_tokens": None}, "both_fallback"),
+        ({"input_tokens": "unknown", "output_tokens": 12}, "partial_output"),
+        ({"input_tokens": 42, "output_tokens": 0}, "measured_zero_out"),
+    ]
     monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _FakeCM())
-    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda **kwargs: _FakeLLM())
-    pf_sink: dict[str, Any] = {}
-    pf_ok = await default_group_prefilter(
-        "Xiao8",
-        [{"id": 1, "sender_name": "Alice", "text": "anyone around?"}],
-        usage_sink=pf_sink,
-    )
-    assert pf_ok is True
-    assert pf_sink.get("invoked") is True and int(pf_sink.get("tokens_used") or 0) > 0
+    for meta_payload, mode in usage_cases:
+        pf_sink: dict[str, Any] = {}
+        pre_invoke_box: list[int] = []
+
+        class _FakeLLM:
+            async def ainvoke(self, messages: Any, _sink: dict[str, Any] = pf_sink, _box: list[int] = pre_invoke_box, _meta: dict[str, Any] = meta_payload) -> Any:
+                _box.append(int(_sink.get("tokens_used") or 0))
+                return types.SimpleNamespace(
+                    content=pf_reply_content,
+                    usage_metadata=_meta,
+                    response_metadata={},
+                )
+
+        monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda _cls=_FakeLLM, **kwargs: _cls())
+        pf_ok = await default_group_prefilter(
+            "Xiao8",
+            [{"id": 1, "sender_name": "Alice", "text": "anyone around?"}],
+            usage_sink=pf_sink,
+        )
+        assert pf_ok is True
+        assert pf_sink.get("invoked") is True and len(pre_invoke_box) == 1 and pre_invoke_box[0] > 0
+        if mode == "both_fallback":
+            assert int(pf_sink["tokens_used"]) == pre_invoke_box[0] + est_reply_out
+        elif mode == "partial_output":
+            assert int(pf_sink["tokens_used"]) == pre_invoke_box[0] + 12
+        else:
+            assert int(pf_sink["tokens_used"]) == 42
     monkeypatch.undo()
 
     now = [1_770_600_000.0]
@@ -6221,13 +6237,23 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
         grp_slug = _channel_storage_key("Xiao8", "ext_qq_group", "g1")
         grp2_slug = _channel_storage_key("Xiao8", "ext_qq_group", "g2")
 
-        # (b) CR PRRT_kwDOPD8VW86_v0Rw: recover_pending_inbound protects messages referenced by live
-        # pending dialogue_turn approval cards from 24h TTL sweep while sweeping unprotected stale rows.
+        # (b) CR PRRT_kwDOPD8VW86_v0Rw & PRRT_kwDOPD8VW86_wfT1: recover_pending_inbound protects messages
+        # referenced by live pending approval cards from 24h TTL sweep AND holds them parked without
+        # unapproved re-dispatch (so exhausted shared budget never wipes dispatch_pending=0 before approval),
+        # while sweeping unprotected stale rows and replaying cleanly once approved and budget allows.
         pol_dt = await host.governance.upsert_policy(
             scope_kind="channel",
             scope_value=grp2_slug,
             action_pattern="dialogue_turn",
             mode="require_approval",
+            created_by="desktop_ui",
+        )
+        zero_bud = await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            dimension="tokens",
+            period="daily",
+            limit_value=0.0,
             created_by="desktop_ui",
         )
         m_protected = await _seed_channel_message(
@@ -6263,32 +6289,49 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
             reason="live pending card protects older message",
             ttl_seconds=3600.0,
         )
-        orig_sched = host.channel_adapter._schedule_batch_dispatch
-        recovered_ids: list[int] = []
-        host.channel_adapter._schedule_batch_dispatch = lambda _slug, item: recovered_ids.append(  # type: ignore[method-assign]
-            int(item["id"])
-        )
+        prot_turns: list[str] = []
+        orig_run_b = host.channels.run_dialogue_turn
+
+        async def _prot_turn(**kwargs: Any) -> DialogueTurnResult:
+            prot_turns.append(str(kwargs.get("session_key") or ""))
+            return DialogueTurnResult(ok=True, fallback=False, text="approved replay ok", tokens_used=10, duration_seconds=0.01)
+
+        host.channels.run_dialogue_turn = _prot_turn  # type: ignore[method-assign]
         try:
-            await host.channel_adapter.recover_pending_inbound()
+            # Recovery while budget is exhausted must NOT sweep OR drop m_protected via budget_exceeded.
+            rec_cnt = await host.channel_adapter.recover_pending_inbound()
+            await host.channel_adapter.drain_pending_dispatches()
+            assert rec_cnt == 0
+            assert prot_turns == []
+            dp_rows = await host.ledger.run(
+                lambda conn: {
+                    int(r["id"]): int(r["dispatch_pending"])
+                    for r in conn.execute(
+                        "SELECT id, dispatch_pending FROM channel_messages WHERE id IN (?, ?)",
+                        (m_protected, m_unprotected),
+                    ).fetchall()
+                }
+            )
+            assert dp_rows[m_protected] == 1
+            assert dp_rows[m_unprotected] == 0
+            # Lifting the budget and approving pend_card MUST now replay m_protected and clear dispatch_pending.
+            await host.governance.delete_budget_rule(zero_bud["id"])
+            zero_bud = None  # type: ignore[assignment]
+            await host.governance.resolve_approval_desktop(pend_card["id"], "once", decided_by="desktop_ui")
+            await host.channel_adapter.drain_pending_dispatches()
+            assert prot_turns == ["g2"]
+            dp_after_appr = await host.ledger.run(
+                lambda conn: int(
+                    conn.execute(
+                        "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_protected,)
+                    ).fetchone()["dispatch_pending"]
+                )
+            )
+            assert dp_after_appr == 0
         finally:
-            host.channel_adapter._schedule_batch_dispatch = orig_sched  # type: ignore[method-assign]
-        assert m_protected in recovered_ids
-        assert m_unprotected not in recovered_ids
-        dp_rows = await host.ledger.run(
-            lambda conn: {
-                int(r["id"]): int(r["dispatch_pending"])
-                for r in conn.execute(
-                    "SELECT id, dispatch_pending FROM channel_messages WHERE id IN (?, ?)",
-                    (m_protected, m_unprotected),
-                ).fetchall()
-            }
-        )
-        assert dp_rows[m_protected] == 1
-        assert dp_rows[m_unprotected] == 0
-        await host.governance.resolve_approval_desktop(pend_card["id"], "deny", decided_by="desktop_ui")
-        await host.ledger.run(
-            lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 0 WHERE id = ?", (m_protected,))
-        )
+            host.channels.run_dialogue_turn = orig_run_b  # type: ignore[method-assign]
+            if zero_bud is not None:
+                await host.governance.delete_budget_rule(zero_bud["id"])
 
         # (c) CR PRRT_kwDOPD8VW86_v0R7: approved group_prefilter returning False still clears
         # dispatch_pending=0 in the shielded settlement task if caller cancels mid-settlement.
@@ -6396,6 +6439,22 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
         )
         assert pf_dp_after == 0
         assert m_pf_silent not in host.channel_adapter._pending_mark_dispatched_ids
+        # Verify exact prefilter usage settlement (tokens & duration) committed once with zero duplication.
+        pf_usage_rows = await host.ledger.run(
+            lambda conn: {
+                str(r["dimension"]): (int(r["cnt"]), float(r["total"]))
+                for r in conn.execute(
+                    "SELECT dimension, COUNT(*) AS cnt, COALESCE(SUM(amount), 0.0) AS total "
+                    "FROM budget_usage_ledger WHERE scope_key = ? AND reference_id = 'group_prefilter' "
+                    "GROUP BY dimension",
+                    (grp_slug,),
+                ).fetchall()
+            }
+        )
+        assert pf_usage_rows.get("tokens") is not None
+        assert pf_usage_rows["tokens"][0] == 1 and pf_usage_rows["tokens"][1] == pytest.approx(18.0)
+        assert pf_usage_rows.get("duration") is not None
+        assert pf_usage_rows["duration"][0] == 1 and pf_usage_rows["duration"][1] == pytest.approx(0.02)
 
         # (d) CR PRRT_kwDOPD8VW86_v0SG: successful turn registers consumed piggybacked system notices
         # in _pending_mark_dispatched_ids BEFORE awaiting shielded settlement so shutdown flushes them.
@@ -6427,8 +6486,9 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
 
         async def _ok_turn_with_prompt(**kwargs: Any) -> DialogueTurnResult:
             builder = kwargs.get("prompt_builder")
-            if callable(builder):
-                await builder("sess_notice_cancel", False)
+            assert callable(builder)
+            built_prompt = await builder("sess_notice_cancel", False)
+            assert "[notice] approved" in str(built_prompt)
             return DialogueTurnResult(
                 ok=True, fallback=False, text="done", session_id="sess_notice_cancel", tokens_used=20, duration_seconds=0.05
             )
@@ -6646,8 +6706,208 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                 await host.channel_adapter.drain_pending_dispatches()
                 assert unwind_runs == 2
                 assert inf_turn_calls == 2
+                unwind_dp = await host.ledger.run(
+                    lambda conn: int(
+                        conn.execute(
+                            "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_unwind,)
+                        ).fetchone()["dispatch_pending"]
+                    )
+                )
+                assert unwind_dp == 0
             finally:
+                unwind_release.set()
+                await asyncio.wait_for(host.channel_adapter.drain_pending_dispatches(), timeout=5.0)
                 host.channel_adapter.process_batch = orig_proc  # type: ignore[method-assign]
+
+            # (f) CR PRRT_kwDOPD8VW86_wfUA: OperationalError in _still_pending_rows on a recursive
+            # session_busy retry restores the unused consumed dialogue_turn approval grant.
+            m_rec_err = await _seed_channel_message(
+                host,
+                channel_slug=grp2_slug,
+                external_chat_id="g2",
+                sender_id="alice",
+                text="recursive still_pending error restore",
+                created_at=now[0] + 3.0,
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 1, "
+                    "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                    (m_rec_err,),
+                )
+            )
+            rec_card = await host.governance.create_approval(
+                kind="action",
+                lanlan_name="Xiao8",
+                requester_channel_slug=grp2_slug,
+                action_kind="dialogue_turn",
+                target_scope=grp2_slug,
+                payload={"tool": "dialogue_turn", "args_hash": "h_rec_err", "waiting_msg_ids": [m_rec_err]},
+                reason="recursive entry error restore test",
+            )
+            host.governance._on_requester_wake = None
+            try:
+                await host.governance.resolve_approval_desktop(rec_card["id"], "once", decided_by="desktop_ui")
+            finally:
+                host.governance._on_requester_wake = orig_wake
+
+            busy_then_ok = [True]
+            fail_still_pending = [False]
+            rec_turn_runs = [0]
+            orig_lr_rec = host.ledger.run
+
+            async def _turn_busy_once(**kwargs: Any) -> DialogueTurnResult:
+                if busy_then_ok[0]:
+                    busy_then_ok[0] = False
+                    fail_still_pending[0] = True
+                    return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
+                rec_turn_runs[0] += 1
+                return DialogueTurnResult(ok=True, fallback=False, text="recovered after error", tokens_used=12, duration_seconds=0.01)
+
+            async def _fail_still_pending_once(fn: Any) -> Any:
+                if getattr(fn, "__name__", "") == "_still_pending_rows" and fail_still_pending[0]:
+                    fail_still_pending[0] = False
+                    raise sqlite3.OperationalError("database is locked on retry entry")
+                return await orig_lr_rec(fn)
+
+            rec_batch = [
+                {
+                    "id": m_rec_err,
+                    "event_id": f"M{m_rec_err}",
+                    "plugin_id": "qq-bridge",
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "g2",
+                    "channel_slug": grp2_slug,
+                    "channel_kind": "ext_qq_group",
+                    "session_key": "g2",
+                    "lanlan_name": "Xiao8",
+                    "sender_id": "alice",
+                    "sender_name": "Alice",
+                    "text": "recursive still_pending error restore",
+                    "mentioned": True,
+                    "approved_dialogue_card_id": rec_card["id"],
+                }
+            ]
+            host.channels.run_dialogue_turn = _turn_busy_once  # type: ignore[method-assign]
+            host.ledger.run = _fail_still_pending_once  # type: ignore[method-assign]
+            try:
+                with pytest.raises(sqlite3.OperationalError, match="retry entry"):
+                    await host.channel_adapter.process_batch(rec_batch)
+            finally:
+                host.ledger.run = orig_lr_rec  # type: ignore[method-assign]
+            while host.governance._bg_tasks:
+                await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+            eff_restored = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (rec_card["id"],)
+                ).fetchone()
+            )
+            assert eff_restored is not None and str(eff_restored["effect_kind"]) == "action"
+            rec_ok = await host.channel_adapter.process_batch(rec_batch)
+            assert rec_ok is not None and rec_ok.ok is True and rec_turn_runs[0] == 1
+
+            # (g) CR PRRT_kwDOPD8VW86_wfT8: deferred approved replay captured before prefilter_passed=1
+            # preserves prefilter_passed when unwinding awaiting_approval for Q2 and never re-runs prefilter.
+            pol_pf_g1 = await host.governance.upsert_policy(
+                scope_kind="channel",
+                scope_value=grp_slug,
+                action_pattern="*",
+                mode="require_approval",
+                created_by="desktop_ui",
+            )
+            m_pf_def = await _seed_channel_message(
+                host,
+                channel_slug=grp_slug,
+                external_chat_id="g1",
+                sender_id="alice",
+                text="unmentioned prefilter deferred race",
+                created_at=now[0] + 4.0,
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 0, prefilter_passed = 0, "
+                    "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                    (m_pf_def,),
+                )
+            )
+            pf_q1 = await host.governance.create_approval(
+                kind="action",
+                lanlan_name="Xiao8",
+                requester_channel_slug=grp_slug,
+                action_kind="group_prefilter",
+                target_scope=grp_slug,
+                payload={"tool": "group_prefilter", "args_hash": "h_pf_def", "waiting_msg_ids": [m_pf_def]},
+                reason="prefilter deferred stale flag test",
+            )
+            host.governance._on_requester_wake = None
+            try:
+                pf_q1_appr = await host.governance.resolve_approval_desktop(
+                    pf_q1["id"], "once", decided_by="desktop_ui"
+                )
+            finally:
+                host.governance._on_requester_wake = orig_wake
+            assert pf_q1_appr is not None
+
+            pf_def_calls = [0]
+            pf_entered_ev = asyncio.Event()
+            pf_release_ev = asyncio.Event()
+
+            async def _gated_pass_pf(lanlan_name: str, batch: Any, **kwargs: Any) -> bool:
+                pf_def_calls[0] += 1
+                sink = kwargs.get("usage_sink")
+                if isinstance(sink, dict):
+                    sink["invoked"] = True
+                    sink["tokens_used"] = 10
+                    sink["duration_seconds"] = 0.01
+                pf_entered_ev.set()
+                await pf_release_ev.wait()
+                return True
+
+            host.channel_adapter._prefilter_fn = _gated_pass_pf
+            try:
+                host.channel_adapter._schedule_batch_dispatch(
+                    grp_slug,
+                    {
+                        "id": m_pf_def,
+                        "event_id": f"M{m_pf_def}",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g1",
+                        "channel_slug": grp_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g1",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "unmentioned prefilter deferred race",
+                        "mentioned": False,
+                        "prefilter_passed": False,
+                        "approved_dialogue_card_id": pf_q1["id"],
+                    },
+                )
+                await asyncio.wait_for(pf_entered_ev.wait(), timeout=5.0)
+                # Simulate late Q1 wake while prefilter is STILL running (prefilter_passed=0 in DB!).
+                await host.channel_adapter.wake_after_approval(pf_q1_appr)
+                assert m_pf_def in host.channel_adapter._deferred_approved_replays
+                assert host.channel_adapter._deferred_approved_replays[m_pf_def]["prefilter_passed"] is False
+                pf_release_ev.set()
+                await host.channel_adapter.drain_pending_dispatches()
+                # Prefilter MUST have run only ONCE, and Q2 (dialogue_turn) must still be pending!
+                assert pf_def_calls[0] == 1
+                q2_cards = [
+                    c
+                    for c in await host.governance.list_approvals(status="pending")
+                    if c["action_kind"] == "dialogue_turn"
+                    and m_pf_def in list((c.get("payload") or {}).get("waiting_msg_ids") or [])
+                ]
+                assert len(q2_cards) == 1
+            finally:
+                pf_release_ev.set()
+                await asyncio.wait_for(host.channel_adapter.drain_pending_dispatches(), timeout=5.0)
+                host.channel_adapter._prefilter_fn = orig_pf_fn
+                await host.governance.delete_policy(pol_pf_g1["id"])
         finally:
             host.channels.run_dialogue_turn = orig_run_turn  # type: ignore[method-assign]
             await host.governance.delete_policy(pol_dt2["id"])

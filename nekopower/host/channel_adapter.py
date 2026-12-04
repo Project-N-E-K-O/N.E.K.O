@@ -614,29 +614,33 @@ async def default_group_prefilter(
         if not isinstance(usage_meta, dict):
             resp_meta = getattr(response, "response_metadata", None)
             usage_meta = resp_meta.get("token_usage") if isinstance(resp_meta, dict) else None
-        def _safe_nonneg_int(raw: Any) -> int:
+        def _parse_nonneg_int(raw: Any) -> int | None:
             if isinstance(raw, bool) or raw is None:
-                return 0
+                return None
             try:
                 val = int(raw)
             except (TypeError, ValueError, OverflowError):
-                return 0
-            return val if val > 0 else 0
+                return None
+            return val if val >= 0 else None
 
+        est_output_tokens = max(1, count_tokens(content))
         if isinstance(usage_meta, dict):
-            tot = _safe_nonneg_int(usage_meta.get("total_tokens"))
-            if tot > 0:
+            tot = _parse_nonneg_int(usage_meta.get("total_tokens"))
+            if tot is not None and tot > 0:
                 measured_tokens = tot
             else:
-                in_u = _safe_nonneg_int(usage_meta.get("input_tokens")) or _safe_nonneg_int(
-                    usage_meta.get("prompt_tokens")
-                )
-                out_u = _safe_nonneg_int(usage_meta.get("output_tokens")) or _safe_nonneg_int(
-                    usage_meta.get("completion_tokens")
-                )
-                measured_tokens = in_u + out_u
+                in_u = _parse_nonneg_int(usage_meta.get("input_tokens"))
+                if in_u is None:
+                    in_u = _parse_nonneg_int(usage_meta.get("prompt_tokens"))
+                out_u = _parse_nonneg_int(usage_meta.get("output_tokens"))
+                if out_u is None:
+                    out_u = _parse_nonneg_int(usage_meta.get("completion_tokens"))
+                if in_u is not None or out_u is not None:
+                    measured_tokens = (in_u if in_u is not None else est_input_tokens) + (
+                        out_u if out_u is not None else est_output_tokens
+                    )
         if measured_tokens <= 0:
-            measured_tokens = est_input_tokens + max(1, count_tokens(content))
+            measured_tokens = est_input_tokens + est_output_tokens
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
         parsed = json.loads(content)
@@ -773,7 +777,7 @@ class ExternalChannelAdapter:
 
         def load_pending(
             conn: sqlite3.Connection,
-        ) -> tuple[list[dict[str, Any]], dict[int, str], dict[int, list[str]]]:
+        ) -> tuple[list[dict[str, Any]], dict[int, str], set[int], dict[int, list[str]]]:
             # Reconstruct active dialogue_turn / group_prefilter approval card boundaries from
             # owner_effects BEFORE running the inbound TTL sweep so approved batches waiting
             # for multi-day (e.g. weekly) budget recovery are never dropped by the 24h TTL.
@@ -907,9 +911,9 @@ class ExternalChannelAdapter:
                 for mid, qid in wake_qids.items():
                     if qid in qid_to_origins:
                         wake_origin_actors[mid] = qid_to_origins[qid]
-            return row_dicts, msg_to_card, wake_origin_actors
+            return row_dicts, msg_to_card, pending_card_ids, wake_origin_actors
 
-        rows, msg_to_card, wake_origin_actors = await self._ledger.run(load_pending)
+        rows, msg_to_card, pending_card_ids, wake_origin_actors = await self._ledger.run(load_pending)
         if self._closed:
             return 0
         self._recovery_completed = True
@@ -918,6 +922,12 @@ class ExternalChannelAdapter:
         recovered = 0
         for r in rows:
             msg_id = int(r["id"])
+            is_system_wake = str(r.get("direction") or "") == "system"
+            if not is_system_wake and msg_id in pending_card_ids and msg_id not in msg_to_card:
+                # Message is already parked under a live pending approval card; keep dispatch_pending=1
+                # without re-running unapproved admission (which could drop it on budget_exceeded)
+                # until wake_after_approval() replays it upon approval or deny/expiry clears it.
+                continue
             with self._scheduled_ids_lock:
                 if msg_id in self._scheduled_msg_ids:
                     continue
@@ -925,7 +935,6 @@ class ExternalChannelAdapter:
             lanlan_name = str(r.get("lanlan_name") or "").strip()
             if not lanlan_name:
                 continue
-            is_system_wake = str(r.get("direction") or "") == "system"
             raw_sender = str(r["sender_id"])
             synthetic_sender = is_system_wake and (chat_type != "dm" or not raw_sender)
             platform = str(r["platform"])
@@ -2336,6 +2345,8 @@ class ExternalChannelAdapter:
                                 if isinstance(raw_id, int):
                                     deferred_item = self._deferred_approved_replays.pop(raw_id, None)
                                     if deferred_item is not None and not self._closed:
+                                        if it.get("prefilter_passed") and not deferred_item.get("prefilter_passed"):
+                                            deferred_item["prefilter_passed"] = True
                                         requeue_after_finally.append(deferred_item)
                             continue
                         if fail_reason == "plugin_binding_disabled":
@@ -3387,52 +3398,10 @@ class ExternalChannelAdapter:
         """Process one debounced batch of inbound messages for a single external channel."""
         from utils.tokenize import count_tokens, truncate_to_tokens
 
-        if not batch or self._closed:
+        if not batch:
             return None
-        # Filter out any system wake or approved-replay rows already claimed and cleared by an earlier turn.
-        pending_check_ids = [
-            int(it["id"])
-            for it in batch
-            if isinstance(it.get("id"), int)
-            and (it.get("is_system_wake") or it.get("approved_dialogue_card_id"))
-        ]
-        if pending_check_ids:
-            def _still_pending_rows(conn: sqlite3.Connection) -> set[int]:
-                placeholders = ",".join("?" for _ in pending_check_ids)
-                rows = conn.execute(
-                    f"SELECT id FROM channel_messages WHERE id IN ({placeholders}) AND dispatch_pending = 1",
-                    tuple(pending_check_ids),
-                ).fetchall()
-                return {int(r["id"]) for r in rows}
-
-            still_pending_ids = await self._ledger.run(_still_pending_rows)
-            filtered_batch = [
-                it
-                for it in batch
-                if not (
-                    isinstance(it.get("id"), int)
-                    and (it.get("is_system_wake") or it.get("approved_dialogue_card_id"))
-                    and int(it["id"]) not in still_pending_ids
-                )
-            ]
-            if not filtered_batch:
-                return None
-            batch = filtered_batch
         last = batch[-1]
         channel_slug = str(last["channel_slug"])
-        channel_kind = str(last["channel_kind"])
-        session_key = str(last["session_key"])
-        platform = str(last["platform"])
-        chat_type = str(last["chat_type"])
-        external_chat_id = str(last["external_chat_id"])
-        plugin_id = str(last["plugin_id"])
-        lanlan_name = str(last["lanlan_name"])
-        batch_speakers = [
-            str(item["sender_id"])
-            for item in batch
-            if item.get("sender_id") and not item.get("synthetic_sender")
-        ]
-        peer_sender_id = batch_speakers[-1] if batch_speakers else external_chat_id
         consumed_effect_row_id, consumed_appr_id = _consumed_dialogue_effect
         batch_in_ids = [
             int(it["id"])
@@ -3478,7 +3447,64 @@ class ExternalChannelAdapter:
         def _schedule_dialogue_grant_restore(restore_reason: str) -> None:
             _launch_dialogue_grant_restore(restore_reason)
 
+        if self._closed:
+            _schedule_dialogue_grant_restore("host_shutting_down")
+            return None
+
         try:
+            # Filter out any system wake or approved-replay rows already claimed and cleared by an earlier turn,
+            # and refresh persisted prefilter_passed so deferred replays never re-run passed prefilters.
+            pending_check_ids = [
+                int(it["id"])
+                for it in batch
+                if isinstance(it.get("id"), int)
+                and (it.get("is_system_wake") or it.get("approved_dialogue_card_id"))
+            ]
+            if pending_check_ids:
+                def _still_pending_rows(conn: sqlite3.Connection) -> dict[int, bool]:
+                    placeholders = ",".join("?" for _ in pending_check_ids)
+                    rows = conn.execute(
+                        f"SELECT id, prefilter_passed FROM channel_messages "
+                        f"WHERE id IN ({placeholders}) AND dispatch_pending = 1",
+                        tuple(pending_check_ids),
+                    ).fetchall()
+                    return {int(r["id"]): bool(r["prefilter_passed"]) for r in rows}
+
+                still_pending_pf = await self._ledger.run(_still_pending_rows)
+                filtered_batch: list[dict[str, Any]] = []
+                for it in batch:
+                    raw_id = it.get("id")
+                    if isinstance(raw_id, int) and (
+                        it.get("is_system_wake") or it.get("approved_dialogue_card_id")
+                    ):
+                        if raw_id not in still_pending_pf:
+                            continue
+                        if still_pending_pf[raw_id] and not it.get("prefilter_passed"):
+                            it = {**it, "prefilter_passed": True}
+                    filtered_batch.append(it)
+                if not filtered_batch:
+                    return None
+                batch = filtered_batch
+                batch_in_ids = [
+                    int(it["id"])
+                    for it in batch
+                    if isinstance(it.get("id"), int) and not it.get("is_system_wake")
+                ]
+            last = batch[-1]
+            channel_slug = str(last["channel_slug"])
+            channel_kind = str(last["channel_kind"])
+            session_key = str(last["session_key"])
+            platform = str(last["platform"])
+            chat_type = str(last["chat_type"])
+            external_chat_id = str(last["external_chat_id"])
+            plugin_id = str(last["plugin_id"])
+            lanlan_name = str(last["lanlan_name"])
+            batch_speakers = [
+                str(item["sender_id"])
+                for item in batch
+                if item.get("sender_id") and not item.get("synthetic_sender")
+            ]
+            peer_sender_id = batch_speakers[-1] if batch_speakers else external_chat_id
             authorized_now, live_policy_row, auth_unavailable = await self._check_authorization_with_retry(
                 plugin_id=plugin_id,
                 platform=platform,
