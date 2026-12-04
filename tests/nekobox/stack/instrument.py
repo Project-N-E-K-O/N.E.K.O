@@ -641,7 +641,8 @@ class CallTracker:
                     "call_type": info.get("call_type") or "unknown",
                     "model": info.get("model"),
                     "status": record["status"],
-                    "error": bool(record["error"]),
+                    # Failed in transport, or answered 200 with the provider's own error inside the reply.
+                    "error": bool(record["error"]) or bool(isinstance(response, dict) and response.get("error")),
                     "duration_ms": record["duration_ms"],
                     "request_chars": len(json.dumps(request, ensure_ascii=False)),
                     "reply_chars": len(reply_text) if isinstance(reply_text, str) else 0,

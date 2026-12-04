@@ -570,7 +570,7 @@ def build_server() -> Any:
         since: Annotated[str | None, Field(description="Simulated time, ISO, e.g. 2027-03-03T20:00:00")] = None,
         until: Annotated[str | None, Field(description="Simulated time, ISO")] = None,
         model: Annotated[str | None, Field(description="Model name as the stack sent it, e.g. free-model")] = None,
-        only_failed: Annotated[bool, Field(description="Only calls that did not come back 200")] = False,
+        only_failed: Annotated[bool, Field(description="Only calls that failed: not 200, no answer, or an error from the provider inside a 200 reply")] = False,
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=500)] = 50,
     ) -> dict[str, Any]:

@@ -488,6 +488,35 @@ def restore_root(run_dir: Path, root: Path, day: int) -> dict[str, int]:
     return copy_tree(source, root, skip_top_level=frozenset())
 
 
+def retire_days_after(run_dir: Path, day: int, discarded: Path) -> list[int]:
+    """Move the snapshot of every day after ``day`` under ``discarded``. Returns those days.
+
+    A resume goes back to the latest snapshot it can start from. A later
+    one may be there that it cannot start from (taken while the stack was at
+    work, so without a checkpoint). It shows a day the run is about to walk
+    again; left in place it would be read as that day's memory, beside a
+    record that no longer has that day, until the day is finished a second
+    time, and for good if it never is.
+    """
+    base = snapshots_dir(run_dir)
+    retired: list[int] = []
+    if not base.is_dir():
+        return retired
+    for item in sorted(base.iterdir()):
+        if not (item.is_dir() and item.name.startswith("day-")):
+            continue
+        try:
+            number = int(item.name[4:])
+        except ValueError:
+            continue
+        if number <= day:
+            continue
+        discarded.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(item), str(discarded / item.name))
+        retired.append(number)
+    return retired
+
+
 def latest_resumable(run_dir: Path) -> tuple[int, dict[str, Any]] | None:
     """The latest snapshot a run can resume from, with its checkpoint; None when there is none."""
     for day in reversed(list_days(run_dir)):
@@ -514,6 +543,7 @@ __all__ = [
     "read_index",
     "read_meta",
     "restore_root",
+    "retire_days_after",
     "snapshots_dir",
     "stream_offsets",
     "take",

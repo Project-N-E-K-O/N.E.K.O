@@ -74,6 +74,24 @@ def test_a_model_call_is_recorded_with_its_reply_its_call_type_and_its_simulated
     assert index[1]["error"] is True and index[1]["reply_chars"] == 0
 
 
+def test_an_error_the_provider_sends_inside_a_200_reply_is_a_failed_call(tmp_path):
+    # A provider may answer 200 and say what went wrong in the stream itself. Such a call failed,
+    # and whoever asks for the failed calls of a run has to be shown it.
+    record = tmp_path / "run" / "record"
+    record.mkdir(parents=True)
+    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(record), record_prompts=True, boot=1)
+    body = json.dumps({"model": "free-model", "messages": [{"role": "user", "content": "早"}]}).encode()
+    said_no = instrument.reply_from_stream(b'data: {"error": {"message": "upstream failed"}}\n\n')
+    assert said_no == {"text": "", "error": {"message": "upstream failed"}}
+    for reply in ({"text": "早。", "finish_reason": "stop"}, said_no):
+        tracker.end(tracker.begin("POST", CHAT_URL, body), status=200, reply=reply)
+    bodies, index = _recorded(record)
+    assert [row["error"] for row in index] == [False, True] and [row["status"] for row in index] == [200, 200]
+    assert bodies[1]["error"] is None and bodies[1]["response"]["error"] == {"message": "upstream failed"}
+    failed = records.llm_calls(tmp_path / "run", only_failed=True)
+    assert failed["total"] == 1 and failed["calls"][0]["seq"] == index[1]["seq"]
+
+
 def test_call_numbers_go_on_from_one_start_of_the_stack_to_the_next(tmp_path):
     body = json.dumps({"model": "m", "messages": []}).encode()
     first = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True, boot=1)

@@ -721,7 +721,9 @@ class Engine:
             raise EngineError(f"the record of {self.run_dir} is not what the snapshot of day {day} left: {exc}") from exc
         return day, checkpoint
 
-    def _put_back(self, day: int, checkpoint: dict[str, Any]) -> tuple[Any, Path, dict[str, int], dict[str, int] | None]:
+    def _put_back(
+        self, day: int, checkpoint: dict[str, Any]
+    ) -> tuple[Any, dict[str, int], dict[str, int] | None, list[int]]:
         """Put the data root, the record and the stack's logs back to where the checkpoint of ``day`` left them."""
         restored = snapshots.restore_root(self.run_dir, self.layout.root, day)
         discarded = snapshots.new_discard_dir(self.layout.record)
@@ -738,7 +740,10 @@ class Engine:
             cut_logs = snapshots.cut_back_streams(
                 self.layout.root / "logs", checkpoint["log_offsets"], discarded=discarded / "logs"
             )
-        return restored, discarded, cut, cut_logs
+        # A snapshot of a later day (one taken while the stack was at work cannot be resumed from) shows
+        # a day that is about to be walked again. It goes with the rest of what is set aside.
+        retired = snapshots.retire_days_after(self.run_dir, day, discarded / "snapshots")
+        return restored, cut, cut_logs, retired
 
     def _prepare_resume(self) -> None:
         """Put the run back to its latest end-of-day snapshot and take up its state from there."""
@@ -755,7 +760,7 @@ class Engine:
             self._release_ownership()
             raise
         try:
-            restored, discarded, cut, cut_logs = self._put_back(day, checkpoint)
+            restored, cut, cut_logs, retired = self._put_back(day, checkpoint)
         finally:
             # Let go only now, whether it worked or not: the next stack this orchestrator starts asks for it.
             no_stack.release()
@@ -797,7 +802,7 @@ class Engine:
         self._counts["resumes"] += 1
         self._event(
             "run_resumed", from_day=day, checkpoint_sim_time=checkpoint["sim_time"], next_session=self._next_session,
-            restored_files=restored["files"], cut_back=cut, cut_back_logs=cut_logs,
+            restored_files=restored["files"], cut_back=cut, cut_back_logs=cut_logs, retired_snapshots=retired,
             pending_closure=self._pending_closure,
         )
         # The snapshot's own event was written after its checkpoint and went with the cut.

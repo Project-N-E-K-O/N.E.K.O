@@ -659,6 +659,13 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
     # It had been stopped once before and wrote a summary then.
     first.recorder.write_json("summary.json", {"stopped_on_request": True, "counts": {"user:message": 1}})
 
+    # Day 2 had even ended once before, with the stack still at work: a snapshot kept for what it
+    # shows of the day, and not one to resume from.
+    snapshots.take(
+        first.run_dir, first.layout.root, day=2, sim_time="2027-03-03T04:00:00",
+        character_name=first.config.neko.character_name, stack_running=True, quiet=False,
+    )
+    assert snapshots.list_days(first.run_dir) == [1, 2] and snapshots.latest_resumable(first.run_dir)[0] == 1
     # The orchestrator is gone, but the stack it started may still be winding down, and it writes
     # until it is gone. While it is there nothing is put back, and the run is left for a later try.
     old_stack = runctl.hold_stack(first.run_dir)
@@ -694,6 +701,10 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
     # is back in place. A stack that was still coming up when its orchestrator was killed has not
     # asked for the lock yet, and would get it, and write, the moment it were let go.
     assert held_while_put_back == [True]
+    # The snapshot of the day that is walked again went with the rest of what was set aside: left
+    # where it was, it would be read as day 2's memory beside a record that has no day 2 any more.
+    assert snapshots.list_days(first.run_dir) == [1]
+    assert (second.layout.record / "discarded" / "01" / "snapshots" / "day-02" / "meta.json").is_file()
     free = runctl.hold_stack(first.run_dir)
     assert free is not None
     free.release()
@@ -736,6 +747,7 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
     assert entry.fact_id == "improvised-2"
     resumed = [event for event in second.recorder.read_stream("events") if event["event"] == "run_resumed"][0]
     assert resumed["from_day"] == 1 and resumed["cut_back"]["conversation.jsonl"] > 0
+    assert resumed["retired_snapshots"] == [2]
     # The record still says that day 1 ended, and what its snapshot held.
     kept = [event for event in second.recorder.read_stream("events") if event["event"] in ("day_end", "day_snapshot")]
     assert [(event["event"], event["day"]) for event in kept] == [("day_end", 1), ("day_snapshot", 1)]
