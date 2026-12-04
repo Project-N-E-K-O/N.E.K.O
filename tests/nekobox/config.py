@@ -372,6 +372,8 @@ def _tupled(section_cls: type, values: dict[str, Any], name: str) -> dict[str, A
     hints = get_type_hints(section_cls)
     out: dict[str, Any] = {}
     for key, value in values.items():
+        if key.startswith("_"):
+            continue  # a note to the reader, as at the top level of the file
         if key not in hints:
             raise RunConfigError(f"unknown key {key!r} in section {section_cls.__name__}")
         out[key] = _checked(hints[key], value, f"{name}.{key}")

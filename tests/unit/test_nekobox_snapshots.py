@@ -170,7 +170,10 @@ def test_collections_are_found_inside_the_shapes_memory_files_have(tmp_path):
     _write(directory / "cursors.json", {"a": 1})
     _write(directory / "broken.json", b"{not json")
     _write(directory / "notes" / "inner.json", [{"id": "n1", "text": "嵌套目录里的"}])
+    # A copy the product kept of an earlier state is a file of the snapshot, not memory to count.
+    _write(directory / "backups" / "legacy-dedup-20270301" / "persona.json", {"master": {"facts": [{"id": "old", "text": "旧的"}]}})
     index = snapshots.memory_index(directory)
+    assert "backups/legacy-dedup-20270301/persona.json" in index["files"]
     assert set(index["collections"]) == {"pinned_facts/facts", "shared_experiences/experiences", "notes/inner"}
     assert index["collections"]["shared_experiences/experiences"]["exp_1"]["text"] == "一起看了电影"
     assert snapshots.collection_counts(index) == {

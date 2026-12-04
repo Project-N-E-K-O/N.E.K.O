@@ -362,6 +362,13 @@ def test_the_route_and_the_content_region_are_run_configuration():
         parse_run_config({**raw, "proactive": {"max_requests_per_linger": -1}})
     with pytest.raises(RunConfigError, match="wait lists"):
         parse_run_config({**raw, "resilience": {"no_reply_waits": []}})
+    # A section may carry a note for the reader, like the file itself; any other unknown key is a mistake.
+    assert parse_run_config({**raw, "proactive": {"_note": "为什么是这个数", "max_requests_per_linger": 12}}).proactive.max_requests_per_linger == 12
+    with pytest.raises(RunConfigError, match="unknown key 'max_requests'"):
+        parse_run_config({**raw, "proactive": {"max_requests": 12}})
+    # Both shipped configurations cap proactive requests per idle window; a configuration that says nothing has none.
+    assert load_run_config("eighteen_days").proactive.max_requests_per_linger == load_run_config("one_day").proactive.max_requests_per_linger == 12
+    assert parse_run_config(raw).proactive.max_requests_per_linger == 0
     # What a run writes down of its configuration reads back as the same configuration.
     shipped = load_run_config("eighteen_days")
     record = json.loads(json.dumps(shipped.to_record()))

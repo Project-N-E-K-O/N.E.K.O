@@ -39,6 +39,9 @@ SNAPSHOTS_DIR_NAME = "snapshots"
 _SKIPPED_TOP_LEVEL = frozenset({"logs"})
 _SQLITE_SUFFIXES = (".db", ".sqlite3", ".sqlite")
 _SQLITE_SIDE_FILES = ("-wal", "-shm", "-journal")
+#: Directories below a character's memory directory that hold copies the
+#: product keeps of earlier states: they are listed as files, not counted as memory.
+_NOT_LIVE_MEMORY = frozenset({"backups"})
 #: The collections the day-to-day summary names first; any other is reported after them.
 HEADLINE_COLLECTIONS = ("facts", "reflections", "persona")
 
@@ -172,7 +175,7 @@ def memory_index(character_dir: Path) -> dict[str, Any]:
         except OSError:
             continue
         files[relative] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()[:16]}
-        if path.suffix != ".json":
+        if path.suffix != ".json" or relative.split("/", 1)[0] in _NOT_LIVE_MEMORY:
             continue
         try:
             data = json.loads(raw.decode("utf-8"))
