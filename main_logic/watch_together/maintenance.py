@@ -137,6 +137,7 @@ def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None,
             try:
                 source.rmdir()
             except OSError:
+                # Folders kept for the next run remain inside; the run folder stays with them.
                 pass
     return report
 

@@ -816,6 +816,7 @@ class Library:
                 stamps.append(datetime.fromtimestamp(
                     (self.objects / str(timeline.get("sha256"))).stat().st_mtime, timezone.utc))
             except (OSError, ValueError, OverflowError):
+                # No readable timeline object: the version counts as unused since ever.
                 pass
         stamps = [stamp for stamp in stamps if stamp is not None]
         return max(stamps) if stamps else datetime.min.replace(tzinfo=timezone.utc)
