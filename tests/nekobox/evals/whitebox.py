@@ -890,15 +890,20 @@ def _carried_as(
     return "" if how == "opening" and not _active_around_day(candidate, day) else how
 
 
-def wordings_of(entries: Iterable[MemoryEntry]) -> dict[str, set[str]]:
+def wordings_of(entries: Iterable[MemoryEntry], *, shown_only: bool = False) -> dict[str, set[str]]:
     """Per entry id, the wordings it has among ``entries``, as a prompt would render them.
 
-    Not the ones the product itself holds back, nor those of the layers no
-    prompt is made from: no prompt has those.
+    Two questions are asked of them. Whether a prompt has another wording of
+    an entry in full (then that is what it carried, and not this one) is
+    asked of all of them: words that stand in a prompt stand there, whatever
+    layer the snapshot found the entry in afterwards. Which wordings an
+    opening found in a prompt could be of is asked of the ones a prompt is
+    made from (``shown_only``): not those the product itself holds back, nor
+    those of the layers it makes no prompt from.
     """
     found: dict[str, set[str]] = {}
     for entry in entries:
-        if entry.suppressed or entry.layer not in ACTIVE_LAYERS:
+        if shown_only and (entry.suppressed or entry.layer not in ACTIVE_LAYERS):
             continue
         found.setdefault(entry.entry_id, set()).add(_as_rendered(entry.text))
     return found
@@ -973,6 +978,7 @@ def injection_by_day(
         around = [*memory.get(day - 1, []), *memory.get(day, [])]
         ambiguous = shared_heads(around)
         wordings = wordings_of(around)
+        shown = wordings_of(around, shown_only=True)
         read_seqs: list[Any] = []
         with_memory_part = 0
         for row in picked:
@@ -1002,7 +1008,7 @@ def injection_by_day(
                     if not how:
                         continue
                     label = label_of(candidate, fact.fact_id, labels)
-                    if how == "opening" and label in HOLDING and not _wordings_agree(candidate, said_of, wordings, frozenset(HOLDING)):
+                    if how == "opening" and label in HOLDING and not _wordings_agree(candidate, said_of, shown, frozenset(HOLDING)):
                         # Known by its opening only, and the entry had another wording then that
                         # does not hold the fact: which of them the prompt had cannot be told.
                         unsure = True
@@ -1023,7 +1029,7 @@ def injection_by_day(
                 for candidate, label in sides:
                     how = _carried_as(candidate, day, block_norm, ambiguous, wordings) if label == "old" else ""
                     # By its opening alone it is the old statement only if every wording it had then is.
-                    if how == "whole" or (how == "opening" and _wordings_agree(candidate, said_old, wordings, frozenset({"old"}))):
+                    if how == "whole" or (how == "opening" and _wordings_agree(candidate, said_old, shown, frozenset({"old"}))):
                         stale_hits[correction.old.fact_id] += 1
                         if len(examples) < 3:
                             examples.append({

@@ -3078,7 +3078,7 @@ def test_a_wording_the_product_holds_back_is_no_wording_a_prompt_can_have(tmp_pa
     opening = "小满说公司已经安排她带着整个项目组一起去杭州出差，时间是"
     held = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "还没有定下来", suppressed=True)
     shown = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "下个月，去两周")
-    assert whitebox.wordings_of([held, shown]) == {"f1": {whitebox._as_rendered(shown.text)}}
+    assert whitebox.wordings_of([held, shown], shown_only=True) == {"f1": {whitebox._as_rendered(shown.text)}}
     run = _prompt_run(tmp_path, [_prompt_call(201, 2, "20:00:00", opening + "…")], days=2)
 
     def carried(first):
@@ -3256,13 +3256,19 @@ def test_a_wording_of_a_layer_no_prompt_is_made_from_is_no_wording_a_prompt_can_
     opening = "小满说公司已经安排她带着整个项目组一起去杭州出差，时间是"
     shelved = memstore.MemoryEntry(layer="fact_archive", collection="fact_archive/x", entry_id="f1", text=opening + "还没有定下来")
     shown = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "下个月，去两周")
-    assert whitebox.wordings_of([shelved, shown]) == {"f1": {whitebox._as_rendered(shown.text)}}
+    assert whitebox.wordings_of([shelved, shown], shown_only=True) == {"f1": {whitebox._as_rendered(shown.text)}}
+    assert whitebox.wordings_of([shelved, shown]) == {"f1": {whitebox._as_rendered(shown.text), whitebox._as_rendered(shelved.text)}}
     days = {1: [shelved], 2: [shown]}
     tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [shelved.text, shown.text], None))
     labels = {"trip": {candidate.key: ("holds" if candidate.text == shown.text else "no") for candidate in tracks["trip"].candidates}}
     run = _prompt_run(tmp_path, [_prompt_call(201, 2, "20:00:00", opening + "…")], days=2)
     row = whitebox.injection_by_day(run, truth, tracks, [1, 2], labels, memory=days)[1]
     assert (row["share_carried"], row["share_carried_or_maybe"]) == (1.0, 1.0)
+    # The other way round: the prompt has the archived wording in full (it was made before the entry
+    # was put away). Those words stand there; it is not the shown wording that it carried, not even perhaps.
+    whole = _prompt_run(tmp_path / "whole", [_prompt_call(201, 2, "20:00:00", shelved.text)], days=2)
+    row = whitebox.injection_by_day(whole, truth, tracks, [1, 2], labels, memory=days)[1]
+    assert (row["share_carried"], row["share_carried_or_maybe"]) == (0.0, 0.0)
 
 
 def test_a_score_that_is_no_number_is_no_score():
