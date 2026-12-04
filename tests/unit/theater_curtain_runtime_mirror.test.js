@@ -28,3 +28,35 @@ test('the GAL channels are opened by the first stage message, not at page load',
     const emit = runtimeSource.slice(runtimeSource.indexOf('function emitStage(kind, detail) {'));
     assert.match(emit.slice(0, 120), /openStageChannel\(\); openMirrorChannel\(\);/);
 });
+
+const vm = require('node:vm');
+const mirrorSource = fs.readFileSync(path.join(projectRoot, 'static', 'theater', 'curtain', 'mirror.js'), 'utf8');
+
+test('mirror inputs carry the session of the box shown, and the runtime drops other sessions', () => {
+    const sent = [];
+    let chan = null;
+    class Chan { constructor() { chan = this; } postMessage(m) { sent.push(JSON.parse(JSON.stringify(m))); } }
+    const handlers = {};
+    const host = {
+        setViewProps() {}, openWindow() {}, closeWindow() {},
+        setOnTheaterSubmit(fn) { handlers.submit = fn; },
+        setOnTheaterSuggestedInputSelect(fn) { handlers.choice = fn; },
+        setOnTheaterEnd(fn) { handlers.end = fn; },
+    };
+    const window = {
+        __LANLAN_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
+        setInterval: () => 0,
+    };
+    window.window = window;
+    const document = { getElementById: () => ({ style: {} }), body: { classList: { add() {}, remove() {} } },
+        createElement: () => ({}), head: { appendChild() {} } };
+    vm.runInContext(mirrorSource, vm.createContext(Object.assign(window, { document })));
+    chan.onmessage({ data: { t: 'props', sessionId: 'x', props: { theaterPresentation: { active: true } } } });
+    handlers.submit('hello');
+    handlers.choice('go left');
+    assert.deepEqual(sent.filter((m) => m.t === 'submit' || m.t === 'choice').map((m) => m.sessionId), ['x', 'x']);
+    // Runtime side: props carry the session, and inputs of another session are rejected.
+    assert.match(runtimeSource, /postMessage\(\{ t: 'props', props: viewProps, sessionId: state\.sessionId \}\)/);
+    const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage(ev)'));
+    assert.match(handler.slice(0, 1400), /if \(m\.sessionId && state\.sessionId && String\(m\.sessionId\) !== String\(state\.sessionId\)\) return;\s*if \(m\.t === 'submit'/);
+});

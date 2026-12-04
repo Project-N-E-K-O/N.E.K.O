@@ -18,19 +18,21 @@
 
   var chan = null;
   try { chan = new BroadcastChannel('neko-gal-mirror'); } catch (e) { return; }
-  var on = false, lastProps = null, shownAt = 0;
+  var on = false, lastProps = null, shownAt = 0, sessionId = '';
 
   function host() { return global.reactChatWindowHost || null; }
   function overlay() { return document.getElementById('react-chat-window-overlay'); }
   function send(m) { try { chan.postMessage(m); } catch (e) { } }
+  // Inputs carry the session of the box shown here, so only that theater acts on them.
+  function sendInput(m) { m.sessionId = sessionId; send(m); }
 
   function bind(h) {
-    if (h.setOnTheaterSubmit) h.setOnTheaterSubmit(function (text) { send({ t: 'submit', text: String(text || '') }); });
-    if (h.setOnTheaterSuggestedInputSelect) h.setOnTheaterSuggestedInputSelect(function (text) { send({ t: 'choice', text: String(text || '') }); });
+    if (h.setOnTheaterSubmit) h.setOnTheaterSubmit(function (text) { sendInput({ t: 'submit', text: String(text || '') }); });
+    if (h.setOnTheaterSuggestedInputSelect) h.setOnTheaterSuggestedInputSelect(function (text) { sendInput({ t: 'choice', text: String(text || '') }); });
     // "End performance" in the box: confirm here (the chat window is hidden), same path as the ✕.
     if (h.setOnTheaterEnd) h.setOnTheaterEnd(function () {
       var c = global.nekoGalCurtain;
-      if (c && typeof c.requestEnd === 'function') c.requestEnd(); else send({ t: 'end' });
+      if (c && typeof c.requestEnd === 'function') c.requestEnd(); else sendInput({ t: 'end' });
     });
   }
   function show(props) {
@@ -70,6 +72,7 @@
     if (m.t === 'props') {
       var curtain = global.nekoGalCurtain;
       if (curtain && typeof curtain.enabled === 'function' && !curtain.enabled()) return;
+      if (m.sessionId) sessionId = String(m.sessionId);
       if (m.props && m.props.theaterPresentation && m.props.theaterPresentation.active) show(m.props);
       else hide();
     } else if (m.t === 'stop') hide();

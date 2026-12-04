@@ -586,14 +586,18 @@
   }
   // Score of the last pick(): 0.5 means "same kind of place" only, no shared words.
   var lastPickScore = 0;
+  function stripLabels(t) { return String(t || '').replace(/(?:地点|时间|天气|氛围|场景)：/g, ' '); }
   function pick(list, desc, sameClass) {
-    var want = classOf(desc), best = null, score = 0;
+    var want = classOf(desc), best = null, score = 0, core = stripLabels(desc);
     lastPickScore = 0;
     if (sameClass && !want) return null;   // unknown kind of place: keep the previous picture rather than borrow one
     list.forEach(function (x, i) {
       if (sameClass && classOf(x.text) !== want) return;
       var s = 0.5;   // the same kind of place already counts as a match
-      for (var k = 0; k < desc.length - 1; k++) { var bi = desc.substr(k, 2); if (/[^\s：；]{2}/.test(bi) && x.text.indexOf(bi) >= 0) s += 1; }
+      // Scored on the scene values only: the labels describe() adds (地点 / 时间 / 天气 / 氛围 /
+      // 场景) are in every description and would make any track look like a match.
+      var text = stripLabels(x.text);
+      for (var k = 0; k < core.length - 1; k++) { var bi = core.substr(k, 2); if (/[^\s：；]{2}/.test(bi) && text.indexOf(bi) >= 0) s += 1; }
       // Later entries lose a little, relative to the list length, so ties go to the earlier
       // one however long the library grows (a fixed step per entry would eat the 0.5 base).
       s -= (i / list.length) * 0.01;

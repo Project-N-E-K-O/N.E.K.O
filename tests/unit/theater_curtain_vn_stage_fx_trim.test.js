@@ -56,6 +56,7 @@ test('stage fx fetches the catalog with the asset version and applies presets', 
         document: {
             currentScript: { src: 'http://127.0.0.1/static/theater/curtain/vn/vn-stage-fx.js?v=abc123' },
             getElementById: (id) => nodes[id] || null,
+            querySelectorAll: (sel) => (sel === '#neko-gal-curtain .ngc-bg' ? [nodes.bgA, nodes.bgB] : []),
             createElement: () => el(),
             body: { appendChild(n) { if (n.id) nodes[n.id] = n; } },
         },
@@ -65,6 +66,7 @@ test('stage fx fetches the catalog with the asset version and applies presets', 
         fetch(url, opts) { fetches.push({ url, opts }); return Promise.resolve({ ok: true, json: async () => JSON.parse(presetsText) }); },
     });
     nodes['live2d-container'] = el('live2d-container');
+    nodes.bgA = el('bgA'); nodes.bgB = el('bgB');   // the curtain's two backdrop buffers
     vm.runInContext(fxSource, context);
     await window.DemoVNStageFX.ready;
     assert.deepEqual(fetches.map((f) => f.url), ['/static/theater/curtain/vn/presets.json?v=abc123']);
@@ -72,6 +74,8 @@ test('stage fx fetches the catalog with the asset version and applies presets', 
     const fx = window.DemoVNStageFX;
     assert.equal(fx.filter('night', 0), true);
     assert.equal(nodes['live2d-container'].style.filter, 'brightness(0.9) saturate(0.92)');
+    // The background part of the filter reaches both curtain buffers (it survives a crossfade).
+    assert.ok(nodes.bgA.style.filter && nodes.bgA.style.filter === nodes.bgB.style.filter, nodes.bgA.style.filter);
     assert.equal(fx.particles('rain', 'back'), true);
     assert.equal(fx.state().particles, 'rain');
     // Back-layer weather sits above the curtain's opaque backdrop (5) and below her (10).

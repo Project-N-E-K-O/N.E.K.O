@@ -670,7 +670,8 @@
         var key = JSON.stringify(viewProps);
         if (key !== mirrorLast) {
             mirrorLast = key;
-            try { mirrorChan.postMessage({ t: 'props', props: viewProps }); } catch (_) {}
+            // The session travels with the box, and comes back with every input from it.
+            try { mirrorChan.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId }); } catch (_) {}
         }
         if (!mirrorHidden && state.phase !== 'loading') {
             mirrorHidden = true;
@@ -710,8 +711,10 @@
             return;
         }
         if (!state.active) return;
-        if (m.t === 'sync') { mirrorLast = ''; render(); }
-        else if (m.t === 'submit' && m.text) submitFromHost(m.text);
+        if (m.t === 'sync') { mirrorLast = ''; render(); return; }
+        // Inputs name the session whose box they came from; another runtime's are not ours.
+        if (m.sessionId && state.sessionId && String(m.sessionId) !== String(state.sessionId)) return;
+        if (m.t === 'submit' && m.text) submitFromHost(m.text);
         else if (m.t === 'choice' && m.text) submitSuggestedFromHost(m.text);
         else if (m.t === 'end') runtime.requestEnd();
     }

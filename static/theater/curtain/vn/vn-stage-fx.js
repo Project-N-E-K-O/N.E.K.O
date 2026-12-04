@@ -49,7 +49,12 @@
   // to the character turned her grey-purple at night, washed her face out in "sweet", and blurred it
   // in "dream". Now the background gets the full effect and the character only a slight matching tint.
   function bgTargets() {
-    return ['demovn-bg', 'demofx-bg-canvas'].map($).filter(Boolean);
+    var out = ['demovn-bg', 'demofx-bg-canvas'].map($).filter(Boolean);
+    // The curtain's two backdrop buffers (curtain.js): both, so the filter survives a crossfade.
+    try {
+      if (document.querySelectorAll) out = out.concat(Array.prototype.slice.call(document.querySelectorAll('#neko-gal-curtain .ngc-bg')));
+    } catch (e) { /* ignore */ }
+    return out;
   }
   function charTargets() {
     return ['live2d-container'].map($).filter(Boolean);

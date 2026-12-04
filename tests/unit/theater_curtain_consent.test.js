@@ -577,3 +577,14 @@ test('a drawing slot is kept after an unreadable answer, and given back after an
     assert.equal(h.curtain.state().cgCount, 1, 'the refused request gave its slot back');
     h.stage({ kind: 'end', reason: 't' });
 });
+
+test('the description labels alone do not make a cached track a match', async () => {
+    const MUSIC_ON = { ok: true, image: 'off', music: 'plugin', status: { image: { available: false }, music: { available: true } }, effective: { image: false, music: true } };
+    // A warm classroom track; the new scene shares only the labels (地点 / 时间 / 氛围) with it.
+    const h = createHost({ sources: MUSIC_ON, library: [{ text: '地点：教室；时间：下午；氛围：温暖', bgm: { url: '/warm.ogg', mood: '温暖日常' } }] });
+    h.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'a', revision: 1, scene: { summary: '深夜的车站，紧张' } });
+    await settle();
+    assert.ok(h.requests.some((r) => r.method === 'POST' && r.url === '/api/theater-numeric/stage/media' && r.body.want.includes('bgm')),
+        'new music is asked for');
+    h.stage({ kind: 'end', reason: 't' });
+});
