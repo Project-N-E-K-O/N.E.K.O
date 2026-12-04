@@ -125,10 +125,14 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         enable_long_response_summary: bool = False,
         user_language_provider: Optional[Callable[[], Optional[str]]] = None,
         image_choice: Any = None,
+        explicit_cache: bool = True,
+        cache_conversation: bool = True,
     ):
         # Use base_url directly without conversion
         self.base_url = base_url
         self._user_language_provider = user_language_provider
+        self._explicit_cache = bool(explicit_cache)
+        self._cache_conversation = bool(cache_conversation)
         self.api_key = api_key if api_key and api_key != '' else None
         self.model = model
         self.vision_model = vision_model  # Store vision model for temporary switching
@@ -234,6 +238,8 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
             timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=self.provider_type,
+            explicit_cache=self._explicit_cache,
+            cache_conversation=self._cache_conversation,
         )
 
         # ── Tool calling state ────────────────────────────────────────

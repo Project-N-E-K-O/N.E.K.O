@@ -4445,6 +4445,7 @@
             "autoCatTooltip": "일정 시간 활동이 없으면 자동으로 새끼 고양이가 됩니다",
             "gravityCat": "중력 고양이",
             "gravityCatTooltip": "고양이 모드에 들어갈 때 Playground 중력 모드를 사용합니다",
+            "yarnMass": "털실 공 무게",
             "catAudio": "고양이 효과음",
             "catAudioTooltip": "고양이 모드일 때 고양이 울음소리 등 효과음을 재생합니다",
             "proactiveChat": "사전 예방적 채팅",
