@@ -682,6 +682,7 @@ class ChannelService:
         max_requests: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
         max_requests_ceiling: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
         extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
+        inherited_tool_wrapper: Callable[[str, CustomToolHandler], CustomToolHandler] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
         usage_sink: dict[str, Any] | None = None,
     ) -> DialogueTurnResult:
@@ -827,6 +828,7 @@ class ChannelService:
                     policy=policy,
                     language=language,
                     extra_tools=extra_tools,
+                    inherited_tool_wrapper=inherited_tool_wrapper,
                     prompt_builder=prompt_builder,
                     session_rotated=bool(rotate or created),
                     usage_sink=usage_sink,
@@ -851,6 +853,7 @@ class ChannelService:
         policy: MemoryAccessPolicy,
         language: str | None,
         extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
+        inherited_tool_wrapper: Callable[[str, CustomToolHandler], CustomToolHandler] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
         session_rotated: bool = False,
         usage_sink: dict[str, Any] | None = None,
@@ -959,6 +962,11 @@ class ChannelService:
         disabled_tools = sorted(template.withheld() | baseline_withheld | {"report"})
         turn_id = f"dialogue:{session.id}:{uuid.uuid4().hex[:12]}"
         custom_tools = self._build_dialogue_tools(lanlan_name=lanlan_name, language=language, policy=policy)
+        if inherited_tool_wrapper is not None:
+            custom_tools = {
+                t_name: (t_def, inherited_tool_wrapper(t_name, t_handler))
+                for t_name, (t_def, t_handler) in custom_tools.items()
+            }
         if extra_tools:
             for tool_name, tool_entry in extra_tools.items():
                 if tool_name not in custom_tools:

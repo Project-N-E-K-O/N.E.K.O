@@ -28,6 +28,7 @@ import gzip
 import hashlib
 import hmac
 import io
+import json
 import logging
 import os
 import re
@@ -533,7 +534,7 @@ def _build_probe_payload(
     if preview and not text_already_token_fitted:
         preview = truncate_to_tokens(preview, max_tokens)
 
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "artifact_id": artifact.id,
         "filename": artifact.filename,
@@ -546,6 +547,108 @@ def _build_probe_payload(
         "structure": structure,
         "preview": preview,
     }
+
+    def _serialized_tokens(obj: dict[str, Any]) -> int:
+        return int(count_tokens(json.dumps(obj, ensure_ascii=False)))
+
+    if _serialized_tokens(result) <= max_tokens:
+        return result
+
+    # Jointly fit metadata, structural archive entries, and preview inside max_tokens
+    # so the complete serialized JSON response never exceeds SHARED_ARTIFACT_PROBE_MAX_TOKENS.
+    if isinstance(structure, dict) and isinstance(structure.get("entries"), list):
+        all_entries = list(structure["entries"])
+        total_arch_entries = int(structure.get("total_entries", len(all_entries)))
+        is_archive_preview = structure.get("kind") in ("zip", "tar")
+        lo, hi = 0, len(all_entries)
+        best_k = 0
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand_entries = all_entries[:mid]
+            structure["entries"] = cand_entries
+            structure["entries_truncated"] = total_arch_entries > mid
+            result["has_more"] = total_arch_entries > mid
+            if is_archive_preview:
+                result["preview"] = "\n".join(
+                    f"- {item['name']} ({item['size']} B)" for item in cand_entries
+                )
+            if _serialized_tokens(result) <= max_tokens:
+                best_k = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        kept_entries = all_entries[:best_k]
+        structure["entries"] = kept_entries
+        structure["entries_truncated"] = total_arch_entries > best_k
+        result["has_more"] = total_arch_entries > best_k
+        if is_archive_preview:
+            result["preview"] = "\n".join(
+                f"- {item['name']} ({item['size']} B)" for item in kept_entries
+            )
+            if best_k == 0 and all_entries:
+                # Preserve a bounded preview line even when a single entry name exceeded structure budget.
+                first_line = f"- {all_entries[0]['name']} ({all_entries[0]['size']} B)"
+                result["preview"] = truncate_to_tokens(first_line, max(16, max_tokens // 3))
+
+    if _serialized_tokens(result) > max_tokens and result["preview"]:
+        if artifact.mime in _TEXT_MIMES:
+            # Re-fit exact UTF-8 byte prefix so returned_bytes and has_more stay contiguous.
+            orig_chunk = data[safe_offset : safe_offset + returned_bytes]
+            lo_b, hi_b = 0, len(orig_chunk)
+            best_b = 0
+            while lo_b <= hi_b:
+                mid_b = (lo_b + hi_b) // 2
+                # Snap to UTF-8 codepoint boundary so partial multibyte sequences are never emitted.
+                cut = mid_b
+                while cut > 0 and (orig_chunk[cut - 1] & 0xC0) == 0x80:
+                    cut -= 1
+                if cut > 0 and cut == mid_b and mid_b < len(orig_chunk) and (orig_chunk[mid_b] & 0xC0) == 0x80:
+                    cut -= 1
+                    while cut > 0 and (orig_chunk[cut] & 0xC0) == 0x80:
+                        cut -= 1
+                result["preview"] = orig_chunk[:cut].decode("utf-8", errors="replace")
+                result["returned_bytes"] = cut
+                result["has_more"] = (safe_offset + cut) < len(data)
+                if _serialized_tokens(result) <= max_tokens:
+                    best_b = cut
+                    lo_b = mid_b + 1
+                else:
+                    hi_b = mid_b - 1
+            result["preview"] = orig_chunk[:best_b].decode("utf-8", errors="replace")
+            result["returned_bytes"] = best_b
+            result["has_more"] = (safe_offset + best_b) < len(data)
+        else:
+            orig_preview = str(result["preview"])
+            lo_c, hi_c = 0, len(orig_preview)
+            best_c = 0
+            while lo_c <= hi_c:
+                mid_c = (lo_c + hi_c) // 2
+                result["preview"] = orig_preview[:mid_c]
+                if _serialized_tokens(result) <= max_tokens:
+                    best_c = mid_c
+                    lo_c = mid_c + 1
+                else:
+                    hi_c = mid_c - 1
+            result["preview"] = orig_preview[:best_c]
+            if best_c < len(orig_preview):
+                result["has_more"] = True
+
+    if _serialized_tokens(result) > max_tokens and result["filename"]:
+        orig_fn = str(result["filename"])
+        lo_f, hi_f = 0, len(orig_fn)
+        best_f = 0
+        while lo_f <= hi_f:
+            mid_f = (lo_f + hi_f) // 2
+            result["filename"] = (orig_fn[:mid_f] + "…") if mid_f < len(orig_fn) else orig_fn
+            if _serialized_tokens(result) <= max_tokens:
+                best_f = mid_f
+                lo_f = mid_f + 1
+            else:
+                hi_f = mid_f - 1
+        result["filename"] = (orig_fn[:best_f] + "…") if best_f < len(orig_fn) else orig_fn
+        result["has_more"] = True
+
+    return result
 
 
 def _row_to_artifact(row: Any) -> SharedArtifact:

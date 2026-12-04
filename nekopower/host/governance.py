@@ -204,13 +204,30 @@ _EVIDENCE_CONSUMED_SQL = (
 _ACTOR_MIRROR_RULE_ID = "__actor_mirror__"
 
 
+def _canonical_actor_key(raw: Any) -> str:
+    """Normalize an actor key by lowercasing only the platform prefix while preserving ID case."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if ":" in s:
+        plat, rest = s.split(":", 1)
+        plat_clean = plat.strip().lower()
+        rest_clean = rest.strip()
+        return f"{plat_clean}:{rest_clean}" if plat_clean and rest_clean else s
+    return s
+
+
+def _canonical_origin_actors(raw: Any) -> list[str]:
+    """Return a sorted, deduplicated list of canonical originating actor keys."""
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        return sorted({_canonical_actor_key(a) for a in raw if _canonical_actor_key(a)})
+    return []
+
+
 def _approval_dedup_signature(kind: str, payload: dict[str, Any]) -> str:
     """Compute a deterministic canonical signature of an approval payload for pending deduplication."""
     clean = {k: v for k, v in (payload or {}).items() if k != "_desktop_only"}
-    raw_origins = clean.get("origin_actor_keys")
-    norm_origins = sorted(
-        {str(a).strip() for a in (raw_origins if isinstance(raw_origins, list) else []) if str(a).strip()}
-    )
+    norm_origins = _canonical_origin_actors(clean.get("origin_actor_keys"))
     if kind == "action":
         sig_obj: dict[str, Any] = {
             "tool": str(clean.get("tool") or "").strip().lower(),
@@ -329,7 +346,7 @@ def _normalize_budget_fields(
     """Validate and normalize budget rule fields consistently across direct and approval paths."""
     clean_scope_kind = str(scope_kind or "").strip().lower()
     clean_scope_value = str(scope_value or "").strip()
-    clean_actor = str(actor_key or "").strip()
+    clean_actor = _canonical_actor_key(actor_key)
     clean_dim = str(dimension or "").strip().lower()
     clean_period = str(period or "").strip().lower()
     if clean_scope_kind not in POLICY_SCOPE_KINDS:
@@ -1434,25 +1451,29 @@ class GovernanceEngine:
         chat_type: str = "",
     ) -> set[str]:
         """Return the subset of ``actor_keys`` with enabled actor-scoped budget rules on this channel."""
-        clean_actors = sorted({str(a or "").strip().lower() for a in actor_keys if str(a or "").strip()})
+        clean_actors = sorted({_canonical_actor_key(a) for a in actor_keys if _canonical_actor_key(a)})
         if not clean_actors:
             return set()
+        clean_actor_set = set(clean_actors)
+        lowered_actors = sorted({a.lower() for a in clean_actors})
         clean_slug = str(channel_slug or "").strip()
         clean_plat = str(platform or "").strip().lower()
         clean_ct = str(chat_type or "").strip().lower()
 
         def work(conn: sqlite3.Connection) -> set[str]:
-            placeholders = ",".join("?" for _ in clean_actors)
+            placeholders = ",".join("?" for _ in lowered_actors)
             rows = conn.execute(
                 f"SELECT scope_kind, scope_value, actor_key FROM budget_rules "
                 f"WHERE enabled = 1 AND LOWER(actor_key) IN ({placeholders})",
-                tuple(clean_actors),
+                tuple(lowered_actors),
             ).fetchall()
             matched: set[str] = set()
             for r in rows:
                 sk = str(r["scope_kind"] or "").strip().lower()
                 sv = str(r["scope_value"] or "").strip()
-                ak = str(r["actor_key"] or "").strip().lower()
+                ak = _canonical_actor_key(r["actor_key"])
+                if not ak or ak not in clean_actor_set:
+                    continue
                 if (
                     sk == "all"
                     or (sk == "channel" and sv == clean_slug)
@@ -1758,6 +1779,13 @@ class GovernanceEngine:
         if self._pending_budget_settlements and raise_on_error:
             raise sqlite3.OperationalError("pending_budget_settlements_unflushed")
         return total_committed
+
+    def _pending_settlements_present(self) -> bool:
+        """Return True if deferred budget settlements are queued or mid-flush."""
+        return bool(
+            self._pending_budget_settlements
+            or (self._flush_settlements_task is not None and not self._flush_settlements_task.done())
+        )
 
     # ------------------------------------------------------------------
     # Unified numeric limit registry + limit_bonuses
@@ -2129,10 +2157,7 @@ class GovernanceEngine:
 
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
-        if usage_check and (
-            self._pending_budget_settlements
-            or (self._flush_settlements_task is not None and not self._flush_settlements_task.done())
-        ):
+        if usage_check and self._pending_settlements_present():
             await self.flush_pending_budget_settlements(raise_on_error=True)
 
         # 2 & 3. Atomically evaluate policies, check active budgets, reserve usage, and write audit
@@ -2292,6 +2317,89 @@ class GovernanceEngine:
                 ledger_task.add_done_callback(_refund_late_reservation)
             raise
 
+        # Close the event-loop yield window: if a deferred settlement arrived while the
+        # admission transaction ran, flush it and re-verify budgets atomically before allowing.
+        if (
+            usage_check
+            and (res.reserved_usage_ids or res.decision in ("allow", "allow_and_notify"))
+            and self._pending_settlements_present()
+        ):
+            for _ in range(3):
+                if not self._pending_settlements_present():
+                    break
+                try:
+                    await self.flush_pending_budget_settlements(raise_on_error=True)
+                except BaseException:
+                    if res.reserved_usage_ids:
+                        refund_task = self._track_bg_task(
+                            self._release_budget_usage_with_retry(res.reserved_usage_ids)
+                        )
+                        try:
+                            await asyncio.shield(refund_task)
+                        except BaseException:  # noqa: BLE001 - refund stays tracked for aclose()
+                            pass
+                    raise
+                recheck_usage = {dim: 0.0 for dim in usage_check} if res.reserved_usage_ids else usage_check
+
+                def _recheck_eval(conn: sqlite3.Connection) -> EvaluationResult | None:
+                    now_r = self._clock()
+                    hit = self._check_budgets_conn(
+                        conn,
+                        channel_slug=channel_slug,
+                        platform=platform,
+                        chat_type=chat_type,
+                        actor_key=actor_key,
+                        extra_actor_keys=extra_actor_keys,
+                        proposed_usage=recheck_usage,
+                        now=now_r,
+                    )
+                    if hit is None:
+                        return None
+                    if res.reserved_usage_ids:
+                        ph = ",".join("?" for _ in res.reserved_usage_ids)
+                        conn.execute(
+                            f"DELETE FROM budget_usage_ledger WHERE id IN ({ph})",
+                            tuple(res.reserved_usage_ids),
+                        )
+                    conn.execute(
+                        "INSERT INTO governance_audit "
+                        "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                        "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'budget_exceeded', 0, ?, ?)",
+                        (
+                            now_r,
+                            str(channel_slug or ""),
+                            str(trust_tier or "T2"),
+                            clean_action,
+                            str(channel_slug or ""),
+                            str(evidence_ref or ""),
+                            str(evidence_excerpt or "")[:200],
+                            hit.reason,
+                            json.dumps(
+                                {
+                                    "budget_rule_id": hit.budget_rule_id,
+                                    "budget_scope_key": hit.budget_scope_key,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        ),
+                    )
+                    return hit
+
+                try:
+                    post_hit = await self._ledger.run(_recheck_eval)
+                except BaseException:
+                    if res.reserved_usage_ids:
+                        self._track_bg_task(self._release_budget_usage_with_retry(res.reserved_usage_ids))
+                    raise
+                if post_hit is not None:
+                    return post_hit
+            else:
+                if self._pending_settlements_present():
+                    if res.reserved_usage_ids:
+                        self._track_bg_task(self._release_budget_usage_with_retry(res.reserved_usage_ids))
+                    raise sqlite3.OperationalError("pending_budget_settlements_unflushed")
+
         if res.notify:
             try:
                 await _invoke_hook(
@@ -2337,10 +2445,10 @@ class GovernanceEngine:
     ) -> tuple[int, ...]:
         clean_plat = str(platform or "").strip().lower()
         clean_chat = str(chat_type or "").strip().lower()
-        primary_actor = str(actor_key or "").strip()
+        primary_actor = _canonical_actor_key(actor_key)
         mirror_actors = [
             ak
-            for ak in dict.fromkeys(str(a or "").strip() for a in extra_actor_keys)
+            for ak in dict.fromkeys(_canonical_actor_key(a) for a in extra_actor_keys)
             if ak and ak != primary_actor
         ]
         row_ids: list[int] = []
@@ -2406,9 +2514,9 @@ class GovernanceEngine:
         }
         norm_usage = _normalize_proposed_usage(proposed_usage)
         actor_set = {
-            str(a or "").strip()
+            _canonical_actor_key(a)
             for a in (actor_key, *extra_actor_keys)
-            if str(a or "").strip()
+            if _canonical_actor_key(a)
         }
         rules = conn.execute(
             "SELECT id, scope_kind, scope_value, actor_key, dimension, period, limit_value "
@@ -2428,49 +2536,60 @@ class GovernanceEngine:
                 continue
             rule_scope_kind = str(r["scope_kind"])
             rule_scope_value = str(r["scope_value"])
-            rule_actor = str(r["actor_key"] or "")
+            rule_actor = _canonical_actor_key(r["actor_key"])
             if rule_actor and rule_actor not in actor_set:
                 continue
             win_start = _period_window_start(str(r["period"]), now)
             if rule_scope_kind == "all":
                 if rule_actor:
-                    used_row = conn.execute(
-                        "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
-                        "WHERE dimension = ? AND actor_key = ? AND recorded_at >= ?",
-                        (dim, rule_actor, win_start),
-                    ).fetchone()
+                    a_rows = conn.execute(
+                        "SELECT actor_key, amount FROM budget_usage_ledger "
+                        "WHERE dimension = ? AND LOWER(actor_key) = ? AND recorded_at >= ?",
+                        (dim, rule_actor.lower(), win_start),
+                    ).fetchall()
+                    used = sum(
+                        float(ur["amount"])
+                        for ur in a_rows
+                        if _canonical_actor_key(ur["actor_key"]) == rule_actor
+                    )
                 else:
                     used_row = conn.execute(
                         "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
                         "WHERE dimension = ? AND rule_id != ? AND recorded_at >= ?",
                         (dim, _ACTOR_MIRROR_RULE_ID, win_start),
                     ).fetchone()
-                used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
+                    used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
                 budget_scope_key = "global"
                 bonus_scopes: tuple[str, ...] = ("global",)
             elif rule_scope_kind == "channel":
                 if rule_actor:
-                    used_row = conn.execute(
-                        "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
-                        "WHERE dimension = ? AND scope_key = ? AND actor_key = ? AND recorded_at >= ?",
-                        (dim, channel_slug, rule_actor, win_start),
-                    ).fetchone()
+                    a_rows = conn.execute(
+                        "SELECT actor_key, amount FROM budget_usage_ledger "
+                        "WHERE dimension = ? AND scope_key = ? AND LOWER(actor_key) = ? AND recorded_at >= ?",
+                        (dim, channel_slug, rule_actor.lower(), win_start),
+                    ).fetchall()
+                    used = sum(
+                        float(ur["amount"])
+                        for ur in a_rows
+                        if _canonical_actor_key(ur["actor_key"]) == rule_actor
+                    )
                 else:
                     used_row = conn.execute(
                         "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
                         "WHERE dimension = ? AND scope_key = ? AND rule_id != ? AND recorded_at >= ?",
                         (dim, channel_slug, _ACTOR_MIRROR_RULE_ID, win_start),
                     ).fetchone()
-                used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
+                    used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
                 budget_scope_key = channel_slug
                 bonus_scopes = ("global", channel_slug)
             else:
                 if rule_actor:
                     u_rows = conn.execute(
-                        "SELECT scope_key, platform, chat_type, amount FROM budget_usage_ledger "
-                        "WHERE dimension = ? AND actor_key = ? AND recorded_at >= ?",
-                        (dim, rule_actor, win_start),
+                        "SELECT scope_key, platform, chat_type, actor_key, amount FROM budget_usage_ledger "
+                        "WHERE dimension = ? AND LOWER(actor_key) = ? AND recorded_at >= ?",
+                        (dim, rule_actor.lower(), win_start),
                     ).fetchall()
+                    u_rows = [ur for ur in u_rows if _canonical_actor_key(ur["actor_key"]) == rule_actor]
                 else:
                     u_rows = conn.execute(
                         "SELECT scope_key, platform, chat_type, amount FROM budget_usage_ledger "
@@ -2570,6 +2689,7 @@ class GovernanceEngine:
         clean_slug: str,
         clean_action: str,
         clean_hash: str,
+        expected_origin_actors: list[str] | None = None,
     ) -> sqlite3.Row | None:
         rows = conn.execute(
             "SELECT id, approval_id, payload_json FROM owner_effects "
@@ -2588,6 +2708,10 @@ class GovernanceEngine:
                 str(payload.get("tool") or "").strip().lower() == clean_action
                 and str(payload.get("args_hash") or "").strip() == clean_hash
             ):
+                if expected_origin_actors is not None:
+                    grant_origins = _canonical_origin_actors(payload.get("origin_actor_keys"))
+                    if grant_origins != expected_origin_actors:
+                        continue
                 return r
         return None
 
@@ -2597,12 +2721,18 @@ class GovernanceEngine:
         channel_slug: str,
         action_kind: str,
         args_hash: str,
+        actor_key: str = "",
+        extra_actor_keys: Sequence[str] = (),
+        origin_actor_keys: Sequence[str] | None = None,
     ) -> str | None:
-        """Atomically consume one approved single-use ``kind='action'`` grant matching ``(channel, tool, args_hash)``."""
+        """Atomically consume one approved single-use ``kind='action'`` grant matching ``(channel, tool, args_hash, origin_actor_keys)``."""
         approval_id, _budget_hit, _reserved = await self.consume_approved_action_and_reserve_budget(
             channel_slug=channel_slug,
             action_kind=action_kind,
             args_hash=args_hash,
+            actor_key=actor_key,
+            extra_actor_keys=extra_actor_keys,
+            origin_actor_keys=origin_actor_keys,
         )
         return approval_id
 
@@ -2761,7 +2891,7 @@ class GovernanceEngine:
 
         consume_task = self._track_bg_task(self._ledger.run(work))
         try:
-            return await asyncio.shield(consume_task)
+            appr_id, eff_id, budget_hit, reserved_ids = await asyncio.shield(consume_task)
         except asyncio.CancelledError:
             # If cancelled while the SQLite consume+reserve transaction is in flight and it commits,
             # restore the consumed message IDs and refund any reserved budget rows so neither is leaked.
@@ -2785,6 +2915,53 @@ class GovernanceEngine:
 
             consume_task.add_done_callback(_rollback_late_dialogue_consume)
             raise
+        if (
+            usage_check
+            and appr_id is not None
+            and budget_hit is None
+            and self._pending_settlements_present()
+        ):
+            async def _undo_dialogue_admission(reason: str) -> None:
+                if reserved_ids:
+                    await self._release_budget_usage_with_retry(reserved_ids)
+                if eff_id > 0:
+                    await self.restore_approved_dialogue_messages(
+                        effect_row_id=eff_id,
+                        msg_ids=req_ids,
+                        approval_id=appr_id,
+                        channel_slug=clean_slug,
+                        reason=reason,
+                    )
+
+            for _ in range(3):
+                if not self._pending_settlements_present():
+                    break
+                try:
+                    await self.flush_pending_budget_settlements(raise_on_error=True)
+                except BaseException:
+                    await asyncio.shield(self._track_bg_task(_undo_dialogue_admission("flush_failed_during_consume")))
+                    raise
+                recheck_usage = {dim: 0.0 for dim in usage_check} if reserved_ids else usage_check
+                post_hit = await self._ledger.run(
+                    lambda conn: self._check_budgets_conn(
+                        conn,
+                        channel_slug=clean_slug,
+                        platform=platform,
+                        chat_type=chat_type,
+                        actor_key=actor_key,
+                        extra_actor_keys=extra_actor_keys,
+                        proposed_usage=recheck_usage,
+                        now=self._clock(),
+                    )
+                )
+                if post_hit is not None:
+                    await asyncio.shield(self._track_bg_task(_undo_dialogue_admission("budget_exceeded_post_flush")))
+                    return None, 0, post_hit, ()
+            else:
+                if self._pending_settlements_present():
+                    await asyncio.shield(self._track_bg_task(_undo_dialogue_admission("flush_failed_during_consume")))
+                    raise sqlite3.OperationalError("pending_budget_settlements_unflushed")
+        return appr_id, eff_id, budget_hit, reserved_ids
 
     async def restore_approved_dialogue_messages(
         self,
@@ -2886,6 +3063,7 @@ class GovernanceEngine:
         chat_type: str = "group",
         actor_key: str = "",
         extra_actor_keys: Sequence[str] = (),
+        origin_actor_keys: Sequence[str] | None = None,
         trust_tier: str = "T2",
         proposed_usage: dict[str, float] | None = None,
         reference_id: str = "",
@@ -2900,10 +3078,12 @@ class GovernanceEngine:
             return None, None, ()
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
-        if usage_check and (
-            self._pending_budget_settlements
-            or (self._flush_settlements_task is not None and not self._flush_settlements_task.done())
-        ):
+        expected_origins = (
+            _canonical_origin_actors(list(origin_actor_keys))
+            if origin_actor_keys is not None
+            else _canonical_origin_actors([actor_key, *extra_actor_keys])
+        )
+        if usage_check and self._pending_settlements_present():
             await self.flush_pending_budget_settlements(raise_on_error=True)
 
         def work(conn: sqlite3.Connection) -> tuple[str | None, EvaluationResult | None, tuple[int, ...], int]:
@@ -2913,6 +3093,7 @@ class GovernanceEngine:
                 clean_slug=clean_slug,
                 clean_action=clean_action,
                 clean_hash=clean_hash,
+                expected_origin_actors=expected_origins,
             )
             if matched_row is None:
                 return None, None, (), 0
@@ -3038,6 +3219,93 @@ class GovernanceEngine:
 
             consume_task.add_done_callback(_rollback_late_consume)
             raise
+        if (
+            usage_check
+            and approval_id is not None
+            and budget_hit is None
+            and self._pending_settlements_present()
+        ):
+            async def _undo_action_admission(reason: str) -> None:
+                ids = [int(rid) for rid in reserved_ids if isinstance(rid, int) and rid > 0]
+
+                def _comp_work(conn: sqlite3.Connection) -> None:
+                    c_now = self._clock()
+                    if ids:
+                        ph = ",".join("?" for _ in ids)
+                        conn.execute(
+                            f"DELETE FROM budget_usage_ledger WHERE id IN ({ph})",
+                            tuple(ids),
+                        )
+                    if effect_row_id > 0:
+                        conn.execute(
+                            "UPDATE owner_effects SET effect_kind = 'action' "
+                            "WHERE id = ? AND effect_kind = 'action_consumed'",
+                            (effect_row_id,),
+                        )
+                    conn.execute(
+                        "INSERT INTO governance_audit "
+                        "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                        "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                        "VALUES (?, ?, ?, 'approved_action_compensated', ?, ?, ?, 'restored', 1, ?, ?)",
+                        (
+                            c_now,
+                            clean_slug,
+                            str(trust_tier or "T2"),
+                            clean_slug,
+                            str(approval_id or ""),
+                            f"{approval_id or ''}: {clean_action} restored"[:200],
+                            reason,
+                            json.dumps(
+                                {
+                                    "approval_id": approval_id,
+                                    "effect_row_id": effect_row_id,
+                                    "refunded_usage_ids": ids,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        ),
+                    )
+
+                for attempt in range(5):
+                    try:
+                        await self._ledger.run(_comp_work)
+                        return
+                    except sqlite3.OperationalError:
+                        if attempt >= 4:
+                            return
+                        await asyncio.sleep(0.05 * (2 ** attempt))
+
+            for _ in range(3):
+                if not self._pending_settlements_present():
+                    break
+                try:
+                    await self.flush_pending_budget_settlements(raise_on_error=True)
+                except BaseException:
+                    await asyncio.shield(self._track_bg_task(_undo_action_admission("flush_failed_during_consume")))
+                    raise
+                recheck_usage = {dim: 0.0 for dim in usage_check} if reserved_ids else usage_check
+                post_hit = await self._ledger.run(
+                    lambda conn: self._check_budgets_conn(
+                        conn,
+                        channel_slug=clean_slug,
+                        platform=platform,
+                        chat_type=chat_type,
+                        actor_key=actor_key,
+                        extra_actor_keys=extra_actor_keys,
+                        proposed_usage=recheck_usage,
+                        now=self._clock(),
+                    )
+                )
+                if post_hit is not None:
+                    await asyncio.shield(self._track_bg_task(_undo_action_admission("budget_exceeded_post_flush")))
+                    approval_id = None
+                    budget_hit = post_hit
+                    reserved_ids = ()
+                    break
+            else:
+                if self._pending_settlements_present():
+                    await asyncio.shield(self._track_bg_task(_undo_action_admission("flush_failed_during_consume")))
+                    raise sqlite3.OperationalError("pending_budget_settlements_unflushed")
         if budget_hit is not None:
             await self.record_audit(
                 actor_channel_slug=clean_slug,

@@ -42,6 +42,7 @@ import logging
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Sequence
@@ -680,6 +681,7 @@ class ExternalChannelAdapter:
         self._rate_windows: dict[str, deque[float]] = defaultdict(deque)
         self._pairing_fail_windows: dict[str, deque[float]] = defaultdict(deque)
         self._pending_batches: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._scheduled_ids_lock = threading.Lock()
         self._scheduled_msg_ids: set[int] = set()
         self._pending_mark_dispatched_ids: set[int] = set()
         self._channel_runners: dict[str, asyncio.Task[Any]] = {}
@@ -746,12 +748,13 @@ class ExternalChannelAdapter:
             return 0
         now = self._clock()
         ttl_cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
-        # Snapshot live scheduled IDs on the event loop before submitting to the ledger thread
-        # so concurrent _schedule_batch_dispatch / _mark_batch_dispatched mutations never raise
-        # RuntimeError during iteration.
-        scheduled_snapshot = frozenset(
-            int(mid) for mid in self._scheduled_msg_ids if isinstance(mid, int) and mid > 0
-        )
+        # Snapshot live scheduled IDs under _scheduled_ids_lock before submitting to the ledger
+        # thread so concurrent wake_after_approval() ledger-thread reservations and event-loop
+        # mutations never raise RuntimeError during iteration.
+        with self._scheduled_ids_lock:
+            scheduled_snapshot = frozenset(
+                int(mid) for mid in self._scheduled_msg_ids if isinstance(mid, int) and mid > 0
+            )
 
         def load_pending(
             conn: sqlite3.Connection,
@@ -868,8 +871,9 @@ class ExternalChannelAdapter:
         recovered = 0
         for r in rows:
             msg_id = int(r["id"])
-            if msg_id in self._scheduled_msg_ids:
-                continue
+            with self._scheduled_ids_lock:
+                if msg_id in self._scheduled_msg_ids:
+                    continue
             chat_type = str(r.get("chat_type") or "group")
             lanlan_name = str(r.get("lanlan_name") or "").strip()
             if not lanlan_name:
@@ -937,9 +941,10 @@ class ExternalChannelAdapter:
             )
 
         await self._ledger.run(work)
-        for mid in msg_ids:
-            self._pending_mark_dispatched_ids.discard(mid)
-            self._scheduled_msg_ids.discard(mid)
+        with self._scheduled_ids_lock:
+            for mid in msg_ids:
+                self._pending_mark_dispatched_ids.discard(mid)
+                self._scheduled_msg_ids.discard(mid)
 
     async def _run_pending_retry(self, delay: float) -> None:
         failed = False
@@ -1003,7 +1008,8 @@ class ExternalChannelAdapter:
                     )
                     if attempt == 0 and self._retry_base_delay > 0:
                         await asyncio.sleep(min(0.25, self._retry_base_delay))
-        self._scheduled_msg_ids.intersection_update(self._pending_mark_dispatched_ids)
+        with self._scheduled_ids_lock:
+            self._scheduled_msg_ids.intersection_update(self._pending_mark_dispatched_ids)
 
     # ------------------------------------------------------------------
     # Plugin <-> Platform 1:1 bindings
@@ -2042,7 +2048,8 @@ class ExternalChannelAdapter:
     def _schedule_batch_dispatch(self, channel_slug: str, item: dict[str, Any]) -> None:
         raw_id = item.get("id")
         if isinstance(raw_id, int):
-            self._scheduled_msg_ids.add(raw_id)
+            with self._scheduled_ids_lock:
+                self._scheduled_msg_ids.add(raw_id)
         self._pending_batches[channel_slug].append(item)
         self._ensure_channel_runner(channel_slug)
 
@@ -2082,9 +2089,10 @@ class ExternalChannelAdapter:
                 if delay > 0:
                     await asyncio.sleep(delay)
         if marked:
-            for mid in msg_ids:
-                self._pending_mark_dispatched_ids.discard(mid)
-                self._scheduled_msg_ids.discard(mid)
+            with self._scheduled_ids_lock:
+                for mid in msg_ids:
+                    self._pending_mark_dispatched_ids.discard(mid)
+                    self._scheduled_msg_ids.discard(mid)
         else:
             # Keep msg_ids in _scheduled_msg_ids so recover_pending_inbound() never re-runs
             # this already-finished batch, and schedule deferred completion-write retries only.
@@ -2205,10 +2213,11 @@ class ExternalChannelAdapter:
                     )
                     # Preserve dispatch_pending=1 when dispatch/enqueue fails before committing
                     # so transient ledger errors remain recoverable on runtime retry or restart.
-                    for it in batch:
-                        raw_id = it.get("id")
-                        if isinstance(raw_id, int):
-                            self._scheduled_msg_ids.discard(raw_id)
+                    with self._scheduled_ids_lock:
+                        for it in batch:
+                            raw_id = it.get("id")
+                            if isinstance(raw_id, int):
+                                self._scheduled_msg_ids.discard(raw_id)
                     if not self._closed:
                         self._schedule_pending_retry()
                 else:
@@ -2220,19 +2229,21 @@ class ExternalChannelAdapter:
                     if fail_reason == "awaiting_approval":
                         # Hold only regular inbound waiting messages under the pending approval card;
                         # release any system-wake IDs so they are never stranded outside waiting_msg_ids.
-                        for it in batch:
-                            if it.get("is_system_wake"):
-                                raw_id = it.get("id")
-                                if isinstance(raw_id, int):
-                                    self._scheduled_msg_ids.discard(raw_id)
+                        with self._scheduled_ids_lock:
+                            for it in batch:
+                                if it.get("is_system_wake"):
+                                    raw_id = it.get("id")
+                                    if isinstance(raw_id, int):
+                                        self._scheduled_msg_ids.discard(raw_id)
                         continue
                     if fail_reason == "plugin_binding_disabled":
                         # Keep system-wake rows dispatch_pending=1 for recovery when the plugin
                         # binding is re-enabled; release in-memory markers without spinning retries.
-                        for it in batch:
-                            raw_id = it.get("id")
-                            if isinstance(raw_id, int):
-                                self._scheduled_msg_ids.discard(raw_id)
+                        with self._scheduled_ids_lock:
+                            for it in batch:
+                                raw_id = it.get("id")
+                                if isinstance(raw_id, int):
+                                    self._scheduled_msg_ids.discard(raw_id)
                         continue
                     keep_pending = self._closed or (
                         outcome is not None
@@ -2243,10 +2254,11 @@ class ExternalChannelAdapter:
                         )
                     )
                     if keep_pending:
-                        for it in batch:
-                            raw_id = it.get("id")
-                            if isinstance(raw_id, int):
-                                self._scheduled_msg_ids.discard(raw_id)
+                        with self._scheduled_ids_lock:
+                            for it in batch:
+                                raw_id = it.get("id")
+                                if isinstance(raw_id, int):
+                                    self._scheduled_msg_ids.discard(raw_id)
                         if not self._closed and fail_reason != "host_shutting_down":
                             self._schedule_pending_retry()
                     else:
@@ -2455,6 +2467,192 @@ class ExternalChannelAdapter:
             expand_cross_group=bool(expand_cross_group) and actor_scope_global,
         ).normalized()
 
+    def _make_governed_tool_wrapper(
+        self,
+        *,
+        channel_slug: str,
+        lanlan_name: str,
+        platform: str,
+        chat_type: str,
+        peer_sender_id: str,
+        batch_speakers: Sequence[str],
+        trust_tier: str,
+        session_id_getter: Callable[[], str] | None = None,
+        budget_actor_key: str = "",
+        budget_extra_actor_keys: Sequence[str] = (),
+        origin_budget_actors: Sequence[str] = (),
+    ) -> tuple[Callable[[str, CustomToolHandler], CustomToolHandler], list[str]]:
+        """Build the governance/budget wrapper closure shared by external and inherited dialogue tools."""
+        actor_key = (
+            _canonical_account_id(budget_actor_key)
+            if str(budget_actor_key or "").strip()
+            else (_canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else "")
+        )
+        raw_extra_actors = (
+            list(budget_extra_actor_keys)
+            if budget_extra_actor_keys
+            else [_canonical_account_id(f"{platform}:{sid}") for sid in batch_speakers if sid]
+        )
+        extra_actor_keys = tuple(
+            a for a in dict.fromkeys(_canonical_account_id(str(x)) for x in raw_extra_actors if str(x or "").strip())
+            if a and a != actor_key
+        )
+        origin_actor_keys_list = list(
+            dict.fromkeys(
+                _canonical_account_id(str(x))
+                for x in (
+                    origin_budget_actors
+                    if origin_budget_actors
+                    else [_canonical_account_id(f"{platform}:{sid}") for sid in batch_speakers if sid]
+                )
+                if str(x or "").strip()
+            )
+        )
+        origin_actor_keys_list = [a for a in origin_actor_keys_list if a]
+
+        def _wrap_governed_tool(tool_name: str, handler: CustomToolHandler) -> CustomToolHandler:
+            if self._governance is None:
+                return handler
+            governance = self._governance
+
+            async def _governed(args: dict[str, Any]) -> str:
+                eval_res = await governance.evaluate_action(
+                    action_kind=tool_name,
+                    channel_slug=channel_slug,
+                    platform=platform,
+                    chat_type=chat_type,
+                    actor_key=actor_key,
+                    extra_actor_keys=extra_actor_keys,
+                    trust_tier=trust_tier,
+                    proposed_usage={"count": 1.0},
+                    default_decision="allow",
+                    reserve_budget=True,
+                    reference_id=tool_name,
+                )
+                if eval_res.decision == "deny":
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "decision": "deny",
+                            "reason": eval_res.reason,
+                            "policy_id": eval_res.policy_id,
+                        },
+                        ensure_ascii=False,
+                    )
+                if eval_res.decision == "budget_exceeded":
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "decision": "budget_exceeded",
+                            "reason": eval_res.reason,
+                            "budget_rule_id": eval_res.budget_rule_id,
+                            "budget_scope_key": eval_res.budget_scope_key,
+                            "hint": eval_res.hint,
+                        },
+                        ensure_ascii=False,
+                    )
+                reserved_usage_ids = eval_res.reserved_usage_ids
+                if eval_res.decision == "require_approval":
+                    try:
+                        canonical_args = json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str)
+                    except Exception:  # noqa: BLE001
+                        canonical_args = repr(args)
+                    args_hash = hashlib.sha256(canonical_args.encode("utf-8")).hexdigest()[:32]
+                    consumed_id, budget_hit, reserved_usage_ids = (
+                        await governance.consume_approved_action_and_reserve_budget(
+                            channel_slug=channel_slug,
+                            action_kind=tool_name,
+                            args_hash=args_hash,
+                            platform=platform,
+                            chat_type=chat_type,
+                            actor_key=actor_key,
+                            extra_actor_keys=extra_actor_keys,
+                            origin_actor_keys=origin_actor_keys_list,
+                            trust_tier=trust_tier,
+                            proposed_usage={"count": 1.0},
+                            reference_id=tool_name,
+                        )
+                    )
+                    if budget_hit is not None:
+                        return json.dumps(
+                            {
+                                "ok": False,
+                                "decision": "budget_exceeded",
+                                "reason": budget_hit.reason,
+                                "budget_rule_id": budget_hit.budget_rule_id,
+                                "budget_scope_key": budget_hit.budget_scope_key,
+                                "hint": budget_hit.hint,
+                            },
+                            ensure_ascii=False,
+                        )
+                    if consumed_id is None:
+                        args_summary = self._summarize_governed_tool_args(
+                            tool_name, args or {}, args_hash=args_hash, chat_type=chat_type
+                        )
+                        reason_summary = (
+                            f"Policy {eval_res.policy_id or 'governance'} requires approval for "
+                            f"{tool_name} ({args_summary})"
+                            if args_summary
+                            else f"Policy {eval_res.policy_id or 'governance'} requires approval for {tool_name}"
+                        )
+                        tool_appr_payload: dict[str, Any] = {
+                            "tool": tool_name,
+                            "args_hash": args_hash,
+                            "args_summary": args_summary,
+                        }
+                        if origin_actor_keys_list:
+                            tool_appr_payload["origin_actor_keys"] = list(origin_actor_keys_list)
+                        try:
+                            appr = await governance.create_approval(
+                                kind="action",
+                                lanlan_name=lanlan_name,
+                                requester_channel_slug=channel_slug,
+                                requester_session_id=session_id_getter() if session_id_getter is not None else "",
+                                action_kind=tool_name,
+                                target_scope=channel_slug,
+                                payload=tool_appr_payload,
+                                reason=reason_summary,
+                                dedup_pending=True,
+                            )
+                        except ValueError as exc:
+                            return json.dumps(
+                                {
+                                    "ok": False,
+                                    "decision": "deny",
+                                    "reason": str(exc),
+                                    "policy_id": eval_res.policy_id,
+                                },
+                                ensure_ascii=False,
+                            )
+                        return json.dumps(
+                            {
+                                "ok": False,
+                                "decision": "require_approval",
+                                "approval_id": appr["id"],
+                                "policy_id": eval_res.policy_id,
+                            },
+                            ensure_ascii=False,
+                        )
+                try:
+                    return await handler(args)
+                except BaseException:
+                    if reserved_usage_ids:
+                        release_fn = getattr(
+                            governance, "_release_budget_usage_with_retry", governance.release_budget_usage
+                        )
+                        try:
+                            await asyncio.shield(release_fn(reserved_usage_ids))
+                        except BaseException:  # noqa: BLE001
+                            logger.warning(
+                                "[Messenger] failed to refund reserved budget usage for %s",
+                                tool_name,
+                            )
+                    raise
+
+            return _governed
+
+        return _wrap_governed_tool, origin_actor_keys_list
+
     def _build_external_tools(
         self,
         *,
@@ -2622,172 +2820,19 @@ class ExternalChannelAdapter:
                 lines.append(f"- [M{row['id']}] {who}: {snippet}")
             return truncate_to_tokens("\n".join(lines), settings.MESSENGER_SEARCH_MAX_TOKENS)
 
-        actor_key = (
-            _canonical_account_id(budget_actor_key)
-            if str(budget_actor_key or "").strip()
-            else (_canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else "")
+        _wrap_governed_tool, origin_actor_keys_list = self._make_governed_tool_wrapper(
+            channel_slug=channel_slug,
+            lanlan_name=lanlan_name,
+            platform=platform,
+            chat_type=chat_type,
+            peer_sender_id=peer_sender_id,
+            batch_speakers=batch_speakers,
+            trust_tier=trust_tier,
+            session_id_getter=session_id_getter,
+            budget_actor_key=budget_actor_key,
+            budget_extra_actor_keys=budget_extra_actor_keys,
+            origin_budget_actors=origin_budget_actors,
         )
-        raw_extra_actors = (
-            list(budget_extra_actor_keys)
-            if budget_extra_actor_keys
-            else [_canonical_account_id(f"{platform}:{sid}") for sid in batch_speakers if sid]
-        )
-        extra_actor_keys = tuple(
-            a for a in dict.fromkeys(_canonical_account_id(str(x)) for x in raw_extra_actors if str(x or "").strip())
-            if a and a != actor_key
-        )
-        origin_actor_keys_list = list(
-            dict.fromkeys(
-                _canonical_account_id(str(x))
-                for x in (
-                    origin_budget_actors
-                    if origin_budget_actors
-                    else [_canonical_account_id(f"{platform}:{sid}") for sid in batch_speakers if sid]
-                )
-                if str(x or "").strip()
-            )
-        )
-        origin_actor_keys_list = [a for a in origin_actor_keys_list if a]
-
-        def _wrap_governed_tool(tool_name: str, handler: CustomToolHandler) -> CustomToolHandler:
-            if self._governance is None:
-                return handler
-            governance = self._governance
-
-            async def _governed(args: dict[str, Any]) -> str:
-                eval_res = await governance.evaluate_action(
-                    action_kind=tool_name,
-                    channel_slug=channel_slug,
-                    platform=platform,
-                    chat_type=chat_type,
-                    actor_key=actor_key,
-                    extra_actor_keys=extra_actor_keys,
-                    trust_tier=trust_tier,
-                    proposed_usage={"count": 1.0},
-                    default_decision="allow",
-                    reserve_budget=True,
-                    reference_id=tool_name,
-                )
-                if eval_res.decision == "deny":
-                    return json.dumps(
-                        {
-                            "ok": False,
-                            "decision": "deny",
-                            "reason": eval_res.reason,
-                            "policy_id": eval_res.policy_id,
-                        },
-                        ensure_ascii=False,
-                    )
-                if eval_res.decision == "budget_exceeded":
-                    return json.dumps(
-                        {
-                            "ok": False,
-                            "decision": "budget_exceeded",
-                            "reason": eval_res.reason,
-                            "budget_rule_id": eval_res.budget_rule_id,
-                            "budget_scope_key": eval_res.budget_scope_key,
-                            "hint": eval_res.hint,
-                        },
-                        ensure_ascii=False,
-                    )
-                reserved_usage_ids = eval_res.reserved_usage_ids
-                if eval_res.decision == "require_approval":
-                    try:
-                        canonical_args = json.dumps(args or {}, sort_keys=True, ensure_ascii=False, default=str)
-                    except Exception:  # noqa: BLE001
-                        canonical_args = repr(args)
-                    args_hash = hashlib.sha256(canonical_args.encode("utf-8")).hexdigest()[:32]
-                    consumed_id, budget_hit, reserved_usage_ids = (
-                        await governance.consume_approved_action_and_reserve_budget(
-                            channel_slug=channel_slug,
-                            action_kind=tool_name,
-                            args_hash=args_hash,
-                            platform=platform,
-                            chat_type=chat_type,
-                            actor_key=actor_key,
-                            extra_actor_keys=extra_actor_keys,
-                            trust_tier=trust_tier,
-                            proposed_usage={"count": 1.0},
-                            reference_id=tool_name,
-                        )
-                    )
-                    if budget_hit is not None:
-                        return json.dumps(
-                            {
-                                "ok": False,
-                                "decision": "budget_exceeded",
-                                "reason": budget_hit.reason,
-                                "budget_rule_id": budget_hit.budget_rule_id,
-                                "budget_scope_key": budget_hit.budget_scope_key,
-                                "hint": budget_hit.hint,
-                            },
-                            ensure_ascii=False,
-                        )
-                    if consumed_id is None:
-                        args_summary = self._summarize_governed_tool_args(
-                            tool_name, args or {}, args_hash=args_hash, chat_type=chat_type
-                        )
-                        reason_summary = (
-                            f"Policy {eval_res.policy_id or 'governance'} requires approval for "
-                            f"{tool_name} ({args_summary})"
-                            if args_summary
-                            else f"Policy {eval_res.policy_id or 'governance'} requires approval for {tool_name}"
-                        )
-                        tool_appr_payload: dict[str, Any] = {
-                            "tool": tool_name,
-                            "args_hash": args_hash,
-                            "args_summary": args_summary,
-                        }
-                        if origin_actor_keys_list:
-                            tool_appr_payload["origin_actor_keys"] = list(origin_actor_keys_list)
-                        try:
-                            appr = await governance.create_approval(
-                                kind="action",
-                                lanlan_name=lanlan_name,
-                                requester_channel_slug=channel_slug,
-                                requester_session_id=session_id_getter() if session_id_getter is not None else "",
-                                action_kind=tool_name,
-                                target_scope=channel_slug,
-                                payload=tool_appr_payload,
-                                reason=reason_summary,
-                                dedup_pending=True,
-                            )
-                        except ValueError as exc:
-                            return json.dumps(
-                                {
-                                    "ok": False,
-                                    "decision": "deny",
-                                    "reason": str(exc),
-                                    "policy_id": eval_res.policy_id,
-                                },
-                                ensure_ascii=False,
-                            )
-                        return json.dumps(
-                            {
-                                "ok": False,
-                                "decision": "require_approval",
-                                "approval_id": appr["id"],
-                                "policy_id": eval_res.policy_id,
-                            },
-                            ensure_ascii=False,
-                        )
-                try:
-                    return await handler(args)
-                except BaseException:
-                    if reserved_usage_ids:
-                        release_fn = getattr(
-                            governance, "_release_budget_usage_with_retry", governance.release_budget_usage
-                        )
-                        try:
-                            await asyncio.shield(release_fn(reserved_usage_ids))
-                        except BaseException:  # noqa: BLE001
-                            logger.warning(
-                                "[Messenger] failed to refund reserved budget usage for %s",
-                                tool_name,
-                            )
-                    raise
-
-            return _governed
 
         tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] = {
             "note": (_NOTE_TOOL_DEF, _wrap_governed_tool("note", _note)),
@@ -3512,7 +3557,7 @@ class ExternalChannelAdapter:
                                                 "tool": "group_prefilter",
                                                 "args_hash": pf_key_hash,
                                                 "waiting_msg_ids": pf_waiting_ids,
-                                                "args_summary": f"{platform}/{chat_type} prefilter ({len(batch)} msg) [#{pf_key_hash[:6]}]",
+                                                "args_summary": f"{platform}/{chat_type} prefilter ({len(pf_waiting_ids) or len(batch)} msg) [#{pf_key_hash[:6]}]",
                                             },
                                             reason=(
                                                 f"Policy {pf_eval.policy_id or 'governance'} requires approval "
@@ -3569,8 +3614,13 @@ class ExternalChannelAdapter:
                                                     )
                                                     if isinstance(m, int) and m > 0
                                                 }
-                                                cur_p["waiting_msg_ids"] = sorted(
+                                                merged_pf_ids = sorted(
                                                     cur_ids | set(pf_waiting_ids)
+                                                )
+                                                cur_p["waiting_msg_ids"] = merged_pf_ids
+                                                pf_hash_tag = str(cur_p.get("args_hash") or pf_key_hash)[:6]
+                                                cur_p["args_summary"] = (
+                                                    f"{platform}/{chat_type} prefilter ({len(merged_pf_ids)} msg) [#{pf_hash_tag}]"
                                                 )
                                                 cur = conn.execute(
                                                     "UPDATE approval_requests SET payload_json = ? "
@@ -3809,10 +3859,12 @@ class ExternalChannelAdapter:
                 # continuation turn so a single approval wake is never processed twice.
                 # In groups, also avoid piggybacking approval_resolved wakes whose originating
                 # budget actors are not covered by this turn so actor-scoped budgets stay isolated.
+                with self._scheduled_ids_lock:
+                    scheduled_now = frozenset(self._scheduled_msg_ids)
                 candidates = [
                     r
                     for r in rows
-                    if int(r["id"]) not in batch_msg_ids and int(r["id"]) not in self._scheduled_msg_ids
+                    if int(r["id"]) not in batch_msg_ids and int(r["id"]) not in scheduled_now
                 ]
                 if not candidates:
                     return [], False
@@ -3863,9 +3915,11 @@ class ExternalChannelAdapter:
                 )
 
             sys_notices, skipped_other_actor_notices = await self._ledger.run(_fetch_system_notices)
-            # Re-filter against _scheduled_msg_ids on the single-threaded event loop right before
-            # claiming included_notice_ids so recover_pending_inbound() cannot race with piggybacking.
-            sys_notices = [pair for pair in sys_notices if pair[0] not in self._scheduled_msg_ids]
+            # Re-filter against _scheduled_msg_ids under _scheduled_ids_lock right before
+            # claiming included_notice_ids so recover_pending_inbound() / wake_after_approval()
+            # cannot race with piggybacking.
+            with self._scheduled_ids_lock:
+                sys_notices = [pair for pair in sys_notices if pair[0] not in self._scheduled_msg_ids]
 
             # Reserve incoming_section budget first; fit unscheduled governance notices and
             # profile context into the remaining token budget so incoming messages are never clipped.
@@ -3902,8 +3956,9 @@ class ExternalChannelAdapter:
                     prompt_parts.append(notice_section)
                     remaining_budget = max(0, remaining_budget - count_tokens(notice_section) - 4)
             # Claim piggybacked notice IDs immediately so concurrent recovery/wake paths never replay them.
-            for nid in included_notice_ids:
-                self._scheduled_msg_ids.add(nid)
+            with self._scheduled_ids_lock:
+                for nid in included_notice_ids:
+                    self._scheduled_msg_ids.add(nid)
             turn_state["system_notice_ids"] = included_notice_ids
             turn_state["has_unconsumed_notices"] = (
                 len(included_notice_ids) < len(sys_notices) or skipped_other_actor_notices
@@ -3926,6 +3981,7 @@ class ExternalChannelAdapter:
             return "\n\n".join(prompt_parts)
 
         system_context = EXTERNAL_GROUP_SYSTEM_GUIDANCE if chat_type == "group" else EXTERNAL_DM_SYSTEM_GUIDANCE
+        session_id_getter = lambda: str(turn_state.get("session_id") or "")
         extra_tools = self._build_external_tools(
             channel_slug=channel_slug,
             lanlan_name=lanlan_name,
@@ -3937,7 +3993,20 @@ class ExternalChannelAdapter:
             trust_tier=trust_tier,
             policy=policy,
             actor_scope_global=actor_scope_global,
-            session_id_getter=lambda: str(turn_state.get("session_id") or ""),
+            session_id_getter=session_id_getter,
+            budget_actor_key=usage_actor_key,
+            budget_extra_actor_keys=eval_extra_actors,
+            origin_budget_actors=budget_actors,
+        )
+        inherited_tool_wrapper, _ = self._make_governed_tool_wrapper(
+            channel_slug=channel_slug,
+            lanlan_name=lanlan_name,
+            platform=platform,
+            chat_type=chat_type,
+            peer_sender_id=peer_sender_id,
+            batch_speakers=batch_speakers,
+            trust_tier=trust_tier,
+            session_id_getter=session_id_getter,
             budget_actor_key=usage_actor_key,
             budget_extra_actor_keys=eval_extra_actors,
             origin_budget_actors=budget_actors,
@@ -4045,7 +4114,7 @@ class ExternalChannelAdapter:
                                 "tool": "dialogue_turn",
                                 "args_hash": turn_key_hash,
                                 "waiting_msg_ids": waiting_msg_ids,
-                                "args_summary": f"{platform}/{chat_type} turn ({len(batch)} msg) [#{turn_key_hash[:6]}]",
+                                "args_summary": f"{platform}/{chat_type} turn ({len(waiting_msg_ids) or len(batch)} msg) [#{turn_key_hash[:6]}]",
                             },
                             reason=(
                                 f"Policy {turn_eval.policy_id or 'governance'} requires approval "
@@ -4094,7 +4163,12 @@ class ExternalChannelAdapter:
                                     )
                                     if isinstance(m, int) and m > 0
                                 }
-                                pobj["waiting_msg_ids"] = sorted(cur_ids | set(waiting_msg_ids))
+                                merged_turn_ids = sorted(cur_ids | set(waiting_msg_ids))
+                                pobj["waiting_msg_ids"] = merged_turn_ids
+                                turn_hash_tag = str(pobj.get("args_hash") or turn_key_hash)[:6]
+                                pobj["args_summary"] = (
+                                    f"{platform}/{chat_type} turn ({len(merged_turn_ids)} msg) [#{turn_hash_tag}]"
+                                )
                                 cur = conn.execute(
                                     "UPDATE approval_requests SET payload_json = ? "
                                     "WHERE id = ? AND status = 'pending' AND expires_at > ?",
@@ -4197,10 +4271,11 @@ class ExternalChannelAdapter:
         }
         try:
             sig_params = inspect.signature(self._channels.run_dialogue_turn).parameters
-            if "usage_sink" in sig_params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-            ):
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+            if "usage_sink" in sig_params or has_varkw:
                 turn_call_kwargs["usage_sink"] = turn_usage
+            if "inherited_tool_wrapper" in sig_params or has_varkw:
+                turn_call_kwargs["inherited_tool_wrapper"] = inherited_tool_wrapper
         except (TypeError, ValueError):
             pass
 
@@ -4268,8 +4343,9 @@ class ExternalChannelAdapter:
                 await asyncio.shield(settle_task)
         if not result.ok:
             released_notice_ids = list(turn_state.get("system_notice_ids") or ())
-            for nid in released_notice_ids:
-                self._scheduled_msg_ids.discard(nid)
+            with self._scheduled_ids_lock:
+                for nid in released_notice_ids:
+                    self._scheduled_msg_ids.discard(nid)
             logger.warning(
                 "[Messenger] dialogue turn did not succeed for %s (reason=%s, retried=%s)",
                 channel_slug,
@@ -4577,8 +4653,9 @@ class ExternalChannelAdapter:
         outbox_id, deduped, reject_reason, used_unconfigured_dm = await self._ledger.run(insert_outbox)
         if reject_reason:
             return {"queued": False, "reason": reject_reason}
-        for mid in dispatched_ids:
-            self._scheduled_msg_ids.discard(mid)
+        with self._scheduled_ids_lock:
+            for mid in dispatched_ids:
+                self._scheduled_msg_ids.discard(mid)
         if used_unconfigured_dm and self._owner_unbind_epoch.get(dm_epoch_key, 0) != dm_epoch_before:
             def _expire_raced_dm(conn: sqlite3.Connection) -> None:
                 conn.execute(
@@ -5233,8 +5310,9 @@ class ExternalChannelAdapter:
                                 return clearable
 
                             cleared_ids = await self._ledger.run(_clear_denied_waiting)
-                            for mid in cleared_ids:
-                                self._scheduled_msg_ids.discard(mid)
+                            with self._scheduled_ids_lock:
+                                for mid in cleared_ids:
+                                    self._scheduled_msg_ids.discard(mid)
                         return
                     if waiting_ids:
                         def _load_waiting_batch(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -5370,7 +5448,8 @@ class ExternalChannelAdapter:
                     # Reserve msg_id in _scheduled_msg_ids BEFORE returning from the write transaction
                     # so no concurrent regular batch can piggyback this wake before _schedule_batch_dispatch.
                     if not self._closed:
-                        self._scheduled_msg_ids.add(msg_id)
+                        with self._scheduled_ids_lock:
+                            self._scheduled_msg_ids.add(msg_id)
                     return {
                         "id": msg_id,
                         "event_id": f"SYS{msg_id}",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import itertools
 import json
 import sqlite3
 import time
@@ -65,6 +66,9 @@ class _FakeMemoryBridge(MemoryBridge):
         }
 
 
+_SEED_MSG_SEQ = itertools.count(1)
+
+
 async def _seed_channel_message(
     host: NekoPowerHost,
     *,
@@ -81,7 +85,7 @@ async def _seed_channel_message(
     ext_msg_id: str | None = None,
 ) -> int:
     def _insert(conn: Any) -> int:
-        mid_tag = ext_msg_id or f"ext_{created_at}_{sender_id}_{abs(hash(text)) % 100000}"
+        mid_tag = ext_msg_id if ext_msg_id is not None else f"ext_{next(_SEED_MSG_SEQ)}"
         cur = conn.execute(
             "INSERT INTO channel_messages "
             "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, direction, "
@@ -3839,13 +3843,13 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         )
         pf_dur_row = await host.ledger.run(
             lambda conn: conn.execute(
-                "SELECT COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "
                 "WHERE scope_key = ? AND reference_id = 'group_prefilter' AND dimension = 'duration'",
                 (grp_slug,),
             ).fetchone()
         )
         assert float(pf_tok_row["s"]) == 77.0
-        assert float(pf_dur_row["s"]) >= 0.25
+        assert int(pf_dur_row["cnt"]) == 1 and float(pf_dur_row["s"]) == pytest.approx(0.25)
     finally:
         host.channel_adapter._prefilter_fn = orig_pf
         if pf_rule is not None:
@@ -5374,5 +5378,382 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             await host.ledger.run(
                 lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 0 WHERE id = ?", (wx_wake_id,))
             )
+
+        # (r) Codex P2 PRRT_kwDOPD8VW86_sQ3W:
+        # Tool approval consumption matches origin_actor_keys so Bob cannot consume Alice's approved grant.
+        now[0] += 3700.0
+        note_pol = await host.governance.upsert_policy(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            action_pattern="note",
+            mode="require_approval",
+            created_by="desktop_ui",
+        )
+        try:
+            from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
+
+            grp_mem_pol = MemoryAccessPolicy(scope=SCOPE_SCOPED, context_tier=CONTEXT_TIER_PRIVATE).normalized()
+            alice_tools = host.channel_adapter._build_external_tools(
+                channel_slug=grp2_slug,
+                lanlan_name="Xiao8",
+                platform="qq",
+                chat_type="group",
+                external_chat_id="g2",
+                peer_sender_id="alice",
+                batch_speakers=["alice"],
+                trust_tier="T2",
+                policy=grp_mem_pol,
+                actor_scope_global=False,
+                budget_actor_key="qq:alice",
+                origin_budget_actors=["qq:alice"],
+            )
+            bob_tools = host.channel_adapter._build_external_tools(
+                channel_slug=grp2_slug,
+                lanlan_name="Xiao8",
+                platform="qq",
+                chat_type="group",
+                external_chat_id="g2",
+                peer_sender_id="bob",
+                batch_speakers=["bob"],
+                trust_tier="T2",
+                policy=grp_mem_pol,
+                actor_scope_global=False,
+                budget_actor_key="qq:bob",
+                origin_budget_actors=["qq:bob"],
+            )
+            same_note_args = {"text": "shared group note body", "about": "channel"}
+            a_req = json.loads(await alice_tools["note"][1](same_note_args))
+            b_req = json.loads(await bob_tools["note"][1](same_note_args))
+            assert a_req["decision"] == "require_approval" and b_req["decision"] == "require_approval"
+            assert a_req["approval_id"] != b_req["approval_id"]
+            await host.governance.resolve_approval_desktop(a_req["approval_id"], "once", decided_by="desktop_ui")
+            await host.governance.resolve_approval_desktop(b_req["approval_id"], "deny", decided_by="desktop_ui")
+            # Bob MUST NOT consume Alice's approved grant (neither via ledger helper nor governed tool).
+            b_direct, _, _ = await host.governance.consume_approved_action_and_reserve_budget(
+                channel_slug=grp2_slug,
+                action_kind="note",
+                args_hash=str((await host.governance.get_approval(a_req["approval_id"]))["payload"]["args_hash"]),
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:bob",
+            )
+            assert b_direct is None
+            b_retry = json.loads(await bob_tools["note"][1](same_note_args))
+            assert b_retry["decision"] == "require_approval"
+            await host.governance.resolve_approval_desktop(b_retry["approval_id"], "deny", decided_by="desktop_ui")
+            # Alice's own retry still consumes her intact grant and executes cleanly.
+            a_exec = await alice_tools["note"][1](same_note_args)
+            assert "require_approval" not in a_exec and (
+                "Saved" in a_exec or "noted" in a_exec.lower() or "note" in a_exec.lower()
+            )
+        finally:
+            await host.governance.delete_policy(note_pol["id"])
+
+        # (s) Codex P2 PRRT_kwDOPD8VW86_sQ3a:
+        # External-channel governance wrapper applies to inherited recall_memory tool (deny + count budget).
+        recall_pol = await host.governance.upsert_policy(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            action_pattern="recall_memory",
+            mode="deny",
+            created_by="desktop_ui",
+        )
+        captured_wrappers: list[Any] = []
+        orig_run_s = host.channels.run_dialogue_turn
+        orig_qm = bridge.query_memory
+        qm_called = [0]
+
+        async def _spy_qm(*args: Any, **kwargs: Any) -> Any:
+            qm_called[0] += 1
+            return await orig_qm(*args, **kwargs)
+
+        async def _capture_turn_wrapper(**kwargs: Any) -> DialogueTurnResult:
+            captured_wrappers.append(kwargs.get("inherited_tool_wrapper"))
+            return DialogueTurnResult(ok=True, fallback=False, text="ok", tokens_used=10, duration_seconds=0.05)
+
+        bridge.query_memory = _spy_qm  # type: ignore[method-assign]
+        host.channels.run_dialogue_turn = _capture_turn_wrapper  # type: ignore[method-assign]
+        try:
+            await host.channel_adapter.process_batch(
+                [
+                    {
+                        "event_id": "M_recall_wrap",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g2",
+                        "channel_slug": grp2_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g2",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "check recall",
+                        "mentioned": True,
+                    }
+                ]
+            )
+            assert len(captured_wrappers) == 1 and callable(captured_wrappers[0])
+            base_tools = host.channels._build_dialogue_tools(
+                lanlan_name="Xiao8", language="zh", policy=grp_mem_pol
+            )
+            assert "recall_memory" in base_tools
+            wrapped_recall = captured_wrappers[0]("recall_memory", base_tools["recall_memory"][1])
+            deny_out = json.loads(await wrapped_recall({"query": "secret"}))
+            assert deny_out["ok"] is False and deny_out["decision"] == "deny"
+            assert qm_called[0] == 0
+            # Remove deny policy and enforce count=0 budget on recall_memory:
+            await host.governance.delete_policy(recall_pol["id"])
+            recall_pol = None
+            cnt_cap = await host.governance.upsert_budget_rule(
+                scope_kind="channel",
+                scope_value=grp2_slug,
+                dimension="count",
+                period="daily",
+                limit_value=0.0,
+                created_by="desktop_ui",
+            )
+            try:
+                bud_out = json.loads(await wrapped_recall({"query": "secret"}))
+                assert bud_out["ok"] is False and bud_out["decision"] == "budget_exceeded"
+                assert qm_called[0] == 0
+            finally:
+                await host.governance.delete_budget_rule(cnt_cap["id"])
+        finally:
+            bridge.query_memory = orig_qm  # type: ignore[method-assign]
+            host.channels.run_dialogue_turn = orig_run_s  # type: ignore[method-assign]
+            if recall_pol is not None:
+                await host.governance.delete_policy(recall_pol["id"])
+
+        # (t) Codex P2 PRRT_kwDOPD8VW86_sQ3d:
+        # Complete serialized probe JSON (metadata + structure.entries + preview) stays within
+        # SHARED_ARTIFACT_PROBE_MAX_TOKENS even for ZIP archives with 60 CJK token-dense member names.
+        from config import nekopower_settings as np_settings
+        from utils.tokenize import count_tokens as _count_tok
+
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w") as zf:
+            for idx in range(60):
+                cjk_name = f"测试目录/档案_{idx:02d}_" + ("喵星人记忆数据" * 10) + ".txt"
+                zf.writestr(cjk_name, b"hello")
+        zip_art = await host.shared_artifacts.ingest_bytes(
+            zbuf.getvalue(),
+            filename="dense_cjk_archive.zip",
+            source_channel_slug=grp2_slug,
+        )
+        zip_probe = await host.shared_artifacts.probe(zip_art.id, grp2_slug)
+        assert zip_probe["ok"] is True
+        zip_probe_json = json.dumps(zip_probe, ensure_ascii=False)
+        assert _count_tok(zip_probe_json) <= int(np_settings.SHARED_ARTIFACT_PROBE_MAX_TOKENS)
+        assert zip_probe["structure"]["entries_truncated"] is True
+        assert zip_probe["has_more"] is True
+
+        # (u) CodeRabbit Minor PRRT_kwDOPD8VW86_sVbo:
+        # Merging a second waiting message into an existing pending dialogue_turn card updates args_summary.
+        now[0] += 3700.0
+        dt_pol2 = await host.governance.upsert_policy(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            action_pattern="dialogue_turn",
+            mode="require_approval",
+            created_by="desktop_ui",
+        )
+        try:
+            m_sum1 = await _seed_channel_message(
+                host, channel_slug=grp2_slug, external_chat_id="g2", sender_id="alice", text="msg one", created_at=now[0]
+            )
+            m_sum2 = await _seed_channel_message(
+                host, channel_slug=grp2_slug, external_chat_id="g2", sender_id="alice", text="msg two", created_at=now[0] + 1.0
+            )
+            await host.channel_adapter.process_batch(
+                [
+                    {
+                        "id": m_sum1,
+                        "event_id": f"M{m_sum1}",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g2",
+                        "channel_slug": grp2_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g2",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "msg one",
+                        "mentioned": True,
+                    }
+                ]
+            )
+            await host.channel_adapter.process_batch(
+                [
+                    {
+                        "id": m_sum2,
+                        "event_id": f"M{m_sum2}",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g2",
+                        "channel_slug": grp2_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g2",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "msg two",
+                        "mentioned": True,
+                    }
+                ]
+            )
+            pend_sum = [
+                c
+                for c in await host.governance.list_approvals(status="pending")
+                if c["action_kind"] == "dialogue_turn" and c["requester_channel_slug"] == grp2_slug
+            ]
+            assert len(pend_sum) == 1
+            assert "(2 msg)" in str(pend_sum[0]["payload"].get("args_summary") or "")
+            assert sorted(pend_sum[0]["payload"]["waiting_msg_ids"]) == sorted([m_sum1, m_sum2])
+            await host.governance.resolve_approval_desktop(pend_sum[0]["id"], "deny", decided_by="desktop_ui")
+        finally:
+            await host.governance.delete_policy(dt_pol2["id"])
+
+        # (v) CodeRabbit Major PRRT_kwDOPD8VW86_sVbs:
+        # Budget rule actor_key normalizes platform prefix only ('QQ:Alice' -> 'qq:Alice'), preserving ID case,
+        # and legacy persisted 'QQ:LegacyUser' rows match 'qq:LegacyUser' without matching 'qq:legacyuser'.
+        mixed_actor_rule = await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            actor_key="QQ:AliceCase",
+            dimension="tokens",
+            period="daily",
+            limit_value=0.0,
+            created_by="desktop_ui",
+        )
+        assert mixed_actor_rule["actor_key"] == "qq:AliceCase"
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "INSERT INTO budget_rules "
+                "(id, scope_kind, scope_value, actor_key, dimension, period, limit_value, enabled, created_by, created_at, updated_at) "
+                "VALUES ('Bleg0001', 'channel', ?, 'QQ:LegacyCase', 'tokens', 'daily', 0.0, 1, 'legacy', ?, ?)",
+                (grp2_slug, now[0], now[0]),
+            )
+        )
+        try:
+            hit_exact = await host.governance.evaluate_action(
+                action_kind="dialogue_turn",
+                channel_slug=grp2_slug,
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:AliceCase",
+                proposed_usage={"tokens": 5.0},
+                default_decision="allow",
+            )
+            assert hit_exact.decision == "budget_exceeded"
+            miss_lower = await host.governance.evaluate_action(
+                action_kind="dialogue_turn",
+                channel_slug=grp2_slug,
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:alicecase",
+                proposed_usage={"tokens": 5.0},
+                default_decision="allow",
+            )
+            assert miss_lower.decision == "allow"
+            hit_legacy = await host.governance.evaluate_action(
+                action_kind="dialogue_turn",
+                channel_slug=grp2_slug,
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:LegacyCase",
+                proposed_usage={"tokens": 5.0},
+                default_decision="allow",
+            )
+            assert hit_legacy.decision == "budget_exceeded"
+            miss_legacy_lower = await host.governance.evaluate_action(
+                action_kind="dialogue_turn",
+                channel_slug=grp2_slug,
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:legacycase",
+                proposed_usage={"tokens": 5.0},
+                default_decision="allow",
+            )
+            assert miss_legacy_lower.decision == "allow"
+        finally:
+            await host.governance.delete_budget_rule(mixed_actor_rule["id"])
+            await host.ledger.run(lambda conn: conn.execute("DELETE FROM budget_rules WHERE id = 'Bleg0001'"))
+
+        # (w) CodeRabbit Minor PRRT_kwDOPD8VW86_sVbu:
+        # Deferred settlement arriving WHILE evaluate_action's ledger transaction is in flight is
+        # flushed and re-checked post-commit, rejecting over-cap admission and deleting its reservation.
+        race_slug = _channel_storage_key("Xiao8", "ext_qq_group", "g_race_cap")
+        race_rule = await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=race_slug,
+            dimension="tokens",
+            period="daily",
+            limit_value=20.0,
+            created_by="desktop_ui",
+        )
+        try:
+            old_res_ev = await host.governance.evaluate_action(
+                action_kind="dialogue_turn",
+                channel_slug=race_slug,
+                platform="qq",
+                chat_type="group",
+                proposed_usage={"tokens": 8.0},
+                default_decision="allow",
+                reserve_budget=True,
+                reference_id="race_old_res",
+            )
+            assert old_res_ev.decision == "allow" and old_res_ev.reserved_usage_ids
+            orig_lr_race = host.ledger.run
+            injected_deferred = [False]
+
+            async def _inject_mid_eval(fn: Any) -> Any:
+                res_val = await orig_lr_race(fn)
+                if not injected_deferred[0] and getattr(fn, "__name__", "") == "eval_and_maybe_reserve":
+                    injected_deferred[0] = True
+                    host.governance._pending_budget_settlements.append(
+                        {
+                            "reserved_usage_ids": list(old_res_ev.reserved_usage_ids),
+                            "scope_key": race_slug,
+                            "platform": "qq",
+                            "chat_type": "group",
+                            "actor_key": "",
+                            "extra_actor_keys": [],
+                            "actual_usage": {"tokens": 14.0},
+                            "reference_id": "race_actual_14",
+                            "recorded_at": now[0],
+                        }
+                    )
+                return res_val
+
+            host.ledger.run = _inject_mid_eval  # type: ignore[method-assign]
+            try:
+                raced_eval = await host.governance.evaluate_action(
+                    action_kind="dialogue_turn",
+                    channel_slug=race_slug,
+                    platform="qq",
+                    chat_type="group",
+                    proposed_usage={"tokens": 8.0},
+                    default_decision="allow",
+                    reserve_budget=True,
+                    reference_id="race_new_res",
+                )
+            finally:
+                host.ledger.run = orig_lr_race  # type: ignore[method-assign]
+            assert raced_eval.decision == "budget_exceeded"
+            assert not host.governance._pending_budget_settlements
+            tot_race = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "
+                    "WHERE scope_key = ? AND dimension = 'tokens'",
+                    (race_slug,),
+                ).fetchone()
+            )
+            assert float(tot_race["s"]) == pytest.approx(14.0)
+        finally:
+            await host.governance.delete_budget_rule(race_rule["id"])
     finally:
         await host.shutdown()
