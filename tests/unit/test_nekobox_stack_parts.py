@@ -210,6 +210,13 @@ def test_a_streamed_reply_is_read_in_the_other_two_formats_the_product_speaks():
     }
     # The last event alone says as much, and is where the product reads the function calls from.
     assert instrument.reply_from_stream(_typed_events(responses[-1:])) == {**read, "finish_reason": "completed"}
+    # Pieces with nothing in them do not stand in for the answer: the last event still fills it in.
+    hollow = [
+        {"type": "response.output_text.delta", "output_index": 1, "delta": ""},
+        {"type": "response.reasoning_summary_text.delta", "output_index": 0, "delta": ""},
+        responses[-1],
+    ]
+    assert instrument.reply_from_stream(_typed_events(hollow)) == {**read, "finish_reason": "completed"}
     failed = [{"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error", "message": "boom"}}}]
     assert instrument.reply_from_stream(_typed_events(failed)) == {
         "text": "", "finish_reason": "failed", "error": {"code": "server_error", "message": "boom"},
@@ -403,6 +410,53 @@ async def test_the_caller_reads_a_streamed_body_unchanged_while_a_copy_is_record
     bodies, _index = _recorded(tmp_path)
     assert len(bodies) == 2 and bodies[1]["response"] == {"text": "ok", "finish_reason": "stop"}
     assert len(tracker.calls_since(0)["calls"]) == 3
+
+
+async def test_a_reply_read_in_chunks_larger_than_itself_is_recorded_whole(tmp_path, monkeypatch):
+    # HTTPX closes a response when its raw stream runs out, and only then hands over what its
+    # chunker still holds: all of the body, when the caller asked for chunks larger than it. A
+    # reply put on record at that close would be empty. The call is ended when the reader is through.
+    real_async_send, real_sync_send = httpx.AsyncClient.send, httpx.Client.send
+    monkeypatch.setattr(httpx.AsyncClient, "send", real_async_send)
+    monkeypatch.setattr(httpx.Client, "send", real_sync_send)
+    record = tmp_path / "run" / "record"
+    record.mkdir(parents=True)
+    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(record), record_prompts=True)
+    instrument._patch_httpx(tracker)
+    chunks = [b'data: {"choices": [{"delta": {"content": "A"}}]}\n\n', b'data: {"choices": [{"delta": {"content": "B"}}]}\n\n', b"data: [DONE]\n\n"]
+    payload = {"model": "free-model", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in chunks:
+                yield chunk
+
+    class SyncBody(httpx.SyncByteStream):
+        def __iter__(self):
+            yield from chunks
+
+    def answer(body):
+        return httpx.MockTransport(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body()))
+
+    async with httpx.AsyncClient(transport=answer(Body)) as client:
+        for size in (None, 4096):
+            response = await client.send(client.build_request("POST", CHAT_URL, json=payload), stream=True)
+            assert b"".join([chunk async for chunk in response.aiter_bytes(size)]) == b"".join(chunks)
+            # Read to its end, the call is over: nothing waits for a close the caller may be late with.
+            assert tracker.busy_reason() == ""
+            await response.aclose()
+        response = await client.send(client.build_request("POST", CHAT_URL, json=payload), stream=True)
+        assert len([line async for line in response.aiter_lines()]) == 6
+        await response.aclose()
+    with httpx.Client(transport=answer(SyncBody)) as client:
+        for size in (None, 4096):
+            response = client.send(client.build_request("POST", CHAT_URL, json=payload), stream=True)
+            assert b"".join(response.iter_bytes(size)) == b"".join(chunks)
+            assert tracker.busy_reason() == ""
+            response.close()
+    bodies, index = _recorded(record)
+    assert [body["response"] for body in bodies] == [{"text": "AB"}] * 5
+    assert [row["reply_chars"] for row in index] == [2] * 5 and len(tracker.calls_since(0)["calls"]) == 5
 
 
 async def test_a_body_that_breaks_off_while_it_is_read_is_a_failed_call(tmp_path, monkeypatch):

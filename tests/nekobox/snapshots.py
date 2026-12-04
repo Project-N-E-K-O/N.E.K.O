@@ -391,6 +391,25 @@ def take(
     return meta
 
 
+def make_resumable(run_dir: Path, day: int, checkpoint: dict[str, Any]) -> dict[str, Any]:
+    """Give the snapshot of ``day`` its checkpoint, once its copy was found whole. Returns its ``meta``.
+
+    The checkpoint is what makes a snapshot one a resume starts from. A copy
+    taken with the stack up is looked at before it is trusted (was anything
+    written under it), and it gets its checkpoint only after: a run killed
+    between the copy and the look leaves a snapshot nobody resumes from, and
+    the snapshot of the day before stays the place to go back to.
+    """
+    target = day_dir(run_dir, day)
+    meta = read_meta(run_dir, day)
+    if not meta.get("quiet", True):
+        raise SnapshotError("a snapshot of a stack that was not quiet cannot carry a checkpoint")
+    atomic_write_json(target / "checkpoint.json", checkpoint)
+    meta["resumable"] = True
+    atomic_write_json(target / "meta.json", meta)
+    return meta
+
+
 # ---------------------------------------------------------------------- resuming
 
 
@@ -576,6 +595,7 @@ __all__ = [
     "diff_indexes",
     "latest_resumable",
     "list_days",
+    "make_resumable",
     "memory_index",
     "new_discard_dir",
     "read_diff",

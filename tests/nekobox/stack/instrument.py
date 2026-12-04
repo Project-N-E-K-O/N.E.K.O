@@ -370,9 +370,9 @@ class _StreamedReply:
             # function calls from it, so they are taken from it here too; the
             # text and the reasoning only where no earlier event brought them.
             whole = _response_items(response.get("output"))
-            if whole["text"] and not self.text:
+            if whole["text"] and not any(self.text):
                 self.text.append(whole["text"])
-            if whole.get("reasoning") and not self.reasoning:
+            if whole.get("reasoning") and not any(self.reasoning):
                 self.reasoning.append(whole["reasoning"])
             if whole.get("tool_calls"):
                 self.tool_calls = dict(enumerate(whole["tool_calls"]))
@@ -465,6 +465,42 @@ class _StreamCapture:
             return reply_from_stream(raw, truncated=self.truncated)
         except Exception as exc:  # noqa: BLE001 - asked for as the product's own call is closed, which must end as it would
             return {"undecoded": True, "raw": _raw_preview(raw), "read_error": f"{type(exc).__name__}: {exc}"[:200]}
+
+
+class _Ending:
+    """Ends the tracking of a streamed call once, and not before the last piece of its body was handed over.
+
+    HTTPX closes a response when its raw stream runs out, and only then hands
+    over what its decoder and its chunker still hold. A reply put on record
+    at that close lacks that last piece: all of it, when the caller reads in
+    chunks larger than the body. So a close that comes while a reader is
+    fetching its next piece is acted on when that reader is through. A close
+    that comes at any other time (a caller that stopped reading and closed)
+    is acted on at once.
+    """
+
+    __slots__ = ("_end", "reading", "_wanted", "_done")
+
+    def __init__(self, end) -> None:
+        self._end = end
+        self.reading = False
+        self._wanted = False
+        self._done = False
+
+    def closed(self) -> None:
+        if self.reading:
+            self._wanted = True
+        else:
+            self._finish()
+
+    def reader_through(self) -> None:
+        if self._wanted:
+            self._finish()
+
+    def _finish(self) -> None:
+        if not self._done:
+            self._done = True
+            self._end()
 
 
 class CallTracker:
@@ -759,17 +795,32 @@ def _patch_httpx(tracker: CallTracker) -> None:
             return response
         # A streamed response is in flight until its body is closed.
         original_aclose = response.aclose
-        closed = False
         capture = _StreamCapture() if _is_model_call(request) else None
         broke_off: list[str] = []
+        ending = _Ending(
+            lambda: tracker.end(
+                token,
+                status=response.status_code,
+                error=broke_off[0] if broke_off else None,
+                reply=capture.reply() if capture is not None else None,
+            )
+        )
         if capture is not None:
             # Every way of reading the body goes through aiter_bytes(); the
             # caller gets the same chunks, the record gets a copy.
             original_aiter_bytes = response.aiter_bytes
 
             async def aiter_bytes(chunk_size=None):
+                pieces = original_aiter_bytes(chunk_size).__aiter__()
                 try:
-                    async for chunk in original_aiter_bytes(chunk_size):
+                    while True:
+                        ending.reading = True
+                        try:
+                            chunk = await pieces.__anext__()
+                        except StopAsyncIteration:
+                            break
+                        finally:
+                            ending.reading = False
                         capture.add(chunk)
                         yield chunk
                 except Exception as exc:
@@ -778,22 +829,16 @@ def _patch_httpx(tracker: CallTracker) -> None:
                     # came before the break would be on record as a whole answer to a call that went well.
                     broke_off.append(f"{type(exc).__name__}: {exc}"[:300])
                     raise
+                finally:
+                    ending.reader_through()
 
             response.aiter_bytes = aiter_bytes
 
         async def aclose():
-            nonlocal closed
             try:
                 await original_aclose()
             finally:
-                if not closed:
-                    closed = True
-                    tracker.end(
-                        token,
-                        status=response.status_code,
-                        error=broke_off[0] if broke_off else None,
-                        reply=capture.reply() if capture is not None else None,
-                    )
+                ending.closed()
 
         response.aclose = aclose
         return response
@@ -809,37 +854,46 @@ def _patch_httpx(tracker: CallTracker) -> None:
             tracker.end(token, status=response.status_code, reply=_reply_of(response))
             return response
         original_close = response.close
-        closed = False
         capture = _StreamCapture() if _is_model_call(request) else None
         broke_off: list[str] = []
+        ending = _Ending(
+            lambda: tracker.end(
+                token,
+                status=response.status_code,
+                error=broke_off[0] if broke_off else None,
+                reply=capture.reply() if capture is not None else None,
+            )
+        )
         if capture is not None:
             original_iter_bytes = response.iter_bytes
 
             def iter_bytes(chunk_size=None):
+                pieces = iter(original_iter_bytes(chunk_size))
                 try:
-                    for chunk in original_iter_bytes(chunk_size):
+                    while True:
+                        ending.reading = True
+                        try:
+                            chunk = next(pieces)
+                        except StopIteration:
+                            break
+                        finally:
+                            ending.reading = False
                         capture.add(chunk)
                         yield chunk
                 except Exception as exc:
                     # As in the asynchronous case: kept for the record, and raised to the caller.
                     broke_off.append(f"{type(exc).__name__}: {exc}"[:300])
                     raise
+                finally:
+                    ending.reader_through()
 
             response.iter_bytes = iter_bytes
 
         def close():
-            nonlocal closed
             try:
                 original_close()
             finally:
-                if not closed:
-                    closed = True
-                    tracker.end(
-                        token,
-                        status=response.status_code,
-                        error=broke_off[0] if broke_off else None,
-                        reply=capture.reply() if capture is not None else None,
-                    )
+                ending.closed()
 
         response.close = close
         return response

@@ -952,13 +952,15 @@ class Engine:
                 return take(self._checkpoint(day), True), True  # nobody is there to write under it
             before = snapshots.root_state(self.layout.root)
             checkpoint = self._checkpoint(day)
-            meta = take(checkpoint, True)
+            # Copied without its checkpoint. It gets one below, after the copy was looked at: killed in
+            # between, this run leaves a snapshot nobody resumes from, not one that may be half and half.
+            take(None, True)
             written = snapshots.written_between(before, snapshots.root_state(self.layout.root))
             sizes = snapshots.stream_offsets(self.layout.record)
             taken = checkpoint["stream_offsets"]
             written += [f"record/{name}" for name in sorted(sizes.keys() | taken.keys()) if sizes.get(name) != taken.get(name)]
             if not written:
-                return meta, True
+                return snapshots.make_resumable(self.run_dir, day, checkpoint), True
             self._counts["snapshots_retaken"] += 1
             self._event("day_snapshot_written_under", day=day, attempt=attempt + 1, written=written[:8])
             if attempt + 1 < SNAPSHOT_ATTEMPTS:

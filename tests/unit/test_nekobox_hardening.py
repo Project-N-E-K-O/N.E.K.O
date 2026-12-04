@@ -145,9 +145,12 @@ async def test_a_day_copied_while_something_was_written_under_the_copy_is_taken_
     facts.write_bytes(b"[]")
     real_take = snapshots.take
     under_the_copy = []  # what the stack does while each copy is made, in turn
+    to_go_back_to = []  # the day a resume would start from, right after each copy and before it was looked at
 
     def take(run_dir, root, **arguments):
         meta = real_take(run_dir, root, **arguments)
+        latest = snapshots.latest_resumable(run_dir)
+        to_go_back_to.append(latest[0] if latest else None)
         if under_the_copy:
             under_the_copy.pop(0)()
         return meta
@@ -183,6 +186,12 @@ async def test_a_day_copied_while_something_was_written_under_the_copy_is_taken_
     assert meta["quiet"] is False and meta["resumable"] is False and snapshots.latest_resumable(engine.run_dir)[0] == 2
     assert engine._counts["snapshots_retaken"] == 5 and engine._counts["snapshots_while_busy"] == 1
     assert not under_the_copy and [event["attempt"] for event in _events(engine, "day_snapshot_written_under")[-3:]] == [1, 2, 3]
+    # A copy is not one to go back to before it was looked at. Killed between the copy and the look,
+    # the run is resumed from the day before, never from a copy that may be half and half: two copies
+    # of day 1, two of day 2, four of day 3, and right after each the place to go back to was the old one.
+    assert to_go_back_to == [None, None, 1, 1, 2, 2, 2, 2]
+    with pytest.raises(snapshots.SnapshotError, match="cannot carry a checkpoint"):
+        snapshots.make_resumable(engine.run_dir, 3, {"version": 1})
 
 
 def test_what_a_watch_over_the_data_root_goes_by(tmp_path):
