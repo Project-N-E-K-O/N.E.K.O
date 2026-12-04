@@ -46,7 +46,7 @@ capped() {
 repair_dpkg() {
   local limit
   limit="$(capped 60)" || return 0
-  if ! sudo timeout --kill-after="$KILL_GRACE" "$limit"       bash -c 'dpkg --configure -a && apt-get -y -f install' >/dev/null 2>&1; then
+  if ! sudo timeout --kill-after="$KILL_GRACE" "$limit"       bash -c 'dpkg --configure -a; apt-get -y -f install' >/dev/null 2>&1; then
     echo "::warning::repairing the package database did not finish cleanly within ${limit}s"
   fi
 }
@@ -56,7 +56,7 @@ repair_dpkg() {
 # AS_ROOT=1 runs timeout itself as root, so it can also stop the apt/dpkg
 # processes that Playwright starts under sudo.
 run_bounded() {
-  local label="$1" max="$2" as_root="$3" cmd="$4" attempt rc started limit
+  local label="$1" max="$2" as_root="$3" cmd="$4" attempt rc started limit left
   for attempt in $(seq 1 "$ATTEMPTS"); do
     if ! limit="$(capped "$max")"; then
       echo "::error::$label: the ${TOTAL_BUDGET}s install budget is used up"
@@ -82,7 +82,9 @@ run_bounded() {
     fi
     if [ "$attempt" -lt "$ATTEMPTS" ]; then
       [ "$as_root" = 1 ] && repair_dpkg
-      sleep "$RETRY_PAUSE"
+      # The pause counts against the deadline as well.
+      left=$((DEADLINE - SECONDS))
+      [ "$left" -gt 0 ] && sleep "$((left < RETRY_PAUSE ? left : RETRY_PAUSE))"
     fi
   done
   echo "::error::$label did not finish after $ATTEMPTS attempts"
