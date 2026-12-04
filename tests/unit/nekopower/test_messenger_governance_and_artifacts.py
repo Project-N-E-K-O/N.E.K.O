@@ -2947,7 +2947,69 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         )
         assert float(lr_cfg["payload"]["current_effective"]) == 12.0
         assert float(lr_cfg["payload"]["proposed_effective"]) == 17.0
+        # PRRT_kwDOPD8VW86_mpky: get_limit_snapshot also computes effective from configured cap (12.0)
+        snap_cfg = await host.governance.get_limit_snapshot(grp_slug)
+        cnt_item = next(it for it in snap_cfg["limits"] if it["key"] == "channel_daily_count")
+        assert float(cnt_item["configured_cap"]) == 12.0
+        assert float(cnt_item["effective"]) == 12.0
     finally:
         await host.governance.delete_budget_rule(cfg_count_rule["id"])
+
+    # (e) PRRT_kwDOPD8VW86_mpkw: Cancelling create_approval mid-tx still commits audit AND fires notifications.
+    opened_cards: list[dict[str, Any]] = []
+    notified_events: list[dict[str, Any]] = []
+    orig_opened = host.governance._on_approval_opened
+    orig_notify_r9 = host.governance._on_owner_notify
+
+    async def _rec_opened(card: dict[str, Any]) -> None:
+        opened_cards.append(card)
+
+    async def _rec_notify(ev: dict[str, Any]) -> None:
+        notified_events.append(ev)
+
+    host.governance._on_approval_opened = _rec_opened
+    host.governance._on_owner_notify = _rec_notify
+    ent_cr = asyncio.Event()
+    rel_cr = asyncio.Event()
+    cr_committed = False
+
+    async def _gated_create_run(fn: Any) -> Any:
+        nonlocal cr_committed
+        if not ent_cr.is_set() and getattr(fn, "__name__", "") == "work":
+            ent_cr.set()
+            await rel_cr.wait()
+            r_cr = await orig_ledger_run(fn)
+            cr_committed = True
+            return r_cr
+        return await orig_ledger_run(fn)
+
+    host.ledger.run = _gated_create_run  # type: ignore[method-assign]
+    t_cr = asyncio.create_task(
+        host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp_slug,
+            action_kind="search_channel_messages",
+            target_scope=grp_slug,
+            payload={"tool": "search_channel_messages", "args_hash": "cancel_create_r9"},
+            reason="cancelled create_approval notification test",
+            enforce_rate_limit=False,
+        )
+    )
+    try:
+        await asyncio.wait_for(ent_cr.wait(), timeout=5.0)
+        t_cr.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_cr
+    finally:
+        rel_cr.set()
+    while host.governance._bg_tasks:
+        await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+    host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
+    host.governance._on_approval_opened = orig_opened
+    host.governance._on_owner_notify = orig_notify_r9
+    assert cr_committed is True
+    assert len(opened_cards) == 1
+    assert any(ev.get("kind") == "approval_requested" for ev in notified_events)
 
     await host.shutdown()

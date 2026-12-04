@@ -1632,7 +1632,11 @@ class GovernanceEngine:
                     expires_at,
                 ),
             )
-            effective = self._clamp_limit_value(spec, spec.default + active_bonus + num_delta)
+            configured_cap = self._configured_budget_cap_conn(
+                conn, limit_key=clean_key, clean_scope=clean_scope
+            )
+            base_val = configured_cap if configured_cap is not None else float(spec.default)
+            effective = self._clamp_limit_value(spec, base_val + active_bonus + num_delta, base_value=base_val)
             conn.execute(
                 "INSERT INTO governance_audit "
                 "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
@@ -1676,7 +1680,7 @@ class GovernanceEngine:
         """Return every registered limit with default, active bonus, effective value, and active bonus rows."""
         clean_scope = _canonical_limit_scope(scope_key)
 
-        def work(conn: sqlite3.Connection) -> tuple[dict[str, float], list[dict[str, Any]]]:
+        def work(conn: sqlite3.Connection) -> tuple[dict[str, float], list[dict[str, Any]], dict[str, float | None]]:
             now = self._clock()
             scopes = _limit_bonus_scope_candidates(clean_scope)
             placeholders = ",".join("?" for _ in scopes)
@@ -1710,18 +1714,25 @@ class GovernanceEngine:
                         "expires_at": float(r["expires_at"]),
                     }
                 )
-            return bonuses_by_key, active_rows
+            configured_caps = {
+                spec.key: self._configured_budget_cap_conn(conn, limit_key=spec.key, clean_scope=clean_scope)
+                for spec in LIMIT_REGISTRY.values()
+            }
+            return bonuses_by_key, active_rows, configured_caps
 
-        bonuses_by_key, active_rows = await self._ledger.run(work)
+        bonuses_by_key, active_rows, configured_caps = await self._ledger.run(work)
         limits: list[dict[str, Any]] = []
         for spec in LIMIT_REGISTRY.values():
             bonus = bonuses_by_key.get(spec.key, 0.0)
+            cfg_cap = configured_caps.get(spec.key)
+            base_val = cfg_cap if cfg_cap is not None else float(spec.default)
             limits.append(
                 {
                     "key": spec.key,
                     "default": spec.default,
+                    "configured_cap": cfg_cap,
                     "bonus": bonus,
-                    "effective": self._clamp_limit_value(spec, spec.default + bonus),
+                    "effective": self._clamp_limit_value(spec, base_val + bonus, base_value=base_val),
                     "max_bonus": spec.max_bonus,
                     "unit": spec.unit,
                     "scope": spec.scope,
@@ -2772,6 +2783,23 @@ class GovernanceEngine:
                     expires_at,
                 ),
             )
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?)",
+                (
+                    now,
+                    clean_requester,
+                    "T0" if clean_kind == "desktop_governance" else "T2",
+                    f"approval_created:{clean_action}",
+                    str(target_scope or "global"),
+                    str(evidence_ref or ""),
+                    str(evidence_excerpt or "")[:200],
+                    clean_reason,
+                    json.dumps({"approval_id": q_id, "desktop_only": effective_desktop_only}, ensure_ascii=False),
+                ),
+            )
             return (
                 {
                     "id": q_id,
@@ -2795,7 +2823,30 @@ class GovernanceEngine:
                 "",
             )
 
-        approval, was_deduped, err_reason = await self._ledger.run(work)
+        async def _dispatch_opened(item: dict[str, Any]) -> None:
+            card = self.build_desktop_question_row(item)
+            await _invoke_hook(self._on_approval_opened, card, "on_approval_opened")
+            await _invoke_hook(
+                self._on_owner_notify,
+                {"kind": "approval_requested", "approval": item},
+                "on_owner_notify",
+            )
+
+        create_task = self._track_bg_task(self._ledger.run(work))
+        try:
+            approval, was_deduped, err_reason = await asyncio.shield(create_task)
+        except asyncio.CancelledError:
+            # If cancelled while the SQLite insert is in flight and it commits a new card,
+            # still deliver desktop + owner-DM notifications once the write settles.
+            def _on_late_create(fut: asyncio.Future[Any]) -> None:
+                if fut.cancelled() or fut.exception() is not None:
+                    return
+                late_appr, late_deduped, _late_err = fut.result()
+                if late_appr is not None and not late_deduped:
+                    self._track_bg_task(_dispatch_opened(late_appr))
+
+            create_task.add_done_callback(_on_late_create)
+            raise
         if approval is None:
             await self.record_audit(
                 actor_channel_slug=clean_requester,
@@ -2811,25 +2862,8 @@ class GovernanceEngine:
             raise ValueError(err_reason or "approval_rejected")
         if was_deduped:
             return approval
-        await self.record_audit(
-            actor_channel_slug=clean_requester,
-            actor_trust_tier="T0" if clean_kind == "desktop_governance" else "T2",
-            action_kind=f"approval_created:{clean_action}",
-            target_scope=target_scope,
-            evidence_ref=evidence_ref,
-            evidence_excerpt=evidence_excerpt,
-            decision="pending",
-            ok=True,
-            reason=clean_reason,
-            detail={"approval_id": q_id, "desktop_only": effective_desktop_only},
-        )
-        card = self.build_desktop_question_row(approval)
-        await _invoke_hook(self._on_approval_opened, card, "on_approval_opened")
-        await _invoke_hook(
-            self._on_owner_notify,
-            {"kind": "approval_requested", "approval": approval},
-            "on_owner_notify",
-        )
+        hook_task = self._track_bg_task(_dispatch_opened(approval))
+        await asyncio.shield(hook_task)
         return approval
 
     async def request_limit_raise(
