@@ -1907,6 +1907,7 @@ def test_token_tracker_records_merges_and_validates_cache_write_tokens(tmp_path,
     """TokenTracker extracts, accumulates, and stays backward-compatible with legacy stats."""
     from utils import token_tracker as tt
     from utils.token_tracker import recording as recording_mod
+    from utils.token_tracker import reporting as reporting_mod
     from utils.token_tracker._shared import _merge_day_stats
     from utils.token_tracker.reporting import _is_valid_day_stats
 
@@ -1957,6 +1958,7 @@ def test_token_tracker_records_merges_and_validates_cache_write_tokens(tmp_path,
 
     ticks = iter([1_700_000_001.0 + i for i in range(16)])
     monkeypatch.setattr(recording_mod, "date", _FixedDate)
+    monkeypatch.setattr(reporting_mod, "date", _FixedDate)
     monkeypatch.setattr(recording_mod, "time", SimpleNamespace(time=lambda: next(ticks)))
 
     # Full TokenTracker persistence & merging.
