@@ -3916,7 +3916,9 @@ class ExternalChannelAdapter:
                                 f"SELECT id, payload_json FROM approval_requests WHERE id IN ({q_ph})",
                                 tuple(unique_qids),
                             ).fetchall()
-                        except sqlite3.OperationalError:
+                        except sqlite3.OperationalError as exc:
+                            if "no such table" not in str(exc).lower():
+                                raise
                             appr_rows = []
                         for ar in appr_rows:
                             try:

@@ -1581,6 +1581,7 @@ class GovernanceEngine:
         *,
         max_attempts: int = 5,
         base_delay: float = 0.05,
+        raise_on_failure: bool = False,
     ) -> int:
         """Retry releasing unhanded-off budget reservations across transient SQLite lock/busy errors."""
         ids = [int(rid) for rid in usage_row_ids if isinstance(rid, int) and rid > 0]
@@ -1597,6 +1598,8 @@ class GovernanceEngine:
                         ids,
                         attempts,
                     )
+                    if raise_on_failure:
+                        raise
                     return 0
                 await asyncio.sleep(base_delay * (2 ** attempt))
         return 0
@@ -2922,17 +2925,27 @@ class GovernanceEngine:
             and self._pending_settlements_present()
         ):
             async def _undo_dialogue_admission(reason: str) -> None:
+                first_err: BaseException | None = None
                 if reserved_ids:
-                    await self._release_budget_usage_with_retry(reserved_ids)
+                    try:
+                        await self._release_budget_usage_with_retry(reserved_ids, raise_on_failure=True)
+                    except BaseException as exc:  # noqa: BLE001 - still attempt grant restore before raising
+                        first_err = exc
                 if eff_id > 0:
-                    await self.restore_approved_dialogue_messages(
-                        effect_row_id=eff_id,
-                        msg_ids=req_ids,
-                        approval_id=appr_id,
-                        channel_slug=clean_slug,
-                        reason=reason,
-                        raise_on_failure=True,
-                    )
+                    try:
+                        await self.restore_approved_dialogue_messages(
+                            effect_row_id=eff_id,
+                            msg_ids=req_ids,
+                            approval_id=appr_id,
+                            channel_slug=clean_slug,
+                            reason=reason,
+                            raise_on_failure=True,
+                        )
+                    except BaseException as exc:  # noqa: BLE001
+                        if first_err is None:
+                            first_err = exc
+                if first_err is not None:
+                    raise first_err
 
             for _ in range(3):
                 if not self._pending_settlements_present():

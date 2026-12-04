@@ -5649,6 +5649,14 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         mid_probe = await host.shared_artifacts.probe(mid_art.id, grp2_slug, offset=2, max_bytes=64)
         assert mid_probe["ok"] is True and mid_probe["offset"] == 1
         assert mid_probe["preview"] == "😃B" and "\ufffd" not in mid_probe["preview"]
+        # CR PRRT_kwDOPD8VW86_t89Z: Arbitrary invalid 0x80 runs after valid ASCII prefix do NOT stall pagination.
+        run80_art = await host.shared_artifacts.ingest_bytes(
+            (b"A" * 65536) + (b"\x80" * 512),
+            filename="ascii_then_80.txt",
+            source_channel_slug=grp2_slug,
+        )
+        r80_p1 = await host.shared_artifacts.probe(run80_art.id, grp2_slug, offset=65540, max_bytes=128)
+        assert r80_p1["ok"] is True and r80_p1["offset"] == 65540 and r80_p1["returned_bytes"] > 0
 
         # (u) CodeRabbit Minor PRRT_kwDOPD8VW86_sVbo:
         # Merging a second waiting message into an existing pending dialogue_turn card updates args_summary.

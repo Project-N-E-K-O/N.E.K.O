@@ -443,9 +443,28 @@ def _build_probe_payload(
     text_already_token_fitted = False
 
     if artifact.mime in _TEXT_MIMES:
-        # Align start offset onto a UTF-8 codepoint boundary so mid-character offsets never emit U+FFFD.
-        while 0 < safe_offset < len(data) and (data[safe_offset] & 0xC0) == 0x80:
-            safe_offset -= 1
+        # Align start offset ONLY when safe_offset lands inside a valid multibyte UTF-8 sequence
+        # (at most 3 continuation bytes after a matching lead byte), so arbitrary invalid 0x80 runs
+        # never rewind backward across pages or stall pagination progress.
+        if 0 < safe_offset < len(data) and (data[safe_offset] & 0xC0) == 0x80:
+            back = 1
+            while back <= 3 and safe_offset - back > 0 and (data[safe_offset - back] & 0xC0) == 0x80:
+                back += 1
+            lead_pos = safe_offset - back
+            if lead_pos >= 0:
+                lead = data[lead_pos]
+                expected_len = (
+                    4 if (lead & 0xF8) == 0xF0
+                    else 3 if (lead & 0xF0) == 0xE0
+                    else 2 if (lead & 0xE0) == 0xC0
+                    else 0
+                )
+                if (
+                    expected_len > back
+                    and (lead_pos + expected_len) <= len(data)
+                    and all((data[lead_pos + i] & 0xC0) == 0x80 for i in range(1, expected_len))
+                ):
+                    safe_offset = lead_pos
         total_lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
         structure = {"kind": "text", "total_lines": total_lines, "total_bytes": len(data)}
         # Fit a contiguous source prefix to BOTH safe_max bytes and max_tokens so returned_bytes
