@@ -163,8 +163,13 @@ def root_state(root: Path, *, skip_top_level: frozenset[str] = _SKIPPED_TOP_LEVE
             info = path.stat()
         except OSError:
             continue  # gone since it was listed; that it is gone shows against the other state
-        if stat.S_ISREG(info.st_mode):
-            state[relative.as_posix()] = (info.st_size, info.st_mtime_ns)
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if info.st_size == 0 and path.name.endswith("-wal"):
+            # An empty write-ahead log is what reading a database leaves beside it when none was
+            # there (the copy a snapshot makes of it does just that). A write puts something in it.
+            continue
+        state[relative.as_posix()] = (info.st_size, info.st_mtime_ns)
     return state
 
 

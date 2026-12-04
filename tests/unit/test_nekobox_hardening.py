@@ -196,7 +196,15 @@ def test_what_a_watch_over_the_data_root_goes_by(tmp_path):
     # lock is taken and given back, a log only grows: none of them is a write under the copy.
     for name in ("memory/time.db-shm", "memory/x.lock", "logs/app.log"):
         (root / name).write_bytes(b"22")
+    # Reading a database that had no write-ahead log beside it leaves an empty one there. The copy
+    # a snapshot makes is such a reading, and what it leaves is not a write under the copy.
+    (root / "memory/other.db").write_bytes(b"1")
+    before = snapshots.root_state(root)
+    (root / "memory/other.db-wal").write_bytes(b"")
     assert snapshots.written_between(before, snapshots.root_state(root)) == []
+    (root / "memory/other.db-wal").write_bytes(b"frames")
+    assert snapshots.written_between(before, snapshots.root_state(root)) == ["memory/other.db-wal"]
+    (root / "memory/other.db-wal").unlink()
     # A write to a database shows in its log first; one in progress, in its temporary file.
     (root / "memory/time.db-wal").write_bytes(b"22")
     (root / "memory/new.json.tmp").write_bytes(b"1")
