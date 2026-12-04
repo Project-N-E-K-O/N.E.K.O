@@ -625,11 +625,17 @@ async def test_cross_session_direction_matrix_and_dialogue_note_delivery(tmp_pat
         with pytest.raises(RuntimeError, match="unbound or rotated-out dialogue sessions"):
             await ta._cb_session_ask(s_t1_dm_check.id, {"session": s_ext_dm.id, "question": "Read rotated DM?"})
 
-        # read_session MUST ALSO refuse private dialogue sessions by BOTH name AND ID!
+        # read_session MUST ALSO refuse private dialogue sessions by BOTH name AND ID,
+        # AND any fork copy descended from a dialogue session!
         with pytest.raises(RuntimeError, match="cannot read private dialogue sessions"):
             await ta._cb_session_read(s_t1_dm_check.id, {"session": s_ext_dm.name, "what": "results"})
         with pytest.raises(RuntimeError, match="cannot read private dialogue sessions"):
             await ta._cb_session_read(s_t1_dm_check.id, {"session": s_ext_dm.id, "what": "results"})
+        dm_fork = await ledger.create_session(
+            name="dm-fork-copy", lanlan_name="小满", kind="fork", runtime="builtin", forked_from=s_ext_dm.id
+        )
+        with pytest.raises(RuntimeError, match="cannot read private dialogue sessions"):
+            await ta._cb_session_read(s_t1_dm_check.id, {"session": dm_fork.id, "what": "results"})
 
         # 6c. Becoming tainted during the main side-answer await MUST block delivery!
         async def tainting_side_answer(lanlan_name: str, **kwargs):
@@ -1978,5 +1984,61 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
             rendered = render([env])
         assert rendered == DENIED_BY_SETTINGS
         assert "PRIVATE_DIALOGUE_ANSWER" not in rendered
+
+        # 4. Same-batch tainted _Unsaid ALSO blocks a from_dialogue _Unsaid on an untainted recipient!
+        mgr._tainted_commissions.clear()
+        tainted_env = _Unsaid("EXTERNAL_TAINTED_ANSWER", c_parent.id)
+        tainted_env.tainted = True  # type: ignore[attr-defined]
+        async with mgr._answer_delivery(live_sess, [env, tainted_env]) as render2:
+            rendered2 = render2([env, tainted_env])
+        assert "PRIVATE_DIALOGUE_ANSWER" not in rendered2
+
+        # 5. Oversized dialogue note batch splits at DIALOGUE_PROMPT_TEXT_MAX_TOKENS and keeps overflow wakes pending!
+        from nekopower.host.ledger import MessageLimits
+        from nekopower.host.task_agents.messaging import MessagingMixin
+
+        w_src = await ledger.create_session(name="worker-batch", lanlan_name="小满", kind="single", runtime="builtin")
+        _bg, dlg_batch, _ = await ledger.bind_channel_session("小满", "ext_qq_group", "g_batch", runtime_set="builtin")
+        big_body = " ".join(f"tok{i}" for i in range(1800))
+        note_ids = []
+        for idx in range(3):
+            nm, ref, _ = await ledger.message_add(
+                from_session=w_src.id,
+                from_commission=None,
+                to_session=dlg_batch.id,
+                body=f"Note#{idx} {big_body}",
+                depth=0,
+                notify_when_done=False,
+                notice_after=0.0,
+                limits=MessageLimits(target_interval=0.0, per_hour=100, queue_max=20, dedup_seconds=0.0),
+            )
+            assert nm is not None and not ref
+            note_ids.append(nm.id)
+        due_all = [w for w in await ledger.wakes_due(due_by=clock.now + 1.0) if w.message_id in note_ids]
+        assert len(due_all) == 3
+
+        delivered_batches: list[int] = []
+
+        class _BatchHarness(MessagingMixin):
+            def __init__(self) -> None:
+                self._ledger = ledger
+                self._delivered_dialogue_wakes: dict[int, str] = {}
+
+            def _is_switched_on(self) -> bool:
+                return True
+
+            async def _framed_note(self, note, lanlan_name: str, *, answerable: bool = False) -> str:
+                return f"[note:{note.id}] {note.body}"
+
+            async def _deliver_dialogue_note(self, target, framed_body: str, notes) -> str:
+                delivered_batches.append(len(notes))
+                return "delivered"
+
+        bh = _BatchHarness()
+        hb1 = await bh._file_for_notes(dlg_batch, due_all, still_wanted=lambda: True)
+        assert hb1.outcome == "handed"
+        assert delivered_batches == [1]  # Only first fits under 4000-token prompt cap
+        still_pending = [w for w in await ledger.wakes_due(due_by=clock.now + 1.0) if w.message_id in note_ids]
+        assert len(still_pending) == 2
     finally:
         await ledger.close()

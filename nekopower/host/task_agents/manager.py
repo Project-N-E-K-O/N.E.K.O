@@ -3473,6 +3473,7 @@ class TaskAgentManager(
                         or owner in self._tainted_commissions
                         or session.session_id in self._tainted_sessions
                         or bool(self._pending_input_taint.get(owner))
+                        or has_tainted
                     ):
                         recipient_tainted = True
                     elif owner_comm_db is not None and (

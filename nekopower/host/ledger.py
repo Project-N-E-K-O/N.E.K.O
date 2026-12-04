@@ -8411,15 +8411,17 @@ class Ledger:
                 ),
             )
             row_id = int(cur.lastrowid or 0)
-            # Keep pending inbox bounded per character (drop oldest beyond 20).
+            # Keep pending inbox bounded as a 20-item FIFO ring buffer per character so offline
+            # accumulation never deadlocks consolidation; expire evicted items instead of setting
+            # ``acked_at`` so ``acked_at`` strictly records confirmed delivery.
             conn.execute(
-                "UPDATE owner_inbox_messages SET acked_at = ? "
-                "WHERE lanlan_name = ? AND acked_at IS NULL AND id NOT IN ("
+                "UPDATE owner_inbox_messages SET expires_at = ? "
+                "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? AND id NOT IN ("
                 "  SELECT id FROM owner_inbox_messages "
-                "  WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? AND view_count < max_views "
+                "  WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? "
                 "  ORDER BY id DESC LIMIT 20"
                 ")",
-                (now, clean_name, clean_name, now),
+                (now, clean_name, now, clean_name, now),
             )
             return {"id": row_id, "duplicate": False}
 

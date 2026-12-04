@@ -901,28 +901,50 @@ class MessagingMixin:
                 return Handover("held", WAKE_HELD_RETRY_SECONDS)
             if not self._is_switched_on():
                 return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            from config.nekopower_settings import DIALOGUE_PROMPT_TEXT_MAX_TOKENS
+            from utils.tokenize import acount_tokens
+
             framed_parts: list[str] = []
-            for note in remaining_notes:
-                framed_parts.append(await self._framed_note(note, target.lanlan_name, answerable=False))
-            framed_body = "\n\n".join(part for part in framed_parts if part)
+            batch_ids: list[int] = []
+            batch_notes: list[Any] = []
+            used_tokens = 0
+            for wake in remaining_wakes:
+                note = messages.get(wake.id)
+                if note is None or note.kind != "note":
+                    continue
+                part = await self._framed_note(note, target.lanlan_name, answerable=False)
+                part_tokens = await acount_tokens(part) if part else 0
+                sep_tokens = 2 if framed_parts else 0
+                if batch_ids and (used_tokens + sep_tokens + part_tokens) > DIALOGUE_PROMPT_TEXT_MAX_TOKENS:
+                    # Leave remaining notes pending for the next wake pass instead of truncating them away.
+                    break
+                batch_ids.append(wake.id)
+                batch_notes.append(note)
+                if part:
+                    framed_parts.append(part)
+                    used_tokens += sep_tokens + part_tokens
+            if not batch_ids:
+                await self._ledger.wakes_void(remaining_ids, COMMISSION_OVER_REASON)
+                return Handover("dropped")
+            framed_body = "\n\n".join(framed_parts)
             try:
-                outcome = await deliver(target, framed_body, remaining_notes)
+                outcome = await deliver(target, framed_body, batch_notes)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - hold and retry with backoff on transient dialogue delivery error
                 logger.warning("delivering cross-session note to dialogue session %s failed", target.id, exc_info=True)
                 outcome = "transient:exception"
             if outcome is True or outcome == "delivered":
-                for wid in remaining_ids:
+                for wid in batch_ids:
                     delivered_wakes[wid] = target.id
                 while len(delivered_wakes) > 1024:
                     delivered_wakes.pop(next(iter(delivered_wakes)), None)
-                if not await _complete_dialogue_wakes(remaining_ids):
+                if not await _complete_dialogue_wakes(batch_ids):
                     return Handover("held", WAKE_HELD_RETRY_SECONDS)
                 return Handover("handed")
             if isinstance(outcome, str) and outcome.startswith("permanent:"):
                 reason = outcome.partition(":")[2] or "dialogue_target_unavailable"
-                await self._ledger.wakes_void(remaining_ids, reason)
+                await self._ledger.wakes_void(batch_ids, reason)
                 return Handover("dropped")
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
 
@@ -1225,6 +1247,26 @@ class MessagingMixin:
         target = await self._session_named(str(payload.get("session") or ""))
         if target.kind == "dialogue":
             raise RuntimeError("read_session cannot read private dialogue sessions")
+        if target.kind == "fork":
+            # Walk forked_from ancestors so dialogue transcripts cannot be read through a
+            # fork copy (fail closed if a fork's ancestor chain is missing or cyclic).
+            cursor = target
+            visited: set[str] = {cursor.id}
+            for _ in range(16):
+                parent_sid = str(getattr(cursor, "forked_from", "") or "").strip()
+                if not parent_sid:
+                    raise RuntimeError("read_session cannot read private dialogue sessions")
+                if parent_sid in visited:
+                    raise RuntimeError("read_session cannot read private dialogue sessions")
+                visited.add(parent_sid)
+                ancestor = await self._ledger.get_session(parent_sid)
+                if ancestor is None or ancestor.kind == "dialogue":
+                    raise RuntimeError("read_session cannot read private dialogue sessions")
+                if ancestor.kind != "fork":
+                    break
+                cursor = ancestor
+            else:
+                raise RuntimeError("read_session cannot read private dialogue sessions")
         if action is not None:
             action.require()
             action.record.scope_ref = target.id
