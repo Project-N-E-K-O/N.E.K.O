@@ -138,9 +138,12 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
         # A relocated generic-rule row must keep a cause pointer the downstream
         # grounding accepts; otherwise the repair turns a report that used to fail
         # into a finding that is skipped without a trace. The route/departure rule
-        # only counts with the d0 pointer; other generic rules skip an author-plan
-        # (a…) or departure (d…) pointer. Author rules and the player-authority and
-        # fixed-original-cause rules are verified without this filter.
+        # only counts with the d0 pointer; the blocking spoiler rule (like most
+        # generic rules) skips an author-plan (a…) or departure (d…) pointer. This is
+        # deliberately coarse: the few warn-only rules that do accept an a… pointer
+        # are not relocated either and fail as before the parser was relaxed. Author
+        # rules and the player-authority and fixed-original-cause rules are verified
+        # without this filter.
         index = row.get("rule_index")
         if type(index) is int and index >= author_count and index not in {player_rule, fixed_rule}:
             prior = prior if isinstance(prior, str) else ""
