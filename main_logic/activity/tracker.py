@@ -1330,10 +1330,13 @@ class UserActivityTracker:
                 continue
 
             try:
+                game_capture_allowed = await asyncio.to_thread(
+                    _catalog_game_capture_allowed,
+                )
                 # Pull a fresh snapshot to compare against.
                 ts = time.time()
                 sys_snap = self._select_system_snapshot(ts)
-                if await asyncio.to_thread(_catalog_game_capture_allowed):
+                if game_capture_allowed:
                     self._update_catalog_game_cache(sys_snap, now=ts)
                 else:
                     self._last_catalog_game = None

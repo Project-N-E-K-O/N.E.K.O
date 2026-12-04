@@ -1184,3 +1184,71 @@ def test_review_history_commit_accepts_string_playing_game_and_rejects_invalid_s
     assert "playing_game" not in (persisted[1].metadata or {})
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_activity_guess_loop_checks_permission_before_sampling_timestamp(
+    monkeypatch,
+):
+    from tests.fake_clock import patch_module_clock
+
+    coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1005.0))
+    tr = UserActivityTracker("Xiao8", collector=coll)
+    monkeypatch.setattr(tracker_module, "_privacy_mode_active", lambda: False)
+    monkeypatch.setattr(tr, "_refresh_prefs", lambda: None)
+    monkeypatch.setattr(tr, "_drain_context_prompt", AsyncMock(return_value=None))
+    monkeypatch.setattr(tr, "_process_topic_candidates_if_ready", lambda **kw: None)
+    monkeypatch.setattr(tracker_module, "_proactive_chat_enabled", lambda: False)
+
+    events: list[str] = []
+    clock = {"now": 1000.0}
+    tick_timestamps: list[float] = []
+
+    monkeypatch.setattr(
+        "utils.language_utils.get_global_language_full",
+        lambda: "zh-CN",
+    )
+
+    sleep_calls = {"n": 0}
+
+    async def _fake_sleep(_delay):
+        sleep_calls["n"] += 1
+        if sleep_calls["n"] > 1:
+            raise asyncio.CancelledError()
+
+    async def _fake_to_thread(fn, *args, **kwargs):
+        if fn is tracker_module._catalog_game_capture_allowed:
+            events.append("perm_await")
+            # Simulate an overlapping get_snapshot_sync advancing clock while yielded.
+            clock["now"] = 1005.0
+            tr.get_snapshot_sync(now=1005.0)
+            clock["now"] = 1006.0
+        return fn(*args, **kwargs)
+
+    def _fake_time() -> float:
+        events.append(f"time:{clock['now']}")
+        return clock["now"]
+
+    orig_tick = tr._tick_break_reminders
+
+    def _spy_tick(snap, *, now):
+        tick_timestamps.append(now)
+        return orig_tick(snap, now=now)
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(tracker_module.asyncio, "to_thread", _fake_to_thread)
+    patch_module_clock(monkeypatch, tracker_module, time=_fake_time)
+    monkeypatch.setattr(tr, "_tick_break_reminders", _spy_tick)
+    monkeypatch.setattr(
+        tracker_module, "_catalog_game_capture_allowed", lambda: False,
+    )
+    tr._last_catalog_game = ("Genshin Impact", "原神", 995.0)
+
+    await tr._activity_guess_loop()
+
+    assert events[0] == "perm_await"
+    assert events[1] == "time:1006.0"
+    assert tick_timestamps[-1] == 1006.0
+    assert tr._last_catalog_game is None
+
+
+
