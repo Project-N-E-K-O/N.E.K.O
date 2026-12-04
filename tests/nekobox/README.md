@@ -59,7 +59,7 @@ NEKO 一侧不用配：沙箱给被测栈写的是免费版配置（`coreApi`、
 | `app_closed.overnight_probability` | 每天最后一个会话之后关机、第二天早上再开的概率 | 18 天配置 0.25 |
 | `app_closed.away_days` | 这几天从前一晚起整天关着（出门不带电脑），到 `away_until` 才开 | 18 天配置 `[12]`（出差那天） |
 | `app_closed.crashes` | 会话聊到一半被强制结束、几分钟后重开，共几次 | 18 天配置 1 |
-| `proactive.max_requests_per_linger` | 每次停留最多发几次主动搭话请求；0 表示不设上限，和页面一样 | 见「主动搭话的节奏」 |
+| `proactive.max_requests_per_linger` | 每次停留最多发几次主动搭话请求；0 表示不设上限，和页面一样（模型调用约是有上限时的 3 倍）；不写这一项时是 12 | 见「主动搭话的节奏」 |
 | `proactive.vision` | 她允许 NEKO 看屏幕。主动搭话请求会带截图和窗口标题 | 开 |
 | `visuals.send_images` | 她说到某件事时把那件事的图一起发出去 | 开 |
 | `snapshots.enabled` | 每个模拟日结束时存快照（也是续跑的落脚点） | 开 |

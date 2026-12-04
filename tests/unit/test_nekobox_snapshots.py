@@ -12,6 +12,7 @@ import pytest
 from tests.nekobox import snapshots
 
 CHARACTER = "奈奈"
+NL = b"\n"
 
 
 def _write(path, data) -> None:
@@ -183,6 +184,22 @@ def test_streams_are_cut_back_to_the_checkpoint_and_the_rest_is_kept_aside(tmp_p
         handle.write(b'{"event": "b"}\n')
     assert snapshots.cut_back_streams(record, offsets, keep=frozenset({"plan.json", "findings.jsonl"})) == {"events.jsonl": 15}
     assert (record / "discarded" / "02" / "events.jsonl").is_file()
+    # A size taken while a line was being written is not where the cut goes: it goes to the start of
+    # that line, or the next line written would be joined to the half one and both be unreadable.
+    torn = tmp_path / "torn" / "record"
+    _write(torn / "calls.jsonl", b'{"seq": 1}' + NL + b'{"seq": 2}' + NL + b'{"se')
+    mid_line = snapshots.stream_offsets(torn)
+    assert mid_line == {"calls.jsonl": 26}
+    with (torn / "calls.jsonl").open("ab") as handle:
+        handle.write(b'q": 3}' + NL + b'{"seq": 4}' + NL)
+    assert snapshots.cut_back_streams(torn, mid_line) == {"calls.jsonl": 22}
+    assert (torn / "calls.jsonl").read_bytes() == b'{"seq": 1}' + NL + b'{"seq": 2}' + NL
+    assert (torn / "discarded" / "01" / "calls.jsonl").read_bytes() == b'{"seq": 3}' + NL + b'{"seq": 4}' + NL
+    # The same when nothing came after the half line, and for a file that is one half line.
+    _write(torn / "calls.jsonl", b'{"seq": 1}' + NL + b'{"se')
+    _write(torn / "other.jsonl", b'{"se')
+    assert snapshots.cut_back_streams(torn, {"calls.jsonl": 15, "other.jsonl": 4}) == {"calls.jsonl": 4, "other.jsonl": 4}
+    assert (torn / "calls.jsonl").read_bytes() == b'{"seq": 1}' + NL and (torn / "other.jsonl").read_bytes() == b""
     # A file named as retired is moved whole, though the checkpoint knows it and it has not grown.
     cut = snapshots.cut_back_streams(record, offsets, keep=frozenset({"findings.jsonl"}), retire=frozenset({"plan.json"}))
     assert cut == {"plan.json": 23} and not (record / "plan.json").exists()

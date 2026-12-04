@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
+import httpx
 import pytest
 
 from tests.nekobox import records, runctl, snapshots
@@ -435,6 +436,22 @@ async def test_a_page_that_will_not_reconnect_after_a_drop_ends_the_session_and_
     engine = _engine(tmp_path / "second", page=page)
     assert await engine._run_session(_session(turns=2)) is True
     assert page.sent == ["m1", "m2", "m3"] and page.attempts == 2 and not _events(engine, "open_failed")
+
+
+async def test_a_clock_that_cannot_be_read_after_a_wait_does_not_end_the_run(tmp_path):
+    engine = _engine(tmp_path)
+    shift = engine._shift
+
+    async def no_answer() -> dict:
+        raise httpx.ReadTimeout("the control channel did not answer")
+
+    engine.stack.state = no_answer
+    # The orchestrator's own clock goes on at real speed like the stack's: it carries on with it.
+    await engine._wait_real(0.0, why="rate_limit", session=_session())
+    await engine._read_clock_again(after="pause")
+    assert engine._shift == shift
+    missed = _events(engine, "clock_not_read")
+    assert [event["after"] for event in missed] == ["rate_limit", "pause"] and "ReadTimeout" in missed[0]["error"]
 
 
 class Tells(FakeUser):

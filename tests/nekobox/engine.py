@@ -268,6 +268,20 @@ class Engine:
     def _note_clock(self, clock: dict[str, Any]) -> None:
         self._shift = float(clock["sim_epoch"]) - float(clock["real_epoch"])
 
+    async def _read_clock_again(self, *, after: str) -> None:
+        """Take the stack's clock anew after real time has passed (a pause, a wait on a limit).
+
+        The clock the orchestrator has goes on at real speed, as the stack's
+        own does, so this is a check and not a need. When the control channel
+        does not answer just then, the run goes on with what it has and says
+        so; one request that timed out is not a reason to end a run of days.
+        """
+        assert self.stack is not None
+        try:
+            self._note_clock((await self.stack.state())["clock"])
+        except (httpx.HTTPError, OSError, KeyError, TypeError, ValueError) as exc:
+            self._event("clock_not_read", after=after, error=f"{type(exc).__name__}: {exc}"[:300])
+
     def day_end(self, day: int) -> dt.datetime:
         """The moment simulated day ``day`` ends: 04:00 of the morning after."""
         first_midnight = self.config.start.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -484,7 +498,7 @@ class Engine:
                 await asyncio.sleep(1.0)
             if self.stack_up and self.stack is not None:
                 # Simulated time went on at real speed meanwhile.
-                self._note_clock((await self.stack.state())["clock"])
+                await self._read_clock_again(after="pause")
             self._event("run_continued", where=where)
         self._write_progress("running")
 
@@ -1081,7 +1095,7 @@ class Engine:
                 self._stop_requested = True
                 raise StopRequested(why)
             await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
-        self._note_clock((await self.stack.state())["clock"])
+        await self._read_clock_again(after=why)
 
     async def _converse(
         self, session: PlannedSession, *, planned_turns: int, first_trigger: str, hard_cap: int,

@@ -130,10 +130,13 @@ class Proactive:
     #: After a session's last turn, how long the window stays open with the
     #: user idle (simulated seconds), giving proactive chat room to fire.
     linger_seconds: tuple[float, float] = (120.0, 900.0)
-    #: Cap on proactive requests per lingering period; 0 means none, which is
+    #: Cap on proactive requests per lingering period. 0 means none, which is
     #: what the page does: it keeps asking, at growing intervals, for as long
-    #: as the window stays open.
-    max_requests_per_linger: int = 0
+    #: as the window stays open, and that is about three times the model calls
+    #: of a day. So the page's pace is asked for by writing 0, and a
+    #: configuration that says nothing gets the cap the shipped ones use
+    #: (the first five minutes of every idle window, where the asking is dense).
+    max_requests_per_linger: int = 12
     #: She lets NEKO look at the screen (the page's privacy switch; on by
     #: default for a first start in China). Proactive requests then carry a
     #: screenshot and the window title, taken from the picture library.

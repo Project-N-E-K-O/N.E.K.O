@@ -348,6 +348,25 @@ def stream_offsets(record_dir: Path) -> dict[str, int]:
     return offsets
 
 
+#: Files written a line at a time, by suffix: record streams, logs, the clock journal.
+_LINE_FILES = frozenset({".jsonl", ".log", ".txt"})
+
+
+def _line_start(path: Path, offset: int) -> int:
+    """The start of the line that ``offset`` is in: ``offset`` itself when it is at one."""
+    with path.open("rb") as handle:
+        position = offset
+        while position > 0:
+            step = min(4096, position)
+            handle.seek(position - step)
+            chunk = handle.read(step)
+            found = chunk.rfind(b"\n")
+            if found >= 0:
+                return position - step + found + 1
+            position -= step
+    return 0
+
+
 def new_discard_dir(record_dir: Path) -> Path:
     """Where the next resume puts what it cuts off: ``record/discarded/<n>/``, not created yet."""
     discarded_base = record_dir / "discarded"
@@ -384,6 +403,11 @@ def cut_back_streams(
             continue
         size = path.stat().st_size
         offset = None if path.name in retire else offsets.get(path.name)
+        if offset is not None and path.suffix in _LINE_FILES:
+            # The stack may have been in the middle of a line when the sizes
+            # were taken. Cut there, the next line written would be joined to
+            # the half one and neither could be read.
+            offset = _line_start(path, min(offset, size))
         if offset is None:
             discarded.mkdir(parents=True, exist_ok=True)
             shutil.move(str(path), str(discarded / path.name))
