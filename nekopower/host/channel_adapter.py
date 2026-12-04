@@ -3946,7 +3946,11 @@ class ExternalChannelAdapter:
                     bool(skip_ids),
                 )
 
-            sys_notices, skipped_other_actor_notices = await self._ledger.run(_fetch_system_notices)
+            try:
+                sys_notices, skipped_other_actor_notices = await self._ledger.run(_fetch_system_notices)
+            except sqlite3.OperationalError:
+                turn_state["prompt_builder_transient_error"] = True
+                raise
             # Re-filter against _scheduled_msg_ids under _scheduled_ids_lock right before
             # claiming included_notice_ids so recover_pending_inbound() / wake_after_approval()
             # cannot race with piggybacking.
@@ -4387,6 +4391,17 @@ class ExternalChannelAdapter:
             if settle_task is not None:
                 await asyncio.shield(settle_task)
         if not result.ok:
+            if (
+                turn_state.get("prompt_builder_transient_error")
+                and not result.tool_used
+                and int(getattr(result, "tokens_used", 0) or 0) <= 0
+            ):
+                result = DialogueTurnResult(
+                    ok=False,
+                    fallback=False,
+                    session_id=result.session_id,
+                    reason="governance_unavailable",
+                )
             released_notice_ids = _release_unconfirmed_notices()
             logger.warning(
                 "[Messenger] dialogue turn did not succeed for %s (reason=%s, retried=%s)",

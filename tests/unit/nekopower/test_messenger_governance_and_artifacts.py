@@ -5723,7 +5723,72 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             assert len(pend_sum) == 1
             assert "(2 msg)" in str(pend_sum[0]["payload"].get("args_summary") or "")
             assert sorted(pend_sum[0]["payload"]["waiting_msg_ids"]) == sorted([m_sum1, m_sum2])
-            await host.governance.resolve_approval_desktop(pend_sum[0]["id"], "deny", decided_by="desktop_ui")
+            # CR PRRT_kwDOPD8VW86_uUd1: Transient OperationalError during _build_prompt's
+            # _fetch_system_notices maps to retriable governance_unavailable and restores grant.
+            await host.governance.resolve_approval_desktop(pend_sum[0]["id"], "once", decided_by="desktop_ui")
+            orig_run_u = host.channels.run_dialogue_turn
+            orig_lr_u = host.ledger.run
+            fail_notice_once = [True]
+
+            async def _invoke_prompt_builder_then_runtime_err(**kwargs: Any) -> DialogueTurnResult:
+                pb = kwargs.get("prompt_builder")
+                if callable(pb):
+                    try:
+                        await pb("sess_u", False)
+                    except Exception:  # noqa: BLE001 - mirrors ChannelService._execute_locked_turn
+                        return DialogueTurnResult(ok=False, fallback=True, session_id="sess_u", reason="runtime_error")
+                return DialogueTurnResult(ok=True, fallback=False, text="ok")
+
+            async def _lock_fetch_notices_once(fn: Any) -> Any:
+                if fail_notice_once[0] and getattr(fn, "__name__", "") == "_fetch_system_notices":
+                    fail_notice_once[0] = False
+                    raise sqlite3.OperationalError("database is locked on notice origin lookup")
+                return await orig_lr_u(fn)
+
+            host.channels.run_dialogue_turn = _invoke_prompt_builder_then_runtime_err  # type: ignore[method-assign]
+            host.ledger.run = _lock_fetch_notices_once  # type: ignore[method-assign]
+            try:
+                u_res = await host.channel_adapter.process_batch(
+                    [
+                        {
+                            "id": m_sum1,
+                            "event_id": f"M{m_sum1}",
+                            "plugin_id": "qq-bridge",
+                            "platform": "qq",
+                            "chat_type": "group",
+                            "external_chat_id": "g2",
+                            "channel_slug": grp2_slug,
+                            "channel_kind": "ext_qq_group",
+                            "session_key": "g2",
+                            "lanlan_name": "Xiao8",
+                            "sender_id": "alice",
+                            "sender_name": "Alice",
+                            "text": "msg one",
+                            "mentioned": True,
+                        }
+                    ]
+                )
+            finally:
+                host.channels.run_dialogue_turn = orig_run_u  # type: ignore[method-assign]
+                host.ledger.run = orig_lr_u  # type: ignore[method-assign]
+            assert u_res is not None and not u_res.ok and u_res.reason == "governance_unavailable"
+            u_eff = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (pend_sum[0]["id"],)
+                ).fetchone()
+            )
+            assert u_eff is not None and str(u_eff["effect_kind"]) == "action"
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE owner_effects SET effect_kind = 'action_consumed' WHERE approval_id = ?",
+                    (pend_sum[0]["id"],),
+                )
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN (?, ?)", (m_sum1, m_sum2)
+                )
+            )
         finally:
             await host.governance.delete_policy(dt_pol2["id"])
 
