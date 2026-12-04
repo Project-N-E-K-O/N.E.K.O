@@ -115,7 +115,7 @@ PRIVACY_GROUPS: tuple[PrivacyGroup, ...] = (
     PrivacyGroup("process_env", ("system.process:spawn", "system.env:read")),
     PrivacyGroup("fs_read", ("system.fs:read",)),
     PrivacyGroup("messages", ("plugin_sdk.main_agent.messages:push",)),
-    PrivacyGroup("listen", ("system.network:listen",)),
+    PrivacyGroup("listen", ("system.network:listen",), partial_block=True),
     PrivacyGroup("models", ("plugin_sdk.models:invoke",)),
     PrivacyGroup("messenger_bridge", ("plugin_sdk.messenger.channel:bridge",)),
 )

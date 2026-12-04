@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Event
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 
 from plugin.core.permission_declarations import (
     PermissionDeclarations,
@@ -34,7 +34,8 @@ CAPABILITIES = tuple(sorted(spec.legacy_name for spec in PERMISSIONS.values() if
 #    import_module("x") followed like an import.
 # 9: constant getattr on an external origin followed through names and call
 #    chains; AF_UNIX sockets and create_datagram_endpoint(local_addr=).
-ANALYZER_VERSION = 9
+# 10: plugin.sdk.plugin service.asgi / service.bind_port and [plugin.service] -> system.network:listen.
+ANALYZER_VERSION = 10
 MAX_FILES = 500
 MAX_SOURCE_BYTES = 10 * 1024 * 1024
 MAX_FILE_BYTES = 1024 * 1024
@@ -1827,7 +1828,12 @@ _DATA_READS = ("os.environ", "os.environb")
 # pop / popitem / setdefault return a value, so they read too.
 _DATA_WRITE_METHODS = frozenset({"update", "clear", "__setitem__", "__delitem__"})
 # SDK access points reported only under a permission id (no legacy name).
-_SDK_PERMISSION_SUFFIXES = ((".models.get_client", _MODELS),)
+_SDK_PERMISSION_SUFFIXES = (
+    (".models.get_client", _MODELS),
+    (".service.asgi", _LISTEN),
+    (".service.bind_port", _LISTEN),
+    (".service.ManagedAsgiServer", _LISTEN),
+)
 # open()-like calls: function -> positional index of the mode argument.
 _OPEN_CALLS = {
     "builtins.open": 1,
@@ -2501,6 +2507,26 @@ def analyze_capabilities(
     capabilities: set[str] = set()
     warnings = list(sources.warnings)
     collector = _PermissionCollector()
+    manifest = sources.manifest if isinstance(sources.manifest, Mapping) else None
+    if isinstance(manifest, Mapping):
+        plugin_sec = manifest.get("plugin")
+        service_sec = plugin_sec.get("service") if isinstance(plugin_sec, Mapping) else None
+        if isinstance(service_sec, Mapping):
+            raw_enabled = service_sec.get("enabled")
+            service_enabled = raw_enabled is True or (
+                isinstance(raw_enabled, str) and raw_enabled.strip().lower() in {"1", "true", "yes", "on"}
+            )
+            if service_enabled:
+                collector.add_finding(
+                    _LISTEN,
+                    BASIS_RESOLVED_CALL,
+                    {
+                        "file": "plugin.toml",
+                        "line": 1,
+                        "function": None,
+                        "method": "[plugin.service].enabled",
+                    },
+                )
     count = 0
     # The socket module is shared by every file of the plugin.
     attributes_written: set[str] = set()

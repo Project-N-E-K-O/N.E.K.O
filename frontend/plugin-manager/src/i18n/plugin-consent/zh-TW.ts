@@ -62,7 +62,7 @@ const messages: PluginConsentMessages = {
     legacyAny: "沿用舊批准",
     recordOnly: "只記錄，不攔下",
     notEnforcedNotTracked: "無法攔下也無法記錄",
-    partialBlock: "部分讀取方式暫時攔不住",
+    partialBlock: "部分使用方式暫時攔不住",
     pluginSays: "外掛說：「{reason}」",
     noReason: "外掛沒寫理由",
     hosts: "會連線 {hosts}（外掛自報）",

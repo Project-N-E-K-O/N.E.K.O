@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import functools
 import math
 import threading
 import time
@@ -309,6 +310,13 @@ class NekoPluginBase(_SharedNekoPluginBase):
     @property
     def plugin_id(self) -> str:
         return str(getattr(self.ctx, "plugin_id", "plugin"))
+
+    @functools.cached_property
+    def service(self) -> Any:
+        """Facade for binding or declaring a local HTTP/SSE/WebSocket service."""
+        from .service import PluginServiceFacade
+
+        return PluginServiceFacade(self)
 
     @property
     def plugin_dir(self) -> Path:
