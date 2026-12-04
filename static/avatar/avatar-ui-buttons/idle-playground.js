@@ -3409,7 +3409,8 @@ function _setNekoIdleCat1PlaygroundYarnMass(mass) {
 // Another window of the same origin (Electron multi-window) changed the
 // setting: follow it here as well.
 function _handleNekoIdleCat1PlaygroundYarnMassStorage(event) {
-    if (!event || event.key !== _NEKO_IDLE_CAT1_YARN_MASS_STORAGE_KEY) return;
+    // A null key is localStorage.clear() in another window: the setting is gone too.
+    if (!event || (event.key !== null && event.key !== _NEKO_IDLE_CAT1_YARN_MASS_STORAGE_KEY)) return;
     _applyNekoIdleCat1PlaygroundYarnMass(_readNekoIdleCat1PlaygroundYarnMass());
 }
 

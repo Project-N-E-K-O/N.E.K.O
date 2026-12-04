@@ -875,4 +875,12 @@ test('a yarn mass change from another window is applied through the storage even
   store.delete('neko.gravityCat.yarnMass');
   r.window.dispatchEvent({ type: 'storage', key: 'neko.gravityCat.yarnMass', newValue: null });
   assert.equal(yarn.mass, 0.65, 'clearing the setting restores the original mass');
+  // localStorage.clear() in another window fires a storage event with a null key.
+  store.set('neko.gravityCat.yarnMass', '4');
+  r.window.dispatchEvent({ type: 'storage', key: 'neko.gravityCat.yarnMass', newValue: '4' });
+  assert.equal(yarn.mass, 4);
+  store.clear();
+  r.window.dispatchEvent({ type: 'storage', key: null, newValue: null });
+  assert.equal(yarn.mass, 0.65, 'clearing all storage restores the original mass');
+  assert.equal(yarn.inverseMass, 1 / 0.65);
 });
