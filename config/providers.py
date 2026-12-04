@@ -353,16 +353,18 @@ def rewrite_local_thinking(
 
     Applies only to loopback endpoints (see ``is_local_endpoint``). The
     ``enable_thinking`` knob (Qwen / Silicon family, regular and Focus forms
-    alike) is moved under ``chat_template_kwargs``, where llama-server's Jinja
-    template reads it; the top-level copy is dropped because llama.cpp ignores
-    it. Other keys pass through untouched, an explicit ``chat_template_kwargs``
-    already present wins, and the input dict is never mutated. Returns the
-    input unchanged when nothing applies."""
+    alike) is ALSO placed under ``chat_template_kwargs``, where llama-server's
+    Jinja template reads it. The top-level copy is kept: a loopback host may be
+    a local gateway (one-api / new-api / LiteLLM) forwarding to a cloud provider
+    that still reads the top-level knob; llama.cpp and vLLM merely ignore the
+    extra top-level key, so keeping it harms neither. Other keys pass through
+    untouched, an explicit ``chat_template_kwargs`` already present wins, and the
+    input dict is never mutated. Returns the input unchanged when nothing applies."""
     if not is_local_endpoint(base_url) or not extra_body or "enable_thinking" not in extra_body:
         return extra_body
     if "chat_template_kwargs" in extra_body:
         return extra_body
-    body = {k: v for k, v in extra_body.items() if k != "enable_thinking"}
+    body = dict(extra_body)
     body["chat_template_kwargs"] = {"enable_thinking": extra_body["enable_thinking"]}
     return body
 

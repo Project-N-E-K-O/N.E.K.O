@@ -153,7 +153,13 @@ def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, d
 
     Mirrors what ``utils.llm_client.ChatOpenAI`` does for the same endpoint.
     """
-    from config.providers import get_cache_kwargs, get_extra_body, get_token_limit_field, rewrite_router_reasoning
+    from config.providers import (
+        get_cache_kwargs,
+        get_extra_body,
+        get_token_limit_field,
+        rewrite_local_thinking,
+        rewrite_router_reasoning,
+    )
     from utils.http_client import ensure_user_agent
 
     base_url = str(model.base_url or "")
@@ -171,6 +177,7 @@ def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, d
     else:
         extra = None
     extra, effort = rewrite_router_reasoning(base_url, model.model, extra)
+    extra = rewrite_local_thinking(base_url, extra)
     if effort is not None:
         body["reasoning_effort"] = effort
     if extra:

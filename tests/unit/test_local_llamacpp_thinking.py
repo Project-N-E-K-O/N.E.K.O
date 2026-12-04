@@ -124,16 +124,21 @@ def test_focus_extra_body_unregistered_local_qwen_is_none():
 
 # ── wire-form translation ───────────────────────────────────────────────
 
-def test_rewrite_moves_enable_thinking_under_chat_template_kwargs():
+def test_rewrite_keeps_top_level_and_adds_chat_template_kwargs():
     body = {"enable_thinking": False, "top_k": 40}
     out = rewrite_local_thinking(LOCAL, body)
-    assert out == {"top_k": 40, "chat_template_kwargs": {"enable_thinking": False}}
+    assert out == {
+        "enable_thinking": False,
+        "top_k": 40,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
     # input never mutated
     assert body == {"enable_thinking": False, "top_k": 40}
 
 
 def test_rewrite_preserves_thinking_on_value_for_focus():
     assert rewrite_local_thinking(LOCAL, {"enable_thinking": True}) == {
+        "enable_thinking": True,
         "chat_template_kwargs": {"enable_thinking": True},
     }
 
@@ -171,8 +176,10 @@ def _params_for(base_url, model, extra_body):
 
 def test_params_local_qwen_sends_chat_template_kwargs():
     params = _params_for(LOCAL, "qwen3.5-4b", get_extra_body("qwen3.5-4b", LOCAL))
-    assert params["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
-    assert "enable_thinking" not in params.get("extra_body", {})
+    assert params["extra_body"] == {
+        "enable_thinking": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
 
 
 def test_params_remote_qwen_keeps_top_level_enable_thinking():
@@ -186,8 +193,10 @@ def test_params_local_qwen_via_env_base_url_sends_chat_template_kwargs(monkeypat
     talks to the env host, so the rewrite must key off the resolved endpoint, not the raw argument."""
     monkeypatch.setenv("OPENAI_BASE_URL", LOCAL)
     params = _params_for(None, "qwen3.5-4b", get_extra_body("qwen3.5-4b", LOCAL))
-    assert params["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
-    assert "enable_thinking" not in params["extra_body"]
+    assert params["extra_body"] == {
+        "enable_thinking": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
 
 
 def test_params_remote_qwen_via_env_base_url_keeps_top_level_enable_thinking(monkeypatch):

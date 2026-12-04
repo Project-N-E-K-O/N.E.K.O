@@ -162,6 +162,19 @@ def test_an_extra_body_given_with_the_model_is_merged_into_the_request() -> None
     model = ModelConfig(model="m", base_url="http://127.0.0.1:1/v1", extra_body={"enable_thinking": False, "top_k": 5})
     _url, _headers, body = prepare_request(_payload(), model)
     assert body["enable_thinking"] is False and body["top_k"] == 5 and "extra_body" not in body
+    # Loopback endpoint: the thinking knob is also placed under the Jinja kwargs,
+    # while the top-level copy is kept for local gateways forwarding to the cloud.
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_a_local_unregistered_qwen_gets_the_template_kwargs_dialect() -> None:
+    # Loopback GGUF id (qwen3.5-4b) is not in the registry; auto extra_body supplies
+    # enable_thinking=False, and the forwarder mirrors ChatOpenAI so the knob also
+    # lands under chat_template_kwargs where llama-server's Jinja template reads it.
+    model = ModelConfig(model="qwen3.5-4b", base_url="http://127.0.0.1:8081/v1", auto_extra_body=True)
+    _url, _headers, body = prepare_request(_payload(), model)
+    assert body["enable_thinking"] is False
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 def test_what_a_registered_provider_needs_is_added_as_the_model_client_adds_it() -> None:

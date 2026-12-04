@@ -420,7 +420,11 @@ class ChatOpenAI:
         # Loopback llama.cpp only reads enable_thinking under chat_template_kwargs
         # (see config.providers.rewrite_local_thinking); a no-op for remote hosts.
         # Keyed off the resolved endpoint so OPENAI_BASE_URL-configured local servers are covered.
-        extra_body = rewrite_local_thinking(self._effective_base_url, extra_body)
+        # Bare instances built via ``__new__`` skip ``__init__`` and have no resolved
+        # endpoint yet; fall back to the constructor argument like the other late attrs.
+        extra_body = rewrite_local_thinking(
+            getattr(self, "_effective_base_url", self.base_url), extra_body
+        )
         if extra_body:
             p["extra_body"] = extra_body
         # Tool calling: per-call overrides take priority over instance default

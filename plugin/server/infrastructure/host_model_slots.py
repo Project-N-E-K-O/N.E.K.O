@@ -136,6 +136,7 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
         get_agent_extra_body,
         get_cache_kwargs,
         get_token_limit_field,
+        rewrite_local_thinking,
         rewrite_router_reasoning,
     )
 
@@ -148,6 +149,7 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
             adapted[budget_field] = adapted.pop(field)
     extra = get_agent_extra_body(slot.model, base_url) or None
     extra, effort = rewrite_router_reasoning(base_url, slot.model, extra)
+    extra = rewrite_local_thinking(base_url, extra)
     if effort is not None:
         adapted.setdefault("reasoning_effort", effort)
     for key, value in (extra or {}).items():
