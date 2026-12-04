@@ -409,6 +409,37 @@ async def test_a_secret_is_taken_out_before_a_text_is_paged_shortened_or_cut_to_
     assert PLAIN_SECRET not in (run_dir / "record" / records.FINDINGS_FILE).read_text(encoding="utf-8")
 
 
+async def test_a_key_the_stack_cut_off_while_recording_does_not_come_out_of_the_server(run_dir):
+    # The whole way: the stack's own recorder cuts a long reply at its limit, without
+    # knowing this machine's keys, and what it wrote is then read through the server.
+    from tests.nekobox.stack import instrument
+
+    record = run_dir / "record"
+    for name in (LLM_CALLS_FILE, LLM_CALLS_INDEX_FILE):
+        (record / name).unlink()
+    limit = instrument._MAX_RECORDED_TEXT
+    # All of the key but its last character stands before the cut, in the reply and in the prompt.
+    padding = "r" * (limit - len(PLAIN_SECRET) + 1)
+    body = json.dumps(
+        {"model": "free-model", "messages": [{"role": "user", "content": padding + PLAIN_SECRET + "tail"}]},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(record), record_prompts=True, boot=1)
+    number = tracker.begin("POST", "https://www.example.invalid/text/v1/chat/completions", body)
+    tracker.end(number, status=200, reply={"text": padding + PLAIN_SECRET + "tail", "finish_reason": "stop"})
+    tracker._prompt_file.close()
+    tracker._index_file.close()
+    written = (record / LLM_CALLS_FILE).read_bytes().decode("utf-8")
+    # That is what is on disk: most of the key, twice, each followed by the recorder's mark.
+    assert written.count(PLAIN_SECRET[:-1] + "...<") == 2 and PLAIN_SECRET not in written
+    for max_chars in (500, 200_000):
+        call = await _ok("read_model_call", {"run": RUN, "seq": number, "max_chars": max_chars})
+        shown = json.dumps(call, ensure_ascii=False)
+        assert not any(piece in shown for piece in ("correct horse", "battery", "staple"))
+    whole = json.dumps(await _ok("read_model_call", {"run": RUN, "seq": number, "max_chars": 200_000}), ensure_ascii=False)
+    assert whole.count("<redacted>...<") == 2
+
+
 def test_a_finding_is_readable_even_after_a_write_that_was_cut_off(tmp_path):
     run = tmp_path / "run"
     path = run / "record" / records.FINDINGS_FILE
