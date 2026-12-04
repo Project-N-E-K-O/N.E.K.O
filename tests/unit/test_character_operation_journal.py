@@ -316,6 +316,35 @@ async def test_delete_killed_before_roster_write_is_rolled_back_at_launch(stage)
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_delete_killed_right_after_the_card_left_its_place_puts_the_card_back(stage):
+    """The card is moved into the backup directory; the marker must already know where to."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Gone", memory="three years")
+    real_co_owner = crud._find_card_asset_co_owner_sync
+
+    def killed_on_metadata(config_manager, name, asset_path, *, is_meta, **kwargs):
+        if is_meta:
+            raise _ProcessKilled
+        return real_co_owner(config_manager, name, asset_path, is_meta=is_meta, **kwargs)
+
+    with (
+        patch.object(crud, "_find_card_asset_co_owner_sync", killed_on_metadata),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.delete_catgirl("Gone")
+    assert not (cm.card_faces_dir / "Gone.png").exists()
+    assert _journal(cm)["step"] == "memory_deleted"
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["rolled_back"]
+    assert (cm.card_faces_dir / "Gone.png").read_bytes() == b"face-of-Gone"
+    assert _facts(cm, "Gone") == {"note": "three years"}
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_delete_rollback_at_launch_keeps_an_older_tombstone_of_the_same_name(stage):
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Gone")
