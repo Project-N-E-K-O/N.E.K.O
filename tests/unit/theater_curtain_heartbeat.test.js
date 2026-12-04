@@ -344,3 +344,20 @@ test("another session's traffic does not keep an orphaned curtain up", () => {
     tick(12000);
     assert.equal(host.curtain.state().active, false, "b's messages are not a heartbeat for show a");
 });
+
+test("a host showing another session is not this theater's host", () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    const host = createWindow(bus, clock, { host: true });
+    const theaterA = createWindow(bus, clock, { host: false, runtime: { isActive: () => true, refresh() {}, getState: () => ({ sessionId: 'a' }) } });
+    const theaterB = createWindow(bus, clock, { host: false, runtime: { isActive: () => true, refresh() {}, getState: () => ({ sessionId: 'b' }) } });
+    const channel = new bus.Channel('neko-gal-curtain');
+    // The host shows session b (it never took a's snapshot).
+    const snapB = { kind: 'snapshot', storyId: 's2', sessionId: 'b', revision: 1, scene: {} };
+    theaterB.stage(snapB); channel.postMessage(snapB);
+    theaterA.stage({ kind: 'snapshot', storyId: 's1', sessionId: 'a', revision: 1, scene: {} });
+    const tick = (ms) => { const end = clock.now + ms; while (clock.now < end) { clock.now += 250; theaterA.tick(clock.now); theaterB.tick(clock.now); host.tick(clock.now); } };
+    tick(3000);
+    assert.equal(theaterB.curtain.state().host, true, 'b has its host');
+    assert.equal(theaterA.curtain.state().host, false, "b's host does not count for a");
+});

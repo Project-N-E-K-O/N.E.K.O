@@ -222,8 +222,11 @@
   var BEAT_MS = 1000, BEAT_TIMEOUT_MS = 8000;
   function postStage(m) {
     if (!inputChan) return;
-    try { inputChan.postMessage(Object.assign({ from: WIN_ID }, m)); } catch (e) { }
+    // Heartbeat traffic names the session this window shows / runs (unless the message names one).
+    try { inputChan.postMessage(Object.assign({ from: WIN_ID, sessionId: S.sessionId || '' }, m)); } catch (e) { }
   }
+  // Theater side: an answer or a ping from a host showing another session says nothing about ours.
+  function forOurShow(d) { return !d.sessionId || !S.sessionId || String(d.sessionId) === S.sessionId; }
   var lastBeat = 0, remoteShow = false;
   // Theater side: when a window showing the curtain last spoke. HOST_TIMEOUT_MS covers a
   // throttled hidden chat window too: the visible host pings after two quiet seconds.
@@ -935,10 +938,10 @@
     bc.onmessage = function (ev) {
       var d = (ev && ev.data) || {};
       if (d.from && d.from === WIN_ID) return;   // our own message, echoed by the other channel object
-      if (d.kind === 'curtain-showing') { if (!HOST) { hostSpoke(); } return; }
+      if (d.kind === 'curtain-showing') { if (!HOST && forOurShow(d)) { hostSpoke(); } return; }
       // The character's window did not hear a beat lately (our timers may be throttled while
       // this window is hidden): answer right away.
-      if (d.kind === 'curtain-ping') { if (!HOST && S.active) { hostSpoke(); beat(); } return; }
+      if (d.kind === 'curtain-ping') { if (!HOST && S.active && forOurShow(d)) { hostSpoke(); beat(); } return; }
       // Stage events / heartbeat from another window: that window owns the show, so watch its heartbeat.
       // Only this show's traffic counts: another session's (or another character's) messages
       // must not keep an orphaned curtain up after its own theater window is gone.
@@ -978,6 +981,8 @@
   }
   function handle(d) {
     if (!HOST) {
+      // The session first: the first beat (sent right below) already names it.
+      if (d.kind === 'snapshot' && d.sessionId && ownsSession(d)) S.sessionId = String(d.sessionId);
       // Chat window (runs the theater): heartbeat while the show runs.
       if ((d.kind === 'snapshot' || d.kind === 'performance' || d.kind === 'line') && ownsSession(d)) {
         S.active = enabled();
@@ -986,7 +991,6 @@
         S.active = false;
         clearInterval(S.beatTimer); S.beatTimer = 0;
       }
-      if (d.kind === 'snapshot' && d.sessionId && ownsSession(d)) S.sessionId = String(d.sessionId);
       return;
     }
     var pinned = pinnedCharacter();
