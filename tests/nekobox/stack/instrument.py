@@ -761,15 +761,23 @@ def _patch_httpx(tracker: CallTracker) -> None:
         original_aclose = response.aclose
         closed = False
         capture = _StreamCapture() if _is_model_call(request) else None
+        broke_off: list[str] = []
         if capture is not None:
             # Every way of reading the body goes through aiter_bytes(); the
             # caller gets the same chunks, the record gets a copy.
             original_aiter_bytes = response.aiter_bytes
 
             async def aiter_bytes(chunk_size=None):
-                async for chunk in original_aiter_bytes(chunk_size):
-                    capture.add(chunk)
-                    yield chunk
+                try:
+                    async for chunk in original_aiter_bytes(chunk_size):
+                        capture.add(chunk)
+                        yield chunk
+                except Exception as exc:
+                    # The body broke off under the caller (a read that timed out, a connection that was
+                    # reset). The caller gets the exception as it would; the record keeps it, or what
+                    # came before the break would be on record as a whole answer to a call that went well.
+                    broke_off.append(f"{type(exc).__name__}: {exc}"[:300])
+                    raise
 
             response.aiter_bytes = aiter_bytes
 
@@ -781,7 +789,10 @@ def _patch_httpx(tracker: CallTracker) -> None:
                 if not closed:
                     closed = True
                     tracker.end(
-                        token, status=response.status_code, reply=capture.reply() if capture is not None else None
+                        token,
+                        status=response.status_code,
+                        error=broke_off[0] if broke_off else None,
+                        reply=capture.reply() if capture is not None else None,
                     )
 
         response.aclose = aclose
@@ -800,13 +811,19 @@ def _patch_httpx(tracker: CallTracker) -> None:
         original_close = response.close
         closed = False
         capture = _StreamCapture() if _is_model_call(request) else None
+        broke_off: list[str] = []
         if capture is not None:
             original_iter_bytes = response.iter_bytes
 
             def iter_bytes(chunk_size=None):
-                for chunk in original_iter_bytes(chunk_size):
-                    capture.add(chunk)
-                    yield chunk
+                try:
+                    for chunk in original_iter_bytes(chunk_size):
+                        capture.add(chunk)
+                        yield chunk
+                except Exception as exc:
+                    # As in the asynchronous case: kept for the record, and raised to the caller.
+                    broke_off.append(f"{type(exc).__name__}: {exc}"[:300])
+                    raise
 
             response.iter_bytes = iter_bytes
 
@@ -818,7 +835,10 @@ def _patch_httpx(tracker: CallTracker) -> None:
                 if not closed:
                     closed = True
                     tracker.end(
-                        token, status=response.status_code, reply=capture.reply() if capture is not None else None
+                        token,
+                        status=response.status_code,
+                        error=broke_off[0] if broke_off else None,
+                        reply=capture.reply() if capture is not None else None,
                     )
 
         response.close = close

@@ -405,6 +405,63 @@ async def test_the_caller_reads_a_streamed_body_unchanged_while_a_copy_is_record
     assert len(tracker.calls_since(0)["calls"]) == 3
 
 
+async def test_a_body_that_breaks_off_while_it_is_read_is_a_failed_call(tmp_path, monkeypatch):
+    # The provider answers 200 and the body then breaks off: a read that timed out, a connection
+    # that was reset. The caller gets the exception as it would without a recorder. The record
+    # keeps it too, or the words that came before the break would read as a whole, good answer.
+    real_async_send, real_sync_send = httpx.AsyncClient.send, httpx.Client.send
+    monkeypatch.setattr(httpx.AsyncClient, "send", real_async_send)
+    monkeypatch.setattr(httpx.Client, "send", real_sync_send)
+    record = tmp_path / "run" / "record"
+    record.mkdir(parents=True)
+    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(record), record_prompts=True)
+    instrument._patch_httpx(tracker)
+    first = b'data: {"choices": [{"delta": {"content": "A"}}]}\n\n'
+    payload = {"model": "free-model", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+
+    class TimesOut(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield first
+            raise httpx.ReadTimeout("the read timed out")
+
+    class Whole(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield first
+            yield b'data: {"choices": [{"delta": {"content": "B"}, "finish_reason": "stop"}]}\n\n'
+
+    class IsReset(httpx.SyncByteStream):
+        def __iter__(self):
+            yield first
+            raise httpx.ReadError("connection reset by peer")
+
+    bodies_to_send = [TimesOut(), Whole()]
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=bodies_to_send.pop(0)))
+    async with httpx.AsyncClient(transport=transport) as client:
+        response = await client.send(client.build_request("POST", CHAT_URL, json=payload), stream=True)
+        with pytest.raises(httpx.ReadTimeout):
+            [chunk async for chunk in response.aiter_bytes()]
+        await response.aclose()
+        # A caller that stops reading before the end did not fail: nothing broke off.
+        response = await client.send(client.build_request("POST", CHAT_URL, json=payload), stream=True)
+        async for _chunk in response.aiter_bytes():
+            break
+        await response.aclose()
+    reset = httpx.MockTransport(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=IsReset()))
+    with httpx.Client(transport=reset) as client:
+        response = client.send(client.build_request("POST", CHAT_URL, json=payload), stream=True)
+        with pytest.raises(httpx.ReadError):
+            list(response.iter_bytes())
+        response.close()
+    bodies, index = _recorded(record)
+    assert [body["status"] for body in bodies] == [200, 200, 200]
+    assert bodies[0]["error"].startswith("ReadTimeout: the read timed out") and bodies[0]["response"]["text"] == "A"
+    assert bodies[1]["error"] is None and bodies[1]["response"]["text"] == "A"
+    assert bodies[2]["error"].startswith("ReadError: connection reset") and bodies[2]["response"]["text"] == "A"
+    assert [row["error"] for row in index] == [True, False, True]
+    failed = records.llm_calls(tmp_path / "run", only_failed=True)
+    assert [call["seq"] for call in failed["calls"]] == [index[0]["seq"], index[2]["seq"]]
+
+
 # ------------------------------------------------------------- simulated desktop
 
 
