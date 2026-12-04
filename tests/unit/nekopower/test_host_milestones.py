@@ -1,0 +1,209 @@
+"""The milestones a task agent reports while it goes on working, and where the work under way is at.
+
+A ``report`` with status ``progress`` used to be put on record and go no
+further. It is shown on the HUD card of its commission now, under what the
+task agent is doing, and a query tells her both: read from the ledger, with
+no model asked.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from nekopower.host.service import NekoPowerHost
+
+
+async def _working(host: NekoPowerHost, title: str = "Tidy the downloads", **extra: Any) -> Any:
+    commission, _created = await host.ledger.create(
+        lanlan_name="Lan",
+        title=title,
+        dispatch_text=title,
+        user_text=title,
+        source="dispatch",
+        route="task_agent",
+        **extra,
+    )
+    await host.ledger.transition(commission.id, "working")
+    return commission
+
+
+async def _report(host: NekoPowerHost, commission_id: str, status: str, summary: str) -> None:
+    await host.ledger.append_event(commission_id, "report", {"status": status, "summary": summary})
+
+
+@pytest.fixture
+async def host(tmp_path: Path) -> Any:
+    made = NekoPowerHost(root=tmp_path / "np")
+    await made.ledger.open()
+    try:
+        yield made
+    finally:
+        await made.shutdown()
+
+
+async def test_the_latest_milestone_is_the_latest_progress_report_of_the_work_under_way(host: NekoPowerHost) -> None:
+    commission = await _working(host)
+    assert await host.ledger.latest_milestone(commission.id) == ""
+
+    await _report(host, commission.id, "progress", "Scanned  2,314 files.")
+    await _report(host, commission.id, "progress", "Sorting the pictures\n by type.")
+    # A report of another status is no milestone: the one before it stands.
+    await _report(host, commission.id, "waiting", "Which folder do the videos go to?")
+    assert await host.ledger.latest_milestone(commission.id) == "Sorting the pictures by type."
+
+    # Stuck and taken up again: the same work goes on, and so does what it reported.
+    await host.ledger.transition(commission.id, "blocked")
+    await host.ledger.transition(commission.id, "working")
+    assert await host.ledger.latest_milestone(commission.id) == "Sorting the pictures by type."
+
+    # Over, and taken up again: what was reported before was of the work before.
+    await host.ledger.transition(commission.id, "failed")
+    await host.ledger.transition(commission.id, "working")
+    assert await host.ledger.latest_milestone(commission.id) == ""
+    await _report(host, commission.id, "progress", "Started over from the videos.")
+    assert await host.ledger.latest_milestone(commission.id) == "Started over from the videos."
+
+
+async def test_a_progress_report_goes_to_the_hud_of_its_commission(tmp_path: Path) -> None:
+    told: list[tuple[str, str]] = []
+    host = NekoPowerHost(root=tmp_path / "np", on_milestone=lambda cid, text: told.append((cid, text)))
+    try:
+        manager = host.task_agents
+
+        def session(**extra: Any) -> SimpleNamespace:
+            fields = {"commission_id": "c1", "carries_on_for": None, "handing_over": None}
+            fields.update(extra)
+            return SimpleNamespace(**fields)
+
+        await manager._on_report(session(), {"status": "progress", "summary": "Scanned  2,314 files.\nSorting now."})
+        assert told == [("c1", "Scanned 2,314 files. Sorting now.")]
+
+        # Cut to size for the card.
+        from config.nekopower_settings import MILESTONE_MAX_TOKENS
+        from utils.tokenize import count_tokens
+
+        await manager._on_report(session(), {"status": "progress", "summary": "very long words " * 200})
+        assert count_tokens(told[-1][1]) <= MILESTONE_MAX_TOKENS
+
+        # Not of a copy, nor of a session that handed its commission over, nor an empty one.
+        before = len(told)
+        await manager._on_report(session(carries_on_for="c0"), {"status": "progress", "summary": "copy"})
+        await manager._on_report(session(handing_over=object()), {"status": "progress", "summary": "handed"})
+        await manager._on_report(session(), {"status": "progress", "summary": "   "})
+        assert len(told) == before
+
+        # A listener that fails disturbs nothing.
+        def broken(_cid: str, _text: str) -> None:
+            raise RuntimeError("boom")
+
+        manager._on_milestone = broken
+        await manager._on_report(session(), {"status": "progress", "summary": "still fine"})
+    finally:
+        await host.shutdown()
+
+
+async def test_a_query_tells_what_the_work_under_way_is_doing_and_its_latest_milestone(host: NekoPowerHost) -> None:
+    from config.nekopower_settings import MILESTONE_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    commission = await _working(host, title="整理下载目录")
+    await host.ledger.append_event(commission.id, "tool_start", {"tool_name": "bash", "tool_call_id": "t1", "args": {"command": "mv *.png pictures/"}})
+    await _report(host, commission.id, "progress", "已扫描完 2,314 个文件，开始按类型归档。")
+
+    answer = await host.query("做到哪了", lanlan_name="Lan", lang="zh")
+
+    assert answer.text.splitlines() == [
+        "在办的事：",
+        "- 整理下载目录 (进行中) 正在做：bash: mv *.png pictures/ 使魔最近汇报的进展：已扫描完 2,314 个文件，开始按类型归档。",
+    ]
+
+    detail = await host.query("", lanlan_name="Lan", lang="zh", commission_id=commission.id)
+    assert "正在做：bash: mv *.png pictures/" in detail.text.splitlines()
+    assert "使魔最近汇报的进展：已扫描完 2,314 个文件，开始按类型归档。" in detail.text.splitlines()
+
+    # A long milestone is cut in a line of the list, which is given room for it.
+    await _report(host, commission.id, "progress", "很长的进展 " * 200)
+    answer = await host.query("", lanlan_name="Lan", lang="zh")
+    (row,) = [line for line in answer.text.splitlines() if line.startswith("- ")]
+    milestone = row.split("使魔最近汇报的进展：", 1)[1]
+    assert 0 < count_tokens(milestone) <= MILESTONE_MAX_TOKENS + 1
+
+
+async def test_a_query_tells_no_doing_of_work_nobody_is_at_and_nothing_of_work_that_is_over(host: NekoPowerHost) -> None:
+    resting = await _working(host, title="Wait for the build")
+    await host.ledger.append_event(resting.id, "tool_start", {"tool_name": "bash", "tool_call_id": "t1", "args": {"command": "make"}})
+    await _report(host, resting.id, "progress", "The build has started.")
+    await host.ledger.run(lambda conn: conn.execute("UPDATE commissions SET resting_since = 1.0 WHERE id = ?", (resting.id,)))
+
+    finished = await _working(host, title="Rename the photos")
+    await _report(host, finished.id, "progress", "Half of them are renamed.")
+    await host.ledger.transition(finished.id, "done", result_summary="All 40 photos renamed.")
+
+    answer = await host.query("", lanlan_name="Lan", lang="en")
+    lines = answer.text.splitlines()
+
+    (resting_row,) = [line for line in lines if "Wait for the build" in line]
+    # It rests: nobody is doing anything, but where it got to stands.
+    assert "doing now:" not in resting_row
+    assert resting_row.endswith("latest progress its familiar reported: The build has started.")
+    (finished_row,) = [line for line in lines if "Rename the photos" in line]
+    assert "latest progress" not in finished_row
+    assert finished_row.endswith("result: All 40 photos renamed.")
+
+
+async def test_a_plugin_called_directly_has_no_doing_and_no_milestone(host: NekoPowerHost) -> None:
+    commission, _created = await host.ledger.create(
+        lanlan_name="Lan", title="Weather in Shanghai", dispatch_text="Weather in Shanghai", source="dispatch", route="plugin"
+    )
+    await host.ledger.transition(commission.id, "working")
+    await _report(host, commission.id, "progress", "should not be read")
+
+    assert await host.brain._where_it_is_at(await host.ledger.get(commission.id)) == ("", "")
+
+
+def test_every_language_of_a_query_says_what_is_being_done_and_the_latest_milestone() -> None:
+    from config.prompts.prompts_nekopower_brain import QUERY_TEXTS
+
+    for lang, words in QUERY_TEXTS.items():
+        assert "{doing}" in words["doing"], lang
+        assert "{summary}" in words["milestone"], lang
+        assert set(words) == set(QUERY_TEXTS["en"]), lang
+
+
+def test_the_hud_keeps_the_latest_milestone_while_the_work_goes_on() -> None:
+    from app.agent_server.nekopower_mount import HudTasks
+
+    hud = HudTasks()
+
+    def commission(status: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            id="c1", parent_id=None, status=status, route="task_agent", title="Tidy", dispatch_text="Tidy",
+            lanlan_name="Lan", name="", plugin_id=None, entry_id=None, created_at=1.0, started_at=1.0,
+            ended_at=None, updated_at=2.0, result_summary=None, status_reason=None, resting=False,
+            session_id=None, project=None, source="dispatch", lang="en", pending_question=None,
+            question=lambda: None,
+        )
+
+    assert hud.milestone("c1", "early") is None  # not shown yet
+    hud.update(commission("working"))
+    task = hud.milestone("c1", "  Scanned 2,314 files.  ")
+    assert task is not None and task["milestone"] == "Scanned 2,314 files."
+    assert hud.milestone("c1", "Scanned 2,314 files.") is None  # nothing changed
+    assert hud.milestone("c1", "") is None
+
+    # Waiting for the user, and at work again: it stands.
+    assert hud.update(commission("waiting_user"))["milestone"] == "Scanned 2,314 files."
+    assert hud.update(commission("working"))["milestone"] == "Scanned 2,314 files."
+    # Stuck, and taken up again: the same work goes on, and so does where it got to.
+    assert hud.update(commission("blocked"))["milestone"] == "Scanned 2,314 files."
+    assert hud.milestone("c1", "while stuck") is None
+    assert hud.update(commission("working"))["milestone"] == "Scanned 2,314 files."
+    # Over: the card tells what came of it instead, and no milestone is noted any more.
+    assert "milestone" not in hud.update(commission("failed"))
+    assert hud.milestone("c1", "late") is None
+    # Taken up again after it was over: other work, with no milestone of its own yet.
+    assert "milestone" not in hud.update(commission("working"))

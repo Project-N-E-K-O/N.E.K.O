@@ -78,6 +78,8 @@ _HUD_STATUS = {
     "cancelled": "cancelled",
 }
 _HUD_ENDED = frozenset({"completed", "blocked", "failed", "cancelled"})
+# Ended, and not merely stuck: work taken up after one of these is other work.
+_HUD_OVER = frozenset({"completed", "failed", "cancelled"})
 HUD_ACTIVE = frozenset({"queued", "running", "waiting_user"})
 
 
@@ -268,6 +270,13 @@ class HudTasks:
                 task["familiar"] = previous["familiar"]
             if task["status"] == "running" and previous.get("doing"):
                 task["doing"] = previous["doing"]
+            if task["status"] not in _HUD_OVER and previous.get("milestone"):
+                # The latest milestone its task agent reported stands while the work goes on:
+                # also while it waits for the user, and kept while it is stuck (the card does
+                # not show it then) for when it is taken up again. A task that is over keeps
+                # none, so work taken up after it was over starts without one
+                # (``Ledger.latest_milestone`` reads it alike).
+                task["milestone"] = previous["milestone"]
             if "has_artifacts" in previous:
                 task["has_artifacts"] = bool(previous["has_artifacts"])
             if "has_plan" in previous and not task.get("has_plan"):
@@ -333,6 +342,17 @@ class HudTasks:
         if task.get("doing", "") == text:
             return None
         task["doing"] = text
+        return task
+
+    def milestone(self, commission_id: str, milestone_text: str) -> Optional[Dict[str, Any]]:
+        """Note the latest milestone a task agent reported on a task under way; returns the task when changed."""
+        task = self._tasks.get(commission_id)
+        if task is None or task.get("status") in _HUD_ENDED:
+            return None
+        text = str(milestone_text or "").strip()
+        if not text or task.get("milestone", "") == text:
+            return None
+        task["milestone"] = text
         return task
 
     def progress(self, commission_id: str, update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -558,6 +578,13 @@ def _on_progress(commission: Any, update: Dict[str, Any]) -> None:
 def _on_doing(commission_id: str, doing_text: str) -> None:
     """A running task agent switched tools: push the throttled ``doing`` line to the HUD."""
     task = hud.doing(commission_id, doing_text)
+    if task is not None:
+        _queue_update(task, doing_only=True)
+
+
+def _on_milestone(commission_id: str, milestone_text: str) -> None:
+    """A task agent reported a milestone and works on: the HUD card shows it under what it is doing."""
+    task = hud.milestone(commission_id, milestone_text)
     if task is not None:
         _queue_update(task, doing_only=True)
 
@@ -1352,6 +1379,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             on_progress=_on_progress,
             on_commission=_on_commission_change,
             on_doing=_on_doing,
+            on_milestone=_on_milestone,
             task_agent_meter=_count_task_agent_request,
             task_agent_token_meter=_record_task_agent_tokens,
             task_agent_quota_check=_check_task_agent_quota,

@@ -172,11 +172,16 @@ class TaskAgentManager(
         model_slots: Any = None,
         workbench: Any = None,
         on_doing: Callable[[str, str], None] | None = None,
+        on_milestone: Callable[[str, str], None] | None = None,
     ) -> None:
         self._meter = meter
         self._token_meter = token_meter
         self._quota_check = quota_check
         self._on_doing = on_doing
+        # Told the milestone a task agent reported while it goes on working
+        # (``report`` with status ``progress``), for the HUD card of its
+        # commission: the commission and the milestone, cut to size.
+        self._on_milestone = on_milestone
         self._doing_last_sent_at: dict[str, float] = {}
         self._doing_last_text: dict[str, str] = {}
         self._doing_pending_timers: dict[str, asyncio.TimerHandle] = {}
@@ -4647,11 +4652,36 @@ class TaskAgentManager(
 
         return truncate_to_tokens(text, TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS)
 
+    def _push_milestone(self, session: _Session, summary: str) -> None:
+        """Tell the HUD the milestone a task agent reported while it goes on working.
+
+        It is on record already, as the report it is (``Ledger.latest_milestone``
+        reads it back for a query). Not of a copy, whose work is the
+        session's it was made of, nor of a session that handed its
+        commission over: whoever has it now tells of it.
+        """
+        callback = getattr(self, "_on_milestone", None)
+        if callback is None or self._closed:
+            return
+        if session.carries_on_for is not None or session.handing_over is not None:
+            return
+        from config.nekopower_settings import MILESTONE_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
+        text = truncate_to_tokens(" ".join(summary.split()), MILESTONE_MAX_TOKENS)
+        if not text:
+            return
+        try:
+            callback(session.commission_id, text)
+        except Exception:  # noqa: BLE001 - showing it must not disturb the work
+            logger.debug("a milestone listener failed", exc_info=True)
+
     async def _on_report(self, session: _Session, event: dict[str, Any]) -> None:
         status = str(event.get("status") or "")
         summary = str(event.get("summary") or "")
         details = str(event.get("details") or "")
         if status == "progress":
+            self._push_milestone(session, summary)
             return
         if session.handing_over is not None:
             # Handed over already: whoever has it now reports on it.
