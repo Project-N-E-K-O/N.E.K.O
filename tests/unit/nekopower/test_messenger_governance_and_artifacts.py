@@ -3424,45 +3424,82 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     assert empty_ev_res["requires_approval"] is True
     assert empty_ev_res["reason"] == "missing_desktop_turn_event_id"
 
-    # (l) CodeRabbit PRRT_kwDOPD8VW86_oOUn: Unexecuted session_busy turn charges zero duration budget.
+    # (l) Codex PRRT_kwDOPD8VW86_om7L + CodeRabbit #4798249777: Real ChannelService.run_dialogue_turn
+    # pre-start paths (stop_dialogue_compacting -> session_busy AND cancellation during prompt prep)
+    # keep duration_seconds == 0.0 through cleanup and charge zero duration budget.
     await host.ledger.run(
         lambda conn: conn.execute(
             "DELETE FROM budget_usage_ledger WHERE scope_key = ? AND dimension = 'duration'", (grp_slug,)
         )
     )
-    orig_turn_l = host.channels.run_dialogue_turn
+    orig_stop_comp = host.task_agents.stop_dialogue_compacting
+    orig_mod_l = host.task_agents.resolve_dialogue_model
+    orig_quo_l = host.task_agents.check_dialogue_quota
 
-    async def _busy_never_started(**kwargs: Any) -> DialogueTurnResult:
-        return DialogueTurnResult(ok=False, fallback=True, reason="session_busy")
+    async def _always_compacting(_sid: str) -> bool:
+        await asyncio.sleep(0.01)
+        return False
 
-    host.channels.run_dialogue_turn = _busy_never_started  # type: ignore[method-assign]
+    host.task_agents.resolve_dialogue_model = _fake_resolve_model  # type: ignore[method-assign]
+    host.task_agents.check_dialogue_quota = _fake_check_quota  # type: ignore[method-assign]
+    host.task_agents.stop_dialogue_compacting = _always_compacting  # type: ignore[method-assign]
     try:
         m_busy0 = await _seed_channel_message(
             host, channel_slug=grp_slug, external_chat_id="g1", text="busy zero dur", created_at=now[0]
         )
-        r_busy0 = await host.channel_adapter.process_batch(
-            [
-                {
-                    "id": m_busy0,
-                    "event_id": "evt_busy_zero_dur",
-                    "plugin_id": "qq-bridge",
-                    "platform": "qq",
-                    "chat_type": "group",
-                    "external_chat_id": "g1",
-                    "channel_slug": grp_slug,
-                    "channel_kind": "ext_qq_group",
-                    "session_key": "g1",
-                    "lanlan_name": "Xiao8",
-                    "sender_id": "user_busy_zero",
-                    "sender_name": "BusyUser",
-                    "text": "busy zero dur",
-                    "mentioned": True,
-                }
-            ]
-        )
+        busy_batch = [
+            {
+                "id": m_busy0,
+                "event_id": "evt_busy_zero_dur",
+                "plugin_id": "qq-bridge",
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "g1",
+                "channel_slug": grp_slug,
+                "channel_kind": "ext_qq_group",
+                "session_key": "g1",
+                "lanlan_name": "Xiao8",
+                "sender_id": "user_busy_zero",
+                "sender_name": "BusyUser",
+                "text": "busy zero dur",
+                "mentioned": True,
+            }
+        ]
+        r_busy0 = await host.channel_adapter.process_batch(busy_batch)
         assert r_busy0 is not None and r_busy0.reason == "session_busy"
+        assert float(r_busy0.duration_seconds) == 0.0
+
+        # Pre-start cancellation during prompt_builder must also keep usage_sink duration at 0.0
+        # and record zero duration budget in process_batch.
+        host.task_agents.stop_dialogue_compacting = orig_stop_comp  # type: ignore[method-assign]
+        prep_entered = asyncio.Event()
+        orig_prompt_turn = host.channels.run_dialogue_turn
+
+        async def _cancel_during_prompt_prep(**kwargs: Any) -> DialogueTurnResult:
+            async def _slow_prompt(_sid: str, _rot: bool) -> str:
+                prep_entered.set()
+                await asyncio.sleep(30.0)
+                return "never"
+
+            kwargs["prompt_builder"] = _slow_prompt
+            return await orig_prompt_turn(**kwargs)
+
+        host.channels.run_dialogue_turn = _cancel_during_prompt_prep  # type: ignore[method-assign]
+        try:
+            t_pre_cancel = asyncio.create_task(host.channel_adapter.process_batch(busy_batch))
+            await asyncio.wait_for(prep_entered.wait(), timeout=5.0)
+            await asyncio.sleep(0.01)
+            t_pre_cancel.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t_pre_cancel
+            while host.governance._bg_tasks:
+                await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+        finally:
+            host.channels.run_dialogue_turn = orig_prompt_turn  # type: ignore[method-assign]
     finally:
-        host.channels.run_dialogue_turn = orig_turn_l  # type: ignore[method-assign]
+        host.task_agents.stop_dialogue_compacting = orig_stop_comp  # type: ignore[method-assign]
+        host.task_agents.resolve_dialogue_model = orig_mod_l  # type: ignore[method-assign]
+        host.task_agents.check_dialogue_quota = orig_quo_l  # type: ignore[method-assign]
     dur_row = await host.ledger.run(
         lambda conn: conn.execute(
             "SELECT COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "

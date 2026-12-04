@@ -1015,7 +1015,11 @@ class ChannelService:
             if usage_sink is not None:
                 usage_sink["session_id"] = session.id
                 usage_sink["tokens_used"] = turn_tokens_used
-                usage_sink["duration_seconds"] = max(0.0, time.monotonic() - turn_started_mono)
+                usage_sink["duration_seconds"] = (
+                    max(0.0, time.monotonic() - turn_started_mono)
+                    if start_requested
+                    else 0.0
+                )
 
         def _accumulate_usage_event(ev: dict[str, Any]) -> tuple[int, int, int, int]:
             nonlocal turn_tokens_used
@@ -1250,9 +1254,10 @@ class ChannelService:
             runtime = self._task_agents.dialogue_runtime()
 
             async def _drive_turn() -> None:
-                nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used
+                nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used, turn_started_mono
                 nonlocal quota_exhausted, ended_reason, error_reason, first_counted_usage_seen
                 start_requested = True
+                turn_started_mono = time.monotonic()
                 if usage_sink is not None:
                     usage_sink["started"] = True
                 await runtime.start(spec)
@@ -1471,7 +1476,7 @@ class ChannelService:
                             except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
                                 pass
 
-        elapsed_sec = max(0.0, time.monotonic() - turn_started_mono)
+        elapsed_sec = max(0.0, time.monotonic() - turn_started_mono) if start_requested else 0.0
         if early_result_reason is not None:
             return DialogueTurnResult(
                 ok=False,
