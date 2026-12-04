@@ -834,8 +834,15 @@ class ExternalImportMixin:
             known_used += line_cost
         known_block = "\n".join(known_lines) if known_lines else "(none)"
 
+        ai_aware_template = get_fact_extraction_ai_aware_prompt(prompt_lang)
+        from memory.message_sources import has_playing_game_context
+        if has_playing_game_context(messages):
+            from config.prompts.prompts_memory import (
+                get_fact_extraction_playing_game_addendum,
+            )
+            ai_aware_template += get_fact_extraction_playing_game_addendum(prompt_lang)
         prompt = render_prompt_template(
-            get_fact_extraction_ai_aware_prompt(prompt_lang),
+            ai_aware_template,
             {
                 'CONVERSATION': fence_safe(conversation_text),
                 'KNOWN_POOL': fence_safe(known_block),

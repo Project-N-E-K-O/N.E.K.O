@@ -450,10 +450,32 @@ def _new_memory_message_id() -> str:
 _LINE_CONTEXT_KEY = "line_context"
 _LINE_CONTEXT_LIVE_VISION = "live_vision"
 _LINE_CONTEXT_SYSTEM_PUSH = "system_push"
+_PLAYING_GAME_KEY = "playing_game"
+
+
+def _normalize_playing_game_stamp(value: object) -> dict[str, str] | None:
+    """Normalize a serialized catalog-game stamp for user-message metadata."""
+    if not isinstance(value, dict):
+        return None
+    canonical = value.get("canonical")
+    if not isinstance(canonical, str):
+        return None
+    canonical = canonical.strip()
+    if not canonical:
+        return None
+    raw_alias = value.get("alias")
+    alias = raw_alias.strip() if isinstance(raw_alias, str) else ""
+    return {"canonical": canonical, "alias": alias or canonical}
 
 
 def _append_user_input_cache_to_history(
-    chat_history: list, text: object, sources: set[str], proof=None, *, live_vision: bool = False,
+    chat_history: list,
+    text: object,
+    sources: set[str],
+    proof=None,
+    *,
+    live_vision: bool = False,
+    playing_game: dict[str, str] | None = None,
 ) -> bool:
     user_text = str(text or "")
     if not user_text:
@@ -468,6 +490,9 @@ def _append_user_input_cache_to_history(
             item["source"] = normalized_sources[0]
     if live_vision:
         item.setdefault("metadata", {})[_LINE_CONTEXT_KEY] = _LINE_CONTEXT_LIVE_VISION
+    normalized_game = _normalize_playing_game_stamp(playing_game)
+    if normalized_game is not None:
+        item.setdefault("metadata", {})[_PLAYING_GAME_KEY] = normalized_game
     if proof:
         item.setdefault("metadata", {})["chat_original_source"] = dict(proof)
     else:
@@ -501,6 +526,13 @@ def _live_vision_mark_after_turn_end(marked: bool, pending_user_text: str) -> bo
     previous one, not theirs.
     """
     return bool(marked and pending_user_text)
+
+
+def _playing_game_mark_after_turn_end(
+    marked: dict[str, str] | None, pending_user_text: str,
+) -> dict[str, str] | None:
+    """Keep a pending turn's catalog-game stamp only while user text stays un-flushed."""
+    return marked if (marked is not None and pending_user_text) else None
 
 
 def _assistant_history_message(
@@ -1263,6 +1295,8 @@ async def run_sync_connector(
     # A live screen / camera frame arrived, or the transcript said so, since
     # the last user line was recorded: that line is marked as said while sharing.
     user_input_live_vision = False
+    # First non-empty static-catalog game seen while assembling the current user line.
+    user_input_playing_game: dict[str, str] | None = None
     # When the last screen / camera frame came in (monotonic; 0.0 = none yet).
     user_input_live_frame_at = 0.0
     pending_user_images: list = []
@@ -1507,9 +1541,11 @@ async def run_sync_connector(
                                     _append_user_input_cache_to_history(
                                         chat_history, user_input_cache, user_input_sources, user_input_proof,
                                         live_vision=user_input_live_vision,
+                                        playing_game=user_input_playing_game,
                                     )
                                     user_input_cache = ''
                                 user_input_live_vision = False
+                                user_input_playing_game = None
                                 current_turn = 'assistant'
                                 text_output_request_id = message["data"].get("request_id")
                                 current_turn_start_index = len(chat_history)
@@ -1564,6 +1600,12 @@ async def run_sync_connector(
                                 user_input_live_frame_at, time.monotonic(),
                             ):
                                 user_input_live_vision = True
+                            if user_input_playing_game is None:
+                                incoming_game = _normalize_playing_game_stamp(
+                                    message["data"].get("playing_game"),
+                                )
+                                if incoming_game is not None:
+                                    user_input_playing_game = incoming_game
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
                                 await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
@@ -1635,9 +1677,11 @@ async def run_sync_connector(
                                     _append_user_input_cache_to_history(
                                         chat_history, user_input_cache, user_input_sources, user_input_proof,
                                         live_vision=user_input_live_vision,
+                                        playing_game=user_input_playing_game,
                                     )
                                     user_input_cache = ''
                                 user_input_live_vision = False
+                                user_input_playing_game = None
                                 
                                 # Then process unfinished output buffers, if any.
                                 current_turn = 'user'
@@ -1742,6 +1786,9 @@ async def run_sync_connector(
                                 text_output_proof = None
                                 user_input_live_vision = _live_vision_mark_after_turn_end(
                                     user_input_live_vision, user_input_cache,
+                                )
+                                user_input_playing_game = _playing_game_mark_after_turn_end(
+                                    user_input_playing_game, user_input_cache,
                                 )
                                 # Only kind == 'avatar_interaction' enters isolation; otherwise process as
                                 # proactive / normal.
@@ -1909,9 +1956,11 @@ async def run_sync_connector(
                                     _append_user_input_cache_to_history(
                                         chat_history, user_input_cache, user_input_sources, user_input_proof,
                                         live_vision=user_input_live_vision,
+                                        playing_game=user_input_playing_game,
                                     )
                                     user_input_cache = ''
                                 user_input_live_vision = False
+                                user_input_playing_game = None
                                 
                                 # Then process any unfinished output buffers.
                                 current_turn = 'user'
@@ -2038,6 +2087,7 @@ async def run_sync_connector(
                         turn_checked_history_len = 0
                         last_synced_index = 0
                         user_input_cache = ''
+                        user_input_playing_game = None
                         user_input_sources.clear()
                         text_output_cache = ''
                         text_output_request_id = None

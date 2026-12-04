@@ -33,6 +33,7 @@ from memory.message_sources import (
     is_game_archive_tail_message,
     is_theater_memory_message,
     message_line_context,
+    message_playing_game,
 )
 
 
@@ -262,6 +263,12 @@ def _iter_role_tagged_rows(rows: list, *, visible_replies_only: bool = False):
             context = message_line_context(msg, msg_type)
             if context:
                 source['memory_line_context'] = context
+            playing_game = message_playing_game(msg, msg_type)
+            if playing_game is not None:
+                source['memory_playing_game'] = {
+                    'canonical': playing_game[0],
+                    'alias': playing_game[1],
+                }
         except (json.JSONDecodeError, TypeError):
             continue
         yield ts_raw, msg_type, text, source
