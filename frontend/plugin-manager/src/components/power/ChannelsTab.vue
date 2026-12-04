@@ -202,6 +202,9 @@
           {{ t('power.channels.policies.save') }}
         </el-button>
       </div>
+      <p v-if="matchingDisabledChannel" class="muted small warn-hint" data-testid="policy-disabled-hint">
+        {{ t('power.channels.policies.disabledHint') }}
+      </p>
 
       <table v-if="overview?.channels.length" class="rows" data-testid="policies-table">
         <thead>
@@ -366,11 +369,84 @@
         </el-tag>
       </div>
     </div>
+    <!-- 5. Pending governance & limit-raise approvals (Q<id>) -->
+    <div
+      v-if="overview?.approvals_unavailable || overview?.pending_approvals?.length"
+      class="card"
+      data-testid="channels-approvals-section"
+    >
+      <h3>{{ t('power.channels.approvals.title') }}</h3>
+      <p class="muted small">{{ t('power.channels.approvals.hint') }}</p>
+      <el-alert
+        v-if="overview?.approvals_unavailable"
+        :title="t('power.channels.approvals.unavailable')"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="block"
+        data-testid="approvals-unavailable"
+      />
+      <table v-else class="rows" data-testid="approvals-table">
+        <thead>
+          <tr>
+            <th>{{ t('power.channels.approvals.id') }}</th>
+            <th>{{ t('power.channels.approvals.action') }}</th>
+            <th>{{ t('power.channels.approvals.scope') }}</th>
+            <th>{{ t('power.channels.approvals.reason') }}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="req in overview.pending_approvals" :key="req.id" :data-approval-id="req.id">
+            <td class="mono">{{ req.id }}</td>
+            <td>
+              <span class="mono">{{ req.action_kind || req.kind }}</span>
+              <el-tag v-if="req.ultra_high_risk_category" size="small" type="danger" effect="plain" class="ml">
+                {{ req.ultra_high_risk_category }}
+              </el-tag>
+              <el-tag v-if="req.desktop_only" size="small" type="warning" effect="plain" class="ml">
+                {{ t('power.channels.approvals.desktopOnly') }}
+              </el-tag>
+            </td>
+            <td class="mono small">{{ req.target_scope }}</td>
+            <td class="small">
+              <div v-if="approvalChangeDetail(req)" class="mono" :data-testid="`approval-detail-${req.id}`">
+                {{ approvalChangeDetail(req) }}
+              </div>
+              <div>{{ req.reason }}</div>
+            </td>
+            <td class="act">
+              <el-button
+                size="small"
+                type="success"
+                :loading="busy === `approval:${req.id}:once`"
+                :disabled="busy !== ''"
+                :data-testid="`approval-approve-${req.id}`"
+                @click="decideApproval(req.id, 'once')"
+              >
+                {{ t('power.channels.approvals.approve') }}
+              </el-button>
+              <el-button
+                size="small"
+                type="danger"
+                plain
+                :loading="busy === `approval:${req.id}:deny`"
+                :disabled="busy !== ''"
+                :data-testid="`approval-deny-${req.id}`"
+                @click="decideApproval(req.id, 'deny')"
+              >
+                {{ t('power.channels.approvals.deny') }}
+              </el-button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   bindMessengerPlugin,
@@ -378,6 +454,7 @@ import {
   deleteMessengerChannelPolicy,
   getMessengerOverview,
   rejectMessengerPairing,
+  resolveMessengerApproval,
   setMessengerChannelPolicy,
   setMessengerShareNo,
   startMessengerPairing,
@@ -385,6 +462,7 @@ import {
   unbindMessengerPlugin,
 } from '@/api/messenger'
 import type {
+  MessengerApprovalRequest,
   MessengerChannelPolicy,
   MessengerChatType,
   MessengerOverview,
@@ -418,6 +496,16 @@ const policyForm = reactive({
 const shareNoForm = reactive({
   entity_key: '',
   reason: '',
+})
+
+const matchingDisabledChannel = computed(() => {
+  if (!overview.value) return null
+  const plat = policyForm.platform.trim().toLowerCase()
+  const chatId = policyForm.external_chat_id.trim()
+  if (!plat || !chatId) return null
+  return overview.value.channels.find(
+    (c) => c.platform.toLowerCase() === plat && c.external_chat_id === chatId && !c.authorized,
+  ) ?? null
 })
 
 async function load() {
@@ -520,6 +608,7 @@ function savePolicy() {
   const existing = overview.value.channels.find(
     (c) => c.platform.toLowerCase() === platform && c.external_chat_id === external_chat_id,
   )
+  const keptDisabled = Boolean(existing && !existing.authorized)
   void runAction('policy:save', async () => {
     const res = await setMessengerChannelPolicy({
       platform,
@@ -533,7 +622,7 @@ function savePolicy() {
     })
     syncChannelLocally(res.channel)
     if (policyForm.external_chat_id === rawChat) policyForm.external_chat_id = ''
-  })
+  }, keptDisabled ? t('power.channels.policies.savedDisabledNote') : undefined)
 }
 
 function updateChannel(
@@ -596,6 +685,45 @@ function removeShareNo(entityKey: string) {
   })
 }
 
+function approvalChangeDetail(req: MessengerApprovalRequest): string {
+  const payload = req.payload && typeof req.payload === 'object' ? req.payload : {}
+  if (req.kind === 'limit_raise') {
+    const key = typeof payload.limit_key === 'string' ? payload.limit_key : ''
+    const delta = typeof payload.delta === 'number' ? `${payload.delta > 0 ? '+' : ''}${payload.delta}` : ''
+    const unit = typeof payload.unit === 'string' ? payload.unit : ''
+    const dur =
+      typeof payload.duration_hours === 'number'
+        ? ` (${payload.duration_hours}h)`
+        : ` (${t('power.channels.approvals.untilUtcDayEnd')})`
+    return [key, delta, unit].filter(Boolean).join(' ') + dur
+  }
+  if (req.kind === 'policy_upsert') {
+    const scopeKind = typeof payload.scope_kind === 'string' ? payload.scope_kind : ''
+    const scopeValue = typeof payload.scope_value === 'string' ? payload.scope_value : ''
+    const pattern = typeof payload.action_pattern === 'string' ? payload.action_pattern : ''
+    const mode = typeof payload.mode === 'string' ? payload.mode : ''
+    const scopePart = scopeValue ? `${scopeKind}:${scopeValue}` : scopeKind
+    return [scopePart, pattern, mode ? `-> ${mode}` : ''].filter(Boolean).join(' ')
+  }
+  if (req.kind === 'budget_upsert') {
+    const dim = typeof payload.dimension === 'string' ? payload.dimension : ''
+    const period = typeof payload.period === 'string' ? payload.period : ''
+    const lim = typeof payload.limit_value === 'number' ? `<= ${payload.limit_value}` : ''
+    return [dim, period, lim].filter(Boolean).join(' ')
+  }
+  if (typeof payload.tool === 'string' && payload.tool) {
+    const summary = typeof payload.args_summary === 'string' ? payload.args_summary.trim() : ''
+    return summary ? `${payload.tool}: ${summary}` : payload.tool
+  }
+  return ''
+}
+
+function decideApproval(approvalId: string, choice: 'once' | 'deny') {
+  void runAction(`approval:${approvalId}:${choice}`, async () => {
+    await resolveMessengerApproval(approvalId, choice)
+  }, choice === 'once' ? t('power.channels.approvals.approvedNote') : t('power.channels.approvals.deniedNote'))
+}
+
 onMounted(() => {
   void load()
 })
@@ -630,5 +758,6 @@ onMounted(() => {
 .act { text-align: right; white-space: nowrap; display: flex; gap: 6px; justify-content: flex-end; }
 .ml { margin-left: 6px; }
 .sub-block { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--el-border-color); }
+.warn-hint { color: var(--el-color-warning); }
 .outbox-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--el-border-color-lighter); }
 </style>

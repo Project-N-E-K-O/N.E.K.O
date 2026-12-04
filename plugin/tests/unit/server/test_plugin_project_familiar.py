@@ -675,6 +675,82 @@ async def test_a_plugin_that_does_not_stop_after_a_failed_reload_is_reported(tmp
     assert fake.calls == [("demo_tool", True), ("demo_tool", True)]
 
 
+def _stop_recorder(fake: _FakeLifecycle) -> list[str]:
+    stopped: list[str] = []
+
+    async def stop(plugin_id, **_kwargs):
+        stopped.append(plugin_id)
+        return {"success": True}
+
+    fake.stop_plugin = stop
+    return stopped
+
+
+@pytest.mark.asyncio
+async def test_a_held_project_refuses_the_switch_of_a_running_plugin(tmp_path, monkeypatch, lifecycle):
+    """A build, check or dependency task holds the project: nothing is saved, reloaded or stopped."""
+    from plugin.server.application import plugin_project_commands as commands
+
+    stopped = _stop_recorder(lifecycle)
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: True)
+    monkeypatch.setattr(commands, "project_operation_name", lambda _project_id: "python-packages-sync")
+    record = store.add_record(scaffold(tmp_path, "demo_tool"))
+    _loaded(record, "demo_tool")
+    async with make_client() as http:
+        response = await http.put(
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
+        )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "PLUGIN_OPERATION_BUSY"
+    assert store.list_records()[0].in_development is False
+    assert lifecycle.calls == []
+    assert stopped == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_project_still_lets_a_stopped_plugin_switch(tmp_path, monkeypatch, lifecycle):
+    from plugin.server.application import plugin_project_commands as commands
+
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: False)
+    monkeypatch.setattr(commands, "project_operation_name", lambda _project_id: "python-packages-sync")
+    record = store.add_record(scaffold(tmp_path, "demo_tool"))
+    _loaded(record, "demo_tool")
+    async with make_client() as http:
+        response = await http.put(
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
+        )
+
+    assert response.status_code == 200, response.text
+    assert store.list_records()[0].in_development is True
+    assert lifecycle.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_project_taken_during_the_switch_keeps_the_running_plugin(tmp_path, monkeypatch):
+    """Another process takes the project after the check: the reload is refused as busy."""
+    from plugin.server.domain.plugin_project_errors import ProjectErrorCode
+
+    fake = _FakeLifecycle(
+        error=ServerDomainError(code=ProjectErrorCode.PLUGIN_OPERATION_BUSY, message="busy", status_code=409)
+    )
+    stopped = _stop_recorder(fake)
+    monkeypatch.setattr(lifecycle_service, "PluginLifecycleService", lambda: fake)
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: True)
+    record = store.add_record(scaffold(tmp_path, "demo_tool"))
+    _loaded(record, "demo_tool")
+    async with make_client() as http:
+        response = await http.put(
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
+        )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "PLUGIN_OPERATION_BUSY"
+    assert fake.calls == [("demo_tool", True)]
+    assert stopped == []
+    assert store.list_records()[0].in_development is False
+
+
 @pytest.mark.asyncio
 async def test_a_stop_failing_outside_domain_errors_also_puts_the_record_back(tmp_path, monkeypatch):
     fake = _FakeLifecycle(error=ServerDomainError(code="X", message="boom", status_code=400))

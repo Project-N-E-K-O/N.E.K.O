@@ -314,37 +314,55 @@ def _cut(text: str, max_tokens: int = _REPORT_MAX_TOKENS) -> str:
     return truncate_to_tokens(text, max_tokens)
 
 
-# What ``neko-plugin sync`` leaves out as given by the host (``deps_cmd._HOST_PROVIDED``).
+# What ``neko-plugin sync`` leaves out as given by the host (``vendor_sync._HOST_PROVIDED``).
 _HOST_PROVIDED_PACKAGES = frozenset({"n-e-k-o"})
 
 
 def _declared_packages(source_dir: Any) -> list[str]:
     """The packages the precheck's sync stage installs into ``vendor/``: read as ``neko-plugin sync`` reads them.
 
-    The same rules as ``deps_cmd._read_dependencies`` and ``_filter_external``
-    (the host reaches the plugin server over HTTP and does not import its
-    CLI; a test holds the two together): ``[project].dependencies`` alone,
-    without the host's own package. No ``pyproject.toml``, nothing is
-    installed; one that cannot be read raises, so that the check is not
-    taken for one with no packages.
+    The same rules as ``vendor_sync._dependencies_from_project`` and
+    ``_filter_external`` (the host reaches the plugin server over HTTP and
+    does not import its CLI; a test holds the two together):
+    ``[project].dependencies`` alone, without the host's own package. No
+    ``pyproject.toml``, nothing is installed; one that cannot be read, or
+    that sync refuses (dynamic or malformed dependencies), raises, so that the
+    check is not taken for one with no packages, nor asked about a list sync
+    will not install.
     """
     import re
+    import stat
     import tomllib
+
+    from packaging.requirements import Requirement
 
     if not source_dir:
         raise ValueError("its folder is not known")
     pyproject = Path(str(source_dir)) / "pyproject.toml"
-    if not pyproject.is_file():
+    try:
+        mode = pyproject.stat().st_mode
+    except FileNotFoundError:
         return []
+    # As sync: a FIFO or device would block the read.
+    if not stat.S_ISREG(mode):
+        raise OSError("pyproject.toml must be a regular file")
     with pyproject.open("rb") as handle:
         project = tomllib.load(handle).get("project")
-    declared = project.get("dependencies") if isinstance(project, dict) else None
-    if not isinstance(declared, list):
+    if not isinstance(project, dict):
         return []
+    dynamic = project.get("dynamic", [])
+    if not isinstance(dynamic, list) or any(not isinstance(item, str) for item in dynamic):
+        raise ValueError("pyproject.toml project.dynamic must be a list of strings")
+    if "dependencies" in dynamic:
+        raise ValueError("dynamic project.dependencies are not supported")
+    declared = project.get("dependencies")
+    if declared is None:
+        return []
+    if not isinstance(declared, list) or any(not isinstance(item, str) for item in declared):
+        raise ValueError("pyproject.toml project.dependencies must be a list of strings")
     packages = []
     for item in declared:
-        if not isinstance(item, str) or not item.strip():
-            continue
+        Requirement(item)
         name = re.split(r"[<>=!~;\[\s@]", item.strip(), maxsplit=1)[0].strip()
         if re.sub(r"[-_.]+", "-", name).lower() not in _HOST_PROVIDED_PACKAGES:
             packages.append(item.strip())

@@ -734,6 +734,19 @@ async def _set_development_locked(project_id: str, in_development: bool) -> Auth
         PluginLifecycleService,
         plugin_is_running_sync,
     )
+    from plugin.server.application.plugin_project_commands import require_project_available
+
+    current = next(
+        (item for item in await asyncio.to_thread(store.list_records) if item.project_id == project_id),
+        None,
+    )
+    if current is not None and current.in_development != in_development:
+        running_id = await asyncio.to_thread(_project_plugin_id_sync, project_id)
+        if running_id is not None and await asyncio.to_thread(plugin_is_running_sync, running_id):
+            # A build, check or dependency task holds the project: the reload
+            # below would be refused. Refuse the switch before saving it, so the
+            # running plugin is neither stopped nor left on the old state.
+            await asyncio.to_thread(require_project_available, project_id)
 
     before, after = await asyncio.to_thread(
         store.update_record, project_id, in_development=in_development
@@ -748,6 +761,14 @@ async def _set_development_locked(project_id: str, in_development: bool) -> Auth
             try:
                 await lifecycle.reload_plugin(plugin_id, only_if_running=True)
             except Exception as exc:  # noqa: BLE001 - every failed reload takes the same recovery
+                if isinstance(exc, ServerDomainError) and exc.code == Code.PLUGIN_OPERATION_BUSY:
+                    # The project was taken after the check above (another
+                    # process): the running instance is healthy, so keep it and
+                    # put the record back; the caller retries once it is free.
+                    await asyncio.to_thread(
+                        store.update_record, project_id, in_development=before.in_development
+                    )
+                    raise
                 # Not only domain errors: a preflight can raise others (a .py
                 # link that loops raises RuntimeError on Python 3.11). A
                 # cancellation is no Exception and still propagates.
@@ -817,7 +838,7 @@ async def set_project_familiar_project(
 async def remove_project(project_id: str) -> None:
     """Stop and unload the project's plugin, then forget it. Files are kept."""
     try:
-        with project_operation(project_id, "remove"):
+        async with project_operation(project_id, "remove"):
             await _remove_locked(project_id)
     except PluginOperationBusy as exc:
         raise _busy_error(exc) from exc
@@ -849,12 +870,13 @@ async def precheck_project(project_id: str) -> dict[str, object]:
     the project, runs the CLI from the source checkout and returns its JSON
     report verbatim, so the workbench can never drift from CI.
     """
-    record = next((item for item in store.list_records() if item.project_id == project_id), None)
-    if record is None:
-        raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
     budget = env_seconds("NEKO_PLUGIN_PRECHECK_BUDGET", 600.0)
     # ``sync --clean`` rewrites vendor/; never alongside a publish or create-repo.
-    with project_operation(project_id, "precheck"):
+    async with project_operation(project_id, "precheck"):
+        records = await asyncio.to_thread(store.list_records)
+        record = next((item for item in records if item.project_id == project_id), None)
+        if record is None:
+            raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
         try:
             # Reads a few files: off the loop, as the publish gate does.
             environment = await asyncio.to_thread(tool_environment)
@@ -919,5 +941,5 @@ async def update_project_workflows(project_id: str, *, apply: bool) -> list[dict
     if not apply:
         # A preview only reads .github/: no lease, so it works during a precheck.
         return await asyncio.to_thread(update)
-    with project_operation(project_id, "update-workflows"):
+    async with project_operation(project_id, "update-workflows"):
         return await asyncio.to_thread(update)

@@ -4938,6 +4938,18 @@
             "heavyPermissionHint": "Revise o conteúdo completo antes de decidir",
             "heavyQuestionsHint": "Requer múltiplas escolhas: conclua no chat",
             "heavyQuestionsSummary": "{{count}} perguntas pendentes",
+            "governance": {
+                "title": "Aprovação necessária",
+                "scopeLabel": "Escopo",
+                "desktopOnly": "Somente no computador",
+                "ultraHighRisk": "Alto risco",
+                "limitAdjustment": "Ajuste temporário de limite",
+                "atRequestTime": "no momento da solicitação",
+                "durationLabel": "Duração",
+                "durationHours": "{{hours}} h",
+                "untilUtcMidnight": "até a meia-noite UTC",
+                "evidenceLabel": "Evidência"
+            },
             "settings": {
                 "title": "Alterar configuração",
                 "categories": {
