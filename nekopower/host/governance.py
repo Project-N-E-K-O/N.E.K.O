@@ -185,17 +185,19 @@ _CONSENT_PHRASE_RES: tuple[re.Pattern[str], ...] = (
     # Chinese, topic first: "我的私聊你可以看". The private chat must be the speaker's own: either an
     # explicit first-person possessive, or a clause-initial noun (never mid-phrase after "小王的").
     re.compile(
-        r"(?:(?:我的|咱们的|咱們的|我们的|我們的|我们|我們|咱们|咱們)|(?:^|[，,\s]))" + _ZH_DM_NOUN
+        r"(?:(?:我的|咱们的|咱們的|我们的|我們的|我们|我們|咱们|咱們)|(?:^|[，,、]))" + _ZH_DM_NOUN
         + r"(?:记录|記錄|内容|內容|消息|里|裡|中)?\s*"
         + _ZH_YOU + r"(?:可以|允许|允許|同意)(?:去)?" + _ZH_LOOK
     ),
+    # Japanese / Korean: the private chat must be the speaker's own, via an explicit first-person
+    # possessive or a clause-initial noun (never after another possessive such as "彼の" / "친구의").
     re.compile(
-        r"(?:私|わたし|僕|俺)?の?(?:DM|ダイレクトメッセージ|個人チャット)(?:を|の履歴を)?"
+        r"(?:(?:私|わたし|僕|俺)の|(?:^|[、，,]))(?:DM|ダイレクトメッセージ|個人チャット)(?:を|の履歴を)?"
         r"(?:見て|確認して|読んで)(?:もいい|いい|大丈夫|構わない|かまわない|ください|OK)",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?:내|제)?\s*(?:DM|디엠|개인\s*메시지)(?:을|를)?\s*"
+        r"(?:(?:내|제|저의|나의)\s*|(?:^|[,，])\s*)(?:DM|디엠|개인\s*메시지)(?:을|를)?\s*"
         r"(?:봐도\s*돼|봐도돼|봐도\s*됩니다|확인해도\s*돼|확인해도돼|확인해\s*봐도\s*돼|읽어도\s*돼)",
         re.IGNORECASE,
     ),

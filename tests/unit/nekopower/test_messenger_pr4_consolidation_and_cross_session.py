@@ -862,6 +862,8 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
             "I allow Alice to read my DMs",
             "小王的私聊你可以看",
             "你可以看小王的私聊",
+            "彼のDMを見てもいい",
+            "친구의 DM을 봐도 돼",
         ):
             assert contains_dm_consent(refused) is False, refused
         for granted in (
@@ -877,6 +879,8 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
             "pode ler minhas mensagens privadas",
             "можешь посмотреть мою личку",
             "I allow you to read my DMs",
+            "私のDMを見てもいい",
+            "내 DM을 봐도 돼",
         ):
             assert contains_dm_consent(granted) is True, granted
 

@@ -3424,13 +3424,8 @@ class TaskAgentManager(
         )
         owner_comm_db: Any = None
         owner_space_tainted = False
-        if has_dialogue_answer:
-            try:
-                owner_comm_db = await self._ledger.get(owner)
-                owner_space_tainted = bool(await self._ledger.commission_is_space_tainted(owner))
-            except Exception as exc:  # noqa: BLE001 - fail closed if live taint status cannot be verified
-                logger.warning("could not verify live taint before dialogue answer delivery (%s)", type(exc).__name__)
-                owner_space_tainted = True
+        # The persisted taint is read once, AFTER the permission check below (it may wait on an approval
+        # prompt), so the final synchronous handoff sees the state as of the last await.
         async with AsyncExitStack() as stack:
             # The answer was produced elsewhere. Its delivery belongs to the recipient.
             stack.enter_context(call_audit.commission_entry())
@@ -3457,6 +3452,18 @@ class TaskAgentManager(
             grant = decision.grant_id
             stack.callback(self._permissions.release_grant, grant)
             record.grant_id = self._permissions.authorization_ref(grant)
+            if has_dialogue_answer:
+                # The permission check above may have waited a long time (approval prompts): the ledger can
+                # have marked the recipient's session tainted meanwhile without touching the in-memory sets,
+                # so read the persisted taint again now, after the last await before the synchronous handoff.
+                try:
+                    owner_comm_db = await self._ledger.get(owner)
+                    owner_space_tainted = bool(await self._ledger.commission_is_space_tainted(owner))
+                except Exception as exc:  # noqa: BLE001 - fail closed if live taint status cannot be verified
+                    logger.warning(
+                        "could not re-verify live taint after permission check (%s)", type(exc).__name__
+                    )
+                    owner_space_tainted = True
             def render(texts: list[str], *, steer: bool = False) -> str:
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
