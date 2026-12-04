@@ -1597,6 +1597,7 @@
             "opper": "Opper (ИИ-шлюз в ЕС)",
             "atlascloud": "Atlas Cloud (агрегатор моделей)",
             "standardcompute": "Standard Compute (маршрутизатор моделей)",
+            "cheaperinference": "Cheaper Inference (шлюз моделей)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (свой сервер)"
         },
@@ -1674,6 +1675,7 @@
             "opper": "Opper",
             "atlascloud": "Atlas Cloud",
             "standardcompute": "Standard Compute",
+            "cheaperinference": "Cheaper Inference",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "Бесплатная версия не требует API Key",

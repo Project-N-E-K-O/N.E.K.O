@@ -2,7 +2,7 @@
 
 ![Logo](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/neko_logo_new.jpg)
 
-[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · [简体中文](README_zh-CN.md) · **日本語** · [Русский](README_ru.md)
+[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · [简体中文](README_zh-CN.md) · **日本語** · [Русский](README_ru.md) · [한국어](README_ko.md)
 
 # Project N.E.K.O.
 

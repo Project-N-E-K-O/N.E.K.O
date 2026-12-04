@@ -394,6 +394,19 @@
       "vision_model": "StandardCompute",
       "agent_model": "StandardCompute"
     },
+    "cheaperinference": {
+      "key": "cheaperinference",
+      "name": "Cheaper Inference",
+      "description": "模型聚合网关，OpenAI 兼容接口，支持 OpenAI、Gemini、Claude、DeepSeek、Qwen 等模型，国内版不支持",
+      "openrouter_url": "https://api.cheaperinference.com/v1",
+      "conversation_model": "gpt-5.6-luna",
+      "memory_model": "gpt-5.6-luna",
+      "recognition_model": "gpt-5.6-luna",
+      "decision_model": "gpt-5.6-luna",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "gpt-5.6-luna",
+      "agent_model": "gpt-5.6-terra"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni (TTS)",
@@ -476,6 +489,7 @@
     "opper": "ASSIST_API_KEY_OPPER",
     "atlascloud": "ASSIST_API_KEY_ATLASCLOUD",
     "standardcompute": "ASSIST_API_KEY_STANDARDCOMPUTE",
+    "cheaperinference": "ASSIST_API_KEY_CHEAPERINFERENCE",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -569,6 +583,10 @@
     },
     "standardcompute": {
       "config_field": "assistApiKeyStandardcompute",
+      "restricted": true
+    },
+    "cheaperinference": {
+      "config_field": "assistApiKeyCheaperinference",
       "restricted": true
     },
     "vllm_omni": {

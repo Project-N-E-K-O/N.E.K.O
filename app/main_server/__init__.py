@@ -1310,6 +1310,9 @@ async def release_storage_startup_barrier(
     schedule_desktop_chat_sync_start(_config_manager)
     from main_routers.proactive_feedback_router import schedule_start as schedule_proactive_feedback_start
     schedule_proactive_feedback_start()
+    # Detached; its first run waits ten minutes and works on its own thread.
+    from main_logic.watch_together.maintenance import schedule as schedule_watch_together_maintenance
+    schedule_watch_together_maintenance()
     return {
         "ok": True,
         "initialized": bool(initialized),
@@ -1424,6 +1427,8 @@ async def on_startup():
         schedule_desktop_chat_sync_start(_config_manager)
         from main_routers.proactive_feedback_router import schedule_start as schedule_proactive_feedback_start
         schedule_proactive_feedback_start()
+        from main_logic.watch_together.maintenance import schedule as schedule_watch_together_maintenance
+        schedule_watch_together_maintenance()
 
 
 @app.on_event("shutdown")

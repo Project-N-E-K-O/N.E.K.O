@@ -1597,6 +1597,7 @@
             "opper": "Opper（欧洲 AI 网关，国内无法使用）",
             "atlascloud": "Atlas Cloud（模型聚合，国内版不支持）",
             "standardcompute": "Standard Compute（模型路由，国内版不支持）",
+            "cheaperinference": "Cheaper Inference（模型网关，国内无法使用）",
             "vllm_omni": "vLLM-Omni（TTS）",
             "gptsovits": "GPT-SoVITS（自部署）"
         },
@@ -1674,6 +1675,7 @@
             "opper": "Opper",
             "atlascloud": "Atlas Cloud",
             "standardcompute": "Standard Compute",
+            "cheaperinference": "Cheaper Inference",
             "vllm_omni": "vLLM-Omni（TTS）"
         },
         "freeVersionNoApiKey": "免费版无需API Key",

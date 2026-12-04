@@ -89,6 +89,7 @@ DOCS_DIR = REPO_ROOT / "docs"
 SRC_EXCLUDE = {
     "README_en.md",
     "README_ja.md",
+    "README_ko.md",
     "README_ru.md",
     "README_zh-CN.md",
 }
