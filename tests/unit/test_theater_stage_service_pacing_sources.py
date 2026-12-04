@@ -381,13 +381,16 @@ def test_media_start_hit_while_a_background_retry_is_on_hold_returns_no_prompt(t
     svc = _media_service(tmp_path)
     st = svc._media_state()
     key = scene_media.norm_key('教室')
+    # No URL on the background: the request really reaches the cooldown branch (with a URL it
+    # would return from the ordinary cache hit first).
     st['index'][key] = {'key': key, 'text': '教室', 'bg_failed_at': time.time(),
-                        'bg': {'url': '/bg.png', 'prompt': 'a bg prompt'}}
+                        'bg': {'prompt': 'a bg prompt'}}
     monkeypatch.setattr(scene_media, 'threading', _NoThreads())
     status, body = svc.media_start({'text': '教室', 'want': ['bg']})
-    assert status == 200 and body['cached'] is True
+    assert status == 200 and body['cached'] is True and body['missing'] == {'bg': 'cooldown'}
     assert 'prompt' not in body['result']['bg']
     assert st['index'][key]['bg']['prompt'] == 'a bg prompt'
+    assert st['jobs'] == {}, 'no job is started during the cooldown'
 
 
 def test_cg_start_cache_hit_returns_no_prompt_or_body(tmp_path, monkeypatch):

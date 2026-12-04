@@ -286,6 +286,15 @@ class ImageUnavailable(Exception):
         super().__init__(code)
 
 
+class SourceDisabled(RuntimeError):
+    """The user switched this job's source off while it waited: nothing more is sent."""
+
+    code = 'source_disabled'
+
+    def __init__(self):
+        super().__init__('source_disabled')
+
+
 def _error_code(error):
     """Stable code of an image / child-process error (never a provider body or key)."""
     code = getattr(error, 'code', None)
@@ -339,7 +348,7 @@ def image_kind(raw):
     return None
 
 
-def render_image(config_manager, prompt, size):
+def render_image(config_manager, prompt, size, allowed=None):
     """One paid request through utils.image_generation; returns (image bytes, model).
 
     generate_image never retries (a failed or timed-out request may already be billed)
@@ -358,6 +367,10 @@ def render_image(config_manager, prompt, size):
         return raw, result.model
 
     with _IMAGE_GATE:
+        # Checked after the wait for a free slot: the user may have switched images off
+        # while this request queued behind two others.
+        if allowed is not None and not allowed():
+            raise SourceDisabled()
         raw, model = asyncio.run(_one())
     if image_kind(raw) is None:
         raise ImageGenerationError('image_not_recognised')
@@ -376,6 +389,8 @@ def _score(img):
 # ---------------------------------------------------------------- child processes (ACE, ffmpeg)
 _CHILDREN = set()
 _CHILDREN_LOCK = threading.Lock()
+# Set by kill_children() (app shutdown): no helper process may start after it.
+_SHUTTING_DOWN = {'on': False}
 
 
 def _kill_tree(proc):
@@ -397,8 +412,9 @@ def _kill_tree(proc):
 
 
 def kill_children():
-    """Kill every running ACE / ffmpeg process tree (app shutdown)."""
+    """Kill every running ACE / ffmpeg process tree (app shutdown); refuse new ones after."""
     with _CHILDREN_LOCK:
+        _SHUTTING_DOWN['on'] = True
         procs = list(_CHILDREN)
     for proc in procs:
         _kill_tree(proc)
@@ -411,8 +427,12 @@ def run_child(cmd, *, timeout, **kwargs):
     shuts down; on timeout the tree is killed and RuntimeError('<name>_timeout') raised.
     """
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
-    proc = subprocess.Popen(cmd, creationflags=flags, **kwargs)
+    # Start and register under one lock, after the shutdown check: a music job that was
+    # waiting for the GPU while the app closed must not start a process nobody kills.
     with _CHILDREN_LOCK:
+        if _SHUTTING_DOWN['on']:
+            raise RuntimeError('app_shutting_down')
+        proc = subprocess.Popen(cmd, creationflags=flags, **kwargs)
         _CHILDREN.add(proc)
     try:
         try:
@@ -551,7 +571,10 @@ class SceneMediaMixin(object):
             return 400, {'ok': False, 'reason': 'text_required'}
         if len(text) > 600:
             return 400, {'ok': False, 'reason': 'text_too_long'}
-        raw_want = payload.get('want') or ['bg', 'bgm']
+        # Only a missing (or null) ``want`` means "both"; an explicit false / 0 / [] does not.
+        raw_want = payload.get('want')
+        if raw_want is None:
+            raw_want = ['bg', 'bgm']
         if not isinstance(raw_want, list):
             # Client input, not a server fault: never let it reach the comprehension below.
             return 400, {'ok': False, 'reason': 'want_must_be_list'}
@@ -561,6 +584,7 @@ class SceneMediaMixin(object):
                 want.append(w)
         if not want:
             return 400, {'ok': False, 'reason': 'want_required'}
+        asked = list(want)   # completeness is judged against this, not the filtered list
         # A source the user switched off (or that is unavailable) is not generated;
         # what is already cached is still returned. Read outside the lock (it reads settings).
         gen_ok = {'bg': self.source_allows('image'), 'bgm': self.source_allows('music')}
@@ -571,13 +595,21 @@ class SceneMediaMixin(object):
             # entry another job is committing (and may roll back) is never half-seen here.
             cached = st['index'].get(key) or {}
             have = [w for w in want if isinstance(cached.get(w), dict) and cached[w].get('url')]
+            # Kinds that will not be made this time, and why (reported as ``missing``).
+            skipped = {w: 'source_disabled' for w in want if not gen_ok[w] and w not in have}
             want = [w for w in want if gen_ok[w] or w in have]
             if not want:
                 # 409, not 403: the page's transport re-sends a 403 POST once as a stale CSRF token.
                 return 409, {'ok': False, 'reason': 'source_disabled'}
+
+            def from_index():
+                body = {'ok': True, 'cached': True, 'media_id': None, 'key': key,
+                        'result': _public_media(cached), 'complete': not skipped}
+                if skipped:
+                    body['missing'] = dict(skipped)
+                return 200, body
             if len(have) == len(want):
-                return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key,
-                             'result': _public_media(cached)}
+                return from_index()
             # Reuse what exists and only fill the gaps. A background that failed (quota /
             # config) is not retried for 10 minutes, whatever else is asked with it: only
             # 'bg' is dropped, the music is still made.
@@ -585,9 +617,9 @@ class SceneMediaMixin(object):
             failed_at = cached.get('bg_failed_at')
             if 'bg' in want and isinstance(failed_at, (int, float)) and time.time() - failed_at < BG_RETRY_COOLDOWN:
                 want.remove('bg')
+                skipped['bg'] = 'cooldown'
                 if not want:
-                    return 200, {'ok': True, 'cached': True, 'media_id': None, 'key': key,
-                                 'result': _public_media(cached)}
+                    return from_index()
             running = [j for j in st['jobs'].values()
                        if j['key'] == key and j['state'] in ('queued', 'card', 'bg', 'bgm')]
             for j in running:
@@ -605,13 +637,34 @@ class SceneMediaMixin(object):
             own = [w for w in want if w not in peers]
             self._media_prune_jobs(st)
             mid = 'md-' + uuid.uuid4().hex[:10]
+            result = {'key': key, 'text': text}
+            for w in have:   # already in the index: part of this answer too
+                result[w] = cached[w]
             job = {'id': mid, 'key': key, 'text': text, 'lines': payload.get('lines'),
-                   'lang': str(payload.get('lang') or '')[:16], 'requested': list(want),
+                   'lang': str(payload.get('lang') or '')[:16], 'requested': asked, 'skipped': skipped,
                    'want': own, 'peers': peers, 'state': 'queued', 'created': _now(), 'notes': [],
-                   'result': {'key': key, 'text': text}}
+                   'result': result}
             st['jobs'][mid] = job
-        threading.Thread(target=self._media_run, args=(job,), daemon=True).start()
+        if not self._start_worker(self._media_run, (job,)):
+            return 503, {'ok': False, 'reason': 'worker_unavailable'}
         return 202, {'ok': True, 'cached': False, 'media_id': mid, 'key': key}
+
+    def _start_worker(self, target, args):
+        """Start a job's worker thread; if that fails the job is marked failed at once.
+
+        A job left 'queued' with no worker would be shared by every later request for the
+        same key and never pruned (it never finishes).
+        """
+        job = args[0]
+        try:
+            threading.Thread(target=target, args=args, daemon=True).start()
+            return True
+        except Exception as e:  # noqa: BLE001  (RuntimeError: can't start new thread)
+            with self._media_state()['lock']:
+                job['error'] = 'worker_unavailable'
+                self._media_finish(job, 'failed')
+            self.log('media %s: worker did not start (%s)' % (job['id'], type(e).__name__))
+            return False
 
     def media_status(self, mid):
         st = self._media_state()
@@ -661,6 +714,8 @@ class SceneMediaMixin(object):
                 continue
             reason = got.get('error') if isinstance(got, dict) else None
             if not reason:
+                reason = (job.get('skipped') or {}).get(kind)
+            if not reason:
                 reason = 'peer_timeout' if kind in (job.get('peer_timeouts') or ()) else 'not_made'
             out[kind] = str(reason)[:60]
         return out
@@ -679,8 +734,15 @@ class SceneMediaMixin(object):
             if not old and not made and 'bg_failed_at' not in job['result']:
                 return   # nothing to keep (e.g. every source was off): no empty entry in index.json
             merged = dict(old)
-            merged.update({k: v for k, v in job['result'].items()
-                           if not (isinstance(v, dict) and v.get('error'))})
+            for k, v in job['result'].items():
+                if isinstance(v, dict) and v.get('error'):
+                    continue
+                if k in job.get('from_peer', ()) and isinstance(old.get(k), dict) and old[k].get('url'):
+                    # A copied peer result never replaces what the index already holds (a later
+                    # job may have saved a newer, paid one); this job answers with that one too.
+                    job['result'][k] = old[k]
+                    continue
+                merged[k] = v
             merged['updated'] = _now()
             self._media_commit_index(job['key'], merged)
 
@@ -723,7 +785,16 @@ class SceneMediaMixin(object):
             card = None
             if own:
                 job['state'] = 'card'
-                card = self._media_card(job['text'], job.get('lang'))
+                try:
+                    # Every chat request (and retry) asks again: the card is only worth paying
+                    # for while one of the kinds this job makes is still switched on.
+                    card = self._media_card(job['text'], job.get('lang'),
+                                            allowed=lambda: any(self.source_allows(source[w]) for w in own))
+                except SourceDisabled:
+                    for w in own:
+                        self._media_source_off(job, w)
+                    own = []
+            if card is not None:
                 self._job_put(job, card=card)
                 if card.get('fallback'):
                     # Visible in the job notes and in result.card.fallback.
@@ -737,6 +808,8 @@ class SceneMediaMixin(object):
                     try:
                         self._job_put(job, bg=self._media_bg(job['key'], card))
                         self._media_note(job, 'background done')
+                    except SourceDisabled:
+                        self._media_source_off(job, 'bg')
                     except Exception as e:  # a failed background does not stop the music
                         code = _error_code(e)
                         self._job_put(job, bg={'error': code, 'why': image_why(code)}, bg_failed_at=time.time())
@@ -767,6 +840,8 @@ class SceneMediaMixin(object):
                         secs = bgm_seconds(job.get('lines'))
                         self._job_put(job, bgm=self._media_bgm(job['key'], card, secs))
                         self._media_note(job, 'BGM done (%d s)' % secs)
+                    except SourceDisabled:
+                        self._media_source_off(job, 'bgm')
                     except Exception as e:
                         self._job_put(job, bgm={'error': str(e)[:120]})
                         self._media_note(job, 'BGM failed: %s' % str(e)[:80])
@@ -811,9 +886,11 @@ class SceneMediaMixin(object):
                 got = (peer.get('result') or {}).get(kind)
                 if got is not None:
                     job['result'][kind] = got
+                    job.setdefault('from_peer', set()).add(kind)
 
     # ------------------------------------------------------------ (1) scene card
-    def _media_card(self, text, lang=None):
+    def _media_card(self, text, lang=None, allowed=None):
+        """Scene card; ``allowed()`` is asked before every chat request (also each retry)."""
         if not self.chat_model_config():
             raise RuntimeError('model_not_configured')
         # Models may return empty / truncated JSON or 429: parse leniently and retry; after
@@ -824,11 +901,13 @@ class SceneMediaMixin(object):
         system = CARD_SYSTEM.format(language=language_name(lang))
         data, reason = None, 'bad_card'
         for attempt in range(3):
+            if allowed is not None and not allowed():
+                raise SourceDisabled()
             try:
                 reply = self._call_real_model(
                     [{'role': 'system', 'content': system},
                      {'role': 'user', 'content': prompt_data_block('scene_description', {'scene': text})}],
-                    operation='scene_card', max_tokens=card_tokens)
+                    operation='scene_card', max_tokens=card_tokens, allowed=allowed)
                 content = getattr(reply, 'content', reply) or ''
                 data, _rep = repair_json(content)
                 # Nested objects are checked here, so a wrong-typed answer is retried and
@@ -838,6 +917,8 @@ class SceneMediaMixin(object):
                         and isinstance(data.get('bgm') or {}, dict)):
                     break
                 data, reason = None, 'bad_card'
+            except SourceDisabled:
+                raise
             except Exception as e:  # noqa: BLE001
                 data, reason = None, str(e)[:60] or type(e).__name__
                 self.log('scene_card attempt %d failed: %s' % (attempt + 1, reason))
@@ -853,7 +934,7 @@ class SceneMediaMixin(object):
             raise RuntimeError('card_missing_bg_prompt')
         try:
             bpm = int(bgm.get('bpm') or 84)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # OverflowError: 1e400 parses as inf
             bpm = 84
         bgm['bpm'] = max(55, min(140, bpm))
         if not isinstance(bgm.get('prompt'), str) or not bgm['prompt'].strip():
@@ -879,15 +960,17 @@ class SceneMediaMixin(object):
         """
         cm = self.config_manager()
         size, spare = IMAGE_SIZE, True
+        check = getattr(self, 'source_allows', None)
+        allowed = (lambda: check('image')) if callable(check) else None
         try:
-            img, model = render_image(cm, prompt, size)
+            img, model = render_image(cm, prompt, size, allowed=allowed)
         except Exception as e:  # noqa: BLE001
             if _error_code(e) != 'provider_request_rejected':
                 raise
             # Providers without wide sizes reject the request (usually unbilled); this uses
             # the one extra request, so no quality redraw follows.
             size, spare = FALLBACK_SIZE, False
-            img, model = render_image(cm, prompt, size)
+            img, model = render_image(cm, prompt, size, allowed=allowed)
         sc = _score(img)
         if sc.get('ok') or not spare:
             return img, sc, prompt, model
@@ -895,9 +978,10 @@ class SceneMediaMixin(object):
             note('quality check failed (%s), redrawing in a safer style' % sc.get('why'))
         p2 = prompt.replace(IQ.STYLE_BASE, IQ.STYLE_BASE + ', ' + IQ.SAFE_RETRY)
         try:
-            img2, _model = render_image(cm, p2, size)
+            img2, _model = render_image(cm, p2, size, allowed=allowed)
             sc2 = _score(img2)
         except Exception:  # noqa: BLE001
+            # Includes SourceDisabled: the first picture is already paid for and kept.
             return img, sc, prompt, model
         return (img2, sc2, p2, model) if IQ.better(sc2, sc) is sc2 else (img, sc, prompt, model)
 
@@ -1027,6 +1111,9 @@ class SceneMediaMixin(object):
             env = dict(os.environ, PYTHONIOENCODING='utf-8')
             with self._media_state()['gpu']:      # one track at a time
                 self._wait_for_memory()
+                # The GPU / memory wait can take minutes: the user may have switched music off.
+                if not self.source_allows('music'):
+                    raise SourceDisabled()
                 with open(os.path.join(work, 'log_%s.txt' % key), 'w', encoding='utf-8') as log:
                     rc = run_child([ace['python'], ace['worker'], jf, rf], stdout=log, stderr=subprocess.STDOUT,
                                    env=env, cwd=work, timeout=900)
@@ -1165,8 +1252,8 @@ class SceneCGMixin(object):
                    'lang': str(payload.get('lang') or '')[:16],
                    'result': {'key': key, 'kind': kind, 'show': show, 'because': because, 'line': line}}
             st['jobs'][mid] = job
-        threading.Thread(target=self._cg_run, args=(job, scene, before, line, kind, show, because),
-                         daemon=True).start()
+        if not self._start_worker(self._cg_run, (job, scene, before, line, kind, show, because)):
+            return 503, {'ok': False, 'reason': 'worker_unavailable'}
         return 202, {'ok': True, 'cached': False, 'media_id': mid, 'key': key}
 
     def _cg_run(self, job, scene, before, line, kind, show, because):
@@ -1181,6 +1268,8 @@ class SceneCGMixin(object):
                 data = self._cg_prompt(scene, before, line, kind, show, because, lang=job.get('lang'))
                 if not str((data or {}).get('prompt') or '').strip():
                     raise ValueError('empty')
+            except SourceDisabled:
+                raise
             except Exception as e:  # noqa: BLE001
                 self._media_note(job, 'illustration prompt built locally (model: %s)' % str(e)[:40])
                 data = {'prompt': IQ.local_cg_body(scene, show, kind), 'check': show}
@@ -1202,7 +1291,8 @@ class SceneCGMixin(object):
         reply = self._call_real_model(
             [{'role': 'system', 'content': CG_SYSTEM.format(language=language_name(lang))},
              {'role': 'user', 'content': user}],
-            operation='cg_prompt', max_tokens=4000)   # reasoning models spend much of it first
+            operation='cg_prompt', max_tokens=4000,   # reasoning models spend much of it first
+            allowed=lambda: self.source_allows('image'))
         return repair_json(getattr(reply, 'content', reply) or '')[0]
 
     def _cg_image(self, job, body, kind, data):

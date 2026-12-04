@@ -77,6 +77,8 @@ test('stage fx fetches the catalog with the asset version and applies presets', 
     assert.equal(nodes['vnfx-particles'].style.zIndex, '6');
     assert.equal(fx.particles('rain'), true);
     assert.equal(nodes['vnfx-particles'].style.zIndex, '', 'front layer: the stylesheet decides');
+    assert.equal(fx.particles('missing', 'back'), false);
+    assert.equal(nodes['vnfx-particles'].style.zIndex, '', 'an unknown id leaves the running layer where it is');
     assert.equal(fx.filter('horror'), false);
     assert.equal(fx.state().lastError, 'unknown filter: horror');
     fx.clear();
@@ -99,4 +101,11 @@ test('effect layers stack against the curtain: backdrop < tint < her < overlay /
     assert.ok(backdrop < tint && tint < her, 'tint between the backdrop and her: ' + tint);
     assert.ok(her < overlay && overlay < next, 'overlay above her: ' + overlay);
     assert.ok(her < particles && particles < next, 'front weather above her: ' + particles);
+});
+
+test('rain named only by the place is dropped when the place says it stopped', () => {
+    const env = director.sceneEnv({ id: 'x', setting: '雨后的公园', time: '', weather: '晴', mood: '' }, null);
+    assert.equal(env.particles === 'rain' || env.particles === 'heavy_rain', false);
+    const wet = director.sceneEnv({ id: 'x', setting: '雨中的车站', time: '', weather: '阴天', mood: '' }, null);
+    assert.ok(/rain/.test(wet.particles), 'a place that is still rainy keeps its rain: ' + wet.particles);
 });

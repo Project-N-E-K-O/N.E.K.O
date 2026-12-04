@@ -172,3 +172,27 @@ test('pet window / home page keep listening on the stage channel', () => {
     const h = createHarness();
     assert.deepEqual(h.channels.map((c) => c.name), ['neko-gal-curtain']);
 });
+
+test('a failed load keeps the show snapshot and its latest performance, even if both came while loading', async () => {
+    const h = createHarness({ failOnce: '/static/theater/curtain/curtain.js' });
+    h.stage({ kind: 'snapshot', sessionId: 'a', storyId: 's' });
+    h.stage({ kind: 'performance', sessionId: 'a', revision: 1 });
+    h.stage({ kind: 'performance', sessionId: 'a', revision: 2 });
+    await flush();
+    h.stage({ kind: 'line', sessionId: 'a', text: 'x' });
+    await flush();
+    const got = Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind + ':' + (d.revision || ''));
+    assert.deepEqual(got, ['snapshot:', 'performance:2', 'line:']);
+});
+
+test('an end and a new show that arrive while loading leave only the new show for the retry', async () => {
+    const h = createHarness({ failOnce: '/static/theater/curtain/curtain.js' });
+    h.stage({ kind: 'snapshot', sessionId: 'a' });
+    h.stage({ kind: 'end' });
+    h.stage({ kind: 'snapshot', sessionId: 'b' });
+    await flush();
+    h.stage({ kind: 'line', text: 'x' });
+    await flush();
+    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind + ':' + (d.sessionId || '')),
+        ['snapshot:b', 'line:']);
+});

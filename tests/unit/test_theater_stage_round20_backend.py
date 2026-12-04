@@ -132,7 +132,7 @@ def test_a_background_peer_that_timed_out_is_not_waited_for_again(media, monkeyp
     clock = _Clock()
     monkeypatch.setattr(GSM, 'time', clock)
     monkeypatch.setattr(GSM, 'PEER_WAIT_LIMIT', 5)
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: dict(CARD))
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: dict(CARD))
     monkeypatch.setattr(media, '_media_bgm', lambda key, card, secs: {'url': GSM.GEN_URL + 'bgm_k1.ogg'})
     monkeypatch.setattr(media, '_media_save_index', lambda: None)
     stuck = {'id': 'md-peer', 'key': 'k1', 'state': 'bg', 'result': {}}
@@ -156,7 +156,7 @@ def test_a_peer_result_that_arrives_after_the_timeout_is_still_copied(media, mon
         peer['state'] = 'done'
         return {'url': GSM.GEN_URL + 'bgm_k1.ogg'}
 
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: dict(CARD))
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: dict(CARD))
     monkeypatch.setattr(media, '_media_bgm', compose)
     monkeypatch.setattr(media, '_media_save_index', lambda: None)
     job = _job(want=('bgm',), peers={'bg': peer}, requested=('bg', 'bgm'))
@@ -171,7 +171,7 @@ def test_a_peer_result_that_arrives_after_the_timeout_is_still_copied(media, mon
 # ---------------------------------------------------------------- early save
 
 def test_a_failed_early_save_still_composes_and_saves_at_the_end(media, monkeypatch):
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: dict(CARD))
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: dict(CARD))
     monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': GSM.GEN_URL + 'bg_k1.jpg'})
     composed = []
     monkeypatch.setattr(media, '_media_bgm', lambda key, card, secs: composed.append(key) or {'url': GSM.GEN_URL + 'bgm_k1.ogg'})
@@ -194,7 +194,7 @@ def test_a_failed_early_save_still_composes_and_saves_at_the_end(media, monkeypa
 # ---------------------------------------------------------------- partial results
 
 def test_a_job_that_ends_without_a_kind_reports_it(media, monkeypatch):
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: dict(CARD))
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: dict(CARD))
     monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': GSM.GEN_URL + 'bg_k1.jpg'})
 
     def no_music(key, card, secs):
@@ -283,7 +283,7 @@ def test_status_waits_for_the_writers_lock(media):
 def test_media_job_whose_sources_were_switched_off_while_queued_writes_no_card(media, monkeypatch):
     media.source_allows = lambda what: False
     cards = []
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: cards.append(text) or dict(CARD))
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: cards.append(text) or dict(CARD))
     job = _job()
     media._media_state()['jobs'][job['id']] = job
     media._media_run(job)

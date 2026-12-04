@@ -78,9 +78,27 @@
   }
 
   var loading = null, pending = [], styled = false, complete = false;
-  // Messages that set up the running show (which show, its scene): kept across a failed load
-  // so a retry started by a later line still opens the curtain on the right show.
+  // The running show's context, kept across a failed load so a retry started by a later line
+  // still opens the curtain on the right show: its latest snapshot (which session / story)
+  // and its latest performance (the scene). Updated by every message, also while loading;
+  // an 'end' clears it and another session's snapshot replaces it.
   var CONTEXT_KINDS = { snapshot: 1, performance: 1 };
+  var ctx = { snapshot: null, performance: null };
+  function track(d) {
+    if (d.kind === 'end') { ctx.snapshot = null; ctx.performance = null; return; }
+    var sid = d.sessionId || '';
+    var cur = (ctx.snapshot && ctx.snapshot.sessionId) || (ctx.performance && ctx.performance.sessionId) || '';
+    // Any message of another session means that show is no longer the one on stage.
+    if (sid && cur && sid !== cur) { ctx.snapshot = null; ctx.performance = null; }
+    if (d.kind === 'snapshot') ctx.snapshot = d;
+    else if (d.kind === 'performance') ctx.performance = d;
+  }
+  function context() {
+    var out = [];
+    if (ctx.snapshot) out.push(ctx.snapshot);
+    if (ctx.performance) out.push(ctx.performance);
+    return out;
+  }
   function load() {
     if (loading) return loading;
     if (!styled) { styled = true; STYLES.forEach(addStyle); }
@@ -92,8 +110,8 @@
       // try again (only the scripts that failed are added again). The show's own context is
       // kept for that retry; everything else queued is dropped instead of queueing forever.
       loading = null;
-      if (global.nekoGalCurtain) pending = [];   // the curtain listens for itself already
-      else pending = pending.filter(function (d) { return CONTEXT_KINDS[d.kind]; }).slice(-2);
+      // The curtain listens for itself already; otherwise only the current show's context.
+      pending = global.nekoGalCurtain ? [] : context();
       return !!global.nekoGalCurtain;
     });
     return loading;
@@ -110,12 +128,13 @@
       if (!loading && START_KINDS[d.kind] && enabled()) load();
       return;
     }
+    track(d);
     if (!loading) {
       // The show ended, or another show replaced it: the kept context no longer applies.
-      if (d.kind === 'end') { pending = []; return; }
-      if (d.sessionId) pending = pending.filter(function (p) { return !p.sessionId || p.sessionId === d.sessionId; });
+      pending = context();
       if (!START_KINDS[d.kind] || !enabled()) return;
       load();
+      if (CONTEXT_KINDS[d.kind]) return;   // already in the context just queued
     }
     pending.push(d);
   }

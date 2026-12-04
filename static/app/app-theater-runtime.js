@@ -1519,7 +1519,7 @@
         }
         if (state.active && state.phase !== 'loading') claimAudioPlayback();
         state.queueToken += 1;
-        if (state.active) emitStage('end', { reason: reason || 'clear' });
+        if (state.active) emitStage('end', { reason: reason || 'clear', sessionId: state.sessionId });
         releaseMirror();
         galAdvancePending = false; galTypeFast = false; galChoiceKey = '';
         if (galAdvanceWaiter) { var galW = galAdvanceWaiter; galAdvanceWaiter = null; galW(); }

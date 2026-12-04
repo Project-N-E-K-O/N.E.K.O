@@ -1227,7 +1227,9 @@
     var g = window.live2dManager;
     var s = getStage();
     var canAnimate = !!(g && s && s.alpha !== undefined);
-    var gen = showGen;
+    // A begin() still waiting for the model belongs to the show that is ending: bumping the
+    // generation makes it give up instead of taking the stage back afterwards.
+    var gen = ++showGen;
     endPending = true;
 
     var p = canAnimate
@@ -1273,6 +1275,7 @@
 
     uninstallPose();
     setFaceOwn(0, 0);
+    fxLayer.cur = []; fxLayer.prev = [];   // a foreign model's expression effects end with the show
     clearSwitches();
     clearExp3();
     resetStage();
@@ -1565,6 +1568,7 @@
     var interval = (opts.interval === undefined) ? 220 : opts.interval;
     var closeMs = (opts.duration === undefined) ? 110 : opts.duration;
 
+    var blinkGen = showGen;
     return api.ready().then(function (ok) {
       if (!ok) return false;
       if (!getCore()) return false;
@@ -1581,6 +1585,7 @@
         var seqR = Promise.resolve();
         for (var bi = 0; bi < times; bi++) {
           seqR = seqR.then(function () {
+            if (blinkGen !== showGen) return null;   // that show ended: no blink in the next one
             forcedBlink = { t0: now(), dur: Math.max(200, closeMs * 2.4) };
             return sleep(Math.max(200, closeMs * 2.4) + interval);
           });

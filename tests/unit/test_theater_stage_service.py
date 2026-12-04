@@ -40,6 +40,7 @@ def media(tmp_path, monkeypatch):
     svc = _service(tmp_path)
     svc.chat_model_config = lambda: {'model': 'm'}
     svc.source_allows = lambda what: True
+    svc._test_root = tmp_path
     return svc
 
 
@@ -86,7 +87,7 @@ def test_music_already_in_progress_is_not_made_twice_for_the_same_scene(media, m
     # Music first (pictures still off), then the player allows pictures and the scene is
     # asked for again with both kinds: the second job draws only the background and takes
     # the music from the first, so ACE runs once and never loses its job file to the other run.
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: {'title': 't', 'bg': {}, 'bgm': {}})
     monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': '/bg.jpg'})
     ace_runs = []
     monkeypatch.setattr(media, '_media_bgm', lambda key, card, secs: ace_runs.append(key) or {'url': '/m.ogg'})
@@ -107,7 +108,7 @@ def test_music_already_in_progress_is_not_made_twice_for_the_same_scene(media, m
 
 def test_job_whose_kinds_are_all_made_elsewhere_makes_no_model_call(media, monkeypatch):
     calls = []
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: calls.append(text))
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: calls.append(text))
     _, pic = media.media_start({'text': '教室', 'want': ['bg']})
     _, music = media.media_start({'text': '教室', 'want': ['bgm']})
     _, both = media.media_start({'text': '教室', 'want': ['bg', 'bgm']})
@@ -173,7 +174,7 @@ def test_scene_card_prompt_is_english_and_names_the_user_language(media, monkeyp
     assert prompt_data_block_payload(messages[1]['content'], 'scene_description') == {'scene': '教室'}
     assert 'Japanese' in system and not any('\u4e00' <= ch <= '\u9fff' for ch in system)
     # Provider specifics (thinking, response_format) are left to the shared chat client.
-    assert set(options) == {'operation', 'max_tokens'}
+    assert set(options) == {'operation', 'max_tokens', 'allowed'}
     for text in (gen_scene_media.CARD_SYSTEM, gen_scene_media.CG_SYSTEM):
         assert 'twin tails' not in text and 'cat ears' not in text and 'boy' not in text
 
@@ -195,7 +196,7 @@ class _NoSleepTime:
 
 
 def test_job_is_done_only_after_the_index_is_saved(media, monkeypatch):
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: {'title': 't', 'bg': {}, 'bgm': {}})
     monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': '/x.png'})
     seen = {}
 
@@ -299,6 +300,7 @@ def test_failed_ace_run_keeps_only_its_log(media, tmp_path, monkeypatch):
 
 def test_helper_processes_get_no_console_and_are_killed_on_app_shutdown(monkeypatch):
     seen = {}
+    monkeypatch.setitem(gen_scene_media._SHUTTING_DOWN, 'on', False)
 
     class _Proc:
         pid = 4242
@@ -321,6 +323,12 @@ def test_helper_processes_get_no_console_and_are_killed_on_app_shutdown(monkeypa
     expected = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
     assert seen == {'flags': expected, 'tracked': True, 'killed': True}
     assert not gen_scene_media._CHILDREN
+    # After shutdown no helper may start (a music job that waited for the GPU meanwhile).
+    started = []
+    monkeypatch.setattr(gen_scene_media.subprocess, 'Popen', lambda *a, **k: started.append(1) or _Proc())
+    with pytest.raises(RuntimeError, match='app_shutting_down'):
+        gen_scene_media.run_child(['ffmpeg'], timeout=5)
+    assert started == []
 
 
 def test_moods_and_local_cards_understand_other_languages():
@@ -493,7 +501,8 @@ def _music_plugin(tmp_path, config):
     return plugin
 
 
-def test_music_python_default_is_platform_aware(tmp_path):
+def test_music_python_default_is_platform_aware(tmp_path, monkeypatch):
+    monkeypatch.setattr(gen_sources.shutil, 'which', lambda name: '/usr/bin/' + name)
     compute = tmp_path / 'compute'
     (compute / 'acestep').mkdir(parents=True)
     rel = ('Scripts', 'python.exe') if os.name == 'nt' else ('bin', 'python')
@@ -537,8 +546,9 @@ def test_background_is_indexed_before_waiting_for_the_peer_music(media, monkeypa
     """B draws the background, A is still making the music: B's background must already be
     in index.json at the moment B starts waiting (wehos: a paid background must survive the
     program closing during the wait, which can be 600 s for music + 900 s for the run)."""
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
-    monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': '/bg.jpg'})
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: {'title': 't', 'bg': {}, 'bgm': {}})
+    bg_url = gen_scene_media.GEN_URL + 'bg_early.jpg'   # a served URL: survives a reload
+    monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': bg_url})
     _, music = media.media_start({'text': '教室', 'want': ['bgm']})
     _, both = media.media_start({'text': '教室', 'want': ['bg', 'bgm']})
     jobs = media._media_state()['jobs']
@@ -546,10 +556,15 @@ def test_background_is_indexed_before_waiting_for_the_peer_music(media, monkeypa
     assert b['want'] == ['bg']
     seen = {}
 
-    def checking_wait(job, poll=1.0):
+    def checking_wait(job, poll=1.0, **kw):
         # Look at the on-disk index at the moment the wait begins.
         with open(media.index_file, 'r', encoding='utf-8') as f:
             seen['index'] = json.load(f)
+        # The program closes here: a fresh service on the same data directory reuses it.
+        fresh = _service(media._test_root)
+        fresh.source_allows = lambda what: True
+        seen['restart'] = fresh.media_start({'text': '教室', 'want': ['bg']})
+        seen['restart_jobs'] = dict(fresh._media_state()['jobs'])
         job['state'] = 'bg'   # stay waiting; the peer never finishes here
 
     monkeypatch.setattr(media, '_media_take_from_peers', checking_wait)
@@ -557,14 +572,17 @@ def test_background_is_indexed_before_waiting_for_the_peer_music(media, monkeypa
     entry = seen.get('index', {}).get(b['key'], {})
     # The background was already committed to index.json when the wait started, so a
     # program close during that wait (600 s music queue + 900 s run) does not lose it.
-    assert entry.get('bg') == {'url': '/bg.jpg'}, seen
+    assert entry.get('bg') == {'url': bg_url}, seen
+    status, body = seen['restart']
+    assert status == 200 and body['cached'] is True and body['result']['bg']['url'] == bg_url
+    assert seen['restart_jobs'] == {}, 'no new (paid) job after the restart'
 
 
 def test_background_peer_result_is_visible_before_music_starts(media, monkeypatch):
     """When the background peer finishes first, the combo job must have result.bg set
     before _media_bgm runs."""
     order = []
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: {'title': 't', 'bg': {}, 'bgm': {}})
 
     def bgm(key, card, secs):
         order.append(('bgm', dict(job['result']).get('bg')))
@@ -587,7 +605,7 @@ def test_background_peer_result_is_visible_before_music_starts(media, monkeypatc
 def test_failed_background_is_not_saved_again_before_the_wait(media, monkeypatch):
     """A background that failed carries an error and is not committed; with no peer to wait
     for there is no reason to save the index a second time before the music starts."""
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: {'title': 't', 'bg': {}, 'bgm': {}})
     monkeypatch.setattr(media, '_media_bgm', lambda key, card, secs: {'url': '/m.ogg'})
 
     def failing_bg(key, card):
@@ -628,7 +646,7 @@ def test_peer_wait_is_bounded_by_a_limit(media, monkeypatch, tmp_path):
 
 def test_dependency_only_job_is_done_only_after_the_index_is_saved(media, monkeypatch):
     """A want=[] job with peers must commit the copied result to the index before 'done'."""
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: {'title': 't', 'bg': {}, 'bgm': {}})
     st = media._media_state()
     pic = _job('md-pic', 'k1', ['bg'], None)
     pic['state'], pic['result']['bg'] = 'done', {'url': '/bg'}
@@ -645,7 +663,7 @@ def test_dependency_only_job_is_done_only_after_the_index_is_saved(media, monkey
 
 def test_dependency_only_job_fails_when_the_index_save_fails(media, monkeypatch):
     """If the save fails, the dependency-only job stays failed: it must not report done."""
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: {'title': 't', 'bg': {}, 'bgm': {}})
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: {'title': 't', 'bg': {}, 'bgm': {}})
     st = media._media_state()
     pic = _job('md-pic', 'k1', ['bg'], None)
     pic['state'], pic['result']['bg'] = 'done', {'url': '/bg'}

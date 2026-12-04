@@ -264,13 +264,17 @@
   function preload(url) {
     return new Promise(function (res) { var i = new Image(); i.onload = function () { res(true); }; i.onerror = function () { res(false); }; i.src = url; });
   }
-  var bgSeq = 0;
+  var bgSeq = 0, shownBg = '';
   function setBg(url) {
     if (!url || url === S.bg) return;
     S.bg = url;
     var mine = ++bgSeq;   // a later load or the end of the show makes this one stale
     preload(url).then(function (ok) {
-      if (!ok || mine !== bgSeq || !S.active || S.bg !== url) return;
+      // A picture that failed to load is forgotten, so a later scene may ask for it again;
+      // the one on screen stays.
+      if (!ok) { if (mine === bgSeq && S.bg === url) S.bg = shownBg; return; }
+      if (mine !== bgSeq || !S.active || S.bg !== url) return;
+      shownBg = url;
       var cur = bgA.classList.contains('show') ? bgA : bgB, next = cur === bgA ? bgB : bgA;
       next.style.backgroundImage = 'url("' + url + '")';
       next.classList.add('show'); cur.classList.remove('show');
@@ -524,7 +528,7 @@
     var hit = firstPlace(text, PLACES.concat(PLACES_MORE)), where = hit.word;
     // Without lookbehind PLACE_EN cannot skip "after school" itself: blank that word out first
     // (same length, so positions stay comparable with the CJK hit).
-    var em = PLACE_EN.exec(LOOKBEHIND ? text : text.replace(/after school/gi, function (m) { return m.slice(0, 6) + '######'; }));
+    var em = PLACE_EN.exec(LOOKBEHIND ? text : text.replace(/after school(?![a-z])/gi, function (m) { return m.slice(0, 6) + '######'; }));
     if (em && (hit.at < 0 || em.index < hit.at)) where = em[0].toLowerCase();
     if (!where) where = firstPlace(text, PLACES_SHARED).word;
     var time = firstOf(TIME, text) || firstOf(TIME_SHARED, text);
@@ -581,8 +585,11 @@
     if (m) for (i = 0; i < PLACE_CLASS.length; i++) if (PLACE_CLASS[i][2].test(seg)) return PLACE_CLASS[i][0];
     return null;
   }
+  // Score of the last pick(): 0.5 means "same kind of place" only, no shared words.
+  var lastPickScore = 0;
   function pick(list, desc, sameClass) {
     var want = classOf(desc), best = null, score = 0;
+    lastPickScore = 0;
     if (sameClass && !want) return null;   // unknown kind of place: keep the previous picture rather than borrow one
     list.forEach(function (x, i) {
       if (sameClass && classOf(x.text) !== want) return;
@@ -593,6 +600,7 @@
       s -= (i / list.length) * 0.01;
       if (s > score) { score = s; best = x; }
     });
+    lastPickScore = score;
     return best;
   }
   // UI language (zh-CN, en, ja ...): the service writes the scene card's readable fields in it.
@@ -645,12 +653,15 @@
       var b = pick(lib.bg, desc, true);
       if (b) setBg(b.url);
       var m = pick(lib.bgm, desc, false);
-      if (m) setBgm(m.url);
+      // Music has no place filter: a track that shares no words with the scene is only a
+      // stand-in. It plays when nothing plays yet, and a new track is still asked for.
+      var mMatched = !!m && lastPickScore > 0.5;
+      if (m && (mMatched || !S.bgm)) setBgm(m.url);
       var want = [];
       if (!S.active || S.sceneKey !== desc) return;   // show ended / switched off meanwhile
       if (!b && canGenImage()) want.push('bg');
-      if (!m && canGenMusic()) want.push('bgm');
-      if ((!b && !canGenImage()) || (!m && !canGenMusic())) askConsent();
+      if (!mMatched && canGenMusic()) want.push('bgm');
+      if ((!b && !canGenImage()) || (!mMatched && !canGenMusic())) askConsent();
       if (!want.length) return;
       var early = '';
       requestMedia(desc, want, function (r) {
@@ -726,11 +737,14 @@
     if (cacheOnly) body.cache_only = true;
     var mine = S.cg = { kind: kind, pending: true, cacheOnly: cacheOnly };
     S.cgLeft = kind === 'item' ? 2 : 3;
-    if (!cacheOnly) S.cgCount += 1;
+    // Only one illustration request runs at a time (S.cg), so the cap needs no in-flight slot:
+    // a new drawing counts once the backend accepted it, a cache hit never does.
     api('/cg', 'POST', body).then(function (b) {
         if (!b.ok) return null;
         if (b.cached) return b.result;
-        return poll('/media/' + b.media_id, 60);
+        if (!cacheOnly && b.media_id) S.cgCount += 1;
+        // Given up (hidden, replaced, or the show ended): stop asking.
+        return poll('/media/' + b.media_id, 60, null, function () { return S.cg === mine && mine.pending; });
       }).then(function (r) {
         // A late answer for an older request (hidden, replaced, or a previous show) is dropped.
         if (S.cg !== mine || !mine.pending) return;
@@ -750,10 +764,12 @@
         }
         var url = r && r.cg && r.cg.url;
         if (!url) { hideCg(); return; }
-        mine.pending = false;
+        // Still pending while the picture downloads: its display lines start once it is up.
         preload(url).then(function (ok) {
           if (S.cg !== mine) return;
-          if (ok) showCg(kind, url); else hideCg();   // failed image: keep the backdrop and her
+          if (!ok) { hideCg(); return; }   // failed image: keep the backdrop and her
+          mine.pending = false;
+          showCg(kind, url);
         });
       }).catch(function () { if (S.cg === mine && mine.pending) hideCg(); });
   }
@@ -792,9 +808,9 @@
   // window could not be clicked), then end the show.
   // The selector page must be opened inside the confirm click itself (a later
   // window.open is blocked by the desktop window policy); the theater then reuses it.
-  function openSelectorNow() {
-    if (!S.storyId) return null;
-    var url = '/theater?story_id=' + encodeURIComponent(S.storyId);
+  function openSelectorNow(storyId) {
+    if (!storyId) return null;
+    var url = '/theater?story_id=' + encodeURIComponent(storyId);
     try {
       if (typeof global.openOrFocusWindow === 'function') {
         return global.openOrFocusWindow(url, 'neko_theater', 'width=1100,height=760,menubar=no,toolbar=no,location=no,status=no', { navigateOnReuse: true });
@@ -817,16 +833,20 @@
   var endWatch = 0, endReqId = '';
   function requestEnd() {
     var selector = null;
-    askEnd(function () { selector = openSelectorNow(); }).then(function (ok) {
-      if (!ok) return;
-      if (localEnd(true, selector, S.sessionId)) return;
+    // The show the user is asked about: if another show replaces it while the dialog is open,
+    // the answer applies to nothing (never to the new show).
+    var show = S.showId, sessionId = S.sessionId || '', storyId = S.storyId || '';
+    function same() { return S.active && S.showId === show; }
+    askEnd(function () { if (same()) selector = openSelectorNow(storyId); }).then(function (ok) {
+      if (!ok || !same()) return;
+      if (localEnd(true, selector, sessionId)) return;
       // Nobody took it (chat window closed / reloaded / crashed): close the curtain here.
       // Armed before posting so the theater window's 'ack' always finds it.
       clearTimeout(endWatch);
       endReqId = Math.random().toString(36).slice(2);
       endWatch = setTimeout(function () { if (S.active) stop('end-unanswered'); }, 2000);
       if (endChan) {
-        try { endChan.postMessage({ t: 'end', confirmed: true, id: endReqId, sessionId: S.sessionId || '', storyId: S.storyId || '' }); } catch (e) { }
+        try { endChan.postMessage({ t: 'end', confirmed: true, id: endReqId, sessionId: sessionId, storyId: storyId }); } catch (e) { }
       }
     });
   }
@@ -838,6 +858,7 @@
   function start(resumed, userLaunch) {
     if (S.active || !enabled()) return;
     ensure();
+    S.showId = (S.showId || 0) + 1;
     S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.sceneArgs = null; S.bg = ''; S.bgm = ''; S.chapter = ''; S.quiet = CG_QUIET_LINES - 2;
     clearBackdrops();
     root.classList.add('on');
@@ -852,6 +873,7 @@
   }
   function clearBackdrops() {
     bgSeq += 1;   // pending background loads no longer apply
+    shownBg = '';
     [bgA, bgB].forEach(function (b) { if (b) { b.classList.remove('show'); b.style.backgroundImage = ''; } });
   }
   function stop(reason) {
@@ -878,12 +900,15 @@
   // A theater in the same page (web) sends window events; the desktop theater runs in the chat
   // window and its events come over BroadcastChannel. When both arrive (theater and curtain in the
   // same page) they are de-duplicated by kind + revision + index.
-  var seen = {};
+  var seen = {}, seenAdds = 0;
   function onStage(d) {
     if (d.kind === 'waiting' || d.kind === 'choices' || d.kind === 'advance' || d.kind === 'choose') { handle(d); return; }
     var k = [d.kind, d.sessionId || '', d.revision || '', d.index === undefined ? '' : d.index, (d.text || '').slice(0, 20)].join('|');
-    if (seen[k] && Date.now() - seen[k] < 1500) return;
-    seen[k] = Date.now();
+    var now = Date.now();
+    if (seen[k] && now - seen[k] < 1500) return;
+    seen[k] = now;
+    // Keys outside the 1.5 s window are no longer needed: drop them now and then.
+    if (++seenAdds % 50 === 0) Object.keys(seen).forEach(function (key) { if (now - seen[key] >= 1500) delete seen[key]; });
     handle(d);
   }
   global.addEventListener('neko:theater-stage', function (ev) { onStage((ev && ev.detail) || {}); });
@@ -932,7 +957,12 @@
         // Another story launched over the running one (a second selector window) replaces the
         // session without an 'end': close the old show first so backdrop, music, CG and her
         // entrance start over for the new one.
-        if (S.active && d.sessionId && S.sessionId && d.sessionId !== S.sessionId) stop('replaced');
+        if (S.active && d.sessionId && S.sessionId && d.sessionId !== S.sessionId) {
+          // stop() clears the remote-window state; the new show's window is still watched.
+          var wasRemote = remoteShow;
+          stop('replaced');
+          if (wasRemote) { remoteShow = true; lastBeat = Math.max(lastBeat, Date.now()); }
+        }
         if (d.sessionId) S.sessionId = String(d.sessionId);
         S.storyId = d.storyId || S.storyId;
         if (d.catgirlName) S.heroine = String(d.catgirlName);
@@ -961,6 +991,9 @@
       } else if (d.kind === 'choices') {
         showChoices(S.active ? d.options : []);
       } else if (d.kind === 'end') {
+        // Another session's end (a second theater window) leaves this show up; an end without
+        // a session id (older sender) still closes it.
+        if (d.sessionId && S.sessionId && String(d.sessionId) !== S.sessionId) return;
         stop(d.reason);
       }
     } catch (e) {

@@ -264,7 +264,8 @@
       setTimeout(function () {
         if (old.parentNode) old.parentNode.removeChild(old);
         try { if (newAnim) newAnim.cancel(); } catch (e) { /* ignore */ }
-        layer.style.transform = ''; layer.style.filter = ''; layer.style.clipPath = '';
+        // filter is left alone: DemoVNStageFX owns it (the scene filter must survive the change).
+        layer.style.transform = ''; layer.style.clipPath = '';
         resolve(true);
       }, ms + 60);
     });

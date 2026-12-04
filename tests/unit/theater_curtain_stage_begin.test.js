@@ -44,7 +44,7 @@ function createStage({ goodbye = false, fx = null } = {}) {
         calls,
         stage: window.nekoGalStage,
         send(detail) { (listeners['neko:gal-stage'] || []).forEach((fn) => fn({ detail })); },
-        release(i) { holds[i](true); },
+        release(i, value = true) { holds[i](value); },
     };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -171,4 +171,22 @@ test('presets that arrive after the show ended are not applied to it', async () 
     ready(true);
     await flush();
     assert.deepEqual(applied, [], 'the ended show\'s scene is dropped');
+});
+
+test('a begin whose model never became ready lets the next event try again', async () => {
+    const s = createStage();
+    s.send({ kind: 'begin' });
+    s.send({ kind: 'line', type: 'dialogue', text: 'hello' });
+    await flush();
+    s.release(0, false);   // the model was not ready in time
+    await flush();
+    assert.ok(!s.calls.some((c) => c.startsWith('enter')), 'no line runs against a stage that was never set up');
+    assert.equal(s.stage.state().began, false);
+    s.send({ kind: 'line', type: 'dialogue', text: 'again' });
+    await flush();
+    assert.equal(s.calls.filter((c) => c === 'begin').length, 2, 'the next event retries');
+    s.release(1, true);
+    await flush();
+    await flush();
+    assert.equal(s.stage.state().visible, true);
 });

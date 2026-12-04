@@ -132,7 +132,7 @@ def media(tmp_path, monkeypatch):
 
 def test_job_notes_are_english(media, monkeypatch):
     """A full run's notes (scene card, background, music) carry no Chinese copy."""
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: GSM.local_card(text))
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: GSM.local_card(text))
     monkeypatch.setattr(media, '_media_bg', lambda key, card: {'url': GSM.GEN_URL + 'bg.png'})
     monkeypatch.setattr(media, '_media_bgm', lambda key, card, secs: {'url': GSM.GEN_URL + 'm.ogg'})
     job = {'id': 'md-1', 'key': 'k1', 'text': '教室', 'want': ['bg', 'bgm'], 'peers': {},
@@ -144,7 +144,7 @@ def test_job_notes_are_english(media, monkeypatch):
 
 
 def test_failed_job_notes_are_english(media, monkeypatch):
-    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: GSM.local_card(text))
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None, **kw: GSM.local_card(text))
 
     def boom(key, card):
         raise RuntimeError('provider_quota_exceeded')

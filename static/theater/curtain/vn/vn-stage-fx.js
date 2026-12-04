@@ -171,10 +171,10 @@
   /** layer = 'back' draws particles between background and character (rain seen from under the eaves); default is in front of the camera */
   function particles(id, layer) {
     ensureLayers();
+    var p = preset('particles', id || 'none');
+    if (!p) return false;   // an unknown id changes nothing, not even the layer
     // Back layer: above the curtain's backdrop (5) and below her (10); see vn-stage-fx.css.
     pcanvas.style.zIndex = layer === 'back' ? '6' : '';
-    var p = preset('particles', id || 'none');
-    if (!p) return false;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     parts = [];
     pconf = null;

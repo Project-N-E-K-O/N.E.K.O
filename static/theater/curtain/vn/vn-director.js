@@ -183,7 +183,8 @@
     if (!w && same && prev.weather) w = prev.weather;   // same place and no weather given: keep the previous scene's weather
     var shelter = shelterOf(where);
     // "rain stopped", "after the rain", "clearing after rain" do not mean it is raining
-    var rain = (has(RAIN, w) || has(RAIN, where)) && !has(RAIN_STOP, w);
+    // The place text is read the same way: "the park after the rain" is not raining either.
+    var rain = (has(RAIN, w) && !has(RAIN_STOP, w)) || (has(RAIN, where) && !has(RAIN_STOP, where) && !has(RAIN_STOP, w));
     var night = has(NIGHT, t);
     var env = { bg: null, dim: 1, fxbg: null, filter: 'none', particles: 'none', particleLayer: 'front',
                 bgm: 'bgm_gentle', sfxRain: false, rainGain: 1, shelter: shelter, night: night,
@@ -241,6 +242,7 @@
     else if (sc.time && prev.time && sc.time !== prev.time && TIME_JUMP.test(sc.time)) env.transition = 'fade_black';
     else env.transition = 'dissolve';
     env.setting = sc.setting;
+    env.samePlace = same;   // the director's own place rule (stage.js: no exit within one place)
     env.weather = w;
     env.place = placeKey(where);
     env.mood = moodCat(m);

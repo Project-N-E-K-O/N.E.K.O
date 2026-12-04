@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 
 from . import scene_media as GSM
@@ -67,11 +68,14 @@ class SourcesMixin(object):
 
     def _music_status(self):
         ace = self.ace_settings()
-        ok = bool(ace) and os.path.isfile(ace['worker']) and os.path.isfile(ace['python'])
+        # ffmpeg encodes every track: without it a job would pay for a scene card and then
+        # stop with ffmpeg_missing, so music is not offered at all.
+        ok = (bool(ace) and os.path.isfile(ace['worker']) and os.path.isfile(ace['python'])
+              and bool(shutil.which('ffmpeg')))
         # A stable plugin id, not a display name: the curtain localizes the name itself.
         out = {'available': ok, 'plugin': 'music_synth'}
         if not ok:
-            out['why'] = 'music_synth plugin or its composer environment was not found'
+            out['why'] = 'music_synth plugin, its composer environment or ffmpeg was not found'
         return out
 
     def source_allows(self, what):

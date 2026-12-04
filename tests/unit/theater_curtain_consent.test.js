@@ -388,10 +388,11 @@ test('after 8 drawn illustrations a show still shows cached ones (cache-only), a
         if (url === '/api/theater-numeric/stage/cg') {
             const body = opts && opts.body;
             sent.push(body);
-            // Drawn requests fail at once (so the next line is free); the ninth is in the cache.
+            // Drawn requests are accepted and then fail (so the next line is free); the ninth is in the cache.
             return Promise.resolve(body.cache_only ? { ok: true, cached: true, result: { cg: { url: '/cg-old.png' } }, _status: 200 }
-                : { ok: false, reason: 'x', _status: 500 });
+                : { ok: true, cached: false, media_id: 'cg-' + sent.length, _status: 202 });
         }
+        if (url.indexOf('/api/theater-numeric/stage/media/cg-') === 0) return Promise.resolve({ ok: true, state: 'failed', result: null, _status: 200 });
         return orig.requestJson(url, opts);
     } };
     h.stage(snapshot());
@@ -408,3 +409,83 @@ test('after 8 drawn illustrations a show still shows cached ones (cache-only), a
     h.stage({ kind: 'end', reason: 't' });
 });
 
+
+test('a cache hit with images on does not use up the drawing cap', async () => {
+    const IMAGE_ON = { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false } };
+    const h = createHost({ sources: IMAGE_ON });
+    h.stage(snapshot());
+    await settle();
+    h.stage({ kind: 'line', type: 'dialogue', text: '她牵起你的手。' });   // the default fake answers cached
+    await settle();
+    assert.equal(h.curtain.state().cgCount, 0);
+    h.stage({ kind: 'end', reason: 't' });
+});
+
+test('an illustration given up while drawn stops being polled', async () => {
+    const IMAGE_ON = { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false } };
+    let polls = 0;
+    const h = createHost({ sources: IMAGE_ON });
+    const orig = h.window.nekoTheaterTransport;
+    h.window.nekoTheaterTransport = { requestJson(url, opts) {
+        if (url === '/api/theater-numeric/stage/cg') return Promise.resolve({ ok: true, cached: false, media_id: 'cg-1', _status: 202 });
+        if (url === '/api/theater-numeric/stage/media/cg-1') { polls += 1; return Promise.resolve({ ok: true, state: 'cg', result: {}, _status: 200 }); }
+        return orig.requestJson(url, opts);
+    } };
+    h.stage(snapshot());
+    await settle();
+    h.stage({ kind: 'line', type: 'dialogue', text: '她牵起你的手。' });
+    await settle();
+    assert.ok(polls >= 1);
+    h.stage({ kind: 'end', reason: 't' });
+    await settle();
+    const after = polls;
+    await settle();
+    assert.ok(polls <= after + 1, 'polling stops once the show ended');
+});
+
+test('an end request belongs to the show it was asked for', async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: true });
+    let resolveConfirm = null;
+    h.window.showConfirm = () => new Promise((r) => { resolveConfirm = r; });
+    const ends = [];
+    // A runtime that cannot name its session: only the curtain's own check protects show b.
+    h.window.nekoTheaterRuntime = { isActive: () => true, requestEnd: (o) => ends.push(o) };
+    h.stage(snapshot('a'));
+    await settle();
+    h.curtain.requestEnd();                 // asked about show a
+    h.stage(snapshot('b'));                 // show b replaces it while the dialog is open
+    await settle();
+    resolveConfirm(true);
+    await settle();
+    assert.deepEqual(ends, [], 'b is not ended by the answer about a');
+});
+
+test("another session's end does not close this show; an end without a session still does", async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    h.stage(snapshot('a'));
+    await settle();
+    h.stage({ kind: 'end', reason: 'x', sessionId: 'other' });
+    assert.equal(h.curtain.state().active, true);
+    h.stage({ kind: 'end', reason: 'y', sessionId: 'a' });
+    assert.equal(h.curtain.state().active, false);
+});
+
+test('a track that shares no words with the scene is a stand-in: new music is still asked for', async () => {
+    const MUSIC_ON = { ok: true, image: 'off', music: 'plugin', status: { image: { available: false }, music: { available: true } }, effective: { image: false, music: true } };
+    const h = createHost({ sources: MUSIC_ON, library: [{ text: 'zzzz', bgm: { url: '/other.ogg', mood: '' } }] });
+    h.stage(snapshot());
+    await settle();
+    assert.equal(h.curtain.state().bgm, '/other.ogg', 'plays while nothing else does');
+    assert.ok(h.requests.some((r) => r.method === 'POST' && r.url === '/api/theater-numeric/stage/media' && r.body.want.includes('bgm')));
+    h.stage({ kind: 'end', reason: 't' });
+});
+
+test('a background that failed to load can be asked for again', async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false, badImages: ['/bad.jpg'] });
+    h.stage(snapshot());
+    await settle();
+    h.curtain._debug.setBg('/bad.jpg');
+    await settle();
+    assert.notEqual(h.curtain.state().bg, '/bad.jpg', 'the failed picture is forgotten');
+    h.stage({ kind: 'end', reason: 't' });
+});

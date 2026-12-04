@@ -84,6 +84,12 @@
     function drop() { if (!S.began) safe(function () { M().end(); }); return false; }
     beginP = summon().then(function () { return live() ? safe(function () { return M().begin(); }, false) : false; }).then(function (ok) {
       if (!live()) return drop();
+      if (!ok) {
+        // The model never became ready: let the next event of this show try again instead of
+        // running lines against a stage that was never set up.
+        S.began = false; beginP = null;
+        return false;
+      }
       return Promise.resolve(safe(function () { return M().shot('W', { duration: 0 }); }, false)).then(function () {
         if (!live()) return drop();
         return ok;
@@ -107,7 +113,7 @@
     // Scene change: she exits; filter / weather particles come from DemoVNDirector.sceneEnv.
     var prev = S.env;
     var env = safe(function () { return D().sceneEnv({ id: 'gal', setting: sc.setting, time: sc.time, weather: sc.weather, mood: sc.mood }, prev); }, null);
-    var same = !!(prev && env && prev.setting === env.setting);
+    var same = !!(prev && env && (env.samePlace || prev.setting === env.setting));
     if (env) {
       S.env = env;
       // On a cold load the effect presets may still be loading; before DemoVNStageFX.ready
@@ -134,7 +140,10 @@
     if (emo && emo !== 'neutral' && emo !== S.lastEmo) { safe(function () { M().expression(emo, { duration: 380 }); }); S.lastEmo = emo; }
     if (BODY_ONLY.test(text)) return;
     var hit = safe(function () { return (A().match(text) || [])[0]; }, null);
-    if (hit && !/^(expr|stage)\./.test(hit.id)) safe(function () { A().play(hit.id, {}); });
+    if (hit && !/^(expr|stage)\./.test(hit.id)) {
+      safe(function () { A().play(hit.id, {}); });
+      S.lastEmo = null;   // the action may have changed her face: the next line sets it again
+    }
   }
   /** A line like "(action) words": play the bracketed actions first, then the words. */
   function line(type, text) {
@@ -186,7 +195,7 @@
   // started) in the meantime: a late callback of show A must not touch show B.
   function whenBegun(fn) {
     var p = begin(), gen = showGen;
-    p.then(function () { if (gen === showGen && S.began) fn(); });
+    p.then(function (ok) { if (ok && gen === showGen && S.began) fn(); });
   }
   global.addEventListener('neko:gal-stage', function (ev) {
     var d = (ev && ev.detail) || {};

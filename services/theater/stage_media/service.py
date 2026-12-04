@@ -34,7 +34,7 @@ from pathlib import Path
 from services.theater.paths import theater_root
 
 from .expr_binding import ExprBindingMixin
-from .scene_media import SceneCGMixin, SceneMediaMixin
+from .scene_media import SceneCGMixin, SceneMediaMixin, SourceDisabled
 from .sources import SourcesMixin
 
 logger = logging.getLogger(__name__)
@@ -152,12 +152,13 @@ class StageMediaService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBinding
         return {'model': model, 'base_url': base_url, 'api_key': config.get('api_key') or '',
                 'provider_type': config.get('provider_type') or 'openai_compatible'}
 
-    def _call_real_model(self, messages, **options):
+    def _call_real_model(self, messages, allowed=None, **options):
         """Call the conversation-slot model through a global gate.
 
         Many scene cards / illustration prompts can arrive at once and providers answer
         429 quickly: at most 2 concurrent requests, at least 1.2 s apart, and a 429 is
-        retried with backoff (up to 3 times).
+        retried with backoff (up to 3 times). ``allowed()`` (the caller's consent check)
+        is asked right before every request, after the gate, spacing and backoff waits.
         """
         gate = self.__dict__.setdefault('_model_gate', threading.BoundedSemaphore(2))
         pace = self.__dict__.setdefault('_model_pace', {'t': 0.0, 'lk': threading.Lock()})
@@ -177,6 +178,8 @@ class StageMediaService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBinding
                     # reading (while two calls may run together) let the next call start only
                     # ~0.1 s after this one and lose the 1.2 s spacing.
                     pace['t'] = time.monotonic()
+                if allowed is not None and not allowed():
+                    raise SourceDisabled()
                 try:
                     return self._call_real_model_raw(messages, **options)
                 except RuntimeError as e:
