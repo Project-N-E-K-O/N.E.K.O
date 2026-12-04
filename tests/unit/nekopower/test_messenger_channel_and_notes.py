@@ -3706,7 +3706,10 @@ async def test_round11_codex_and_coderabbit_fixes(
 
         # 8. _mark_batch_dispatched failure on a finished tool_used=True turn retains _scheduled_msg_ids
         #    and retries ONLY the completion write without re-running dialogue.
-        orig_ledger_run = host.ledger.run
+        # Inject the failure at the shared completion-write helper used by both
+        # _mark_batch_dispatched and _flush_pending_mark_dispatched, instead of
+        # sniffing ledger.run callbacks by their bytecode constants.
+        orig_clear_dispatched = adapter._clear_dispatched_conn
         mark_fail_attempts = 0
         tool_quota_runs = 0
         orig_run_mark = channels.run_dialogue_turn
@@ -3716,20 +3719,19 @@ async def test_round11_codex_and_coderabbit_fixes(
             tool_quota_runs += 1
             return DialogueTurnResult(ok=False, fallback=True, tool_used=True, reason="quota_exhausted")
 
-        async def _fail_mark_write(fn: Any) -> Any:
+        def _fail_mark_write(*args: Any, **kwargs: Any) -> Any:
             nonlocal mark_fail_attempts
-            if getattr(fn, "__name__", "") == "work" and "dispatch_pending = 0" in (fn.__code__.co_consts[1] if len(fn.__code__.co_consts) > 1 and isinstance(fn.__code__.co_consts[1], str) else ""):
-                mark_fail_attempts += 1
-                if mark_fail_attempts <= 3:
-                    raise RuntimeError("sqlite_locked_on_mark")
-            return await orig_ledger_run(fn)
+            mark_fail_attempts += 1
+            if mark_fail_attempts <= 3:
+                raise RuntimeError("sqlite_locked_on_mark")
+            return orig_clear_dispatched(*args, **kwargs)
 
         await adapter.set_channel_policy(
             platform="qq", external_chat_id="grp_mark_retry", chat_type="group",
             lanlan_name="CharB", authorized=True, respond_mode="always",
         )
         channels.run_dialogue_turn = _tool_quota_once  # type: ignore[method-assign]
-        monkeypatch.setattr(host.ledger, "run", _fail_mark_write)
+        monkeypatch.setattr(adapter, "_clear_dispatched_conn", _fail_mark_write)
         try:
             acc_silent = await adapter.handle_inbound(
                 "qq-bridge",
@@ -3753,7 +3755,7 @@ async def test_round11_codex_and_coderabbit_fixes(
             # Recovery while mark is pending MUST skip it (never re-run finished tool turn).
             assert await adapter.recover_pending_inbound() == 0
         finally:
-            monkeypatch.setattr(host.ledger, "run", orig_ledger_run)
+            monkeypatch.setattr(adapter, "_clear_dispatched_conn", orig_clear_dispatched)
         # Wait for deferred _retry_timer_task to flush the completion write only.
         deadline = time.monotonic() + 2.0
         while adapter._pending_mark_dispatched_ids and time.monotonic() < deadline:
