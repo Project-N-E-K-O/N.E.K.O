@@ -20,6 +20,7 @@ Method-only mixin: every instance attribute is assigned in
 """
 
 import asyncio
+import inspect
 from main_logic.voice_turn.transcript_admission import assess_transcript, TranscriptDisposition
 import json
 import re
@@ -2320,10 +2321,10 @@ class TurnMixin:
         for bucket in dict.fromkeys(("default", self.lanlan_name)):
             if not isinstance(bucket, str) or not bucket:
                 continue
-            # dispatch_user_utterance fans out to every sink (plugin runtime
-            # registers ``plugin.core.state.add_user_context_event`` at app
-            # startup via app/runtime_bindings.py). Per-sink errors are
-            # swallowed inside the dispatcher.
+            # dispatch_user_utterance fans out to every sink (importing
+            # ``plugin.core.state`` registers ``add_user_context_event``, so
+            # it is wired where the plugin runtime shares this process).
+            # Per-sink errors are swallowed inside the dispatcher.
             dispatch_user_utterance(bucket, event)
 
     def _clean_frontend_memory_text(self, value: Any) -> str:
@@ -2938,8 +2939,27 @@ class TurnMixin:
             # Said while the screen or camera was shared: memory notes it on
             # the stored line (cross_server), nothing else reads it.
             user_message["live_vision"] = True
-        if not is_voice_source and self._active_text_request_id:
-            user_message["request_id"] = self._active_text_request_id
+        text_request_id = None if is_voice_source else getattr(self, "_active_text_request_id", None)
+        tracker = getattr(self, "_activity_tracker", None)
+        if record_transcript_text and tracker is not None:
+            playing_game = None
+            try:
+                apeek_game = getattr(tracker, "apeek_active_catalog_game", None)
+                if inspect.iscoroutinefunction(apeek_game):
+                    playing_game = await apeek_game()
+                else:
+                    peek_game = getattr(tracker, "peek_active_catalog_game", None)
+                    if callable(peek_game):
+                        res = peek_game()
+                        if inspect.isawaitable(res):
+                            res = await res
+                        playing_game = res
+            except Exception as exc:
+                logger.debug("[turn] active catalog game peek failed: %s", exc)
+            if isinstance(playing_game, dict) and playing_game.get("canonical"):
+                user_message["playing_game"] = playing_game
+        if text_request_id:
+            user_message["request_id"] = text_request_id
         raw_source = chat_input_source if chat_input_source is not None else source_value
         original_id = (uuid4().hex if record_transcript_text and is_chat_input_source(raw_source)
                        and getattr(self, '_config_manager', None) is not None else None)

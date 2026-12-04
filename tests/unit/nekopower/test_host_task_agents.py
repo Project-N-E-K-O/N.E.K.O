@@ -185,11 +185,14 @@ async def test_the_session_is_the_commission_and_lives_below_the_data_root(hosts
     host = _host(hosts, tmp_path, llm)
 
     receipt = await _dispatch(host, "tidy the desktop")
-    await wait_status(host, receipt.commission_id, "done")
+    done = await wait_status(host, receipt.commission_id, "done")
 
     session_dir = tmp_path / "nekopower" / "task_agents" / "projects" / "_daily" / "sessions" / receipt.commission_id
     assert (session_dir / "transcript.jsonl").is_file()
-    assert (session_dir / "work").is_dir()
+    ad_hoc_root = tmp_path / "nekopower" / "workspaces" / "_default" / "tasks"
+    assert done.workdir is not None
+    assert Path(done.workdir).is_dir()
+    assert Path(done.workdir).parent == ad_hoc_root
 
 
 async def test_run_that_ends_without_a_report_is_done_with_its_last_words(hosts, tmp_path):
@@ -248,6 +251,25 @@ async def test_progress_reports_are_recorded_and_change_nothing(hosts, tmp_path)
 
     reports = [event.payload["status"] for event in await _events(host, receipt.commission_id, "report")]
     assert reports == ["progress", "ready"]
+    assert len(await outbox(host, "task_result")) == 1
+
+
+async def test_a_progress_report_is_shown_with_its_commission_and_read_back_for_a_query(hosts, tmp_path):
+    told: list[tuple[str, str]] = []
+    llm = ScriptedLLM(
+        [
+            [call("report", {"status": "progress", "summary": "half way"}), finish("tool_calls")],
+            _report("ready", "all done"),
+        ]
+    )
+    host = _host(hosts, tmp_path, llm, on_milestone=lambda cid, text: told.append((cid, text)))
+
+    receipt = await _dispatch(host, "sort the photos")
+    await wait_status(host, receipt.commission_id, "done")
+
+    # Told while the work went on; nothing else of it changed (no report goes out for it).
+    assert told == [(receipt.commission_id, "half way")]
+    assert await host.ledger.latest_milestone(receipt.commission_id) == "half way"
     assert len(await outbox(host, "task_result")) == 1
 
 
@@ -2153,7 +2175,7 @@ async def test_other_lessons_go_to_the_task_agent_space(hosts, tmp_path, categor
     assert lesson.payload["category"] == category
     assert lesson.payload["title"] == "Photo dates"
     assert await host.preferences.list() == []
-    assert "lesson submitted. kept in project _daily as photo-dates.md" in llm.requests[1][-1]["content"]
+    assert "lesson submitted. kept in topic _general as photo-dates.md" in llm.requests[1][-1]["content"]
     (entry,) = await host.space.list_entries("_daily")
     assert (entry.title, entry.type, entry.sources) == ("Photo dates", category, (receipt.commission_id,))
 
@@ -4570,7 +4592,8 @@ async def test_where_the_session_is_kept_is_recorded_when_the_commission_is_take
     done = await wait_status(host, receipt.commission_id, "done")
 
     assert Path(done.session_dir) == _sessions(tmp_path) / receipt.commission_id
-    assert Path(done.workdir) == Path(done.session_dir) / "work"
+    assert done.workdir is not None
+    assert Path(done.workdir).parent == tmp_path / "nekopower" / "workspaces" / "_default" / "tasks"
 
 
 async def test_a_commission_taken_up_before_the_data_root_moved_goes_on_in_the_session_it_had(hosts, tmp_path):
@@ -4633,12 +4656,14 @@ async def test_a_data_folder_moved_by_hand_takes_its_sessions_along(hosts, tmp_p
     old_root, new_root = tmp_path / "old", tmp_path / "new"
     old = _host(hosts, old_root, ScriptedLLM([_report("blocked", "the camera drive is not connected")]))
     receipt = await _dispatch(old, "sort the photos on the camera drive")
-    await wait_status(old, receipt.commission_id, "blocked")
+    blocked = await wait_status(old, receipt.commission_id, "blocked")
     await wait_until(lambda: old.task_agents.running == [], what="the session being released")
     hosts.remove(old)
     await old.shutdown()
-    # What the task agent had got done so far, in its working directory.
-    (_sessions(old_root) / receipt.commission_id / "work" / "sorted so far.txt").write_text("IMG_0001", encoding="utf-8")
+    # What the task agent had got done so far, in its isolated ad-hoc working directory.
+    assert blocked.workdir is not None
+    workdir_name = Path(blocked.workdir).name
+    (Path(blocked.workdir) / "sorted so far.txt").write_text("IMG_0001", encoding="utf-8")
 
     # Not through the storage settings: the user moves the whole folder and points the application at it.
     shutil.move(str(old_root), str(new_root))
@@ -4658,7 +4683,7 @@ async def test_a_data_folder_moved_by_hand_takes_its_sessions_along(hosts, tmp_p
     assert Path(done.session_dir) == _sessions(new_root) / receipt.commission_id
     # Its working directory went along with it: the task agent works on among what it had got done, not in
     # an empty directory made anew where the folder used to be.
-    assert Path(done.workdir) == _sessions(new_root) / receipt.commission_id / "work"
+    assert Path(done.workdir) == new_root / "nekopower" / "workspaces" / "_default" / "tasks" / workdir_name
     assert (Path(done.workdir) / "sorted so far.txt").read_text(encoding="utf-8") == "IMG_0001"
     assert not old_root.exists()
 

@@ -29,6 +29,10 @@ const labels: PermissionLabels = {
     title: '读取环境变量',
     description: '可能读取这台电脑的环境变量，其中可能包含 API 密钥。',
   },
+  plugin_sdk_messenger_channel_bridge: {
+    title: '桥接外部聊天通道',
+    description: '可以在外部聊天平台与信使猫之间双向收发消息。',
+  },
 }
 
 export default labels

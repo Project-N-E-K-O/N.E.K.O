@@ -66,9 +66,23 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-03-terminal-control-i18n-boundary-merge",
+        "2026-12-04-activity-context-prompt-cheaper-inference-merge",
         "2026-12-03-terminal-control-main-merge",
-        "2026-12-03-i18n-boundary-cleanup-main-merge",
         "2026-12-03-terminal-control",
+        "2026-12-04-standardcompute-assist-provider-main-merge",
+        "2026-12-04-activity-context-prompt-standardcompute-merge",
+        "2026-12-04-cheaperinference-assist-provider-main-merge",
+        "2026-12-04-activity-context-prompt-takeover",
+        "2026-12-04-cheaperinference-assist-provider",
+        "2026-10-22-cheaperinference-assist-provider",
+        "2026-10-21-cheaperinference-assist-provider-2",
+        "2026-11-17-standardcompute-assist-provider-main-merge",
+        "2026-12-04-gravity-cat-yarn-mass",
+        "2026-11-17-activity-context-main-merge",
+        "2026-11-17-standardcompute-assist-provider-main-merge",
+        "2026-11-09-standardcompute-assist-provider",
+        "2026-12-03-i18n-boundary-cleanup-main-merge",
         "2026-12-03-i18n-boundary-cleanup",
         "2026-12-03-theme-packages-self-settings-merge",
         "2026-12-03-theme-package-quad-surface-merge",
@@ -241,6 +255,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-17-knowledge-source-labels",
         "2026-11-17-knowledge-package-scope",
         "2026-11-16-personal-knowledge-library",
+        "2026-11-12-activity-context-prompt-setting",
         "2026-11-15-nekoclaw-browser-custom-tts-merge",
         "2026-11-15-nekoclaw-browser-deepseek-tts-merge",
         "2026-11-15-custom-tts-voice-fallback-hint",
@@ -773,7 +788,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "f2eed543b8ceb051c10d2427fd74dd3b5b9e59d75a415648c5e7aa11e769326d"
+LOCALE_KEY_SIGNATURE = "94e8c39ccb0642d76fb34fda68355bd3101f8bc16b17a7bc2ef51a817877b735"
 
 
 _BUMP_INSTRUCTIONS = (

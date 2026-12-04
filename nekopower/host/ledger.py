@@ -242,8 +242,10 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # media artifact metadata) live in the ``commission_archives`` side table
 # without changing ``commissions`` columns. 16: channel bindings map
 # (lanlan_name, channel_kind, session_key) 1:1 to a dialogue task agent
-# session.)
-_SCHEMA_VERSION = 16
+# session. 17: external channel tables (plugin bindings, channel policies,
+# quarantine rejections, messages, outbox, pairing codes, memseen_state,
+# share_no_entities) and ``commissions.origin_trust_tier``.)
+_SCHEMA_VERSION = 17
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -323,7 +325,8 @@ CREATE TABLE IF NOT EXISTS commissions (
     tokens_out INTEGER NOT NULL DEFAULT 0,
     tokens_cache_read INTEGER NOT NULL DEFAULT 0,
     tokens_cache_write INTEGER NOT NULL DEFAULT 0,
-    usage_allowed INTEGER
+    usage_allowed INTEGER,
+    origin_trust_tier TEXT NOT NULL DEFAULT 'T0'
 );
 CREATE INDEX IF NOT EXISTS commissions_by_owner ON commissions (lanlan_name, status);
 CREATE INDEX IF NOT EXISTS commissions_by_parent ON commissions (parent_id);
@@ -634,6 +637,9 @@ class Commission:
     # and by nothing else. None for one nobody worked on, and for one of a ledger
     # from before this was written.
     preset: str | None = None
+    # Origin trust tier for privilege and taint boundaries: ``T0`` (local desktop),
+    # ``T1`` (owner-bound external DM), or ``T2`` (external group / non-owner DM).
+    origin_trust_tier: str = "T0"
 
     @property
     def active(self) -> bool:
@@ -679,15 +685,19 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("handed_by", "TEXT"),
     ("beside_leader", "TEXT"),
     ("preset", "TEXT"),
+    ("origin_trust_tier", "TEXT NOT NULL DEFAULT 'T0'"),
 )
 # What is counted of the model requests, with a commission and with a session.
 _USAGE_COLUMNS: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
+# Valid origin trust tiers ordered from highest trust (0) to lowest trust / highest risk (2).
+_TRUST_TIER_RANK: dict[str, int] = {"T0": 0, "T1": 1, "T2": 2}
 # Columns ``update`` may write. The status is not among them, nor is whether
 # the commission rests, which is written where it is decided (``rest``), nor
-# what was used (``add_usage``) and what may be (``allow_usage``).
+# what was used (``add_usage``) and what may be (``allow_usage``), nor the
+# immutable ``origin_trust_tier``.
 _UPDATABLE: frozenset[str] = (
     frozenset(_COMMISSION_COLUMNS)
-    - {"id", "status", "created_at", "host_instance", "resting_since", "usage_allowed", "preset"}
+    - {"id", "status", "created_at", "host_instance", "resting_since", "usage_allowed", "preset", "origin_trust_tier"}
     - frozenset(_USAGE_COLUMNS)
 )
 
@@ -1848,7 +1858,9 @@ class Ledger:
             conn.execute("PRAGMA synchronous=NORMAL")
             # As the ledger was left: 0 for one that is made now.
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            conn.executescript(_SCHEMA + call_audit.SCHEMA)
+            from nekopower.host.channel_adapter import EXTERNAL_CHANNEL_SCHEMA
+
+            conn.executescript(_SCHEMA + call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA)
             self._add_columns(conn)
             # Not in the script above: in a ledger of an earlier build the
             # column is only there once it was added.
@@ -1915,7 +1927,14 @@ class Ledger:
                              ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),)),
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
-                                            ("claim_token", "TEXT")))):
+                                            ("claim_token", "TEXT"))),
+                             ("channel_policies", (("expand_cross_group", "INTEGER NOT NULL DEFAULT 0"),)),
+                             ("channel_messages", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
+                                                   ("lanlan_name", "TEXT NOT NULL DEFAULT ''"),
+                                                   ("dispatch_pending", "INTEGER NOT NULL DEFAULT 0"))),
+                             ("channel_outbox", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
+                                                 ("peer_sender_id", "TEXT NOT NULL DEFAULT ''"),
+                                                 ("lease_token", "TEXT NOT NULL DEFAULT ''")))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:
@@ -2060,7 +2079,10 @@ class Ledger:
             call_audit.reclaim(conn, self._clock())
             marks = ", ".join("?" for _ in LIVE_SESSION_STATUSES)
             conn.execute(
-                f"UPDATE sessions SET status = 'closed' WHERE status IN ({marks})", sorted(LIVE_SESSION_STATUSES)
+                f"UPDATE sessions SET status = 'closed', "
+                f"last_active_at = CASE WHEN kind = 'dialogue' THEN MAX(last_active_at, ?) ELSE last_active_at END "
+                f"WHERE status IN ({marks})",
+                (self._clock(), *sorted(LIVE_SESSION_STATUSES)),
             )
             # A stop of everything that could not drop what waited, in a
             # process that ended before it made up for that: dropped now,
@@ -2614,6 +2636,7 @@ class Ledger:
             created_at=now,
             updated_at=now,
             host_instance=self.instance,
+            origin_trust_tier="T0",
             **{name: 0 for name in _USAGE_COLUMNS},
         )
         row.update(values)
@@ -2621,12 +2644,31 @@ class Ledger:
             raise ValueError(f"unknown status {row['status']!r}")
         if row["source"] not in SOURCES:
             raise ValueError(f"unknown source {row['source']!r}")
+        tier = str(row.get("origin_trust_tier") or "T0")
+        if tier not in _TRUST_TIER_RANK:
+            raise ValueError(f"unknown origin_trust_tier {tier!r}")
+        parent_id = row.get("parent_id")
+        if parent_id:
+            prow = conn.execute(
+                "SELECT origin_trust_tier FROM commissions WHERE id = ?",
+                (str(parent_id),),
+            ).fetchone()
+            if prow is not None:
+                ptier = str(prow["origin_trust_tier"] or "T0")
+                if _TRUST_TIER_RANK.get(ptier, 0) > _TRUST_TIER_RANK[tier]:
+                    tier = ptier
+        row["origin_trust_tier"] = tier
         columns = ", ".join(_COMMISSION_COLUMNS)
         marks = ", ".join("?" for _ in _COMMISSION_COLUMNS)
         conn.execute(
             f"INSERT INTO commissions ({columns}) VALUES ({marks})",
             [row[name] for name in _COMMISSION_COLUMNS],
         )
+        if tier == "T2" and row.get("session_id"):
+            conn.execute(
+                "UPDATE sessions SET space_tainted = 1 WHERE id = ?",
+                (str(row["session_id"]),),
+            )
         filed = {"source": row["source"], "title": row["title"]}
         try:
             call_audit.file_source(conn, row["id"], source_message_ref, now)
@@ -2883,10 +2925,19 @@ class Ledger:
             # is. (That it is closed, no runtime having it open any more, is
             # written by whoever closed it.)
             stands = {"working": "running", "waiting_user": "waiting"}.get(status)
-            conn.execute(
-                "UPDATE sessions SET last_active_at = ?, status = COALESCE(?, status) WHERE id = ?",
-                (now, stands, session_id),
+            tainted = (
+                str(changes.get("origin_trust_tier", current.origin_trust_tier) or "T0") == "T2"
             )
+            if tainted:
+                conn.execute(
+                    "UPDATE sessions SET last_active_at = ?, status = COALESCE(?, status), space_tainted = 1 WHERE id = ?",
+                    (now, stands, session_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE sessions SET last_active_at = ?, status = COALESCE(?, status) WHERE id = ?",
+                    (now, stands, session_id),
+                )
         if current.status == "waiting_user":
             # No longer waiting: a question of it not yet delivered is out of
             # date (answered, stopped or failed) and must not reach her now.
@@ -3043,10 +3094,12 @@ class Ledger:
             propagate_taint_to: str | None = None
             if "session_id" in values and values["session_id"]:
                 prev = conn.execute(
-                    "SELECT session_id, status FROM commissions WHERE id = ?",
+                    "SELECT session_id, status, origin_trust_tier FROM commissions WHERE id = ?",
                     (commission_id,),
                 ).fetchone()
                 new_sid = str(values["session_id"])
+                if prev is not None and str(prev["origin_trust_tier"] or "T0") == "T2":
+                    propagate_taint_to = new_sid
                 if prev is not None and prev["session_id"] and str(prev["session_id"]) != new_sid:
                     old_sid = str(prev["session_id"])
                     old_srow = conn.execute(
@@ -3424,6 +3477,12 @@ class Ledger:
     def _set_session(conn: sqlite3.Connection, commission_id: str, session_id: str) -> None:
         """Write which session a commission is worked on in; nothing else of the commission changes."""
         conn.execute("UPDATE commissions SET session_id = ? WHERE id = ?", (session_id, commission_id))
+        crow = conn.execute(
+            "SELECT origin_trust_tier FROM commissions WHERE id = ?",
+            (commission_id,),
+        ).fetchone()
+        if crow is not None and str(crow["origin_trust_tier"] or "T0") == "T2":
+            conn.execute("UPDATE sessions SET space_tainted = 1 WHERE id = ?", (session_id,))
 
     async def give_session(
         self,
@@ -7073,6 +7132,8 @@ class Ledger:
         def _check_commission_row(
             conn: sqlite3.Connection, cid: str, crow: sqlite3.Row, seen_sids: set[str]
         ) -> bool:
+            if str(crow["origin_trust_tier"] or "T0") == "T2":
+                return True
             # Always check this commission's own recorded tool calls unconditionally so a
             # delayed review of an old pre-clear commission cannot gain clean trust after
             # its session is later cleared and reused.
@@ -7242,7 +7303,7 @@ class Ledger:
                     break
                 seen_cids.add(cur_cid)
                 crow = conn.execute(
-                    "SELECT session_id, parent_id FROM commissions WHERE id = ?",
+                    "SELECT session_id, parent_id, origin_trust_tier FROM commissions WHERE id = ?",
                     (cur_cid,),
                 ).fetchone()
                 if crow is None:
@@ -7259,7 +7320,7 @@ class Ledger:
                         continue
                     desc_seen.add(extra_cid)
                     erow = conn.execute(
-                        "SELECT id, session_id, parent_id FROM commissions WHERE id = ?",
+                        "SELECT id, session_id, parent_id, origin_trust_tier FROM commissions WHERE id = ?",
                         (extra_cid,),
                     ).fetchone()
                     if erow is not None and _check_commission_row(conn, extra_cid, erow, seen_sids):
@@ -7272,7 +7333,7 @@ class Ledger:
                     parent = queue.pop(0)
                     remaining = 256 - visited_desc
                     child_rows = conn.execute(
-                        "SELECT id, session_id, parent_id FROM commissions "
+                        "SELECT id, session_id, parent_id, origin_trust_tier FROM commissions "
                         "WHERE parent_id = ? ORDER BY created_at, rowid LIMIT ?",
                         (parent, remaining + 1),
                     ).fetchall()
@@ -7913,6 +7974,45 @@ class Ledger:
         return await self.run(
             lambda conn: self._read_latest_tool_calls_conn(conn, commission_id, events_each)
         )
+
+    @staticmethod
+    def _read_latest_milestone_conn(conn: sqlite3.Connection, commission_id: str) -> str:
+        """Read the summary of the latest ``progress`` report of ``commission_id``; empty for none."""
+        found_at, summary = None, ""
+        # Newest first, and no further back than the first that says something: the
+        # reports of a commission are few, however many rounds it went through.
+        for row in conn.execute(
+            "SELECT seq, payload FROM events WHERE commission_id = ? AND type = 'report' ORDER BY seq DESC",
+            (commission_id,),
+        ):
+            payload = _load(row["payload"])
+            if payload.get("status") != "progress":
+                continue
+            summary = " ".join(str(payload.get("summary") or "").split())
+            if summary:
+                found_at = row["seq"]
+                break
+        if found_at is None:
+            return ""
+        # Taken up again since, after it was over, at once or by way of the queue: what
+        # was reported before was of the work before. (Stuck and taken up again is the
+        # same work going on.) Only the changes of status since it are looked at.
+        for row in conn.execute(
+            "SELECT payload FROM events WHERE commission_id = ? AND type = 'status' AND seq > ?",
+            (commission_id, found_at),
+        ):
+            if _load(row["payload"]).get("from") in ("done", "failed", "cancelled"):
+                return ""
+        return summary
+
+    async def latest_milestone(self, commission_id: str) -> str:
+        """Return the latest milestone a commission's task agent reported while it went on working; empty for none.
+
+        That is the summary of its latest ``report`` with status
+        ``progress``, as the HUD and a query tell where the work is at;
+        none where the commission was over and taken up again since.
+        """
+        return await self.run(lambda conn: self._read_latest_milestone_conn(conn, commission_id))
 
     def _save_archive_full_result_conn(
         self,

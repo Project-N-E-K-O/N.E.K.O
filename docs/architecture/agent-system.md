@@ -4,6 +4,8 @@ The Agent system (named NekoPower in the interface) is how the character gets th
 
 Two terms are used throughout: a **commission** is one thing the character handed over, and a **task agent** is an execution session that works on a commission in several steps. The interface shows a task agent to the user as a "familiar"; code, routes, and field values use `task_agent`.
 
+**Status:** current contract, checked against `main` on 2026-12-03. What the last full sync did not cover is listed under "2026-12-03 status" at the end of this page.
+
 ## Runtime components
 
 ```text
@@ -23,14 +25,16 @@ There is one host per Agent process. Startup only registers how the host reads t
 
 ## The two task tools
 
-While the master switch is on, `main_logic/core/tool_calling.py` registers two built-in tools for the main dialogue model (even when the keyboard-and-mouse, visible browser, silent headless browser, and plugin switches are all off; a task agent that needs an off capability can ask the user to enable it through `enable_capability` on the gateway). Each takes one natural-language sentence and no identifier; which commission a sentence is about is worked out by the host. The definitions are in `config/prompts/prompts_task_tools.py`.
+While the master switch is on, `main_logic/core/tool_calling.py` registers two built-in tools for the main dialogue model (even when the keyboard-and-mouse, visible browser, silent headless browser, and plugin switches are all off; a task agent that needs an off capability can ask the user to enable it through `enable_capability` on the gateway). Each takes one natural-language sentence; which commission a sentence is about is worked out by the host. `query_tasks` also takes an optional short `id`: when more than one commission is listed, or the list is cut, each line starts with the shortest unambiguous prefix of the commission id (at least 6 characters), and passing that prefix back returns the one commission in more detail (up to 1200 tokens). `dispatch_task` takes no id. The definitions are in `config/prompts/prompts_task_tools.py`.
 
 | Tool | Argument | Use |
 |---|---|---|
 | `dispatch_task` | `task` | Hand over something to do. Additions, changes of mind, stop requests, and the user's answer to a pending question also go through it |
-| `query_tasks` | `question` | Ask what is under way, how a commission is going, or whether something can be done. An empty question lists what is under way |
+| `query_tasks` | `question`, optional `id` | Ask what is under way, how a commission is going, or whether something can be done. An empty question lists what is under way |
 
 The handlers call `POST /nekopower/dispatch` and `POST /nekopower/query` on the Agent Server and wait at most 2.5 seconds for the whole request. If the Agent Server cannot be reached, or turns the request down without acting on it (a 4xx status), the tool result states that the task was not handed over. If the request went out and no answer came back in time, or the Agent Server answered with an error of its own (a 5xx status), it states that it is not known whether the task was handed over (the Agent Server may be carrying it out all the same) and tells the model to check with a query instead of dispatching again. Proactive chat requests carry neither tool.
+
+While the master switch is off, these two tools are removed and the main dialogue model has `enable_nekopower` instead (no arguments; `main_logic/nekopower_enable.py`). It is not offered when `NEKO_DISABLE_BUILTIN_TOOLS` turns the built-in tools off, nor when a tool from another source already holds the name (`_register_enable_nekopower_tool` in `main_logic/core/tool_calling.py`); then it cannot be switched on from the chat. Calling it puts a NekoPower question card in the chat and returns at once (on a remote backend deployment, or with no chat connection to the session, it fails instead and no card is shown); the user's answer reaches the character later as a report. On "yes" the main server tries to switch NekoPower on as the panel switch does; if that fails, the character is told it failed and why. Once it is on, the main server tries to renew the session (waiting up to 90 seconds) so that the new session opens with the task tools; if the renewal fails or does not finish in time, the character is told to check before acting: the tools reach the running session all the same, except on Gemini Live, which takes them only when it connects. Only a click on "no" counts as a refusal: two in a row block the tool for 5 minutes; an unanswered card is withdrawn after 2 minutes; while a card waits, the tool fails at once. This state is kept in memory per character and is lost on restart.
 
 ## Inside the host
 
@@ -208,7 +212,7 @@ The host first applies a gate that costs nothing: the turn is skipped when the i
 | Nothing to do, or she declined on purpose | Nothing |
 | She said it cannot be done, but local matching finds a way | She is told and corrects herself |
 | She agreed to do it but did not dispatch | It is dispatched for her, and she is told |
-| She said it is done, but the ledger has no such commission | She is told and corrects herself |
+| She said it is done, but no matching commission of hers is `done` | She is told and corrects herself: that it is still under way (a matching commission is `queued`, `working`, or `waiting_user`), that it did not get done (it ended `failed`, `blocked`, or `cancelled`), or that there is no record of it. Only top-level commissions are matched, not those started by another task agent; `done`, `failed` and `cancelled` ones count only when updated in the last 24 hours, while a `blocked` one counts as not done at any age. If she looked her tasks up with `query_tasks` just before and the answer showed a commission that is `done`, she is asked instead, with her next turn |
 
 The check has no authority of its own. A commission is filed only because the character dispatched it or agreed out loud.
 
@@ -273,3 +277,15 @@ Managers and the Agent Server initialize these switches off. Persisted runtime i
 | Result delivery and spoken simplification to chat | `main_logic/core/proactive.py`, `callback_render.py` |
 
 See [Agent REST API](/api/rest/agent) for the public control endpoints and [Agent Server API](/api/agent-server) for the internal routes.
+
+## 2026-12-03 status
+
+Changes the last full sync of this page (#4288) did not cover, checked against the code (#4155 merged before that sync; the others after it):
+
+- **Pictures in reports** (#4291). The top-level `report` tool takes optional `artifacts`. A local PNG, JPEG, WebP, or GIF that lies inside the commission's `outputs/` or working directory is checked (path, file type, size, hash) in `nekopower/host/media_artifacts.py`, checked again by the main server, served read-only at `GET /api/agent/media/{artifact_id}` (`main_routers/agent_media_router.py`), and shown in the chat as an image block for `task_result` reports from task agents.
+- **Runtime** (#4293). An opt-in fallback model slot (`TASK_AGENT_FALLBACK_MODEL_SLOT`, empty by default) is tried once when the primary model's retries before any output are used up on 429 (not billing or quota), 529, or 500/502/503/504. `read`, `glob`, `grep`, and `read_image` may start while the reply is still streaming. `more_tools` has a `tasks` group (`task_create`, `task_update`, `task_list`, `task_get`; `nekopower/runtime/tools/tasks.py`) for a task graph kept in the session or team folder. Shell, Monitor, and dsh child processes get an environment with N.E.K.O.'s internal tokens removed (`env_for_task_agent_subprocess` in `nekopower/runtime/tools/procs.py`; more names through `NEKO_TASK_AGENT_ENV_SCRUB_EXTRA`), and on Windows a job object limits active processes to `TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES` (256; 0 turns it off).
+- **Console and Cron** (#4296). The console has a Cron tab. Task agents have an on-demand `cron` tool (`list`, `create`, `update`, `delete`) in the `sessions` group of `more_tools`, under its own permission category `cron_schedule`. Plan approval questions use eight-language templates and carry the plan text and path. The visible browser track can use an isolated fallback browser that the Electron desktop shell starts on request when it exposes a loopback control address (`NEKO_ELECTRON_FALLBACK_BROWSER_URL`, `NEKO_ELECTRON_FALLBACK_BROWSER_TOKEN`; `nekopower/builtin/browser/fallback.py`).
+- **Limits and the task brain** (#4303). One reply of a task agent runs at most 100 tool calls (`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`); calls beyond that are answered with an error result and not run. `query_tasks` takes an optional `id`, and the turn check tells apart "still under way" from "did not get done" (both described above). When the user answers a waiting question and in the same sentence asks for something unrelated, the new request is dispatched as a separate commission (`also_new`), unless it repeats a commission already under way, the answer could not be delivered, or the request cannot be cleanly split from the answer; in those cases no new commission is filed. Nor is one filed when nothing can take it (`no_capability`): no plugin fits and no task agent can be started (the reason given is then that plugins are forbidden, not installed or not switched on, or that none fits; a plugin being unavailable does not by itself refuse the request while a task agent can take it), NekoPower is switched off, or everything was stopped while it was being dispatched.
+- **Switching NekoPower on from the conversation** (#4155): `enable_nekopower`, described under "The two task tools".
+
+The main-session `self_settings` tool (#4390) is not part of the Agent system and is not described here.

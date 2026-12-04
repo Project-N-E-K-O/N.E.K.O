@@ -102,8 +102,18 @@ def consistent_view_read(path):
         validate()
 
 
+_FACT_ARCHIVE_SHARD_RELATIVE_RE = re.compile(
+    r"^fact_archive/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9a-f]{8}\.json$"
+)
+
+
 def managed_path(relative):
-    return relative in FILES.values() or relative == 'reflections_archive.json' or cold_store.is_managed_relative(relative)
+    return (
+        relative in FILES.values()
+        or relative == 'reflections_archive.json'
+        or cold_store.is_managed_relative(relative)
+        or bool(_FACT_ARCHIVE_SHARD_RELATIVE_RE.match(relative))
+    )
 
 
 def view_files(views):
@@ -190,8 +200,22 @@ def _entry_id(subject, native):
 def read_views(directory, *, recovering=False, repair_archive=None):
     if not recovering:
         require_consistent_views(directory)
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
     result = {}
     for key, filename in FILES.items():
+        if key == 'archive':
+            try:
+                value = read_fact_archive_sync(
+                    str(directory),
+                    strict=True,
+                    identity_fn=_fact_scoped_identity,
+                )
+            except RuntimeError as error:
+                raise ValueError('invalid_long_term_memory') from error
+            result[key] = value
+            continue
         path = Path(directory) / filename
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
@@ -940,9 +964,12 @@ def retirement_source_prompt(
 ):
     if not messages:
         return formatted, ''
-    from config.prompts.prompts_memory import get_fact_source_context_tag
+    from config.prompts.prompts_memory import (
+        get_fact_source_context_tag,
+        get_playing_game_context_tag,
+    )
     from memory.facts import FactStore
-    from memory.message_sources import message_line_context
+    from memory.message_sources import message_line_context, message_playing_game
 
     def mark(message):
         # A line said while the screen was shared, or a reply relaying a system
@@ -951,11 +978,19 @@ def retirement_source_prompt(
         # Per-turn extraction (strong memory off) hands over the turn's own
         # messages, which still hold it where Main stamped it.
         kwargs = getattr(message, 'additional_kwargs', None)
+        msg_type = getattr(message, 'type', '')
         context = kwargs.get('memory_line_context') if isinstance(kwargs, dict) else None
         if not context:
-            context = message_line_context(message, getattr(message, 'type', ''))
-        tag = get_fact_source_context_tag(context, lang)
-        return f' {tag}' if tag else ''
+            context = message_line_context(message, msg_type)
+        context_tag = get_fact_source_context_tag(context, lang)
+        playing_game = message_playing_game(message, msg_type)
+        game_tag = (
+            get_playing_game_context_tag(playing_game[0], playing_game[1], lang)
+            if playing_game is not None
+            else ''
+        )
+        combined = f'{context_tag}{game_tag}'
+        return f' {combined}' if combined else ''
 
     # Exactly one source position per stored message, including multiline bodies;
     # long bodies or oversized windows use fair-share token capping (or stay uncapped

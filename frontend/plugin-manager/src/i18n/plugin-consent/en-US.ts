@@ -61,7 +61,7 @@ const messages = {
     legacyAny: "Earlier approval kept",
     recordOnly: "Recorded only, not blocked",
     notEnforcedNotTracked: "Can be neither blocked nor recorded",
-    partialBlock: "Some ways of reading this cannot be blocked yet",
+    partialBlock: "Some ways of using this cannot be blocked yet",
     pluginSays: "The plugin says: “{reason}”",
     noReason: "The plugin gives no reason",
     hosts: "Connects to {hosts} (as the plugin reports)",

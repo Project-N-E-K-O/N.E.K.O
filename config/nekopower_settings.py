@@ -102,6 +102,14 @@ notice (if she meant those, nothing to do; if something else, put it right)
 instead of "no record". Only the next check of her turns may use it; the
 answer comes within the turn, and the check follows its end within seconds."""
 
+SELF_SETTINGS_TURN_CHECK_TTL_SECONDS = 60.0
+"""Maximum wall-clock age of a queued self-settings turn-check handoff or
+external fallback before it is dropped as stale."""
+
+SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS = 120.0
+"""Maximum age of an applied self-settings ledger record that satisfies a
+``claimed_done`` turn check without flagging a missing change."""
+
 QUESTION_TEXT_MAX_TOKENS = 300
 """Cap on a commission's question as it is put to her to pass on."""
 
@@ -149,12 +157,29 @@ the same tendency."""
 QUERY_LEDGER_ROWS = 8
 """Most commissions one query answer lists."""
 
-QUERY_RESULT_MAX_TOKENS = 520
-"""Cap on the text of one query answer."""
+QUERY_RESULT_MAX_TOKENS = 860
+"""Cap on the text of one query answer. (Raised by 340 from 520 when a
+commission under way came to be told with where it is at,
+``QUERY_PROGRESS_MAX_TOKENS``: room for two such lines at their longest, or
+six to nine at what such a line measured, 36 to 50 tokens more, so the other
+commissions are not left out for them.)"""
 
 QUERY_ROW_MAX_TOKENS = 100
 """Cap on one commission line in a query answer: its title, where it stands,
 what it used so far (``QUERY_USAGE_MAX_TOKENS``) and what came of it."""
+
+QUERY_PROGRESS_MAX_TOKENS = 170
+"""Room in the line of a commission under way for where it is at, on top of
+``QUERY_ROW_MAX_TOKENS``: what its task agent is doing right now (as the
+HUD shows it, ``BOARD_DOING_MAX_TOKENS`` at most) and the latest milestone it
+reported (``MILESTONE_MAX_TOKENS``), each with its label (some 20 tokens
+for both in the longest language): 60 + 80 + 20, and a little to spare. Only
+a line that says either of them is given this room. Read from the ledger; no
+model is asked."""
+
+QUERY_DETAIL_MILESTONE_MAX_TOKENS = 200
+"""Cap on the latest milestone a task agent reported, inside a
+single-commission detail view."""
 
 QUERY_PERMISSION_ROW_MAX_TOKENS = 150
 """Cap on the line of a commission that waits for a permission. It names what
@@ -171,8 +196,13 @@ when it was added, so a line says as much of its commission as before."""
 QUERY_RECENT_SECONDS = 24 * 3600.0
 """How far back finished commissions are still listed by a query."""
 
-QUERY_DETAIL_MAX_TOKENS = 1200
-"""Cap on the text of a single-commission detail view looked up by id."""
+QUERY_DETAIL_MAX_TOKENS = 1500
+"""Cap on the text of a single-commission detail view looked up by id.
+(Raised by 300 from 1200 when the view came to tell what the task agent is
+doing (``BOARD_DOING_MAX_TOKENS``) and its latest milestone
+(``QUERY_DETAIL_MILESTONE_MAX_TOKENS``), each on a line with its label: the
+view is cut from its end, and the end of a question or of a result, which
+come after them, is not to be cut for them.)"""
 
 QUERY_DETAIL_RESULT_MAX_TOKENS = 900
 """Cap on the result summary or status reason inside a single-commission detail view."""
@@ -641,6 +671,12 @@ no further back."""
 BOARD_DOING_PART_MAX_TOKENS = 28
 """Cap on each of its parts (the title, the todo item, the tool and what it
 was used on)."""
+
+MILESTONE_MAX_TOKENS = 80
+"""Cap on the latest milestone a task agent reported (``report`` with status
+``progress``: one or two sentences of its own, while it goes on working), as
+the HUD card shows it under what the task agent is doing, and as a line of a
+query answer tells it to her."""
 
 BOARD_RECENT_SECONDS = 3 * 24 * 3600.0
 """A session of one commission that belongs to no project is on the board
@@ -1266,11 +1302,12 @@ RELATED_SESSIONS_SHOWN = 2
 that was taken as new work while other sessions did work that shares words
 with it (``TaskAgentManager._related_said``): the best matches the
 orchestrator found and did not attach it to. Each is one line: its name, its
-id, and the title of the commission it finished last."""
+id, the title of the commission it finished last, and its workdir if set."""
 
-RELATED_SESSIONS_MAX_TOKENS = 120
+RELATED_SESSIONS_MAX_TOKENS = 280
 """Cap on those lines together (the note in front of them not counted); a
-name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS``."""
+name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS`` and each
+line may include a full ``workdir`` path."""
 
 AGENT_PAST_JOBS = 3
 """How many of the commissions a task agent finished last it is told of where it
@@ -1618,11 +1655,27 @@ SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS = 500
 """Cap on the index of the space (``MEMORY.md``) in a task agent's system
 prompt. New lines go to the top of an index, so what is cut is the oldest."""
 
+SPACE_BRIEF_GLOBAL_LESSONS_MAX_TOKENS = 300
+"""Reserved share of the global index budget for global lessons (lines not
+pointing at a project or archive) so project pointers cannot crowd them out."""
+
+SPACE_BRIEF_PROJECT_POINTERS_MAX_TOKENS = 200
+"""Reserved share of the global index budget for project and archive pointer
+lines in ``MEMORY.md``."""
+
 SPACE_BRIEF_PROJECT_RULES_MAX_TOKENS = 400
 """Cap on the rules of the commission's project in a task agent's system prompt."""
 
 SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS = 500
-"""Cap on the index of the commission's project in a task agent's system prompt."""
+"""Cap on the index of the commission's project (or matched stray topic) in a
+task agent's system prompt."""
+
+SPACE_BRIEF_STRAY_TOPIC_INDEX_MAX_TOKENS = 300
+"""Cap on the stray topics summary index shown to unprojected (stray)
+commissions inside ``SPACE_BRIEF_MAX_TOKENS`` (topics have no ``AGENTS.md``)."""
+
+SPACE_STRAY_TOPICS_SHOWN = 12
+"""Maximum number of recently used stray topics listed in a stray brief."""
 
 SPACE_BRIEF_MAX_TOKENS = 2100
 """Cap on everything the space adds to a task agent's system prompt: the four
@@ -1715,9 +1768,27 @@ SPACE_HELD_KEPT_SECONDS = 90 * 24 * 3600.0
 """How long a pending entry waits to be filed again before a round of tidying
 removes it, counted by the day it was last filed."""
 
+SPACE_UNUSED_ENTRY_EXPIRE_SECONDS = 60 * 24 * 3600.0
+"""How long an active non-verified host entry with zero reads stays active in
+an actively read layer before background upkeep expires it (zero LLM calls).
+Strictly longer than ``SPACE_PROJECT_IDLE_SECONDS`` so idle projects archive
+with intact indexes first."""
+
+SPACE_UNUSED_MIN_LAYER_READS = 5
+"""Minimum total validated entry reads across a layer before zero-read cold
+entries in that layer are eligible for automatic expiry."""
+
 SPACE_REMOVED_MAX_RECORDS = 1000
 """Most entries the user removed that are remembered for one project, or for
 the space as a whole, so that the same note is not kept again."""
+
+SPACE_CALL_AUDIT_TTL_SECONDS = 60 * 24 * 3600.0
+"""How long a call-audit-backed entry (no file evidence, not verified) stays
+active without re-corroboration before upkeep expires it."""
+
+SPACE_RETIRED_TOMBSTONES_MAX = 1000
+"""Most explicitly forgotten or superseded entry fingerprints remembered per
+layer in ``notes.json`` so call-audit evidence alone cannot auto-revive them."""
 
 SPACE_EVIDENCE_ENTRIES_PER_UPKEEP = 500
 """Most entries one round of tidying looks at for whether the files they
@@ -1739,6 +1810,13 @@ names are too likely to occur by chance."""
 
 SPACE_PROJECT_IDLE_SECONDS = 30 * 24 * 3600.0
 """How long after its last commission a project is archived."""
+
+SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS = 7 * 24 * 3600.0
+"""How long a session stays idle before its raw ``transcript.jsonl`` is
+gzip-compressed in place to ``transcript.jsonl.gz`` (between 7 days and the
+30-day removal window ``SPACE_TRANSCRIPT_KEPT_SECONDS``). Compressed records
+remain readable by ``records.py`` and ``fork.py`` and decompress transparently
+if the session is reopened."""
 
 SPACE_TRANSCRIPT_KEPT_SECONDS = 30 * 24 * 3600.0
 """How long after a commission ended what was said in its session
@@ -2100,6 +2178,24 @@ in the same reply were written before the group could be read. A client that
 names no reply has a group in hand as soon as it is handed over."""
 
 GATEWAY_TOOL_GROUP_MAX_TOKENS = 2000
+"""Token budget for loading one built-in tool group through ``capability_search``."""
+
+GATEWAY_MCP_TOOL_SCHEMA_MAX_BYTES = 8 * 1024
+"""Maximum serialized JSON byte size for one external MCP tool inputSchema (8 KiB).
+Larger schemas are compacted in place before entering a task agent's context."""
+
+GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES = 64 * 1024
+"""Maximum cumulative serialized JSON byte size for external MCP tool schemas
+returned in a single gateway search or namespace browse response (64 KiB)."""
+
+GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_SERVERS = 12
+"""Maximum connected external MCP server namespaces summarized inline on
+``capability_search`` when external MCP servers are attached."""
+
+GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS = 240
+"""Token cap for the compact external MCP server namespace summary appended to
+``capability_search`` when external MCP servers are connected (zero tokens
+when none are connected)."""
 """Cap on what loading one group of built-in tools (keyboard and mouse,
 browser) hands a task agent: how the group is used, then the definitions of
 its tools. The groups are not listed up front; a task agent loads one when
@@ -2610,7 +2706,53 @@ COMMISSION_EVENTS_MAX_LIMIT = 500
 # ---------------------------------------------------------------------------
 
 DIALOGUE_TURN_MAX_REQUESTS = 3
-"""Hard ceiling on model requests per silent dialogue turn."""
+"""Hard ceiling on model requests per silent dialogue turn (main desktop channel)."""
+
+DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS = 5
+"""Hard ceiling on model requests per external IM dialogue turn (covers note/search/governance tools)."""
+
+MESSENGER_DEBOUNCE_SECONDS = 4.0
+"""Default group-chat debounce window (seconds) to batch burst messages into one turn."""
+
+MESSENGER_INBOUND_MAX_CHARS = 4_000
+"""Maximum character length accepted for a single inbound external message."""
+
+MESSENGER_OUTBOUND_MAX_CHARS = 2_000
+"""Maximum character length allowed for a single outbound external message."""
+
+MESSENGER_RATE_LIMIT_PER_MIN = 60
+"""Maximum inbound messages accepted per minute per external channel before throttling."""
+
+MESSENGER_OUTBOX_TTL_SECONDS = 24 * 3600
+"""Time-to-live (seconds) for undelivered external outbox messages before expiring."""
+
+MESSENGER_OUTBOX_MAX_ATTEMPTS = 6
+"""Maximum delivery retries for an outbox message before marking it failed."""
+
+MESSENGER_PAIRING_TTL_SECONDS = 600
+"""Lifetime (seconds) of a one-time 6-digit owner pairing code."""
+
+MESSENGER_SEARCH_MAX_DAYS = 30
+"""Maximum lookback window (days) for ``search_channel_messages``."""
+
+MESSENGER_SEARCH_MAX_RESULTS = 20
+"""Maximum message rows returned by one ``search_channel_messages`` call."""
+
+MESSENGER_SEARCH_MAX_TOKENS = 1_200
+"""Hard token ceiling on formatted ``search_channel_messages`` output."""
+
+MESSENGER_PREFILTER_INPUT_MAX_TOKENS = 1_200
+"""Hard input token ceiling for non-@ group pre-filter prompts."""
+
+MESSENGER_PREFILTER_OUTPUT_MAX_TOKENS = 64
+"""Hard output token ceiling for non-@ group pre-filter replies."""
+
+MESSENGER_PREFILTER_TIMEOUT_SECONDS = 10.0
+"""Timeout (seconds) for the small-model non-@ group pre-filter call."""
+
+MESSENGER_RESERVED_TEAM_PLATFORM = "neko_team"
+MESSENGER_RESERVED_TEAM_GROUP = "shared"
+"""Reserved scoped subject for shared team conventions (writable only by T0/T1)."""
 
 DIALOGUE_TURN_MIN_OUTPUT_TOKENS = 256
 DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS = 300

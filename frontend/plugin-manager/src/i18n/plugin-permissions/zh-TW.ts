@@ -29,6 +29,10 @@ const labels: PermissionLabels = {
     title: '讀取環境變數',
     description: '可能讀取這台電腦的環境變數，其中可能包含 API 金鑰。',
   },
+  plugin_sdk_messenger_channel_bridge: {
+    title: '橋接外部聊天通道',
+    description: '可以在外部聊天平台與信使貓之間雙向收發訊息。',
+  },
 }
 
 export default labels

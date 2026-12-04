@@ -35,7 +35,7 @@ export type PluginType = 'plugin' | 'adapter'
 export type PluginListActionKind = 'builtin' | 'ui' | 'route' | 'url'
 
 export type PluginUiSurfaceKind = 'panel' | 'guide' | 'docs'
-export type PluginUiSurfaceMode = 'static' | 'hosted-tsx' | 'markdown' | 'auto'
+export type PluginUiSurfaceMode = 'static' | 'service' | 'hosted-tsx' | 'markdown' | 'auto'
 
 // `label` / `confirm_message` 与 backend `_normalize_plugin_list_action`
 // （plugin/server/application/plugins/ui_query_service.py）的 contract 对齐：

@@ -242,7 +242,12 @@ def build_memory_lineage_story(
     persona_raw = _read_json_safe(char_dir / "persona.json", {})
     reflections_raw = _read_json_safe(char_dir / "reflections.json", [])
     facts_raw = _read_json_safe(char_dir / "facts.json", [])
-    facts_archive_raw = _read_json_safe(char_dir / "facts_archive.json", [])
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    facts_archive_raw = read_fact_archive_sync(
+        str(char_dir), strict=False, identity_fn=_fact_scoped_identity,
+    )
 
     if not isinstance(persona_raw, dict):
         persona_raw = {}
@@ -546,7 +551,12 @@ def build_full_lineage_graph(
     persona_raw = _read_json_safe(char_dir / "persona.json", {})
     reflections_raw = _read_json_safe(char_dir / "reflections.json", [])
     facts_raw = _read_json_safe(char_dir / "facts.json", [])
-    facts_archive_raw = _read_json_safe(char_dir / "facts_archive.json", [])
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    facts_archive_raw = read_fact_archive_sync(
+        str(char_dir), strict=False, identity_fn=_fact_scoped_identity,
+    )
 
     if not isinstance(persona_raw, dict):
         persona_raw = {}

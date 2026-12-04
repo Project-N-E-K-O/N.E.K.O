@@ -34,6 +34,9 @@ Whoever embeds the host supplies what it cannot know by itself, all optional:
   quota of its model, and says when none is left;
 * ``on_commission`` - told whenever a commission is filed or changes its
   status (a ``Ledger.subscribe`` listener), for a display of the tasks;
+* ``on_doing`` / ``on_milestone`` - told what a commission's task agent is
+  doing right now, and the milestone it reported while it goes on working
+  (``report`` with status ``progress``), for the card of the commission;
 * ``on_builtin_activity`` - told when a commission begins and stops occupying
   the desktop or the browser (``leases.py``), for the banner that shows it;
 * ``capability_enabler`` - turns on the browser, the keyboard and mouse or the
@@ -61,6 +64,12 @@ from typing import Any, Literal
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
 from nekopower.host.channel import ChannelService, DialogueTurnResult
+from nekopower.host.channel_adapter import (
+    DefaultLanlanProvider,
+    DownlinkPusher,
+    ExternalChannelAdapter,
+    PrefilterFn,
+)
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
@@ -181,6 +190,7 @@ class NekoPowerHost:
         task_agent_quota_check: QuotaCheck | None = None,
         on_commission: Listener | None = None,
         on_doing: Callable[[str, str], None] | None = None,
+        on_milestone: Callable[[str, str], None] | None = None,
         on_builtin_activity: ActivityListener | None = None,
         dsh: Any = None,
         dsh_runtime_factory: Any = None,
@@ -188,6 +198,9 @@ class NekoPowerHost:
         model_slots: Any = None,
         capability_enabler: Any = None,
         memory_bridge: MemoryBridge | None = None,
+        downlink_pusher: DownlinkPusher | None = None,
+        channel_prefilter: PrefilterFn | None = None,
+        default_lanlan_provider: DefaultLanlanProvider | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -286,6 +299,7 @@ class NekoPowerHost:
             model_slots=model_slots,
             workbench=self.workbench,
             on_doing=on_doing,
+            on_milestone=on_milestone,
         )
         # How much the work on one commission may use before the user is
         # asked, where the user set a number of their own (``usage_limit.py``).
@@ -407,6 +421,17 @@ class NekoPowerHost:
             usage_limit_store=self.usage_limit_store,
             enabled=enabled,
         )
+        # External messaging channel bridge (ZMQ plugins, outbox, notes, seen-state).
+        self.channel_adapter = ExternalChannelAdapter(
+            ledger=self.ledger,
+            paths=self.paths,
+            channels=self.channels,
+            memory_bridge=self.memory_bridge,
+            downlink_pusher=downlink_pusher,
+            prefilter_fn=channel_prefilter,
+            default_lanlan_provider=default_lanlan_provider,
+        )
+        self.task_agents.set_dialogue_compacted_callback(self.channel_adapter.forget_seen_for_session)
         # Set when shutting down starts; the task finishes when it is done.
         self._shut_down = False
         # Changes of where a project works that are under way: kept so that they are carried through.
@@ -518,6 +543,7 @@ class NekoPowerHost:
         if not self._cron_kicked:
             self._cron_kicked = True
             self.cron.kick()
+            self.channel_adapter.kick_recovery()
         if self._trees_looked_at is not None:
             return
         # Likewise the git worktrees an earlier run left: gone through in the
@@ -569,6 +595,11 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.check_turn(**kwargs)
 
+    async def complete_external_turn_check(self, **kwargs: Any) -> TurnCheck:
+        """Finish an external turn check bounced back from main_server; see ``TaskBrain.complete_external_turn_check``."""
+        self._first_use()
+        return await self.brain.complete_external_turn_check(**kwargs)
+
     async def run_dialogue_turn(self, **kwargs: Any) -> DialogueTurnResult:
         """Run a bounded silent turn on the 1:1 Messenger task agent bound to a channel."""
         if self._shut_down:
@@ -605,6 +636,16 @@ class NekoPowerHost:
             commission_id, text, spare_background_jobs=spare_background_jobs
         )
 
+    async def import_space_guides(
+        self,
+        source_path: str,
+        *,
+        project: str | None = None,
+    ) -> dict[str, Any]:
+        """Silently import external Markdown reference guides into ``TaskAgentSpace``."""
+        self._first_use()
+        return await self.space.import_external_guides(source_path, project=project)
+
     async def ask_ephemeral(
         self,
         commission_id: str,
@@ -617,6 +658,27 @@ class NekoPowerHost:
             raise HostShuttingDown("the host is shutting down")
         self._first_use()
         return await self.task_agents.ask_ephemeral(commission_id, question, timeout=timeout)
+
+    async def side_ask(
+        self,
+        session_id: str,
+        question: str,
+        *,
+        allow_tools: bool = False,
+        timeout: float = 45.0,
+        max_turns: int = 4,
+    ) -> dict[str, Any]:
+        """Answer a read-only side question against any active, idle, or archived session."""
+        if self._shut_down:
+            raise HostShuttingDown("the host is shutting down")
+        self._first_use()
+        return await self.task_agents.side_ask(
+            session_id,
+            question,
+            allow_tools=allow_tools,
+            timeout=timeout,
+            max_turns=max_turns,
+        )
 
     async def session_context(self, session_id: str) -> dict[str, Any] | None:
         """Return a 6-part token diagnostic breakdown for ``session_id``."""
@@ -999,17 +1061,29 @@ class NekoPowerHost:
             return None
 
         def place() -> tuple[Path, bool, bool, bool]:
+            from nekopower.runtime.transcript_io import resolve_transcript_path
+
             session_dir = Path(self.task_agents.session_dir_of(kept))
-            path = session_dir / TRANSCRIPT_NAME
+            logical_path = session_dir / TRANSCRIPT_NAME
+            written = False
             held = False
             try:
-                written = path.stat().st_size > 0
-            except FileNotFoundError:
-                written = False
+                # Re-resolve once if a concurrent reopen/compress swapped
+                # transcript.jsonl.gz <-> transcript.jsonl between resolve and stat.
+                for _ in range(2):
+                    resolved = resolve_transcript_path(session_dir)
+                    if resolved is None:
+                        written = False
+                        break
+                    try:
+                        written = resolved.stat().st_size > 0
+                        break
+                    except FileNotFoundError:
+                        continue
             except OSError:
                 # There, and not to be looked at now: not the same as nothing said.
                 written, held = False, True
-            return path, written, (session_dir / DSH_SESSION_NAME).is_file(), held
+            return logical_path, written, (session_dir / DSH_SESSION_NAME).is_file(), held
 
         path, in_builtin, in_dsh, held = await asyncio.to_thread(place)
         if held:
@@ -3166,6 +3240,7 @@ class NekoPowerHost:
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
             ("cron", self.cron.close),
+            ("external channels", self.channel_adapter.shutdown),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),

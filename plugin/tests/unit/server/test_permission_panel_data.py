@@ -85,6 +85,7 @@ def test_every_permission_has_the_tier_of_the_requirement():
         ENV: "high",
         MEMORY: "high",
         CONVERSATIONS: "high",
+        "plugin_sdk.messenger.channel:bridge": "high",
         FS_READ: "medium",
         PUSH: "medium",
         LISTEN: "low",
@@ -116,8 +117,8 @@ def test_catalog_payload_is_what_the_ui_reads():
         "tier": "high", "enforced": False, "lock": False, "privacy_group": "process_env",
     }
     groups = {row["group"]: row for row in payload["privacy_groups"]}
-    assert groups["memory"]["partial_block"] and groups["conversations"]["partial_block"]
-    assert not any(row["partial_block"] for key, row in groups.items() if key not in ("memory", "conversations"))
+    assert groups["memory"]["partial_block"] and groups["conversations"]["partial_block"] and groups["listen"]["partial_block"]
+    assert not any(row["partial_block"] for key, row in groups.items() if key not in ("memory", "conversations", "listen"))
     assert groups["process_env"]["permissions"] == [SPAWN, ENV]
     assert groups["fs_read"]["tier"] == "medium" and groups["models"]["tier"] == "low"
 

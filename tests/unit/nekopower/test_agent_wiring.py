@@ -83,6 +83,7 @@ class Wiring:
         nekopower_mount._asked.clear()
         nekopower_mount._familiar_unread.clear()
         api_runtime._turn_checks_seen.clear()
+        api_runtime._turn_check_fallbacks_seen.clear()
         mount.reset_for_tests()
         mount.configure(
             root=tmp_path / "nekopower",
@@ -1931,6 +1932,44 @@ async def test_session_events_route_a_turn_check_and_ignore_the_old_analyze_requ
     assert [ack["event_id"] for ack in wiring.of("turn_check_ack")] == ["via-event"]
 
 
+async def test_settings_turn_check_handoff_and_external_fallback_wiring(wiring, server):
+    _weather(server)
+    wiring.llm.turn = [{"verdict": "promised", "scope": "settings", "task": "查一下上海天气设置"}]
+
+    await wiring.runtime._handle_turn_check_request(_turn("ev-handoff", user_text="帮我查一下上海天气"))
+    await wait_until(lambda: wiring.of("self_settings_turn_check"), what="settings handoff event")
+    (handoff,) = wiring.of("self_settings_turn_check")
+    assert handoff["event_id"] == "ev-handoff"
+    assert handoff["allow_external_fallback"] is True
+
+    # Simulate main_server bouncing back turn_check_external_fallback with duplicate retry.
+    fb_event = {
+        "event_type": "turn_check_external_fallback",
+        "event_id": "fb-1",
+        "original_event_id": "ev-handoff",
+        "lanlan_name": "Lan",
+        "verdict": "promised",
+        "task": "查上海明天的天气",
+        "user_text": "帮我查一下上海明天的天气",
+        "reply_text": "好的我去查",
+        "conversation_id": "conv-1",
+        "language": "zh-CN",
+        "dispatch_generation": handoff["dispatch_generation"],
+        "looked_up_status": False,
+        "created_at": handoff["created_at"],
+    }
+    await wiring.runtime._on_session_event(fb_event)
+    await wiring.runtime._on_session_event(fb_event)  # duplicate retry acked, executed once
+
+    await wait_until(
+        lambda: [ack["event_id"] for ack in wiring.of("turn_check_ack")].count("fb-1") == 2,
+        what="both fallback acks",
+    )
+    await wait_until(lambda: wiring.of("task_result"), what="external fallback completion")
+    assert len(wiring.of("task_result")) == 1
+    assert wiring.llm.tiers() == ["turn_check", "fine"]
+
+
 @pytest.mark.parametrize(
     "given, expected",
     [("zh-TW", "zh-TW"), ("ja", "ja"), ("zh-CN", "zh-CN")],
@@ -3220,6 +3259,26 @@ async def test_a_task_an_earlier_process_left_is_shown_with_who_works_on_it(wiri
         "session_id": errand.id, "preset": "scout", "title": "links", "level": 2, "leveled": False, "reached": None,
     }
     assert wiring.mount_module.hud.get(rows[0].id) is None
+
+
+async def test_a_task_an_earlier_process_left_is_shown_with_the_milestone_its_familiar_reported(wiring, tmp_path):
+    from nekopower.host.ledger import Ledger
+
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    row, _ = await earlier.create(
+        lanlan_name="Lan", title="tidy the downloads", dispatch_text="tidy the downloads", source="dispatch", route="task_agent"
+    )
+    await earlier.transition(row.id, "working")
+    await earlier.append_event(row.id, "report", {"status": "progress", "summary": "Scanned 2,314 files."})
+    # It rests until a time it set: the one kind of work under way a later process keeps as it was.
+    await earlier.run(lambda conn: conn.execute("UPDATE commissions SET resting_since = 1.0 WHERE id = ?", (row.id,)))
+    await earlier.close()
+
+    await wiring.mount_module.ready_host()
+
+    # Read anew by this process: the card shows where the work got to, as a query tells it.
+    assert (await wiring.host_mount.get_host().ledger.get(row.id)).status == "working"
+    assert wiring.mount_module.hud.get(row.id)["milestone"] == "Scanned 2,314 files."
 
 
 async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_all_the_same(wiring, tmp_path, monkeypatch):

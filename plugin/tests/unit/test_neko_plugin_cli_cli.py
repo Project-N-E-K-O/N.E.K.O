@@ -3991,3 +3991,63 @@ def test_link_scan_keeps_going_when_an_ignored_link_cannot_be_followed(
         build_rules=BuildRuleSet(exclude=["node_modules/.pnpm/pkg"]),
     )
     assert any("1 symbolic link(s) in gitignored paths" in message for _, message in issues)
+
+
+def test_validate_plugin_dir_supports_plugin_service_and_service_panel(tmp_path: Path) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path, "service_cli_demo")
+    manifest = plugin_dir / "plugin.toml"
+    base_toml = manifest.read_text(encoding="utf-8")
+
+    # 1. Valid [plugin.service] + panel mode="service" (strict validates listen declaration)
+    manifest.write_text(
+        base_toml
+        + '\n[permissions.require]\n"system.network:listen" = { reason = "Local web service" }\n'
+        + '\n[plugin.service]\nenabled = true\nwebsocket = true\n'
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\nentry = "/app"\n',
+        encoding="utf-8",
+    )
+    issues_ok = validate_plugin_dir(plugin_dir)
+    assert not [msg for level, msg in issues_ok if level == "error"], issues_ok
+
+    # 2. panel mode="service" without [plugin.service].enabled = true fails validation.
+    manifest.write_text(
+        base_toml
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\n',
+        encoding="utf-8",
+    )
+    issues_missing = validate_plugin_dir(plugin_dir)
+    assert any(level == "error" and "service" in msg.lower() for level, msg in issues_missing)
+
+    # 3. Traversal entry on service panel fails validation.
+    manifest.write_text(
+        base_toml
+        + '\n[plugin.service]\nenabled = true\n'
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\nentry = "../bad"\n',
+        encoding="utf-8",
+    )
+    issues_bad_entry = validate_plugin_dir(plugin_dir)
+    assert any(level == "error" for level, _msg in issues_bad_entry)
+
+    # 4. [plugin.service] enabled = false (including boolean string false) rejects service panel.
+    manifest.write_text(
+        base_toml
+        + '\n[plugin.service]\nenabled = "false"\n'
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\n',
+        encoding="utf-8",
+    )
+    issues_disabled = validate_plugin_dir(plugin_dir)
+    assert any(level == "error" and "service" in msg.lower() for level, msg in issues_disabled)
+
+    # 5. mode="service" paired with external url or used on guide fails validation.
+    manifest.write_text(
+        base_toml
+        + '\n[permissions.require]\n"system.network:listen" = { reason = "Local web service" }\n'
+        + '\n[plugin.service]\nenabled = true\n'
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\nurl = "https://example.com"\n'
+        + '\n[plugin.ui.guide]\nmode = "service"\nentry = "/guide"\n',
+        encoding="utf-8",
+    )
+    issues_mode_rules = validate_plugin_dir(plugin_dir)
+    errors_mode_rules = [msg for level, msg in issues_mode_rules if level == "error"]
+    assert any("url" in msg.lower() for msg in errors_mode_rules)
+    assert any("guide" in msg.lower() or "panel" in msg.lower() for msg in errors_mode_rules)

@@ -3473,3 +3473,24 @@ async def test_concurrent_turn_checks_match_acks_correctly():
         assert event_ids["req1"] != event_ids["req2"]
     finally:
         bus.set_main_bridge(None)
+
+
+def test_pr4_unified_turn_check_server_wiring_contracts():
+    """Verify main_server and agent_server wire PR 4 turn-check lifecycle and fallback hooks."""
+    main_init_src = Path("app/main_server/__init__.py").read_text(encoding="utf-8")
+    char_rt_src = Path("app/main_server/character_runtime.py").read_text(encoding="utf-8")
+    agent_rt_src = Path("app/agent_server/api_runtime.py").read_text(encoding="utf-8")
+    mount_src = Path("app/agent_server/nekopower_mount.py").read_text(encoding="utf-8")
+
+    shutdown_src = main_init_src[main_init_src.index("async def on_shutdown"):]
+    drain_call = re.search(r"_run_shutdown_step\(\s*aclose_self_settings_turn_check_tasks\b", shutdown_src)
+    llm_close_call = re.search(r"_run_shutdown_step\(\s*aclose_turn_check_llm\b", shutdown_src)
+    defer_guard_pos = shutdown_src.index("if not defer_pool_cleanup:")
+    assert drain_call is not None
+    assert llm_close_call is not None
+    assert drain_call.start() < llm_close_call.start() < defer_guard_pos
+    assert 'event_type == "self_settings_turn_check"' in char_rt_src
+    assert "agent_enabled_provider=" in char_rt_src
+    assert "conversation_id_provider=" in char_rt_src
+    assert 'event_type == "turn_check_external_fallback"' in agent_rt_src
+    assert 'item.kind == "self_settings_turn_check"' in mount_src

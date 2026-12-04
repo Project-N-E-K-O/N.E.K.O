@@ -1,5 +1,7 @@
 # TTS パイプライン
 
+> **ステータス: 現行の契約。** `main` で実装済みの external TTS runtime を説明します。2026-12-03 にコードと照合済みで、TTS の事前接続と HTTP 接続の再利用（#3985、#3989、#4002）を含みます。
+
 N.E.K.O. には `OmniRealtimeClient` の provider-native audio と、プロジェクトの external TTS runtime という2つの音声出力経路があります。本ページの queue/worker pipeline は後者であり、すべての音声セッションが使うわけではありません。
 
 ## 経路選択
@@ -71,8 +73,23 @@ LLM delta は `speech_id` 付きです。Worker 未 ready 時は `tts_pending_ch
 | `(None, None)` | 現 utterance を finish/flush。worker は生存 |
 | `("__interrupt__", None)` | 現 synthesis を停止し late callback を mute |
 | `("__shutdown__", None)` | worker thread を終了 |
+| `("__preconnect__", None)` | 次の speech の socket を今すぐ開く。対応 worker にのみ送信（下記参照） |
 
 Done marker は readiness と pending-text flush の両方が満たされるまで遅延します。Speech-ID check により古い turn の done が新 turn を終了させません。
+
+## 事前接続と接続の再利用
+
+Text session では、最初の text が届いてからではなく、モデルが考えている間に TTS 接続を開きます（#3985、#3989）。
+
+1. `OmniOfflineClient` は `stream_text` と `prompt_ephemeral` でモデル request を送る直前に、同期 callback `on_response_start` を呼びます。断られた proactive reply では呼ばれず、callback の例外は無視されます。
+2. Core はこの callback を `main_logic/core/tts_runtime.py` の `request_tts_preconnect()` に結び付けます。Worker が対応し、`use_tts` が有効で、TTS quota がブロックされておらず、worker thread が ready かつ生存している場合にのみ、`TTS_PRECONNECT_SENTINEL`（`"__preconnect__"`）を request queue に入れます。
+3. Worker は callable に `supports_preconnect = True` を付けて対応を宣言します。Core は `worker_supports_preconnect()` で読み取り、`functools.partial` も展開します。対応を宣言している worker は free、Step、Qwen、Grok、ElevenLabs です。非対応 worker は sentinel を speech ID と誤読するため、core は broadcast しません。
+
+`main_logic/tts_client/_preconnect.py` の共通部品 `SpareSocket` は、どの speech にも結び付かない予備 socket を開き、次の新しい speech がそれを引き継ぎます。15 秒引き継がれなければ閉じ、同時に開く接続は最大 1 本です。Handshake に失敗した、またはサーバーに切られた予備 socket は、通常の接続経路に黙って fallback します。Qwen、Grok、ElevenLabs では、前の round が終わっていればその socket をバックグラウンドで閉じてから予備 socket を開きます。Qwen と ElevenLabs は transport（TCP、TLS、WebSocket upgrade）だけを先に開き、Qwen の `session.update` は引き続き最初の text を待ちます。CosyVoice は SDK が接続を管理するため事前接続はありません。
+
+Qwen の全 socket は `close_timeout` が 0.3 秒です（`_QWEN_CLOSE_TIMEOUT_SECONDS`、#4002）。DashScope が close frame に約 2 秒後まで応答しないためです。発話経路の close はバックグラウンドで行い、次の接続はその完了を待ちます。
+
+HTTP sentence 系 worker（Gemini、MiniMax、CogTTS/GLM、Doubao、MiMo、Qwen token plan worker）は `main_logic/tts_client/_http_pool.py` の `make_tts_http_client()` で client を作ります。OpenAI 互換 worker は同じ keep-alive と retry を持つ独自の httpx client を渡します。Pool の idle 接続は httpx 既定の 5 秒ではなく 55 秒保持され（`DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS`）、再利用した接続が response header 受信前に切れていた場合、再送可能な request を 1 回だけ再送します（#3989）。
 
 ## 中断
 
@@ -118,6 +135,7 @@ Clone endpoint は DashScope 専用ではありません。CosyVoice 国内/国�
 | 経路選択、queue、中断、配信 | `main_logic/core/tts_runtime.py` |
 | Provider dispatch/registration | `main_logic/tts_client/__init__.py` |
 | Provider worker | `main_logic/tts_client/workers/` |
+| 事前接続の予備 socket、HTTP keep-alive pool | `main_logic/tts_client/_preconnect.py`、`main_logic/tts_client/_http_pool.py` |
 | Dispatch metadata | `utils/tts/provider_registry.py` |
 | Native voice routing | `utils/tts/native_voice_registry.py` |
 | Voice source storage | `utils/voice_config.py` |

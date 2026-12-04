@@ -78,6 +78,7 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
     from config.prompts.prompts_nekopower_space import (
         NOTE_LESSON_FORGET_PARAMETER,
         NOTE_LESSON_SUPERSEDES_PARAMETER,
+        NOTE_LESSON_TOPIC_PARAMETER,
     )
     from config.prompts.prompts_nekopower_tools import (
         REPORT_ARTIFACTS_PARAMETER,
@@ -100,6 +101,7 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
         **plain_note,
         "properties": {
             **plain_note["properties"],
+            "topic": NOTE_LESSON_TOPIC_PARAMETER,
             "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
             "forget": NOTE_LESSON_FORGET_PARAMETER,
         },

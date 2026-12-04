@@ -750,22 +750,24 @@ class ExternalImportMixin:
 
         ``unlabeled`` facts (no valid ``source``) fall back to ``ai_disclosure``.
         """
-        labels = {'user_observation': 0, 'ai_disclosure': 0, 'unlabeled': 0}
+        labels = {'user_observation': 0, 'ai_disclosure': 0, 'messenger_note': 0, 'unlabeled': 0}
         for item in extracted:
             source = item.get('source') if isinstance(item, dict) else None
             # A list or dict source is unhashable: check the type first, or a
             # malformed item would crash the whole path-B call.
-            known = isinstance(source, str) and source in self._SOURCE_VALUES
+            known = isinstance(source, str) and source in labels and source != 'unlabeled'
             labels[source if known else 'unlabeled'] += 1
-        written = {'user_observation': 0, 'ai_disclosure': 0}
+        written = {'user_observation': 0, 'ai_disclosure': 0, 'messenger_note': 0}
         for fact in persisted or ():
             if isinstance(fact, dict) and fact.get('source') in written:
                 written[fact['source']] += 1
+        note_label_suffix = f" / 笔记 {labels['messenger_note']}" if labels['messenger_note'] else ""
+        note_written_suffix = f" / 笔记 {written['messenger_note']}" if written['messenger_note'] else ""
         _facts_facade.logger.info(
             f"[PathB] {lanlan_name}: 模型标注 用户 {labels['user_observation']} / "
-            f"猫娘自述 {labels['ai_disclosure']} / 未标 {labels['unlabeled']}；"
+            f"猫娘自述 {labels['ai_disclosure']}{note_label_suffix} / 未标 {labels['unlabeled']}；"
             f"新写入 用户 {written['user_observation']} / "
-            f"猫娘自述 {written['ai_disclosure']}"
+            f"猫娘自述 {written['ai_disclosure']}{note_written_suffix}"
         )
 
     async def _allm_extract_facts_with_known_pool(
@@ -832,8 +834,15 @@ class ExternalImportMixin:
             known_used += line_cost
         known_block = "\n".join(known_lines) if known_lines else "(none)"
 
+        ai_aware_template = get_fact_extraction_ai_aware_prompt(prompt_lang)
+        from memory.message_sources import has_playing_game_context
+        if has_playing_game_context(messages):
+            from config.prompts.prompts_memory import (
+                get_fact_extraction_playing_game_addendum,
+            )
+            ai_aware_template += get_fact_extraction_playing_game_addendum(prompt_lang)
         prompt = render_prompt_template(
-            get_fact_extraction_ai_aware_prompt(prompt_lang),
+            ai_aware_template,
             {
                 'CONVERSATION': fence_safe(conversation_text),
                 'KNOWN_POOL': fence_safe(known_block),

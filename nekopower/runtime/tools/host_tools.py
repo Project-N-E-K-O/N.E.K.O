@@ -341,6 +341,9 @@ def build_host_tools(
                 "confidence": str(args["confidence"]),
                 "evidence": [str(path) for path in args.get("evidence") or [] if str(path).strip()],
             }
+            raw_topic = args.get("topic")
+            if isinstance(raw_topic, str) and raw_topic.strip():
+                payload["topic"] = raw_topic.strip()
             if supersedes:
                 payload["supersedes"] = supersedes
             if forget:
@@ -351,12 +354,14 @@ def build_host_tools(
         from config.prompts.prompts_nekopower_space import (
             NOTE_LESSON_FORGET_PARAMETER,
             NOTE_LESSON_SUPERSEDES_PARAMETER,
+            NOTE_LESSON_TOPIC_PARAMETER,
         )
 
         note_schema = schemas["note_lesson"]
         note_params = dict(note_schema["parameters"])
         note_params["properties"] = {
             **note_params["properties"],
+            "topic": NOTE_LESSON_TOPIC_PARAMETER,
             "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
             "forget": NOTE_LESSON_FORGET_PARAMETER,
         }

@@ -62,7 +62,7 @@ const messages: PluginConsentMessages = {
     legacyAny: "Aprovação anterior mantida",
     recordOnly: "Só registrado, não bloqueado",
     notEnforcedNotTracked: "Não pode ser bloqueado nem registrado",
-    partialBlock: "Algumas formas de leitura ainda não podem ser bloqueadas",
+    partialBlock: "Algumas formas de uso ainda não podem ser bloqueadas",
     pluginSays: "O plugin diz: “{reason}”",
     noReason: "O plugin não informa o motivo",
     hosts: "Conecta-se a {hosts} (segundo o plugin)",

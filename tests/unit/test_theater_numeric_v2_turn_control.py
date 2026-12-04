@@ -9,7 +9,7 @@ import pytest
 
 from services.theater import numeric_v2_workflow as wf
 from services.theater.numeric_v2_turn_control import (
-    NumericV2ModelCallLimitError, bounded_model_calls, invitation_checkpoint_due, safe_pause_performance,
+    NumericV2ModelCallLimitError, TurnModelCalls, bounded_model_calls, invitation_checkpoint_due, safe_pause_performance,
 )
 from services.theater.numeric_v2_usage import invoke_with_usage, numeric_v2_usage_scope
 from services.theater.numeric_v2_runtime import TurnRequestV2
@@ -24,7 +24,7 @@ def _language(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_limit_counts_failed_calls_and_never_sends_or_charges_a_fifth():
+async def test_limit_counts_failed_calls_and_never_sends_or_charges_past_the_allowance():
     client = SimpleNamespace(calls=0)
 
     async def invoke(messages):
@@ -33,12 +33,12 @@ async def test_limit_counts_failed_calls_and_never_sends_or_charges_a_fifth():
 
     client.ainvoke = invoke
     with numeric_v2_usage_scope() as usage, bounded_model_calls() as calls:
-        for _ in range(4):
+        for _ in range(TurnModelCalls.limit):
             with pytest.raises(RuntimeError, match="provider_failed"):
                 await invoke_with_usage(client, [], stage="actor")
         with pytest.raises(NumericV2ModelCallLimitError):
             await invoke_with_usage(client, [], stage="contract")
-    assert client.calls == len(usage) == len(calls.stages) == 4
+    assert client.calls == len(usage) == len(calls.stages) == TurnModelCalls.limit
     # The next request owns a fresh allowance.
     with bounded_model_calls() as next_calls:
         with pytest.raises(RuntimeError, match="provider_failed"):
@@ -60,7 +60,7 @@ async def test_concurrent_requests_have_independent_allowances():
 
 
 @pytest.mark.asyncio
-async def test_public_turn_stops_at_four_provider_calls_and_delivers_safe_current_state(tmp_path, monkeypatch):
+async def test_public_turn_stops_at_the_provider_call_allowance_and_delivers_safe_current_state(tmp_path, monkeypatch):
     runtime, current = await _case(tmp_path)
     _install(monkeypatch, runtime)
     sent = []
@@ -70,14 +70,14 @@ async def test_public_turn_stops_at_four_provider_calls_and_delivers_safe_curren
         return SimpleNamespace(content="uncommitted")
 
     async def expensive(**kwargs):
-        for _ in range(5):
+        for _ in range(TurnModelCalls.limit + 1):
             await invoke_with_usage(SimpleNamespace(ainvoke=invoke), [], stage="contract")
-        raise AssertionError("fifth call must not run")
+        raise AssertionError("call past the allowance must not run")
 
     monkeypatch.setattr(wf, "_execute_numeric_v2_turn", expensive)
     result = await wf.execute_numeric_v2_turn(config_manager=object(), runtime=runtime, current=current,
         turn=TurnRequestV2("limited", 0, "先看看。"), ensure_current_binding=lambda _: _binding())
-    assert len(sent) == result.diagnostics["model_calls"] == 4
+    assert len(sent) == result.diagnostics["model_calls"] == TurnModelCalls.limit
     assert result.diagnostics["safe_delivery_fallback"] is True
     assert result.stored.session.current_node_id == current.session.current_node_id
     assert result.stored.session.story_state["facts"] == current.session.story_state["facts"]
@@ -233,3 +233,65 @@ async def test_program_checkpoint_offer_restores_and_exact_acceptance_needs_no_m
         turn=TurnRequestV2("accept", 2, accept, "suggestion"), ensure_current_binding=lambda _: _binding())
     assert accepted.stored.session.current_node_id == "work"
     assert accepted.diagnostics["evaluator_skip_reason"] == "program_progress_acceptance"
+
+
+def test_player_authority_crop_removes_only_the_cited_passage():
+    rule = wf._PLAYER_AUTHORITY_RULE
+    candidate = {"performance": "（你双手捧起剑匣，走向门口）路上小心。（她点点头）",
+                 "scene_narration": "风雪更紧了。", "suggested_inputs": ["走吧"], "fact_candidates": [{"key": "k"}],
+                 "transition_offered": True, "_published_transition_offer": "出发？"}
+    findings = [{"rule": rule, "quote": "你双手捧起剑匣，走向门口"}]
+    cropped = wf._cited_player_authority_crop(candidate, findings, rules={rule}, dialogue_policy="required")
+    assert cropped["performance"] == "路上小心。（她点点头）"
+    assert cropped["scene_narration"] == "风雪更紧了。"
+    assert cropped["suggested_inputs"] == [] and cropped["fact_candidates"] == []
+    assert cropped["transition_offered"] is False and "_published_transition_offer" not in cropped
+
+
+@pytest.mark.parametrize("findings", [
+    [{"rule": "other", "quote": "路上小心"}],
+    [{"rule": "PA", "quote": "不存在"}],
+    [{"rule": "PA", "quote": "小心"}],
+])
+def test_player_authority_crop_refuses_unsafe_or_ambiguous_findings(findings):
+    candidate = {"performance": "小心。（你转身离开）路上小心。"}
+    for row in findings:
+        if row["rule"] == "PA":
+            row["rule"] = wf._PLAYER_AUTHORITY_RULE
+    assert wf._cited_player_authority_crop(candidate, findings, rules={wf._PLAYER_AUTHORITY_RULE},
+                                           dialogue_policy="required") is None
+
+
+def test_player_authority_crop_keeps_dialogue_policy():
+    rule = wf._PLAYER_AUTHORITY_RULE
+    candidate = {"performance": "你决定出发。"}
+    assert wf._cited_player_authority_crop(candidate, [{"rule": rule, "quote": "你决定出发。"}], rules={rule},
+                                           dialogue_policy="required") is None
+
+
+def test_crop_handles_two_rules_citing_overlapping_passages():
+    pa, other = wf._PLAYER_AUTHORITY_RULE, "未授权换幕"
+    candidate = {"performance": "好。（她点头）出了门你先骑，我们已经上路了。"}
+    findings = [{"rule": other, "quote": "出了门你先骑，我们已经上路了。"}, {"rule": pa, "quote": "你先骑"}]
+    cropped = wf._cited_player_authority_crop(candidate, findings, rules={pa, other}, dialogue_policy="required")
+    assert cropped["performance"] == "好。（她点头）"
+
+
+def test_crop_refuses_when_a_remaining_problem_has_no_citation():
+    pa = wf._PLAYER_AUTHORITY_RULE
+    candidate = {"performance": "好。（你转身离开）"}
+    assert wf._cited_player_authority_crop(candidate, [{"rule": pa, "quote": "你转身离开"}],
+        rules={pa, "无引文的问题"}, dialogue_policy="required") is None
+
+
+def test_unclosed_micro_action_is_closed_before_the_next_one():
+    from services.theater.numeric_v2_actor_output import _parse_mixed_performance
+    text = "(听到门内的话。(对着门扉，低声自语) 成了。(转身靠着院墙) 任务完成了。"
+    fixed = _parse_mixed_performance(text, require_narration=False)
+    assert fixed == "(听到门内的话。)(对着门扉，低声自语) 成了。(转身靠着院墙) 任务完成了。"
+
+
+def test_stray_closer_still_rejects_the_draft():
+    from services.theater.numeric_v2_actor_output import NumericV2ActorOutputError, _parse_mixed_performance
+    with pytest.raises(NumericV2ActorOutputError):
+        _parse_mixed_performance("好的）再见", require_narration=False)

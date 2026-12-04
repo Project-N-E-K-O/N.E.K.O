@@ -62,7 +62,7 @@ const messages: PluginConsentMessages = {
     legacyAny: "沿用旧批准",
     recordOnly: "只记录，不拦下",
     notEnforcedNotTracked: "无法拦下也无法记录",
-    partialBlock: "部分读取方式暂时拦不住",
+    partialBlock: "部分使用方式暂时拦不住",
     pluginSays: "插件说：「{reason}」",
     noReason: "插件没写理由",
     hosts: "会连接 {hosts}（插件自报）",

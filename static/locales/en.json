@@ -127,7 +127,8 @@
             "message": "Looks like you're focused on work. I can turn off the screen-sharing source for proactive chat, so I won't distract you or seem to be peeking. Turn it off?",
             "accept": "Yes, turn off screen sharing",
             "decline": "No, keep it on"
-        }
+        },
+        "never": "Don't remind me"
     },
     "characterProfile": {
         "gender": "Gender",
@@ -1595,6 +1596,8 @@
             "requesty": "Requesty (Model Router)",
             "opper": "Opper (EU AI Gateway)",
             "atlascloud": "Atlas Cloud (Model Aggregator)",
+            "standardcompute": "Standard Compute (Model Router)",
+            "cheaperinference": "Cheaper Inference (Model Gateway)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (self-hosted)"
         },
@@ -1671,6 +1674,8 @@
             "requesty": "Requesty",
             "opper": "Opper",
             "atlascloud": "Atlas Cloud",
+            "standardcompute": "Standard Compute",
+            "cheaperinference": "Cheaper Inference",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "Free version does not require API Key",
@@ -4445,11 +4450,14 @@
             "autoCatTooltip": "Turn into a kitten automatically after a while of inactivity",
             "gravityCat": "Gravity Cat",
             "gravityCatTooltip": "Use Playground gravity mode when entering cat form",
+            "yarnMass": "Yarn ball weight",
             "catAudio": "Cat Audio",
             "catAudioTooltip": "Play cat sound effects while in kitten mode",
             "proactiveChat": "Proactive Chat",
             "proactiveVision": "Privacy Mode",
             "proactiveVisionTooltip": "Off: Neko adjusts her liveliness and chat style based on the active window's title. With Proactive Chat and its Screen Share option both on, she also looks at your screen when starting a conversation and during voice calls.\nOn: Neko can't watch your screen on her own and won't know what you're doing. You can still send screenshots or share your screen manually.",
+            "activityContextPrompt": "Screen-sharing suggestions",
+            "activityContextPromptTooltip": "Ask whether to change screen sharing when you start working or relaxing. Turning this off keeps your screen-sharing and proactive chat settings.",
             "proactiveVisionChat": "Screen Share",
             "proactiveVisionChatTooltip": "When on, Neko looks at your screen when starting a conversation and during voice calls. Requires Proactive Chat enabled and Privacy Mode disabled.",
             "proactiveNewsChat": "News Website",

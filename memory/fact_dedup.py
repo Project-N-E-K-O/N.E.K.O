@@ -617,27 +617,29 @@ class FactDedupResolver:
                     and entry_matches_subject(row, memory_subject)
                 )
             }
+            from memory.archive_shards import read_fact_archive_sync
+
             archive_path = self._fact_store._facts_archive_path(name)
-            if await asyncio.to_thread(os.path.exists, archive_path):
-                try:
-                    archive_data = await read_json_async(archive_path)
-                except (json.JSONDecodeError, OSError) as exc:
-                    raise RuntimeError(
-                        f"facts_archive unreadable during dedup forget: {exc}"
-                    ) from exc
-                if not isinstance(archive_data, list):
-                    raise RuntimeError(
-                        "facts_archive is not a list during dedup forget"
-                    )
-                subject_fact_ids.update(
-                    _speaker_trust_fact_id(fid)
-                    for row in archive_data
-                    if (
-                        isinstance(row, dict)
-                        and (fid := _readable_fact_id(row)) is not None
-                        and entry_matches_subject(row, memory_subject)
-                    )
+            try:
+                archive_data = await asyncio.to_thread(
+                    read_fact_archive_sync,
+                    self._fact_store._character_dir(name),
+                    strict=True,
+                    legacy_path=archive_path,
                 )
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"facts_archive unreadable during dedup forget: {exc}"
+                ) from exc
+            subject_fact_ids.update(
+                _speaker_trust_fact_id(fid)
+                for row in archive_data
+                if (
+                    isinstance(row, dict)
+                    and (fid := _readable_fact_id(row)) is not None
+                    and entry_matches_subject(row, memory_subject)
+                )
+            )
             from memory import cold_store
             try:
                 cold_stubs = await cold_store.astatus(
@@ -1474,14 +1476,16 @@ class FactDedupResolver:
             source_trust_protected = False
             if (
                 preference is None
-                and is_private_pair
                 and action == 'replace'
                 and exist_source == 'user_observation'
-                and cand_source == 'ai_disclosure'
+                and (
+                    (is_private_pair and cand_source == 'ai_disclosure')
+                    or cand_source == 'messenger_note'
+                )
             ):
                 logger.info(
-                    "[FactDedup] %s: source 信任保护保留 user_observation existing=%s，覆盖 ai_disclosure replace=%s",
-                    name, exist_id, cand_id,
+                    "[FactDedup] %s: source 信任保护保留 user_observation existing=%s，覆盖 %s replace=%s",
+                    name, exist_id, cand_source, cand_id,
                 )
                 action = 'merge'
                 source_trust_protected = True
@@ -1558,12 +1562,14 @@ class FactDedupResolver:
                     merged.append(cand_id)
                 existing['merged_from_ids'] = merged
                 cur_imp = safe_importance(existing)
-                ai_merges_into_user = (
-                    is_private_pair
-                    and exist_source == 'user_observation'
-                    and cand_source == 'ai_disclosure'
+                low_trust_merges_into_user = (
+                    exist_source == 'user_observation'
+                    and (
+                        (is_private_pair and cand_source == 'ai_disclosure')
+                        or cand_source == 'messenger_note'
+                    )
                 )
-                if preference != 'old' and not source_trust_protected and not ai_merges_into_user:
+                if preference != 'old' and not source_trust_protected and not low_trust_merges_into_user:
                     bumped = min(10, cur_imp + 1)
                     if (
                         is_private_pair
@@ -1579,8 +1585,31 @@ class FactDedupResolver:
                 # when the surviving side is represented by ``merge``.  The
                 # rejected contradiction is not corroborating provenance;
                 # keep the selected winner attributable for later disputes.
+                # Preserve live-note rendering eligibility on the survivor when a corroborated
+                # (non-contradiction) scoped merge involves an unabsorbed messenger_note, even
+                # when source-trust protection converted a replace into a merge.
+                if (
+                    not is_private_pair
+                    and preference != 'old'
+                    and not existing.get('absorbed')
+                    and (
+                        exist_source == 'messenger_note'
+                        or existing.get('messenger_note') is True
+                        or (
+                            not cand.get('absorbed')
+                            and (cand_source == 'messenger_note' or cand.get('messenger_note') is True)
+                        )
+                    )
+                ):
+                    existing['messenger_note'] = True
                 if preference != 'old' and not source_trust_protected:
                     _fold_survivor_provenance(existing, cand)
+                    if exist_source == 'messenger_note' and cand_source == 'user_observation':
+                        # Higher-trust user observation corroborated a scoped messenger note:
+                        # monotonically upgrade survivor source without reopening Stage-2 on scoped rows,
+                        # while preserving live-note rendering eligibility until absorbed.
+                        existing['messenger_note'] = True
+                        existing['source'] = 'user_observation'
                     if is_private_pair:
                         from memory.long_term_sync import merge_fact_source_evidence
                         cand_proof = {
@@ -1660,6 +1689,13 @@ class FactDedupResolver:
                 if preference != 'new':
                     old = safe_importance(existing)
                     cand['importance'] = max(cur, old)
+                    if (
+                        not is_private_pair
+                        and not cand.get('absorbed')
+                        and not existing.get('absorbed')
+                        and (exist_source == 'messenger_note' or existing.get('messenger_note') is True)
+                    ):
+                        cand['messenger_note'] = True
                 if (
                     is_private_pair
                     and cand_source == 'user_observation'

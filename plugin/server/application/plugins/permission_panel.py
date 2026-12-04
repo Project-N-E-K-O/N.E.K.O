@@ -804,6 +804,12 @@ def _can_use(row: dict) -> bool:
     was seen using."""
     if row["state"] == "granted":
         return True
+    if row.get("permission") == "system.network:listen" and row["state"] == "denied":
+        # Host proxy and managed ASGI actively block denied listen grants unless master switch disables checks.
+        from plugin.core.capability_policy import checks_disabled
+
+        if not checks_disabled():
+            return False
     # ``enforced`` is the effective flag: also false while the master switch
     # has the checks off, when an undecided permission is not refused either.
     return not row["enforced"] and (

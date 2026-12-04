@@ -92,7 +92,7 @@ _REASON_MAX_CHARS = 200
 # The checklist codes a suppress names (the prompt lists them in brackets).
 ISSUE_CODES = frozenset({
     'contradiction', 'redundant', 'hollow', 'self_rule', 'unclear', 'stale',
-    'card_conflict',
+    'card_conflict', 'ingame_or_plot_detail',
     # Scoped review: the character's own words taken for a trait of the
     # group or person.
     'self_words',
@@ -102,6 +102,7 @@ ISSUE_CODES = frozenset({
 # -- fresh facts can make the same sentence true again.
 _RESTATEMENT_BLOCKING_ISSUES = frozenset({
     'hollow', 'redundant', 'self_rule', 'unclear', 'self_words',
+    'ingame_or_plot_detail',
 })
 
 
@@ -141,10 +142,10 @@ def retirement_blocks_restatement(entry) -> bool:
     """Whether a new line restating this retired entry should be retired too.
 
     Only when the entry was retired for its wording (hollow, redundant, the
-    AI's giving in written as a rule, unclear subject), folded into a merge, or
-    was itself such a restatement. A line retired as stale, contradicted or
-    conflicting with the card can become true again, and one with no issue
-    recorded gets the benefit of the doubt.
+    AI's giving in written as a rule, unclear subject, or in-game/plot
+    details), folded into a merge, or was itself such a restatement. A line
+    retired as stale, contradicted or conflicting with the card can become
+    true again, and one with no issue recorded gets the benefit of the doubt.
     """
     if not is_permanently_suppressed(entry):
         return False
@@ -302,17 +303,45 @@ async def arender_injected_memory(
     return InjectedMemory(pinned=pinned, persona=persona)
 
 
+def _filter_live_messenger_notes(facts: list[dict] | None) -> list[dict]:
+    """Return active, unabsorbed, non-archived messenger-note scoped facts.
+
+    Honors both ``source == 'messenger_note'`` and the preserved ``messenger_note: True``
+    origin marker so a note corroborated into ``user_observation`` keeps rendering until absorbed.
+    """
+    if not isinstance(facts, list) or not facts:
+        return []
+    out: list[dict] = []
+    for entry in facts:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get('source') != 'messenger_note' and entry.get('messenger_note') is not True:
+            continue
+        if entry.get('absorbed') is True:
+            continue
+        if entry.get('subject_archived_at'):
+            continue
+        if not str(entry.get('text') or '').strip():
+            continue
+        out.append(entry)
+    return out
+
+
 async def arender_scoped_injected_memory(
     persona_manager, reflection_engine, name: str, subjects,
     *, participant_groups=None, annotator: RenderAnnotator | None = None,
+    fact_store=None, preloaded_scoped_notes: list[dict] | None = None,
 ) -> str:
-    """The persona + reflection block ``/scoped_context`` injects for
-    ``subjects``.
+    """The persona + reflection (+ live messenger notes) block ``/scoped_context``
+    injects for ``subjects``.
 
     The single definition the route and the scoped review both call, the
     scoped twin of ``arender_injected_memory``: same suppression refresh, same
     reflection selection (only these subjects, never private rows), same
-    render.
+    render. When ``fact_store`` (or ``preloaded_scoped_notes``) is supplied,
+    unabsorbed ``messenger_note`` facts for ``subjects`` are rendered inside
+    the same ``SCOPED_RENDER_TOTAL_MAX_TOKENS`` gate (up to
+    ``SCOPED_NOTES_RENDER_MAX_TOKENS`` per slot) with zero LLM calls.
     """
     try:
         await reflection_engine.aupdate_suppressions(name)
@@ -324,7 +353,19 @@ async def arender_scoped_injected_memory(
     confirmed = await reflection_engine.aget_confirmed_reflections(
         name, subjects=subjects, include_legacy_private=False,
     )
-    extra = {'annotator': annotator} if annotator is not None else {}
+    scoped_notes: list[dict] | None = None
+    if preloaded_scoped_notes is not None:
+        scoped_notes = _filter_live_messenger_notes(preloaded_scoped_notes)
+    elif fact_store is not None:
+        try:
+            all_facts = await fact_store.aload_facts(name)
+            scoped_notes = _filter_live_messenger_notes(all_facts)
+        except Exception as e:  # noqa: BLE001 - degrade gracefully if fact_store unreadable
+            logger.warning(f"[scoped] 读取实时 messenger_note 失败（降级跳过）: {e}")
+            scoped_notes = []
+    extra: dict = {'annotator': annotator} if annotator is not None else {}
+    if scoped_notes:
+        extra['scoped_notes'] = scoped_notes
     return await persona_manager.arender_persona_markdown(
         name, pending, confirmed,
         subjects=subjects,

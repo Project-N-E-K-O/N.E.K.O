@@ -127,7 +127,8 @@
             "message": "Parece que você está focado no trabalho. Posso desligar a fonte de compartilhamento de tela do bate-papo proativo, assim não atrapalho nem pareço estar espiando. Desligar?",
             "accept": "Sim, desliga o compartilhamento de tela",
             "decline": "Não, deixa ligado"
-        }
+        },
+        "never": "Não me lembre"
     },
     "characterProfile": {
         "gender": "Gênero",
@@ -1595,6 +1596,8 @@
             "requesty": "Requesty (roteador de modelos)",
             "opper": "Opper (gateway de IA na UE)",
             "atlascloud": "Atlas Cloud (agregador de modelo)",
+            "standardcompute": "Standard Compute (roteador de modelos)",
+            "cheaperinference": "Cheaper Inference (gateway de modelos)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (auto-hospedado)"
         },
@@ -1671,6 +1674,8 @@
             "requesty": "Requesty",
             "opper": "Opper",
             "atlascloud": "Atlas Cloud",
+            "standardcompute": "Standard Compute",
+            "cheaperinference": "Cheaper Inference",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "A versão gratuita não requer chave API",
@@ -4445,11 +4450,14 @@
             "autoCatTooltip": "Vira um gatinho automaticamente após um tempo de inatividade",
             "gravityCat": "Gato gravitacional",
             "gravityCatTooltip": "Usa o modo de gravidade do Playground ao entrar no modo gatinho",
+            "yarnMass": "Peso do novelo",
             "catAudio": "Sons de gato",
             "catAudioTooltip": "Reproduz efeitos sonoros de gato no modo gatinho",
             "proactiveChat": "Bate-papo proativo",
             "proactiveVision": "Modo Privacidade",
             "proactiveVisionTooltip": "Desativado: Neko ajusta seu nível de atividade e modo de conversa conforme o título da janela ativa. Com o Chat Proativo e a opção Compartilhamento de tela ativados, ela também olha sua tela ao iniciar uma conversa e durante chamadas de voz.\nAtivado: Neko não pode olhar sua tela por conta própria nem saber o que você está fazendo. Você ainda pode enviar capturas de tela ou compartilhar a tela manualmente.",
+            "activityContextPrompt": "Sugestões de compartilhamento de tela",
+            "activityContextPromptTooltip": "Perguntar se deseja alterar o compartilhamento de tela ao começar a trabalhar ou relaxar. Desativar mantém as configurações de tela e conversa proativa.",
             "proactiveVisionChat": "Compartilhamento de tela",
             "proactiveVisionChatTooltip": "Quando ativado, Neko olha sua tela ao iniciar uma conversa e durante chamadas de voz. Requer Chat Proativo ativado e Modo Privacidade desativado.",
             "proactiveNewsChat": "Site de notícias",

@@ -54,8 +54,8 @@
 ```
 
 - `kind`：`video`、`game`、`media`、`activity` 四种可以由对话产生；`theater`、`visit` 只由各自的通道写。
-- `source`：`recent_compress`（近期压缩）、`game_archive`、`theater`、`visit`、`watch_together`。
-- `upsert_key`：结构化通道的键，同一个键写多少次都是同一张卡。对话产生的卡片没有键。
+- `source`：`recent_compress`（近期压缩）、`game_archive`、`theater`、`visit`、`watch_together`、`legacy_cleanup`（离线存量游戏记忆归并）。
+- `upsert_key`：结构化通道或存量清理的键，同一个键写多少次都是同一张卡。对话产生的卡片没有键；存量清理卡片固定以 `legacy:` 为前缀（例如 `legacy:<normalized_title>`）。
 - `text`：召回检索、算向量、展示都用它。由代码拼：标题、括号里的进度、冒号、再依次是 `summary`、`notes`、`outcome`、`user_reaction`，每段补上句号。代码只加标点，不加任何语言的字；「这是一条共同经历、是哪一类」由召回渲染时的标签说明（`[共同经历/剧或视频]`，8 种语言）。
 - `event_start_at` / `event_end_at`：事件时间，见 3.3。
 - `applied_spans`：已经处理过的压缩片段指纹，最多 64 个，用来防重放。
@@ -166,6 +166,13 @@
 
 一起看的写卡是无条件的：只要这次观看真的播放过就写，不看游戏记忆开关（那个开关只管内置小游戏的归档）。
 
+### 4.1 第五类进程内带键写入方：存量游戏过程记忆归并（`legacy_cleanup`）
+
+除了上述四条不调模型的实时结构化通道，`app/memory_server/legacy_ingame_cleanup.py` 在空闲维护阶段作为记忆服务进程内后台写入方，将升级前累积的局内游玩事实按游戏作品归并写卡后再冷存原事实，遵守两条隔离边界：
+
+- **键名与时间戳**：使用 `upsert_key = "legacy:<normalized_title>"`、`kind = "game"`、`source = "legacy_cleanup"`、`status = "completed"`，并固定置 `event_time_approximate = true`（时间窗来自源事实的最早/最晚记录时间，不改写为精确实时开播时间），可直接写入结构化 `user_reaction`。
+- **与 `recent_compress` 双向隔离**：(1) `upsert_keyed` 在 `source == "legacy_cleanup"` 时跳过按标题接管已有无主卡的逻辑，不干扰用户当前正在玩的同名进行中对话卡；(2) `active_catalog` 与 `apply_compression` 的按 `id` / 按标题查重均排除 `source == "legacy_cleanup"`，新对话聊同一游戏时照常新建独立卡片；(3) 回滚入口 `POST /internal/memory/{lanlan_name}/legacy_ingame_cleanup/restore` 会调用 `aremove(..., key_prefixes=("legacy:",))` 一并删除活跃和 `experience_cold/` 中的存量卡片。
+
 ## 5. 谁读卡片
 
 只有召回读，三处：
@@ -182,6 +189,7 @@
   - 事实带着抽取时标的时间（`event_when_raw`）。「最近在追……」这类近况才有；「最喜欢的电影是……」这种说人的事实没有，照常保留；
   - 事实正文里用书名号或引号标出了一个作品名（`《》`、`〈〉`、`「」`、`『』`、`“”`、`""`、`«»`），而且它和卡片标题整个相同（忽略标点、大小写、全半角）。「星河」不等于「《星河之旅》」，「Her」不在「The Other Side」里；没有标出作品名的事实认不准是不是同一部，保留。
   - 这是一轮里两个名额怎么分的经验规则，不是对事实的判断：事实仍在记忆里，卡片没被选中时照常出现。带时间的事实里也有说人的（「上周把《沙丘》列为最喜欢的电影」），这种也会让位；要分清得读懂句子，这里不做。
+- 会话内不重复（#4380）：卡片和事实、印象一样受 `exclude_memory_ids` 约束。文字会话客户端（`OmniOfflineClient`）把已送达模型的被动注入条目冷却 8 个已结算轮次（`TURN_CONTEXT_MEMORY_COOLDOWN_TURNS`）；`recall_memory` 实际渲染给模型的条目，只要那条工具结果消息还留在会话历史里，就不再被动注入。排除名单最多 64 个 id（`TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS`，两个常量都在 `config/turn_context_settings.py`），冷却中的条目先占名额，剩下的给 `recall_memory` 条目、新的在前；超出名额的较早召回条目不再被排除，仍可能被动注入。排除只在选拔阶段做，不改关键词池和向量池。卡片被排除时，按上一条规则会给它让位的那类近况事实也一起排除（`_shadowed_doc_ids`），不会换成同一作品的近况事实再注入一遍。模型显式调用 `recall_memory` 不受影响。
 
 向量由 `EmbeddingWarmupWorker` 在后台补，和事实一样；本机没有向量模型时只按关键词查。冷存里的卡片不参与任何召回。
 

@@ -39,10 +39,12 @@ from ._shared import (
 
 class WritePipelineMixin:
     # Source-tier whitelist. 'user_observation' = ground truth from path A user messages;
-    # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier).
-    # Legacy facts without source fall back to 'user_observation' (backward-compatible: all facts
-    # before this PR came from user messages).
-    _SOURCE_VALUES = frozenset({'user_observation', 'ai_disclosure'})
+    # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier);
+    # 'messenger_note' = scoped real-time notes filed by external messenger channels
+    # (caller-authorized only; untrusted LLM extraction output may only claim _MODEL_SOURCE_VALUES,
+    # and 'messenger_note' is never allowed on legacy_private rows).
+    _MODEL_SOURCE_VALUES = frozenset({'user_observation', 'ai_disclosure'})
+    _SOURCE_VALUES = _MODEL_SOURCE_VALUES | frozenset({'messenger_note'})
 
     _SOURCE_DEFAULT = 'user_observation'
 
@@ -92,6 +94,7 @@ class WritePipelineMixin:
         source_accepted: list[dict] | None = None,
         extraction_path: str | None = None,
         progress_pass: str | None = None,
+        allow_messenger_note: bool = False,
     ) -> list[dict]:
         # Collect near-duplicate pairs under lock, submit only afterward: submission needs
         # FactDedupResolver's per-character lock, while aresolve reverses the order,
@@ -114,7 +117,7 @@ class WritePipelineMixin:
         if memory_subject is None and (retirements or source_messages):
             extracted = [{**candidate,
                 'entity': candidate.get('entity') if candidate.get('entity') in ('master', 'neko', 'relationship') else 'master',
-                'source': candidate.get('source') if isinstance(candidate.get('source'), str) and candidate.get('source') in self._SOURCE_VALUES else default_source}
+                'source': candidate.get('source') if isinstance(candidate.get('source'), str) and candidate.get('source') in self._MODEL_SOURCE_VALUES else default_source}
                 if isinstance(candidate, dict) else candidate for candidate in extracted]
         # The held-back proof and queue id are this device's own records. A model
         # output carrying the same keys must not pass for one: drop them first.
@@ -210,6 +213,7 @@ class WritePipelineMixin:
                         if extraction_path is not None else {}
                     ),
                     **({'held_back_out': held_back} if review_queue is not None else {}),
+                    **({'allow_messenger_note': True} if allow_messenger_note else {}),
                 )
                 progressed = source_messages
                 if review_queue is not None:
@@ -303,6 +307,7 @@ class WritePipelineMixin:
         extracted: list[dict],
         *,
         subject: MemorySubject | dict,
+        allow_messenger_note: bool = True,
     ) -> list[dict]:
         """Persist already extracted facts for an explicitly scoped adapter request."""
         memory_subject = coerce_subject(subject)
@@ -320,6 +325,7 @@ class WritePipelineMixin:
             extracted,
             subject=memory_subject,
             expected_subject_generation=expected_subject_generation,
+            allow_messenger_note=allow_messenger_note,
         )
 
     async def _apersist_new_facts_locked(
@@ -338,6 +344,7 @@ class WritePipelineMixin:
         source_accepted: list[dict] | None = None,
         extraction_path: str | None = None,
         held_back_out: list | None = None,
+        allow_messenger_note: bool = False,
     ) -> list[dict]:
         """Dedup (SHA-256 + FTS5) + persist. importance < 5 facts are KEPT
         (RFC §3.1.3)—downstream `get_unabsorbed_facts(min_importance=5)`
@@ -386,6 +393,13 @@ class WritePipelineMixin:
         if default_source not in self._SOURCE_VALUES:
             default_source = self._SOURCE_DEFAULT
         memory_subject = coerce_subject(subject)
+        # Only caller-authorized scoped paths (apersist_scoped_facts / default_source='messenger_note')
+        # may admit 'messenger_note'; untrusted LLM extraction items are restricted to _MODEL_SOURCE_VALUES.
+        allowed_item_sources = (
+            self._SOURCE_VALUES
+            if (allow_messenger_note or default_source == 'messenger_note') and memory_subject is not None
+            else self._MODEL_SOURCE_VALUES
+        )
 
         from memory.long_term_sync import retirement_evidence, fact_source_evidence, FactEvidenceUnavailable, STORED_PROOF
         from memory.retirement_review_queue import RETRY_LATER
@@ -452,7 +466,18 @@ class WritePipelineMixin:
             extracted = accepted
             effect_keys = accepted_effects
         if source_accepted is not None:
-            source_accepted.extend(candidate for candidate in extracted if isinstance(candidate, dict))
+            for candidate in extracted:
+                if not isinstance(candidate, dict):
+                    continue
+                raw_cand_source = candidate.get('source')
+                cand_source = (
+                    raw_cand_source
+                    if isinstance(raw_cand_source, str) and raw_cand_source in allowed_item_sources
+                    else default_source
+                )
+                if cand_source == 'messenger_note' and memory_subject is None:
+                    continue
+                source_accepted.append(candidate)
 
         new_facts: list[dict] = []
         # Stage-2 candidates (new fact, existing fact, text overlap). Only collect into caller's
@@ -462,6 +487,7 @@ class WritePipelineMixin:
         # referencing facts not yet in facts.json would hold dangling references.
         near_dup_pairs: list[tuple[dict, dict, float]] = []
         upgraded_count = 0
+        preserved_note_count = 0
         provenance_updated_count = 0
         # (entry, original source, original signal_processed): restore in-place upgrades on persistence/index
         # failure, otherwise retries hit guard and skip saving.
@@ -642,31 +668,31 @@ class WritePipelineMixin:
             nonlocal archived_by_id
             if archived_by_id is None:
                 def _read() -> dict:
+                    from memory.archive_shards import (
+                        fact_archive_file_paths,
+                        read_fact_archive_sync,
+                    )
+
                     path = self._facts_archive_path(lanlan_name)
-                    if os.path.exists(path):
+                    char_dir = self._character_dir(lanlan_name)
+                    if fact_archive_file_paths(char_dir, legacy_path=path):
                         try:
                             cold = self._cold_identities(lanlan_name)
                         except cold_store.ColdStoreUnreadable:
                             cold = set()
-                        try:
-                            with open(path, encoding='utf-8') as fh:
-                                data = json.load(fh)
-                            if isinstance(data, list):
-                                # A copy also held cold is cold: it never
-                                # blocks a new statement of the same fact.
-                                return {
-                                    r.get('id'): r for r in data
-                                    if isinstance(r, dict)
-                                    and _fact_scoped_identity(r) not in cold
-                                }
-                        except (
-                            json.JSONDecodeError,
-                            UnicodeDecodeError,
-                            OSError,
-                        ):
-                            # Corrupt archives degrade to active-only data (matching
-                            # load_facts_full), never blocking this write.
-                            pass
+                        data = read_fact_archive_sync(
+                            char_dir,
+                            strict=False,
+                            identity_fn=_fact_scoped_identity,
+                            legacy_path=path,
+                        )
+                        # A copy also held cold is cold: it never
+                        # blocks a new statement of the same fact.
+                        return {
+                            r.get('id'): r for r in data
+                            if isinstance(r, dict)
+                            and _fact_scoped_identity(r) not in cold
+                        }
                     return {}
                 archived_by_id = await _facts_facade.asyncio.to_thread(_read)
             return archived_by_id
@@ -736,14 +762,17 @@ class WritePipelineMixin:
                         )
                         entity = 'master'
 
-                # Source resolution: explicit LLM source first + whitelist + default fallback.
+                # Source resolution: explicit item source within allowed_item_sources + default fallback.
                 raw_source = fact.get('source')
                 # Type first: a list/dict source is unhashable and would abort the
                 # whole batch; it falls back to the default like any other junk.
-                if isinstance(raw_source, str) and raw_source in self._SOURCE_VALUES:
+                if isinstance(raw_source, str) and raw_source in allowed_item_sources:
                     source = raw_source
                 else:
                     source = default_source
+                # Fail-closed: messenger_note is strictly scoped and must never enter legacy_private.
+                if source == 'messenger_note' and memory_subject is None:
+                    continue
 
                 # Stage 1: SHA-256 exact dedup（+ source monotonic upgrade）。
                 # Daily import uses event_date + text as exact key: same-day retries remain idempotent,
@@ -763,39 +792,70 @@ class WritePipelineMixin:
                 if memory_subject is not None:
                     hash_input = f"{memory_subject.key}\n{memory_subject.scope}\n{hash_input}"
                 content_hash = hashlib.sha256(hash_input.encode()).hexdigest()[:16]
+                upgrade_extra_keys = (
+                    self._SIGNAL_RESET_PENDING,
+                    'external_import',
+                    'tags',
+                    'event_start_at',
+                    'importance',
+                    'messenger_note',
+                )
+
+                def _snapshot_upgrade_extra(entry: dict) -> dict:
+                    return {
+                        k: (
+                            list(entry[k]) if isinstance(entry[k], list)
+                            else dict(entry[k]) if isinstance(entry[k], dict)
+                            else entry[k]
+                        )
+                        for k in upgrade_extra_keys
+                        if k in entry
+                    }
+
+                def _preserve_messenger_note_origin(survivor: dict | None) -> None:
+                    nonlocal preserved_note_count
+                    if (
+                        survivor is None
+                        or source != 'messenger_note'
+                        or survivor.get('source') == 'messenger_note'
+                        or survivor.get('messenger_note') is True
+                        or survivor.get('absorbed') is True
+                        or survivor.get('subject_archived_at')
+                    ):
+                        return
+                    survivor_id = _readable_fact_id(survivor)
+                    if survivor_id is None or survivor_id not in facts_by_id:
+                        return
+                    upgraded_snapshots.append((
+                        survivor,
+                        survivor.get('source', self._SOURCE_DEFAULT),
+                        survivor.get('signal_processed'),
+                        _snapshot_upgrade_extra(survivor),
+                    ))
+                    survivor['messenger_note'] = True
+                    preserved_note_count += 1
+
                 if content_hash in existing_hashes:
                     existing = hash_to_existing.get(content_hash)
                     _reconcile_existing_provenance(existing, dedup_stage='exact')
                     if (
                         existing is not None
-                        and existing.get('source', self._SOURCE_DEFAULT) == 'ai_disclosure'
+                        and existing.get('source', self._SOURCE_DEFAULT) in ('ai_disclosure', 'messenger_note')
                         and source == 'user_observation'
                     ):
                         # Path A user messages confirm ai_disclosure facts previously written by path B:
                         # upgrade source and reenter Stage-2 evidence loop (when importance >= 5).
                         # Scoped facts and weak clues (importance < 5) stay signal_processed=True.
-                        extra_keys = (
-                            self._SIGNAL_RESET_PENDING,
-                            'external_import',
-                            'tags',
-                            'event_start_at',
-                            'importance',
-                        )
-                        extra_snapshot = {
-                            k: (
-                                list(existing[k]) if isinstance(existing[k], list)
-                                else dict(existing[k]) if isinstance(existing[k], dict)
-                                else existing[k]
-                            )
-                            for k in extra_keys
-                            if k in existing
-                        }
+                        extra_snapshot = _snapshot_upgrade_extra(existing)
+                        prev_source = existing.get('source', self._SOURCE_DEFAULT)
                         upgraded_snapshots.append((
                             existing,
-                            existing.get('source', self._SOURCE_DEFAULT),
+                            prev_source,
                             existing.get('signal_processed'),
                             extra_snapshot,
                         ))
+                        if prev_source == 'messenger_note':
+                            existing['messenger_note'] = True
                         existing['source'] = 'user_observation'
                         if memory_subject is None:
                             existing['importance'] = max(
@@ -823,6 +883,8 @@ class WritePipelineMixin:
                         if existing.get('signal_processed') is False:
                             existing[self._SIGNAL_RESET_PENDING] = True
                         upgraded_count += 1
+                    else:
+                        _preserve_messenger_note_origin(existing)
                     continue
 
                 # Stage 2: FTS5 near-duplicate retrieval (lightweight, no LLM).
@@ -952,6 +1014,7 @@ class WritePipelineMixin:
                             _reconcile_existing_provenance(
                                 duplicate_hit, dedup_stage='semantic',
                             )
+                            _preserve_messenger_note_origin(duplicate_hit)
                         continue
 
                 if memory_subject is None and self._dedup_resolver is not None:
@@ -1055,6 +1118,8 @@ class WritePipelineMixin:
                 fact_entry.update(source_provenance.get(id(fact), {}))
                 if memory_subject is not None:
                     fact_entry.update(memory_subject.as_entry_fields())
+                if source == 'messenger_note':
+                    fact_entry['messenger_note'] = True
                 if request_provenance and source == 'user_observation':
                     # Whitelisted, request-derived fields only. Model-produced
                     # lookalike keys never enter request_provenance.
@@ -1117,7 +1182,7 @@ class WritePipelineMixin:
             # upgrade persistence, B after A hits hash but
             # differing sources lose in-place modifications, and next startup's facts.json reload
             # wipes the upgrade.
-            if new_facts or upgraded_count or provenance_updated_count:
+            if new_facts or upgraded_count or preserved_note_count or provenance_updated_count:
                 save_task = _facts_facade.asyncio.create_task(self.asave_facts(lanlan_name))
                 try:
                     await _facts_facade.asyncio.shield(save_task)
@@ -1238,29 +1303,19 @@ class WritePipelineMixin:
                 # that durable marker prevents retries after repair/restart, leaving those rows unable
                 # to block duplicates, contrary to this method's docstring promise.
                 def _read_archive() -> list[tuple[object, str]] | None:
+                    from memory.archive_shards import read_fact_archive_sync
+
                     path = self._facts_archive_path(lanlan_name)
-                    if not os.path.exists(path):
-                        return []
+                    char_dir = self._character_dir(lanlan_name)
                     try:
-                        with open(path, encoding='utf-8') as fh:
-                            data = json.load(fh)
-                    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+                        data = read_fact_archive_sync(
+                            char_dir,
+                            strict=True,
+                            identity_fn=_fact_scoped_identity,
+                            legacy_path=path,
+                        )
+                    except RuntimeError:
                         return None
-                    if not isinstance(data, list):
-                        return None
-                    # Index all archive rows, including arbitration losers.
-                    #
-                    # Previously excluded them because Stage-2 skips losers and they consume window space;
-                    # but `arestore_arbitrated_fact` can restore losers to active,
-                    # requiring index repair on resurrection. Every repair step
-                    # (index_fact / invalidate backfill marker) swallows its own exceptions,
-                    # making success indistinguishable from failure; four consecutive review rounds found
-                    # more invisible failures along this chain.
-                    #
-                    # This exclusion was a tiny candidate-window optimization, introducing an entire
-                    # class of silent failures. Retain rows: Stage-2 skips them before consuming candidate
-                    # budget, with one expansion to 200 if first window fills;
-                    # resurrection then needs no work because rows are already indexed.
                     return [
                         (fid, str(r.get('text') or ''))
                         for r in data
