@@ -840,7 +840,9 @@ class ExternalChannelAdapter:
                         f"SELECT id, payload_json FROM approval_requests WHERE id IN ({q_placeholders})",
                         tuple(unique_qids),
                     ).fetchall()
-                except sqlite3.OperationalError:
+                except sqlite3.OperationalError as exc:
+                    if "no such table" not in str(exc).lower():
+                        raise
                     appr_rows = []
                 qid_to_origins: dict[str, list[str]] = {}
                 for ar in appr_rows:
@@ -4307,9 +4309,22 @@ class ExternalChannelAdapter:
         except (TypeError, ValueError):
             pass
 
+        def _release_unconfirmed_notices(*, schedule_retry: bool = False) -> list[int]:
+            released_ids = list(turn_state.get("system_notice_ids") or ())
+            if not released_ids:
+                return []
+            turn_state["system_notice_ids"] = []
+            with self._scheduled_ids_lock:
+                for nid in released_ids:
+                    self._scheduled_msg_ids.discard(nid)
+            if schedule_retry and not self._closed:
+                self._schedule_pending_retry()
+            return released_ids
+
         try:
             result = await self._channels.run_dialogue_turn(**turn_call_kwargs)
         except BaseException:
+            _release_unconfirmed_notices(schedule_retry=True)
             if self._governance is not None:
                 cancel_tokens = int(turn_usage.get("tokens_used") or 0)
                 cancel_dur = float(turn_usage.get("duration_seconds") or 0.0)
@@ -4370,10 +4385,7 @@ class ExternalChannelAdapter:
             if settle_task is not None:
                 await asyncio.shield(settle_task)
         if not result.ok:
-            released_notice_ids = list(turn_state.get("system_notice_ids") or ())
-            with self._scheduled_ids_lock:
-                for nid in released_notice_ids:
-                    self._scheduled_msg_ids.discard(nid)
+            released_notice_ids = _release_unconfirmed_notices()
             logger.warning(
                 "[Messenger] dialogue turn did not succeed for %s (reason=%s, retried=%s)",
                 channel_slug,

@@ -443,6 +443,9 @@ def _build_probe_payload(
     text_already_token_fitted = False
 
     if artifact.mime in _TEXT_MIMES:
+        # Align start offset onto a UTF-8 codepoint boundary so mid-character offsets never emit U+FFFD.
+        while 0 < safe_offset < len(data) and (data[safe_offset] & 0xC0) == 0x80:
+            safe_offset -= 1
         total_lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
         structure = {"kind": "text", "total_lines": total_lines, "total_bytes": len(data)}
         # Fit a contiguous source prefix to BOTH safe_max bytes and max_tokens so returned_bytes

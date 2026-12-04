@@ -5618,8 +5618,9 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         assert _count_tok(zip_probe_json) <= int(np_settings.SHARED_ARTIFACT_PROBE_MAX_TOKENS)
         assert zip_probe["structure"]["entries_truncated"] is True
         assert zip_probe["has_more"] is True
+        emoji_bytes = ("😃" * 3000).encode("utf-8")
         emoji_art = await host.shared_artifacts.ingest_bytes(
-            ("😃" * 3000).encode("utf-8"),
+            emoji_bytes,
             filename="emoji_pages.txt",
             source_channel_slug=grp2_slug,
         )
@@ -5627,13 +5628,27 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         assert emoji_p1["ok"] is True and emoji_p1["has_more"] is True
         assert emoji_p1["returned_bytes"] > 0 and emoji_p1["returned_bytes"] % 4 == 0
         assert "\ufffd" not in emoji_p1["preview"]
+        assert emoji_p1["preview"].encode("utf-8") == emoji_bytes[
+            emoji_p1["offset"] : emoji_p1["offset"] + emoji_p1["returned_bytes"]
+        ]
         assert _count_tok(json.dumps(emoji_p1, ensure_ascii=False)) <= int(np_settings.SHARED_ARTIFACT_PROBE_MAX_TOKENS)
         emoji_p2 = await host.shared_artifacts.probe(
             emoji_art.id, grp2_slug, offset=emoji_p1["returned_bytes"], max_bytes=8192
         )
         assert emoji_p2["ok"] is True and emoji_p2["returned_bytes"] > 0 and emoji_p2["returned_bytes"] % 4 == 0
         assert "\ufffd" not in emoji_p2["preview"]
-        assert emoji_p2["preview"].startswith("😃")
+        assert emoji_p2["preview"].encode("utf-8") == emoji_bytes[
+            emoji_p2["offset"] : emoji_p2["offset"] + emoji_p2["returned_bytes"]
+        ]
+        # CR PRRT_kwDOPD8VW86_toUb: Misaligned mid-character start offset snaps to UTF-8 boundary cleanly.
+        mid_art = await host.shared_artifacts.ingest_bytes(
+            "A😃B".encode("utf-8"),
+            filename="mid_utf8.txt",
+            source_channel_slug=grp2_slug,
+        )
+        mid_probe = await host.shared_artifacts.probe(mid_art.id, grp2_slug, offset=2, max_bytes=64)
+        assert mid_probe["ok"] is True and mid_probe["offset"] == 1
+        assert mid_probe["preview"] == "😃B" and "\ufffd" not in mid_probe["preview"]
 
         # (u) CodeRabbit Minor PRRT_kwDOPD8VW86_sVbo:
         # Merging a second waiting message into an existing pending dialogue_turn card updates args_summary.
@@ -5891,16 +5906,30 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                         platform="qq",
                         chat_type="group",
                         proposed_usage={"tokens": 1.0},
+                        reference_id="comp_recheck_res_1",
                     )
             finally:
                 host.ledger.run = orig_lr_race  # type: ignore[method-assign]
-            # Grant MUST be restored back to effect_kind='action' so it remains consumable after failure.
+            # Grant MUST be restored back to effect_kind='action', reservation deleted, and flushed usage retained.
             eff_st = await host.ledger.run(
                 lambda conn: conn.execute(
                     "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (comp_q["id"],)
                 ).fetchone()
             )
             assert eff_st is not None and str(eff_st["effect_kind"]) == "action"
+            res_del_row = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM budget_usage_ledger WHERE reference_id = 'comp_recheck_res_1'"
+                ).fetchone()
+            )
+            assert res_del_row is not None and int(res_del_row["cnt"]) == 0
+            flush_kept_row = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "
+                    "WHERE reference_id = 'recheck_fail_flush'"
+                ).fetchone()
+            )
+            assert flush_kept_row is not None and float(flush_kept_row["s"]) == pytest.approx(2.0)
             # Now fail all compensation attempts on post-flush budget_exceeded: MUST raise OperationalError.
             orig_sleep = asyncio.sleep
             comp_inject_once = [True]

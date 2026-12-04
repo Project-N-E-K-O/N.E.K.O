@@ -2931,6 +2931,7 @@ class GovernanceEngine:
                         approval_id=appr_id,
                         channel_slug=clean_slug,
                         reason=reason,
+                        raise_on_failure=True,
                     )
 
             for _ in range(3):
@@ -2976,6 +2977,7 @@ class GovernanceEngine:
         approval_id: str = "",
         channel_slug: str = "",
         reason: str = "pre_execution_retry",
+        raise_on_failure: bool = False,
     ) -> None:
         """Restore consumed ``dialogue_turn`` message IDs back into ``owner_effects`` before retry."""
         if effect_row_id <= 0:
@@ -3055,6 +3057,8 @@ class GovernanceEngine:
                         "[Governance] failed to restore consumed dialogue messages %s after retries",
                         approval_id,
                     )
+                    if raise_on_failure:
+                        raise
                     return
                 await asyncio.sleep(0.05 * (2 ** attempt))
 
