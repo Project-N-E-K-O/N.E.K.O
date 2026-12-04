@@ -353,6 +353,27 @@ def _write_blob_atomic(artifacts_dir: Path, relpath: str, data: bytes, expected_
         raise
 
 
+def _snap_utf8_prefix(buf: bytes, n: int) -> bytes:
+    """Return ``buf[:n]`` trimmed to the last complete UTF-8 codepoint boundary."""
+    if n <= 0:
+        return b""
+    chunk = buf[:n]
+    trim = 0
+    while trim < 3 and trim < len(chunk) and (chunk[len(chunk) - 1 - trim] & 0xC0) == 0x80:
+        trim += 1
+    if trim < len(chunk):
+        lead = chunk[len(chunk) - 1 - trim]
+        expected_len = (
+            4 if (lead & 0xF8) == 0xF0
+            else 3 if (lead & 0xF0) == 0xE0
+            else 2 if (lead & 0xE0) == 0xC0
+            else 1
+        )
+        if trim + 1 < expected_len:
+            return chunk[: len(chunk) - 1 - trim]
+    return chunk
+
+
 def _fit_utf8_prefix_to_tokens(
     data: bytes,
     start: int,
@@ -372,21 +393,7 @@ def _fit_utf8_prefix_to_tokens(
         chunk = data[start : start + n]
         if start + n >= len(data):
             return chunk
-        # Back up over at most 3 trailing bytes if the slice cut a multibyte UTF-8 sequence.
-        trim = 0
-        while trim < 3 and trim < len(chunk) and (chunk[len(chunk) - 1 - trim] & 0xC0) == 0x80:
-            trim += 1
-        if trim < len(chunk):
-            lead = chunk[len(chunk) - 1 - trim]
-            expected_len = (
-                4 if (lead & 0xF8) == 0xF0
-                else 3 if (lead & 0xF0) == 0xE0
-                else 2 if (lead & 0xE0) == 0xC0
-                else 1
-            )
-            if trim + 1 < expected_len:
-                return chunk[: len(chunk) - 1 - trim]
-        return chunk
+        return _snap_utf8_prefix(chunk, len(chunk))
 
     snapped_full = _snap_utf8(len(full_slice))
     if count_tokens_fn(snapped_full.decode("utf-8", errors="replace")) <= max_tokens:
@@ -595,28 +602,21 @@ def _build_probe_payload(
             # Re-fit exact UTF-8 byte prefix so returned_bytes and has_more stay contiguous.
             orig_chunk = data[safe_offset : safe_offset + returned_bytes]
             lo_b, hi_b = 0, len(orig_chunk)
-            best_b = 0
+            best_chunk = b""
             while lo_b <= hi_b:
                 mid_b = (lo_b + hi_b) // 2
-                # Snap to UTF-8 codepoint boundary so partial multibyte sequences are never emitted.
-                cut = mid_b
-                while cut > 0 and (orig_chunk[cut - 1] & 0xC0) == 0x80:
-                    cut -= 1
-                if cut > 0 and cut == mid_b and mid_b < len(orig_chunk) and (orig_chunk[mid_b] & 0xC0) == 0x80:
-                    cut -= 1
-                    while cut > 0 and (orig_chunk[cut] & 0xC0) == 0x80:
-                        cut -= 1
-                result["preview"] = orig_chunk[:cut].decode("utf-8", errors="replace")
-                result["returned_bytes"] = cut
-                result["has_more"] = (safe_offset + cut) < len(data)
+                cand = _snap_utf8_prefix(orig_chunk, mid_b)
+                result["preview"] = cand.decode("utf-8", errors="replace")
+                result["returned_bytes"] = len(cand)
+                result["has_more"] = (safe_offset + len(cand)) < len(data)
                 if _serialized_tokens(result) <= max_tokens:
-                    best_b = cut
+                    best_chunk = cand
                     lo_b = mid_b + 1
                 else:
                     hi_b = mid_b - 1
-            result["preview"] = orig_chunk[:best_b].decode("utf-8", errors="replace")
-            result["returned_bytes"] = best_b
-            result["has_more"] = (safe_offset + best_b) < len(data)
+            result["preview"] = best_chunk.decode("utf-8", errors="replace")
+            result["returned_bytes"] = len(best_chunk)
+            result["has_more"] = (safe_offset + len(best_chunk)) < len(data)
         else:
             orig_preview = str(result["preview"])
             lo_c, hi_c = 0, len(orig_preview)

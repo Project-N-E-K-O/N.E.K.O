@@ -2938,22 +2938,27 @@ class GovernanceEngine:
                     break
                 try:
                     await self.flush_pending_budget_settlements(raise_on_error=True)
-                except BaseException:
-                    await asyncio.shield(self._track_bg_task(_undo_dialogue_admission("flush_failed_during_consume")))
-                    raise
-                recheck_usage = {dim: 0.0 for dim in usage_check} if reserved_ids else usage_check
-                post_hit = await self._ledger.run(
-                    lambda conn: self._check_budgets_conn(
-                        conn,
-                        channel_slug=clean_slug,
-                        platform=platform,
-                        chat_type=chat_type,
-                        actor_key=actor_key,
-                        extra_actor_keys=extra_actor_keys,
-                        proposed_usage=recheck_usage,
-                        now=self._clock(),
+                    recheck_usage = {dim: 0.0 for dim in usage_check} if reserved_ids else usage_check
+                    post_hit = await self._ledger.run(
+                        lambda conn: self._check_budgets_conn(
+                            conn,
+                            channel_slug=clean_slug,
+                            platform=platform,
+                            chat_type=chat_type,
+                            actor_key=actor_key,
+                            extra_actor_keys=extra_actor_keys,
+                            proposed_usage=recheck_usage,
+                            now=self._clock(),
+                        )
                     )
-                )
+                except BaseException:
+                    try:
+                        await asyncio.shield(
+                            self._track_bg_task(_undo_dialogue_admission("recheck_failed_during_consume"))
+                        )
+                    except BaseException:  # noqa: BLE001 - preserve original error/cancellation
+                        pass
+                    raise
                 if post_hit is not None:
                     await asyncio.shield(self._track_bg_task(_undo_dialogue_admission("budget_exceeded_post_flush")))
                     return None, 0, post_hit, ()
@@ -3266,37 +3271,55 @@ class GovernanceEngine:
                         ),
                     )
 
+                last_comp_exc: sqlite3.OperationalError | None = None
                 for attempt in range(5):
                     try:
                         await self._ledger.run(_comp_work)
                         return
-                    except sqlite3.OperationalError:
+                    except sqlite3.OperationalError as exc:
+                        last_comp_exc = exc
                         if attempt >= 4:
-                            return
+                            logger.warning(
+                                "[Governance] failed to compensate action consume %s "
+                                "(effect_row_id=%d, reserved_ids=%s) after retries",
+                                approval_id,
+                                effect_row_id,
+                                ids,
+                            )
+                            raise
                         await asyncio.sleep(0.05 * (2 ** attempt))
+                if last_comp_exc is not None:
+                    raise last_comp_exc
 
             for _ in range(3):
                 if not self._pending_settlements_present():
                     break
                 try:
                     await self.flush_pending_budget_settlements(raise_on_error=True)
-                except BaseException:
-                    await asyncio.shield(self._track_bg_task(_undo_action_admission("flush_failed_during_consume")))
-                    raise
-                recheck_usage = {dim: 0.0 for dim in usage_check} if reserved_ids else usage_check
-                post_hit = await self._ledger.run(
-                    lambda conn: self._check_budgets_conn(
-                        conn,
-                        channel_slug=clean_slug,
-                        platform=platform,
-                        chat_type=chat_type,
-                        actor_key=actor_key,
-                        extra_actor_keys=extra_actor_keys,
-                        proposed_usage=recheck_usage,
-                        now=self._clock(),
+                    recheck_usage = {dim: 0.0 for dim in usage_check} if reserved_ids else usage_check
+                    post_hit = await self._ledger.run(
+                        lambda conn: self._check_budgets_conn(
+                            conn,
+                            channel_slug=clean_slug,
+                            platform=platform,
+                            chat_type=chat_type,
+                            actor_key=actor_key,
+                            extra_actor_keys=extra_actor_keys,
+                            proposed_usage=recheck_usage,
+                            now=self._clock(),
+                        )
                     )
-                )
+                except BaseException:
+                    try:
+                        await asyncio.shield(
+                            self._track_bg_task(_undo_action_admission("recheck_failed_during_consume"))
+                        )
+                    except BaseException:  # noqa: BLE001 - preserve original error/cancellation
+                        pass
+                    raise
                 if post_hit is not None:
+                    # Propagate compensation failure so uncompensated grant/reservation loss is never
+                    # disguised as a normal budget_exceeded rejection.
                     await asyncio.shield(self._track_bg_task(_undo_action_admission("budget_exceeded_post_flush")))
                     approval_id = None
                     budget_hit = post_hit

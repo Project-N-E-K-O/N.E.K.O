@@ -2112,6 +2112,19 @@ class ExternalChannelAdapter:
         first_plugin = str(sample.get("plugin_id") or "")
         first_appr = str(sample.get("approved_dialogue_card_id") or "")
         first_wake = bool(sample.get("is_system_wake"))
+        first_wake_origins = (
+            tuple(
+                sorted(
+                    {
+                        _canonical_account_id(str(a))
+                        for a in (sample.get("origin_budget_actor_keys") or ())
+                        if _canonical_account_id(str(a))
+                    }
+                )
+            )
+            if first_wake
+            else ()
+        )
         first_pf = bool(sample.get("prefilter_passed"))
         intro = CHANNEL_INCOMING_INTRO_TEMPLATE.format(
             chat_type=sample.get("chat_type", "group"),
@@ -2121,10 +2134,25 @@ class ExternalChannelAdapter:
         chunk: list[dict[str, Any]] = []
         used = 0
         for idx, item in enumerate(pending):
+            item_wake = bool(item.get("is_system_wake"))
+            item_wake_origins = (
+                tuple(
+                    sorted(
+                        {
+                            _canonical_account_id(str(a))
+                            for a in (item.get("origin_budget_actor_keys") or ())
+                            if _canonical_account_id(str(a))
+                        }
+                    )
+                )
+                if item_wake
+                else ()
+            )
             if chunk and (
                 str(item.get("plugin_id") or "") != first_plugin
                 or str(item.get("approved_dialogue_card_id") or "") != first_appr
-                or bool(item.get("is_system_wake")) != first_wake
+                or item_wake != first_wake
+                or (first_wake and item_wake_origins != first_wake_origins)
                 or bool(item.get("prefilter_passed")) != first_pf
             ):
                 return chunk, list(pending[idx:])

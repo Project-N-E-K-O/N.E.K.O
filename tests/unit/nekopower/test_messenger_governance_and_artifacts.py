@@ -5379,8 +5379,10 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                 lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 0 WHERE id = ?", (wx_wake_id,))
             )
 
-        # (r) Codex P2 PRRT_kwDOPD8VW86_sQ3W:
-        # Tool approval consumption matches origin_actor_keys so Bob cannot consume Alice's approved grant.
+        # (r) Codex P2 PRRT_kwDOPD8VW86_sQ3W + PRRT_kwDOPD8VW86_tDCZ + CR PRRT_kwDOPD8VW86_tFm-:
+        # Tool approval consumption matches origin_actor_keys so Bob cannot consume Alice's approved grant;
+        # Alice's retry actually persists her note once to the right scope; AND concurrent approval wakes
+        # for Alice & Bob are split at origin-actor boundaries even with zero actor-scoped budget rules.
         now[0] += 3700.0
         note_pol = await host.governance.upsert_policy(
             scope_kind="channel",
@@ -5389,6 +5391,14 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             mode="require_approval",
             created_by="desktop_ui",
         )
+        written_notes: list[dict[str, Any]] = []
+        orig_write_fact = bridge.write_scoped_fact
+
+        async def _spy_write_fact(lanlan: str, **kwargs: Any) -> dict[str, Any]:
+            written_notes.append({"lanlan": lanlan, **kwargs})
+            return {"status": "stored"}
+
+        bridge.write_scoped_fact = _spy_write_fact  # type: ignore[method-assign]
         try:
             from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
 
@@ -5440,17 +5450,52 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             assert b_direct is None
             b_retry = json.loads(await bob_tools["note"][1](same_note_args))
             assert b_retry["decision"] == "require_approval"
+            assert len(written_notes) == 0
             await host.governance.resolve_approval_desktop(b_retry["approval_id"], "deny", decided_by="desktop_ui")
-            # Alice's own retry still consumes her intact grant and executes cleanly.
+            # Alice's own retry consumes her intact grant and actually persists the note once to channel scope.
             a_exec = await alice_tools["note"][1](same_note_args)
-            assert "require_approval" not in a_exec and (
-                "Saved" in a_exec or "noted" in a_exec.lower() or "note" in a_exec.lower()
-            )
+            assert a_exec == "Note saved to scoped memory."
+            assert len(written_notes) == 1
+            subj = written_notes[0]["subject"]
+            assert subj.subject_kind == "group_chat" and subj.subject_id == "qq:g2" and subj.scope is None
+            # Codex P2 PRRT_kwDOPD8VW86_tDCZ:
+            # Approval wakes from different originating actors split cleanly even with zero actor budget rules.
+            wake_a = {
+                "id": 910001,
+                "event_id": "SYS910001",
+                "plugin_id": "qq-bridge",
+                "platform": "qq",
+                "chat_type": "group",
+                "is_system_wake": True,
+                "origin_budget_actor_keys": ["qq:alice"],
+                "sender_id": "",
+                "sender_name": "governance",
+                "text": "Approval QA resolved: approved.",
+            }
+            wake_b = {
+                "id": 910002,
+                "event_id": "SYS910002",
+                "plugin_id": "qq-bridge",
+                "platform": "qq",
+                "chat_type": "group",
+                "is_system_wake": True,
+                "origin_budget_actor_keys": ["qq:bob"],
+                "sender_id": "",
+                "sender_name": "governance",
+                "text": "Approval QB resolved: approved.",
+            }
+            first_chunk, overflow_chunk = host.channel_adapter._split_fitting_batch([wake_a, wake_b], max_tokens=2000)
+            assert [it["id"] for it in first_chunk] == [910001]
+            assert [it["id"] for it in overflow_chunk] == [910002]
         finally:
+            bridge.write_scoped_fact = orig_write_fact  # type: ignore[method-assign]
             await host.governance.delete_policy(note_pol["id"])
 
-        # (s) Codex P2 PRRT_kwDOPD8VW86_sQ3a:
-        # External-channel governance wrapper applies to inherited recall_memory tool (deny + count budget).
+        # (s) Codex P2 PRRT_kwDOPD8VW86_sQ3a + CR PRRT_kwDOPD8VW86_tFnI:
+        # Verify real ChannelService._execute_locked_turn() tool assembly wraps inherited recall_memory
+        # before registering into gateway.issue_custom(), enforcing both deny policy and count=0 budget.
+        from types import SimpleNamespace
+
         recall_pol = await host.governance.upsert_policy(
             scope_kind="channel",
             scope_value=grp2_slug,
@@ -5458,21 +5503,47 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             mode="deny",
             created_by="desktop_ui",
         )
-        captured_wrappers: list[Any] = []
-        orig_run_s = host.channels.run_dialogue_turn
+        captured_custom_tools: list[dict[str, Any]] = []
         orig_qm = bridge.query_memory
+        orig_resolve_model = host.channels._task_agents.resolve_dialogue_model
+        orig_check_quota = host.channels._task_agents.check_dialogue_quota
+        orig_gw_start = host.channels._gateway.start
+        orig_gw_issue = host.channels._gateway.issue_custom
         qm_called = [0]
 
         async def _spy_qm(*args: Any, **kwargs: Any) -> Any:
             qm_called[0] += 1
             return await orig_qm(*args, **kwargs)
 
-        async def _capture_turn_wrapper(**kwargs: Any) -> DialogueTurnResult:
-            captured_wrappers.append(kwargs.get("inherited_tool_wrapper"))
-            return DialogueTurnResult(ok=True, fallback=False, text="ok", tokens_used=10, duration_seconds=0.05)
+        async def _fake_resolve_model(*args: Any, **kwargs: Any) -> tuple[Any, bool, dict[str, Any]]:
+            return (
+                SimpleNamespace(
+                    provider="openai",
+                    model="stub-model",
+                    api_key="stub-key",
+                    base_url="http://127.0.0.1:1",
+                    supports_images=False,
+                    fallback_model=None,
+                ),
+                False,
+                {},
+            )
+
+        async def _fake_check_quota(*args: Any, **kwargs: Any) -> tuple[bool, str]:
+            return True, ""
+
+        async def _fake_gw_start() -> str:
+            return "http://127.0.0.1:0"
+
+        def _capture_issue_custom(turn_id: str, *, custom_tools: dict[str, Any], **kwargs: Any) -> str:
+            captured_custom_tools.append(dict(custom_tools))
+            raise RuntimeError("captured_issue_custom_tools")
 
         bridge.query_memory = _spy_qm  # type: ignore[method-assign]
-        host.channels.run_dialogue_turn = _capture_turn_wrapper  # type: ignore[method-assign]
+        host.channels._task_agents.resolve_dialogue_model = _fake_resolve_model  # type: ignore[method-assign]
+        host.channels._task_agents.check_dialogue_quota = _fake_check_quota  # type: ignore[method-assign]
+        host.channels._gateway.start = _fake_gw_start  # type: ignore[method-assign]
+        host.channels._gateway.issue_custom = _capture_issue_custom  # type: ignore[method-assign]
         try:
             await host.channel_adapter.process_batch(
                 [
@@ -5493,16 +5564,13 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                     }
                 ]
             )
-            assert len(captured_wrappers) == 1 and callable(captured_wrappers[0])
-            base_tools = host.channels._build_dialogue_tools(
-                lanlan_name="Xiao8", language="zh", policy=grp_mem_pol
-            )
-            assert "recall_memory" in base_tools
-            wrapped_recall = captured_wrappers[0]("recall_memory", base_tools["recall_memory"][1])
+            assert len(captured_custom_tools) == 1
+            assert "recall_memory" in captured_custom_tools[0]
+            wrapped_recall = captured_custom_tools[0]["recall_memory"][1]
             deny_out = json.loads(await wrapped_recall({"query": "secret"}))
             assert deny_out["ok"] is False and deny_out["decision"] == "deny"
             assert qm_called[0] == 0
-            # Remove deny policy and enforce count=0 budget on recall_memory:
+            # Remove deny policy and enforce count=0 budget on the actual registered recall_memory handler:
             await host.governance.delete_policy(recall_pol["id"])
             recall_pol = None
             cnt_cap = await host.governance.upsert_budget_rule(
@@ -5521,13 +5589,16 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                 await host.governance.delete_budget_rule(cnt_cap["id"])
         finally:
             bridge.query_memory = orig_qm  # type: ignore[method-assign]
-            host.channels.run_dialogue_turn = orig_run_s  # type: ignore[method-assign]
+            host.channels._task_agents.resolve_dialogue_model = orig_resolve_model  # type: ignore[method-assign]
+            host.channels._task_agents.check_dialogue_quota = orig_check_quota  # type: ignore[method-assign]
+            host.channels._gateway.start = orig_gw_start  # type: ignore[method-assign]
+            host.channels._gateway.issue_custom = orig_gw_issue  # type: ignore[method-assign]
             if recall_pol is not None:
                 await host.governance.delete_policy(recall_pol["id"])
 
-        # (t) Codex P2 PRRT_kwDOPD8VW86_sQ3d:
-        # Complete serialized probe JSON (metadata + structure.entries + preview) stays within
-        # SHARED_ARTIFACT_PROBE_MAX_TOKENS even for ZIP archives with 60 CJK token-dense member names.
+        # (t) Codex P2 PRRT_kwDOPD8VW86_sQ3d + PRRT_kwDOPD8VW86_tDCR + CR PRRT_kwDOPD8VW86_tFm7:
+        # Complete serialized probe JSON stays within SHARED_ARTIFACT_PROBE_MAX_TOKENS for dense ZIP
+        # AND preserves exact multibyte UTF-8 character boundaries across paginated emoji text probes.
         from config import nekopower_settings as np_settings
         from utils.tokenize import count_tokens as _count_tok
 
@@ -5547,6 +5618,22 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         assert _count_tok(zip_probe_json) <= int(np_settings.SHARED_ARTIFACT_PROBE_MAX_TOKENS)
         assert zip_probe["structure"]["entries_truncated"] is True
         assert zip_probe["has_more"] is True
+        emoji_art = await host.shared_artifacts.ingest_bytes(
+            ("😃" * 3000).encode("utf-8"),
+            filename="emoji_pages.txt",
+            source_channel_slug=grp2_slug,
+        )
+        emoji_p1 = await host.shared_artifacts.probe(emoji_art.id, grp2_slug, offset=0, max_bytes=8192)
+        assert emoji_p1["ok"] is True and emoji_p1["has_more"] is True
+        assert emoji_p1["returned_bytes"] > 0 and emoji_p1["returned_bytes"] % 4 == 0
+        assert "\ufffd" not in emoji_p1["preview"]
+        assert _count_tok(json.dumps(emoji_p1, ensure_ascii=False)) <= int(np_settings.SHARED_ARTIFACT_PROBE_MAX_TOKENS)
+        emoji_p2 = await host.shared_artifacts.probe(
+            emoji_art.id, grp2_slug, offset=emoji_p1["returned_bytes"], max_bytes=8192
+        )
+        assert emoji_p2["ok"] is True and emoji_p2["returned_bytes"] > 0 and emoji_p2["returned_bytes"] % 4 == 0
+        assert "\ufffd" not in emoji_p2["preview"]
+        assert emoji_p2["preview"].startswith("😃")
 
         # (u) CodeRabbit Minor PRRT_kwDOPD8VW86_sVbo:
         # Merging a second waiting message into an existing pending dialogue_turn card updates args_summary.
@@ -5753,6 +5840,109 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                 ).fetchone()
             )
             assert float(tot_race["s"]) == pytest.approx(14.0)
+            # CR PRRT_kwDOPD8VW86_tFmt + PRRT_kwDOPD8VW86_tFm1:
+            # Post-flush recheck failure restores consumed action grant + deletes reservation;
+            # and compensation retry exhaustion propagates OperationalError instead of normal budget_exceeded.
+            now[0] += 3700.0
+            comp_q = await host.governance.create_approval(
+                kind="action",
+                lanlan_name="Xiao8",
+                requester_channel_slug=race_slug,
+                action_kind="note",
+                target_scope=race_slug,
+                payload={"tool": "note", "args_hash": "h_comp_recheck"},
+                reason="compensation test",
+            )
+            await host.governance.resolve_approval_desktop(comp_q["id"], "once", decided_by="desktop_ui")
+            recheck_inject_once = [True]
+            recheck_fail_once = [True]
+
+            async def _fail_recheck_once(fn: Any) -> Any:
+                fname = getattr(fn, "__name__", "")
+                if fname == "work" and recheck_inject_once[0]:
+                    recheck_inject_once[0] = False
+                    out_v = await orig_lr_race(fn)
+                    host.governance._pending_budget_settlements.append(
+                        {
+                            "reserved_usage_ids": [],
+                            "scope_key": race_slug,
+                            "platform": "qq",
+                            "chat_type": "group",
+                            "actor_key": "",
+                            "extra_actor_keys": [],
+                            "actual_usage": {"tokens": 2.0},
+                            "reference_id": "recheck_fail_flush",
+                            "recorded_at": now[0],
+                        }
+                    )
+                    return out_v
+                if fname == "<lambda>" and recheck_fail_once[0]:
+                    recheck_fail_once[0] = False
+                    raise sqlite3.OperationalError("database is locked during recheck")
+                return await orig_lr_race(fn)
+
+            host.ledger.run = _fail_recheck_once  # type: ignore[method-assign]
+            try:
+                with pytest.raises(sqlite3.OperationalError, match="recheck"):
+                    await host.governance.consume_approved_action_and_reserve_budget(
+                        channel_slug=race_slug,
+                        action_kind="note",
+                        args_hash="h_comp_recheck",
+                        platform="qq",
+                        chat_type="group",
+                        proposed_usage={"tokens": 1.0},
+                    )
+            finally:
+                host.ledger.run = orig_lr_race  # type: ignore[method-assign]
+            # Grant MUST be restored back to effect_kind='action' so it remains consumable after failure.
+            eff_st = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (comp_q["id"],)
+                ).fetchone()
+            )
+            assert eff_st is not None and str(eff_st["effect_kind"]) == "action"
+            # Now fail all compensation attempts on post-flush budget_exceeded: MUST raise OperationalError.
+            orig_sleep = asyncio.sleep
+            comp_inject_once = [True]
+
+            async def _fail_comp_all(fn: Any) -> Any:
+                fname = getattr(fn, "__name__", "")
+                if fname == "work" and comp_inject_once[0]:
+                    comp_inject_once[0] = False
+                    out_v = await orig_lr_race(fn)
+                    host.governance._pending_budget_settlements.append(
+                        {
+                            "reserved_usage_ids": [],
+                            "scope_key": race_slug,
+                            "platform": "qq",
+                            "chat_type": "group",
+                            "actor_key": "",
+                            "extra_actor_keys": [],
+                            "actual_usage": {"tokens": 10.0},
+                            "reference_id": "comp_exhaust_push",
+                            "recorded_at": now[0],
+                        }
+                    )
+                    return out_v
+                if fname == "_comp_work":
+                    raise sqlite3.OperationalError("compensation locked")
+                return await orig_lr_race(fn)
+
+            host.ledger.run = _fail_comp_all  # type: ignore[method-assign]
+            asyncio.sleep = lambda _d: orig_sleep(0)  # type: ignore[assignment]
+            try:
+                with pytest.raises(sqlite3.OperationalError, match="compensation locked"):
+                    await host.governance.consume_approved_action_and_reserve_budget(
+                        channel_slug=race_slug,
+                        action_kind="note",
+                        args_hash="h_comp_recheck",
+                        platform="qq",
+                        chat_type="group",
+                        proposed_usage={"tokens": 1.0},
+                    )
+            finally:
+                asyncio.sleep = orig_sleep  # type: ignore[assignment]
+                host.ledger.run = orig_lr_race  # type: ignore[method-assign]
         finally:
             await host.governance.delete_budget_rule(race_rule["id"])
     finally:
