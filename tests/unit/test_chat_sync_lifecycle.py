@@ -13,6 +13,7 @@ import pytest
 
 from services.chat_sync import runtime as chat_sync_runtime
 from main_routers import proactive_feedback_router
+from main_logic.watch_together import maintenance as watch_together_maintenance
 
 
 @pytest.mark.asyncio
@@ -68,6 +69,7 @@ def hooks(monkeypatch, *, blocked=False, fail_initialization=False):
     monkeypatch.setitem(sys.modules, voice_module.__name__, voice_module)
     monkeypatch.setattr(chat_sync_runtime, "schedule_desktop_chat_sync_start", lambda _manager: order.append("chat_sync"))
     monkeypatch.setattr(proactive_feedback_router, "schedule_start", lambda: order.append("proactive_feedback"))
+    monkeypatch.setattr(watch_together_maintenance, "schedule", lambda: order.append("watch_together_cleanup"))
     namespace = {
         "__package__": "app.main_server", "Any": Any, "asyncio": asyncio, "_IS_MAIN_PROCESS": True,
         "importlib": SimpleNamespace(import_module=lambda _: SimpleNamespace(runtime=SimpleNamespace())),
@@ -98,9 +100,11 @@ def test_startup_starts_chat_sync_only_after_storage_gate(monkeypatch, blocked):
     asyncio.run(namespace["on_startup"]())
     if blocked:
         assert "chat_sync" not in order and "initialize" not in order and "proactive_feedback" not in order
+        assert "watch_together_cleanup" not in order
     else:
         assert order.index("initialize") < order.index("integrations") < order.index("chat_sync")
         assert order.index("integrations") < order.index("proactive_feedback")
+        assert order.index("integrations") < order.index("watch_together_cleanup")
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -113,7 +117,8 @@ def test_storage_continue_starts_sync_only_after_successful_release(monkeypatch,
         assert order == ["continue", "initialize", "blocked", "compensate"]
     else:
         assert asyncio.run(namespace["release_storage_startup_barrier"]()) == {"ok": True, "initialized": True}
-        assert order == ["continue", "initialize", "released", "integrations", "chat_sync", "proactive_feedback"]
+        assert order == ["continue", "initialize", "released", "integrations", "chat_sync", "proactive_feedback",
+                         "watch_together_cleanup"]
 
 
 @pytest.mark.parametrize("outcome", ["success", "rejected", "unexpected", "cancelled"])

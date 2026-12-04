@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
+from main_logic.watch_together import maintenance
 from main_logic.watch_together.library import application_library
 from main_logic.watch_together.telemetry import count
 
@@ -15,6 +16,12 @@ _LIVE_BUSY_KEY = "_watch_live_busy"
 # Route-state keys: the viewing session each counter last counted, and whether the route has played.
 _COUNTED_KEYS = {"play": "_watch_counted_play", "ended": "_watch_counted_ended"}
 _ROUTE_PLAYED_KEY = "_watch_route_played"
+
+
+@router.on_event("shutdown")
+async def stop_maintenance():
+    # Started by the main server once storage is ready; see maintenance.schedule.
+    await maintenance.stop()
 
 
 def _library_call(method, *args):
@@ -37,9 +44,12 @@ async def watches(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, g
 @router.get("/jobs/{job}/{version}")
 async def timeline(job: str, version: str):
     try:
-        return await asyncio.to_thread(_library_call, "timeline", job, version)
+        loaded = await asyncio.to_thread(_library_call, "timeline", job, version)
     except (KeyError, ValueError, OSError):
         raise HTTPException(404, "Timeline unavailable")
+    # The scene loads a video here before playing it; keep its media until then.
+    maintenance.note_opened(job, version)
+    return loaded
 
 
 @router.get("/media/{job}/{version}/{filename:path}")

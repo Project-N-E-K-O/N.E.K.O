@@ -3,12 +3,14 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import uuid
 from urllib.parse import quote, urlparse
 
 from .engine import Engine, SpeechCueTooLarge, endpoint_host
 from . import media
 from .library import application_library
+from .maintenance import discard as discard_staging
 from .telemetry import count
 
 jobs = {}
@@ -305,10 +307,14 @@ async def prepare(url, manager, character, *, automatic=False, confirmed_duratio
                   f"{json.dumps(detail, default=str)}")
         finally:
             folder = staging / job["id"]
+            imported = False
             try:
                 if folder.exists():
+                    # Frames only feed the analysis above; the library never keeps them.
+                    await asyncio.to_thread(shutil.rmtree, folder / "frames", ignore_errors=True)
                     (folder / "timeline.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
                     await asyncio.to_thread(library.import_sources, [staging], only_job=job["id"], write_report=False)
+                    imported = True
             except Exception as exc:
                 # Keep staged artifacts for recovery, but give polling clients a
                 # terminal state even when the history transaction never commits.
@@ -325,6 +331,10 @@ async def prepare(url, manager, character, *, automatic=False, confirmed_duratio
                 job["persistence_complete"] = True
                 count("watch_together_prepared", source="discovery" if automatic else "manual",
                       outcome=str(job.get("status") or "unknown")[:24])
+            if imported:
+                # The library now holds every file; a staging folder that cannot go yet is
+                # left whole for the periodic cleanup.
+                await asyncio.to_thread(discard_staging, folder)
 
     task = asyncio.create_task(run())
     tasks.add(task)
