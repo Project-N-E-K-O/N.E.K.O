@@ -89,8 +89,12 @@ def parse_requirements(text: str) -> Counter[tuple[str, str]]:
             continue
         requirement = line.split(";", 1)[0].strip()
         if requirement == "-e .":
-            # The project itself; any other editable entry is unrecognized.
+            # The project itself.
             continue
+        if requirement.startswith("-"):
+            # Any other option line (another editable, -r, --index-url, ...)
+            # is not something uv export writes here.
+            raise ParseError(f"requirements.txt line {lineno}: unrecognized entry {raw!r}")
         match = _PIN_RE.match(requirement)
         if match is None:
             wheel = _WHEEL_RE.match(requirement.replace("\\", "/").rsplit("/", 1)[-1])

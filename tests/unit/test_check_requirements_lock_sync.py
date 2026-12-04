@@ -198,9 +198,17 @@ def test_duplicate_line_is_reported(tmp_path):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("line", ["httpx>=0.28", "-e ./unexpected-project"])
+@pytest.mark.parametrize("line", ["httpx>=0.28", "-e ./unexpected-project", "-r other.txt"])
 def test_unrecognized_line_is_a_parse_error(tmp_path, line):
     requirements = _REQUIREMENTS + line + "\n"
+    with pytest.raises(MOD.ParseError):
+        MOD.check(_write(tmp_path, requirements))
+
+
+@pytest.mark.unit
+def test_editable_local_wheel_is_a_parse_error(tmp_path):
+    wheel = "./deps/pyncm_async-1.8.1-py3-none-any.whl"
+    requirements = _REQUIREMENTS.replace(wheel + "\n", f"-e {wheel}\n")
     with pytest.raises(MOD.ParseError):
         MOD.check(_write(tmp_path, requirements))
 
