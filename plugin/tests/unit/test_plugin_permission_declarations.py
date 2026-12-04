@@ -912,7 +912,7 @@ def test_every_issue_code_has_a_message_in_all_locales():
 
 def test_permission_ids_cover_the_legacy_capabilities():
     assert set(capability_analysis.LEGACY_CAPABILITY_PERMISSIONS.values()) <= set(PERMISSION_IDS)
-    assert len(PERMISSION_IDS) == len(set(PERMISSION_IDS)) == 10
+    assert len(PERMISSION_IDS) == len(set(PERMISSION_IDS)) == 11
 
 
 # --- consent comparison across names ----------------------------------------------
@@ -2283,6 +2283,55 @@ def test_datagram_endpoints_listen_only_with_a_local_address(tmp_path, call, bas
     # On main none of these reported system.network:listen.
     assert report["permissions"].get(LISTEN, {}).get("basis") == basis
     assert report["capabilities"] == []
+
+
+@pytest.mark.parametrize(
+    "source,toml_extra,expected_basis,expected_file",
+    [
+        (
+            "from plugin.sdk.plugin import NekoPluginBase, service\n"
+            "class Demo(NekoPluginBase):\n"
+            "    @service.asgi()\n"
+            "    def web_app(self):\n"
+            "        return None\n",
+            None,
+            "resolved_call",
+            None,
+        ),
+        (
+            "from plugin.sdk.plugin import NekoPluginBase\n"
+            "class Demo(NekoPluginBase):\n"
+            "    def start(self):\n"
+            "        self.service.bind_port(9000)\n",
+            None,
+            "suffix_match",
+            None,
+        ),
+        (
+            "pass\n",
+            "[plugin.service]\nenabled = true\n",
+            "resolved_call",
+            "plugin.toml",
+        ),
+    ],
+)
+def test_capability_analysis_detects_plugin_service_listen_permission(
+    tmp_path: Path,
+    source: str,
+    toml_extra: str | None,
+    expected_basis: str,
+    expected_file: str | None,
+) -> None:
+    plugin_toml = '[plugin]\nid = "svc_scan"\n'
+    if toml_extra:
+        plugin_toml += toml_extra
+    (tmp_path / "plugin.toml").write_text(plugin_toml, encoding="utf-8")
+    (tmp_path / "__init__.py").write_text(source, encoding="utf-8")
+    report = analyze_capabilities(tmp_path)
+    entry = report["permissions"][LISTEN]
+    assert entry["basis"] == expected_basis
+    if expected_file:
+        assert any(ev.get("file") == expected_file for ev in entry["findings"])
 
 
 @pytest.mark.parametrize(

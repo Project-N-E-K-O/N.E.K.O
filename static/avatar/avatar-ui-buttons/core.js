@@ -589,6 +589,17 @@ const _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC = 38;
 const _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION = 0.48;
 const _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC = 220;
 const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX = 16;
+// While a body is dragged, the push velocity it hands to the body it touches
+// follows the measured drag speed instead of always using the flat
+// _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC: slow drags nudge,
+// fast swings keep the original push (never stronger than before).
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_SPEED_FACTOR = 0.45;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_MIN_VELOCITY_PX_PER_SEC = 20;
+// Per-frame decay of the measured drag speed while the pointer is held still.
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SPEED_DECAY_AT_60HZ = 0.85;
+// Max distance one resolve pass may eject a body away from a dragged body;
+// deeper overlaps separate over the following passes instead of teleporting.
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_EJECT_MAX_PX = 24;
 const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX = 24;
 const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_MS = 56;
 const _NEKO_IDLE_CAT1_PLAYGROUND_DEFAULT_BODY_MASS = 1;

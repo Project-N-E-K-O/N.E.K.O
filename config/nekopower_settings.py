@@ -2678,7 +2678,53 @@ COMMISSION_EVENTS_MAX_LIMIT = 500
 # ---------------------------------------------------------------------------
 
 DIALOGUE_TURN_MAX_REQUESTS = 3
-"""Hard ceiling on model requests per silent dialogue turn."""
+"""Hard ceiling on model requests per silent dialogue turn (main desktop channel)."""
+
+DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS = 5
+"""Hard ceiling on model requests per external IM dialogue turn (covers note/search/governance tools)."""
+
+MESSENGER_DEBOUNCE_SECONDS = 4.0
+"""Default group-chat debounce window (seconds) to batch burst messages into one turn."""
+
+MESSENGER_INBOUND_MAX_CHARS = 4_000
+"""Maximum character length accepted for a single inbound external message."""
+
+MESSENGER_OUTBOUND_MAX_CHARS = 2_000
+"""Maximum character length allowed for a single outbound external message."""
+
+MESSENGER_RATE_LIMIT_PER_MIN = 60
+"""Maximum inbound messages accepted per minute per external channel before throttling."""
+
+MESSENGER_OUTBOX_TTL_SECONDS = 24 * 3600
+"""Time-to-live (seconds) for undelivered external outbox messages before expiring."""
+
+MESSENGER_OUTBOX_MAX_ATTEMPTS = 6
+"""Maximum delivery retries for an outbox message before marking it failed."""
+
+MESSENGER_PAIRING_TTL_SECONDS = 600
+"""Lifetime (seconds) of a one-time 6-digit owner pairing code."""
+
+MESSENGER_SEARCH_MAX_DAYS = 30
+"""Maximum lookback window (days) for ``search_channel_messages``."""
+
+MESSENGER_SEARCH_MAX_RESULTS = 20
+"""Maximum message rows returned by one ``search_channel_messages`` call."""
+
+MESSENGER_SEARCH_MAX_TOKENS = 1_200
+"""Hard token ceiling on formatted ``search_channel_messages`` output."""
+
+MESSENGER_PREFILTER_INPUT_MAX_TOKENS = 1_200
+"""Hard input token ceiling for non-@ group pre-filter prompts."""
+
+MESSENGER_PREFILTER_OUTPUT_MAX_TOKENS = 64
+"""Hard output token ceiling for non-@ group pre-filter replies."""
+
+MESSENGER_PREFILTER_TIMEOUT_SECONDS = 10.0
+"""Timeout (seconds) for the small-model non-@ group pre-filter call."""
+
+MESSENGER_RESERVED_TEAM_PLATFORM = "neko_team"
+MESSENGER_RESERVED_TEAM_GROUP = "shared"
+"""Reserved scoped subject for shared team conventions (writable only by T0/T1)."""
 
 DIALOGUE_TURN_MIN_OUTPUT_TOKENS = 256
 DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS = 300

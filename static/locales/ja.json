@@ -4445,6 +4445,7 @@
             "autoCatTooltip": "しばらく操作がないと自動的に子猫になります",
             "gravityCat": "重力ねこ",
             "gravityCatTooltip": "猫モードに入るときPlaygroundの重力モードを使います",
+            "yarnMass": "毛糸玉の重さ",
             "catAudio": "猫の効果音",
             "catAudioTooltip": "猫モード中に猫の鳴き声などの効果音を再生します",
             "proactiveChat": "自発的会話",

@@ -10,7 +10,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Callable, Type, Optional, Iterable, cast
+from typing import Any, Dict, List, Callable, Mapping, Type, Optional, Iterable, cast
 
 from plugin.logging_config import logger
 
@@ -128,6 +128,19 @@ class PluginContext:
 def _extract_plugin_ui_config(conf: Dict[str, Any], *, plugin_id: str, logger: Any) -> Optional[Dict[str, Any]]:
     _ = logger
     return normalize_plugin_ui_manifest(conf, plugin_id=plugin_id)
+
+
+def _extract_plugin_service_config(conf: Dict[str, Any], pdata: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    raw = pdata.get("service")
+    if not isinstance(raw, Mapping):
+        plugin_sec = conf.get("plugin")
+        raw = plugin_sec.get("service") if isinstance(plugin_sec, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    return {
+        "enabled": parse_bool_config(raw.get("enabled"), default=False),
+        "websocket": parse_bool_config(raw.get("websocket"), default=False),
+    }
 
 
 # Mapping from (plugin_id, entry_id) -> actual python method name on the instance.
@@ -951,6 +964,7 @@ def _build_plugin_meta(
     dependencies: Optional[List[PluginDependency]] = None,
     input_schema: Optional[Dict[str, Any]] = None,
     plugin_ui: Optional[Dict[str, Any]] = None,
+    service_config: Optional[Dict[str, Any]] = None,
 ) -> PluginMeta:
     """Build PluginMeta centrally, removing disabled/normal duplication."""
     author_data = pdata.get("author")
@@ -1002,6 +1016,8 @@ def _build_plugin_meta(
     )
     if plugin_ui is not None:
         setattr(meta, "plugin_ui", plugin_ui)
+    if service_config is not None:
+        setattr(meta, "service", service_config)
     i18n_config = pdata.get("i18n")
     if not isinstance(i18n_config, dict):
         i18n_config = {}
@@ -1815,6 +1831,7 @@ def _load_disabled_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=ctx.pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     
     resolved_id = register_plugin(
@@ -1899,6 +1916,7 @@ def _register_failed_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
 
     resolved_id = register_plugin(
@@ -2011,6 +2029,7 @@ def _load_adapter_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     
     # Create process hosts.
@@ -2018,6 +2037,13 @@ def _load_adapter_plugin(
     try:
         logger.debug("Adapter {}: creating process host...", pid)
         host = process_host_factory(pid, entry, toml_path)
+        set_service_config = getattr(host, "set_service_config", None)
+        if callable(set_service_config):
+            svc_cfg = _extract_plugin_service_config(ctx.conf, ctx.pdata)
+            set_service_config(
+                enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+            )
         logger.info(
             "Adapter {}: process host created successfully (pid: {}, alive: {})",
             pid,
@@ -2423,6 +2449,13 @@ def load_plugins_from_roots(
             try:
                 logger.debug("Plugin {}: creating process host...", pid)
                 host = process_host_factory(pid, entry, toml_path)
+                set_service_config = getattr(host, "set_service_config", None)
+                if callable(set_service_config):
+                    svc_cfg = _extract_plugin_service_config(ctx.conf, ctx.pdata)
+                    set_service_config(
+                        enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                        websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+                    )
                 logger.info(
                     "Plugin {}: process host created successfully (pid: {}, alive: {})",
                     pid,
@@ -2510,6 +2543,7 @@ def load_plugins_from_roots(
             dependencies=dependencies,
             input_schema=getattr(cls, "input_schema", {}) or {"type": "object", "properties": {}},
             plugin_ui=_extract_plugin_ui_config(conf, plugin_id=pid, logger=logger),
+            service_config=_extract_plugin_service_config(conf, pdata),
         )
         
         # Verify plugin_hosts still contains the host before register_plugin.

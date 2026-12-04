@@ -470,11 +470,7 @@ jobs:
     # 注意 `test:boot:e2e` 自己会先跑 build-only：preview 只服务 dist/，不重建就是
     # 在测上一次构建的产物。
     runs-on: ubuntu-latest
-    # Room for a slow apt mirror in the Chromium install step (see the note on
-    # cat-basic-interactions-browser in unit-test-shards.yml): that step takes a
-    # minute as a rule and has taken close to 11 here, up to 14.5 in the jobs
-    # there. The suite keeps a limit of its own below.
-    timeout-minutes: 35
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -490,19 +486,17 @@ jobs:
 
       - name: Install Chromium for Playwright
         # 版本跟着 package-lock 里的 @playwright/test 走，不写死。
-        working-directory: frontend/plugin-manager
-        run: |
-          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
-          for attempt in 1 2 3; do
-            if npx playwright install --with-deps chromium; then break; fi
-            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
-            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
-            sleep 30
-          done
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: npx --no-install playwright
+          working-directory: frontend/plugin-manager
 
       - name: Run plugin-manager boot e2e suite
         # 25 条：布局几何 14 + 适配器 surface 2 + 启动壳/主题/Element Plus 等 9。
-        timeout-minutes: 15
         working-directory: frontend/plugin-manager
         run: npm run test:boot:e2e
 

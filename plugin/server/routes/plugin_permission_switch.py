@@ -50,6 +50,9 @@ def _write(disabled: bool) -> dict:
     # Every plugin's resolved states carry ``enforced``: send them again. The
     # grants did not change, so this is not a store change notification.
     permission_push_service.notify(None)
+    from plugin.server.routes.plugin_service_proxy import notify_service_permission_change
+
+    notify_service_permission_change(None)
     return switch_view()
 
 

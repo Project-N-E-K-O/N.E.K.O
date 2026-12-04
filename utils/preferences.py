@@ -726,7 +726,13 @@ def load_global_conversation_settings_snapshot(
         PREFERENCES_FILE = _get_active_preferences_path()
         if os.path.exists(PREFERENCES_FILE):
             with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
-                return _snapshot_from_preferences_data(json.load(f))
+                raw_data = json.load(f)
+            if strict:
+                if not isinstance(raw_data, (list, dict)):
+                    raise ValueError(f"Expected preferences list or dict, got {type(raw_data).__name__}")
+                if isinstance(raw_data, list) and any(not isinstance(item, dict) for item in raw_data):
+                    raise ValueError("Expected preference entries to be dicts")
+            return _snapshot_from_preferences_data(raw_data)
     except Exception as e:
         if strict:
             raise
@@ -916,22 +922,46 @@ async def asave_global_entry_flags(values: Dict[str, Any]) -> bool:
     return await asyncio.to_thread(save_global_entry_flags, values)
 
 
-def is_privacy_mode_enabled() -> bool:
+def is_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
     """Whether the frontend "privacy mode" switch is on.
 
     The internally stored field is ``proactiveVisionEnabled`` (True=allow autonomous
     vision); privacy mode is its inverse. Defaults to False when not yet synced
     (matching the frontend's first-launch behavior: privacy mode off, autonomous
     vision on by default).
+
+    When ``fail_closed=True``, any disk-read or JSON-parse error raises under
+    ``strict=True`` and degrades to ``True`` (privacy mode ON) so untrusted
+    channels never receive ambient desktop cues on unreadable settings.
     """
-    settings = load_global_conversation_settings()
-    return not settings.get('proactiveVisionEnabled', True)
+    try:
+        settings = load_global_conversation_settings(strict=fail_closed)
+    except Exception:  # noqa: BLE001 - fail-closed guard on corrupt/unreadable preferences
+        if fail_closed:
+            return True
+        return False
+    if not isinstance(settings, dict):
+        return True if fail_closed else False
+    raw = settings.get('proactiveVisionEnabled', True)
+    if not isinstance(raw, bool):
+        return True if fail_closed else not bool(raw)
+    return not raw
 
 
-async def ais_privacy_mode_enabled() -> bool:
+async def ais_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
     """Async version of ``is_privacy_mode_enabled``."""
-    settings = await aload_global_conversation_settings()
-    return not settings.get('proactiveVisionEnabled', True)
+    try:
+        settings = await aload_global_conversation_settings(strict=fail_closed)
+    except Exception:  # noqa: BLE001 - fail-closed guard on corrupt/unreadable preferences
+        if fail_closed:
+            return True
+        return False
+    if not isinstance(settings, dict):
+        return True if fail_closed else False
+    raw = settings.get('proactiveVisionEnabled', True)
+    if not isinstance(raw, bool):
+        return True if fail_closed else not bool(raw)
+    return not raw
 
 
 def _load_preferences_data_for_write_unlocked() -> List[Dict[str, Any]]:

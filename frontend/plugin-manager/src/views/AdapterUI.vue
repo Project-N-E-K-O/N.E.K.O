@@ -153,7 +153,11 @@ onMounted(async () => {
   loading.value = !hadSnapshot
   loadError.value = null
   try {
-    if (!hadSnapshot) await pluginStore.ensurePluginSummaries()
+    if (!hadSnapshot) {
+      await pluginStore.ensurePluginSummaries()
+    } else {
+      void pluginStore.fetchPluginStatus()
+    }
   } catch (e: any) {
     loadError.value = e?.message || t('plugins.loadFailed')
   } finally {

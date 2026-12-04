@@ -265,7 +265,8 @@ class RecordingMixin:
             completion_tokens: generated tokens
             total_tokens: prompt + completion
             cached_tokens: the cache-hit part of the prompt (OpenAI prompt_tokens_details.cached_tokens)
-            cache_write_tokens: prompt tokens written into provider KV cache (Anthropic cache_creation_input_tokens)
+            cache_write_tokens: prompt tokens written into provider KV cache
+                (DashScope prompt_tokens_details & Anthropic cache_creation_input_tokens)
             prompt_chars: input characters for char-billed SKUs. Use this for TTS / ASR /
                 embedding-by-char endpoints whose pricing unit is characters,
                 not tokens — keeps the token aggregates clean.

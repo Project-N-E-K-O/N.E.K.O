@@ -298,6 +298,13 @@ async def plugin_display_sdk():
     return FileResponse(sdk_file, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
+@router.get("/plugin-ui-sdk/service.js")
+async def plugin_service_sdk():
+    """Shared, framework-free service fetch/CSRF helper for plugin UI pages."""
+    sdk_file = Path(__file__).resolve().parents[3] / "static" / "plugin-ui-sdk" / "service.js"
+    return FileResponse(sdk_file, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
 @router.get("/plugin/{plugin_id}/ui")
 @router.get("/plugin/{plugin_id}/ui/")
 async def plugin_ui_index(plugin_id: str):
