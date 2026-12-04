@@ -238,7 +238,7 @@ def test_a_run_configuration_that_is_not_an_object_is_refused_as_a_configuration
 # ------------------------------------------------------------------- run control
 
 
-def test_a_process_id_given_to_another_program_is_not_the_orchestrator(tmp_path):
+def test_a_process_id_given_to_another_program_is_not_the_orchestrator(tmp_path, monkeypatch):
     run = tmp_path / "run"
     mine = runctl.process_started(os.getpid())
     assert mine is not None
@@ -247,10 +247,25 @@ def test_a_process_id_given_to_another_program_is_not_the_orchestrator(tmp_path)
     # The same number, a process created at another time: the orchestrator is gone.
     runctl.write_progress(run, {"state": "running", "pid": os.getpid(), "pid_started": mine - 3600.0})
     assert runctl.read_progress(run)["state"] == "died"
-    # A progress file of before this was noted is judged by the number alone, as it was.
+    # A progress file of before this was noted has only the number. A Python process with that
+    # number may be the orchestrator; anything else is not.
     runctl.write_progress(run, {"state": "running", "pid": os.getpid()})
     assert runctl.read_progress(run)["state"] == "running"
     assert runctl.process_started(2 ** 22 + 31337) is None
+    import psutil
+
+    class SomethingElse:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def status(self) -> str:
+            return psutil.STATUS_RUNNING
+
+        def name(self) -> str:
+            return "notepad.exe"
+
+    monkeypatch.setattr(psutil, "Process", SomethingElse)
+    assert runctl.read_progress(run)["state"] == "died"
 
 
 def test_whether_a_run_can_be_resumed_is_asked_of_its_lock_when_it_has_one(tmp_path):

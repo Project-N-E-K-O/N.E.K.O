@@ -126,9 +126,14 @@ def _pid_alive(pid: int, *, started: float | None = None) -> bool:
             return False
         # A process id is given out again. One created at another time than the
         # orchestrator said it was is some other program that got its number.
-        if started is not None and abs(float(process.create_time()) - float(started)) > _SAME_START_SECONDS:
-            return False
-        return True
+        if started is not None:
+            return abs(float(process.create_time()) - float(started)) <= _SAME_START_SECONDS
+        # A progress file of before creation times were noted has only the
+        # number. An orchestrator is a Python process; a number that belongs to
+        # anything else now is not one. (A number that went to another Python
+        # process cannot be told apart this way and still counts as alive:
+        # calling a live orchestrator dead would be the worse mistake.)
+        return str(process.name()).lower().startswith("python")
     except psutil.NoSuchProcess:
         return False
     except psutil.Error:
