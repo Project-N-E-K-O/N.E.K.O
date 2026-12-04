@@ -47,7 +47,6 @@ import locale
 
 from ._shared import (
     USER_AGENTS,
-    _extract_llm_text_content,
     _fix_bilibili_api_env,
     get_random_user_agent,
     is_china_region,
