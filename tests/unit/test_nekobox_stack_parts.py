@@ -241,6 +241,26 @@ def test_a_streamed_reply_is_read_in_the_other_two_formats_the_product_speaks():
     assert instrument.reply_from_stream(_typed_events([{"type": "message_stop"}])) == {"text": ""}
     # An event whose kind is not even a word is passed over like any other that is not known.
     assert instrument.reply_from_stream(_typed_events([{"type": ["text", "delta"], "said": "你好"}]))["undecoded"] is True
+    # The same holds for chat completions. A stream opens by naming the role, with no words yet;
+    # cut off there, or going on in events nobody here can read, it is no answer read.
+    role = {"choices": [{"delta": {"role": "assistant", "content": ""}}]}
+
+    def chat(events) -> bytes:
+        return "".join(f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events).encode("utf-8")
+
+    for cut_short in ([role], [{"choices": [{"delta": {"role": "assistant"}}]}, {"choices": [{"delta": {"audio": {"data": "UklGRg=="}}}]}]):
+        unread = instrument.reply_from_stream(chat(cut_short))
+        assert unread["undecoded"] is True and unread["text"] == "" and '"role": "assistant"' in unread["raw"]
+    # Ended without a word, it was read; and so is a tool call with no text beside it.
+    assert instrument.reply_from_stream(chat([role, {"choices": [{"delta": {}, "finish_reason": "stop"}]}])) == {
+        "text": "", "finish_reason": "stop",
+    }
+    called = instrument.reply_from_stream(chat([role, {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "look"}}]}}]}]))
+    assert called == {"text": "", "tool_calls": [{"name": "look", "arguments": ""}]}
+    # In the other two formats as well, a piece with nothing in it is no part of an answer.
+    opened_only = messages[:1] + [{"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}]
+    assert instrument.reply_from_stream(_typed_events(opened_only))["undecoded"] is True
+    assert instrument.reply_from_stream(_typed_events([{"type": "response.output_text.delta", "delta": ""}]))["undecoded"] is True
 
 
 def test_a_reply_that_cannot_be_read_never_fails_the_call_it_was_read_for(monkeypatch):

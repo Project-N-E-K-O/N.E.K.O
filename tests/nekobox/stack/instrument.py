@@ -256,24 +256,29 @@ class _StreamedReply:
             read = True
         if isinstance(choices, list):
             if choices and isinstance(choices[0], dict):
-                self._chat_completion(choices[0])
-                read = True
+                read = self._chat_completion(choices[0]) or read
         elif isinstance(kind, str) and kind.startswith("response."):
             read = self._responses(kind, chunk) or read
         elif isinstance(kind, str) and kind in _ANTHROPIC_EVENTS:
             read = self._anthropic(kind, chunk) or read
         self.understood += read
 
-    def _chat_completion(self, choice: dict[str, Any]) -> None:
+    def _chat_completion(self, choice: dict[str, Any]) -> bool:
+        """Read one chat-completions choice. True when it brought part of the answer or said that it had ended."""
+        read = False
         if choice.get("finish_reason"):
             self.fields["finish_reason"] = choice["finish_reason"]
+            read = True
         delta = choice.get("delta")
         if not isinstance(delta, dict):
-            return
+            return read
+        # A piece with nothing in it (the opening event names the role and says no more) is no part of an answer.
         if isinstance(delta.get("content"), str):
             self.text.append(delta["content"])
+            read = read or bool(delta["content"])
         if isinstance(delta.get("reasoning_content"), str):
             self.reasoning.append(delta["reasoning_content"])
+            read = read or bool(delta["reasoning_content"])
         for call in delta.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
@@ -281,6 +286,8 @@ class _StreamedReply:
             function = call.get("function") if isinstance(call.get("function"), dict) else {}
             slot["name"] += str(function.get("name") or "")
             slot["arguments"] += str(function.get("arguments") or "")
+            read = True
+        return read
 
     def _anthropic(self, kind: str, chunk: dict[str, Any]) -> bool:
         """Read one Anthropic event. True when it brought part of the answer or said that it had ended."""
@@ -301,10 +308,10 @@ class _StreamedReply:
                 return True
             if block.get("type") == "text" and isinstance(block.get("text"), str):
                 self.text.append(block["text"])
-                return True
+                return bool(block["text"])
             if block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
                 self.reasoning.append(block["thinking"])
-                return True
+                return bool(block["thinking"])
             return False
         if kind == "content_block_delta":
             delta = chunk.get("delta")
@@ -312,10 +319,10 @@ class _StreamedReply:
                 return False
             if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
                 self.text.append(delta["text"])
-                return True
+                return bool(delta["text"])
             if delta.get("type") == "thinking_delta" and isinstance(delta.get("thinking"), str):
                 self.reasoning.append(delta["thinking"])
-                return True
+                return bool(delta["thinking"])
             if delta.get("type") == "input_json_delta" and isinstance(delta.get("partial_json"), str):
                 self._call(chunk.get("index"))["arguments"] += delta["partial_json"]
                 return True
@@ -333,11 +340,11 @@ class _StreamedReply:
         if kind in ("response.output_text.delta", "response.refusal.delta"):
             if isinstance(delta, str):
                 self.text.append(delta)
-            return isinstance(delta, str)
+            return isinstance(delta, str) and bool(delta)
         if kind in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
             if isinstance(delta, str):
                 self.reasoning.append(delta)
-            return isinstance(delta, str)
+            return isinstance(delta, str) and bool(delta)
         if kind == "response.output_item.added":
             item = chunk.get("item")
             if not (isinstance(item, dict) and item.get("type") == "function_call"):
