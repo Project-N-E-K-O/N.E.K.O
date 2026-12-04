@@ -194,6 +194,10 @@ async def judge_task(
                 break
             except tasks_module.TaskError as exc:
                 problem = str(exc)
+            except (TypeError, ValueError, KeyError, AttributeError) as exc:
+                # An answer of a shape the check did not foresee. It fails the check like any
+                # other; it must not end the pass for every other task.
+                problem = f"the answer could not be checked ({type(exc).__name__}: {exc})"
         error = problem[:300]
         messages = messages + [
             {"role": "assistant", "content": reply.text},

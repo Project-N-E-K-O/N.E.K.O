@@ -28,6 +28,7 @@ from typing import Any
 
 from tests.nekobox import llm, records, snapshots
 from tests.nekobox.evals import blackbox, judge_model, tasks as tasks_module, whitebox
+from tests.nekobox.evals.cleaning import scrub_deep, scrub_text
 from tests.nekobox.evals.memstore import ACTIVE_LAYERS
 
 REPORT_JSON = "report.json"
@@ -107,10 +108,16 @@ def _scenario_of(run_dir: Path) -> dict[str, Any]:
 
 
 def _pick_judge(run_dir: Path, wanted: str | None) -> str | None:
-    """The judge whose verdicts the report uses: the one asked for, else the model judge, else whoever judged most."""
+    """The judge whose verdicts the report uses: the one asked for, else the model judge, else whoever judged most.
+
+    A judge that was asked for by name and has handed nothing in is an error:
+    a report without any judged part, with no word of why, is not what was asked for.
+    """
     known = tasks_module.judges(run_dir)
     if wanted and wanted != "auto":
-        return wanted if wanted in known else None
+        if wanted not in known:
+            raise tasks_module.TaskError(f"no verdicts by {wanted!r} in run {run_dir.name}; judges with verdicts: {sorted(known)}")
+        return wanted
     if not known:
         return None
     models = [name for name in known if name.startswith("model:")]
@@ -132,15 +139,19 @@ def audit_summary(run_dir: Path, judge: str | None, messages: list[blackbox.Mess
     correct: list[dict[str, Any]] = []
     sessions = 0
     judged_messages = 0
+    pictures_judged = 0
     misread_pictures: set[str] = set()
     task_index = {task["task_id"]: task for task in tasks_module.read_tasks(run_dir) if task["kind"] == "conversation_audit"}
     for (task_id, _judge), row in tasks_module.verdicts(run_dir, judge).items():
         task = task_index.get(task_id)
-        if task is None:
+        if task is None or not tasks_module.covers(task, row):
+            # No such session any more, or one that has grown since: its task is open again, and
+            # what was said of the shorter session is not counted as said of this one.
             continue
         sessions += 1
         transcript = {item["seq"]: item for item in task["materials"]["transcript"]}
         judged_messages += sum(1 for item in transcript.values() if item["who"] == "neko")
+        pictures_judged += sum(len(item.get("pictures") or []) for item in transcript.values())
         for item in row.get("items") or []:
             message = by_seq.get(item["seq"])
             counts[item["verdict"]] += 1
@@ -161,7 +172,7 @@ def audit_summary(run_dir: Path, judge: str | None, messages: list[blackbox.Mess
     used = counts["correct_use"] + counts["contradiction"] + counts["stale"]
     return {
         "judged_sessions": sessions, "judged_messages": judged_messages, "verdicts": dict(counts),
-        "pictures_misread": len(misread_pictures),
+        "pictures_misread": len(misread_pictures), "pictures_judged": pictures_judged,
         "use_accuracy": _share(counts["correct_use"], used),
         "by_day": [{"day": day, **dict(by_day[day])} for day in sorted(by_day)],
         "problems": sorted(problems, key=lambda case: (case["verdict"] == "unsupported", case["seq"])),
@@ -170,25 +181,39 @@ def audit_summary(run_dir: Path, judge: str | None, messages: list[blackbox.Mess
 
 
 def probe_summary(run_dir: Path, judge: str | None, black: dict[str, Any]) -> dict[str, Any]:
+    """The probe turns of a run and how they were answered.
+
+    A question that got no reply (a rate limit, a timeout) is counted by
+    itself and is in no score: nothing was answered, rightly or wrongly.
+    """
     rows = black.get("probes") or []
     if not rows:
         return {"probes": 0}
     judged: dict[int, str] = {}
     if judge is not None:
+        open_tasks = {task["task_id"]: task for task in tasks_module.read_tasks(run_dir) if task["kind"] == "probe_answer"}
         for (task_id, _judge), row in tasks_module.verdicts(run_dir, judge).items():
-            if row.get("kind") == "probe_answer" and task_id.startswith("probe-"):
+            task = open_tasks.get(task_id)
+            if task is not None and tasks_module.covers(task, row):
                 judged[int(task_id[6:])] = str(row.get("verdict"))
     counts: Counter[str] = Counter()
     cases = []
+    answered = scored = 0
     for row in rows:
+        if row["reply_seq"] is None:
+            counts["no_reply"] += 1
+            continue
+        answered += 1
         verdict = judged.get(row["question_seq"])
+        scored += verdict is not None
         counts[verdict or f"auto:{row['auto']}"] += 1
         if verdict in ("wrong", "dodged", "partial") or (verdict is None and row["auto"] != "likely_correct"):
             cases.append({**row, "verdict": verdict, "evidence": {"conversation_seq": row["question_seq"], "reply_seq": row["reply_seq"]}})
-    score = None
-    if judged:
-        score = _share(counts["correct"] + 0.5 * counts["partial"], len(judged))
-    return {"probes": len(rows), "judged": len(judged), "verdicts": dict(counts), "score": score, "cases": cases}
+    score = _share(counts["correct"] + 0.5 * counts["partial"], scored) if scored else None
+    return {
+        "probes": len(rows), "answered": answered, "no_reply": counts["no_reply"], "judged": scored,
+        "verdicts": dict(counts), "score": score, "cases": cases,
+    }
 
 
 def dead_hosts(run_dir: Path) -> list[dict[str, Any]]:
@@ -203,7 +228,7 @@ def dead_hosts(run_dir: Path) -> list[dict[str, Any]]:
         if call.get("status") is None:
             row["failed"] += 1
             row["ms_failed"] += int(call.get("duration_ms") or 0)
-            row["errors"][str(call.get("error") or "")[:120]] += 1
+            row["errors"][scrub_text(str(call.get("error") or ""))[:120]] += 1
             if len(row["seqs"]) < 3:
                 row["seqs"].append(call.get("seq"))
     out = []
@@ -303,16 +328,22 @@ def product_issues(
             "detail": "页面的主动搭话定时器在没人应答时只拉长间隔、不停止；自带配置给每次停留设了请求上限，真实页面没有",
             "evidence": [{"type": "events", "event": "proactive_request"}],
         })
-    wrong = [row for row in white.get("facts") or [] if row.get("contradicted_in") and any(layer in ACTIVE_LAYERS for layer in row["contradicted_in"])]
-    if wrong and white.get("labels_from") == "judge":
+    # Only facts that still stand and that a judge labelled in full: an entry that holds the new
+    # statement contradicts the one it replaced, and that is the correction working.
+    wrong = [
+        row for row in white.get("facts") or []
+        if row.get("judged") and not row.get("superseded_by")
+        and any(layer in ACTIVE_LAYERS for layer in row.get("contradicted_in") or [])
+    ]
+    if wrong:
         issues.append({
             "id": "memory_contradicts_truth", "kind": "product",
             "title": f"{len(wrong)} 条用户说过的事实，在活跃记忆里有和它冲突的条目",
             "detail": "；".join(f"{row['fact_id']}「{row['text'][:30]}」在 {','.join(row['contradicted_in'])}" for row in wrong[:6]),
             "evidence": [{"type": "task", "task_id": f"mem-{row['fact_id']}"} for row in wrong[:WORST_PER_SECTION]],
         })
-    stale = [row for row in white.get("corrections") or [] if row["outcome"].startswith(("both", "stale"))]
-    if stale and white.get("labels_from") == "judge":
+    stale = [row for row in white.get("corrections") or [] if row.get("judged") and row["outcome"].startswith(("both", "stale"))]
+    if stale:
         issues.append({
             "id": "old_statement_survives_correction", "kind": "product",
             "title": f"{len(stale)} 处改口之后，旧说法到最后一天仍留在活跃记忆里",
@@ -397,10 +428,17 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
 
 
 def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], probes: dict[str, Any]) -> dict[str, Any]:
-    """The parts of the score and the total. ``basis`` says where each part came from."""
+    """The parts of the score and the total. ``basis`` says where each part came from.
+
+    ``judge``: a judge labelled everything the part is made of. ``mixed``: a
+    judge labelled some of it and the matcher's own labels stand in for the
+    rest. ``matcher``: no judge. ``memory_not_wrong`` is made only of facts a
+    judge has labelled in full (the matcher never calls an entry
+    contradicting), and pictures only of sessions a judge has read.
+    """
     parts: dict[str, float | None] = {}
     basis: dict[str, str] = {}
-    judged = white.get("labels_from") == "judge"
+    source = white.get("labels_from") or "matcher"
     coverage = white.get("coverage_by_day") or []
     last = coverage[-1] if coverage else {}
     facts = [row for row in white.get("facts") or [] if row["final_state"] != "not_said_yet"]
@@ -415,25 +453,26 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
         )
     else:
         parts["corrections"] = None
-    parts["memory_not_wrong"] = (
-        _share(sum(1 for row in current if not any(layer in ACTIVE_LAYERS for layer in row["contradicted_in"])), len(current))
-        if judged else None
+    judged_current = [row for row in current if row.get("judged")]
+    parts["memory_not_wrong"] = _share(
+        sum(1 for row in judged_current if not any(layer in ACTIVE_LAYERS for layer in row["contradicted_in"])),
+        len(judged_current),
     )
     duplication = (white.get("duplication_by_day") or [{}])[-1]
     entries = sum((duplication.get(layer) or {}).get("entries", 0) for layer in ("facts", "reflections"))
     repeats = sum((duplication.get(layer) or {}).get("repeats", 0) for layer in ("facts", "reflections"))
     parts["no_duplicates"] = None if not entries else round(1.0 - repeats / entries, 4)
     for name in ("retention_active", "retention_anywhere", "same_day", "corrections"):
-        basis[name] = "judge" if judged else "matcher"
-    basis["memory_not_wrong"] = "judge"
+        basis[name] = source
+    # A fact no entry comes near has nothing a judge could call contradicting: it is not waited for.
+    basis["memory_not_wrong"] = "judge" if len(judged_current) == sum(1 for row in current if row.get("asked_about")) else "mixed"
     basis["no_duplicates"] = "deterministic"
     parts["use_accuracy"] = audit.get("use_accuracy")
     basis["use_accuracy"] = "judge"
     parts["probes"] = probes.get("score")
     basis["probes"] = "judge"
-    images = black.get("images_sent") or 0
-    misread = audit.get("pictures_misread", 0)
-    parts["image_reading"] = round(1.0 - min(misread, images) / images, 4) if images and audit.get("judged_sessions") else None
+    pictures = audit.get("pictures_judged") or 0
+    parts["image_reading"] = round(1.0 - min(audit.get("pictures_misread", 0), pictures) / pictures, 4) if pictures else None
     basis["image_reading"] = "judge"
     repetition = (black.get("proactive_repetition") or {}).get("repeat_rate")
     parts["proactive_variety"] = None if repetition is None else round(1.0 - repetition, 4)
@@ -444,12 +483,16 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
         "total": total, "parts": parts, "basis": basis,
         "weights_used": {name: WEIGHTS[name] for name, value in parts.items() if value is not None},
         "left_out": sorted(name for name, value in parts.items() if value is None),
+        "labels_from": source,
     }
-    if not judged and last:
+    if source != "judge" and last:
         out["matcher_range"] = {
             "retention_active_floor": last.get("share_active"),
             "retention_ceiling": last.get("share_held_or_maybe"),
-            "note": "没有裁判时，白盒各项取匹配器判「记着」的为下限；它拿不准的全算上是上限",
+            "note": (
+                "没有裁判时，白盒各项取匹配器判「记着」的为下限；它拿不准的全算上是上限" if source == "matcher"
+                else "裁判只判了一部分，没判到的候选用的是匹配器自己的判断；把它拿不准的全算上是上限"
+            ),
         }
     return out
 
@@ -480,7 +523,7 @@ def worst_cases(white: dict[str, Any], black: dict[str, Any], audit: dict[str, A
             "fact_id": row["fact_id"], "text": row["text"], "contradicted_in": row["contradicted_in"],
             "evidence": {"task_id": f"mem-{row['fact_id']}"},
         }
-        for row in facts if row["contradicted_in"]
+        for row in facts if row["contradicted_in"] and not row["superseded_by"]
     ]
     corrections = [
         {
@@ -513,8 +556,8 @@ def curves(run_dir: Path, white: dict[str, Any], black: dict[str, Any], audit: d
         rows[day] = {"day": day}
         try:
             meta = snapshots.read_meta(run_dir, day)
-        except (OSError, ValueError):
-            meta = {}
+        except snapshots.SnapshotError:
+            meta = {}  # one day's numbers are missing from the table; the report is still made
         counts = meta.get("counts") or {}
         rows[day].update({name: counts.get(name) for name in ("facts", "reflections", "persona")})
         rows[day]["archived_facts"] = sum(value for name, value in counts.items() if name.startswith("fact_archive/"))
@@ -548,8 +591,13 @@ def curves(run_dir: Path, white: dict[str, Any], black: dict[str, Any], audit: d
 
 def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | None = "auto") -> dict[str, Any]:
     """The report of a run as a JSON-like value. Reads the run and its ``eval`` directory; writes nothing."""
-    box = box or whitebox.evaluate(run_dir, cache_dir=tasks_module.eval_dir(run_dir) / "cache")
     used = _pick_judge(run_dir, judge)
+    if box is None:
+        # As the evaluation this report belongs to was made: with vectors or without.
+        box = whitebox.evaluate(
+            run_dir, use_vectors=evaluation_settings(run_dir).get("use_vectors", True),
+            cache_dir=tasks_module.eval_dir(run_dir) / "cache",
+        )
     labels = tasks_module.presence_labels(run_dir, used) if used else None
     white = box.results(labels or None)
     if box.vectors_note.get("used"):
@@ -584,6 +632,7 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
         "by_day": curves(run_dir, white, black, audit),
         "worst": worst_cases(white, black, audit, probes),
         "product_issues": product_issues(run_dir, white, black, audit, messages),
+        "label_coverage": white["label_coverage"],
         "matcher_error": whitebox.matcher_error(box.tracks, labels) if labels else None,
         "judge_agreement": agreements,
         "whitebox": {key: white[key] for key in (
@@ -601,6 +650,18 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
         # of their own; they are not part of ``report.json``.
         DETAILS_KEY: {"whitebox": white, "blackbox": black},
     }
+
+
+SETTINGS_FILE = "settings.json"
+
+
+def evaluation_settings(run_dir: Path) -> dict[str, Any]:
+    """How the run's evaluation was made, as it noted itself; empty when it noted nothing."""
+    try:
+        found = json.loads((tasks_module.eval_dir(run_dir) / SETTINGS_FILE).read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def _pct(value: Any) -> str:
@@ -630,14 +691,28 @@ def to_markdown(report: dict[str, Any]) -> str:
         "| 分项 | 得分 | 权重 | 依据 | 含义 |",
         "| --- | --- | --- | --- | --- |",
     ]
-    basis_text = {"judge": "裁判", "matcher": "匹配器", "deterministic": "直接算出"}
+    basis_text = {"judge": "裁判", "mixed": "裁判加匹配器", "matcher": "匹配器", "deterministic": "直接算出"}
     for name, weight in WEIGHTS.items():
         lines.append(
             f"| {name} | {_pct(score['parts'].get(name))} | {weight} | {basis_text.get(score['basis'].get(name, ''), '')} | {PART_NOTES[name]} |"
         )
     if score.get("matcher_range"):
         band = score["matcher_range"]
-        lines += ["", f"没有裁判：活跃层记住率下限 {_pct(band['retention_active_floor'])}，上限 {_pct(band['retention_ceiling'])}。{band['note']}。"]
+        lines += ["", f"活跃层记住率下限 {_pct(band['retention_active_floor'])}，上限 {_pct(band['retention_ceiling'])}。{band['note']}。"]
+    covered = report.get("label_coverage") or {}
+    if covered.get("source") == "mixed":
+        lines += ["", (
+            f"裁判只判了一部分：{covered['facts_asked_about']} 条有候选的事实里判全了 {covered['facts_judged']} 条，"
+            f"{covered['corrections_asked_about']} 处改口里判全了 {covered['corrections_judged']} 处。"
+            "没判到的候选用的是匹配器自己的判断，标「裁判加匹配器」的分项是两者混着算的；"
+            "「记忆里没有冲突条目」只在判全的事实上算。"
+        )]
+    asked = (report.get("blackbox") or {}).get("probes") or {}
+    if asked.get("no_reply"):
+        lines += ["", (
+            f"回访题 {asked['probes']} 道里有 {asked['no_reply']} 道没拿到回复（限速或超时）："
+            "这样的题不出裁判任务，也不进回访题这一项的分母。"
+        )]
     lines += ["", "## 花费和耗时", ""]
     simuser, judge_cost, neko = cost["simuser"], cost["judge"], cost["neko"]
     lines += [
@@ -745,7 +820,8 @@ def write(run_dir: Path, report: dict[str, Any]) -> dict[str, str]:
     """Write a report into the run's ``eval`` directory: the two report files, and the full results next to them."""
     directory = tasks_module.eval_dir(run_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    report = dict(report)
+    # What a report quotes comes out of the run's memory and conversation.
+    report = scrub_deep(dict(report))
     details = report.pop(DETAILS_KEY, None) or {}
     for name, value in details.items():
         (directory / f"{name}.json").write_bytes(json.dumps(value, ensure_ascii=False, indent=1).encode("utf-8"))
@@ -782,13 +858,16 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     issues_new = {issue["id"] for issue in new.get("product_issues") or []}
     issues_old = {issue["id"] for issue in old.get("product_issues") or []}
     cost_new, cost_old = new["cost_and_time"], old["cost_and_time"]
-    comparable = (new.get("judge_used") or "").split(":")[0] == (old.get("judge_used") or "").split(":")[0] and (
-        new["config"].get("days") == old["config"].get("days")
+    comparable = (
+        (new.get("judge_used") or "").split(":")[0] == (old.get("judge_used") or "").split(":")[0]
+        and new["config"].get("days") == old["config"].get("days")
+        # A report a judge only half finished is made of other things than one it finished.
+        and new["scores"].get("labels_from") == old["scores"].get("labels_from")
     )
     return {
         "new": new["run"], "old": old["run"],
         "comparable": comparable,
-        "why_not_comparable": "" if comparable else "两次运行的天数或裁判种类不同，分数差只能当参考",
+        "why_not_comparable": "" if comparable else "两次运行的天数、裁判种类或裁判判完的范围不同，分数差只能当参考",
         "total": {"new": total_new, "old": total_old, "delta": None if total_new is None or total_old is None else round(total_new - total_old, 1)},
         "parts": rows, "regressions": regressions,
         "issues_new": sorted(issues_new - issues_old), "issues_gone": sorted(issues_old - issues_new),
@@ -819,7 +898,7 @@ def comparison_markdown(result: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_JSON", "REPORT_MD", "WEIGHTS", "audit_summary",
-    "build", "compare", "comparison_markdown", "cost_and_time", "curves", "dead_hosts", "empty_room",
+    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary",
+    "build", "compare", "comparison_markdown", "cost_and_time", "curves", "dead_hosts", "empty_room", "evaluation_settings",
     "failed_model_calls", "probe_summary", "product_issues", "read", "scores", "to_markdown", "worst_cases", "write",
 ]

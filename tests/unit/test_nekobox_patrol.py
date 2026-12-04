@@ -93,6 +93,8 @@ def _scenario(**changes):
 
 def test_a_scenario_file_is_refused_for_what_it_gets_wrong():
     assert scenarios.parse(_scenario()).run_config().days == 2
+    assert scenarios.parse(_scenario(judge={"enabled": False})).describe()["judge"] is False
+    assert scenarios.parse(_scenario(judge={"enabled": True})).describe()["judge"] is True
     for bad, said in (
         (_scenario(name="Tiny One"), "lower-case"), (_scenario(tier="daily"), "tier"), (_scenario(purpose=" "), "purpose"),
         (_scenario(run=[]), "run configuration"), (_scenario(judge={"budget_usd": -1}), "budget_usd"),
@@ -100,6 +102,8 @@ def test_a_scenario_file_is_refused_for_what_it_gets_wrong():
         (_scenario(interrupt={"kill_after_day": 0}), "before the last"),
         (_scenario(interrupt={"kill_after_day": 1}, run={"start": "2027-03-01T07:30:00", "days": 2, "snapshots": {"enabled": False}}), "snapshots"),
         (_scenario(run={"start": "2027-03-01T07:30:00", "days": 0}), "days"), ("nope", "JSON object"),
+        # In quotes it is a string, and a string is true: the judge would run, and cost money, against what was meant.
+        (_scenario(judge={"enabled": "false"}), "true or false"), (_scenario(judge={"enabled": 0}), "true or false"),
     ):
         with pytest.raises(scenarios.ScenarioError, match=said):
             scenarios.parse(bad)
@@ -191,6 +195,15 @@ def _report(run, total, parts, *, days=1, judge="model:m", issues=()):
     }
 
 
+def _summary(run_dir, **fields):
+    """A run's own account of how it went, as the engine leaves it."""
+    body = {"failure": "", "stopped_on_request": False, "real_data": {"clean": True}, "days": 2, "days_done": 2, "days_snapshotted": 2}
+    body.update(fields)
+    path = run_dir / "record" / "summary.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(json.dumps(body).encode("utf-8"))
+
+
 @pytest.fixture()
 def patrolled(tmp_path, monkeypatch):
     """The patrol with its two expensive steps replaced: runs are made up, evaluations write a prepared report."""
@@ -206,6 +219,7 @@ def patrolled(tmp_path, monkeypatch):
             (run_dir / "snapshots" / "day-01").mkdir(parents=True)
             (run_dir / "snapshots" / "day-01" / "meta.json").write_bytes(b"{}")
         state["runs"].append(name)
+        _summary(run_dir, failure=state["next"]["failure"], real_data={"clean": state["next"]["real_data_clean"]}, days=1, days_done=1, days_snapshotted=1)
         return {"run_dir": run_dir, "exit_code": 0, "failure": state["next"]["failure"], "real_data_clean": state["next"]["real_data_clean"],
                 "interrupted_and_resumed": False, "log": "x.log"}
 
@@ -308,10 +322,85 @@ def test_an_existing_run_is_patrolled_without_running_anything(patrolled):
     patrolled["reports"]["smoke-run1"] = _report("smoke-run1", 81.0, {"retention_active": 0.81})
     result = patrol.patrol("smoke", existing_run="smoke-run1", log=lambda _line: None)
     assert result["run"] == "smoke-run1" and len(patrolled["runs"]) == 1 and result["comparison"] is None
+    assert result["exit_code"] == 0 and result["run_result"]["failure"] == ""
     with pytest.raises(runctl.RunControlError):
         patrol.patrol("smoke", existing_run="no-such-run", log=lambda _line: None)
     with pytest.raises(scenarios.ScenarioError):
         patrol.patrol("no_such_scenario", log=lambda _line: None)
+
+
+def test_how_a_run_went_is_read_from_its_own_summary(tmp_path):
+    run = tmp_path / "run"
+    nothing = patrol.run_outcome(run)
+    assert nothing["failure"] == "the run left no summary" and nothing["real_data_clean"] is False
+    _summary(run)
+    assert patrol.run_outcome(run)["failure"] == "" and patrol.run_outcome(run)["real_data_clean"] is True
+    assert patrol.run_outcome(run, exit_code=0)["failure"] == ""
+    # A run that found the real data directories touched says so in its summary; its exit code is that, not a failure of the run.
+    assert patrol.run_outcome(run, exit_code=3)["failure"] == ""
+    assert "stopped on request" in patrol.run_outcome(run, exit_code=4)["failure"]
+    assert "exit code 130" in patrol.run_outcome(run, exit_code=130)["failure"]
+    _summary(run, failure="stack died")
+    assert patrol.run_outcome(run, exit_code=1)["failure"] == "stack died"
+    _summary(run, stopped_on_request=True, days_done=1, days_snapshotted=1)
+    assert "stopped on request" in patrol.run_outcome(run)["failure"]
+    _summary(run, days_done=1, days_snapshotted=1)
+    assert "after 1 of 2 days" in patrol.run_outcome(run)["failure"]
+    _summary(run, days_done=None, days_snapshotted=2)
+    assert patrol.run_outcome(run)["failure"] == "", "a summary from before days were counted goes by its snapshots"
+    _summary(run, real_data={"clean": False})
+    assert patrol.run_outcome(run)["real_data_clean"] is False
+    (run / "record" / "summary.json").write_bytes(b"[]")
+    assert patrol.run_outcome(run)["failure"] == "the run left no summary"
+
+
+def _existing(state, name, **summary):
+    run_dir = state["data"] / "runs" / name
+    (run_dir / "snapshots" / "day-01").mkdir(parents=True)
+    (run_dir / "snapshots" / "day-01" / "meta.json").write_bytes(b"{}")
+    if summary.pop("with_summary", True):
+        _summary(run_dir, **summary)
+    else:
+        (run_dir / "record").mkdir(parents=True)
+    state["reports"][name] = _report(name, 80.0, {"retention_active": 0.8})
+    return patrol.patrol("smoke", existing_run=name, log=lambda _line: None)
+
+
+def test_an_existing_run_is_judged_by_its_own_summary_like_one_just_run(patrolled):
+    failed = _existing(patrolled, "crashed", failure="stack died on day 9", days=18, days_done=8, days_snapshotted=8)
+    assert failed["exit_code"] == patrol.EXIT_RUN_FAILED and failed["evaluated"] is True and "baseline_set" not in failed
+    stopped = _existing(patrolled, "stopped", stopped_on_request=True, days_done=1, days_snapshotted=1)
+    assert stopped["exit_code"] == patrol.EXIT_RUN_FAILED and "stopped on request" in stopped["run_result"]["failure"]
+    short = _existing(patrolled, "short", days_done=1, days_snapshotted=1)
+    assert short["exit_code"] == patrol.EXIT_RUN_FAILED
+    touched = _existing(patrolled, "touched", real_data={"clean": False})
+    assert touched["exit_code"] == patrol.EXIT_REAL_DATA_TOUCHED
+    silent = _existing(patrolled, "silent", with_summary=False)
+    assert silent["exit_code"] == patrol.EXIT_RUN_FAILED and silent["run_result"]["failure"] == "the run left no summary"
+    assert patrol.read_baseline("smoke") == "", "none of these is something to compare later runs with"
+    good = _existing(patrolled, "good")
+    assert good["exit_code"] == 0 and good["baseline_set"] == "good" and patrol.read_baseline("smoke") == "good"
+
+
+def test_two_patrols_started_in_one_second_keep_a_directory_each(patrolled, monkeypatch):
+    class Frozen(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 5, 1, 2, 3)
+
+    monkeypatch.setattr(patrol.dt, "datetime", Frozen)
+    _go(patrolled, 80.0, {"retention_active": 0.8})
+    _go(patrolled, 79.0, {"retention_active": 0.79})
+    kept = sorted(path.name for path in patrol.patrol_dir("smoke").iterdir() if path.is_dir())
+    assert kept == ["20261205-010203", "20261205-010203-2"]
+    runs = [json.loads((patrol.patrol_dir("smoke") / name / "result.json").read_bytes())["run"] for name in kept]
+    assert runs == ["smoke-run1", "smoke-run2"], "the second did not write over the first"
+
+
+def test_a_judge_budget_of_nothing_is_nothing_and_not_the_default():
+    free = scenarios.parse(_scenario(judge={"enabled": True, "budget_usd": 0}))
+    assert patrol.judge_settings(free, "scenario").budget_usd == 0.0
+    assert patrol.judge_settings(scenarios.parse(_scenario(judge={"enabled": True})), "scenario").budget_usd == 1.0
 
 
 # ------------------------------------------------------- the run a patrol starts
@@ -391,6 +480,9 @@ def test_a_scenario_with_an_interrupt_is_killed_after_its_day_and_resumed(tmp_pa
     assert [arguments[0] for arguments in runs.spawned] == ["run", "resume"]
     assert runs.spawned[1] == ["resume", "--run", "tiny-20261205-000000"] and runs.killed == [4100]
     assert result["interrupted_and_resumed"] is True and result["failure"] == "" and result["real_data_clean"] is True
+    # The same run, had its last leg been stopped on request: exit code 4 and no word of failure in the summary.
+    monkeypatch.setattr(runctl, "exit_code", lambda pid: 4)
+    assert "stopped on request" in patrol.run_outcome(result["run_dir"], exit_code=runctl.exit_code(0))["failure"]
     assert len(asked) == 3 and released == [1], "the run is resumed once its stack's lock could be taken, and the lock is let go"
     written = json.loads((tmp_path / "stamp" / "run_config.json").read_bytes())
     assert written["name"] == "tiny" and written["days"] == 2 and runs.spawned[0][:2] == ["run", "--config"]

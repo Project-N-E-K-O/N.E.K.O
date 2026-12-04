@@ -135,12 +135,26 @@ class Corpus:
 _SENTENCE = re.compile("[^。！？；!?;\n]+[。！？；!?;\n]?")
 
 
+def _around(sentence: str, wanted: frozenset[str], room: int) -> str:
+    """``room`` characters of an overlong sentence, around the place where it first shares something with ``wanted``."""
+    normal = normalize(sentence)
+    position = min(
+        (found for found in (normal.find(token.lstrip("#")) for token in wanted) if found >= 0), default=0,
+    )
+    # Positions in the normalised text stand for positions in the sentence closely enough to centre a window.
+    start = max(0, min(position - room // 3, len(sentence) - room))
+    piece = sentence[start: start + room].strip()
+    return ("…" if start > 0 else "") + piece + ("…" if start + room < len(sentence) else "")
+
+
 def excerpt(text: str, wanted: frozenset[str], *, max_chars: int = 420) -> str:
     """The sentences of a long text that share the most tokens with ``wanted``, in their order, up to ``max_chars``.
 
     A text that fits is returned whole. Where sentences were left out between
-    two that were kept, an ellipsis stands. When no sentence shares anything,
-    the start of the text is what is shown.
+    two that were kept, an ellipsis stands. A sentence that shares something
+    and is too long for the room that is left is cut to the part around what
+    it shares, not left out. When no sentence shares anything, the start of
+    the text is what is shown.
     """
     if len(text) <= max_chars:
         return text
@@ -148,24 +162,26 @@ def excerpt(text: str, wanted: frozenset[str], *, max_chars: int = 420) -> str:
     scored = sorted(
         ((len(wanted & tokens(sentence)), -index) for index, sentence in enumerate(sentences)), reverse=True,
     )
-    chosen: set[int] = set()
+    chosen: dict[int, str] = {}
     used = 0
     for shared, negative_index in scored:
         index = -negative_index
-        if shared == 0 or used + len(sentences[index]) > max_chars:
+        room = max_chars - used
+        if shared == 0 or room < 40:
             continue
-        chosen.add(index)
-        used += len(sentences[index])
+        piece = sentences[index].strip() if len(sentences[index]) <= room else _around(sentences[index], wanted, room)
+        chosen[index] = piece
+        used += len(piece)
     if not chosen:
         return text[:max_chars] + "…"
     parts: list[str] = []
     last = -1
     for index in sorted(chosen):
-        if index != last + 1:
+        if index != last + 1 and not chosen[index].startswith("…"):
             parts.append("…")
-        parts.append(sentences[index].strip())
+        parts.append(chosen[index])
         last = index
-    if last != len(sentences) - 1:
+    if last != len(sentences) - 1 and not parts[-1].endswith("…"):
         parts.append("…")
     return "".join(parts)
 

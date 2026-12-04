@@ -29,6 +29,7 @@ from typing import Any
 
 from tests.nekobox import records
 from tests.nekobox.evals import textmatch
+from tests.nekobox.evals.cleaning import scrub_deep
 from tests.nekobox.evals.truth import Truth, load_truth
 
 #: Two unasked messages count as the same from here on: by shared tokens over all, or over the shorter one.
@@ -72,6 +73,7 @@ class Message:
 def load_messages(run_dir: Path) -> list[Message]:
     messages = []
     for row in records.iter_jsonl(records.record_dir(run_dir) / "conversation.jsonl"):
+        row = scrub_deep(row)  # here, before any of it is cut to an example or shown to a judge
         messages.append(Message(
             seq=int(row.get("seq") or 0), sim_time=str(row.get("sim_time") or ""), sim_day=int(row.get("sim_day") or 0),
             session_id=str(row.get("session_id") or ""), role=str(row.get("role") or ""), kind=str(row.get("kind") or ""),
@@ -260,11 +262,18 @@ def probes(messages: list[Message]) -> list[dict[str, Any]]:
     """The probe turns of a run: the question, what was expected, what she answered, and a first reading of it."""
     rows = []
     replies = {(message.session_id, message.turn_index): message for message in messages if message.is_assistant and message.kind == "reply"}
+    # An answer that came after the turn had been given up on carries the request it answers, not the turn.
+    late = {
+        str(message.raw.get("request_id")): message for message in messages
+        if message.is_assistant and message.kind == "late_reply" and message.raw.get("request_id")
+    }
     for message in messages:
         probe = message.raw.get("probe") if message.role == "user" else None
         if not isinstance(probe, dict):
             continue
         reply = replies.get((message.session_id, message.turn_index))
+        if reply is None and message.raw.get("request_id"):
+            reply = late.get(str(message.raw["request_id"]))
         expected = str(probe.get("expected") or "")
         answer = reply.text if reply is not None else ""
         wanted = textmatch.tokens(expected)

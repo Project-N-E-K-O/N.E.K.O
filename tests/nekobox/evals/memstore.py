@@ -36,6 +36,7 @@ from typing import Any
 
 from tests.nekobox import snapshots
 from tests.nekobox.evals import vectors
+from tests.nekobox.evals.cleaning import scrub_text
 
 ACTIVE_LAYERS = ("facts", "reflections", "persona", "pinned", "profile", "shared", "recent")
 ARCHIVE_LAYERS = ("fact_archive", "reflection_archive", "pinned_history")
@@ -110,7 +111,9 @@ def _text_of(layer: str, raw: dict[str, Any]) -> str:
 
 
 def _entry(layer: str, collection: str, entry_id: str, raw: dict[str, Any]) -> MemoryEntry | None:
-    text = _text_of(layer, raw)
+    # Taken out here, where an entry is read, so that nothing further on (a cut to an excerpt,
+    # a list of examples, a judge's task) is made of the text as it stood.
+    text = scrub_text(_text_of(layer, raw))
     if not text:
         return None
     suppressed = bool(raw.get("suppress")) or bool(raw.get("permanent_suppression"))
@@ -138,7 +141,7 @@ def _profile_entries(memory_root: Path) -> list[MemoryEntry]:
             if isinstance(raw, dict) and raw.get("id") and str(raw.get("text") or "").strip():
                 entries.append(MemoryEntry(
                     layer="profile", collection=f"../{USER_PROFILE_FILE[:-5]}/{section}", entry_id=str(raw["id"]),
-                    text=str(raw["text"]).strip(), created_at=_moment(raw.get("updated_at")),
+                    text=scrub_text(str(raw["text"]).strip()), created_at=_moment(raw.get("updated_at")),
                     meta={"confidence": raw.get("confidence")},
                 ))
     return entries
@@ -160,7 +163,7 @@ def _recent_entries(character_dir: Path) -> list[MemoryEntry]:
             continue
         content = (message.get("data") or {}).get("content")
         if isinstance(content, str) and content.strip():
-            entries.append(MemoryEntry(layer="recent", collection="recent", entry_id=f"memo-{position}", text=content.strip()))
+            entries.append(MemoryEntry(layer="recent", collection="recent", entry_id=f"memo-{position}", text=scrub_text(content.strip())))
     return entries
 
 

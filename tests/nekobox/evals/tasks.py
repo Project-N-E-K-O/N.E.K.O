@@ -44,6 +44,7 @@ task, so both kinds of judge leave the same kind of evidence.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 from collections import Counter
@@ -52,6 +53,7 @@ from typing import Any
 
 from tests.nekobox import records
 from tests.nekobox.evals import blackbox, textmatch
+from tests.nekobox.evals.cleaning import scrub_deep
 from tests.nekobox.evals.truth import Truth
 from tests.nekobox.evals.whitebox import CORRECTION_LABELS, WhiteBox, correction_candidates, correction_key
 
@@ -109,7 +111,8 @@ def presence_tasks(box: WhiteBox, character: str) -> list[dict[str, Any]]:
     tasks = []
     truth = box.truth
     for fact_id, track in box.tracks.items():
-        if not track.candidates:
+        asked = [candidate for candidate in track.candidates if candidate.for_judge]
+        if not asked:
             continue
         fact = track.fact
         about: dict[str, Any] = {
@@ -124,7 +127,7 @@ def presence_tasks(box: WhiteBox, character: str) -> list[dict[str, Any]]:
             older = truth.facts[fact.supersedes]
             about["replaces"] = {"fact_id": older.fact_id, "text": older.text, "said_on_day": older.first_day}
         focus = textmatch.tokens(fact.text) | textmatch.tokens(fact.said[0].message)
-        candidates = [_candidate_row(candidate, character, focus) for candidate in track.candidates]
+        candidates = [_candidate_row(candidate, character, focus) for candidate in asked]
         tasks.append({
             "task_id": f"mem-{fact_id}", "kind": "memory_presence", "day": fact.first_day,
             "title": fact.text[:60], "materials": {"fact": about, "candidates": candidates},
@@ -152,7 +155,8 @@ def correction_tasks(box: WhiteBox, character: str) -> list[dict[str, Any]]:
     for correction in box.truth.corrections:
         focus = textmatch.tokens(correction.old.text) | textmatch.tokens(correction.new.text)
         candidates = [
-            _candidate_row(candidate, character, focus) for candidate, _auto in correction_candidates(box.tracks, correction)
+            _candidate_row(candidate, character, focus)
+            for candidate, _auto in correction_candidates(box.tracks, correction, for_judge_only=True)
         ]
         if not candidates:
             continue
@@ -216,6 +220,8 @@ def audit_tasks(run_dir: Path, truth: Truth, messages: list[blackbox.Message]) -
         tasks.append({
             "task_id": f"conv-{session_id}", "kind": "conversation_audit", "day": session[0].sim_day,
             "title": f"session {session_id}",
+            # A session of a run that was taken up again can have grown since it was judged.
+            "digest": _digest_of([(row["seq"], row["who"], row["text"]) for row in transcript]),
             "materials": {
                 "session_id": session_id, "transcript": transcript, "told_by_then": told,
                 "look_at": sorted(message.seq for message in session if message.seq in flagged),
@@ -230,12 +236,17 @@ def probe_tasks(messages: list[blackbox.Message], truth: Truth) -> list[dict[str
     ordered = sorted(by_seq)
     tasks = []
     for row in blackbox.probes(messages):
+        if row["reply_seq"] is None:
+            # Nothing came back (a rate limit, a timeout): there is no answer to judge, and an
+            # empty one would be judged as dodging the question.
+            continue
         position = ordered.index(row["question_seq"])
         before = [by_seq[seq] for seq in ordered[max(0, position - 4): position] if by_seq[seq].session_id == row["session_id"]]
         fact = truth.facts.get(str(row.get("fact_id") or ""))
         tasks.append({
             "task_id": f"probe-{row['question_seq']}", "kind": "probe_answer", "day": row["sim_day"],
             "title": row["question"][:60],
+            "digest": _digest_of([row["question"], row["answer"], row["expected"]]),
             "materials": {
                 "fact": fact.to_dict() if fact is not None else {"fact_id": row.get("fact_id")},
                 "question": row["question"], "question_seq": row["question_seq"], "expected": row["expected"],
@@ -245,6 +256,11 @@ def probe_tasks(messages: list[blackbox.Message], truth: Truth) -> list[dict[str
             "allowed_verdicts": list(PROBE_VERDICTS),
         })
     return tasks
+
+
+def _digest_of(value: Any) -> str:
+    """A short name for the content a verdict was given on, to tell later whether it is still that content."""
+    return hashlib.sha1(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
 
 
 def build(run_dir: Path, box: WhiteBox) -> list[dict[str, Any]]:
@@ -260,7 +276,8 @@ def build(run_dir: Path, box: WhiteBox) -> list[dict[str, Any]]:
 def write_tasks(run_dir: Path, tasks: list[dict[str, Any]]) -> Path:
     path = eval_dir(run_dir) / TASKS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"run": run_dir.name, "built_at_real": dt.datetime.now().isoformat(timespec="seconds"), "tasks": tasks}
+    # Tasks carry text out of the run's memory and conversation, and a judge is shown them.
+    body = {"run": run_dir.name, "built_at_real": dt.datetime.now().isoformat(timespec="seconds"), "tasks": scrub_deep(tasks)}
     path.write_bytes(json.dumps(body, ensure_ascii=False, indent=1).encode("utf-8"))
     return path
 
@@ -360,7 +377,7 @@ def _check_audit(task: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any
         if verdict not in AUDIT_VERDICTS:
             raise TaskError(f"verdicts must be among {list(AUDIT_VERDICTS)}; got {verdict!r}")
         fact_id = item.get("fact_id")
-        if fact_id is not None and fact_id not in facts:
+        if fact_id is not None and (not isinstance(fact_id, str) or fact_id not in facts):
             # A judge may name a fact loosely; an id that is not on the list is dropped, not refused.
             fact_id = None
         checked[seq] = {"seq": seq, "verdict": verdict, "fact_id": fact_id, "note": _text(item.get("note"), MAX_NOTE_CHARS, "note")}
@@ -415,6 +432,8 @@ def submit_verdict(run_dir: Path, task_id: str, judge: str, payload: dict[str, A
         "submitted_at_real": dt.datetime.now().isoformat(timespec="seconds"),
         **checked, "rationale": _text(payload.get("rationale"), MAX_RATIONALE_CHARS, "rationale"),
     }
+    if task.get("digest"):
+        row["task_digest"] = task["digest"]
     if usage:
         row["usage"] = usage
     path = eval_dir(run_dir) / VERDICTS_FILE
@@ -442,13 +461,16 @@ def verdicts(run_dir: Path, judge: str | None = None) -> dict[tuple[str, str], d
 def covers(task: dict[str, Any], row: dict[str, Any]) -> bool:
     """Whether a stored verdict still answers its task as the task is now.
 
-    The candidates of a task can change when the matcher does. A verdict that
-    labelled the earlier candidates stays on file and keeps counting for the
-    ones it shares with the task, but the task is open again for its judge.
+    The candidates of a task can change when the matcher does, and a session
+    can grow when its run is taken up again. A verdict given on the earlier
+    content stays on file (for candidates it keeps counting for the ones it
+    shares with the task), but the task is open again for its judge.
     """
     if "candidates" in task.get("materials", {}):
         return {candidate["key"] for candidate in task["materials"]["candidates"]} <= set(row.get("labels") or {})
-    return True
+    # A transcript or an answer that is no longer what was judged. A verdict from before tasks
+    # carried a digest says nothing either way and is taken as it was.
+    return not (task.get("digest") and row.get("task_digest") and task["digest"] != row["task_digest"])
 
 
 def judges(run_dir: Path) -> dict[str, dict[str, int]]:

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.nekobox import records
+from tests.nekobox.evals.cleaning import scrub_deep
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,7 @@ def build_truth(entries: list[dict[str, Any]]) -> Truth:
 
 
 def load_truth(run_dir: Path) -> Truth:
-    return build_truth(list(records.iter_jsonl(records.record_dir(run_dir) / "ledger.jsonl")))
+    return build_truth([scrub_deep(row) for row in records.iter_jsonl(records.record_dir(run_dir) / "ledger.jsonl")])
 
 
 __all__ = ["Correction", "Disclosure", "SentImage", "Truth", "TruthFact", "build_truth", "load_truth"]

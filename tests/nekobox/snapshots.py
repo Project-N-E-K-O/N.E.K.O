@@ -215,8 +215,15 @@ def _collections_of(data: Any, name: str) -> dict[str, dict[str, dict[str, Any]]
     return found
 
 
-def _read_memory(character_dir: Path) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, dict[str, Any]]]:
-    """The entry collections of one character as they are on disk, and every file with its size and digest."""
+def _read_memory(
+    character_dir: Path, *, with_files: bool = True,
+) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, dict[str, Any]]]:
+    """The entry collections of one character as they are on disk, and every file with its size and digest.
+
+    ``with_files`` False: only the collections. Files that hold none (the
+    databases, the copies the product keeps of earlier states) are then not
+    read at all.
+    """
     collections: dict[str, dict[str, dict[str, Any]]] = {}
     files: dict[str, dict[str, Any]] = {}
     if not character_dir.is_dir():
@@ -225,12 +232,16 @@ def _read_memory(character_dir: Path) -> tuple[dict[str, dict[str, dict[str, Any
         if not path.is_file():
             continue
         relative = path.relative_to(character_dir).as_posix()
+        holds_entries = path.suffix == ".json" and relative.split("/", 1)[0] not in _NOT_LIVE_MEMORY
+        if not with_files and not holds_entries:
+            continue
         try:
             raw = path.read_bytes()
         except OSError:
             continue
-        files[relative] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()[:16]}
-        if path.suffix != ".json" or relative.split("/", 1)[0] in _NOT_LIVE_MEMORY:
+        if with_files:
+            files[relative] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()[:16]}
+        if not holds_entries:
             continue
         try:
             data = json.loads(raw.decode("utf-8"))
@@ -249,7 +260,7 @@ def memory_entries(character_dir: Path) -> dict[str, dict[str, dict[str, Any]]]:
     stored vector). Nothing is taken out of the entries here; a caller that
     shows them to anybody cleans them first.
     """
-    return _read_memory(character_dir)[0]
+    return _read_memory(character_dir, with_files=False)[0]
 
 
 def memory_index(character_dir: Path) -> dict[str, Any]:

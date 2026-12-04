@@ -4,6 +4,7 @@ Everything it writes goes into ``<run>/eval/``:
 
 ==================  ==========================================================
 ``tracks.json``     per fact, the memory entries that may hold it
+``settings.json``   how this evaluation was made (with vectors or without)
 ``tasks.json``      the judge tasks
 ``verdicts.jsonl``  every judge's verdicts (appended to, never rewritten)
 ``judge_calls.jsonl``  the model judge's calls with tokens and cost
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tests.nekobox.evals import judge_model, report as report_module, tasks as tasks_module, whitebox
+from tests.nekobox.evals.cleaning import scrub_deep
 
 
 def evaluate_run(
@@ -38,7 +40,9 @@ def evaluate_run(
     directory = tasks_module.eval_dir(run_dir)
     directory.mkdir(parents=True, exist_ok=True)
     box = whitebox.evaluate(run_dir, use_vectors=use_vectors, cache_dir=directory / "cache")
-    (directory / "tracks.json").write_bytes(json.dumps(box.tracks_dict(), ensure_ascii=False, indent=1).encode("utf-8"))
+    (directory / "tracks.json").write_bytes(json.dumps(scrub_deep(box.tracks_dict()), ensure_ascii=False, indent=1).encode("utf-8"))
+    # Noted for whoever builds the report again later: it has to be made the same way.
+    (directory / report_module.SETTINGS_FILE).write_bytes(json.dumps({"use_vectors": use_vectors}).encode("utf-8"))
     tasks = tasks_module.build(run_dir, box)
     tasks_module.write_tasks(run_dir, tasks)
     counts = Counter(task["kind"] for task in tasks)

@@ -279,6 +279,8 @@ class Engine:
         self._loopback_done: Counter[str] = Counter()
         #: The run's port plan, service name -> port, once the ports are reserved.
         self._ports: dict[str, int] = {}
+        #: Port -> service of the legs before a resume, read back from the checkpoint.
+        self._earlier_port_names: dict[int, str] = {}
         #: Probe turns: the days that have them, the questions chosen and not yet asked, and what
         #: was asked. The last two are read back from the conversation when a run is resumed.
         self._probe_days = set(probes.probe_days(
@@ -514,7 +516,7 @@ class Engine:
         says how often, so that the tens of thousands of failed local calls
         of a day are accounted for by name.
         """
-        names = {port: name for name, port in self._ports.items()}
+        names = self._port_names()
         names[_DEAD_PORT] = "community (pointed at a dead address)"
         table: dict[int, dict[str, Any]] = {}
         for key, count in self._child_totals().items():
@@ -526,6 +528,15 @@ class Engine:
         for row in table.values():
             row["started_by_sandbox"] = row["service"] in _SERVICES_STARTED
         return [table[port] for port in sorted(table)]
+
+    def _port_names(self) -> dict[int, str]:
+        """Port -> service, over every leg of the run.
+
+        The ports of earlier legs first: a run that was taken up again may
+        have got another block of ports, and what was counted before the
+        resume belongs to the services those ports were planned for then.
+        """
+        return {**self._earlier_port_names, **{port: name for name, port in self._ports.items()}}
 
     def _loopback_connections(self) -> dict[str, int]:
         return dict(self._loopback_done + Counter(self._loopback_current))
@@ -848,6 +859,9 @@ class Engine:
         self._net_done = Counter(checkpoint.get("net_resolved") or {})
         self._loopback_done = Counter(checkpoint.get("loopback_connections") or {})
         self._totals_done = Counter(checkpoint.get("child_totals") or {})
+        self._earlier_port_names = {
+            int(port): str(name) for port, name in (checkpoint.get("port_names") or {}).items() if str(port).isdigit()
+        }
         self._real_seconds_before = float(checkpoint.get("real_seconds") or 0.0)
         self._frozen_sim = float(checkpoint["sim_epoch"])
         down_until = checkpoint.get("down_until")
@@ -898,6 +912,7 @@ class Engine:
             "net_resolved": self._net_resolved(),
             "loopback_connections": self._loopback_connections(),
             "child_totals": self._child_totals(),
+            "port_names": {str(port): name for port, name in self._port_names().items()},
             "boot": getattr(self.stack, "boot", 1),
             "real_seconds": self._real_seconds(),
             "stream_offsets": snapshots.stream_offsets(self.layout.record),
@@ -1232,7 +1247,14 @@ class Engine:
             self._probe_backlog = [item for item in self._probe_backlog if item["for_day"] == day]
         if not self._probe_backlog or exchanges < settings.after_exchange:
             return None
-        return self._probe_backlog[0]
+        # What she has taken back since the questions were chosen is no question any more: its
+        # text would be the expected answer, and the answer would be scored against what no longer holds.
+        taken_back = {row["fact_id"] for row in self.ledger.current_truth() if row.get("superseded_by")}
+        outdated = [item for item in self._probe_backlog if item["fact_id"] in taken_back]
+        if outdated:
+            self._event("probes_dropped", facts=[item["fact_id"] for item in outdated], why="taken back since they were chosen")
+            self._probe_backlog = [item for item in self._probe_backlog if item["fact_id"] not in taken_back]
+        return self._probe_backlog[0] if self._probe_backlog else None
 
     async def _user_turn(
         self, session: PlannedSession, *, turn_index: int, planned_turns: int, trigger: str,
@@ -1262,6 +1284,11 @@ class Engine:
             return TurnOutcome(reason="simuser_failed")
         if probe is not None:
             message.end_session = False  # a question is not a goodbye, whatever the model put there
+            # Nor does it tell anything, whatever the model listed: a fact listed here would send
+            # its picture along with the question (and the answer with it) and go into the ledger
+            # as said once more.
+            message.revealed = []
+            message.improvised = []
         # Typing takes simulated time; the real seconds the model took are part of it.
         typing = min(max(len(message.text) * speed.type_seconds_per_char, speed.type_seconds_bounds[0]), speed.type_seconds_bounds[1])
         await self._advance(by=typing - (time.monotonic() - generation_started), why="typing")
@@ -1414,8 +1441,9 @@ class Engine:
                 session, turn_index=turn_index, planned_turns=planned_turns + unanswered + probe_turns, trigger=trigger,
                 probe=probe,
             )
-            if probe is not None and outcome.sent:
-                # A question is on top of what she meant to say: it uses up none of her turns.
+            if probe is not None and outcome.replied:
+                # A question is on top of what she meant to say: it uses up none of her turns. One
+                # that got no answer is made up for below, like any message that got none.
                 probe_turns += 1
                 hard_cap += 1
             if not outcome.replied:

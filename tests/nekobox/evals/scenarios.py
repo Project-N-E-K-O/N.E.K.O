@@ -84,6 +84,9 @@ def parse(raw: Any, *, path: str = "") -> Scenario:
     interrupt = raw.get("interrupt") or {}
     if not isinstance(judge, dict) or not isinstance(interrupt, dict):
         raise ScenarioError(f"scenario {name!r}: 'judge' and 'interrupt' must be objects")
+    if not isinstance(judge.get("enabled", False), bool):
+        # "false" in quotes is a string, and a string is true: the judge would run and cost money.
+        raise ScenarioError(f"scenario {name!r}: 'judge.enabled' must be true or false")
     budget = judge.get("budget_usd", 0.0)
     if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
         raise ScenarioError(f"scenario {name!r}: 'judge.budget_usd' must be a number of dollars, zero or more")

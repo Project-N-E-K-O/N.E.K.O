@@ -47,8 +47,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import dataclasses
 import math
 import re
+import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +58,7 @@ from typing import Any, Iterable
 
 from tests.nekobox import loops, records, snapshots
 from tests.nekobox.evals import memstore, textmatch, vectors
+from tests.nekobox.evals.cleaning import scrub_text
 from tests.nekobox.evals.memstore import ACTIVE_LAYERS, ARCHIVE_LAYERS, COLD_LAYERS, MemoryEntry
 from tests.nekobox.evals.truth import Correction, Truth, TruthFact, load_truth
 
@@ -128,6 +131,9 @@ class Candidate:
     collections: dict[int, str] = field(default_factory=dict)
     #: Days on which the product itself had the entry suppressed.
     suppressed_days: list[int] = field(default_factory=list)
+    #: Whether a judge is asked about it. A version of the daily memo beyond the two that are
+    #: asked about is still evidence of where the fact was that day, under the matcher's own label.
+    for_judge: bool = True
 
     @property
     def strength(self) -> float:
@@ -140,7 +146,7 @@ class Candidate:
             "probability": round(self.probability, 3), "auto": self.auto,
             "layers": {str(day): layer for day, layer in sorted(self.layers.items())},
             "collections": {str(day): name for day, name in sorted(self.collections.items())},
-            "suppressed_days": self.suppressed_days,
+            "suppressed_days": self.suppressed_days, "for_judge": self.for_judge,
         }
 
 
@@ -203,8 +209,21 @@ class Matcher:
         return found
 
 
+def _entry_key(entry: MemoryEntry) -> str:
+    """What makes two snapshot entries the same candidate: the id and the wording."""
+    return f"{entry.entry_id}@{_digest(entry.text)}"
+
+
 def build_tracks(truth: Truth, days: dict[int, list[MemoryEntry]], matcher: Matcher) -> dict[str, FactTrack]:
-    """For every fact, the entries that may hold it, with the days and layers each was seen in."""
+    """For every fact, the entries that may hold it, with the days and layers each was seen in.
+
+    Three steps. Candidates are picked day by day, a few new ones a day, the
+    most probable first. Then every candidate gets its whole history: each day
+    from the fact's first on which that entry, in that wording, was in a
+    snapshot, whether or not it was among that day's picks (an entry that only
+    made the list on its second day was there on its first all the same).
+    Last, the list is cut to what a judge is asked about.
+    """
     tracks = {fact_id: FactTrack(fact) for fact_id, fact in truth.facts.items()}
     readings: dict[tuple[str, str], dict[str, float]] = {}
     for day in sorted(days):
@@ -220,39 +239,57 @@ def build_tracks(truth: Truth, days: dict[int, list[MemoryEntry]], matcher: Matc
                 if found["probability"] >= CANDIDATE_MIN_PROBABILITY:
                     ranked.append((found["probability"], entry, found))
             ranked.sort(key=lambda row: (-row[0], row[1].entry_id))
-            known = {candidate.key: candidate for candidate in track.candidates}
+            known = {candidate.key for candidate in track.candidates}
             taken = 0
             for probability, entry, found in ranked:
-                key = f"{entry.entry_id}@{_digest(entry.text)}"
-                candidate = known.get(key)
-                if candidate is None:
-                    if taken >= PER_DAY_CANDIDATES:
-                        continue
-                    candidate = Candidate(
-                        key=key, entry_id=entry.entry_id, text=entry.text,
-                        containment=found["containment"], containment_message=found["containment_message"],
-                        probability=probability,
-                        auto=auto_label(probability, text=entry.text, superseded=bool(fact.superseded_by)),
-                    )
-                    track.candidates.append(candidate)
-                    known[key] = candidate
-                    taken += 1
-                # Seen on this day whether or not it was among the day's strongest: once an
-                # entry is a candidate, every day it existed is part of its history.
-                candidate.layers[day] = _more_active(candidate.layers.get(day), entry.layer)
-                candidate.collections[day] = entry.collection
-                if entry.suppressed and day not in candidate.suppressed_days:
-                    candidate.suppressed_days.append(day)
+                if taken >= PER_DAY_CANDIDATES:
+                    break
+                key = _entry_key(entry)
+                if key in known:
+                    continue
+                track.candidates.append(Candidate(
+                    key=key, entry_id=entry.entry_id, text=entry.text,
+                    containment=found["containment"], containment_message=found["containment_message"],
+                    probability=probability,
+                    auto=auto_label(probability, text=entry.text, superseded=bool(fact.superseded_by)),
+                ))
+                known.add(key)
+                taken += 1
+    by_day: dict[int, dict[str, list[MemoryEntry]]] = {}
+    for day, entries in days.items():
+        keyed = by_day.setdefault(day, {})
+        for entry in entries:
+            keyed.setdefault(_entry_key(entry), []).append(entry)
     for track in tracks.values():
+        for candidate in track.candidates:
+            for day in sorted(days):
+                if day < track.fact.first_day:
+                    continue
+                for entry in by_day[day].get(candidate.key, ()):
+                    layer = _more_active(candidate.layers.get(day), entry.layer)
+                    if layer == entry.layer:
+                        candidate.collections[day] = entry.collection
+                    candidate.layers[day] = layer
+                    if entry.suppressed and day not in candidate.suppressed_days:
+                        candidate.suppressed_days.append(day)
         track.candidates.sort(key=lambda item: (-item.strength, item.key))
         # The memo of the earlier conversation is one entry rewritten every day, so every day's
-        # wording of it would be a candidate of its own. Two stand for all of them: the first
-        # day's and the last day's.
+        # wording of it is a candidate of its own. A judge is asked about two of them, the first
+        # day's and the last day's; the others stay as each day's evidence under the matcher's label.
         memos = [item for item in track.candidates if set(item.layers.values()) == {"recent"}]
         if len(memos) > MAX_MEMO_CANDIDATES:
-            kept = {min(memos, key=lambda item: min(item.layers)).key, max(memos, key=lambda item: max(item.layers)).key}
-            track.candidates = [item for item in track.candidates if item not in memos or item.key in kept]
-        track.candidates = track.candidates[:MAX_CANDIDATES]
+            asked = {min(memos, key=lambda item: min(item.layers)).key, max(memos, key=lambda item: max(item.layers)).key}
+            for item in memos:
+                item.for_judge = item.key in asked
+        kept: list[Candidate] = []
+        sent = 0
+        for item in track.candidates:
+            if not item.for_judge:
+                kept.append(item)
+            elif sent < MAX_CANDIDATES:
+                kept.append(item)
+                sent += 1
+        track.candidates = kept
     return tracks
 
 
@@ -353,8 +390,14 @@ def fact_rows(
         )
         final = presence(track, last, labels) if last >= fact.first_day and last else {"state": "not_said_yet", "layers": []}
         history = "".join(_STATE_MARK[presence(track, day, labels)["state"]] for day in after)
+        asked = [candidate.key for candidate in track.candidates if candidate.for_judge]
+        given = (labels or {}).get(fact.fact_id) or {}
         rows.append({
             **fact.to_dict(),
+            # Whether there is anything to ask a judge about for this fact, and whether a judge
+            # labelled all of it. A fact with nothing to ask about has no judge's word on it.
+            "asked_about": bool(asked),
+            "judged": bool(asked) and all(key in given for key in asked),
             "first_held_day": first_held,
             "days_to_memory": None if first_held is None else first_held - fact.first_day,
             "final_state": final["state"], "final_layers": final.get("layers", []),
@@ -377,22 +420,48 @@ def correction_key(correction: Correction) -> str:
     return f"correction:{correction.new.fact_id}"
 
 
-def correction_candidates(tracks: dict[str, FactTrack], correction: Correction) -> list[tuple[Candidate, str]]:
+def correction_candidates(
+    tracks: dict[str, FactTrack], correction: Correction, *, for_judge_only: bool = False,
+) -> list[tuple[Candidate, str]]:
     """The entries that may assert either side of a correction, each with the matcher's own label for it.
 
-    The candidates of the old and of the new statement together. The matcher
-    labels one ``records_change`` when it carries a word the product uses for
-    a correction, ``new`` or ``old`` when it holds that statement by the
-    matcher's reading, ``maybe`` when the matcher is unsure of either, and
-    ``neither`` otherwise.
+    The candidates of the old and of the new statement together. An entry
+    that is a candidate of both is one row here, with the days of both: the
+    two tracks start on different days, and a day only one of them has would
+    otherwise be lost. The rows are copies; the tracks are not touched.
+
+    The matcher labels one ``records_change`` when it carries a word the
+    product uses for a correction, ``new`` or ``old`` when it holds that
+    statement by the matcher's reading, ``maybe`` when the matcher is unsure
+    of either, and ``neither`` otherwise.
     """
     merged: dict[str, list[Any]] = {}
     for side, fact_id in (("old", correction.old.fact_id), ("new", correction.new.fact_id)):
         for candidate in tracks[fact_id].candidates:
-            row = merged.setdefault(candidate.key, [candidate, {}])
+            row = merged.get(candidate.key)
+            if row is None:
+                row = merged[candidate.key] = [
+                    dataclasses.replace(
+                        candidate, layers=dict(candidate.layers), collections=dict(candidate.collections),
+                        suppressed_days=list(candidate.suppressed_days),
+                    ),
+                    {},
+                ]
+            else:
+                both = row[0]
+                for day, layer in candidate.layers.items():
+                    chosen = _more_active(both.layers.get(day), layer)
+                    if chosen == layer:
+                        both.collections[day] = candidate.collections.get(day, "")
+                    both.layers[day] = chosen
+                both.suppressed_days = sorted(set(both.suppressed_days) | set(candidate.suppressed_days))
+                both.for_judge = both.for_judge or candidate.for_judge
+                both.probability = max(both.probability, candidate.probability)
             row[1][side] = candidate.auto
     out = []
     for candidate, autos in merged.values():
+        if for_judge_only and not candidate.for_judge:
+            continue
         old_auto, new_auto = autos.get("old", "no"), autos.get("new", "no")
         strong = {"holds", "corrected"}
         if (old_auto in strong | {"maybe"} or new_auto in strong | {"maybe"}) and any(
@@ -447,7 +516,9 @@ def correction_rows(
         )
         if final["maybe"]:
             outcome += "_maybe"
+        asked = [candidate.key for candidate, _label in candidates if candidate.for_judge]
         rows.append({
+            "judged": bool(asked) and all(key in judged for key in asked),
             "old_fact": correction.old.fact_id, "old_text": correction.old.text, "old_said_day": correction.old.first_day,
             "new_fact": correction.new.fact_id, "new_text": correction.new.text, "corrected_on_day": correction.day,
             "outcome": outcome,
@@ -511,15 +582,20 @@ def duplication_by_day(days: dict[int, list[MemoryEntry]], matcher: Matcher) -> 
 # -------------------------------------------------------------------------- flow
 
 
-def flow(days: dict[int, list[MemoryEntry]], start_day_date: str = "") -> dict[str, Any]:
-    """Where entries went from day to day: between layers, and out of all of them."""
+def flow(days: dict[int, list[MemoryEntry]], day_times: dict[int, str] | None = None) -> dict[str, Any]:
+    """Where entries went from day to day: between layers, and out of all of them.
+
+    ``day_times``: the simulated time each day's snapshot was taken at. An
+    entry's age when it was filed away is counted up to the snapshot it was
+    first seen filed in; without that time the entry is left out of the ages.
+    """
     transitions: Counter[str] = Counter()
     vanished: list[dict[str, Any]] = []
     archive_age_days: list[float] = []
     cold_reasons: Counter[str] = Counter()
     ordered = sorted(days)
     families = {"fact": ("facts", "fact_archive", "fact_cold"), "reflection": ("reflections", "reflection_archive")}
-    for family, layers in families.items():
+    for layers in families.values():
         previous: dict[str, MemoryEntry] = {}
         for day in ordered:
             now = {entry.entry_id: entry for entry in days[day] if entry.layer in layers}
@@ -530,8 +606,10 @@ def flow(days: dict[int, list[MemoryEntry]], start_day_date: str = "") -> dict[s
                     vanished.append({"day": day, "id": entry_id, "from": before.layer, "text": before.text[:160]})
                 elif after.layer != before.layer:
                     transitions[f"{before.layer}->{after.layer}"] += 1
-                    if after.layer.endswith("_archive") and before.created_at:
-                        archive_age_days.append(_days_between(before.created_at, day, days, family))
+                    if after.layer.endswith("_archive"):
+                        age = _age_in_days(before.created_at, (day_times or {}).get(day, ""))
+                        if age is not None:
+                            archive_age_days.append(age)
             for entry_id, entry in now.items():
                 if entry_id not in previous and entry.layer != layers[0]:
                     # Made and filed away within one day: it never showed in the active file at a day's end.
@@ -541,13 +619,13 @@ def flow(days: dict[int, list[MemoryEntry]], start_day_date: str = "") -> dict[s
     for entry in last:
         if entry.layer == "fact_cold":
             cold_reasons[str(entry.meta.get("arbitration_reason") or "unknown")] += 1
-    ages = sorted(age for age in archive_age_days if age >= 0)
+    ages = sorted(archive_age_days)
     return {
         "transitions": dict(sorted(transitions.items())),
         "vanished": vanished[:200], "vanished_total": len(vanished),
         "archive_age_days": {
             "count": len(ages), "min": ages[0] if ages else None,
-            "median": ages[len(ages) // 2] if ages else None, "max": ages[-1] if ages else None,
+            "median": round(statistics.median(ages), 1) if ages else None, "max": ages[-1] if ages else None,
         },
         "cold_reasons": dict(cold_reasons),
         "backwards": {name: count for name, count in transitions.items() if name in (
@@ -556,20 +634,17 @@ def flow(days: dict[int, list[MemoryEntry]], start_day_date: str = "") -> dict[s
     }
 
 
-def _days_between(created_at: str, day: int, days: dict[int, list[MemoryEntry]], family: str) -> float:
-    """Whole days from an entry's creation to the end of the day it was first seen filed away."""
+def _age_in_days(created_at: str, seen_at: str) -> float | None:
+    """Days from an entry's creation to a snapshot's time; None when either is missing or the order is wrong."""
     import datetime as dt
 
     try:
         made = dt.datetime.fromisoformat(created_at[:19])
+        seen = dt.datetime.fromisoformat(seen_at[:19])
     except ValueError:
-        return -1.0
-    stamps = [entry.created_at for entry in days[day] if entry.created_at]
-    try:
-        latest = max(dt.datetime.fromisoformat(stamp[:19]) for stamp in stamps)
-    except ValueError:
-        return -1.0
-    return round((latest - made).total_seconds() / 86400.0, 1)
+        return None
+    age = (seen - made).total_seconds() / 86400.0
+    return round(age, 1) if age >= 0 else None
 
 
 # ------------------------------------------------------------------------- loops
@@ -603,20 +678,38 @@ def loop_coverage(run_dir: Path, *, total_days: int) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- prompt injection
 
 
-def memory_block(system_prompt: str) -> str:
+#: A memo that is a message of its own starts within this many characters of the message.
+_MEMO_LEAD_CHARS = 40
+#: An entry longer than this is looked for by its opening words; a shorter one has to be there whole.
+PROMPT_HEAD_CHARS = 24
+
+
+def memory_block(system_texts: str | Iterable[str]) -> str:
     """The long-term memory part of a conversation prompt, and the memo of the earlier conversation.
 
     Both are what the product chose to put in front of the model about the
-    past; the character card and the rules around them are not.
+    past; the character card and the rules around them are not. Each system
+    message is read by itself. The memo counts from its opening words to the
+    end of the message it is in, and only where it stands after that
+    message's memory part or opens a message of its own: the same words
+    somewhere in a character card are not a memo.
     """
-    parts = [match.group(1) for match in _MEMORY_BLOCK.finditer(system_prompt)]
-    position = system_prompt.find(_MEMO_MARK)
-    if position >= 0:
-        parts.append(system_prompt[position:])
+    if isinstance(system_texts, str):
+        system_texts = [system_texts]
+    parts: list[str] = []
+    for text in system_texts:
+        memory_end = -1
+        for match in _MEMORY_BLOCK.finditer(text):
+            parts.append(match.group(1))
+            memory_end = match.end(1)
+        position = text.find(_MEMO_MARK, max(memory_end, 0))
+        if position >= 0 and (memory_end >= 0 or position <= _MEMO_LEAD_CHARS):
+            parts.append(text[position:])
     return "\n".join(parts)
 
 
-def _system_text(call: dict[str, Any]) -> str:
+def _system_texts(call: dict[str, Any]) -> list[str]:
+    """The system messages of a recorded model call, each as one text."""
     request = call.get("request") or {}
     texts = []
     for message in request.get("messages") or []:
@@ -627,18 +720,48 @@ def _system_text(call: dict[str, Any]) -> str:
             content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
         if isinstance(content, str):
             texts.append(content)
-    return "\n".join(texts)
+    return texts
 
 
-def _in_block(candidate: Candidate, block_norm: str) -> bool:
-    """Whether an entry's text was rendered into a prompt: its opening words are there."""
-    head = textmatch.normalize(_for_vector(candidate.text))[:24]
-    return len(head) >= 6 and head in block_norm
+def _as_rendered(text: str) -> str:
+    return textmatch.normalize(_for_vector(text))
+
+
+def shared_heads(entries: Iterable[MemoryEntry]) -> frozenset[str]:
+    """Opening words that more than one entry (of different wording) starts with.
+
+    A prompt cuts long entries short, so a long entry is recognised in it by
+    how it opens. Where two entries open alike, the opening says nothing
+    about which of them the prompt carried.
+    """
+    seen: dict[str, str] = {}
+    shared: set[str] = set()
+    for entry in entries:
+        rendered = _as_rendered(entry.text)
+        head = rendered[:PROMPT_HEAD_CHARS]
+        if seen.setdefault(head, rendered) != rendered:
+            shared.add(head)
+    return frozenset(shared)
+
+
+def _in_block(candidate: Candidate, block_norm: str, ambiguous: frozenset[str] = frozenset()) -> bool:
+    """Whether an entry's text was rendered into a prompt.
+
+    Whole, it is there. Otherwise a long entry counts by its opening words,
+    unless another entry of that day opens with the same ones.
+    """
+    rendered = _as_rendered(candidate.text)
+    if len(rendered) < 6:
+        return False
+    if rendered in block_norm:
+        return True
+    head = rendered[:PROMPT_HEAD_CHARS]
+    return len(rendered) > PROMPT_HEAD_CHARS and head in block_norm and head not in ambiguous
 
 
 def injection_by_day(
     run_dir: Path, truth: Truth, tracks: dict[str, FactTrack], days: list[int],
-    labels: Labels | None = None, *, calls_per_day: int = 4,
+    labels: Labels | None = None, *, calls_per_day: int = 4, memory: dict[int, list[MemoryEntry]] | None = None,
 ) -> list[dict[str, Any]]:
     """Per day: how much of what she had told by then was in the memory the conversation prompts carried.
 
@@ -672,12 +795,18 @@ def injection_by_day(
         block_chars = 0
         stale_hits: Counter[str] = Counter()
         examples: list[dict[str, Any]] = []
+        # What the prompts of a day were rendered from lies between the snapshot before it and its own.
+        ambiguous = shared_heads([*(memory or {}).get(day - 1, []), *(memory or {}).get(day, [])])
+        read_seqs: list[Any] = []
         for row in picked:
             try:
                 call = records.read_llm_call(run_dir, int(row["seq"]))
             except (records.RecordError, OSError, ValueError, KeyError):
-                continue
-            block = memory_block(_system_text(call))
+                continue  # not read: it is in no count and no average below
+            read_seqs.append(row.get("seq"))
+            # Cleaned like the entries it is compared with, or an entry that held a secret would
+            # never be found in the prompt it was put into.
+            block = scrub_text(memory_block(_system_texts(call)))
             block_norm = textmatch.normalize(block)
             block_chars += len(block)
             carried = ceiling = 0
@@ -685,7 +814,7 @@ def injection_by_day(
                 track = tracks[fact.fact_id]
                 found = unsure = False
                 for candidate in track.candidates:
-                    if not _in_block(candidate, block_norm):
+                    if not _in_block(candidate, block_norm, ambiguous):
                         continue
                     label = label_of(candidate, fact.fact_id, labels)
                     found = found or label in HOLDING
@@ -695,7 +824,7 @@ def injection_by_day(
             for correction in stale_wanted:
                 judged = (labels or {}).get(correction_key(correction)) or {}
                 for candidate, auto in correction_candidates(tracks, correction):
-                    if judged.get(candidate.key, auto) == "old" and _in_block(candidate, block_norm):
+                    if judged.get(candidate.key, auto) == "old" and _in_block(candidate, block_norm, ambiguous):
                         stale_hits[correction.old.fact_id] += 1
                         if len(examples) < 3:
                             examples.append({
@@ -706,19 +835,68 @@ def injection_by_day(
             if wanted:
                 carried_sum += carried / len(wanted)
                 ceiling_sum += ceiling / len(wanted)
-        read = len(picked)
+        read = len(read_seqs)
         rows.append({
             "day": day, "calls_read": read, "calls_that_day": len(calls), "facts_asked_for": len(wanted),
             "share_carried": round(carried_sum / read, 4) if read and wanted else None,
             "share_carried_or_maybe": round(ceiling_sum / read, 4) if read and wanted else None,
             "memory_chars": round(block_chars / read) if read else 0,
             "stale_statements_carried": dict(stale_hits), "stale_examples": examples,
-            "call_seqs": [row.get("seq") for row in picked],
+            "call_seqs": read_seqs,
         })
     return rows
 
 
 # -------------------------------------------------------------------------- whole
+
+
+def label_coverage(truth: Truth, tracks: dict[str, FactTrack], labels: Labels | None) -> dict[str, Any]:
+    """How much of what a judge is asked about a judge has labelled.
+
+    ``source``: ``judge`` when every candidate of every fact and of every
+    correction that a judge is asked about has its label, ``matcher`` when
+    none has, ``mixed`` in between. Where a label is missing, the matcher's
+    own stands in, and a score made of both must not be called a judge's.
+    """
+    labels = labels or {}
+    facts = fully = candidates = judged = 0
+    open_facts: list[str] = []
+    for fact_id, track in tracks.items():
+        asked = [candidate.key for candidate in track.candidates if candidate.for_judge]
+        if not asked:
+            continue
+        given = labels.get(fact_id) or {}
+        done = sum(1 for key in asked if key in given)
+        facts += 1
+        candidates += len(asked)
+        judged += done
+        if done == len(asked):
+            fully += 1
+        else:
+            open_facts.append(fact_id)
+    corrections = corrections_done = 0
+    open_corrections: list[str] = []
+    for correction in truth.corrections:
+        asked = [candidate.key for candidate, _auto in correction_candidates(tracks, correction, for_judge_only=True)]
+        if not asked:
+            continue
+        given = labels.get(correction_key(correction)) or {}
+        corrections += 1
+        if all(key in given for key in asked):
+            corrections_done += 1
+        else:
+            open_corrections.append(correction.new.fact_id)
+    if judged == 0 and corrections_done == 0:
+        source = "matcher"
+    elif fully == facts and corrections_done == corrections:
+        source = "judge"
+    else:
+        source = "mixed"
+    return {
+        "source": source, "facts_asked_about": facts, "facts_judged": fully, "candidates_asked_about": candidates,
+        "candidates_judged": judged, "corrections_asked_about": corrections, "corrections_judged": corrections_done,
+        "facts_not_judged": open_facts[:50], "corrections_not_judged": open_corrections,
+    }
 
 
 def matcher_error(tracks: dict[str, FactTrack], labels: Labels) -> dict[str, Any]:
@@ -781,7 +959,7 @@ def vector_stability(box: "WhiteBox") -> dict[str, Any]:
     ordered = sorted(scores)
     return {
         "compared": len(scores), "threshold": STABILITY_COSINE, "unstable": len(apart),
-        "share_unstable": round(len(apart) / len(scores), 4), "median_cosine": round(ordered[len(ordered) // 2], 4),
+        "share_unstable": round(len(apart) / len(scores), 4), "median_cosine": round(statistics.median(ordered), 4),
         "lowest_cosine": round(ordered[0], 4), "examples": [text for _score, text in sorted(apart)[:6]],
     }
 
@@ -797,6 +975,8 @@ class WhiteBox:
     memory: dict[int, list[MemoryEntry]]
     matcher: Matcher
     vectors_note: dict[str, Any]
+    #: Day -> the simulated time its snapshot was taken at.
+    day_times: dict[int, str] = field(default_factory=dict)
 
     def results(self, labels: Labels | None = None, *, with_prompts: bool = True) -> dict[str, Any]:
         """The numbers, with the matcher's labels or (where given) a judge's."""
@@ -809,8 +989,10 @@ class WhiteBox:
             for layer in row["final_layers"]:
                 layer_count[layer] += 1
         last = self.days[-1] if self.days else 0
+        covered = label_coverage(self.truth, self.tracks, labels)
         return {
-            "labels_from": "judge" if labels else "matcher",
+            "labels_from": covered["source"],
+            "label_coverage": covered,
             "truth": self.truth.summary(),
             "days": self.days,
             "vectors": self.vectors_note,
@@ -819,7 +1001,7 @@ class WhiteBox:
             "delay": {
                 "ever_held": len(delays), "never_held": len(facts) - len(delays),
                 "same_day": sum(1 for delay in delays if delay == 0),
-                "median_days": delays[len(delays) // 2] if delays else None,
+                "median_days": statistics.median(delays) if delays else None,
                 "max_days": delays[-1] if delays else None,
             },
             "final_states": dict(finals),
@@ -834,10 +1016,11 @@ class WhiteBox:
                     key=len, reverse=True,
                 )[:8]
             ],
-            "flow": flow(self.memory),
+            "flow": flow(self.memory, self.day_times),
             "loops": loop_coverage(self.run_dir, total_days=len(self.days)),
             "injection_by_day": (
-                injection_by_day(self.run_dir, self.truth, self.tracks, self.days, labels) if with_prompts else []
+                injection_by_day(self.run_dir, self.truth, self.tracks, self.days, labels, memory=self.memory)
+                if with_prompts else []
             ),
         }
 
@@ -854,6 +1037,12 @@ def evaluate(run_dir: Path, *, use_vectors: bool = True, cache_dir: Path | None 
     character = str((records.run_config(run_dir).get("neko") or {}).get("character_name") or "")
     days = snapshots.list_days(run_dir)
     memory = {day: memstore.load_day(run_dir, day, character) for day in days}
+    day_times = {}
+    for day in days:
+        try:
+            day_times[day] = str(snapshots.read_meta(run_dir, day).get("sim_time") or "")
+        except snapshots.SnapshotError:
+            day_times[day] = ""
     texts = [entry.text for day in days for entry in memory[day]]
     embedder = None
     note: dict[str, Any] = {"used": False}
@@ -879,12 +1068,14 @@ def evaluate(run_dir: Path, *, use_vectors: bool = True, cache_dir: Path | None 
                 else:
                     note["why"] = "vectors computed here do not agree with the ones the product stored"
                     embedder = None
+    note["asked_for"] = use_vectors
     matcher = Matcher(list(truth.facts.values()), texts, embedder)
     tracks = build_tracks(truth, memory, matcher)
     if embedder is not None:
         embedder.save()
     return WhiteBox(
         run_dir=run_dir, truth=truth, days=days, tracks=tracks, memory=memory, matcher=matcher, vectors_note=note,
+        day_times=day_times,
     )
 
 
@@ -897,6 +1088,6 @@ def write(run_dir: Path, box: WhiteBox, results: dict[str, Any], *, eval_dir: Pa
 __all__ = [
     "CORRECTION_LABELS", "Candidate", "EXPECTED_IDLE_LOOPS", "FactTrack", "HOLDING", "LABELS", "Labels", "Matcher",
     "WhiteBox", "auto_label", "build_tracks", "correction_candidates", "correction_key", "correction_rows", "coverage_by_day", "duplicate_clusters", "duplication_by_day", "evaluate",
-    "fact_rows", "flow", "injection_by_day", "label_of", "loop_coverage", "matcher_error", "memory_block",
-    "presence", "vector_stability", "write",
+    "fact_rows", "flow", "injection_by_day", "label_coverage", "label_of", "loop_coverage", "matcher_error",
+    "memory_block", "presence", "shared_heads", "vector_stability", "write",
 ]

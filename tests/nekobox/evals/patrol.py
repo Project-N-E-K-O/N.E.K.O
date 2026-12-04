@@ -76,6 +76,21 @@ def write_baseline(scenario: str, run_name: str, *, why: str) -> None:
     (directory / "baseline.json").write_bytes(json.dumps(body, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
+def _new_stamp_dir(scenario: str) -> Path:
+    """A directory of its own for one patrol: named by the second it started in, and numbered when that second is taken."""
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = patrol_dir(scenario)
+    base.mkdir(parents=True, exist_ok=True)
+    for number in range(1, 1000):
+        candidate = base / (stamp if number == 1 else f"{stamp}-{number}")
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        return candidate
+    raise PatrolError(f"no free patrol directory below {base} for {stamp}")
+
+
 def _wait(done: Callable[[], bool], *, seconds: float, sleep: Callable[[float], None]) -> bool:
     deadline = time.monotonic() + seconds
     while not done():
@@ -158,16 +173,41 @@ def run_scenario(
         sleep(POLL_SECONDS)
     if kill_after and not interrupted:
         raise PatrolError(f"the run ended before day {kill_after} had a snapshot to resume from; see {launched['log']}")
-    exit_code = runctl.exit_code(launched["pid"])
+    return {
+        **run_outcome(run_dir, exit_code=runctl.exit_code(launched["pid"])),
+        "interrupted_and_resumed": interrupted, "log": launched["log"],
+    }
+
+
+def run_outcome(run_dir: Path, *, exit_code: int | None = None) -> dict[str, Any]:
+    """How a run went, by its own summary: what a patrol decides on, for a run it started or one that was there.
+
+    ``failure`` is empty only for a run that ran to its end: one that failed
+    says why, one that was stopped on request says so (it can be evaluated
+    for a look, but it is no finished scenario and no baseline), and so does
+    one that left no summary or fewer days than it was to run.
+    """
     try:
         summary = json.loads((run_dir / "record" / "summary.json").read_bytes().decode("utf-8"))
     except (OSError, ValueError):
+        summary = None
+    if not isinstance(summary, dict):
+        failure = "the run left no summary"
         summary = {}
+    elif summary.get("failure"):
+        failure = str(summary["failure"])
+    elif summary.get("stopped_on_request") or exit_code == 4:
+        failure = "the run was stopped on request before its end"
+    elif exit_code not in (None, 0, 3):
+        failure = f"the run's process ended with exit code {exit_code}"
+    elif int(summary.get("days_done") or summary.get("days_snapshotted") or 0) < int(summary.get("days") or 0):
+        failure = f"the run ended after {summary.get('days_done') or summary.get('days_snapshotted') or 0} of {summary.get('days')} days"
+    else:
+        failure = ""
     return {
-        "run_dir": run_dir, "exit_code": exit_code, "interrupted_and_resumed": interrupted, "log": launched["log"],
-        "failure": summary.get("failure") if summary else "the run left no summary",
+        "run_dir": run_dir, "exit_code": exit_code, "failure": failure,
         "real_data_clean": bool((summary.get("real_data") or {}).get("clean")),
-        "days_snapshotted": summary.get("days_snapshotted"),
+        "days_snapshotted": summary.get("days_snapshotted"), "interrupted_and_resumed": False,
     }
 
 
@@ -179,7 +219,8 @@ def judge_settings(scenario: scenarios.Scenario, mode: str, *, model: str = "") 
     """
     if mode == "none" or (mode == "scenario" and not scenario.judge.get("enabled")):
         return None
-    return judge_model.JudgeSettings(model=model, budget_usd=float(scenario.judge.get("budget_usd") or 1.0))
+    # ``get(..., 1.0)``, not ``or``: a scenario that writes 0 means no money, not the default.
+    return judge_model.JudgeSettings(model=model, budget_usd=float(scenario.judge.get("budget_usd", 1.0)))
 
 
 def patrol(
@@ -195,16 +236,16 @@ def patrol(
     """
     scenario = scenarios.load(scenario_name)
     started = time.monotonic()
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    stamp_dir = patrol_dir(scenario.name) / stamp
-    stamp_dir.mkdir(parents=True, exist_ok=True)
+    stamp_dir = _new_stamp_dir(scenario.name)
     result: dict[str, Any] = {
         "scenario": scenario.name, "tier": scenario.tier, "started_at_real": dt.datetime.now().isoformat(timespec="seconds"),
         "patrol_dir": str(stamp_dir),
     }
     if existing_run:
+        # Judged by its own summary, like a run started here: a run that failed or touched the
+        # real data directories is not made a success by being looked at again.
         run_dir = runctl.resolve_run_dir(existing_run)
-        ran = {"run_dir": run_dir, "exit_code": None, "failure": "", "real_data_clean": True, "interrupted_and_resumed": False}
+        ran = run_outcome(run_dir)
     else:
         ran = run_scenario(scenario, stamp_dir=stamp_dir, log=log, sleep=sleep)
         run_dir = ran["run_dir"]
@@ -287,5 +328,5 @@ def _finish(scenario: scenarios.Scenario, stamp_dir: Path, result: dict[str, Any
 
 __all__ = [
     "EXIT_BAD_INPUT", "EXIT_REAL_DATA_TOUCHED", "EXIT_REGRESSION", "EXIT_RUN_FAILED", "PatrolError", "judge_settings",
-    "patrol", "patrol_dir", "read_baseline", "run_scenario", "write_baseline",
+    "patrol", "patrol_dir", "read_baseline", "run_outcome", "run_scenario", "write_baseline",
 ]

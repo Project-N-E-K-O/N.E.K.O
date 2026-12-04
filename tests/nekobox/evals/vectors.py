@@ -75,10 +75,14 @@ def cosine(left: list[float] | None, right: list[float] | None) -> float:
 class Embedder:
     """The product's embedding model, loaded for the evaluation. Remembers every text it has embedded."""
 
-    def __init__(self, session: Any, tokenizer: Any, *, dim: int, cache_path: Path | None = None) -> None:
+    def __init__(
+        self, session: Any, tokenizer: Any, *, dim: int, cache_path: Path | None = None, model_id: str = "",
+    ) -> None:
         self._session = session
         self._tokenizer = tokenizer
         self.dim = dim
+        #: Which model files these vectors come from. Vectors remembered from other files are not read back.
+        self.model_id = model_id
         self._input_names = {item.name for item in session.get_inputs()}
         self._cache: dict[str, list[float]] = {}
         self._cache_path = cache_path
@@ -88,7 +92,7 @@ class Embedder:
                 stored = json.loads(cache_path.read_bytes().decode("utf-8"))
             except ValueError:
                 stored = {}
-            if isinstance(stored, dict) and stored.get("dim") == dim:
+            if isinstance(stored, dict) and stored.get("dim") == dim and stored.get("model_id", "") == model_id:
                 for key, value in (stored.get("vectors") or {}).items():
                     vector = decode(value)
                     if vector is not None and len(vector) == dim:
@@ -143,7 +147,9 @@ class Embedder:
         pairs = [(text, vector) for text, vector in stored if text and vector and len(vector) == self.dim][:sample]
         if not pairs:
             return {"compared": 0, "ok": False, "why": "no stored vector of this dimension to compare with"}
-        computed = self.embed([text for text, _vector in pairs])
+        # Computed now, by the model that is loaded: vectors remembered from an earlier pass would
+        # only show that the earlier pass agreed.
+        computed = self._infer([text for text, _vector in pairs])
         scores = [cosine(vector, mine) for (_text, vector), mine in zip(pairs, computed)]
         return {
             "compared": len(scores),
@@ -160,6 +166,7 @@ class Embedder:
 
         body = {
             "dim": self.dim,
+            "model_id": self.model_id,
             "vectors": {
                 key: base64.b64encode(numpy.asarray(vector, dtype="<f2").tobytes()).decode("ascii")
                 for key, vector in self._cache.items()
@@ -193,7 +200,17 @@ def load_embedder(*, dim: int, cache_path: Path | None = None, directory: Path |
         tokenizer.enable_truncation(max_length=MAX_LENGTH)
     except Exception as exc:  # noqa: BLE001 - a model that will not load is "no vectors", whatever it raised
         return None, f"the embedding model did not load: {type(exc).__name__}: {exc}"
-    return Embedder(session, tokenizer, dim=dim, cache_path=cache_path), ""
+    return Embedder(session, tokenizer, dim=dim, cache_path=cache_path, model_id=model_fingerprint(model_path, tokenizer_path)), ""
 
 
-__all__ = ["BATCH_SIZE", "Embedder", "MAX_LENGTH", "MIN_AGREEMENT", "MODEL_PROFILE", "cosine", "decode", "load_embedder", "model_dir"]
+def model_fingerprint(model_path: Path, tokenizer_path: Path) -> str:
+    """A name for one set of model files: the graph and the tokenizer by content, the weights beside the graph by size."""
+    digest = hashlib.sha256()
+    for path in (model_path, tokenizer_path):
+        digest.update(path.read_bytes())
+    weights = model_path.with_name(model_path.name + "_data")
+    digest.update(str(weights.stat().st_size if weights.is_file() else 0).encode("ascii"))
+    return f"{MODEL_PROFILE}:{digest.hexdigest()[:16]}"
+
+
+__all__ = ["BATCH_SIZE", "Embedder", "MAX_LENGTH", "MIN_AGREEMENT", "MODEL_PROFILE", "cosine", "decode", "load_embedder", "model_dir", "model_fingerprint"]
