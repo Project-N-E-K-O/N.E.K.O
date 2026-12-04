@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
-import { createMockGL, installEnvironment, mockRect, stubWebGL } from './dynamics-motion.test';
+import { createMockGL, installEnvironment, mockRect, stubWebGL } from './test-support';
 import {
   glassThemeActive,
   LIQUID_GLASS_CHANNEL,
