@@ -308,6 +308,28 @@ PROACTIVE_PHASE1_FETCH_PER_SOURCE = 10
 - Purpose: shared limit for fetch_news_content/fetch_video_content and related functions.
 - Upstream: external web/news/video results."""
 
+MEME_SOURCE_FAILURE_THRESHOLD = 3
+"""Consecutive failed searches after which a meme source is skipped.
+- Purpose: utils/meme_fetcher.py keeps an in-process failure count per meme
+  source (Doutupk, Fabiaoqing, Imgflip, ...). A search counts as failed when
+  it ends without a usable page, or is cancelled after at least one of its
+  attempts failed. Any successful search resets the count to zero.
+- Effect: once the count reaches this value the source sends no requests for
+  MEME_SOURCE_COOLDOWN_SECONDS; searches against it return no results.
+- Rationale: 3 keeps a single flaky search from benching a working source,
+  while a source that is down for real (e.g. expired TLS certificate) stops
+  costing requests and wait time within about two proactive rounds."""
+
+MEME_SOURCE_COOLDOWN_SECONDS = 600.0
+"""How long a meme source is skipped after MEME_SOURCE_FAILURE_THRESHOLD failures.
+- Purpose: when this expires, the next search against the source goes through
+  as a single probe (concurrent searches keep skipping meanwhile). A successful
+  probe puts the source back in normal use; a failed one skips it for another
+  full cooldown.
+- Rationale: 10 minutes bounds a source that stays down to about 6 probe
+  searches per hour, and a source that comes back is used again within
+  10 minutes. Process-local only, never persisted: a restart starts clean."""
+
 PROACTIVE_PHASE1_TOTAL_TOPICS = 12
 """Total candidate topics supplied to Phase-1 filtering LLMs.
 - Purpose: merge/deduplicate all sources and take this many for LLM selection.
