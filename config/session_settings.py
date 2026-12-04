@@ -32,6 +32,16 @@ SESSION_TURN_THRESHOLD = 10
 - Counts only user inputs, not AI replies; see core.py:980.
 - Rationale: ~10 turns correspond to ~5500 total tokens, aligning token triggers."""
 
+GAME_CONTEXT_OWN_APP_GRACE_SECONDS = 180.0
+"""Grace window (seconds) for carrying the last foreground catalog game while the user types in N.E.K.O.
+
+- Purpose: text chat brings the N.E.K.O window (``own_app``) to the foreground; if the user
+  was just playing a static-catalog game (observed by the 20s heartbeat or external push),
+  lines sent within this grace window inherit that game mark.
+- Switching to any other non-own_app window (browser, IDE, IM, desktop, private app) or
+  enabling privacy mode clears the cache immediately.
+- Upstream: main_logic/activity/tracker.py::UserActivityTracker.peek_active_catalog_game."""
+
 USER_DIRECTIVE_TTL_SECONDS = 3 * 86400
 """**Base** lifetime of explicit user ban-topic commands (\"别再提 X / stop saying X\").
 - Purpose: memory/user_directives.py active checks plus render_prompt_block

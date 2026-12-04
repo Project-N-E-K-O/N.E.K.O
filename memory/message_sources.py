@@ -48,6 +48,112 @@ def message_line_context(message: Any, role: str) -> str:
     return ""
 
 
+PLAYING_GAME_KEY = "playing_game"
+MEMORY_PLAYING_GAME_KWARG = "memory_playing_game"
+_PLAYING_GAME_ROLES = ("human", "user")
+_GAME_ALIAS_CACHE: dict[str, frozenset[str]] | None = None
+
+
+def _static_game_title_aliases() -> dict[str, frozenset[str]]:
+    """Lazily load static catalog game canonical -> allowed aliases index."""
+    global _GAME_ALIAS_CACHE
+    if _GAME_ALIAS_CACHE is None:
+        from config.activity_keywords import STATIC_GAME_TITLE_ALIASES
+        _GAME_ALIAS_CACHE = STATIC_GAME_TITLE_ALIASES
+    return _GAME_ALIAS_CACHE
+
+
+def _message_additional_kwargs(message: Any) -> dict[str, Any]:
+    """Read ``additional_kwargs`` from BaseMessage, stored dicts, or OpenAI dicts."""
+    raw = getattr(message, "additional_kwargs", None)
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(message, dict):
+        return {}
+    direct = message.get("additional_kwargs")
+    if isinstance(direct, dict):
+        return direct
+    data = message.get("data")
+    if isinstance(data, dict) and isinstance(data.get("additional_kwargs"), dict):
+        return data["additional_kwargs"]
+    return {}
+
+
+def _message_role(message: Any) -> str:
+    """Resolve canonical role string from BaseMessage or serialized message dict."""
+    msg_type = getattr(message, "type", None)
+    if isinstance(msg_type, str) and msg_type:
+        return msg_type
+    if isinstance(message, dict):
+        val = message.get("type") or message.get("role")
+        if isinstance(val, str):
+            return val
+    return ""
+
+
+def validate_playing_game(value: Any) -> tuple[str, str] | None:
+    """Validate a serialized game stamp against the static game catalog.
+
+    Returns ``(canonical, alias)`` only when ``canonical`` is in the static
+    catalog and ``alias`` belongs to that title's static aliases; returns ``None``
+    early without importing ``config.activity_keywords`` when ``value`` is empty
+    or structurally invalid.
+    """
+    if isinstance(value, str):
+        canonical = value.strip()
+        alias = canonical
+    elif isinstance(value, dict):
+        raw_canonical = value.get("canonical")
+        if not isinstance(raw_canonical, str):
+            return None
+        canonical = raw_canonical.strip()
+        if not canonical:
+            return None
+        raw_alias = value.get("alias")
+        if raw_alias is None:
+            alias = canonical
+        elif isinstance(raw_alias, str):
+            alias = raw_alias.strip() or canonical
+        else:
+            return None
+    else:
+        return None
+    if not canonical:
+        return None
+
+    table = _static_game_title_aliases()
+    allowed_aliases = table.get(canonical)
+    if allowed_aliases is None or alias not in allowed_aliases:
+        return None
+    return canonical, alias
+
+
+def message_playing_game(
+    message: Any, role: str | None = None,
+) -> tuple[str, str] | None:
+    """Return validated ``(canonical, alias)`` stamped on a user message, or ``None``.
+
+    Deliberately keeps startup zero-cost: returns ``None`` without importing the
+    activity keyword table unless a user line actually carries ``playing_game``.
+    """
+    resolved_role = role if role is not None else _message_role(message)
+    if resolved_role not in _PLAYING_GAME_ROLES:
+        return None
+    raw = _message_additional_kwargs(message).get(MEMORY_PLAYING_GAME_KWARG)
+    if raw is None:
+        raw = message_metadata(message).get(PLAYING_GAME_KEY)
+    if raw is None:
+        return None
+    return validate_playing_game(raw)
+
+
+def has_playing_game_context(messages: Any) -> bool:
+    """True if at least one user message carries a valid catalog game stamp."""
+    if not messages:
+        return False
+    return any(message_playing_game(msg) is not None for msg in messages)
+
+
 def theater_memory_episode_key(message: Any) -> tuple[str, str]:
     """Incremental archives of one story session belong to the same episode."""
     metadata = message_metadata(message)

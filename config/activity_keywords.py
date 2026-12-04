@@ -3167,12 +3167,60 @@ def _assert_no_process_dups() -> None:
 
 _assert_no_process_dups()
 
+def _build_static_game_title_aliases() -> dict[str, frozenset[str]]:
+    """Map each static game canonical title to its exact allowed alias strings."""
+    mapping: dict[str, set[str]] = {}
+    for row in GAME_TITLE_KEYWORDS:
+        canonical, aliases, _intensity, _genre = _unpack_game_row(row)
+        clean_canonical = canonical.strip()
+        if not clean_canonical:
+            continue
+        bucket = mapping.setdefault(clean_canonical, {clean_canonical})
+        bucket.update(a.strip() for a in aliases if a and a.strip())
+    return {canonical: frozenset(values) for canonical, values in mapping.items()}
+
+
 _TITLE_ENTRIES = _iter_title_entries()
 _TITLE_TABLE = _build_title_table(_TITLE_ENTRIES)
 _TITLE_LONGER_DESCENDANTS = _build_title_descendants(_TITLE_ENTRIES, _TITLE_TABLE)
 _PROCESS_TABLE = _build_process_table()
 _DOMAIN_TABLE = _build_domain_table()
 _BROWSER_PROCESS_LOWER = frozenset(p.lower() for p in BROWSER_PROCESS_NAMES)
+STATIC_GAME_TITLE_ALIASES: dict[str, frozenset[str]] = _build_static_game_title_aliases()
+
+
+def classify_window_title_with_alias(title: str | None) -> tuple[ClassifyResult, str | None]:
+    """Classify a non-browser window title and return the matched static alias.
+
+    Returns ``(result, matched_alias)`` by priority (gaming > work >
+    communication > entertainment), skipping matches whose spans are strictly
+    contained inside a longer compound alias match in ``_TITLE_TABLE``. Returns
+    ``(_UNKNOWN, None)`` when nothing matches.
+    """
+    if not title:
+        return _UNKNOWN, None
+    low = fold_script(title.lower())
+    for idx, (needle, result) in enumerate(_TITLE_TABLE):
+        matched_alias = _TITLE_ENTRIES[idx][1]
+        descendants = _TITLE_LONGER_DESCENDANTS[idx]
+        if not descendants:
+            if _match(needle, low):
+                return result, matched_alias
+            continue
+        spans = _match_spans(needle, low)
+        if not spans:
+            continue
+        desc_spans: list[tuple[int, int]] = []
+        for desc_needle in descendants:
+            desc_spans.extend(_match_spans(desc_needle, low))
+        if not desc_spans:
+            return result, matched_alias
+        if any(
+            not any(ls <= s and e <= le for ls, le in desc_spans)
+            for s, e in spans
+        ):
+            return result, matched_alias
+    return _UNKNOWN, None
 
 
 def classify_window_title(title: str | None) -> ClassifyResult:
@@ -3184,29 +3232,7 @@ def classify_window_title(title: str | None) -> ClassifyResult:
     windows, prefer ``classify_browser_title`` which is keyed on URL/domain
     substrings rather than app names.
     """
-    if not title:
-        return _UNKNOWN
-    low = fold_script(title.lower())
-    for idx, (needle, result) in enumerate(_TITLE_TABLE):
-        descendants = _TITLE_LONGER_DESCENDANTS[idx]
-        if not descendants:
-            if _match(needle, low):
-                return result
-            continue
-        spans = _match_spans(needle, low)
-        if not spans:
-            continue
-        desc_spans: list[tuple[int, int]] = []
-        for desc_needle in descendants:
-            desc_spans.extend(_match_spans(desc_needle, low))
-        if not desc_spans:
-            return result
-        if any(
-            not any(ls <= s and e <= le for ls, le in desc_spans)
-            for s, e in spans
-        ):
-            return result
-    return _UNKNOWN
+    return classify_window_title_with_alias(title)[0]
 
 
 def classify_process_name(proc: str | None) -> ClassifyResult:

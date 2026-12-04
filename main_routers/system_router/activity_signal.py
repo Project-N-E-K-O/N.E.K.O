@@ -19,6 +19,7 @@ Split out of the former monolithic ``main_routers/system_router.py``.
 """
 
 from ._shared import _json_no_store_response, _set_no_store_headers, _validate_local_mutation_request, logger, router
+import asyncio
 import math
 import time
 from fastapi import Request
@@ -297,7 +298,8 @@ async def push_activity_signal(request: Request):
         )
 
     try:
-        tracker.push_external_system_signal(
+        await asyncio.to_thread(
+            tracker.push_external_system_signal,
             window_title=window_title,
             process_name=process_name,
             idle_seconds=idle_seconds,
