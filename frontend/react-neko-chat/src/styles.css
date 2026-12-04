@@ -12139,6 +12139,12 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
  * package's CSS fallback keeps working unchanged.
  * ===================================================================== */
 
+/* Fill-light colour for semantic glass: the liquid in a streaming bubble,
+ * the perimeter pulse of a fresh message. Themes may override per palette. */
+.chat-window {
+  --lg-emission: #38bdf8;
+}
+
 .chat-window[data-liquid-glass="webgl"] {
   position: relative;
   isolation: isolate;

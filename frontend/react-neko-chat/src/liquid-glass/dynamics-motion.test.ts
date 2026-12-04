@@ -593,7 +593,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     renderer.destroy();
   });
 
-  it('Lens optics channels stay dead in the port: uWaveTime=0, uAccent alpha=0, uOpticKind=0', () => {
+  it('Lens optics channels stay idle for plain glass: uWaveTime=0, uAccent alpha=0, uOpticKind=0', () => {
     const h = createHarness();
     glassChild(h.stage);
     const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
@@ -684,6 +684,172 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     expect(Math.abs(lastBend[1])).toBeLessThan(1e-6);
     // scene 'theme': everything settled → renderer idles again
     expect(h.driver.pending).toBe(0);
+    renderer.destroy();
+  });
+});
+
+/* ================================================================== *
+ * 5. Semantic glass: streaming fills, completions, pulses
+ *    (uOpticKind=1 progress glass + uFlow + uWaveTime routing)
+ * ================================================================== */
+describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse', () => {
+  async function settle(): Promise<void> {
+    // jsdom delivers MutationObserver records at the microtask checkpoint;
+    // one macrotask turn covers both delivery orders.
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+
+  /** Lens uniform events recorded AFTER a baseline mark (the pre-mutation
+   * frames legitimately show optics off — they must not pollute assertions). */
+  function seriesSince(h: { mock: MockGL }, baseline: number, name: string): number[][] {
+    return h.mock.events.lens.slice(baseline).filter(e => e.name === name).map(e => e.args);
+  }
+
+  it('a streaming bubble becomes progress glass: uOpticKind=1, sloshing fill, uWaveTime advances, theme never idles', async () => {
+    const h = createHarness();
+    const bubble = glassChild(h.stage);
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12); // drain the initial window → idle
+    expect(h.driver.pending).toBe(0);
+
+    const mark = h.mock.events.lens.length;
+    bubble.dataset.messageStatus = 'streaming';
+    await settle(); // observer: attribute change → invalidate(600)
+    expect(h.driver.pending).toBe(1);
+    h.driver.steps(30);
+
+    const kinds = seriesSince(h, mark, 'uOpticKind');
+    expect(kinds.length).toBeGreaterThan(0);
+    expect(kinds.every(a => a[0] === 1)).toBe(true);
+    // Indeterminate fill: the liquid level breathes, never fakes a percentage.
+    const levels = seriesSince(h, mark, 'uOptic').map(a => a[0]);
+    expect(levels.length).toBeGreaterThan(0);
+    expect(levels.every(v => v > 0.25 && v < 0.75)).toBe(true);
+    // No pulse here (the element existed before the renderer) → flow stays off.
+    expect(seriesSince(h, mark, 'uFlow').every(a => a[0] === -1)).toBe(true);
+    // Default fill-light colour until a theme overrides --lg-emission.
+    expect(seriesSince(h, mark, 'uEmission').every(a => a[0] === 0.32 && a[1] === 0.73 && a[2] === 0.51)).toBe(true);
+
+    // The semantic clock runs and the pump keeps itself alive far past any
+    // invalidate window: streaming is animation, even in the idle theme scene.
+    const wave = seriesSince(h, mark, 'uWaveTime').map(a => a[0]);
+    expect(wave[wave.length - 1]).toBeGreaterThan(0.1);
+    h.driver.steps(120); // 2s more
+    expect(h.driver.pending).toBe(1);
+    const wave2 = seriesSince(h, mark, 'uWaveTime').map(a => a[0]);
+    expect(wave2[wave2.length - 1]).toBeGreaterThan(wave[wave.length - 1] + 1);
+    renderer.destroy();
+  });
+
+  it('row-level data-message-status works too: completion fills the vessel to full and sweeps one flow pulse', async () => {
+    const h = createHarness();
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    expect(h.driver.pending).toBe(0);
+
+    // Real DOM shape: the status lives on the row, the glass on the bubble.
+    const mark = h.mock.events.lens.length;
+    const row = document.createElement('article');
+    row.dataset.messageStatus = 'streaming';
+    const bubble = document.createElement('div');
+    bubble.className = 'message-bubble';
+    bubble.dataset.glass = 'free';
+    row.append(bubble);
+    h.stage.append(row);
+    mockRect(bubble, 100, 80, 200, 60);
+    await settle();
+    h.driver.steps(30);
+    expect(seriesSince(h, mark, 'uOpticKind').every(a => a[0] === 1)).toBe(true); // via closest()
+
+    const fillMark = h.mock.events.lens.length;
+    row.dataset.messageStatus = 'sent'; // React flips the attribute
+    await settle();
+    h.driver.steps(70); // completion ramp is 900ms — run it out fully
+    // Completion: the fill ramps to full and one flow pulse sweeps the rim.
+    const fills = seriesSince(h, fillMark, 'uOptic').map(a => a[0]);
+    expect(Math.max(...fills)).toBeGreaterThan(0.9);
+    const flows = seriesSince(h, fillMark, 'uFlow').map(a => a[0]);
+    expect(Math.max(...flows)).toBeGreaterThan(0.5);
+
+    const quietMark = h.mock.events.lens.length;
+    h.driver.steps(120); // 2s: pulse + completion age out
+    expect(seriesSince(h, quietMark, 'uOpticKind').every(a => a[0] === 0)).toBe(true);
+    expect(seriesSince(h, quietMark, 'uFlow').every(a => a[0] === -1)).toBe(true);
+    expect(h.driver.pending).toBe(0); // back to idle
+    renderer.destroy();
+  });
+
+  it('a freshly appended bubble gets one perimeter pulse (uFlow + halo), then goes quiet', async () => {
+    const h = createHarness();
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    expect(h.driver.pending).toBe(0);
+
+    const bubble = document.createElement('div');
+    bubble.className = 'message-bubble';
+    bubble.dataset.glass = 'free';
+    h.stage.append(bubble);
+    mockRect(bubble, 120, 200, 220, 70);
+    await settle();
+    h.driver.steps(40);
+
+    expect(series(h, 'lens', 'uOpticKind').every(a => a[0] === 0)).toBe(true);
+    const flows = series(h, 'lens', 'uFlow').map(a => a[0]);
+    expect(Math.max(...flows)).toBeGreaterThan(0.3); // the sweep
+    const halos = series(h, 'lens', 'uOptic').map(a => a[2]);
+    expect(Math.max(...halos)).toBeGreaterThan(0.15); // emission halo rides the rim
+
+    h.driver.steps(80); // pulse (700ms) ages out
+    const after = series(h, 'lens', 'uFlow').map(a => a[0]);
+    expect(after[after.length - 1]).toBe(-1);
+    expect(h.driver.pending).toBe(0);
+    renderer.destroy();
+  });
+
+  it('determinate data-lg-progress drives the fill level directly and keeps the pump alive', async () => {
+    const h = createHarness();
+    const bubble = glassChild(h.stage);
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+
+    const mark = h.mock.events.lens.length;
+    bubble.dataset.lgProgress = '0.42';
+    await settle();
+    h.driver.steps(30);
+    expect(seriesSince(h, mark, 'uOpticKind').every(a => a[0] === 1)).toBe(true);
+    expect(seriesSince(h, mark, 'uOptic').every(a => Math.abs(a[0] - 0.42) < 1e-9)).toBe(true);
+    h.driver.steps(120);
+    expect(h.driver.pending).toBe(1); // still animating — determinate glass is live glass
+    renderer.destroy();
+  });
+
+  it('reduced-motion: streaming renders a static fill, the clock stays frozen and the pump is not kept alive', async () => {
+    const h = createHarness();
+    const bubble = glassChild(h.stage);
+    h.mqState.matches = true;
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    expect(h.driver.pending).toBe(0);
+
+    const mark = h.mock.events.lens.length;
+    bubble.dataset.messageStatus = 'streaming';
+    await settle(); // invalidate(600) — frames run, but time never advances
+    h.driver.steps(40);
+    expect(seriesSince(h, mark, 'uOpticKind').every(a => a[0] === 1)).toBe(true);
+    expect(seriesSince(h, mark, 'uWaveTime').every(a => a[0] === 0)).toBe(true);
+    expect(seriesSince(h, mark, 'uOptic').every(a => Math.abs(a[0] - 0.5) < 1e-9)).toBe(true);
+    h.driver.steps(50);
+    expect(h.driver.pending).toBe(0); // no idle burn under reduced motion
     renderer.destroy();
   });
 });

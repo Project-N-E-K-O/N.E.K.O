@@ -215,7 +215,12 @@ void main(){
   float luma = dot(c,vec3(.2126,.7152,.0722));
   c = mix(vec3(luma),c,1.035);
   vec3 tint = mix(vec3(.97,.985,1.),vec3(.16,.24,.34),uDark);
-  c = mix(c,tint,uTint+uBlur*.12+uCompare*.11+uDark*.10);
+  // Adaptive luma, like visionOS materials: over bright content the material
+  // deepens so its own edges stay legible; over dark content it thins out
+  // and lets the content read through. One centre tap is enough.
+  float behind = dot(sampleScene(center),vec3(.2126,.7152,.0722));
+  float adaptive = clamp((behind-.44)*.5,-.085,.14);
+  c = mix(c,tint,clamp(uTint+uBlur*.12+uCompare*.11+uDark*.10+adaptive,0.,.95));
   c = mix(c,uAccent.rgb,uAccent.a);
   if(fieldGlass){
     vec2 q=clamp((local+b-vec2(40.*uScale))/max(uLocalSize-vec2(80.*uScale),vec2(1.)),0.,1.);
@@ -242,6 +247,10 @@ void main(){
   c += mix(vec3(1.),environment,.18)*spec;
   float caustic=exp(-pow((d+3.*uScale)/(1.65*uScale),2.));
   c += caustic*opposite*.038*(1.-uCompare);
+  // Concentric rim: a polished bead just inside the border that swings
+  // toward the light — the watch-crystal signature of Apple's glass.
+  float rim = exp(-pow((d+3.1*uScale)/(1.35*uScale),2.));
+  c += mix(vec3(1.),environment,.25)*rim*(.02+pow(max(dot(n2,light),0.),2.2)*.15+opposite*.05)*(1.-uCompare);
   // A broad, quiet reflection follows the pointer inside the material.
   float glint = exp(-length((vPixel-uPointer)/vec2(180.,150.)/uScale)*2.);
   c += glint*.024*(.4+uHover)*(1.-uCompare);
@@ -300,6 +309,26 @@ interface Geometry {
 interface FramebufferTarget {
   framebuffer: WebGLFramebuffer;
   texture: WebGLTexture;
+}
+
+/** Parses the --lg-emission colour (hex, rgb() or a bare "r g b" triple,
+ * 0-255 or 0-1) used as the fill light of progress/streaming glass. */
+function parseEmission(value: string): [number, number, number] | null {
+  const text = (value || '').trim();
+  if (!text) return null;
+  let m = text.match(/^#([0-9a-f]{6})$/i);
+  if (m) {
+    const n = parseInt(m[1], 16);
+    return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
+  }
+  m = text.match(/(-?[\d.]+)[\s,]+(-?[\d.]+)[\s,]+(-?[\d.]+)/);
+  if (m) {
+    const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
+    const scale = r > 1 || g > 1 || b > 1 ? 255 : 1;
+    return [r / scale, g / scale, b / scale];
+  }
+  return null;
 }
 
 function shader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
@@ -400,6 +429,16 @@ export class GlassRenderer {
   private intersectionObserver: IntersectionObserver;
   private abort = new AbortController();
   private gpuLease: { get active(): boolean; destroy(): void } | null = null;
+  /** Clock for semantic glass: fill slosh, meniscus waves, crawling sparks.
+   * Only advances while some element is streaming or pulsing. */
+  private waveTime = 0;
+  /** New bubbles get one perimeter flow pulse; a stream that just completed
+   * fills to the brim and flashes. Both keyed weakly, both self-erasing. */
+  private pulses = new WeakMap<Element, number>();
+  private completions = new WeakMap<Element, number>();
+  private wasStreaming = new WeakSet<Element>();
+  private opticsActive = false;
+  private emission: [number, number, number] = [0.32, 0.73, 0.51];
 
   constructor(canvas: HTMLCanvasElement, stage: HTMLElement, options: GlassRendererOptions = {}) {
     this.canvas = canvas;
@@ -427,12 +466,38 @@ export class GlassRenderer {
       this.invalidate(150);
     });
     this.resizeObserver.observe(stage);
-    this.mutationObserver = new MutationObserver(() => this.invalidate(600));
+    this.mutationObserver = new MutationObserver(records => {
+      const now = performance.now();
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          // A row leaving the 'streaming' state just finished filling in:
+          // remember the moment so the lens pass can flash its bubble full.
+          if (record.attributeName === 'data-message-status' && record.oldValue === 'streaming') {
+            const target = record.target;
+            if (target instanceof Element) {
+              const bubble = target.matches('.message-bubble') ? target : target.querySelector('.message-bubble');
+              if (bubble) this.completions.set(bubble, now);
+            }
+          }
+          continue;
+        }
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          const bubble = node.matches('.message-bubble') ? node : node.querySelector('.message-bubble');
+          if (bubble) this.pulses.set(bubble, now);
+        }
+      }
+      this.invalidate(600);
+    });
     this.mutationObserver.observe(stage, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ['class', 'style', 'hidden', 'aria-selected', 'aria-pressed', 'aria-checked'],
+      attributeOldValue: true,
+      attributeFilter: [
+        'class', 'style', 'hidden', 'aria-selected', 'aria-pressed', 'aria-checked',
+        'data-message-status', 'data-lg-progress', 'data-lg-streaming',
+      ],
     });
     this.intersectionObserver = new IntersectionObserver(entries => {
       this.visible = entries[0]?.isIntersecting ?? true;
@@ -668,6 +733,9 @@ export class GlassRenderer {
   private readGeometry(): void {
     const stage = this.stage.getBoundingClientRect();
     const s = this.dpr;
+    // Fill-light colour for semantic glass; theme CSS may override per theme.
+    const emission = parseEmission(getComputedStyle(this.stage).getPropertyValue('--lg-emission'));
+    if (emission) this.emission = emission;
     const matrices = new Map<Element, DOMMatrix>();
     const transformFor = (el: Element | null): DOMMatrix => {
       if (!el || el === this.stage) return new DOMMatrix();
@@ -771,6 +839,10 @@ export class GlassRenderer {
     const dt = this.lastTime ? Math.min((now - this.lastTime) / 1000, 0.05) : 0.016;
     this.lastTime = now;
     if (this.settings.motion && !this.reducedMotion) this.time += dt;
+    // Semantic-glass clock (fill slosh, meniscus waves, crawling sparks) runs
+    // only while some element was streaming or pulsing on the previous frame.
+    if (this.opticsActive && this.settings.motion && !this.reducedMotion) this.waveTime += dt;
+    this.opticsActive = false;
     const lerp = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 13);
     this.smoothPointer.x += (this.pointer.x - this.smoothPointer.x) * lerp;
     this.smoothPointer.y += (this.pointer.y - this.smoothPointer.y) * lerp;
@@ -832,12 +904,67 @@ export class GlassRenderer {
         );
         gl.uniform4f(u.uAccent, 0.25, 0.51, 0.87, g.selected * 0.17);
         gl.uniform1f(u.uOpacity, g.opacity);
-        gl.uniform1f(u.uOpticKind, 0);
-        gl.uniform4f(u.uOptic, 0, 0, 0, 0);
-        gl.uniform3fv(u.uEmission, [0.32, 0.73, 0.51]);
-        gl.uniform1f(u.uFlow, -1);
+        // Semantic glass: a streaming bubble is a vessel being filled, a fresh
+        // bubble gets one perimeter pulse, a finished stream flashes to full.
+        // All of it reads live from data attributes every frame — never cached
+        // in geometry — so React stays the single source of truth.
+        const el = g.el as HTMLElement;
+        let opticKind = 0;
+        let optic: [number, number, number, number] = [0, 0, 0, 0];
+        let flow = -1;
+        const streaming = el.dataset.lgStreaming !== undefined
+          || el.dataset.messageStatus === 'streaming'
+          || el.closest('[data-message-status="streaming"]') !== null;
+        if (el.dataset.lgProgress !== undefined) {
+          // Determinate channel for future callers (tool progress, loading).
+          const level = Math.max(0, Math.min(1, Number(el.dataset.lgProgress) || 0));
+          opticKind = 1;
+          optic = [level, 0.55, 0, 0];
+          this.opticsActive = true;
+          this.wasStreaming.add(el);
+        } else if (streaming) {
+          // Indeterminate fill: the liquid level breathes slowly instead of
+          // faking a percentage; the meniscus wave and sparks keep it alive.
+          opticKind = 1;
+          const slosh = 0.5 + 0.24 * Math.sin(this.waveTime * 0.9) * Math.sin(this.waveTime * 0.33 + 1.7);
+          optic = [slosh, 0.3 + 0.18 * Math.sin(this.waveTime * 1.35 + 0.6), 0, 0];
+          this.opticsActive = true;
+          this.wasStreaming.add(el);
+        } else if (this.wasStreaming.has(el)) {
+          // Fallback completion path: the status flipped without a mutation
+          // record (element rebuilt, observer raced) — still fill and flash.
+          this.wasStreaming.delete(el);
+          this.completions.set(el, now);
+        }
+        const completed = this.completions.get(el);
+        if (completed !== undefined) {
+          const age = (now - completed) / 900;
+          if (age < 1) {
+            opticKind = 1;
+            optic = [Math.min(1, 0.55 + age * 0.7), 0.5 * (1 - age), 0, 0];
+            flow = 1 - Math.pow(1 - age, 3);
+            this.opticsActive = true;
+          } else {
+            this.completions.delete(el);
+          }
+        }
+        const pulsed = this.pulses.get(el);
+        if (pulsed !== undefined) {
+          const age = (now - pulsed) / 700;
+          if (age < 1) {
+            if (flow < 0) flow = 1 - Math.pow(1 - age, 3);
+            if (opticKind === 0) optic = [0, 0, 0.4 * (1 - age), 0];
+            this.opticsActive = true;
+          } else {
+            this.pulses.delete(el);
+          }
+        }
+        gl.uniform1f(u.uOpticKind, opticKind);
+        gl.uniform4f(u.uOptic, optic[0], optic[1], optic[2], optic[3]);
+        gl.uniform3fv(u.uEmission, this.emission);
+        gl.uniform1f(u.uFlow, flow);
         gl.uniform1f(u.uZoom, 1);
-        gl.uniform1f(u.uWaveTime, 0);
+        gl.uniform1f(u.uWaveTime, this.waveTime);
         gl.uniform1f(u.uCompare, 0);
         gl.uniform1f(u.uHover, g.el instanceof Element && (g.el as Element).matches?.(':hover') ? 1 : 0);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -855,6 +982,11 @@ export class GlassRenderer {
     // The 'theme' scene only animates while something is actually happening
     // (pointer, jelly, invalidate window) — idle means zero redraw cost, like
     // Lens' "renders while moving" contract. Palette scenes keep waving.
+    // Live glass (streams, pulses) keeps the frame pump running on its own
+    // without touching the scene clocks, so 'theme' can still idle at zero.
+    if (this.opticsActive && this.settings.motion && !this.reducedMotion) {
+      this.animatingUntil = Math.max(this.animatingUntil, now + 260);
+    }
     const moving = this.settings.motion && !this.reducedMotion && this.settings.scene !== 'grid' && this.settings.scene !== 'theme';
     if (moving || now < this.animatingUntil) this.frame = requestAnimationFrame(t => this.render(t));
   }
