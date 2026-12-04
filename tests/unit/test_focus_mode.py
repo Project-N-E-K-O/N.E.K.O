@@ -593,17 +593,24 @@ def test_minimax_m31_flash_never_sends_thinking_disabled():
 
     It is the M Plan default for every tier, so a disabled body breaks the whole
     subscription. low is the floor on direct calls and through routers alike.
+    Since it always thinks, reasoning_split must stay on so the chain of thought
+    is not streamed into content and read aloud.
     """
     from config.providers import (
-        EXTRA_BODY_STEP_LOW, MODELS_EXTRA_BODY_MAP, clamp_reasoning_effort,
+        EXTRA_BODY_MINIMAX_LOW, MODELS_EXTRA_BODY_MAP, clamp_reasoning_effort,
         focus_extra_body, get_extra_body,
     )
 
     model = "MiniMax-M3.1-Flash"
-    assert MODELS_EXTRA_BODY_MAP[model] is EXTRA_BODY_STEP_LOW
-    assert get_extra_body(model) == {"reasoning_effort": "low"}
-    assert focus_extra_body(model) == {"reasoning_effort": "low"}
-    assert clamp_reasoning_effort("minimax/minimax-m3.1-flash", "none") == "low"
+    body = {"reasoning_effort": "low", "reasoning_split": True}
+    assert MODELS_EXTRA_BODY_MAP[model] is EXTRA_BODY_MINIMAX_LOW
+    assert get_extra_body(model) == body
+    assert focus_extra_body(model) == body
+    for routed in ("minimax/minimax-m3.1-flash", "minimax/MiniMax-M3.1-Flash"):
+        assert clamp_reasoning_effort(routed, "none") == "low", routed
+    # Plan gateways that list it under a lowercase id resolve to the same body.
+    assert get_extra_body("minimax-m3.1-flash", "https://ollama.com/v1") == body
+    assert get_extra_body("minimax-m3.1-flash", "https://tokenhub.tencentmaas.com/plan/v3") == body
     # M3 still turns thinking off; only the Flash floor moved.
     assert get_extra_body("MiniMax-M3") == {"thinking": {"type": "disabled"}}
 
@@ -630,7 +637,7 @@ def test_minimax_preset_slots_run_m31_flash_at_low_effort():
             v for k, v in DEFAULT_ASSIST_API_PROFILES[key].items() if k.endswith("_MODEL")
         }
         assert json_models == py_models == {"MiniMax-M3.1-Flash"}, key
-    assert get_extra_body("MiniMax-M3.1-Flash") == {"reasoning_effort": "low"}
+    assert get_extra_body("MiniMax-M3.1-Flash") == {"reasoning_effort": "low", "reasoning_split": True}
 
 
 def test_kimi_preset_slots_disable_thinking_and_focus_at_low_effort():
