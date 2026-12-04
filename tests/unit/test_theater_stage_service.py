@@ -329,6 +329,27 @@ def test_helper_processes_get_no_console_and_are_killed_on_app_shutdown(monkeypa
     with pytest.raises(RuntimeError, match='app_shutting_down'):
         gen_scene_media.run_child(['ffmpeg'], timeout=5)
     assert started == []
+    # The app started again in the same process: helpers may run again.
+    stage_service.startup()
+    assert gen_scene_media.run_child(['ffmpeg'], timeout=5) == -9 and started == [1]
+    gen_scene_media._CHILDREN.clear()
+
+
+def test_router_startup_undoes_a_previous_shutdown(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from main_routers import numeric_theater_stage
+
+    monkeypatch.setitem(gen_scene_media._SHUTTING_DOWN, 'on', False)
+    monkeypatch.setattr(numeric_theater_stage, '_service', object())
+    app = FastAPI()
+    app.include_router(numeric_theater_stage.router)
+    with TestClient(app):
+        pass
+    assert gen_scene_media._SHUTTING_DOWN['on'] is True     # shutdown hook ran
+    with TestClient(app):
+        assert gen_scene_media._SHUTTING_DOWN['on'] is False  # the next startup reset it
 
 
 def test_moods_and_local_cards_understand_other_languages():

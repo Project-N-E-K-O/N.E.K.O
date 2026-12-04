@@ -61,6 +61,16 @@ def _shutdown_stage_media() -> None:
         logger.warning("theater stage: helper process cleanup failed", exc_info=True)
 
 
+def _startup_stage_media() -> None:
+    """A restart in the same process may start helper processes again."""
+    if _service is None:
+        return   # never used: shutdown() never ran, nothing to undo
+    from services.theater.stage_media.service import startup
+
+    startup()
+
+
+router.add_event_handler("startup", _startup_stage_media)
 router.add_event_handler("shutdown", _shutdown_stage_media)
 
 

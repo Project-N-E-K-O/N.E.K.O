@@ -620,3 +620,20 @@ test("a home page pinned to one character ignores another character's show", asy
     assert.equal(h.curtain.state().active, true, "Alice's own show does");
     h.stage({ kind: 'end', reason: 't', sessionId: 'alice-1' });
 });
+
+test("a pinned home page opened in the middle of another character's show does not take it over", async () => {
+    // It missed Bob's snapshot (reload or late open): his next performance alone must not open it.
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    h.window.explicitPageCharacterName = () => 'Alice';
+    h.stage({ kind: 'performance', storyId: 's1', sessionId: 'bob-1', catgirlName: 'Bob', revision: 3,
+              scene: { summary: '车站' }, groups: [{ type: 'narration', text: '车站' }] });
+    await settle();
+    assert.equal(h.curtain.state().active, false, "Bob's performance does not open Alice's curtain");
+    h.stage({ kind: 'line', sessionId: 'bob-1', type: 'narration', text: '车站' });
+    await settle();
+    assert.equal(h.curtain.state().active, false);
+    h.stage({ kind: 'snapshot', storyId: 's2', sessionId: 'alice-1', catgirlName: 'Alice', revision: 1, scene: { summary: '教室' } });
+    await settle();
+    assert.equal(h.curtain.state().active, true, "Alice's own show still does");
+    h.stage({ kind: 'end', reason: 't', sessionId: 'alice-1' });
+});

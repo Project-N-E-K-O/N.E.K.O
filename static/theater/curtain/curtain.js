@@ -1001,7 +1001,9 @@
     }
     var pinned = pinnedCharacter();
     if (d.sessionId && otherSessions[d.sessionId]) return;
-    if (pinned && d.kind === 'snapshot' && d.catgirlName && String(d.catgirlName) !== pinned) {
+    // Every message that names its character is checked, not only the snapshot: a page opened
+    // (or reloaded) in the middle of another character's show never saw that show's snapshot.
+    if (pinned && d.catgirlName && String(d.catgirlName) !== pinned) {
       if (d.sessionId) otherSessions[d.sessionId] = true;   // another character's show: not ours
       return;
     }

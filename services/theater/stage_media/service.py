@@ -257,4 +257,10 @@ def shutdown():
     kill_children()
 
 
-__all__ = ['StageMediaService', 'find_music_synth', 'shutdown']
+def startup():
+    """Undo a previous shutdown() when the app starts again in the same process."""
+    from .scene_media import allow_children
+    allow_children()
+
+
+__all__ = ['StageMediaService', 'find_music_synth', 'shutdown', 'startup']

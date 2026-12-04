@@ -420,6 +420,12 @@ def kill_children():
         _kill_tree(proc)
 
 
+def allow_children():
+    """Accept helper processes again (the app started again in the same process)."""
+    with _CHILDREN_LOCK:
+        _SHUTTING_DOWN['on'] = False
+
+
 def run_child(cmd, *, timeout, **kwargs):
     """Run a helper process without a console window; return its exit code.
 
