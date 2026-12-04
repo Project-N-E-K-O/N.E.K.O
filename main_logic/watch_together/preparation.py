@@ -10,7 +10,7 @@ from urllib.parse import quote, urlparse
 from .engine import Engine, SpeechCueTooLarge, endpoint_host
 from . import media
 from .library import application_library
-from .maintenance import discard as discard_staging
+from .maintenance import discard_staging_folder
 from .telemetry import count
 
 jobs = {}
@@ -334,7 +334,7 @@ async def prepare(url, manager, character, *, automatic=False, confirmed_duratio
             if imported:
                 # The library now holds every file; a staging folder that cannot go yet is
                 # left whole for the periodic cleanup.
-                await asyncio.to_thread(discard_staging, folder)
+                await asyncio.to_thread(discard_staging_folder, folder)
 
     task = asyncio.create_task(run())
     tasks.add(task)

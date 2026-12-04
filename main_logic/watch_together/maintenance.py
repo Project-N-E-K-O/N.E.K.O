@@ -53,7 +53,7 @@ def _active_jobs() -> frozenset:
     return frozenset(getattr(preparation, "jobs", None) or ())
 
 
-def discard(folder: Path) -> bool:
+def discard_staging_folder(folder: Path) -> bool:
     """Delete a staging folder; False if it could not be moved aside (it stays whole).
 
     The folder is renamed first, so a delete cut short never leaves a job
@@ -115,7 +115,7 @@ def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None) -> d
                 report["kept"] += 1
                 logger.warning("watch-together staging %s kept: %s", folder.name, type(error).__name__)
                 continue
-            if discard(folder):
+            if discard_staging_folder(folder):
                 report["removed"] += 1
             else:
                 report["kept"] += 1
