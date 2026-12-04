@@ -140,7 +140,10 @@ def _hold_ports(directory: Path, ports: list[int]) -> list[filelock.HeldLock] | 
     held: list[filelock.HeldLock] = []
     try:
         for port in ports:
-            lock = filelock.try_hold(directory / f"{port}.lock", note=note)
+            try:
+                lock = filelock.try_hold(directory / f"{port}.lock", note=note)
+            except PermissionError:
+                lock = None  # somebody else's file, in a place shared with other users: theirs
             if lock is None:
                 break
             held.append(lock)
@@ -162,7 +165,7 @@ def reserve_ports(
 
     Returns the plan and its reservation; release the reservation when the run is over.
     """
-    directory = lock_dir or (paths.data_dir() / "port_locks")
+    directory = lock_dir or paths.port_locks_dir()
     for attempt in range(attempts):
         plan = plan_for_base(base + attempt * step)
         ports = sorted({int(port) for port in plan.values()})
@@ -418,6 +421,10 @@ class StackProcess:
             deadline = time.monotonic() + 15.0
             while process.poll() is None and time.monotonic() < deadline:
                 await asyncio.sleep(0.1)
+            if process.poll() is None:
+                # Still there: the handle is kept, so that it goes on counting as
+                # alive and a second stack is not started on its ports and data root.
+                raise StackError(f"the stack (pid {process.pid}) was still running 15 s after it was killed")
         return self._release_process()
 
     def _release_process(self) -> int | None:

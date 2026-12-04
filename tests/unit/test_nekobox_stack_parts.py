@@ -19,6 +19,7 @@ import types
 import httpx
 import pytest
 
+from tests.fake_clock import patch_module_clock
 from tests.nekobox import filelock, paths, records, runctl
 from tests.nekobox.clock.sim_clock import SimClock
 from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfigError, load_run_config, parse_run_config
@@ -284,9 +285,21 @@ def test_a_probe_that_is_no_longer_there_stops_the_stack_instead_of_reading_the_
     for name in ("utils.web_scraper",):
         sys.modules[name].get_active_window_title = get_foreground_title
     assert desktop.replace_everywhere(original, lambda: None) == []
-    monkeypatch.setattr(desktop, "replace_everywhere", lambda original, replacement: [])
-    with pytest.raises(RuntimeError, match="not in place"):
+    # The other probes are found and replaced as ever. Only the window title's is nowhere to
+    # be replaced, and the error has to be about that one: an install that forgot to look at
+    # this probe would not be excused by another one failing.
+    real_replace = desktop.replace_everywhere
+    asked: list[str] = []
+
+    def replace_everywhere(found, replacement):
+        asked.append(getattr(found, "__name__", "?"))
+        return [] if found is get_foreground_title else real_replace(found, replacement)
+
+    monkeypatch.setattr(desktop, "replace_everywhere", replace_everywhere)
+    with pytest.raises(RuntimeError, match="get_active_window_title was not found .* not in place"):
         desktop.install(desktop.SimDesktop())
+    # The probe before it was dealt with for real, and the one after it was never reached.
+    assert asked == ["get_system_inactive_reason", "get_foreground_title"]
 
 
 #: A file shaped like the product's: names bound at module scope, in a try block, in a function, in a class.
@@ -297,6 +310,7 @@ PRODUCT_LIKE_SOURCE = chr(10).join([
     'except ImportError:',
     '    imported_hook = None',
     'FLAG: bool = False',
+    'DECLARED_ONLY: bool',
     'def module_hook():',
     '    def nested():',
     '        pass',
@@ -330,7 +344,8 @@ def _bound(statements) -> set[str]:
             names.update(alias.asname or alias.name for alias in node.names)
         elif isinstance(node, ast.Assign):
             names.update(target.id for target in node.targets if isinstance(target, ast.Name))
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            # With a value only: "FLAG: bool" alone declares, it creates no attribute to reach for.
             names.add(node.target.id)
     return names
 
@@ -366,6 +381,8 @@ def test_a_hook_is_looked_for_where_it_is_bound_not_just_by_its_name(tmp_path, m
     assert _defines("product.py", *wanted) == set(wanted)
     # The same names in another place are not what the sandbox replaces.
     assert _defines("product.py", "method_hook", "nested", "Collector.module_hook", "Missing.method_hook") == set()
+    # Neither is a name that is only declared: nothing is there at run time.
+    assert _defines("product.py", "DECLARED_ONLY") == set()
 
 
 def test_the_product_still_has_what_the_sandbox_replaces_at_run_time():
@@ -540,6 +557,39 @@ def test_port_blocks_reserved_at_the_same_moment_are_all_different(tmp_path, mon
     finally:
         for _plan, reservation in taken:
             reservation.release()
+
+
+async def test_a_stack_that_would_not_die_is_not_forgotten(monkeypatch):
+    class WillNotDie:
+        pid = 4242
+        returncode = None
+        killed = 0
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            self.killed += 1
+
+    ticks = iter(range(0, 10_000, 5))
+    patch_module_clock(monkeypatch, process, monotonic=lambda: next(ticks))
+    stack = object.__new__(process.StackProcess)
+    stack.process, stack._log_handle = WillNotDie(), None
+    with pytest.raises(process.StackError, match="still running 15 s after it was killed"):
+        await stack.kill()
+    # The handle is kept: the stack still counts as there, and a second one is not started over it.
+    assert stack.process is not None and stack.process.killed == 1
+
+    class Dies(WillNotDie):
+        def poll(self):
+            return -9 if self.killed else None
+
+        @property
+        def returncode(self):
+            return -9 if self.killed else None
+
+    stack.process = Dies()
+    assert await stack.kill() == -9 and stack.process is None
 
 
 # ------------------------------------------------------------------ file locks

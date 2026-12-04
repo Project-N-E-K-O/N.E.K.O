@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from tests.nekobox import filelock, paths
+from tests.nekobox import filelock, paths, snapshots
 from tests.nekobox.atomic_io import atomic_write_json
 
 PROGRESS_FILE = "progress.json"
@@ -178,16 +178,20 @@ def read_progress(run_dir: Path) -> dict[str, Any]:
         return {"state": "finished" if summary.exists() else "unknown", "run_dir": str(run_dir)}
     except ValueError:
         return {"state": "unknown", "run_dir": str(run_dir)}
-    if not isinstance(progress, dict):
+    if not isinstance(progress, dict) or not isinstance(progress.get("state"), str):
         return {"state": "unknown", "run_dir": str(run_dir)}  # JSON, but not a progress document
     try:
         pid = int(progress.get("pid") or 0)
         started = float(progress["pid_started"]) if progress.get("pid_started") is not None else None
-    except (TypeError, ValueError):
-        pid, started = 0, None
+    except (TypeError, ValueError, OverflowError):
+        pid, started = 0, None  # not a number, or one no process can have
     if progress.get("state") in LIVE_STATES and not _pid_alive(pid, started=started):
         progress["state"] = "died"
-        progress["note"] = "the orchestrator process is gone and left no summary; the run can be resumed"
+        found = snapshots.latest_resumable(run_dir)
+        progress["note"] = "the orchestrator process is gone and left no summary; " + (
+            f"the run can be resumed from the end of day {found[0]}" if found is not None
+            else "it has no end-of-day snapshot yet, so it cannot be resumed"
+        )
     # After the question above, which goes by the same handles: a run that
     # ended in the ordinary way is never asked about, and its handle would stay.
     _collect_ended_children()
@@ -216,7 +220,9 @@ def orchestrator_at_work(run_dir: Path) -> bool:
 
 def resolve_run_dir(name: str) -> Path:
     """A run directory by its directory name (or an unambiguous start of it) below the runs directory."""
-    if not name or name == "." or any(part in name for part in ("/", "\\", "..")):
+    # A name, not a path. Dots inside a name are the name's own ("night..shift");
+    # what is refused is what would lead somewhere else.
+    if not name or name in (".", "..") or any(part in name for part in ("/", "\\")):
         raise RunControlError(f"{name!r} is not a run name")
     base = paths.runs_dir()
     # Compared with the names that are there, as text: "night?" is a name that

@@ -6,6 +6,7 @@ decided anything about isolation, and must not pull a product module in.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 #: Repository root (the directory that holds ``tests/``).
@@ -25,6 +26,24 @@ def data_dir() -> Path:
     if override:
         return Path(override).expanduser().resolve()
     return PROJECT_ROOT / "tests" / "nekobox_data"
+
+
+#: Where runs reserve their ports, when it should not be the default place.
+PORT_LOCKS_ENV = "NEKOBOX_PORT_LOCKS_DIR"
+
+
+def port_locks_dir() -> Path:
+    """Where the runs of this machine reserve their ports: one place, whatever their data directories.
+
+    Not below the data directory: two sandboxes with a data directory each
+    would not see each other's reservations, and the ports of one whose
+    application is closed for the night are free for the other to take. The
+    user's temporary directory is the same for every run this user starts.
+    """
+    override = os.environ.get(PORT_LOCKS_ENV, "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return Path(tempfile.gettempdir()) / "nekobox_port_locks"
 
 
 def runs_dir() -> Path:

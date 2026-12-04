@@ -352,6 +352,16 @@ def test_a_progress_file_that_is_not_a_progress_document_is_unknown_not_a_crash(
         assert runctl.read_progress(run)["state"] == "unknown"
     (run / "record" / runctl.PROGRESS_FILE).write_bytes(b'{"state": "running", "pid": "many", "pid_started": {}}')
     assert runctl.read_progress(run)["state"] == "died"
+    # A state that is not a word, a process id that no process can have.
+    for content in (b'{"state": [], "pid": 123}', b'{"state": {"a": 1}}', b'{"pid": 5}'):
+        (run / "record" / runctl.PROGRESS_FILE).write_bytes(content)
+        assert runctl.read_progress(run)["state"] == "unknown" and runctl.orchestrator_at_work(run) is False
+    (run / "record" / runctl.PROGRESS_FILE).write_bytes(b'{"state": "running", "pid": 1e999}')
+    died = runctl.read_progress(run)
+    # It died before its first day ended: said so, and not offered a resume that would be refused.
+    assert died["state"] == "died" and "cannot be resumed" in died["note"]
+    snapshots.take(run, run / "root", day=1, sim_time="t", character_name="x", stack_running=True, checkpoint={"version": 1})
+    assert "can be resumed from the end of day 1" in runctl.read_progress(run)["note"]
 
 
 def test_a_run_is_named_by_its_name_or_the_start_of_it_and_by_nothing_else(tmp_path, monkeypatch):
@@ -360,11 +370,15 @@ def test_a_run_is_named_by_its_name_or_the_start_of_it_and_by_nothing_else(tmp_p
     for name in ("night1-20261204-010000", "night2-20261204-020000", "noon-20261204-120000"):
         (runs / name / "record").mkdir(parents=True)
     assert runctl.resolve_run_dir("noon").name == "noon-20261204-120000"
+    # Dots inside a name are the name's own.
+    (runs / "late..shift-20261204-230000" / "record").mkdir(parents=True)
+    assert runctl.resolve_run_dir("late..shift-20261204-230000").name == "late..shift-20261204-230000"
+    assert runctl.resolve_run_dir("late..").name == "late..shift-20261204-230000"
     assert runctl.resolve_run_dir("night1-20261204-010000").name == "night1-20261204-010000"
     with pytest.raises(runctl.RunControlError, match="matches 2 runs"):
         runctl.resolve_run_dir("night")
     # A pattern is not a name, and neither is the runs directory itself.
-    for not_a_name in ("night?", "n*", "[n]oon", ".", "", "../runs"):
+    for not_a_name in ("night?", "n*", "[n]oon", ".", "..", "", "../runs", ".." + chr(92) + "runs", "a/b"):
         with pytest.raises(runctl.RunControlError):
             runctl.resolve_run_dir(not_a_name)
 
