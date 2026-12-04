@@ -33,6 +33,8 @@ from typing import Any, Protocol, runtime_checkable
 from config.nekopower_settings import (
     DIALOGUE_MEMORY_BUDGET_MS,
     DIALOGUE_MEMORY_RECALL_MAX_TOKENS,
+    MESSENGER_RESERVED_TEAM_GROUP,
+    MESSENGER_RESERVED_TEAM_PLATFORM,
 )
 
 SCOPE_MAIN = "main"
@@ -99,6 +101,22 @@ def parse_subject_spec(raw: Any) -> MemorySubjectSpec | None:
     return MemorySubjectSpec(subject_kind=kind, subject_id=sid, scope=scope_val)
 
 
+def is_reserved_team_subject(subject: MemorySubjectSpec) -> bool:
+    """Return True when ``subject`` names the shared team conventions subject (T0/T1 writable only)."""
+    return (
+        subject.subject_kind == "group_chat"
+        and subject.subject_id == f"{MESSENGER_RESERVED_TEAM_PLATFORM}:{MESSENGER_RESERVED_TEAM_GROUP}"
+    )
+
+
+def reserved_team_subject() -> MemorySubjectSpec:
+    """Return the canonical ``MemorySubjectSpec`` for shared team conventions."""
+    return MemorySubjectSpec(
+        subject_kind="group_chat",
+        subject_id=f"{MESSENGER_RESERVED_TEAM_PLATFORM}:{MESSENGER_RESERVED_TEAM_GROUP}",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryAccessPolicy:
     """Host-enforced memory and context boundary for one dialogue session.
@@ -108,9 +126,16 @@ class MemoryAccessPolicy:
       * ``"scoped"`` - restricted strictly to ``subjects`` (fail-closed when empty);
       * ``"none"``   - no memory access at all.
 
+    ``subjects`` carries up to 8 subjects fetched on the current turn.
+    ``boundary_subjects`` (optional) decouples the channel-level authorization
+    boundary from per-turn speaker selection so normal speaker changes in a
+    group chat do not trigger unnecessary session rotation (R2 §1.2.4); rotation
+    fires only when the channel boundary itself contracts or ``expand_cross_group``
+    is disabled after previously being enabled.
+
     ``context_tier`` tracks the highest-privilege ambient context allowed in the
     session transcript (``"private"`` < ``"activity"`` < ``"screen"``). Tightening
-    either ``scope``/``subjects`` or ``context_tier`` requires rotating to a clean
+    either ``scope``/boundary or ``context_tier`` requires rotating to a clean
     session transcript so prior turns cannot leak restricted data.
     """
 
@@ -119,6 +144,8 @@ class MemoryAccessPolicy:
     max_tokens: int = DIALOGUE_MEMORY_RECALL_MAX_TOKENS
     allow_propose: bool = False
     context_tier: str = CONTEXT_TIER_SCREEN
+    boundary_subjects: tuple[MemorySubjectSpec, ...] | None = None
+    expand_cross_group: bool = False
 
     def normalized(self) -> MemoryAccessPolicy:
         """Return a sanitized copy with clamped token budget and validated scope/subjects/context_tier."""
@@ -132,6 +159,16 @@ class MemoryAccessPolicy:
                 deduped.append(parsed)
                 if len(deduped) >= 8:
                     break
+        norm_boundary: tuple[MemorySubjectSpec, ...] | None = None
+        if self.boundary_subjects is not None:
+            b_deduped: list[MemorySubjectSpec] = []
+            b_seen: set[MemorySubjectSpec] = set()
+            for item in self.boundary_subjects:
+                parsed = parse_subject_spec(item)
+                if parsed is not None and parsed not in b_seen:
+                    b_seen.add(parsed)
+                    b_deduped.append(parsed)
+            norm_boundary = tuple(b_deduped)
         max_tokens = max(64, min(int(self.max_tokens), DIALOGUE_MEMORY_RECALL_MAX_TOKENS))
         tier = self.context_tier if self.context_tier in ALLOWED_CONTEXT_TIERS else CONTEXT_TIER_PRIVATE
         return MemoryAccessPolicy(
@@ -140,18 +177,25 @@ class MemoryAccessPolicy:
             max_tokens=max_tokens,
             allow_propose=bool(self.allow_propose),
             context_tier=tier,
+            boundary_subjects=norm_boundary,
+            expand_cross_group=bool(self.expand_cross_group) if scope == SCOPE_SCOPED else False,
         )
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize policy for persistence in ``channel_bindings.memory_policy_json``."""
         norm = self.normalized()
-        return {
+        out: dict[str, Any] = {
             "scope": norm.scope,
             "subjects": [item.to_dict() for item in norm.subjects],
             "max_tokens": norm.max_tokens,
             "allow_propose": norm.allow_propose,
             "context_tier": norm.context_tier,
         }
+        if norm.boundary_subjects is not None:
+            out["boundary_subjects"] = [item.to_dict() for item in norm.boundary_subjects]
+        if norm.expand_cross_group:
+            out["expand_cross_group"] = True
+        return out
 
     @classmethod
     def from_dict(cls, data: Any) -> MemoryAccessPolicy:
@@ -167,6 +211,15 @@ class MemoryAccessPolicy:
                 parsed = parse_subject_spec(item)
                 if parsed is not None:
                     subjects.append(parsed)
+        raw_boundary = data.get("boundary_subjects")
+        boundary_subjects: tuple[MemorySubjectSpec, ...] | None = None
+        if isinstance(raw_boundary, (list, tuple)):
+            parsed_b: list[MemorySubjectSpec] = []
+            for item in raw_boundary:
+                parsed = parse_subject_spec(item)
+                if parsed is not None:
+                    parsed_b.append(parsed)
+            boundary_subjects = tuple(parsed_b)
         raw_max = data.get("max_tokens", DIALOGUE_MEMORY_RECALL_MAX_TOKENS)
         try:
             max_tokens = int(raw_max)
@@ -180,6 +233,8 @@ class MemoryAccessPolicy:
             max_tokens=max_tokens,
             allow_propose=bool(data.get("allow_propose", False)),
             context_tier=tier,
+            boundary_subjects=boundary_subjects,
+            expand_cross_group=bool(data.get("expand_cross_group", False)),
         ).normalized()
 
 
@@ -192,7 +247,11 @@ def policy_tightened(previous: MemoryAccessPolicy, current: MemoryAccessPolicy) 
     if prev.scope == SCOPE_SCOPED and curr.scope == SCOPE_MAIN:
         return True
     if prev.scope == SCOPE_SCOPED and curr.scope == SCOPE_SCOPED:
-        if not set(prev.subjects).issubset(set(curr.subjects)):
+        if prev.expand_cross_group and not curr.expand_cross_group:
+            return True
+        eff_prev = prev.boundary_subjects if prev.boundary_subjects is not None else prev.subjects
+        eff_curr = curr.boundary_subjects if curr.boundary_subjects is not None else curr.subjects
+        if not set(eff_prev).issubset(set(eff_curr)):
             return True
     if _CONTEXT_TIER_RANK[curr.context_tier] < _CONTEXT_TIER_RANK[prev.context_tier]:
         return True
@@ -208,12 +267,37 @@ def merge_policy_high_water(previous: MemoryAccessPolicy, current: MemoryAccessP
         if _CONTEXT_TIER_RANK[prev.context_tier] >= _CONTEXT_TIER_RANK[curr.context_tier]
         else curr.context_tier
     )
+    merged_boundary = curr.boundary_subjects
+    if curr.scope == SCOPE_SCOPED and (
+        (prev.scope == SCOPE_SCOPED and prev.boundary_subjects is not None)
+        or curr.boundary_subjects is not None
+    ):
+        eff_prev = (
+            (prev.boundary_subjects if prev.boundary_subjects is not None else prev.subjects)
+            if prev.scope == SCOPE_SCOPED
+            else ()
+        )
+        eff_curr = curr.boundary_subjects if curr.boundary_subjects is not None else curr.subjects
+        merged_list = list(eff_prev)
+        seen = set(merged_list)
+        for item in eff_curr:
+            if item not in seen:
+                seen.add(item)
+                merged_list.append(item)
+        merged_boundary = tuple(merged_list)
     return MemoryAccessPolicy(
         scope=curr.scope,
         subjects=curr.subjects,
         max_tokens=curr.max_tokens,
         allow_propose=curr.allow_propose,
         context_tier=tier,
+        boundary_subjects=merged_boundary,
+        expand_cross_group=bool(
+            (prev.expand_cross_group if prev.scope == SCOPE_SCOPED else False)
+            or curr.expand_cross_group
+        )
+        if curr.scope == SCOPE_SCOPED
+        else False,
     ).normalized()
 
 
@@ -259,8 +343,42 @@ class MemoryBridge(Protocol):
         *,
         language: str | None = None,
         policy: MemoryAccessPolicy,
+        expand_cross_group_participants: bool = False,
+        cross_group_excluded_accounts: Sequence[str] = (),
     ) -> str:
         """Fetch rendered scoped memory text for authorized ``policy.subjects``."""
+
+    async def write_scoped_fact(
+        self,
+        lanlan_name: str,
+        *,
+        subject: MemorySubjectSpec,
+        text: str,
+        importance: int = 5,
+        source: str = "messenger_note",
+        display_name: str | None = None,
+        language: str | None = None,
+        policy: MemoryAccessPolicy,
+        trust_tier: str = "T2",
+    ) -> dict[str, Any]:
+        """Write one policy-gated scoped fact (backed by ``POST /internal/memory/{name}/scoped_facts``)."""
+
+    async def get_trust_profile(self, account_id: str) -> dict[str, Any] | None:
+        """Fetch server-derived trust/owner profile (backed by ``GET /internal/trust/profile``)."""
+
+    async def get_owner_identity(self) -> dict[str, Any]:
+        """Fetch persisted owner entity summary (backed by ``GET /internal/identity/owner``)."""
+
+    async def bind_owner_account(
+        self,
+        account_id: str,
+        *,
+        bound_by: str = "user_ui",
+    ) -> dict[str, Any]:
+        """Bind an external account to the single persisted owner entity (human-triggered only)."""
+
+    async def unbind_owner_account(self, account_id: str) -> dict[str, Any]:
+        """Detach an external account from the persisted owner entity (human-triggered only)."""
 
     async def get_followup_topics(
         self,
@@ -315,9 +433,47 @@ class NullMemoryBridge:
         *,
         language: str | None = None,
         policy: MemoryAccessPolicy,
+        expand_cross_group_participants: bool = False,
+        cross_group_excluded_accounts: Sequence[str] = (),
     ) -> str:
-        del lanlan_name, language, policy
+        del lanlan_name, language, policy, expand_cross_group_participants, cross_group_excluded_accounts
         return ""
+
+    async def write_scoped_fact(
+        self,
+        lanlan_name: str,
+        *,
+        subject: MemorySubjectSpec,
+        text: str,
+        importance: int = 5,
+        source: str = "messenger_note",
+        display_name: str | None = None,
+        language: str | None = None,
+        policy: MemoryAccessPolicy,
+        trust_tier: str = "T2",
+    ) -> dict[str, Any]:
+        del lanlan_name, subject, text, importance, source, display_name, language, policy, trust_tier
+        return {"ok": False, "status": "unavailable", "created": 0, "fact_ids": []}
+
+    async def get_trust_profile(self, account_id: str) -> dict[str, Any] | None:
+        del account_id
+        return None
+
+    async def get_owner_identity(self) -> dict[str, Any]:
+        return {"loaded": False, "owner_entity_id": None, "accounts": []}
+
+    async def bind_owner_account(
+        self,
+        account_id: str,
+        *,
+        bound_by: str = "user_ui",
+    ) -> dict[str, Any]:
+        del account_id, bound_by
+        return {"persisted": False, "changed": False, "is_owner": False}
+
+    async def unbind_owner_account(self, account_id: str) -> dict[str, Any]:
+        del account_id
+        return {"persisted": False, "changed": False, "is_owner": False}
 
     async def get_followup_topics(
         self,

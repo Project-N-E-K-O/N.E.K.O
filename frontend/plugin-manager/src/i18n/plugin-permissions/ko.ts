@@ -29,6 +29,10 @@ const labels: PermissionLabels = {
     title: '환경 변수 읽기',
     description: '이 컴퓨터의 환경 변수를 읽을 수 있으며, 여기에는 API 키가 포함될 수 있습니다.',
   },
+  plugin_sdk_messenger_channel_bridge: {
+    title: '외부 메시징 채널 브리지',
+    description: '외부 채팅 플랫폼과 메신저 런타임 사이에서 메시지를 주고받을 수 있습니다.',
+  },
 }
 
 export default labels

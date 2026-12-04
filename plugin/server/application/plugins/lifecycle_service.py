@@ -31,6 +31,7 @@ from plugin.core.registry import (
     _collect_plugin_python_requirements,
     _collect_plugin_python_requirement_paths,
     _check_plugin_dependency,
+    _extract_plugin_service_config,
     _find_missing_python_requirements,
     _effective_entries,
     _manifest_entry_ids,
@@ -1452,6 +1453,13 @@ class PluginLifecycleService:
             set_manifest_entry_ids = getattr(created_host, "set_manifest_entry_ids", None)
             if callable(set_manifest_entry_ids):
                 set_manifest_entry_ids(_manifest_entry_ids(conf, pdata))
+            set_service_config = getattr(created_host, "set_service_config", None)
+            if callable(set_service_config):
+                svc_cfg = _extract_plugin_service_config(conf, pdata)
+                set_service_config(
+                    enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                    websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+                )
 
             dependencies = _parse_plugin_dependencies(conf, logger, current_plugin_id)
             for dep in dependencies:

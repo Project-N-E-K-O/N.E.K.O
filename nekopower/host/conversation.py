@@ -66,6 +66,10 @@ class Turn:
     # this, and not by a clock, one that was taken from here before
     # the last time is told from one that was kept after it.
     kept_in: int = 0
+    # Fail-closed default: desktop voice turns cannot serve as card-free
+    # governance evidence. Only an explicit ``metadata["is_voice"] is False``
+    # marks a typed text turn.
+    is_voice: bool = True
 
 
 class RecentConversation:
@@ -80,7 +84,16 @@ class RecentConversation:
         self._forgotten_at: dict[str | None, float] = {}
         self._dropped: dict[str | None, int] = {}
 
-    def note(self, lanlan_name: str, role: str, text: str, *, at: float | None = None, event_id: str = "") -> bool:
+    def note(
+        self,
+        lanlan_name: str,
+        role: str,
+        text: str,
+        *,
+        at: float | None = None,
+        event_id: str = "",
+        is_voice: bool = True,
+    ) -> bool:
         """Keep one message; returns whether it was kept.
 
         Not kept: an empty one, and one that is here already (told twice,
@@ -142,12 +155,12 @@ class RecentConversation:
         if turns and said_at < turns[-1].at:
             # Told of late: put where it was said, so that the ones that
             # make room for a new one are the ones said first.
-            late = Turn(role, text, said_at, event_id, self.times_dropped(lanlan_name))
+            late = Turn(role, text, said_at, event_id, self.times_dropped(lanlan_name), is_voice=bool(is_voice))
             ordered = sorted([*turns, late], key=lambda turn: turn.at)[-TASK_AGENT_EXCERPT_KEPT_MESSAGES:]
             self._turns[lanlan_name] = deque(ordered, maxlen=TASK_AGENT_EXCERPT_KEPT_MESSAGES)
             # Not kept when it was said before everything there is room for.
             return any(turn is late for turn in ordered)
-        turns.append(Turn(role, text, said_at, event_id, self.times_dropped(lanlan_name)))
+        turns.append(Turn(role, text, said_at, event_id, self.times_dropped(lanlan_name), is_voice=bool(is_voice)))
         return True
 
     def note_event(self, event: dict[str, Any]) -> bool:
@@ -160,8 +173,15 @@ class RecentConversation:
         if isinstance(at, bool) or not isinstance(at, (int, float)):
             # (A number that is no time is seen to where it is kept.)
             at = None
+        meta = event.get("metadata")
+        is_voice = False if (isinstance(meta, dict) and meta.get("is_voice") is False) else True
         return self.note(
-            str(event.get("lanlan_name") or ""), role, content, at=at, event_id=str(event.get("event_id") or "")
+            str(event.get("lanlan_name") or ""),
+            role,
+            content,
+            at=at,
+            event_id=str(event.get("event_id") or ""),
+            is_voice=is_voice,
         )
 
     def recent(self, lanlan_name: str) -> list[Turn]:

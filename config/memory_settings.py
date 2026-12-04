@@ -373,6 +373,13 @@ USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS = 200
 # three recent others], five total: the last gets the remainder, as this cap intends.
 SCOPED_RENDER_TOTAL_MAX_TOKENS = 16000
 
+# Per-subject token budget for live unabsorbed ``messenger_note`` scoped facts
+# rendered inside ``/scoped_context`` under the same ``SCOPED_RENDER_TOTAL_MAX_TOKENS``
+# overall gate. Newly filed messenger notes become visible on the next turn with
+# zero LLM calls and automatically leave this block once absorbed by scoped_refine
+# or weekly introspection.
+SCOPED_NOTES_RENDER_MAX_TOKENS = 600
+
 # Minimum useful subject allowance: skip the entire subject below this remaining budget,
 # rather than insert one or two entries. Partial persona is worse than absence: the model
 # treats an incomplete persona as complete ("this person has just one preference"); absence is honest.

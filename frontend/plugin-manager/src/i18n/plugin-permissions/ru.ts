@@ -29,6 +29,10 @@ const labels: PermissionLabels = {
     title: 'Чтение переменных окружения',
     description: 'Может читать переменные окружения этого компьютера, в которых могут быть ключи API.',
   },
+  plugin_sdk_messenger_channel_bridge: {
+    title: 'Мост внешних каналов сообщений',
+    description: 'Может передавать сообщения между внешними чат-платформами и службой мессенджера.',
+  },
 }
 
 export default labels

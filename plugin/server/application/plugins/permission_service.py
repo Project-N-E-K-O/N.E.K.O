@@ -940,20 +940,10 @@ def _resolve_state(permission: str, record: dict | None, *, checks_off: bool) ->
     return PermissionState(status, background=background, enforced=enforced)
 
 
-def resolved_states(
+def _resolved_states_with_switch(
     plugin_id: str, *, read: bool = True
-) -> tuple[int, dict[str, PermissionState], bool]:
-    """The plugin's resolved permission states: ``(revision, states,
-    read_failed)``. Never raises.
-
-    The one place permission states are worked out, for the plugin process
-    (:func:`permission_snapshot`) and for the host's own checks alike, so
-    both see the same state. When the grants cannot be read (or ``read`` is
-    False, for a caller backing off after a failure) the last record read
-    for this plugin is used; when none was ever read, enforced permissions
-    are denied and disclosure-only ones undecided. While the master switch
-    is on every permission is ``enforced=False``; the status is unchanged.
-    """
+) -> tuple[int, dict[str, PermissionState], bool, bool]:
+    """Internal helper returning ``(revision, states, read_failed, checks_off)``."""
     from plugin.core.capability_policy import checks_disabled
 
     # Numbered before reading: a snapshot that starts after a write always
@@ -990,7 +980,7 @@ def resolved_states(
             if recovered:
                 logger.info("plugin permissions can be read again: plugin_id={}", plugin_id)
     try:
-        checks_off = checks_disabled()
+        checks_off = bool(checks_disabled())
     except Exception as exc:
         # The switch only ever turns checks off; if it cannot be read, keep them on.
         logger.error("permission master switch could not be read: error={}", type(exc).__name__)
@@ -999,6 +989,24 @@ def resolved_states(
         permission: _resolve_state(permission, record, checks_off=checks_off)
         for permission in PERMISSIONS
     }
+    return revision, states, read_failed, checks_off
+
+
+def resolved_states(
+    plugin_id: str, *, read: bool = True
+) -> tuple[int, dict[str, PermissionState], bool]:
+    """The plugin's resolved permission states: ``(revision, states,
+    read_failed)``. Never raises.
+
+    The one place permission states are worked out, for the plugin process
+    (:func:`permission_snapshot`) and for the host's own checks alike, so
+    both see the same state. When the grants cannot be read (or ``read`` is
+    False, for a caller backing off after a failure) the last record read
+    for this plugin is used; when none was ever read, enforced permissions
+    are denied and disclosure-only ones undecided. While the master switch
+    is on every permission is ``enforced=False``; the status is unchanged.
+    """
+    revision, states, read_failed, _ = _resolved_states_with_switch(plugin_id, read=read)
     return revision, states, read_failed
 
 
@@ -1009,10 +1017,11 @@ def permission_snapshot(plugin_id: str) -> dict:
     """
     from plugin.sdk.shared.permissions.runtime import state_to_wire
 
-    revision, states, read_failed = resolved_states(plugin_id)
+    revision, states, read_failed, checks_off = _resolved_states_with_switch(plugin_id)
     snapshot: dict = {
         "revision": revision,
         "states": {permission: state_to_wire(state) for permission, state in states.items()},
+        "checks_disabled": checks_off,
     }
     if read_failed:
         # Host-side marker (not sent): the push service retries until a read works.

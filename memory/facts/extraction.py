@@ -236,6 +236,12 @@ class ExtractionMixin:
                 get_fact_extraction_group_source_addendum,
             )
             template += get_fact_extraction_group_source_addendum(prompt_lang)
+        from memory.message_sources import has_playing_game_context
+        if has_playing_game_context(messages):
+            from config.prompts.prompts_memory import (
+                get_fact_extraction_playing_game_addendum,
+            )
+            template += get_fact_extraction_playing_game_addendum(prompt_lang)
         prompt = render_prompt_template(
             template,
             {
