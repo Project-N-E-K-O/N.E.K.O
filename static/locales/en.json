@@ -4445,6 +4445,7 @@
             "autoCatTooltip": "Turn into a kitten automatically after a while of inactivity",
             "gravityCat": "Gravity Cat",
             "gravityCatTooltip": "Use Playground gravity mode when entering cat form",
+            "yarnMass": "Yarn ball weight",
             "catAudio": "Cat Audio",
             "catAudioTooltip": "Play cat sound effects while in kitten mode",
             "proactiveChat": "Proactive Chat",
