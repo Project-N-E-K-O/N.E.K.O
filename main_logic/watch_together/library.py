@@ -40,8 +40,8 @@ _PROBE_CACHE_SIZE = 4096
 # than the cache holds (every ready job may carry MAX_REACTION_AUDIO_FILES reaction files),
 # so pages are prewarmed and validated a chunk at a time, well inside the cache.
 _PREWARM_CHUNK = 1024
-# Images and JSON at the top of a job folder (timeline, evidence, planning,
-# cover) are what an evicted version keeps, so viewing history keeps its title.
+# Images and JSON outside frames/ (timeline, evidence, planning, cover) are what
+# an evicted version keeps, so viewing history keeps its title.
 _KEPT_AFTER_EVICTION = {'.json', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif'}
 # Objects no manifest names may belong to an import in another process that
 # has not committed its version yet; they are deleted only once this old.
@@ -54,7 +54,8 @@ def is_disposable(name: str) -> bool:
 
 
 def _kept_after_eviction(name: str) -> bool:
-    return "/" not in name and Path(name).suffix.lower() in _KEPT_AFTER_EVICTION
+    # At any depth (a timeline may name covers/cover.jpg), analysis frames excepted.
+    return not is_disposable(name) and Path(name).suffix.lower() in _KEPT_AFTER_EVICTION
 
 
 def _utc(value):
@@ -765,9 +766,13 @@ class Library:
                 gone = db.execute("SELECT 1 FROM evictions WHERE job=? AND version=?",
                                   (job, version)).fetchone() is not None
             for name, entry in manifest.items():
-                if is_disposable(name) or (gone and not _kept_after_eviction(name)):
+                if is_disposable(name):
                     continue
                 target = self.objects / entry["sha256"]
+                if gone and not _kept_after_eviction(name) and not target.exists():
+                    # Evicted media stays deleted. A copy still on disk may serve another
+                    # version sharing it, so that one is checked like any other below.
+                    continue
                 try:
                     # The folder may be the only good copy left: compare contents, not sizes.
                     intact = target.stat().st_size == entry["bytes"] and digest(target) == entry["sha256"]
@@ -808,8 +813,9 @@ class Library:
     def maintain(self, now: datetime, *, retention: timedelta, capacity: int, recent: timedelta,
                  opened_within: timedelta = timedelta(0), stop=None,
                  wait: float = MAINTENANCE_WAIT_SECONDS) -> dict:
-        """Evict versions unused for ``retention``, then the least recently used while the media
-        eviction can free (video and reaction audio) exceeds ``capacity`` bytes.
+        """Evict versions unused for ``retention``, then the least recently used while the files
+        eviction can free (video, reaction audio and anything else beyond kept files)
+        exceed ``capacity`` bytes.
 
         A version's last use is its newest playback or its import, whichever is
         later. Versions used within ``recent`` are never evicted for capacity;
@@ -878,8 +884,9 @@ class Library:
                     references.update(media)
                     live.append({"key": (row["job"], row["version"]), "position": row["position"],
                                  "media": media, "used": self._last_use(row, manifest)})
-            # Kept files and audio assets stay whatever is evicted, so only media counts
-            # toward the cap; otherwise a large unfreeable part would evict every video.
+            # Kept files and audio assets stay whatever is evicted, so only what eviction
+            # frees counts toward the cap (partial downloads included); otherwise a large
+            # unfreeable part would evict every video.
             media_bytes = sum(on_disk.get(sha, (0, 0))[0] for sha in references if sha not in kept)
             kept_bytes = sum(on_disk.get(sha, (0, 0))[0] for sha in kept)
 
@@ -904,6 +911,9 @@ class Library:
                     continue
                 release(item)
                 evictions.append((*item["key"], now.isoformat(), reason))
+            if stop is not None and stop.is_set():
+                # Stopped while deciding: hide nothing whose media would then stay on disk.
+                return {"skipped": "stopped"}
             if evictions:
                 with self.connect() as db:
                     db.executemany("INSERT OR IGNORE INTO evictions(job, version, evicted_at, reason) "

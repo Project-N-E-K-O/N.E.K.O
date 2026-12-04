@@ -644,7 +644,11 @@ def test_a_run_gives_up_while_a_separate_process_holds_the_library(tmp_path, mon
     holder = subprocess.Popen([sys.executable, "-I", "-c", _HOLD_LIBRARY_LOCK, str(library.root / "library.lock")],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
-        assert holder.stdout.readline().strip() == "locked"
+        import queue
+        ready = queue.Queue()
+        threading.Thread(target=lambda: ready.put(holder.stdout.readline()), daemon=True).start()
+        # Bounded: a child that never gets the lock fails here instead of hanging the suite.
+        assert ready.get(timeout=15).strip() == "locked"
         reports = []
         worker = threading.Thread(target=lambda: reports.append(maintenance.run_once(library)))
         worker.start()
@@ -660,3 +664,60 @@ def test_a_run_gives_up_while_a_separate_process_holds_the_library(tmp_path, mon
     [report] = reports
     assert report["staging"]["skipped"] == "busy" and report["library"] == {"skipped": "busy"}
     assert folder.exists() and objects_of(library, key)["video.mp4"].exists()
+
+
+def test_a_shared_object_is_repaired_from_an_evicted_versions_staging_copy(tmp_path):
+    library = Library(tmp_path / "data")
+    folder = staged(library.root / "preparations", JOB_A, "a")
+    library.import_sources([library.root / "preparations"], only_job=JOB_A, write_report=False)
+    [old] = versions(library)
+    # Another live video with the same video file but its own timeline.
+    other = tmp_path / "other"
+    staged(other, JOB_B, "a")
+    (other / JOB_B / "evidence.json").write_text("{}")
+    library.import_sources([other], write_report=False)
+    with library.connect() as db:
+        db.execute("UPDATE versions SET imported_at=? WHERE job=?", ((NOW - timedelta(days=8)).isoformat(), JOB_A))
+    library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1))
+    video = objects_of(library, old)["video.mp4"]
+    assert video.exists()  # Still needed by the other video.
+    video.write_bytes(b"x" * 8)
+    age(folder, 2 * HOUR)
+    maintenance.sweep_staging(library, now=datetime.now(timezone.utc))
+    assert video.read_bytes() == b"a" * 8 and not folder.exists()
+
+
+def test_a_stop_while_deciding_records_no_eviction(tmp_path, monkeypatch):
+    library = Library(tmp_path / "data")
+    add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
+    stop = threading.Event()
+
+    class StopsOnEntry:
+        # The opened-record lock, released by a scene load just as a shutdown arrives.
+        def __enter__(self):
+            stop.set()
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(library_module, "_open_lock", StopsOnEntry())
+    report = library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1), stop=stop)
+    assert report == {"skipped": "stopped"}
+    assert [row["job"] for row in library.history()] == [JOB_A]
+
+
+def test_a_cover_in_a_subfolder_survives_eviction(tmp_path):
+    library = Library(tmp_path / "data")
+    source = tmp_path / "nested"
+    folder = staged(source, JOB_A, "a")
+    (folder / "covers").mkdir()
+    (folder / "cover.jpg").rename(folder / "covers" / "cover.jpg")
+    timeline = json.loads((folder / "timeline.json").read_text())
+    (folder / "timeline.json").write_text(json.dumps({**timeline, "cover": f"/media/{JOB_A}/covers/cover.jpg"}))
+    library.import_sources([source], write_report=False)
+    [key] = versions(library)
+    with library.connect() as db:
+        db.execute("UPDATE versions SET imported_at=?", ((NOW - timedelta(days=8)).isoformat(),))
+    library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1))
+    assert not objects_of(library, key)["video.mp4"].exists()
+    assert library.timeline(*key)["cover"] is not None

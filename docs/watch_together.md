@@ -54,12 +54,13 @@ a day, on its own thread (`main_logic/watch_together/maintenance.py`):
   after a day. Running and just-finished preparations are left alone.
 - Analysis frames are deleted after preparation and never kept in the library.
 - A video neither played nor prepared for seven days is evicted. While the
-  videos and reaction audio the library could free still take more than 1 GB
-  (kept files and audio assets do not count), the least recently used go next;
+  files eviction could free (video, reaction audio, partial downloads) still take
+  more than 1 GB (kept files and audio assets do not count), the least recently
+  used go next;
   anything used in the last hour, or opened by the scene in the last six hours
   (recorded in the library, so a restart keeps it), stays. Eviction deletes the video and reaction audio (unless a kept version
   shares them) and removes the row from the library list. Its timeline,
-  evidence, planning and cover stay, so viewing history keeps its title;
+  evidence, planning and cover (wherever in the folder) stay, so viewing history keeps its title;
   viewing records and the shared-experience card are untouched. Watching it
   again means preparing it again; importing the same version again (re-running
   the migration) brings it back as just used.
