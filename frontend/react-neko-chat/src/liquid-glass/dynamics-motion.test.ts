@@ -554,6 +554,31 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     renderer.destroy();
   });
 
+  it('finite entry animations refresh cached geometry until they settle', () => {
+    const h = createHarness();
+    const el = glassChild(h.stage);
+    el.style.animationDuration = '0.25s';
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    expect(h.driver.pending).toBe(0);
+    expect(series(h, 'lens', 'uBox').slice(-1)[0]?.[0]).toBe(100);
+
+    mockRect(el, 140, 80, 200, 60);
+    el.dispatchEvent(new Event('animationstart'));
+    expect(renderer.rectDirty).toBe(true);
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uBox').slice(-1)[0]?.[0]).toBe(140);
+
+    // No second DOM event: the next animation frame must still re-read the
+    // moving rectangle instead of reusing the first frame's cached box.
+    mockRect(el, 180, 80, 200, 60);
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uBox').slice(-1)[0]?.[0]).toBe(180);
+    renderer.destroy();
+  });
+
   it('pointerdown extends the animation window by 650ms (Lens press wake)', () => {
     const h = createHarness();
     const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
@@ -916,17 +941,15 @@ describe('GlassRenderer regression gates', () => {
       artwork: () => {},
       settings: {
         refraction: 0.4, dispersion: 0.2, blur: 0.1, dark: true,
-        tint: [0.1, 0.2, 0.3], rim: [0.4, 0.5, 0.6], highlight: [0.7, 0.8, 0.9],
-        emission: [0.2, 0.3, 0.4], thickness: 1.4,
+        tint: [0.1, 0.2, 0.3], highlight: [0.7, 0.8, 0.9],
+        emission: [0.2, 0.3, 0.4],
       },
     });
     renderer.startGPU();
     h.driver.steps(1);
     expect(series(h, 'lens', 'uTintColor')[0]).toEqual([0.1, 0.2, 0.3]);
-    expect(series(h, 'lens', 'uRimColor')[0]).toEqual([0.4, 0.5, 0.6]);
     expect(series(h, 'lens', 'uHighlightColor')[0]).toEqual([0.7, 0.8, 0.9]);
     expect(series(h, 'lens', 'uEmission')[0]).toEqual([0.2, 0.3, 0.4]);
-    expect(series(h, 'lens', 'uThickness')[0]).toEqual([1.4]);
   });
 
   it('resolves percentage border radii against both box dimensions', () => {

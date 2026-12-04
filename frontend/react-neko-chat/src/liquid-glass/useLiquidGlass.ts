@@ -296,11 +296,34 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
       if (optimisticTimer !== null) clearTimeout(optimisticTimer);
       optimisticTimer = null;
       if (optimisticPreference.current === null || remotePreference.current === null) return;
+      const requested = optimisticPreference.current;
+      const deadline = optimisticUntil.current;
       optimisticTimer = setTimeout(() => {
         optimisticTimer = null;
-        optimisticPreference.current = null;
-        if (!disposed) syncMount();
-      }, Math.max(0, optimisticUntil.current - Date.now()));
+        if (disposed || optimisticPreference.current !== requested || optimisticUntil.current !== deadline) return;
+        // Browser tabs have no SSE stream. Before the optimistic broadcast is
+        // allowed to expire, confirm the value the settings page persisted;
+        // otherwise the stale startup GET silently wins five seconds later.
+        void (async () => {
+          try {
+            const response = await fetch('/api/theme-packages/webgl', {
+              cache: 'no-store', signal: fetchAbort.signal,
+            });
+            if (!response.ok) throw Error('failed');
+            const state = await response.json();
+            if (typeof state.webgl_enabled !== 'boolean') throw Error('failed');
+            if (disposed || optimisticPreference.current !== requested || optimisticUntil.current !== deadline) return;
+            applyRemote(state.webgl_enabled, true, false);
+            return;
+          } catch {
+            // If confirmation is unavailable, keep the latest same-partition
+            // choice for this session instead of reverting to a known-stale
+            // startup snapshot. A later remount/GET can still reconcile it.
+          }
+          if (disposed || optimisticPreference.current !== requested || optimisticUntil.current !== deadline) return;
+          applyRemote(requested, true, false);
+        })();
+      }, Math.max(0, deadline - Date.now()));
     };
     const applyRemote = (value: boolean, authoritative = false, initial = false) => {
       if (disposed) return;

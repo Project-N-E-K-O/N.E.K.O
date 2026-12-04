@@ -37,12 +37,10 @@ function sceneTheme(overrides: Partial<GlassSceneTheme> = {}): GlassSceneTheme {
     imagePosition: 'center',
     imageRepeat: 'no-repeat',
     imageBrightness: 1,
-    refraction: 0.85,
+    refraction: 0.9,
     dispersion: 0.65,
     blur: 0.24,
-    thickness: 0.85,
-    tint: [0.96, 0.98, 1],
-    rim: [1, 1, 1],
+    tint: [0.97, 0.985, 1],
     highlight: [1, 1, 1],
     emission: [0.32, 0.73, 0.51],
     ...overrides,
@@ -129,10 +127,10 @@ describe('readGlassSceneTheme', () => {
       '--nts-chat-bg-repeat': 'repeat-y',
       '--nts-chat-bg-image-brightness': '0.42',
       '--nts-glass-lens': '0.31',
-      '--nts-glass-thickness': '0.72',
       '--nts-glass-dispersion': '0.22',
-      '--nts-glass-filter': 'blur(18px) saturate(1.2)',
       '--nts-glass-tint': 'hsl(120, 100%, 50%)',
+      '--nts-panel-glass-tint': 'hsl(120, 100%, 50%)',
+      '--nts-glass-fog': '0.72',
       '--nts-glass-rim': 'rgb(12, 34, 56)',
       '--nts-glass-highlight': '#80ff40',
       '--nts-panel-glow-color': '#ff4000',
@@ -148,22 +146,18 @@ describe('readGlassSceneTheme', () => {
     expect(theme.imageRepeat).toBe('repeat-y');
     expect(theme.imageBrightness).toBe(0.42);
     expect(theme.refraction).toBe(0.31);
-    expect(theme.thickness).toBe(0.72);
     expect(theme.dispersion).toBe(0.22);
-    expect(theme.blur).toBe(1.8);
+    expect(theme.blur).toBe(0.72);
     expect(theme.tint).toEqual([0, 1, 0]);
-    expect(theme.rim).toEqual([12 / 255, 34 / 255, 56 / 255]);
     expect(theme.highlight).toEqual([128 / 255, 1, 64 / 255]);
     expect(theme.emission).toEqual([1, 64 / 255, 0]);
     expect(glassMaterialFromTheme(theme)).toEqual({
       refraction: 0.31,
       dispersion: 0.22,
-      blur: 1.8,
+      blur: 0.72,
       tint: [0, 1, 0],
-      rim: [12 / 255, 34 / 255, 56 / 255],
       highlight: [128 / 255, 1, 64 / 255],
       emission: [1, 64 / 255, 0],
-      thickness: 0.72,
     });
   });
 
@@ -184,18 +178,15 @@ describe('readGlassSceneTheme', () => {
       '--nts-glass-highlight': '#fff0',
     }, false);
     const theme = readGlassSceneTheme();
-    expect(theme.tint).toEqual([0.96, 0.98, 1]);
-    expect(theme.rim).toEqual([1, 1, 1]);
+    expect(theme.tint).toEqual([0.97, 0.985, 1]);
     expect(theme.highlight).toEqual([1, 1, 1]);
   });
 
-  it('uses chat blur only when glass filter is absent and ignores nonexistent fog', () => {
-    stubComputedStyle({ '--nts-chat-blur': 'blur(18px)' }, false);
-    expect(readGlassSceneTheme().blur).toBe(1.8);
-    stubComputedStyle({ '--nts-glass-filter': 'none', '--nts-chat-blur': 'blur(18px)' }, false);
-    expect(readGlassSceneTheme().blur).toBe(0);
-    stubComputedStyle({ '--nts-glass-fog': '0.99' }, false);
+  it('uses the Lens material fog instead of CSS backdrop-filter blur', () => {
+    stubComputedStyle({ '--nts-chat-blur': 'blur(18px)', '--nts-glass-filter': 'blur(18px)' }, false);
     expect(readGlassSceneTheme().blur).toBe(0.24);
+    stubComputedStyle({ '--nts-glass-fog': '0.99' }, false);
+    expect(readGlassSceneTheme().blur).toBe(0.99);
   });
 
   it('detects dark mode and falls back when vars are missing', () => {
@@ -208,7 +199,9 @@ describe('readGlassSceneTheme', () => {
     expect(theme.imagePosition).toBe('center');
     expect(theme.imageRepeat).toBe('no-repeat');
     expect(theme.imageBrightness).toBe(1);
-    expect(theme.thickness).toBe(0.85);
+    expect(theme.refraction).toBe(0.9);
+    expect(theme.dispersion).toBe(0.65);
+    expect(theme.blur).toBe(0.24);
   });
 
   it('extracts background image urls and rejects none', () => {

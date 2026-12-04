@@ -14,10 +14,10 @@ Lens 的「厚玻璃」材质参数（refraction .90 / fog .24 / dispersion .65�
 | --- | --- | --- | --- |
 | 折射（CSS 回退面） | `backdrop-filter: blur(10px) saturate(1.3)` | `glass.filter`（浅）/ `chat.blur`（基础模式常驻） | `blur(18px) saturate(130%) brightness(105%) contrast(96%)` / `blur(14px)` |
 | 雾化 | fog .24 | `chat.tint` + 半透明填充 | `rgba(255,255,255,0.10)` tint + 0.5 上下 alpha 的面填充 |
-| 表面底色 | `--lg-surface-fallback: rgba(245,250,255,.30)` | `glass.panel_tint` | `rgba(245,250,255,0.30)`（同值） |
-| 色散（暖左上/冷右下） | dispersion .65 | `glass.dispersion` | `0.65`（浅）/ `0.55`（深） |
+| 表面底色 | `--lg-surface-fallback: rgba(245,250,255,.30)` | `glass.panel_tint` | `rgba(247,251,255,0.30)`（RGB 对齐 Lens shader tint `[.97,.985,1]`） |
+| 色散（暖左上/冷右下） | dispersion .65 | `glass.dispersion` | `0.65`（浅/深） |
 | 边缘厚度（窄方向反光） | 厚材质 + `--lg-surface-shadow` 内侧白线 | `glass.thickness` + `chat.shadow` | `0.85` + `inset 0 1px 0 white(.55), 0 12px 24px -12px` |
-| 镜深（内透镜辉光） | 厚材质 | `glass.lens` | `0.5`（浅）/ `0.4`（深） |
+| 镜深（内透镜辉光） | 厚材质 refraction .90 | `glass.lens` | `0.90`（浅/深） |
 | 宽弱环境反射 + 指针跟随高光 | pointer light | `glass.ambient` / `glass.specular` | `0.24` / `0.30` |
 | 弹性动效 | `--lg-ease-spring` | （主题包不控制缓动） | 主题侧以 13s `neko-package-glass` 扫掠动画代替 |
 | 主题色 | `#2875ed` / `#2576e8` | `chrome.accent` / `message.link` | `#2875ed` / `#2576e8` |
@@ -70,7 +70,7 @@ store.set_active_package(digest, effects_enabled=True)
 ## 校验
 
 - `services.theme_packages.parse_package()` 解析通过：21 个资源文件、浅/深各 95 变量、0 个被忽略字段。
-- `tests/unit/test_theme_packages.py`（77 用例）与 `tests/frontend/test_theme_packages.py`（32 用例）共 109 个主题测试。
+- `tests/unit/test_theme_packages.py`（77 用例）与 `tests/frontend/test_theme_packages.py`（18 用例）共 95 个主题测试。
 - 无头 Chromium 计算样式核验：折射 filter、squircle 圆角（`superellipse(2)`）、五层玻璃叠加（焦散/扫掠/环境/镜面/噪点）、13s 扫掠动画、Lens 主题色 `#2875ed` 均按预期生效。
 
 ## WebGL 实折射档
@@ -79,7 +79,7 @@ Lens 风格的 WebGL2 渲染器位于 [`frontend/react-neko-chat/src/liquid-glas
 
 | 模块 | 作用 |
 | --- | --- | 
-| `renderer.ts` | GlassRenderer：Lens 风格 GLSL（SDF 圆角盒、斯涅尔折射 1/1.45、厚度 18+57·thickness、RGB 分离色散、菲涅尔、双向光照、焦散、指针滑光、AA）+ 三通道 ping-pong 合成（场景 → 每片透镜局部重折射 → 屏幕） |
+| `renderer.ts` | GlassRenderer：Lens GLSL（SDF 圆角盒、斯涅尔折射 1/1.45、厚度 18+57·refraction、RGB 分离色散、菲涅尔、双向光照、焦散、指针滑光、AA）+ 三通道 ping-pong 合成（场景 → 每片透镜局部重折射 → 屏幕） |
 | `scene.ts` | 把主题包变量（`--nts-chat-bg`/`--nts-chat-gradient`/`--nts-chat-bg-image` 及其布局字段）+ Lens 风格彩带画法（4 条贝塞尔彩带 + 发光）画成 2D 场景纹理；深浅模式各取一版调色板，并导出 WebGL 材质参数 |
 | `jelly-physics.ts` / `jelly.ts` | 弹性按压动效：气泡与输入框按下时 `uBend`/`uPressure` 联动透镜形变（`--jelly-matrix` 弹性矩阵） |
 | `tagging.ts` | 把 `.message-list`（panel）、`.message-bubble`（free）、`.system-chip`（small）、`.composer-input-shell` / `.window-topbar`（dock）自动标成 `data-glass` 几何 |
@@ -95,11 +95,10 @@ Lens 风格的 WebGL2 渲染器位于 [`frontend/react-neko-chat/src/liquid-glas
 | --- | --- | --- |
 | `glass.lens` | `--nts-glass-lens` | `refraction`（镜深/折射强度） |
 | `glass.dispersion` | `--nts-glass-dispersion` | `dispersion` |
-| `glass.filter` 的 `blur()` | `--nts-glass-filter` | `blur = CSS px / 10`，着色器再乘 10 恢复像素半径（如 `blur(18px)` → `1.8`） |
-| `chat.blur` | `--nts-chat-blur` | 仅在 `glass.filter` 缺省时作为 blur 回退；两者都缺省时为 Lens 默认 `0.24` |
-| `glass.thickness` | `--nts-glass-thickness` | `thickness`；不再冒充折射率 |
-| `chat.tint` → `glass.panel_tint` → `glass.bubble_tint` | `--nts-glass-tint` / `--nts-panel-glass-tint` / `--nts-bubble-glass-tint` | 归一化 `tint` |
-| `glass.rim` | `--nts-glass-rim` | `rim`；也是 emission 的回退色 |
+| `--nts-glass-fog` | 自定义渲染宿主变量 | Lens 材质雾化 `fog`；v2 主题包不发射，缺省为 `0.24`。`glass.filter` / `chat.blur` 的 CSS 模糊不参与此映射 |
+| `glass.thickness` | `--nts-glass-thickness` | 仅 CSS 回退档使用，不参与 WebGL 折射公式 |
+| `glass.panel_tint` → `glass.bubble_tint` → `chat.tint` | `--nts-panel-glass-tint` / `--nts-bubble-glass-tint` / `--nts-glass-tint` | 归一化 `tint` |
+| `glass.rim` | `--nts-glass-rim` | 仅作为 emission 的回退色，不再生成独立的 WebGL rim 材质 |
 | `glass.highlight` | `--nts-glass-highlight` | `highlight` |
 | `chat.glow_color` | `--nts-panel-glow-color` | `emission`；缺省时使用 rim，再缺省使用渲染器默认绿色 |
 | `chat.background` / `chat.gradient` / `chat.image` | `--nts-chat-bg` / `--nts-chat-gradient` / `--nts-chat-bg-image` | 2D 场景底色、渐变与背景图 |
@@ -109,6 +108,6 @@ Lens 风格的 WebGL2 渲染器位于 [`frontend/react-neko-chat/src/liquid-glas
 
 ## 校验（WebGL 档）
 
-- `frontend/react-neko-chat`：`tsc -b --noEmit` 零错误；`vitest run src/liquid-glass` 5 文件 94 用例（弹性物理、标记/un 标记、渐变与颜色解析、材质/图片布局映射、开关读取、动态与脏矩形）。
+- `frontend/react-neko-chat`：`tsc -b --noEmit` 零错误；`vitest run src/liquid-glass` 6 文件 97 用例（弹性物理、标记/un 标记、渐变与颜色解析、材质/图片布局映射、开关读取、动态、脏矩形与 Lens shader 公式）。
 - 无头 Chromium（挂载宿主页）实测：7 个 `data-glass` 几何（panel/dock/free 分级正确）、按压弹性注册、`--jelly-matrix` 写入、深浅模式切换、SSE/广播开关切换（关闭→CSS 玻璃恢复 blur(18px)；重开→重挂载）、localStorage 预选关闭→不挂载；GL 侧程序/顶点缓冲/纹理内容/绘制调用均用 `getParameter`/`readPixels` 逐项核实，`gl.getError()==0`。
-- 已知环境限制：本机为 aarch64 无 GPU 环境，其 Chromium/SwiftShader 连最小示例三角形都无法栅格化（新建普通上下文画纯色三角仍读回全零）——像素级截图只能留给有真实 GPU 的机器。着色器采用 Lens 风格公式，GL 状态已核实，回退路径已实测。
+- 像素级对比：本机 Chromium/SwiftShader 连最小三角形都无法栅格化，故改用 Mesa llvmpipe EGL 独立渲染同一场景纹理与面板几何。修复前 N.E.K.O 与 Lens 在 6 个采样点的 CIE76 最大差为 7.70；恢复 Lens 原始 bevel/thickness 公式并移除自适应 tint 与额外 rim 后，6 点差值全部为 `0.0`，像素逐一一致。该对比是离屏 shader 级验证，不替代有 GPU 的浏览器整窗截图。

@@ -887,9 +887,22 @@ describe('App', () => {
     window.localStorage.setItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEYS.full, stored);
     let listCount = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).endsWith(`/api/avatar-tools/${localToolId}`)) {
+      const url = String(input);
+      if (url.endsWith(`/api/avatar-tools/${localToolId}`)) {
         return new Response(JSON.stringify({ ok: false, error_code: 'record_invalid' }), {
           status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/theme-packages/webgl')) {
+        return new Response(JSON.stringify({ webgl_enabled: true, webgl_configured: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (!url.endsWith('/api/avatar-tools')) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
@@ -979,6 +992,18 @@ describe('App', () => {
       if (url.endsWith(`/api/avatar-tools/${localToolId}`)) {
         return new Response(JSON.stringify({ ok: false, error_code: 'tool_not_found' }), {
           status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/theme-packages/webgl')) {
+        return new Response(JSON.stringify({ webgl_enabled: true, webgl_configured: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (!url.endsWith('/api/avatar-tools')) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }

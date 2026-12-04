@@ -31,20 +31,15 @@ export interface GlassSettings {
   scene: string;
   /** Normalized RGB material colours supplied by a theme package. */
   tint?: [number, number, number];
-  rim?: [number, number, number];
   highlight?: [number, number, number];
   emission?: [number, number, number];
-  /** Material depth multiplier (Lens thick default .90). */
-  thickness?: number;
 }
 
 type RGB = [number, number, number];
 
 const DEFAULT_TINT: RGB = [0.97, 0.985, 1];
-const DEFAULT_RIM: RGB = [1, 1, 1];
 const DEFAULT_HIGHLIGHT: RGB = [1, 1, 1];
 const DEFAULT_EMISSION: RGB = [0.32, 0.73, 0.51];
-const DEFAULT_THICKNESS = 0.9;
 
 export interface ScenePaintInfo {
   width: number;
@@ -155,9 +150,7 @@ uniform float uOpticKind;
 uniform vec4 uOptic;
 uniform vec3 uEmission;
 uniform vec3 uTintColor;
-uniform vec3 uRimColor;
 uniform vec3 uHighlightColor;
-uniform float uThickness;
 uniform float uFlow;
 uniform float uZoom;
 uniform float uWaveTime;
@@ -221,7 +214,7 @@ void main(){
     surfaceDistance(p+vec2(e,0.))-surfaceDistance(p-vec2(e,0.)),
     surfaceDistance(p+vec2(0.,e))-surfaceDistance(p-vec2(0.,e))
   )+vec2(.00001));
-  float bevel = min(min(b.x,b.y)*.48,19.*uScale*max(uThickness,.05));
+  float bevel = min(min(b.x,b.y)*.48,19.*uScale);
   float edge = clamp(1.+d/bevel,0.,1.);
   float slope = pow(edge,1.65)*.94;
   vec2 faceNormal=clamp(p/max(b,vec2(1.)),vec2(-1.),vec2(1.))*.045*(1.-edge);
@@ -230,7 +223,7 @@ void main(){
   vec3 normal = vec3(normalXY,sqrt(max(1.-dot(normalXY,normalXY),.001)));
   // Snell's law: air (1.0) -> a glass-like medium (1.45).
   vec3 ray = refract(vec3(0.,0.,-1.),normal,1./1.45);
-  float thickness = (18.+uThickness*57.)*uScale*(1.+uPressure*.13+uEnergy*.12);
+  float thickness = (18.+uRefraction*57.)*uScale*(1.+uPressure*.13+uEnergy*.12);
   vec2 offset = ray.xy/max(-ray.z,.05)*thickness*uRefraction;
   offset -= p * .016 * uRefraction;
   offset *= 1.+filled*.85;
@@ -244,16 +237,11 @@ void main(){
   vec2 split = n2*pow(edge,2.8)*uDispersion*2.6*uScale*(1.-uCompare);
   c.r += (sampleScene(at+split).r-sampleScene(at).r)*.8;
   c.b += (sampleScene(at-split).b-sampleScene(at).b)*.8;
-  // Very slight saturation lift plus an adaptive, readable material tint.
+  // Very slight saturation lift, matching the Lens material shader.
   float luma = dot(c,vec3(.2126,.7152,.0722));
   c = mix(vec3(luma),c,1.035);
   vec3 tint = mix(uTintColor,vec3(.16,.24,.34),uDark);
-  // Adaptive luma, like visionOS materials: over bright content the material
-  // deepens so its own edges stay legible; over dark content it thins out
-  // and lets the content read through. One centre tap is enough.
-  float behind = dot(sampleScene(center),vec3(.2126,.7152,.0722));
-  float adaptive = clamp((behind-.44)*.5,-.085,.14);
-  c = mix(c,tint,clamp(uTint+uBlur*.12+uCompare*.11+uDark*.10+adaptive,0.,.95));
+  c = mix(c,tint,clamp(uTint+uBlur*.12+uCompare*.11+uDark*.10,0.,.95));
   c = mix(c,uAccent.rgb,uAccent.a);
   if(fieldGlass){
     vec2 q=clamp((local+b-vec2(40.*uScale))/max(uLocalSize-vec2(80.*uScale),vec2(1.)),0.,1.);
@@ -283,11 +271,6 @@ void main(){
   float causticX=(d+3.*uScale)/(1.65*uScale);
   float caustic=exp(-causticX*causticX);
   c += caustic*opposite*.038*(1.-uCompare);
-  // Concentric rim: a polished bead just inside the border that swings
-  // toward the light — the watch-crystal signature of Apple's glass.
-  float rimX = (d+3.1*uScale)/(1.35*uScale);
-  float rim = exp(-rimX*rimX);
-  c += mix(uRimColor,environment,.25)*rim*(.02+pow(max(dot(n2,light),0.),2.2)*.15+opposite*.05)*(1.-uCompare);
   // A broad, quiet reflection follows the pointer inside the material.
   float glint = exp(-length((vPixel-uPointer)/vec2(180.,150.)/uScale)*2.);
   c += glint*.024*(.4+uHover)*(1.-uCompare);
@@ -394,6 +377,12 @@ function cornerRadius(value: string, width: number, height: number): number | nu
   return Math.max(0, Math.min(horizontal, vertical));
 }
 
+function cssTimeMs(value: string): number {
+  const amount = parseFloat(value);
+  if (!Number.isFinite(amount)) return 0;
+  return value.trim().endsWith('ms') ? amount : amount * 1000;
+}
+
 interface PixelRect {
   x: number;
   y: number;
@@ -488,6 +477,7 @@ export class GlassRenderer {
   visible = true;
   destroyed = false;
   animatingUntil = 0;
+  geometryAnimationUntil = 0;
   reducedMotion: boolean;
   gl: WebGL2RenderingContext | null = null;
   suspended = true;
@@ -525,6 +515,27 @@ export class GlassRenderer {
   private opticsActive = false;
   private emission: [number, number, number] = [0.32, 0.73, 0.51];
   private motionQuery: MediaQueryList;
+  private noteEntryAnimation = (event: Event) => {
+    const target = event.target;
+    if (!(target instanceof Element) || !target.closest('[data-glass]')) return;
+    const styles = getComputedStyle(target);
+    const durations = styles.animationDuration.split(',').map(cssTimeMs);
+    const iterations = styles.animationIterationCount.split(',').map(value => value.trim());
+    let duration = 0;
+    for (let i = 0; i < durations.length; i++) {
+      // Infinite ambient loops must not turn the geometry cache into a
+      // permanent full-history layout scan.
+      if (iterations[i] === 'infinite') continue;
+      duration = Math.max(duration, durations[i]);
+    }
+    if (duration <= 0) return;
+    this.geometryAnimationUntil = Math.max(
+      this.geometryAnimationUntil,
+      performance.now() + Math.min(duration + 50, 2000),
+    );
+    this.rectDirty = true;
+    this.invalidate(0, false);
+  };
   private styleSignatures = new WeakMap<Element, string>();
   /** Jelly-only transform updates refresh those elements instead of rescanning
    * every lens in a long chat history. */
@@ -634,6 +645,11 @@ export class GlassRenderer {
     // Scroll does not bubble, so capture it at the stage. Descendant overflow
     // viewports otherwise leave cached lens rectangles at their old positions.
     stage.addEventListener('scroll', () => this.invalidate(), { capture: true, signal, passive: true });
+    // CSS entry animations change the lens rectangle and opacity without
+    // mutating DOM attributes. Keep geometry live until finite animations
+    // settle; animationiteration extends the window for multi-run entrances.
+    stage.addEventListener('animationstart', this.noteEntryAnimation, { capture: true, signal, passive: true });
+    stage.addEventListener('animationiteration', this.noteEntryAnimation, { capture: true, signal, passive: true });
     window.addEventListener('resize', () => {
       this.resize();
       this.invalidate(300);
@@ -1063,7 +1079,7 @@ export class GlassRenderer {
     const lerp = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 13);
     this.smoothPointer.x += (this.pointer.x - this.smoothPointer.x) * lerp;
     this.smoothPointer.y += (this.pointer.y - this.smoothPointer.y) * lerp;
-    if (this.rectDirty) this.readGeometry();
+    if (this.rectDirty || now < this.geometryAnimationUntil) this.readGeometry();
     const gl = this.gl;
     const p = this.programs;
     this.stats = { lenses: 0, blits: 0, blitPixels: 0, unionPixels: 0, drawCalls: 0 };
@@ -1105,9 +1121,7 @@ export class GlassRenderer {
         gl.uniform1f(u.uBlur, this.settings.blur);
         gl.uniform1f(u.uDispersion, this.settings.dispersion);
         gl.uniform3fv(u.uTintColor, this.settings.tint ?? DEFAULT_TINT);
-        gl.uniform3fv(u.uRimColor, this.settings.rim ?? DEFAULT_RIM);
         gl.uniform3fv(u.uHighlightColor, this.settings.highlight ?? DEFAULT_HIGHLIGHT);
-        gl.uniform1f(u.uThickness, this.settings.thickness ?? DEFAULT_THICKNESS);
         const tint: Record<string, number> = {
           panel: 0.14, dock: 0.095, small: 0.12, selected: 0.19, free: 0.012, menu: 0.60,
         };
@@ -1223,7 +1237,9 @@ export class GlassRenderer {
       this.animatingUntil = Math.max(this.animatingUntil, now + 260);
     }
     const moving = this.settings.motion && !this.reducedMotion && this.settings.scene !== 'grid' && this.settings.scene !== 'theme';
-    if (moving || now < this.animatingUntil) this.frame = requestAnimationFrame(t => this.render(t));
+    if (moving || now < this.animatingUntil || now < this.geometryAnimationUntil) {
+      this.frame = requestAnimationFrame(t => this.render(t));
+    }
   }
 
   destroy(): void {

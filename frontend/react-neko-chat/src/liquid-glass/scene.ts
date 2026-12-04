@@ -30,10 +30,8 @@ export interface GlassSceneTheme {
   dispersion: number;
   /** Shader blur radius is this value * 10 CSS pixels. */
   blur: number;
-  thickness: number;
   /** Normalized RGB colors consumed by the WebGL material compositor. */
   tint: Rgb;
-  rim: Rgb;
   highlight: Rgb;
   emission: Rgb;
 }
@@ -44,10 +42,8 @@ export interface GlassMaterial {
   dispersion: number;
   blur: number;
   tint: Rgb;
-  rim: Rgb;
   highlight: Rgb;
   emission: Rgb;
-  thickness: number;
 }
 
 interface Rgba {
@@ -72,12 +68,10 @@ const FALLBACK_LIGHT: GlassSceneTheme = {
   imagePosition: 'center',
   imageRepeat: 'no-repeat',
   imageBrightness: 1,
-  refraction: 0.85,
+  refraction: 0.9,
   dispersion: 0.65,
   blur: 0.24,
-  thickness: 0.85,
-  tint: [0.96, 0.98, 1],
-  rim: [1, 1, 1],
+  tint: [0.97, 0.985, 1],
   highlight: [1, 1, 1],
   emission: [0.32, 0.73, 0.51],
 };
@@ -97,13 +91,11 @@ const FALLBACK_DARK: GlassSceneTheme = {
   imagePosition: 'center',
   imageRepeat: 'no-repeat',
   imageBrightness: 1,
-  refraction: 0.8,
-  dispersion: 0.55,
+  refraction: 0.9,
+  dispersion: 0.65,
   blur: 0.24,
-  thickness: 0.85,
   tint: [0.14, 0.24, 0.35],
-  rim: [0.66, 0.78, 0.89],
-  highlight: [0.84, 0.91, 0.96],
+  highlight: [1, 1, 1],
   emission: [0.32, 0.73, 0.51],
 };
 
@@ -241,16 +233,6 @@ function normalizedRgb(value: string | undefined, fallback: Rgb): Rgb {
   return [component(parsed.r), component(parsed.g), component(parsed.b)];
 }
 
-function parseBlur(value: string): number | null {
-  if (value === 'none') return 0;
-  const match = /(?:^|[\s,])blur\(\s*([\d.]+)px\s*\)/i.exec(value);
-  // The renderer multiplies this value by 10 to get CSS pixels. Preserve
-  // blur(18px) as 1.8 instead of clamping it to 1; backend values cap at 24px.
-  if (!match) return value === '' ? null : 0;
-  const pixels = Number(match[1]);
-  return Number.isFinite(pixels) ? Math.min(2.4, Math.max(0, pixels / 10)) : null;
-}
-
 /** Copy only the material fields the renderer consumes. */
 export function glassMaterialFromTheme(theme: GlassSceneTheme): GlassMaterial {
   return {
@@ -258,10 +240,8 @@ export function glassMaterialFromTheme(theme: GlassSceneTheme): GlassMaterial {
     dispersion: theme.dispersion,
     blur: theme.blur,
     tint: theme.tint,
-    rim: theme.rim,
     highlight: theme.highlight,
     emission: theme.emission,
-    thickness: theme.thickness,
   };
 }
 
@@ -288,17 +268,14 @@ export function readGlassSceneTheme(root: Document | HTMLElement = document): Gl
     const value = cssVar(style, name);
     return allowed.includes(value as T) ? value as T : fallbackValue;
   };
-  const tintValue = cssVar(style, '--nts-glass-tint')
-    || cssVar(style, '--nts-panel-glass-tint')
-    || cssVar(style, '--nts-bubble-glass-tint');
+  // The shader consumes a material tint, not the chat-wide CSS tint. Prefer
+  // the panel surface colour so the built-in package reproduces Lens exactly.
+  const tintValue = cssVar(style, '--nts-panel-glass-tint')
+    || cssVar(style, '--nts-bubble-glass-tint')
+    || cssVar(style, '--nts-glass-tint');
   const rimValue = cssVar(style, '--nts-glass-rim');
   const highlightValue = cssVar(style, '--nts-glass-highlight');
   const emissionValue = cssVar(style, '--nts-panel-glow-color');
-  const glassFilter = cssVar(style, '--nts-glass-filter');
-  const chatBlur = cssVar(style, '--nts-chat-blur');
-  const parsedBlur = glassFilter
-    ? parseBlur(glassFilter)
-    : chatBlur ? parseBlur(chatBlur) : null;
   return {
     dark,
     background,
@@ -310,10 +287,11 @@ export function readGlassSceneTheme(root: Document | HTMLElement = document): Gl
     imageBrightness: numberVar('--nts-chat-bg-image-brightness', fallback.imageBrightness),
     refraction: numberVar('--nts-glass-lens', fallback.refraction),
     dispersion: numberVar('--nts-glass-dispersion', fallback.dispersion),
-    blur: parsedBlur ?? fallback.blur,
-    thickness: numberVar('--nts-glass-thickness', fallback.thickness),
+    // Lens fog is a material parameter, not the CSS backdrop-filter radius.
+    // Current v2 packages do not emit --nts-glass-fog, so the faithful default
+    // is .24; custom CSS may still provide the variable explicitly.
+    blur: numberVar('--nts-glass-fog', fallback.blur),
     tint: normalizedRgb(tintValue, fallback.tint),
-    rim: normalizedRgb(rimValue, fallback.rim),
     highlight: normalizedRgb(highlightValue, fallback.highlight),
     emission: normalizedRgb(emissionValue, normalizedRgb(rimValue, fallback.emission)),
   };
@@ -510,7 +488,7 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
       ctx.lineWidth = 37 * dpr;
       ctx.stroke(contour);
       ctx.filter = 'none';
-      ctx.strokeStyle = rgba(theme.rim, 0.15);
+      ctx.strokeStyle = rgba(theme.highlight, 0.15);
       ctx.lineWidth = 1.2 * dpr;
       ctx.stroke(contour);
       const roll = ctx.createLinearGradient(0, h * (0.25 + offset), w * 0.7, h * (1.08 + offset));

@@ -44,7 +44,7 @@ const UNIFORM_NAMES: Record<string, string[]> = {
     'uScene', 'uResolution', 'uQuad', 'uBox', 'uRadius', 'uScale', 'uLocalSize', 'uInverse',
     'uBend', 'uPressure', 'uEnergy', 'uPointer', 'uRefraction', 'uBlur', 'uDispersion',
     'uTint', 'uDark', 'uAccent', 'uOpacity', 'uOpticKind', 'uOptic', 'uEmission', 'uFlow',
-    'uTintColor', 'uRimColor', 'uHighlightColor', 'uThickness',
+    'uTintColor', 'uHighlightColor',
     'uZoom', 'uWaveTime', 'uCompare', 'uHover',
   ],
 };
