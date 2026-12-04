@@ -356,6 +356,23 @@ class HudTasks:
         task["milestone"] = text
         return task
 
+    def restore_milestone(self, commission_id: str, milestone_text: str) -> Optional[Dict[str, Any]]:
+        """Put back the milestone the ledger has for a task under way that shows none; returns the task when changed.
+
+        Its card may have been rebuilt without the one it had: dropped from
+        this view after it was stuck a while (``_prune``), or read anew by a
+        process that came after (``ready_host``). One it shows already is
+        not touched: what was pushed since is as new as what the ledger says.
+        """
+        task = self._tasks.get(commission_id)
+        if task is None or task.get("status") in _HUD_ENDED or task.get("milestone"):
+            return None
+        text = str(milestone_text or "").strip()
+        if not text:
+            return None
+        task["milestone"] = text
+        return task
+
     def progress(self, commission_id: str, update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Note the progress of a running task; returns the task, or None if it is not running."""
         task = self._tasks.get(commission_id)
@@ -453,6 +470,9 @@ async def _send_updates() -> None:
                     if flags is not None:
                         task["has_artifacts"] = bool(flags.get("has_artifacts"))
                         task["has_plan"] = bool(flags.get("has_plan") or task.get("has_plan"))
+                    # A card rebuilt without the milestone it had (dropped from this view
+                    # while it was stuck, say): the ledger still has it.
+                    await _restore_milestone(task)
                     kept = hud._tasks.get(task["id"])
                     if kept is not None:
                         kept["familiar"] = task["familiar"]
@@ -511,6 +531,43 @@ async def _archive_flags_of(commission_id: str) -> Optional[Dict[str, bool]]:
     except Exception:
         logger.debug("[Agent] reading archive flags of task %s failed", commission_id, exc_info=True)
         return None
+
+
+async def _milestone_of(commission_id: str) -> str:
+    """Return the latest milestone the ledger has for a commission under way, cut for its card; empty for none or unreadable."""
+    host = peek_host()
+    if host is None:
+        return ""
+    reader = getattr(getattr(host, "ledger", None), "latest_milestone", None)
+    if not callable(reader):
+        return ""
+    try:
+        text = await reader(commission_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("[Agent] reading the milestone of task %s failed", commission_id, exc_info=True)
+        return ""
+    if not text:
+        return ""
+    from config.nekopower_settings import MILESTONE_MAX_TOKENS
+    from utils.tokenize import truncate_to_tokens
+
+    return truncate_to_tokens(" ".join(str(text).split()), MILESTONE_MAX_TOKENS)
+
+
+async def _restore_milestone(task: Dict[str, Any]) -> None:
+    """Fill in the milestone of a task under way whose card shows none, from the ledger; in place, and in this view."""
+    if task.get("status") in _HUD_ENDED or task.get("milestone"):
+        return
+    task_id = str(task.get("id") or "")
+    text = await _milestone_of(task_id)
+    if not text:
+        return
+    hud.restore_milestone(task_id, text)
+    kept = hud._tasks.get(task_id)
+    if kept is not None and kept.get("status") not in _HUD_ENDED and kept.get("milestone"):
+        task["milestone"] = kept["milestone"]
 
 
 async def _read_familiars_again() -> None:
@@ -1483,6 +1540,9 @@ async def ready_host() -> Any:
                     # each. A reading that fails is none: it stops nothing here, and the task is
                     # read anew the next time this runs or the task changes.)
                     task["familiar"] = await _familiar_of(commission.id)
+                if task is not None and task.get("type") == "task_agent":
+                    # The milestone its task agent reported before this process came.
+                    await _restore_milestone(task)
             host.start()
             # The timer of a deferred result went with the process that set
             # it. Without this a page that only reads the tasks would show

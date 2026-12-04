@@ -222,6 +222,108 @@ def test_every_language_of_a_query_says_what_is_being_done_and_the_latest_milest
         assert set(words) == set(QUERY_TEXTS["en"]), lang
 
 
+def _hud_commission(status: str, commission_id: str = "c1") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=commission_id, parent_id=None, status=status, route="task_agent", title="Tidy", dispatch_text="Tidy",
+        lanlan_name="Lan", name="", plugin_id=None, entry_id=None, created_at=1.0, started_at=1.0,
+        ended_at=None, updated_at=2.0, result_summary=None, status_reason=None, resting=False,
+        session_id=None, project=None, source="dispatch", lang="en", pending_question=None,
+        question=lambda: None,
+    )
+
+
+def test_a_milestone_the_ledger_has_is_put_back_only_on_a_card_under_way_that_shows_none() -> None:
+    from app.agent_server.nekopower_mount import HudTasks
+
+    hud = HudTasks()
+    assert hud.restore_milestone("c1", "Half done.") is None  # not shown at all
+    hud.update(_hud_commission("working"))
+    assert hud.restore_milestone("c1", "  ") is None
+    assert hud.restore_milestone("c1", " Half done. ")["milestone"] == "Half done."
+    # One it shows is as new as what the ledger says: not touched.
+    assert hud.milestone("c1", "Two thirds done.") is not None
+    assert hud.restore_milestone("c1", "Half done.") is None
+    assert hud.get("c1")["milestone"] == "Two thirds done."
+    # Not on a task that is over or stuck (its card shows no milestone then).
+    hud.update(_hud_commission("blocked", "c2"))
+    assert hud.restore_milestone("c2", "Half done.") is None
+
+
+async def test_the_milestone_is_read_back_from_the_ledger_cut_for_the_card(host: NekoPowerHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.agent_server import nekopower_mount as mount
+    from config.nekopower_settings import MILESTONE_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    monkeypatch.setattr(mount, "peek_host", lambda: host)
+    commission = await _working(host)
+    assert await mount._milestone_of(commission.id) == ""
+    await _report(host, commission.id, "progress", "long words " * 300)
+    read = await mount._milestone_of(commission.id)
+    assert 0 < count_tokens(read) <= MILESTONE_MAX_TOKENS
+    monkeypatch.setattr(mount, "peek_host", lambda: None)
+    assert await mount._milestone_of(commission.id) == ""
+
+
+async def test_a_card_rebuilt_without_its_milestone_gets_it_back_from_the_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import contextlib
+
+    from app.agent_server import nekopower_mount as mount
+
+    emitted: list[dict[str, Any]] = []
+    asked: list[str] = []
+
+    async def familiar(_cid: str) -> None:
+        return None
+
+    async def flags(_cid: str) -> dict[str, bool]:
+        return {"has_plan": False, "has_diff": False, "has_artifacts": False}
+
+    async def emit(event: str, lanlan: Any, **kwargs: Any) -> None:
+        emitted.append(kwargs.get("task") or {})
+
+    async def milestone_of(cid: str) -> str:
+        asked.append(cid)
+        return "Scanned 2,314 files."
+
+    monkeypatch.setattr(mount, "_familiar_of", familiar)
+    monkeypatch.setattr(mount, "_archive_flags_of", flags)
+    monkeypatch.setattr(mount, "_emit_main_event", emit)
+    monkeypatch.setattr(mount, "_milestone_of", milestone_of)
+    monkeypatch.setattr(mount, "_updates", None)
+    monkeypatch.setattr(mount, "_updates_worker", None)
+    monkeypatch.setattr(mount, "_familiar_unread", set())
+    saved = dict(mount.hud._tasks)
+    mount.hud._tasks.clear()
+    try:
+        # Stuck a while, it was dropped from the view; taken up again, its card is made anew.
+        mount._on_commission_change(_hud_commission("working"), "blocked")
+        await mount._updates.join()
+        assert emitted[-1]["milestone"] == "Scanned 2,314 files."
+        assert mount.hud.get("c1")["milestone"] == "Scanned 2,314 files."
+
+        # A card that shows one already is not read for it again.
+        asked.clear()
+        mount._on_commission_change(_hud_commission("waiting_user"), "working")
+        await mount._updates.join()
+        assert asked == []
+        assert emitted[-1]["milestone"] == "Scanned 2,314 files."
+
+        # Over: nothing is read, and the card says none.
+        mount._on_commission_change(_hud_commission("failed"), "working")
+        await mount._updates.join()
+        assert asked == []
+        assert emitted[-1]["milestone"] is None
+    finally:
+        worker = mount._updates_worker
+        if worker is not None and not worker.done():
+            worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker
+        mount.hud._tasks.clear()
+        mount.hud._tasks.update(saved)
+
+
 def test_the_hud_keeps_the_latest_milestone_while_the_work_goes_on() -> None:
     from app.agent_server.nekopower_mount import HudTasks
 
