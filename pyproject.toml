@@ -32,9 +32,15 @@ dependencies = [
   "pyperclip",
   "backoff",
   "toml",
-  "openai",
-  "google-genai>=1.56.0",
-  "anthropic",
+  # Capped below the first release of each SDK that depends on httpx2 instead of
+  # httpx: openai 3.0.0, anthropic 1.0.0, google-genai 3.0.0 (google-genai 2.x
+  # still uses httpx; the cap keeps it inside the major that is locked today).
+  # Product code builds its own httpx clients and catches httpx exceptions, and
+  # neither works across the two packages. Raise the caps together with the
+  # httpx2 migration tracked in #4463.
+  "openai<3",
+  "google-genai>=1.56.0,<2",
+  "anthropic<1",
   "uvicorn",
   "pyobjc; sys_platform == 'darwin'",
   "pytesseract",
@@ -247,6 +253,10 @@ constraint-dependencies = [
     "pyasn1>=0.6.5",
     # Fixed soupsieve releases require Python >=3.11.5; 3.11.0-3.11.4 stay on 2.10.
     "soupsieve>=4.1.1 ; python_full_version >= '3.11.5'",
+    # Not a security floor: huggingface-hub (pulled in by tokenizers and
+    # faster-whisper) depends on httpx2 instead of httpx from 2.0.0. Capped for
+    # the same reason as openai / anthropic / google-genai above; see #4463.
+    "huggingface-hub<2",
 ]
 override-dependencies = [
     "python3-xlib ; sys_platform == 'never'",
@@ -271,7 +281,9 @@ plugin-tools = [
     "filelock",
     "httpx[socks]",
     # PluginContext.models.get_client() returns an AsyncOpenAI client.
-    "openai",
+    # Same cap as the host dependency above: openai 3.0.0 depends on httpx2
+    # instead of httpx (#4463).
+    "openai<3",
     "orjson",
     "ormsgpack",
     "packaging",
