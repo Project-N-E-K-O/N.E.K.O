@@ -116,7 +116,9 @@ EXTRA_BODY_MINIMAX = {"reasoning_split": True}
 # M3.1-Flash cannot turn thinking off either (see its MODELS_EXTRA_BODY_MAP entry): run it
 # at the lowest effort and keep reasoning_split so the chain of thought stays out of
 # content, as for M2.x. Both fields pass parameter validation (observed 2026-12-04,
-# api.minimax.io; reasoning_split is type-checked as a bool). Kept out of
+# api.minimax.io; reasoning_split is type-checked as a bool). Live calls on the CN
+# endpoint api.minimaxi.com the same day returned the reasoning in reasoning_content
+# with a clean content, with or without reasoning_split. Kept out of
 # _THINKING_ENABLE_FORM: focused cognition sends the same body.
 EXTRA_BODY_MINIMAX_LOW = {"reasoning_effort": "low", "reasoning_split": True}
 
@@ -208,7 +210,11 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     # reasoning_effort=none) returns 400 code 2013 "requires adaptive thinking"; accepted
     # efforts are low / medium / high / xhigh / max (observed 2026-12-04, api.minimax.io).
     # low is the floor, for ordinary and focused turns alike. Image input is accepted (a
-    # valid PNG passes validation; a corrupt one returns 400 "invalid image content").
+    # valid PNG passes validation; a corrupt one returns 400 "invalid image content";
+    # a live call on api.minimaxi.com named the colour of a test image). Low effort
+    # adapts to the task: 0-19 reasoning tokens for one-line JSON verdicts, 40-115 for
+    # a one-sentence line, 300+ for arithmetic (api.minimaxi.com, 2026-12-04), and the
+    # output cap covers reasoning + answer, so small caps need room for it.
     "MiniMax-M3.1-Flash": EXTRA_BODY_MINIMAX_LOW,
     # MiMo V2.6 (V2.5 was retired 2026-10-21). MiMo documents a `thinking` request
     # field; the thinking.type form is assumed, not yet tested with a real key.

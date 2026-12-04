@@ -236,7 +236,7 @@ def test_endpoint_uses_model_emoji_with_existing_single_call(analysis, wrapper):
         "reaction": {"emoji": "🥰", "author": "NEKO"},
     }
     assert len(state.calls) == len(state.settings) == 1
-    assert state.settings[0]["max_completion_tokens"] == 64
+    assert state.settings[0]["max_completion_tokens"] == 256
     assert state.updates == [("NEKO", "sad", 0.9)]
 
 
