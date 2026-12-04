@@ -893,8 +893,12 @@ async def _verify_contract_boundaries(
                     and quote and quote in candidate["text"]):
                 # A spoiler in a suggested input is shown to the player as a button.
                 # Drop that suggestion through the same channel as the suggestion rule;
-                # the body verdict is unaffected. Skipping it here would deliver the leak.
+                # skipping it here would deliver the leak. If the same words are also in
+                # the body, the finding may be about the body and cannot be bound to one
+                # block: void the report instead of passing a possible body leak.
                 unsafe_suggestions.append(candidate["text"])
+                if any(quote in block["text"] for ref, block in sources.items() if ref.startswith("c")):
+                    audit_quote_errors.add("violations")
                 continue
             if not current_ref.startswith("c") or candidate is None or not quote or quote not in candidate["text"]:
                 if candidate is not None and current_ref.startswith("c") and quote and quote not in candidate["text"]:

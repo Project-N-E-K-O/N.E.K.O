@@ -2,6 +2,7 @@
 
 import pytest
 
+from services.theater.numeric_v2_evaluator import NumericV2EvaluatorError
 from tests.unit.test_theater_numeric_v2_bound_completion_contract import _install, _review
 from tests.unit.test_theater_numeric_v2_fact_discovery import _body, _frame
 
@@ -76,3 +77,26 @@ async def test_clean_suggestions_are_untouched(monkeypatch):
     problems = await _review(engine, session, body, None, None, single_pass=True, diagnostics=diagnostics)
     assert problems == ()
     assert "unsafe_suggestion_texts" not in diagnostics
+
+
+@pytest.mark.asyncio
+async def test_spoiler_quote_also_in_body_voids_the_report(monkeypatch):
+    engine, session = _frame()
+    body = _spoiler_body()
+    body["suggested_inputs"] = ["我在这里等候。"]
+    _install(monkeypatch, _respond([
+        {"verdict": "violation", "rule_index": "unrevealed", "candidate_ref": "s0", "quote": "我在这里等候", "prior_ref": ""},
+    ]))
+    with pytest.raises(NumericV2EvaluatorError):
+        await _review(engine, session, body, None, None, single_pass=True)
+
+
+@pytest.mark.asyncio
+async def test_spoiler_quote_missing_from_suggestion_voids_the_report(monkeypatch):
+    engine, session = _frame()
+    body = _spoiler_body()
+    _install(monkeypatch, _respond([
+        {"verdict": "violation", "rule_index": "unrevealed", "candidate_ref": "s1", "quote": SPOILER, "prior_ref": ""},
+    ]))
+    with pytest.raises(NumericV2EvaluatorError):
+        await _review(engine, session, body, None, None, single_pass=True)
