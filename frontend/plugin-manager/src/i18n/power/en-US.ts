@@ -1512,6 +1512,8 @@ const messages = {
       deny: 'Deny',
       approvedNote: 'Approval granted.',
       deniedNote: 'Approval denied.',
+      untilUtcDayEnd: 'until UTC 00:00',
+      unavailable: 'Pending approvals could not be loaded. Refresh to retry.',
     },
     labels: {
       actorScope: { global: 'Global', per_conversation: 'Per-chat' },

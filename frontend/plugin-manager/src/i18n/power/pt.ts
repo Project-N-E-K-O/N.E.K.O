@@ -1505,6 +1505,8 @@ const messages: PowerMessages = {
       deny: 'Negar',
       approvedNote: 'Solicitação aprovada.',
       deniedNote: 'Solicitação negada.',
+      untilUtcDayEnd: 'até 00:00 UTC',
+      unavailable: 'Não foi possível carregar as aprovações pendentes. Atualize para tentar novamente.',
     },
     labels: {
       actorScope: { global: 'Global', per_conversation: 'Por chat' },

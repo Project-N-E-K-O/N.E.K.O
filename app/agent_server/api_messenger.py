@@ -388,6 +388,8 @@ def register_messenger_console_routes(
         note = str(body.get("note") or "").strip()
         if not choice:
             raise refuse(400, "bad_text", field="choice")
+        if len(note) > 300:
+            raise refuse(400, "bad_text", field="note")
         host = await get_host()
         try:
             resolved = await host.governance.resolve_approval_desktop(

@@ -1505,6 +1505,8 @@ const messages: PowerMessages = {
       deny: 'Отклонить',
       approvedNote: 'Запрос одобрен.',
       deniedNote: 'Запрос отклонён.',
+      untilUtcDayEnd: 'до 00:00 UTC',
+      unavailable: 'Не удалось загрузить ожидающие подтверждения. Обновите страницу.',
     },
     labels: {
       actorScope: { global: 'Глобальный', per_conversation: 'По чату' },

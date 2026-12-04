@@ -100,6 +100,10 @@ const busy = ref('')
 const error = ref('')
 const note = ref('')
 let expiryTimer: ReturnType<typeof setTimeout> | null = null
+let unmounted = false
+let writeEpoch = 0
+let lastOverdueExpiryMs: number | null = null
+let overdueBackoffCount = 0
 
 const unlockedCount = computed(() => unlocks.value.filter(item => item.unlocked).length)
 
@@ -112,6 +116,7 @@ function clearExpiryTimer() {
 
 function scheduleNextExpiryRefresh() {
   clearExpiryTimer()
+  if (unmounted) return
   const nowMs = Date.now()
   let earliestMs: number | null = null
   for (const item of unlocks.value) {
@@ -121,11 +126,31 @@ function scheduleNextExpiryRefresh() {
       earliestMs = targetMs
     }
   }
-  if (earliestMs === null) return
-  const delayMs = Math.min(MAX_TIMEOUT_MS, Math.max(50, earliestMs - nowMs + 50))
+  if (earliestMs === null) {
+    lastOverdueExpiryMs = null
+    overdueBackoffCount = 0
+    return
+  }
+  let delayMs: number
+  if (earliestMs <= nowMs) {
+    // If local wall clock is ahead of the host clock and the same item keeps coming back as
+    // unlocked, apply exponential backoff instead of tight 50ms polling.
+    if (lastOverdueExpiryMs === earliestMs) {
+      overdueBackoffCount += 1
+      delayMs = Math.min(60_000, 1000 * (2 ** Math.min(overdueBackoffCount - 1, 6)))
+    } else {
+      lastOverdueExpiryMs = earliestMs
+      overdueBackoffCount = 0
+      delayMs = 50
+    }
+  } else {
+    lastOverdueExpiryMs = null
+    overdueBackoffCount = 0
+    delayMs = Math.min(MAX_TIMEOUT_MS, Math.max(50, earliestMs - nowMs + 50))
+  }
   expiryTimer = setTimeout(() => {
     expiryTimer = null
-    void load()
+    if (!unmounted) void load()
   }, delayMs)
 }
 
@@ -149,16 +174,20 @@ function formatExpiry(epochSeconds: number): string {
 
 async function load() {
   loading.value = true
+  const epoch = writeEpoch
   try {
     const res = await getMessengerRemoteUnlocks()
-    unlocks.value = Array.isArray(res.unlocks) ? res.unlocks : []
-    scheduleNextExpiryRefresh()
+    if (unmounted) return
+    if (epoch === writeEpoch) {
+      unlocks.value = Array.isArray(res.unlocks) ? res.unlocks : []
+      scheduleNextExpiryRefresh()
+    }
     error.value = ''
     loaded.value = true
   } catch (failure) {
-    error.value = describeConsoleError(failure, t, te)
+    if (!unmounted) error.value = describeConsoleError(failure, t, te)
   } finally {
-    loading.value = false
+    if (!unmounted) loading.value = false
   }
 }
 
@@ -173,15 +202,17 @@ async function toggleCategory(category: string, enabled: boolean) {
       enabled,
       ...(enabled ? { duration_hours: durationHours.value } : {}),
     })
+    writeEpoch += 1
+    if (unmounted) return
     if (Array.isArray(res.unlocks)) {
       unlocks.value = res.unlocks
       scheduleNextExpiryRefresh()
     }
     note.value = enabled ? t('power.remoteUnlock.unlockedNote') : t('power.remoteUnlock.revokedNote')
   } catch (failure) {
-    error.value = describeConsoleError(failure, t, te)
+    if (!unmounted) error.value = describeConsoleError(failure, t, te)
   } finally {
-    busy.value = ''
+    if (!unmounted) busy.value = ''
   }
 }
 
@@ -192,15 +223,17 @@ async function revokeAll() {
   note.value = ''
   try {
     const res = await revokeAllMessengerRemoteUnlocks()
+    writeEpoch += 1
+    if (unmounted) return
     if (Array.isArray(res.unlocks)) {
       unlocks.value = res.unlocks
       scheduleNextExpiryRefresh()
     }
     note.value = t('power.remoteUnlock.revokedAllNote')
   } catch (failure) {
-    error.value = describeConsoleError(failure, t, te)
+    if (!unmounted) error.value = describeConsoleError(failure, t, te)
   } finally {
-    busy.value = ''
+    if (!unmounted) busy.value = ''
   }
 }
 
@@ -209,6 +242,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unmounted = true
   clearExpiryTimer()
 })
 </script>

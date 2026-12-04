@@ -1505,6 +1505,8 @@ const messages: PowerMessages = {
       deny: '拒否',
       approvedNote: 'リクエストを承認しました。',
       deniedNote: 'リクエストを拒否しました。',
+      untilUtcDayEnd: 'UTC 00:00 まで',
+      unavailable: '承認待ちリクエストを読み込めませんでした。更新して再試行してください。',
     },
     labels: {
       actorScope: { global: 'グローバル', per_conversation: '会話別' },

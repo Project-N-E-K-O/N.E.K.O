@@ -370,10 +370,23 @@
       </div>
     </div>
     <!-- 5. Pending governance & limit-raise approvals (Q<id>) -->
-    <div v-if="overview?.pending_approvals?.length" class="card" data-testid="channels-approvals-section">
+    <div
+      v-if="overview?.approvals_unavailable || overview?.pending_approvals?.length"
+      class="card"
+      data-testid="channels-approvals-section"
+    >
       <h3>{{ t('power.channels.approvals.title') }}</h3>
       <p class="muted small">{{ t('power.channels.approvals.hint') }}</p>
-      <table class="rows" data-testid="approvals-table">
+      <el-alert
+        v-if="overview?.approvals_unavailable"
+        :title="t('power.channels.approvals.unavailable')"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="block"
+        data-testid="approvals-unavailable"
+      />
+      <table v-else class="rows" data-testid="approvals-table">
         <thead>
           <tr>
             <th>{{ t('power.channels.approvals.id') }}</th>
@@ -678,7 +691,10 @@ function approvalChangeDetail(req: MessengerApprovalRequest): string {
     const key = typeof payload.limit_key === 'string' ? payload.limit_key : ''
     const delta = typeof payload.delta === 'number' ? `${payload.delta > 0 ? '+' : ''}${payload.delta}` : ''
     const unit = typeof payload.unit === 'string' ? payload.unit : ''
-    const dur = typeof payload.duration_hours === 'number' ? ` (${payload.duration_hours}h)` : ''
+    const dur =
+      typeof payload.duration_hours === 'number'
+        ? ` (${payload.duration_hours}h)`
+        : ` (${t('power.channels.approvals.untilUtcDayEnd')})`
     return [key, delta, unit].filter(Boolean).join(' ') + dur
   }
   if (req.kind === 'policy_upsert') {
@@ -696,7 +712,8 @@ function approvalChangeDetail(req: MessengerApprovalRequest): string {
     return [dim, period, lim].filter(Boolean).join(' ')
   }
   if (typeof payload.tool === 'string' && payload.tool) {
-    return payload.tool
+    const summary = typeof payload.args_summary === 'string' ? payload.args_summary.trim() : ''
+    return summary ? `${payload.tool}: ${summary}` : payload.tool
   }
   return ''
 }

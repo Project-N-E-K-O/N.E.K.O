@@ -192,6 +192,7 @@ export interface MessengerOverview {
   share_no: MessengerShareNoEntry[]
   outbox: MessengerOutboxCounts
   pending_approvals?: MessengerApprovalRequest[]
+  approvals_unavailable?: boolean
 }
 
 export const getMessengerOverview = () =>

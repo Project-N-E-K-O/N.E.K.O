@@ -22,6 +22,7 @@ and persists blobs atomically under ``<data root>/nekopower/shared_artifacts/<ha
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import gzip
 import hashlib
@@ -35,6 +36,7 @@ import stat
 import tarfile
 import time
 import zipfile
+import zlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -145,7 +147,10 @@ def sniff_artifact_mime(data: bytes, filename: str = "") -> str:
     sample = data[:65_536]
     if b"\x00" not in sample:
         try:
-            sample.decode("utf-8")
+            # Use incremental UTF-8 decoding with final=False when data exceeds the sample
+            # window so a valid multibyte character split across byte 65,536 is accepted,
+            # while malformed UTF-8 sequences anywhere in the sample still raise immediately.
+            codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(data) <= 65_536)
         except UnicodeDecodeError:
             pass
         else:
@@ -224,7 +229,7 @@ def _validate_archive_bytes(data: bytes, mime: str) -> tuple[bool, str]:
                 with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz_tar:
                     return _validate_tar_stream(gz_tar, compressed_size, max_entries, max_uncompressed, max_ratio)
             return True, ""
-        except (OSError, EOFError, ValueError):
+        except (OSError, EOFError, ValueError, zlib.error):
             return False, "archive_corrupt"
 
     return True, ""
@@ -634,7 +639,10 @@ def _read_file_within_approved_roots_bounded(
         return None, "", "outside_approved_roots"
 
     # POSIX: walk relative components using dir_fd + O_NOFOLLOW so an intermediate dir swap cannot escape.
-    if os.name != "nt" and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
+    if os.name != "nt":
+        if not (hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd):
+            # Fail closed rather than falling back to a racy lstat/fstat check on exotic non-Windows platforms.
+            return None, "", "unsupported_platform_open_flags"
         try:
             rel_parts = resolved.relative_to(matched_root).parts
         except ValueError:
@@ -664,7 +672,7 @@ def _read_file_within_approved_roots_bounded(
                 with contextlib.suppress(OSError):
                     os.close(cur_fd)
 
-    # Windows (or platforms without O_DIRECTORY/dir_fd): verify final handle path on the opened fd before reading.
+    # Windows: verify the opened OS file handle's final path lies strictly inside matched_root before reading.
     try:
         pre_st = os.lstat(resolved)
     except OSError:
@@ -682,15 +690,9 @@ def _read_file_within_approved_roots_bounded(
     except OSError:
         return None, "", "unreadable"
     try:
-        if os.name == "nt":
-            final_path = _win32_final_path_for_fd(fd)
-            if final_path is None or not is_within_root(final_path, matched_root):
-                return None, "", "outside_approved_roots"
-        else:
-            st = os.fstat(fd)
-            if pre_st.st_ino or st.st_ino:
-                if st.st_dev != pre_st.st_dev or st.st_ino != pre_st.st_ino:
-                    return None, "", "identity_mismatch"
+        final_path = _win32_final_path_for_fd(fd)
+        if final_path is None or not is_within_root(final_path, matched_root):
+            return None, "", "outside_approved_roots"
         data, err = _read_fd_bounded(fd, max_bytes=max_bytes)
         return data, resolved.name, err
     finally:
@@ -744,11 +746,11 @@ class SharedArtifactStore:
         channel_slug = str(source_channel_slug or "").strip()
 
         async with self._io_lock:
-            now = float(self._clock())
-            expires_at = now + ttl
             await asyncio.to_thread(_write_blob_atomic, artifacts_dir, relpath, raw, digest)
 
             def _upsert(conn: Any) -> SharedArtifact:
+                now = float(self._clock())
+                expires_at = now + ttl
                 existing = conn.execute(
                     "SELECT * FROM shared_artifacts WHERE id = ?",
                     (artifact_id,),

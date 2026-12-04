@@ -1505,6 +1505,8 @@ const messages: PowerMessages = {
       deny: '거절',
       approvedNote: '요청을 승인했습니다.',
       deniedNote: '요청을 거절했습니다.',
+      untilUtcDayEnd: 'UTC 00:00까지',
+      unavailable: '대기 중인 승인을 불러오지 못했습니다. 새로고침해 다시 시도하세요.',
     },
     labels: {
       actorScope: { global: '전역', per_conversation: '대화별' },

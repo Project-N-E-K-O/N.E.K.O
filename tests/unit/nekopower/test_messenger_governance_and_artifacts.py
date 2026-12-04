@@ -525,11 +525,19 @@ async def test_channel_adapter_governance_tools_and_owner_dm_copy(tmp_path: Path
     # manage_governance rejects remote_unlock and accepts upsert_policy with M<id>
     bad_unlock = await dm_tools["manage_governance"][1]({"action": "remote_unlock", "category": "file_delete_format"})
     assert "Rejected" in bad_unlock
+    # Seed a message that explicitly mentions q_id, consume it on upsert_policy, then assert reuse
+    # for resolve_approval fails specifically with evidence_already_used (not evidence_missing_target_id).
+    mid_reuse = await _seed_channel_message(
+        host,
+        channel_slug=dm_slug,
+        text=f"Allow search_web and reference {q_id}",
+        created_at=host.governance._clock() - 3.0,
+    )
     up_pol = json.loads(
         await dm_tools["manage_governance"][1](
             {
                 "action": "upsert_policy",
-                "evidence_ref": f"M{mid}",
+                "evidence_ref": f"M{mid_reuse}",
                 "scope_kind": "all",
                 "action_pattern": "search_web",
                 "mode": "allow_and_notify",
@@ -538,16 +546,17 @@ async def test_channel_adapter_governance_tools_and_owner_dm_copy(tmp_path: Path
     )
     assert up_pol["ok"] is True and up_pol["policy"]["id"].startswith("R")
 
-    # Reusing already-consumed M<id> for resolve_approval is rejected; fresh M<id> naming Q<id> succeeds
+    # Reusing already-consumed M<id> for resolve_approval is rejected as evidence_already_used;
+    # fresh M<id> naming Q<id> succeeds.
     mid_q = await _seed_channel_message(
         host, channel_slug=dm_slug, text=f"Yes, approve {q_id}", created_at=host.governance._clock() - 2.0
     )
     reuse_q = json.loads(
         await dm_tools["resolve_approval"][1](
-            {"approval_id": q_id, "evidence_ref": f"M{mid}", "decision": "approve"}
+            {"approval_id": q_id, "evidence_ref": f"M{mid_reuse}", "decision": "approve"}
         )
     )
-    assert reuse_q["ok"] is False and reuse_q["reason"] == "evidence_missing_target_id"
+    assert reuse_q["ok"] is False and reuse_q["reason"] == "evidence_already_used"
 
     res_q = json.loads(
         await dm_tools["resolve_approval"][1](
@@ -1136,22 +1145,37 @@ async def test_round1_coderabbit_and_cloud_review_regressions(tmp_path: Path) ->
 
     with patch("nekopower.host.shared_artifacts.os.unlink", side_effect=_slow_unlink):
         reap_task = asyncio.create_task(host2.shared_artifacts.reap_expired())
-        # Wait until unlink worker is actively inside os.unlink
-        while not entered_unlink.is_set():
-            await asyncio.sleep(0.01)
-        reap_task.cancel()
-        # Start concurrent renewal; it must wait for _io_lock until unlink finishes
-        renew_task = asyncio.create_task(
-            host2.shared_artifacts.ingest_bytes(
-                b"cancel-safety-payload", filename="cancel.txt", source_channel_slug=slug_g1, ttl_seconds=600.0
+        renew_task: asyncio.Task[Any] | None = None
+        try:
+            # Wait with a hard deadline and surface early failures instead of hanging.
+            deadline = asyncio.get_running_loop().time() + 5.0
+            while not entered_unlink.is_set():
+                if reap_task.done():
+                    reap_task.result()
+                    raise AssertionError("reap_task finished before entering os.unlink")
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise TimeoutError("timed out waiting for reap_task to enter os.unlink")
+                await asyncio.sleep(0.01)
+            reap_task.cancel()
+            # Start concurrent renewal; it must wait for _io_lock until unlink finishes
+            renew_task = asyncio.create_task(
+                host2.shared_artifacts.ingest_bytes(
+                    b"cancel-safety-payload", filename="cancel.txt", source_channel_slug=slug_g1, ttl_seconds=600.0
+                )
             )
-        )
-        await asyncio.sleep(0.05)
-        assert not renew_task.done()
-        release_unlink.set()
-        with pytest.raises(asyncio.CancelledError):
-            await reap_task
-        await renew_task
+            await asyncio.sleep(0.05)
+            assert not renew_task.done()
+            release_unlink.set()
+            with pytest.raises(asyncio.CancelledError):
+                await reap_task
+            await renew_task
+        finally:
+            release_unlink.set()
+            for pending_t in (reap_task, renew_task):
+                if pending_t is not None and not pending_t.done():
+                    pending_t.cancel()
+                    with pytest.raises(BaseException):
+                        await pending_t
 
     assert await host2.shared_artifacts.can_access(art_c.id, slug_g1) is True
     probed_c = await host2.shared_artifacts.probe(art_c.id, slug_g1)
@@ -1180,6 +1204,17 @@ async def test_codex_round2_regressions_action_consume_allow_notify_reuse_wake_p
     policy = MemoryAccessPolicy(scope=SCOPE_SCOPED, context_tier=CONTEXT_TIER_PRIVATE)
 
     # 1. P1: Approved kind='action' card is consumed on retry (exact args, single-use)
+    await _seed_channel_message(
+        host,
+        channel_slug=grp_slug,
+        external_chat_id="g_r2",
+        chat_type="group",
+        sender_id="u2",
+        text="Q4 roadmap milestone",
+        is_owner=False,
+        trust_tier="T2",
+        created_at=now[0] - 5.0,
+    )
     await host.governance.upsert_policy(
         scope_kind="channel",
         scope_value=grp_slug,
@@ -1207,9 +1242,10 @@ async def test_codex_round2_regressions_action_consume_allow_notify_reuse_wake_p
     diff_args = json.loads(await grp_tools["search_channel_messages"][1]({"query": "other"}))
     assert diff_args["ok"] is False and diff_args["decision"] == "require_approval"
 
-    # Identical args consumes the single-use grant and executes
+    # Identical args consumes the single-use grant and executes the actual search
     retry_ok = await grp_tools["search_channel_messages"][1]({"query": "roadmap"})
     assert "require_approval" not in retry_ok
+    assert "Q4 roadmap milestone" in retry_ok
 
     # A second identical call requires fresh approval (single-use)
     third_req = json.loads(await grp_tools["search_channel_messages"][1]({"query": "roadmap"}))
@@ -1324,3 +1360,422 @@ async def test_codex_round2_regressions_action_consume_allow_notify_reuse_wake_p
     assert combined == dense_text[: len(combined)]
 
     await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_round3_and_coderabbit_followup_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover Codex round-3 P2s and CodeRabbit round-2 Major/Minor fixes end to end."""
+    import asyncio
+    import json
+    import os
+    import sqlite3 as _sqlite3
+
+    from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
+    from nekopower.host.shared_artifacts import _read_file_within_approved_roots_bounded, sniff_artifact_mime
+
+    now = [1_765_400_000.0]
+    bridge = _FakeMemoryBridge({"qq:10001"})
+    conv = RecentConversation(clock=lambda: now[0])
+    host = NekoPowerHost(root=tmp_path / "np_r3", memory_bridge=bridge, conversation=conv)
+    host.governance._clock = lambda: now[0]
+    host.channel_adapter._clock = lambda: now[0]
+    host.shared_artifacts._clock = lambda: now[0]
+
+    await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq")
+    await host.channel_adapter.set_channel_policy(
+        platform="qq", external_chat_id="g_a", chat_type="group", authorized=True, lanlan_name="Xiao8"
+    )
+    await host.channel_adapter.set_channel_policy(
+        platform="qq", external_chat_id="g_b", chat_type="group", authorized=True, lanlan_name="Xiao8"
+    )
+    mem_policy = MemoryAccessPolicy(scope=SCOPE_SCOPED, context_tier=CONTEXT_TIER_PRIVATE)
+
+    slug_a = _channel_storage_key("Xiao8", "ext_qq_group", "g_a")
+    slug_b = _channel_storage_key("Xiao8", "ext_qq_group", "g_b")
+    dm_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
+    await _seed_channel_message(
+        host,
+        channel_slug=dm_slug,
+        external_chat_id="10001",
+        text="hi",
+        created_at=now[0] - 10.0,
+    )
+    await _seed_channel_message(
+        host,
+        channel_slug=slug_a,
+        external_chat_id="g_a",
+        chat_type="group",
+        sender_id="u1",
+        text="group a message alpha beta",
+        is_owner=False,
+        trust_tier="T2",
+        created_at=now[0] - 5.0,
+    )
+
+    tools_a = host.channel_adapter._build_external_tools(
+        channel_slug=slug_a,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="g_a",
+        peer_sender_id="u1",
+        batch_speakers=["u1"],
+        trust_tier="T2",
+        policy=mem_policy,
+    )
+    tools_b = host.channel_adapter._build_external_tools(
+        channel_slug=slug_b,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="g_b",
+        peer_sender_id="u2",
+        batch_speakers=["u2"],
+        trust_tier="T2",
+        policy=mem_policy,
+    )
+
+    # 1. P2 (PRRT_kwDOPD8VW86_jsbZ) + CR Major #9: Concurrent invocations under shared all count=1 budget
+    shared_rule = await host.governance.upsert_budget_rule(
+        scope_kind="all", dimension="count", period="daily", limit_value=1.0, created_by="desktop_ui"
+    )
+    res_a, res_b = await asyncio.gather(
+        tools_a["search_channel_messages"][1]({"query": "group"}),
+        tools_b["search_channel_messages"][1]({"query": "group"}),
+    )
+    blocked = [r for r in (res_a, res_b) if "budget_exceeded" in r]
+    succeeded = [r for r in (res_a, res_b) if "budget_exceeded" not in r]
+    assert len(succeeded) == 1 and len(blocked) == 1
+    blocked_obj = json.loads(blocked[0])
+    assert blocked_obj["budget_rule_id"] == shared_rule["id"]
+    assert blocked_obj["budget_scope_key"] == "global"
+    assert "scope_key='global'" in blocked_obj["hint"]
+    total_used = await host.ledger.run(
+        lambda conn: conn.execute(
+            "SELECT COALESCE(SUM(amount), 0.0) AS t FROM budget_usage_ledger WHERE dimension = 'count'"
+        ).fetchone()["t"]
+    )
+    assert float(total_used) == 1.0
+
+    # 2. P2 (PRRT_kwDOPD8VW86_jsbg) + CR Major #2: Shared budget raise scope_key + limit_raise param-aware dedup
+    bad_scope = await tools_a["request_limit_raise"][1](
+        {
+            "limit_key": "channel_daily_count",
+            "delta": 2,
+            "scope_key": "platform:telegram",
+            "reason": "should be rejected",
+        }
+    )
+    assert "rejected" in bad_scope.lower()
+
+    raise_res_2 = json.loads(
+        await tools_a["request_limit_raise"][1](
+            {
+                "limit_key": "channel_daily_count",
+                "delta": 2,
+                "scope_key": blocked_obj["budget_scope_key"],
+                "reason": "need +2 shared count",
+            }
+        )
+    )
+    raise_res_2_dup = json.loads(
+        await tools_a["request_limit_raise"][1](
+            {
+                "limit_key": "channel_daily_count",
+                "delta": 2,
+                "scope_key": blocked_obj["budget_scope_key"],
+                "reason": "retry +2 shared count",
+            }
+        )
+    )
+    raise_res_5 = json.loads(
+        await tools_a["request_limit_raise"][1](
+            {
+                "limit_key": "channel_daily_count",
+                "delta": 5,
+                "scope_key": blocked_obj["budget_scope_key"],
+                "reason": "need +5 shared count",
+            }
+        )
+    )
+    assert raise_res_2["ok"] is True and raise_res_2["scope_key"] == "global"
+    assert raise_res_2_dup["approval_id"] == raise_res_2["approval_id"]
+    assert raise_res_5["approval_id"] != raise_res_2["approval_id"]
+
+    await host.governance.resolve_approval_desktop(raise_res_2["approval_id"], "once")
+    after_raise = await tools_b["search_channel_messages"][1]({"query": "group"})
+    assert "budget_exceeded" not in after_raise
+
+    # Platform rule stored as mixed case 'QQ' matches normalized bonus 'platform:qq' (CR Minor #7).
+    # With the +2 global bonus from above still active, limit_value=0.0 gives effective_cap=2.0 (at cap).
+    await host.governance.delete_budget_rule(shared_rule["id"])
+    plat_rule = await host.governance.upsert_budget_rule(
+        scope_kind="platform",
+        scope_value="QQ",
+        dimension="count",
+        period="daily",
+        limit_value=0.0,
+        created_by="desktop_ui",
+    )
+    assert plat_rule["scope_value"] == "qq"
+    plat_blocked = json.loads(await tools_a["search_channel_messages"][1]({"query": "group"}))
+    assert plat_blocked["decision"] == "budget_exceeded"
+    assert plat_blocked["budget_rule_id"] == plat_rule["id"]
+    assert plat_blocked["budget_scope_key"] == "platform:qq"
+    plat_raise = json.loads(
+        await tools_a["request_limit_raise"][1](
+            {
+                "limit_key": "channel_daily_count",
+                "delta": 5,
+                "scope_key": "platform:qq",
+                "reason": "platform raise",
+            }
+        )
+    )
+    assert plat_raise["ok"] is True and plat_raise["scope_key"] == "platform:qq"
+    await host.governance.resolve_approval_desktop(plat_raise["approval_id"], "once")
+    after_plat_raise = await tools_a["search_channel_messages"][1]({"query": "group"})
+    assert "budget_exceeded" not in after_plat_raise
+    await host.governance.delete_budget_rule(plat_rule["id"])
+
+    # 3. P2 (PRRT_kwDOPD8VW86_jsbj) + CR Major #7: Action dedup distinguishes args_hash AND attaches args_summary
+    await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=slug_a,
+        action_pattern="search_channel_messages",
+        mode="require_approval",
+        created_by="desktop_ui",
+    )
+    req_alpha_1 = json.loads(await tools_a["search_channel_messages"][1]({"query": "alpha"}))
+    req_alpha_2 = json.loads(await tools_a["search_channel_messages"][1]({"query": "alpha"}))
+    req_beta = json.loads(await tools_a["search_channel_messages"][1]({"query": "beta"}))
+    assert req_alpha_1["decision"] == "require_approval"
+    assert req_alpha_2["approval_id"] == req_alpha_1["approval_id"]
+    assert req_beta["decision"] == "require_approval"
+    assert req_beta["approval_id"] != req_alpha_1["approval_id"]
+
+    beta_card = await host.governance.get_approval(req_beta["approval_id"])
+    assert beta_card is not None
+    assert "beta" in str(beta_card["payload"].get("args_summary") or "")
+    assert "beta" in beta_card["reason"]
+
+    # Approving beta unlocks beta only, not alpha
+    await host.governance.resolve_approval_desktop(req_beta["approval_id"], "once")
+    beta_ok = await tools_a["search_channel_messages"][1]({"query": "beta"})
+    assert "require_approval" not in beta_ok and "group a message" in beta_ok
+    alpha_still_blocked = json.loads(await tools_a["search_channel_messages"][1]({"query": "alpha"}))
+    assert alpha_still_blocked["decision"] == "require_approval"
+    assert alpha_still_blocked["approval_id"] == req_alpha_1["approval_id"]
+
+    # 4. CR Major #5 + #4: Exact approval ID boundary matching + remote denial consumes M<id> evidence
+    q_extra = raise_res_5["approval_id"]
+    mid_prefix_trick = await _seed_channel_message(
+        host,
+        channel_slug=dm_slug,
+        external_chat_id="10001",
+        text=f"deny {q_extra}x",
+        created_at=now[0] - 3.0,
+    )
+    ev_prefix = await host.governance.verify_evidence(
+        evidence_ref=f"M{mid_prefix_trick}",
+        caller_channel_slug=dm_slug,
+        action_kind="approval_resolve",
+        require_owner_dm=True,
+        required_target_id=q_extra,
+    )
+    assert ev_prefix.ok is False and ev_prefix.reason == "evidence_missing_target_id"
+
+    mid_deny = await _seed_channel_message(
+        host,
+        channel_slug=dm_slug,
+        external_chat_id="10001",
+        text=f"拒绝{q_extra.lower()}！",
+        created_at=now[0] - 2.0,
+    )
+    denied_res = await host.governance.resolve_approval_from_owner_dm(
+        q_extra,
+        decision="deny",
+        evidence_ref=f"M{mid_deny}",
+        channel_slug=dm_slug,
+    )
+    assert denied_res["ok"] is True and denied_res["approval"]["status"] == "denied"
+    # Reusing M{mid_deny} for a subsequent governance mutation MUST fail with evidence_already_used
+    ev_reused_after_deny = await host.governance.verify_evidence(
+        evidence_ref=f"M{mid_deny}",
+        caller_channel_slug=dm_slug,
+        action_kind="policy_upsert",
+        require_owner_dm=True,
+    )
+    assert ev_reused_after_deny.ok is False and ev_reused_after_deny.reason == "evidence_already_used"
+
+    # 5. CR Major #3: limit_raise CAS MUST refuse when max_bonus headroom was consumed elsewhere
+    lr_overflow = await host.governance.request_limit_raise(
+        limit_key="dialogue_external_max_requests",
+        delta=5.0,
+        scope_key=slug_b,
+        reason="want +5",
+        requester_channel_slug=slug_b,
+    )
+    # Fill max_bonus (15.0) directly via local Settings
+    await host.governance.apply_limit_bonus(
+        limit_key="dialogue_external_max_requests",
+        delta=15.0,
+        scope_key=slug_b,
+        reason="local fill",
+        granted_by="desktop_ui",
+    )
+    conflict_lr = await host.governance.resolve_approval_desktop(lr_overflow["id"], "once")
+    assert conflict_lr is None
+    still_pending_lr = await host.governance.get_approval(lr_overflow["id"])
+    assert still_pending_lr is not None and still_pending_lr["status"] == "pending"
+
+    # 6. CR Major #1: policy_upsert CAS MUST reject an already-expired candidate policy without overwriting
+    existing_deny = await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=slug_b,
+        action_pattern="note",
+        mode="deny",
+        created_by="desktop_ui",
+    )
+    expiring_appr = await host.governance.create_approval(
+        kind="policy_upsert",
+        requester_channel_slug="desktop:main",
+        action_kind="policy_upsert",
+        target_scope=slug_b,
+        payload={
+            "policy_id": existing_deny["id"],
+            "scope_kind": "channel",
+            "scope_value": slug_b,
+            "action_pattern": "note",
+            "mode": "allow",
+            "expires_at": now[0] + 60.0,
+        },
+        reason="short-lived override",
+        ttl_seconds=600.0,
+    )
+    now[0] += 120.0  # candidate expires_at passed, while approval card is still pending
+    expired_cas = await host.governance.resolve_approval_desktop(expiring_appr["id"], "once")
+    assert expired_cas is None
+    # Original deny policy remains intact
+    eval_still_denied = await host.governance.evaluate_action(
+        action_kind="note", channel_slug=slug_b, platform="qq", chat_type="group"
+    )
+    assert eval_still_denied.decision == "deny"
+
+    # 7. P2 (PRRT_kwDOPD8VW86_jsbp) + CR Minor #1 & #2: UTF-8 boundary MIME sniff + corrupt GZIP -> archive_corrupt
+    cjk_90k = ("中" * 30_000).encode("utf-8")
+    assert len(cjk_90k) == 90_000
+    assert sniff_artifact_mime(cjk_90k, "notes.txt") == "text/plain"
+    assert sniff_artifact_mime(b"abc\xe4", "short.txt") == "application/octet-stream"
+    assert sniff_artifact_mime(b"a" * 65_535 + b"\xf5" + b"b" * 100, "bad.txt") == "application/octet-stream"
+    art_cjk = await host.shared_artifacts.ingest_bytes(
+        cjk_90k, filename="notes.txt", source_channel_slug=dm_slug, ttl_seconds=600.0
+    )
+    assert art_cjk.mime == "text/plain"
+    probe_cjk = await host.shared_artifacts.probe(art_cjk.id, dm_slug, offset=0, max_bytes=1024)
+    assert probe_cjk["ok"] is True and probe_cjk["mime"] == "text/plain" and probe_cjk["has_more"] is True
+    assert probe_cjk["preview"].startswith("中")
+    # Truncated/corrupt GZIP payload with valid header raises normalized artifact_rejected:archive_corrupt
+    corrupt_gz = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xff\xff\xff\xff\xff"
+    with pytest.raises(ValueError, match="artifact_rejected:archive_corrupt"):
+        await host.shared_artifacts.ingest_bytes(
+            corrupt_gz, filename="broken.gz", source_channel_slug=dm_slug, ttl_seconds=600.0
+        )
+
+    # 8. CR Major #10: overview() isolates list_approvals failure and flags approvals_unavailable=True
+    orig_list_approvals = host.governance.list_approvals
+
+    async def _boom_approvals(**_kwargs: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("db locked")
+
+    host.governance.list_approvals = _boom_approvals  # type: ignore[method-assign]
+    try:
+        ov = await host.channel_adapter.overview()
+    finally:
+        host.governance.list_approvals = orig_list_approvals  # type: ignore[method-assign]
+    assert ov["approvals_unavailable"] is True
+    assert ov["pending_approvals"] == []
+    assert len(ov["channels"]) >= 2
+
+    # 9. CodeRabbit PC 4796120081: Non-Windows platform missing O_DIRECTORY fails closed
+    safe_dir = tmp_path / "approved_root"
+    safe_dir.mkdir()
+    safe_file = safe_dir / "hello.txt"
+    safe_file.write_text("hello", encoding="utf-8")
+
+    class _FakePosixOsWithoutDirFlags:
+        name = "posix"
+        supports_dir_fd: set[Any] = set()
+
+        def __getattr__(self, attr: str) -> Any:
+            if attr in ("O_DIRECTORY", "O_NOFOLLOW"):
+                raise AttributeError(attr)
+            return getattr(os, attr)
+
+    monkeypatch.setattr("nekopower.host.shared_artifacts.os", _FakePosixOsWithoutDirFlags())
+    data_fb, _fname, err_fb = _read_file_within_approved_roots_bounded(
+        str(safe_file), [safe_dir], max_bytes=1024
+    )
+    assert data_fb is None and err_fb == "unsupported_platform_open_flags"
+    monkeypatch.undo()
+
+    # 10. CodeRabbit PC 4796117237: Cancelled in-flight CAS commit followed immediately by host.shutdown()
+    # still durably persists owner-DM outbox notice and requester wake without starting new runners/pushes.
+    push_calls_after_close: list[dict[str, Any]] = []
+
+    async def _recording_pusher(_plugin_id: str, item: dict[str, Any]) -> bool:
+        if host.channel_adapter._closed:
+            push_calls_after_close.append(item)
+        return True
+
+    host.channel_adapter._downlink_pusher = _recording_pusher
+    q_shut = req_alpha_1["approval_id"]
+    orig_run = host.ledger.run
+    entered_commit = asyncio.Event()
+    release_commit = asyncio.Event()
+
+    async def _gated_run(fn: Any) -> Any:
+        if getattr(fn, "__name__", "") == "cas_work" and not entered_commit.is_set():
+            entered_commit.set()
+            await release_commit.wait()
+        return await orig_run(fn)
+
+    host.ledger.run = _gated_run  # type: ignore[method-assign]
+    resolve_task = asyncio.create_task(host.governance.resolve_approval_desktop(q_shut, "once"))
+    await entered_commit.wait()
+    resolve_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await resolve_task
+    host.ledger.run = orig_run  # type: ignore[method-assign]
+
+    # Trigger host.shutdown() concurrently while the shielded CAS task is waiting on release_commit.
+    shutdown_task = asyncio.create_task(host.shutdown())
+    await asyncio.sleep(0.02)
+    assert host.channel_adapter._closed is True
+    release_commit.set()
+    await shutdown_task
+
+    assert push_calls_after_close == []
+    assert len(host.channel_adapter._channel_runners) == 0
+
+    db_path = host.paths.ledger_db()
+    with _sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = _sqlite3.Row
+        appr_row = conn.execute("SELECT status FROM approval_requests WHERE id = ?", (q_shut,)).fetchone()
+        assert appr_row is not None and appr_row["status"] == "approved"
+        outbox_row = conn.execute(
+            "SELECT status, lease_token FROM channel_outbox WHERE semantic_key LIKE ?",
+            (f"gov:res:{q_shut}:approved:%",),
+        ).fetchone()
+        assert outbox_row is not None
+        assert outbox_row["status"] == "pending"
+        assert outbox_row["lease_token"] == ""
+        wake_row = conn.execute(
+            "SELECT direction, dispatch_pending FROM channel_messages WHERE external_message_id = ?",
+            (f"approval_resolved:{q_shut}",),
+        ).fetchone()
+        assert wake_row is not None
+        assert wake_row["direction"] == "system"
+        assert int(wake_row["dispatch_pending"]) == 1

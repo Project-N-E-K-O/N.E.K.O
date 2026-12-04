@@ -642,6 +642,10 @@
         return taskId.indexOf('approval:') === 0 || Boolean(shown && shown.isGovernanceApproval);
     }
 
+    function isGovernanceTaskId(taskId) {
+        return typeof taskId === 'string' && taskId.indexOf('approval:') === 0;
+    }
+
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
     async function whetherWaits(taskId, questionId) {
         var snapshot = await readWaiting();
@@ -650,6 +654,7 @@
             return row && String(row.task_id) === String(taskId) && view(row.question).id === (questionId || '');
         });
         if (!found && snapshot.agentUnreadable && !isLocalTaskId(taskId)) return null;
+        if (!found && snapshot.governanceUnavailable && isGovernanceTaskId(String(taskId))) return null;
         return found;
     }
 
@@ -690,7 +695,8 @@
                     var result = await response.json();
                     return {
                         rows: Array.isArray(result && result.questions) ? result.questions : [],
-                        agentUnreadable: Boolean(result && result.agent_unreadable)
+                        agentUnreadable: Boolean(result && result.agent_unreadable),
+                        governanceUnavailable: Boolean(result && result.governance_unavailable)
                     };
                 }
                 // Main endpoint preserves non-2xx (e.g. 502) when NekoPower is ON and agent_server
@@ -701,7 +707,8 @@
                 var localResult = await localResponse.json();
                 return {
                     rows: Array.isArray(localResult && localResult.questions) ? localResult.questions : [],
-                    agentUnreadable: true
+                    agentUnreadable: true,
+                    governanceUnavailable: true
                 };
             } catch (_) {
                 return null;
@@ -1525,6 +1532,7 @@
             if (snapshot && mine === character()) {
                 var rows = snapshot.rows;
                 var agentUnreadable = snapshot.agentUnreadable;
+                var governanceUnavailable = snapshot.governanceUnavailable;
                 var asked = new Map();
                 rows.forEach(function (row) {
                     if (row && row.task_id && row.question) asked.set(String(row.task_id), row);
@@ -1552,6 +1560,9 @@
                     // Partial response (agent_server unreadable, only local cards returned): never
                     // prematurely close non-local task-agent cards that were absent from the read.
                     if (agentUnreadable && !isLocalTaskId(taskId)) return;
+                    // Governance approvals could not be read: preserve open approval cards rather than
+                    // treating the partial list as "no pending approvals".
+                    if (governanceUnavailable && isGovernanceTaskId(taskId)) return;
                     if (!row || view(row.question).id !== open.get(taskId).questionId) close(taskId);
                 });
                 // What waits for the chat window to be there, likewise: one that is over is not shown then.
@@ -1559,6 +1570,7 @@
                     var row = asked.get(args[0]);
                     if (ofAnother(mine, (row && row.lanlan_name) || args[4])) return false;
                     if (agentUnreadable && !isLocalTaskId(args[0])) return true;
+                    if (governanceUnavailable && isGovernanceTaskId(args[0])) return true;
                     if (fresh(args[0]) || (row && view(row.question).id === view(args[2]).id)) return true;
                     // The read lists it no more: it is over, and a late report of it is not shown.
                     setOver(view(args[2]).id);

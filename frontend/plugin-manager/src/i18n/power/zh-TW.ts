@@ -1505,6 +1505,8 @@ const messages: PowerMessages = {
       deny: '拒絕',
       approvedNote: '已同意該請求。',
       deniedNote: '已拒絕該請求。',
+      untilUtcDayEnd: '至當日 UTC 00:00',
+      unavailable: '待確認請求暫時無法讀取，請稍後重新整理重試。',
     },
     labels: {
       actorScope: { global: '全域', per_conversation: '按對話' },

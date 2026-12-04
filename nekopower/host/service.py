@@ -579,14 +579,24 @@ class NekoPowerHost:
             while not self._shut_down:
                 try:
                     await asyncio.sleep(interval)
-                    if self._shut_down:
-                        break
+                except asyncio.CancelledError:
+                    break
+                if self._shut_down:
+                    break
+                try:
                     await self.governance.cleanup_expired()
+                except asyncio.CancelledError:
+                    break
+                except Exception:  # noqa: BLE001 - governance cleanup failure must not skip artifact reaping
+                    logger.warning("periodic governance cleanup failed", exc_info=True)
+                if self._shut_down:
+                    break
+                try:
                     await self.shared_artifacts.reap_expired()
                 except asyncio.CancelledError:
                     break
                 except Exception:  # noqa: BLE001 - periodic cleanup must never kill host loop
-                    logger.warning("periodic governance/shared-artifacts reap failed", exc_info=True)
+                    logger.warning("periodic shared-artifacts reap failed", exc_info=True)
 
         self._governance_reap_task: asyncio.Task[None] | None = asyncio.ensure_future(_reap_loop())
 
