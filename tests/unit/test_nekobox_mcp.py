@@ -548,6 +548,9 @@ async def test_an_outside_judge_takes_the_tasks_and_hands_in_verdicts_over_the_s
             arguments = {"verdict": "correct"}
         stored = await _ok("submit_verdict", {"run": RUN, "task_id": row["task_id"], "judge": "claude", "rationale": "看过了", **arguments})
         assert stored["stored"]["judge"] == "mcp:claude" and stored["stored"]["evidence"]
+    # A key a judge pasted into a note is taken out before the verdict is stored, not only on the way back.
+    on_disk = (run_dir / "eval" / "verdicts.jsonl").read_bytes().decode("utf-8")
+    assert SECRET not in on_disk and "<redacted>" in on_disk
     await _refused("read_judge_task", {"run": RUN, "task_id": "mem-nothing"}, "no task")
     await _refused("submit_verdict", {"run": RUN, "task_id": listed["tasks"][0]["task_id"], "judge": "claude", "verdict": "fine"}, "")
     await _refused("submit_verdict", {"run": RUN, "task_id": listed["tasks"][0]["task_id"], "judge": "!!", "verdict": "correct"}, "a judge is named")

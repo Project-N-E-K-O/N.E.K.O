@@ -116,6 +116,7 @@ def run_dir(tmp_path, monkeypatch):
     _jsonl(record / "neko_calls.jsonl", (
         [{"seq": index, "sim_time": "2027-03-01T20:08:00", "host": "dead.example", "status": None, "error": "ConnectError: refused", "duration_ms": 200} for index in range(1, 26)]
         + [{"seq": 30, "sim_time": "2027-03-01T20:00:01", "host": "www.lanlan.tech", "status": 200, "error": None, "duration_ms": 900}]
+        + [{"seq": 40 + index, "sim_time": "2027-03-01T20:00:02", "host": "rare.example", "status": None, "error": "timeout", "duration_ms": 10} for index in range(3)]
         + [{"seq": 31, "sim_time": "2027-03-01T20:00:02", "host": "flaky.example", "status": None, "error": "timeout", "duration_ms": 50},
            {"seq": 32, "sim_time": "2027-03-01T20:00:03", "host": "flaky.example", "status": 200, "error": None, "duration_ms": 50}]
     ))
@@ -879,7 +880,8 @@ def test_the_problem_list_names_what_the_run_showed_with_where_to_look(run_dir, 
     assert issues["loop_never_worked:persona_refine"]["kind"] == "by_design"
     assert "loop_never_worked:organizer" not in issues, "a loop that has nothing to do in a sandbox is not a finding"
     assert issues["dead_host:dead.example"]["evidence"] == [{"type": "neko_call", "seq": 1}, {"type": "neko_call", "seq": 2}, {"type": "neko_call", "seq": 3}]
-    assert "dead_host:flaky.example" not in issues
+    assert "dead_host:flaky.example" not in issues, "a host that answered once is not dead"
+    assert "dead_host:rare.example" not in issues, "three requests are too few to call a host dead"
     assert issues["proactive_to_empty_room"]["evidence"] == [{"type": "conversation", "seq": 7}]
     assert issues["old_statement_survives_correction"]["evidence"] == [{"type": "task", "task_id": "corr-hamster-age-fix"}]
     assert "看错图 1 张" in issues["replies_get_memory_wrong"]["title"] and "旧说法 1 处" in issues["replies_get_memory_wrong"]["title"]
@@ -887,6 +889,7 @@ def test_the_problem_list_names_what_the_run_showed_with_where_to_look(run_dir, 
     hosts = {row["host"]: row for row in report_module.dead_hosts(run_dir)}
     assert hosts["dead.example"]["never_answered"] is True and hosts["dead.example"]["seconds_spent_failing"] == 5.0
     assert hosts["flaky.example"]["never_answered"] is False and "www.lanlan.tech" not in hosts
+    assert hosts["rare.example"]["failed"] == 3 and hosts["rare.example"]["never_answered"] is False
 
 
 def test_what_a_run_cost_is_summed_from_its_records(run_dir, box):
@@ -982,5 +985,24 @@ def test_a_fact_has_eight_candidates_at_most():
         memstore.MemoryEntry(layer="facts", collection="facts", entry_id=f"f{index}", text=f"小满下周三要去杭州出差，第{index}次提到")
         for index in range(12)
     ]
-    tracks = whitebox.build_tracks(truth, {1: entries[:6], 2: entries}, whitebox.Matcher(list(truth.facts.values()), [entry.text for entry in entries], None))
-    assert len(tracks["trip"].candidates) == whitebox.MAX_CANDIDATES
+    # Four new ones a day at most, so it takes three days for the twelve to come up; eight are kept.
+    days = {1: entries[:4], 2: entries[:8], 3: entries}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [entry.text for entry in entries], None))
+    assert len(tracks["trip"].candidates) == whitebox.MAX_CANDIDATES == 8
+    one_day = whitebox.build_tracks(truth, {1: entries}, whitebox.Matcher(list(truth.facts.values()), [entry.text for entry in entries], None))
+    assert len(one_day["trip"].candidates) == whitebox.PER_DAY_CANDIDATES
+
+
+def test_how_alike_two_unasked_messages_must_be_to_count_as_a_repeat():
+    def said(*texts):
+        return [
+            blackbox.Message(index + 1, f"2027-03-01T20:{index:02d}:00", 1, "s", "assistant", "proactive", text, 0, {})
+            for index, text in enumerate(texts)
+        ]
+
+    # Reworded but the same offer: most tokens shared.
+    assert blackbox.proactive_repetition(said("这些曲子节奏都挺舒服的，你想选哪首呀？", "这几首节奏都挺舒服的，你想选哪首？"))["repeats"] == 1
+    # The same subject, another thing said about it.
+    assert blackbox.proactive_repetition(said("这些歌节奏都挺适合晃头放空的，你选一首听听？", "你昨天听的那首歌打分了吗？"))["repeats"] == 0
+    # A short message inside a longer one.
+    assert blackbox.proactive_repetition(said("要不要听首歌放松一下", "忙了一天了，要不要听首歌放松一下，本喵给你挑"))["repeats"] == 1
