@@ -43,6 +43,7 @@ from memory.anti_repeat_effects import (
 )
 from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
 from utils.logger_config import get_module_logger
+from utils.prompt_fence import fence_safe
 from utils.tokenize import count_tokens
 
 logger = get_module_logger(__name__, "Main")
@@ -174,9 +175,11 @@ def _render_work_break_prompt(
         lang,
         WORK_BREAK_GENERIC_WORK_LABEL,
     )
+    # The name and the app label are outside text placed inside the notice
+    # block; fence_safe keeps them from closing it.
     rendered = template.format(
-        master=master_name or "",
-        app=app_label,
+        master=fence_safe(master_name),
+        app=fence_safe(app_label),
         minutes=pending.minutes,
         seed=seed,
     )
@@ -215,9 +218,9 @@ def _render_anti_slack_prompt(
         WORK_BREAK_GENERIC_LEISURE_LABEL,
     )
     return template.format(
-        master=master_name or "",
-        prev_app=prev_app_label,
-        new_app=new_app_label,
+        master=fence_safe(master_name),
+        prev_app=fence_safe(prev_app_label),
+        new_app=fence_safe(new_app_label),
         minutes=pending.minutes,
     )
 
@@ -253,13 +256,14 @@ def _render_work_break_game_invite_prompt(
         lang,
         WORK_BREAK_GENERIC_WORK_LABEL,
     )
+    story = theater_story or {}
     return template.format(
-        master=master_name or "",
-        app=app_label,
+        master=fence_safe(master_name),
+        app=fence_safe(app_label),
         minutes=pending.minutes,
-        story_title=(theater_story or {}).get("title", ""),
-        story_background=(theater_story or {}).get("background", ""),
-        story_invitation=(theater_story or {}).get("invitation", ""),
+        story_title=fence_safe(story.get("title", "")),
+        story_background=fence_safe(story.get("background", "")),
+        story_invitation=fence_safe(story.get("invitation", "")),
     )
 
 

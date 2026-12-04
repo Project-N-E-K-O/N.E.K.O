@@ -16,6 +16,7 @@
     <script src="/static/js/window_controls.js" defer></script>
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version|default('0', true) }}">
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body>
     <div class="container">
@@ -175,7 +176,7 @@
     </div>
 
     <!-- 脚本文件 -->
-    <script src="/static/js/mmd_emotion_manager.js"></script>
+    <script src="/static/js/mmd_emotion_manager.js?v={{ static_asset_version | default('0', true) }}"></script>
     <script src="/static/libs/driver.min.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/tutorial/core/skip-controller.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/tutorial/avatar/reload-controller.js?v={{ static_asset_version|default('0', true) }}"></script>

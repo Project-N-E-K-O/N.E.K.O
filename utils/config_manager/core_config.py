@@ -74,6 +74,7 @@ from utils.steam_state import get_steamworks
 
 from ._shared import _as_bool, logger
 from .json_update import update_json_config
+from .retired_models import migrate_retired_decision_model, migrate_retired_subscription_models
 from .tier_renames import canonical_model_type, migrate_renamed_tier_fields
 
 # Slots that are another tier unless set up in full on their own. Following it,
@@ -108,6 +109,59 @@ _OPENCLAW_MIGRATION_RETRY_DELAY_S = 0.1
 from utils.http.url import same_endpoint
 
 _warned_invalid_workspace_fields: set[str] = set()
+
+
+def asr_slot_key_book_provider(core_cfg: dict) -> str:
+    """The Key Book provider whose entry the speech-recognition slot sends, or "".
+
+    A named vendor's slot sends that vendor's raw Key Book entry; ``custom``
+    keeps its own ``asrModelApiKey`` and ``follow_core`` / unset sends none.
+    The one answer to "which Key Book entry does the slot read": the snapshot
+    (``ASR_MODEL_API_KEY``) and the Core-switch save rule in
+    ``main_routers/config_router/core_config.py`` both use it, so the slot
+    the save protects is always the slot that runs. Case-insensitive, like
+    the slot resolver (``main_logic/asr_client/slot.py``).
+    """
+    vendor = str(core_cfg.get('asrModelProvider') or '').strip().lower()
+    if vendor in ('', 'custom', 'follow_core'):
+        return ''
+    return vendor
+
+
+# The Core vendor a config without ``coreApi`` runs on.
+_DEFAULT_CORE_API_TYPE = 'qwen'
+
+
+def custom_asr_slot_key(core_cfg: dict) -> str:
+    """The saved key of a custom speech-recognition endpoint.
+
+    Only a missing value means "no key": a hand-edited ``0`` is still sent
+    (``Bearer 0``), as for the other slots' ``*ModelApiKey`` fields. The
+    snapshot and the connectivity test both use it.
+    """
+    raw = core_cfg.get('asrModelApiKey')
+    return '' if raw is None else str(raw).strip()
+
+
+def asr_slot_vendor_key(core_cfg: dict, vendor: str, key_book_field: str) -> str:
+    """The saved key the speech-recognition slot sends to named vendor ``vendor``.
+
+    The vendor's raw Key Book entry (``key_book_field``); without one,
+    ``coreApiKey`` only when the Core itself is that vendor, a missing
+    ``coreApi`` counting as the default Core. Never another vendor's key.
+    The snapshot (``ASR_MODEL_API_KEY``) and the connectivity test both use
+    it, so a test that passes means the running slot finds the same key.
+    """
+    key = str(core_cfg.get(key_book_field) or '').strip() if key_book_field else ''
+    if key or not vendor:
+        return key
+    core_provider = str(core_cfg.get('coreApi') or _DEFAULT_CORE_API_TYPE).strip()
+    if vendor != core_provider:
+        return ''
+    from config import DEFAULT_CORE_API_KEY
+
+    core_key = str(core_cfg.get('coreApiKey') or DEFAULT_CORE_API_KEY or '').strip()
+    return '' if core_key == 'free-access' else core_key
 
 
 def _warn_invalid_workspace_host_once(field: str) -> None:
@@ -171,7 +225,7 @@ class CoreConfigMixin:
                 schedule_refresh_if_stale()
         return result
 
-    def _read_core_config_file(self):
+    def _read_core_config_file(self, *, cached: bool = True):
         """Parsed ``core_config.json`` (runtime copy, else the bundled one).
 
         Goes through the in-process read cache (``read_cache``): a chat turn
@@ -179,10 +233,14 @@ class CoreConfigMixin:
         Raises ``FileNotFoundError`` when neither copy exists, like the plain
         read it replaces. With the cache switched off this is exactly the old
         ``get_config_path`` + ``open`` read.
+
+        ``cached=False`` always takes that plain read: the cache answers from
+        memory for a while and only compares the file's metadata, so a file
+        that became unreadable without changing them would still be served.
         """
         from . import read_cache
 
-        if not read_cache.enabled():
+        if not cached or not read_cache.enabled():
             with open(str(self.get_config_path('core_config.json')), 'r', encoding='utf-8') as f:
                 return json.load(f)
         for path in (self.config_dir / 'core_config.json', self.project_config_dir / 'core_config.json'):
@@ -340,6 +398,104 @@ class CoreConfigMixin:
             if migrated:
                 logger.info("已把 core_config.json 里的 emotion / summary 档位字段迁移为 recognition / memory")
             return bool(migrated)
+        return False
+
+    def migrate_retired_model_ids(self) -> bool:
+        """Persist the rewrite of vendor-retired model ids the user saved, once, at startup.
+
+        Covers the custom decision slot in core_config.json and subscription tiers
+        in subscriptions.json; the rules live in retired_models.py. Same shape as
+        migrate_renamed_tiers: a locked read-modify-write, a short retry for Windows
+        sharing locks, and files that cannot be parsed or written left untouched.
+        The log names only the slot and the two catalogue ids.
+        """
+        decision = self._migrate_retired_decision_model()
+        subscriptions = self._migrate_retired_subscription_models()
+        return decision or subscriptions
+
+    def _migrate_retired_decision_model(self) -> bool:
+        migrations: list = []
+
+        def _mutate(core_cfg: dict):
+            migrations[:] = migrate_retired_decision_model(core_cfg)
+            return bool(migrations)
+
+        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
+            try:
+                migrated = update_json_config(self, 'core_config.json', _mutate)
+            except OSError as exc:
+                logger.warning(
+                    "自动迁移已下线的决策模型失败（第 %d/%d 次）: %s",
+                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
+                )
+                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
+                    return False
+                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
+                continue
+            except Exception as exc:
+                from utils.cloudsave_runtime import MaintenanceModeError
+
+                if isinstance(exc, MaintenanceModeError):
+                    logger.debug("维护模式下跳过已下线决策模型的迁移")
+                    return False
+                logger.warning("跳过已下线决策模型的迁移（core_config.json 不可改写）: %s", type(exc).__name__)
+                return False
+            for slot, old, new in migrations if migrated else ():
+                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+            return bool(migrated)
+        return False
+
+    def _migrate_retired_subscription_models(self) -> bool:
+        from filelock import Timeout as FileLockTimeout
+
+        from utils.subscriptions.store import SubscriptionStore
+
+        store = SubscriptionStore(self.local_state_dir / "subscriptions.json")
+        if not store.path.exists():
+            return False
+        # Cheap pre-check on the parsed copy: only take the lock and rewrite
+        # the file when something actually needs it.
+        if not migrate_retired_subscription_models(store.read()):
+            return False
+        migrations: list = []
+
+        def _rewrite_raw_document() -> None:
+            # Work on the raw JSON under the store's file lock, not through
+            # store._change: that path re-parses and normalizes the whole
+            # document (drops unknown fields and tiers, strips values), which
+            # would change saved values this migration has no business with.
+            with store.lock:
+                document = json.loads(store.path.read_text(encoding="utf-8"))
+                migrations[:] = migrate_retired_subscription_models(document)
+                if migrations:
+                    store._write(document)
+
+        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
+            try:
+                _rewrite_raw_document()
+            except FileNotFoundError:
+                return False
+            except FileLockTimeout:
+                # Another process holds the file lock (the lock wait is already
+                # 30 s): give up at once rather than stall startup across retries.
+                logger.warning("跳过订阅里已下线模型的迁移：subscriptions.json 被占用")
+                return False
+            except OSError as exc:
+                logger.warning(
+                    "自动迁移订阅里已下线的模型失败（第 %d/%d 次）: %s",
+                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
+                )
+                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
+                    return False
+                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
+                continue
+            except Exception as exc:
+                # Unreadable or non-JSON file: leave it for the settings page to surface.
+                logger.warning("跳过订阅里已下线模型的迁移: %s", type(exc).__name__)
+                return False
+            for slot, old, new in migrations:
+                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+            return bool(migrations)
         return False
 
     @staticmethod
@@ -1054,8 +1210,15 @@ class CoreConfigMixin:
         # (skip URL, model falls back to CORE_MODEL, key comes from CORE_API_KEY).
         return 'follow_core'
 
-    def get_core_config(self):
-        """Read core config dynamically"""
+    def get_core_config(self, *, strict: bool = False):
+        """Read core config dynamically.
+
+        By default a damaged or unreadable file is logged and read as the
+        defaults. ``strict=True`` raises instead (a missing file still means
+        defaults), for a caller that must not mistake "could not read" for
+        "not configured": the speech-recognition slot is off in the defaults,
+        so a configured slot would be bypassed (``main_logic/asr_client``).
+        """
         # Late-bound through the package facade so existing
         # patch("utils.config_manager.<helper>") dotted-path monkeypatches
         # keep intercepting these call sites.
@@ -1107,7 +1270,7 @@ class CoreConfigMixin:
             'MCP_ROUTER_API_KEY': DEFAULT_MCP_ROUTER_API_KEY,
             'CORE_URL': DEFAULT_CORE_URL,
             'CORE_MODEL': DEFAULT_CORE_MODEL,
-            'CORE_API_TYPE': 'qwen',
+            'CORE_API_TYPE': _DEFAULT_CORE_API_TYPE,
             'OPENROUTER_URL': DEFAULT_OPENROUTER_URL,
             'CONVERSATION_MODEL': DEFAULT_CONVERSATION_MODEL,
             'MEMORY_MODEL': DEFAULT_MEMORY_MODEL,
@@ -1179,7 +1342,17 @@ class CoreConfigMixin:
         core_cfg = deepcopy(DEFAULT_CONFIG_DATA['core_config.json'])
 
         try:
-            file_data = self._read_core_config_file()
+            if strict:
+                # Only the file read holds the update lock (not the region
+                # probe below), so an in-process writer's os.replace cannot
+                # fail it spuriously and a save is never kept waiting. The
+                # read goes to the file itself: "could not read" must be about
+                # the file as it is now, not a copy remembered from earlier.
+                from .json_update import json_config_read_lock
+                with json_config_read_lock('core_config.json'):
+                    file_data = self._read_core_config_file(cached=False)
+            else:
+                file_data = self._read_core_config_file()
             if isinstance(file_data, dict):
                 # Old tier names (emotion / summary) are read under the new ones; startup
                 # persists this, but a file restored or edited later must read the same.
@@ -1192,12 +1365,16 @@ class CoreConfigMixin:
                 # preserve template defaults for other missing-value cases.
                 if 'assistApi' not in file_data and file_data.get('coreApi') == 'free':
                     core_cfg['assistApi'] = 'free'
+            elif strict:
+                raise ValueError("core_config.json top-level value is not a JSON object")
             else:
                 logger.warning("core_config.json 格式异常，使用默认配置。")
 
         except FileNotFoundError:
             logger.info("未找到 core_config.json，使用默认配置。")
         except Exception as e:
+            if strict:
+                raise
             logger.error("Error parsing Core API Key: %s", e)
         finally:
             if not isinstance(core_cfg, dict):
@@ -1251,11 +1428,14 @@ class CoreConfigMixin:
         config['ASSIST_API_KEY_CLAUDE'] = core_cfg.get('assistApiKeyClaude', '') or _fb('claude')
         config['ASSIST_API_KEY_OPENROUTER'] = core_cfg.get('assistApiKeyOpenrouter', '') or _fb('openrouter')
         config['ASSIST_API_KEY_ORCAROUTER'] = core_cfg.get('assistApiKeyOrcarouter', '') or _fb('orcarouter')
-        # Requesty, Opper and Atlas Cloud are assist-only; a realtime core key cannot
-        # authenticate their gateways and must not be sent to them.
+        # Requesty, Opper, Atlas Cloud, Standard Compute and Cheaper Inference are
+        # assist-only; a realtime core key cannot authenticate their gateways and
+        # must not be sent to them.
         config['ASSIST_API_KEY_REQUESTY'] = core_cfg.get('assistApiKeyRequesty', '')
         config['ASSIST_API_KEY_OPPER'] = core_cfg.get('assistApiKeyOpper', '')
         config['ASSIST_API_KEY_ATLASCLOUD'] = core_cfg.get('assistApiKeyAtlascloud', '')
+        config['ASSIST_API_KEY_STANDARDCOMPUTE'] = core_cfg.get('assistApiKeyStandardcompute', '')
+        config['ASSIST_API_KEY_CHEAPERINFERENCE'] = core_cfg.get('assistApiKeyCheaperinference', '')
         # Bailian workspace hosts end up inside a hostname: a hand-edited invalid
         # value is ignored (treated as unset) instead of being trusted here. A
         # file saved before hosts were stored still has the ID-only field.
@@ -1476,6 +1656,28 @@ class CoreConfigMixin:
         config['ttsModelUrl'] = str(core_cfg.get('ttsModelUrl', '') or '')
         config['ttsModelId'] = str(core_cfg.get('ttsModelId', '') or '')
         config['ttsVoiceId'] = str(core_cfg.get('ttsVoiceId', '') or '')
+
+        # Speech-recognition slot, resolved by main_logic/asr_client/slot.py.
+        # It deliberately stays out of the per-slot LLM derivation loop below:
+        # that loop applies chat-endpoint follow/region rules that mean
+        # nothing for a transcription endpoint. ASR_MODEL_API_KEY is the key
+        # the slot sends: the custom endpoint's own key, or a named vendor's
+        # raw Key Book entry. The derived ASSIST_API_KEY_* fields are not used
+        # because they fall back to coreApiKey for the assist provider too,
+        # which would send one vendor's key to another. coreApiKey is only
+        # accepted when the Core itself is that vendor.
+        for _asr_field in ('asrModelProvider', 'asrModelTransport', 'asrModelUrl', 'asrModelId'):
+            config[_asr_field] = str(core_cfg.get(_asr_field, '') or '').strip()
+        if config['asrModelProvider'].lower() == 'custom':
+            _asr_key = custom_asr_slot_key(core_cfg)
+        else:
+            _asr_book_provider = asr_slot_key_book_provider(core_cfg)
+            _asr_key = asr_slot_vendor_key(
+                core_cfg,
+                _asr_book_provider,
+                assist_api_key_raw_fields.get(_asr_book_provider, '') if _asr_book_provider else '',
+            )
+        config['ASR_MODEL_API_KEY'] = _asr_key
 
         # Disable TTS.
         _raw_disable_tts = core_cfg.get('disableTts', False)

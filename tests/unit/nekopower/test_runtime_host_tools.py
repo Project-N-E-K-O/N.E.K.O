@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +12,7 @@ import pytest
 from nekopower.runtime.host import HOST_CALLS, HostCallbacks, HostCallError, NoHost, offers_subagents
 from nekopower.runtime.tools import web
 from nekopower.runtime.tools.base import ToolError
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, open_session, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, more, open_session, say, think
 
 
 def _recording(result: dict | None = None, log: list | None = None):  # noqa: ANN202
@@ -23,6 +22,10 @@ def _recording(result: dict | None = None, log: list | None = None):  # noqa: AN
         return result
 
     return callback
+
+
+def _offered(llm: ScriptedLLM) -> dict:
+    return {tool["function"]["name"]: tool["function"] for tool in llm.overrides[0]["tools"]}
 
 
 async def _run(tmp_path: Path, host: HostCallbacks, *turns: list, **spec):  # noqa: ANN002, ANN003, ANN202
@@ -181,13 +184,17 @@ async def test_subagent_tools_render_what_the_host_returns(tmp_path: Path) -> No
         host,
         [
             call("subagent", {"description": "Review the diff", "prompt": "Review src/ for bugs.", "name": "reviewer", "cwd": "sub"}, "c1", index=0),
-            call("list_agents", {}, "c2", index=1),
-            call("send_message", {"agent": "reviewer", "message": "Focus on tests."}, "c3", index=2),
-            call("interrupt_agent", {"agent": "reviewer"}, "c4", index=3),
+            more("list_agents", {}, "c2", index=1),
+            more("send_message", {"agent": "reviewer", "message": "Focus on tests."}, "c3", index=2),
+            more("interrupt_agent", {"agent": "reviewer"}, "c4", index=3),
             call("subagent", {"description": "x", "prompt": "y", "name": "Lead Agent"}, "c5", index=4),
             finish("tool_calls"),
         ],
     )
+    # One tool starts a task agent; what looks after one at work is not among a session's tools.
+    offered = _offered(_llm)
+    assert "subagent" in offered and not {"list_agents", "send_message", "interrupt_agent", "wait_agent"} & set(offered)
+    assert "\n- agents: " in offered["more_tools"]["description"]
     texts = [event["text"] for event in events.of("tool_end")]
     assert texts[0] == "started subagent reviewer"
     assert texts[1] == "lead [running] — root agent\nreviewer [inactive]"
@@ -206,43 +213,311 @@ async def test_disabled_tools_are_withheld_from_one_session(tmp_path: Path) -> N
     try:
         tools = set(events.of("started")[0]["tools"])
         assert "subagent" not in tools and "web_fetch" not in tools
-        # A task agent that may not delegate can still talk to the others.
-        assert {"list_agents", "send_message", "wait_agent"} <= tools
         system = session.harness.config.system
-        assert "Start independent delegations" not in system
+        assert "A task agent you start with `subagent`" not in system
         assert "Use the returned source snippets when available" in system
     finally:
         await session.close()
 
 
+async def test_a_session_that_starts_no_task_agents_has_nothing_that_looks_after_them(tmp_path: Path) -> None:
+    host = HostCallbacks(**{name: _recording({}) for name in HOST_CALLS})
+
+    events, llm = await _run(
+        tmp_path,
+        host,
+        [more("send_message", {"agent": "lead", "message": "half way"}), finish("tool_calls")],
+        # As a task agent another one started is opened: with neither tool that starts any.
+        disabled_tools=["subagent", "start_team"],
+    )
+
+    # Not a line of the tool it reads of them in, and not a tool it can call by name there:
+    # a task agent another one started says nothing to that one before it hands back.
+    told = _offered(llm)["more_tools"]["description"]
+    assert "\n- agents: " not in told and "\n- sessions: " in told
+    end = events.of("tool_end")[0]
+    assert end["is_error"] is True and "send_message is not available right now" in end["text"]
+
+
+async def test_a_leader_opened_without_subagent_still_looks_after_its_team(tmp_path: Path) -> None:
+    log: list = []
+    host = HostCallbacks(**{name: _recording({}, log) for name in HOST_CALLS})
+
+    events, llm = await _run(
+        tmp_path,
+        host,
+        [more("interrupt_agent", {"agent": "worker-1"}), finish("tool_calls")],
+        disabled_tools=["subagent"],
+    )
+
+    # It starts a team with start_team, and what it is told when it reports with the team at
+    # work names interrupt_agent: there for it, though it starts no task agent by itself.
+    offered = _offered(llm)
+    assert "subagent" not in offered and "start_team" in offered
+    assert "\n- agents: " in offered["more_tools"]["description"]
+    end = events.of("tool_end")[0]
+    assert end["is_error"] is False and end["text"] == "interrupt requested for agent worker-1"
+    assert ("s1", {"agent": "worker-1"}) in log
+
+
+async def test_nothing_waits_for_a_task_agent_with_a_tool(tmp_path: Path) -> None:
+    from config.prompts.prompts_nekopower_tools import DSH_TOOL_SCHEMAS, NEKOPOWER_TOOL_SCHEMAS, ON_DEMAND_GROUPS
+
+    host = HostCallbacks(**{name: _recording({}) for name in HOST_CALLS})
+    events, llm = await _run(tmp_path, host, [more("wait_agent", {"timeout_ms": 30000}), finish("tool_calls")])
+
+    everything = {*DSH_TOOL_SCHEMAS, *NEKOPOWER_TOOL_SCHEMAS, *(tool for group in ON_DEMAND_GROUPS.values() for tool in group["tools"])}
+    assert "wait_agent" not in everything and "wait_agent" not in _offered(llm)
+    assert events.of("tool_end")[0]["is_error"] is True
+    # What it is told instead, where it starts one: its result is brought to it.
+    assert "when only waiting for results remains, end your turn" in _offered(llm)["subagent"]["description"]
+    assert "end your turn instead of sleeping or polling" in llm.requests[0][0]["content"]
+
+
 # ---------------------------------------------------------------------------
-# Waits that yield to the user
+# Tools reached through more_tools
 # ---------------------------------------------------------------------------
 
 
-async def test_wait_agent_returns_as_soon_as_input_is_queued(tmp_path: Path) -> None:
-    host = HostCallbacks(**{name: _recording({}) for name in ("subagent_start", "subagent_list", "subagent_send", "subagent_interrupt")})
+async def test_more_tools_names_each_group_in_a_line_and_hands_a_group_over_whole_when_asked(tmp_path: Path) -> None:
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
+    host = HostCallbacks(**{name: _recording({}) for name in HOST_CALLS})
+    events, llm = await _run(
+        tmp_path,
+        host,
+        [
+            call("more_tools", {"group": "sessions"}, "c1", index=0),
+            call("more_tools", {"group": "nothing"}, "c2", index=1),
+            more("read_session", {}, "c3", index=2),
+            more("nothing", {}, "c4", index=3),
+            call("more_tools", {"tool": "list_sessions", "arguments": "page 2"}, "c5", index=4),
+            finish("tool_calls"),
+        ],
+    )
+
+    definition = _offered(llm)["more_tools"]
+    # Every request carries the head and one line for each group, in the order they are written down in.
+    lines = definition["description"].split("\n")
+    assert [line.split(":")[0] for line in lines[1:]] == [
+        "- sessions", "- agents", "- goal", "- staff", "- tasks", "- plugins",
+    ]
+    assert all(ON_DEMAND_GROUPS[name]["line"] in definition["description"] for name in ON_DEMAND_GROUPS)
+    assert "Not for this session" not in definition["description"]
+    # None of what a group holds is a tool of the session, nor said of in its system prompt.
+    names = set(_offered(llm))
+    assert not names & {tool for group in ON_DEMAND_GROUPS.values() for tool in group["tools"]}
+    assert "create_goal" not in llm.requests[0][0]["content"]
+    ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
+    # Asked for, a group is read whole: what is said of it, then each tool with what it takes.
+    read = ends["c1"]["text"]
+    assert read.startswith(f"Group sessions. {ON_DEMAND_GROUPS['sessions']['guidance']}")
+    for tool, schema in ON_DEMAND_GROUPS["sessions"]["tools"].items():
+        assert f"\n{tool}: {schema['description']}" in read
+    assert '"required":["session"]' in read
+    assert ends["c2"]["is_error"] and "the groups are: sessions, agents, goal, staff, tasks" in ends["c2"]["text"]
+    # A call that leaves out what the tool needs is told what it takes; one of no tool, where to look.
+    assert ends["c3"]["is_error"] and "read_session needs session" in ends["c3"]["text"]
+    assert ON_DEMAND_GROUPS["sessions"]["tools"]["read_session"]["description"] in ends["c3"]["text"]
+    assert ends["c4"]["is_error"] and "no tool 'nothing'" in ends["c4"]["text"]
+    assert ends["c5"]["is_error"] and "arguments must be an object" in ends["c5"]["text"]
+
+
+async def test_a_tool_reached_through_more_tools_has_its_arguments_checked_as_by_its_own_name(tmp_path: Path) -> None:
+    listed: list = []
+    host = HostCallbacks(session_list=_recording({"text": "Sessions: none"}, listed))
+
+    events, _llm = await _run(
+        tmp_path,
+        host,
+        [
+            more("list_sessions", {"page": "two"}, "c1", index=0),
+            more("list_sessions", {"page": 2, "query": 7}, "c2", index=1),
+            more("list_sessions", {"page": "2", "query": "budget"}, "c3", index=2),
+            finish("tool_calls"),
+        ],
+    )
+
+    # Against the tool's own definition, before the host hears of it; and what can be read as
+    # what the definition asks for is (a number written as a string).
+    ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
+    assert ends["c1"]["is_error"] and "invalid arguments: page" in ends["c1"]["text"]
+    assert ends["c2"]["is_error"] and "invalid arguments: query must be a string" in ends["c2"]["text"]
+    assert ends["c3"]["text"] == "Sessions: none"
+    assert listed == [("s1", {"query": "budget", "project": None, "page": 2})]
+
+
+async def test_the_goal_tools_are_reached_through_more_tools_and_admitted_as_what_they_are(tmp_path: Path) -> None:
+    admitted: list = []
+
+    async def begin(session_id: str, payload: dict) -> dict:
+        admitted.append(payload)
+        return {"allow": payload["tool"] != "get_goal" or len(admitted) < 3}
+
     llm = ScriptedLLM(
         [
-            [call("wait_agent", {"timeout_ms": 600_000}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 5}, "c2"), finish("tool_calls")],
+            [more("create_goal", {"objective": "every page has a title"}, "g1"), finish("tool_calls")],
+            [more("get_goal", {}, "g2"), finish("tool_calls")],
+            [more("get_goal", {}, "g3"), finish("tool_calls")],
+            [call("more_tools", {"group": "goal"}, "g4"), finish("tool_calls")],
             [say("done"), finish()],
+        ]
+    )
+    session, events = await open_session(make_spec(tmp_path), llm, HostCallbacks(task_control_begin=begin))
+    try:
+        session.prompt("keep at it until every page has a title")
+        await events.wait_for(lambda event: event["type"] == "tool_end" and event["tool_call_id"] == "g4")
+        assert session.goals.current is not None and session.goals.current.objective == "every page has a title"
+        session.goals.drop()
+        await events.wait_ended()
+    finally:
+        await session.close()
+
+    # With no host tool at all a top-level session still has the group, and so the tool.
+    assert "\n- goal: " in _offered(llm)["more_tools"]["description"]
+    assert not {"create_goal", "get_goal", "update_goal"} & set(_offered(llm))
+    # The host admits each as the goal tool it is, by the call it came in (reading a group is none).
+    assert admitted == [
+        {"tool": "create_goal", "call_id": "g1"},
+        {"tool": "get_goal", "call_id": "g2"},
+        {"tool": "get_goal", "call_id": "g3"},
+    ]
+    ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
+    assert '"objective":"every page has a title"' in ends["g1"]["text"] and ends["g2"]["text"] == ends["g1"]["text"]
+    assert ends["g3"]["is_error"] and "task control was not admitted" in ends["g3"]["text"]
+    assert ends["g4"]["text"].startswith("Group goal. create_goal may infer goal intent")
+
+
+async def test_a_task_agent_another_one_started_has_no_goal_and_without_a_host_no_more_tools(tmp_path: Path) -> None:
+    _events, llm = await _run(tmp_path, HostCallbacks(), top_level=False)
+    assert "more_tools" not in _offered(llm)
+
+    (tmp_path / "with").mkdir()
+    _events, llm = await _run(tmp_path / "with", HostCallbacks(session_list=_recording({"text": "x"})), top_level=False)
+    told = _offered(llm)["more_tools"]["description"]
+    assert "\n- sessions: " in told and "\n- goal: " not in told
+
+
+_WAITS = ("subagent", "wake", "note that asks to hear back", "question", "subagent beside a search")
+_COMES_TO_NOTHING = ("search", "group read", "session read", "note", "subagent that was not started", "wake that was not set")
+
+
+@pytest.mark.parametrize("last", [*_WAITS, *_COMES_TO_NOTHING])
+async def test_a_turn_that_ends_with_nothing_said_once_only_waiting_remains_is_not_pushed_on(tmp_path: Path, last: str) -> None:
+    from config.prompts.prompts_nekopower import EMPTY_COMPLETION_NUDGE
+    from nekopower.runtime.session import _ENDS_TURN_SILENTLY, _WAITS_THROUGH_MORE_TOOLS
+
+    async def refuses(session_id: str, payload: dict) -> dict:
+        raise RuntimeError("no place is free")
+
+    host = HostCallbacks(
+        subagent_start=refuses if last == "subagent that was not started" else _recording({"name": "agent-1"}),
+        subagent_list=_recording({"agents": []}),
+        subagent_send=_recording(None),
+        subagent_interrupt=_recording(None),
+        wake_schedule=_recording({"message": "A wake is set."}),
+        session_read=_recording({"text": "its record"}),
+        session_send=_recording({"message": "Queued."}),
+        session_ask=_recording({"message": "Asked."}),
+        web_search=_recording({"results": []}),
+    )
+    start = call("subagent", {"description": "look", "prompt": "Look through src/ for dead code."})
+    first = {
+        "subagent": [start],
+        "wake": [more("schedule_wake", {"delay_seconds": 900, "note": "is the build up"})],
+        "note that asks to hear back": [more("message_session", {"to": "site", "message": "rebuild", "notify_when_done": True})],
+        "question": [more("ask_session", {"session": "site", "question": "which port?"})],
+        # One batch of calls: what was started is waited for, whatever else was called beside it.
+        "subagent beside a search": [start, call("web_search", {"queries": ["x"]}, "c2", index=1)],
+        "search": [call("web_search", {"queries": ["x"]})],
+        # Reached through more_tools as well, and nothing to wait for: a group that is only
+        # read, a session that is read, a note that asks for no word back.
+        "group read": [call("more_tools", {"group": "sessions"})],
+        "session read": [more("read_session", {"session": "site"})],
+        "note": [more("message_session", {"to": "site", "message": "rebuild"})],
+        # A call that failed set nothing going.
+        "subagent that was not started": [start],
+        "wake that was not set": [more("schedule_wake", {"delay_seconds": 0, "note": "x"})],
+    }[last]
+    llm = ScriptedLLM(
+        [
+            [*first, finish("tool_calls")],
+            [think("Only waiting remains: the turn ends here."), finish("stop")],
+            [say("pushed on"), finish()],
         ]
     )
     session, events = await open_session(make_spec(tmp_path), llm, host)
     try:
-        session.prompt("wait for the reviewer")
-        await events.wait_for(lambda event: event["type"] == "tool_start")
-        await asyncio.sleep(0.2)
-        assert not events.of("tool_end")  # really waiting
-        session.steer("The reviewer is done: no findings.")
-        await events.wait_ended()
-        first, second = events.of("tool_end")
-        assert first["text"] == '{"timedOut":false}'
-        assert second["is_error"] is True and "timeout_ms must be from 10000 through 3600000" in second["text"]
-        assert llm.requests[1][-1] == {"role": "user", "content": "The reviewer is done: no findings."}
+        session.prompt("go")
+        ended = await events.wait_ended()
     finally:
         await session.close()
+
+    # Each of the first tells the model to end its turn once only waiting remains, and what it
+    # waits for starts the next one. Pushed on, it would go for a report, with its task agents
+    # still at work. After anything else an empty turn is one that came to nothing, as before:
+    # by the tool that was reached, where it was reached through more_tools.
+    assert _ENDS_TURN_SILENTLY == {"subagent", "start_team", "hand_over"}
+    assert _WAITS_THROUGH_MORE_TOOLS == {"schedule_wake", "ask_session", "hand", "open"}
+    assert ended["reason"] == "completed"
+    pushed = EMPTY_COMPLETION_NUDGE in json.dumps(llm.requests)
+    assert pushed is (last in _COMES_TO_NOTHING) and len(llm.requests) == (3 if pushed else 2)
+
+
+_BRINGS_NO_WORK = ("what the runtime says of itself", "a reminder to keep the todo list", "a reminder of plan mode")
+
+
+@pytest.mark.parametrize("between", [*_BRINGS_NO_WORK, "what was said to it"])
+async def test_what_comes_between_a_wake_that_was_set_and_a_reply_with_nothing_in_it(tmp_path: Path, between: str) -> None:
+    from config import nekopower_settings as settings
+    from config.prompts.prompts_nekopower import EMPTY_COMPLETION_NUDGE, TODO_IDLE_NUDGE
+
+    holder: dict = {}
+
+    async def set_wake(session_id: str, payload: dict) -> dict:
+        session = holder["session"]
+        if between == "what the runtime says of itself":
+            # As where the time is due to be said again: said in front of the next request.
+            session._context_due = True
+        elif between == "a reminder to keep the todo list":
+            # As in long work: things still to do on the list, which was not written for a while.
+            session.todos.write([{"content": "ship it", "status": "pending"}])
+            session._turns_since_todo_write = session._turns_since_todo_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        elif between == "a reminder of plan mode":
+            session.plan.active = True
+            session.plan.turns_in_plan = settings.PLAN_REMINDER_INTERVAL_TURNS - 1
+        else:
+            holder["session"].steer("Use the staging server instead.")
+        return {"message": "A wake is set."}
+
+    llm = ScriptedLLM(
+        [
+            [more("schedule_wake", {"delay_seconds": 900, "note": "is the build up"}), finish("tool_calls")],
+            [think("Only waiting remains: the turn ends here."), finish("stop")],
+            [say("pushed on"), finish()],
+        ]
+    )
+    session, events = await open_session(make_spec(tmp_path), llm, HostCallbacks(wake_schedule=set_wake))
+    holder["session"] = session
+    try:
+        session.prompt("go")
+        await events.wait_ended()
+    finally:
+        await session.close()
+
+    said = json.dumps(llm.requests[1])
+    pushed = EMPTY_COMPLETION_NUDGE in json.dumps(llm.requests)
+    if between in _BRINGS_NO_WORK:
+        # The notice stands between the wake and the reply, and brings no work: only waiting remains.
+        notice = {
+            "what the runtime says of itself": "<runtime_context>",
+            "a reminder to keep the todo list": TODO_IDLE_NUDGE,
+            "a reminder of plan mode": "Plan mode is ",
+        }[between]
+        assert notice in said.split("A wake is set.")[1] and not pushed and len(llm.requests) == 2
+    else:
+        # What the user said is to be acted on: a reply with nothing in it came to nothing.
+        assert "Use the staging server instead." in said.split("A wake is set.")[1] and pushed
 
 
 # ---------------------------------------------------------------------------
@@ -459,12 +734,12 @@ async def test_the_session_tools_hand_on_what_the_model_asked_and_say_what_the_h
         tmp_path,
         host,
         [
-            call("list_sessions", {"query": " budget  ", "page": 2}, "c1", index=0),
-            call("read_session", {"session": "site", "what": "search", "query": "csv"}, "c2", index=1),
-            call("read_session", {"session": "site"}, "c3", index=2),
-            call("message_session", {"to": "site", "message": "where is the build?", "notify_when_done": True}, "c4", index=3),
-            call("schedule_wake", {"delay_seconds": 900, "note": " is it up "}, "c5", index=4),
-            call("ask_session", {"session": " site ", "question": "which port does it use?"}, "c6", index=5),
+            more("list_sessions", {"query": " budget  ", "page": 2}, "c1", index=0),
+            more("read_session", {"session": "site", "what": "search", "query": "csv"}, "c2", index=1),
+            more("read_session", {"session": "site"}, "c3", index=2),
+            more("message_session", {"to": "site", "message": "where is the build?", "notify_when_done": True}, "c4", index=3),
+            more("schedule_wake", {"delay_seconds": 900, "note": " is it up "}, "c5", index=4),
+            more("ask_session", {"session": " site ", "question": "which port does it use?"}, "c6", index=5),
             finish("tool_calls"),
         ],
     )
@@ -503,14 +778,14 @@ async def test_the_session_tools_refuse_what_makes_no_sense_before_the_host_is_a
         tmp_path,
         host,
         [
-            call("list_sessions", {"page": 0}, "c1", index=0),
-            call("read_session", {"session": "site", "what": "search"}, "c2", index=1),
-            call("read_session", {"session": "site", "what": "read", "at": 0}, "c3", index=2),
-            call("message_session", {"to": "site", "message": "   "}, "c4", index=3),
-            call("schedule_wake", {"delay_seconds": 0, "note": "x"}, "c5", index=4),
-            call("schedule_wake", {"delay_seconds": 900, "note": "  "}, "c6", index=5),
-            call("ask_session", {"session": "  ", "question": "which port?"}, "c7", index=6),
-            call("ask_session", {"session": "site", "question": " "}, "c8", index=7),
+            more("list_sessions", {"page": 0}, "c1", index=0),
+            more("read_session", {"session": "site", "what": "search"}, "c2", index=1),
+            more("read_session", {"session": "site", "what": "read", "at": 0}, "c3", index=2),
+            more("message_session", {"to": "site", "message": "   "}, "c4", index=3),
+            more("schedule_wake", {"delay_seconds": 0, "note": "x"}, "c5", index=4),
+            more("schedule_wake", {"delay_seconds": 900, "note": "  "}, "c6", index=5),
+            more("ask_session", {"session": "  ", "question": "which port?"}, "c7", index=6),
+            more("ask_session", {"session": "site", "question": " "}, "c8", index=7),
             finish("tool_calls"),
         ],
     )
@@ -521,26 +796,47 @@ async def test_the_session_tools_refuse_what_makes_no_sense_before_the_host_is_a
     assert "page must be 1 or more" in ends["c1"]["text"]
     assert "needs query" in ends["c2"]["text"]
     assert "at must be a position" in ends["c3"]["text"]
-    assert "non-empty" in ends["c4"]["text"]
+    # (What a tool needs and is given blank is told with what the tool takes.)
+    assert "message_session needs message" in ends["c4"]["text"]
     assert "positive number of seconds" in ends["c5"]["text"]
-    assert "note must say" in ends["c6"]["text"]
-    assert "non-empty" in ends["c7"]["text"] and "non-empty" in ends["c8"]["text"]
+    assert "schedule_wake needs note" in ends["c6"]["text"]
+    assert "ask_session needs session" in ends["c7"]["text"] and "ask_session needs question" in ends["c8"]["text"]
 
 
-async def test_each_session_tool_is_offered_with_its_callback_and_withheld_when_disabled(tmp_path: Path) -> None:
-    llm = ScriptedLLM([[say("done"), finish()]])
+async def test_each_session_tool_is_there_with_its_callback_and_withheld_when_disabled(tmp_path: Path) -> None:
+    woken: list = []
     host = HostCallbacks(
         session_list=_recording({"text": "x"}),
-        wake_schedule=_recording({"message": "x"}),
+        wake_schedule=_recording({"message": "x"}, woken),
         session_ask=_recording({"message": "x"}),
     )
-    session, events = await open_session(make_spec(tmp_path, disabled_tools=["schedule_wake"]), llm, host)
-    try:
-        offered = set(events.of("started")[0]["tools"])
-    finally:
-        await session.close()
-    assert {"list_sessions", "ask_session"} <= offered
-    assert not offered & {"read_session", "message_session", "schedule_wake"}
+
+    events, llm = await _run(
+        tmp_path,
+        host,
+        [
+            call("more_tools", {"group": "sessions"}, "c1", index=0),
+            more("schedule_wake", {"delay_seconds": 900, "note": "is it up"}, "c2", index=1),
+            more("read_session", {"session": "site"}, "c3", index=2),
+            more("ask_session", {"session": "site", "question": "which port?"}, "c4", index=3),
+            finish("tool_calls"),
+        ],
+        disabled_tools=["schedule_wake", "goal"],
+    )
+
+    # The line of the group names all six; the session is told which of them it is without.
+    told = _offered(llm)["more_tools"]["description"]
+    sessions_line = next(line for line in told.split("\n") if line.startswith("- sessions:"))
+    assert sessions_line.endswith(" Not for this session: read_session, message_session, schedule_wake, cron.")
+    # A whole group is withheld by its name.
+    assert "\n- goal: " not in told
+    ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
+    assert "\nlist_sessions: " in ends["c1"]["text"] and "\nask_session: " in ends["c1"]["text"]
+    assert not any(f"\n{name}: " in ends["c1"]["text"] for name in ("read_session", "message_session", "schedule_wake", "cron"))
+    # Withheld by its own name, a tool is not carried out through more_tools either.
+    assert ends["c2"]["is_error"] and "schedule_wake is not available right now" in ends["c2"]["text"] and woken == []
+    assert ends["c3"]["is_error"] and "read_session is not available right now" in ends["c3"]["text"]
+    assert ends["c4"]["text"] == "x"
 
 
 async def test_a_run_says_how_many_background_jobs_it_leaves_running(tmp_path: Path) -> None:

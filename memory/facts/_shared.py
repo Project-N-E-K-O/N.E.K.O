@@ -54,7 +54,30 @@ def _detect_fact_extraction_prompt_language(
 _ARCHIVE_AGE_DAYS = 7          # Archive absorbed facts older than this many days.
 
 
+_WEAK_FACT_ARCHIVE_AGE_DAYS = 30  # Archive unabsorbed weak clues (importance < 5) older than this many days.
+
+
 _ARCHIVE_COOLDOWN_HOURS = 24   # Minimum interval between archive attempts.
+
+
+def iter_near_dup_pending(entry: object) -> list[dict]:
+    """Return pending near-duplicate handoff dicts on a fact row.
+
+    Supports both the legacy single-dict shape (``{'existing_id': ..., 'text_overlap': ...}``)
+    and the multi-candidate list shape used when a fact nominates more than one
+    arbitration target (e.g. Top-2 FTS hits plus an independent shared-source hit).
+    """
+    if not isinstance(entry, dict):
+        return []
+    pending = entry.get('_near_dup_pending')
+    if isinstance(pending, dict):
+        return [pending] if pending.get('existing_id') is not None else []
+    if isinstance(pending, list):
+        return [
+            item for item in pending
+            if isinstance(item, dict) and item.get('existing_id') is not None
+        ]
+    return []
 
 
 def safe_importance(f: dict, default: int = 5) -> int:

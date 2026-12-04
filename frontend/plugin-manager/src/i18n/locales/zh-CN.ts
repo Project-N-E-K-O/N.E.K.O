@@ -185,6 +185,7 @@ export default {
     autoContextHint: '开启后，文字聊天（含语音转文字）聊到这个包里的内容时，会自动参考它，不用模型自己去查。',
     remove: '移除',
     removeConfirm: '确定移除数据包 {name} 吗？其中 {count} 条词条将被删除。',
+    removeBrokenConfirm: '确定移除暂不可用的数据包 {name} 吗？其中保留的词条将从知识库移除，原始文档和版本历史仍会保留。',
     removed: '已移除 {name}',
     brokenTag: '暂不可用',
     brokenHint: '数据包暂不可用，请检查原文件和知识库容量后重新导入。',
@@ -248,6 +249,7 @@ export default {
     exportReadyHint: "向量已就绪，可直接导出",
     exportAutoVersionHint: "版本由系统自动管理，无需填写。",
     exportHistoryTitle: "已导出的数据包",
+    retainedExportsHint: "导出会独立保留。即使原知识包已移除，仍可在这里下载、发布到市场或删除导出。",
     exportEmpty: "导出完成后，可在这里下载或发布到市场。",
     exportCompleted: "已导出",
     exportTime: "导出时间",
@@ -265,6 +267,7 @@ export default {
     exportFailed: "{name} 导出失败：{reason}",
     exportCancelled: "{name} 的导出已取消",
     publishMarket: "发布到市场",
+    loginToMarket: "登录市场账号",
     publishDisclosure: "发布后，该成品包的全部正文和向量可供其他用户获取，不包含原始附件和历史版本。请确认你有权分享这些内容。",
     publishTitle: "标题",
     publishDescription: "说明",
@@ -826,6 +829,8 @@ export default {
       openLogs: '查看日志',
       loadError: '加载插件界面失败',
       noUI: '该插件没有自定义界面',
+      serviceNotRunningTitle: '插件服务未启动',
+      serviceNotRunningDescription: '请先启动该插件以启动其本地 Web 服务并加载此面板。',
       hostedTsxPending: 'Hosted TSX 渲染即将支持',
       markdownPending: 'Markdown 教程渲染即将支持',
       autoPending: '自动生成面板即将支持',
@@ -847,6 +852,9 @@ export default {
       openPathNoBridge: '只有桌面应用里才能打开本地文件。',
       openPathFailed: '无法打开该路径：{message}',
       unsafeTargetBlocked: '目标地址不安全，已拦截'
+    },
+    hostedUi: {
+      pluginNotRunning: '插件未运行。请先启动该插件，再执行这个操作。'
     }
   },
   package: {

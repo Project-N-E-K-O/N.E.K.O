@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import re
 import time
 
 import httpx
@@ -155,19 +156,23 @@ def test_an_answer_to_another_card_or_with_nothing_in_it_is_stale():
     assert _answer(card, "yes") == nekopower_enable.STALE
 
 
-def test_the_card_is_a_nekopower_confirmation_question_in_the_session_language():
+def test_the_card_is_a_nekopower_confirmation_question_with_frontend_locale_keys():
     _, card = nekopower_enable.ask(NAME, lang="en", name=NAME)
     frame = nekopower_enable.card_frame(NAME)
     assert frame["type"] == "nekopower_question"
     assert frame["task_id"] == nekopower_enable.TASK_ID_PREFIX + NAME
     assert nekopower_enable.is_task_id(frame["task_id"]) and nekopower_enable.lanlan_of(frame["task_id"]) == NAME
+    assert frame["title_key"] == "agent.ask.enableNekoPowerTitle"
     assert frame["question"]["id"] == card and frame["question"]["kind"] == "confirmation"
+    assert frame["question"]["title_key"] == "agent.ask.enableNekoPowerTitle"
+    assert frame["question"]["question_key"] == "agent.ask.enableNekoPowerQuestion"
+    assert frame["question"]["question_params"] == {"name": NAME}
     assert NAME in frame["question"]["question"] and "NekoPower" in frame["question"]["question"]
     assert frame["lanlan_name"] == NAME
     rows = nekopower_enable.waiting_rows()
     assert rows == [{
-        "task_id": frame["task_id"], "title": frame["title"], "lanlan_name": NAME, "route": None,
-        "question": frame["question"],
+        "task_id": frame["task_id"], "title": frame["title"], "title_key": frame["title_key"],
+        "lanlan_name": NAME, "route": None, "question": frame["question"],
     }]
     closed = nekopower_enable.closed_frame(NAME, card)
     assert closed["question"] is None and closed["question_id"] == card and closed["task_id"] == frame["task_id"]
@@ -864,10 +869,15 @@ def test_a_page_that_connects_gets_the_waiting_card_whatever_the_agent_process_s
 
 
 def test_the_card_is_sent_as_soon_as_the_page_is_the_session_s():
-    source = inspect.getsource(websocket_router)
-    attach = source.index("    mgr.websocket = websocket\n")
+    source = inspect.getsource(websocket_router.websocket_endpoint)
+    attaches = [
+        match.start()
+        for match in re.finditer(r"^\s+\w+\.websocket = websocket$", source, re.MULTILINE)
+    ]
+    assert attaches, "expected manager websocket assignment in websocket_endpoint"
     shown = source.index("    await _show_waiting_enable_card(websocket, lanlan_name)\n")
-    assert attach < shown < attach + 300
+    assert all(pos < shown for pos in attaches)
+    assert shown < attaches[-1] + 300
 
 
 # ---- switched on mid-session: the session is renewed (owner, 2026-11-27) -------------------

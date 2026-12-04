@@ -185,6 +185,7 @@ export default {
     autoContextHint: '開啟後，文字聊天（含語音轉文字）聊到這個包裡的內容時，會自動參考它，不用模型自己去查。',
     remove: '移除',
     removeConfirm: '確定移除資料包 {name} 嗎？其中 {count} 筆詞條將被刪除。',
+    removeBrokenConfirm: '確定移除暫不可用的資料包 {name} 嗎？其中保留的詞條將從知識庫移除，原始文件和版本歷史仍會保留。',
     removed: '已移除 {name}',
     brokenTag: '暫時無法使用',
     brokenHint: '資料包暫時無法使用，請檢查原始檔案和知識庫容量後重新匯入。',
@@ -248,6 +249,7 @@ export default {
     exportReadyHint: "向量已就緒，可以匯出",
     exportAutoVersionHint: "版本由系統自動管理，無需填寫。",
     exportHistoryTitle: "已匯出的資料包",
+    retainedExportsHint: "匯出檔案會獨立保留。即使原知識包已移除，仍可在這裡下載、發佈至市集或刪除匯出。",
     exportEmpty: "匯出完成後，可在此下載或發布到市場。",
     exportCompleted: "已匯出",
     exportTime: "匯出時間",
@@ -265,6 +267,7 @@ export default {
     exportFailed: "{name} 匯出失敗：{reason}",
     exportCancelled: "{name} 的匯出已取消",
     publishMarket: "發布到市場",
+    loginToMarket: "登入市場帳號",
     publishDisclosure: "發布後，此成品包的所有內文與向量可供其他使用者取得，不包含原始附件與歷史版本。請確認你有權分享這些內容。",
     publishTitle: "標題",
     publishDescription: "說明",
@@ -826,6 +829,8 @@ export default {
       openLogs: '查看日誌',
       loadError: '載入外掛介面失敗',
       noUI: '該外掛沒有自訂介面',
+      serviceNotRunningTitle: '外掛服務尚未啟動',
+      serviceNotRunningDescription: '請先啟動此外掛以開啟其本機 Web 服務並載入此面板。',
       hostedTsxPending: 'Hosted TSX 渲染即將支援',
       markdownPending: 'Markdown 教程渲染即將支援',
       autoPending: '自動生成面板即將支援',
@@ -847,6 +852,9 @@ export default {
       openPathNoBridge: '只有桌面應用程式裡才能開啟本機檔案。',
       openPathFailed: '無法開啟該路徑：{message}',
       unsafeTargetBlocked: '目標位址不安全，已攔截'
+    },
+    hostedUi: {
+      pluginNotRunning: '外掛未執行。請先啟動該外掛，再執行這個操作。'
     }
   },
   package: {

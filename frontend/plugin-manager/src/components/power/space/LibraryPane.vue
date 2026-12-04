@@ -7,7 +7,7 @@
     <ul v-if="shelved.length" class="rows">
       <li v-for="item in shelved" :key="item.session_id" :data-shelved="item.session_id" :class="{ chosen: item.session_id === selectedId }">
         <button type="button" class="who" data-testid="library-open" @click="emit('select', item.session_id)">
-          <strong>{{ item.name }}</strong>
+          <strong>{{ item.name }} <LevelBadge v-if="item.level" :level="item.level" /></strong>
           <span class="muted">{{ kindOf(item) }}<template v-if="item.duty"> · {{ item.duty }}</template></span>
         </button>
         <span class="tag" :class="item.shelved" data-testid="library-why">{{ t(`power.space.library.why.${item.shelved === 'dismissed' ? 'dismissed' : 'idle'}`) }}</span>
@@ -23,7 +23,9 @@
 
     <el-dialog v-model="recalling" :title="t('power.space.library.recallTitle', { name: chosen?.name ?? '' })" width="480px">
       <p class="muted">{{ t('power.space.library.recallHint') }}</p>
-      <el-form label-position="top" @submit.prevent>
+      <!-- A leader goes back to lead its own project, and nowhere else. -->
+      <p v-if="chosen?.kind === 'project'" class="muted" data-testid="recall-leader">{{ t('power.space.library.recallLeader') }}</p>
+      <el-form v-else-if="chosen?.kind !== 'dialogue'" label-position="top" @submit.prevent>
         <el-form-item :label="t('power.space.library.recallWhere')">
           <el-select v-model="where" data-testid="recall-where" :loading="!projectsRead">
             <el-option :label="t('power.space.library.recallHere')" value="" />
@@ -46,6 +48,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { consoleErrorCode, getLibrary, listProjects, recallFamiliar } from '@/api/console'
 import type { ShelvedFamiliar } from '@/api/console'
+import LevelBadge from '../LevelBadge.vue'
 import { describeConsoleError } from '../powerFormat'
 
 /**

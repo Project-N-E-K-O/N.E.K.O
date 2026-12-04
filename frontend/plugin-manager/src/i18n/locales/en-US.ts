@@ -185,6 +185,7 @@ export default {
     autoContextHint: 'When on, text chats (including transcribed voice) draw on this pack automatically when the conversation touches its content, without the model having to look it up.',
     remove: 'Remove',
     removeConfirm: 'Remove data pack {name}? Its {count} entries will be deleted.',
+    removeBrokenConfirm: 'Remove unavailable data pack {name}? Its retained entries will be removed from the knowledge base. Original documents and version history are kept.',
     removed: '{name} removed',
     brokenTag: 'Temporarily unavailable',
     brokenHint: 'This data pack is temporarily unavailable. Check the original file and knowledge base capacity, then import it again.',
@@ -248,6 +249,7 @@ export default {
     exportReadyHint: "Vectors are ready. You can export this pack.",
     exportAutoVersionHint: "Versions are managed automatically. No input needed.",
     exportHistoryTitle: "Exported packages",
+    retainedExportsHint: "Completed exports are retained independently. You can download, publish or delete them here after removing the original pack.",
     exportEmpty: "Completed exports appear here for download or market publication.",
     exportCompleted: "Exported",
     exportTime: "Exported at",
@@ -265,6 +267,7 @@ export default {
     exportFailed: "Export of {name} failed: {reason}",
     exportCancelled: "Export of {name} was cancelled",
     publishMarket: "Publish to market",
+    loginToMarket: "Sign in to the market",
     publishDisclosure: "Publishing makes all text and vectors in this finished pack available to other users. Original attachments and historical versions are not included. Check that you have permission to share the content.",
     publishTitle: "Title",
     publishDescription: "Description",
@@ -826,6 +829,8 @@ export default {
       openLogs: 'View logs',
       loadError: 'Failed to load plugin UI',
       noUI: 'This plugin has no custom UI',
+      serviceNotRunningTitle: 'Plugin service is not running',
+      serviceNotRunningDescription: 'Start this plugin to launch its local web service and open this panel.',
       hostedTsxPending: 'Hosted TSX rendering is coming soon',
       markdownPending: 'Markdown guide rendering is coming soon',
       autoPending: 'Auto-generated panels are coming soon',
@@ -847,6 +852,9 @@ export default {
       openPathNoBridge: 'Opening local files is only available in the desktop app.',
       openPathFailed: 'Could not open the path: {message}',
       unsafeTargetBlocked: 'Blocked unsafe target URL'
+    },
+    hostedUi: {
+      pluginNotRunning: 'The plugin is not running. Start the plugin before using this action.'
     }
   },
   package: {

@@ -185,6 +185,7 @@ export default {
     autoContextHint: 'Si está activado, en el chat de texto (incluida la voz transcrita) este paquete se consulta automáticamente cuando la conversación toca su contenido, sin que el modelo tenga que buscarlo.',
     remove: 'Quitar',
     removeConfirm: '¿Quitar el paquete de datos {name}? Se eliminarán sus {count} entradas.',
+    removeBrokenConfirm: '¿Quitar el paquete de datos no disponible {name}? Sus entradas conservadas se quitarán de la base de conocimiento. Se conservarán los documentos originales y el historial de versiones.',
     removed: '{name} quitado',
     brokenTag: 'No disponible temporalmente',
     brokenHint: 'Este paquete de datos no está disponible temporalmente. Comprueba el archivo original y la capacidad de la base de conocimientos y vuelve a importarlo.',
@@ -248,6 +249,7 @@ export default {
     exportReadyHint: "Los vectores están listos. Ya puedes exportar el paquete.",
     exportAutoVersionHint: "Las versiones se gestionan automáticamente. No necesitas introducirlas.",
     exportHistoryTitle: "Paquetes exportados",
+    retainedExportsHint: "Las exportaciones completadas se conservan por separado. Aquí puedes descargarlas, publicarlas o eliminarlas incluso después de quitar el paquete original.",
     exportEmpty: "Las exportaciones completadas aparecen aquí para descargarlas o publicarlas en el mercado.",
     exportCompleted: "Exportado",
     exportTime: "Fecha de exportación",
@@ -265,6 +267,7 @@ export default {
     exportFailed: "No se pudo exportar {name}: {reason}",
     exportCancelled: "Se canceló la exportación de {name}",
     publishMarket: "Publicar en el mercado",
+    loginToMarket: "Iniciar sesión en el mercado",
     publishDisclosure: "Al publicar, otros usuarios podrán obtener todo el texto y los vectores del paquete. No incluye adjuntos originales ni versiones anteriores. Confirma que tienes permiso para compartir el contenido.",
     publishTitle: "Título",
     publishDescription: "Descripción",
@@ -826,6 +829,8 @@ export default {
       openLogs: 'Ver registros',
       loadError: 'Error al cargar la UI del plugin',
       noUI: 'Este plugin no tiene UI personalizada',
+      serviceNotRunningTitle: 'El servicio del plugin no está en ejecución',
+      serviceNotRunningDescription: 'Inicia este plugin para arrancar su servicio web local y cargar este panel.',
       hostedTsxPending: 'El renderizado Hosted TSX estará disponible pronto',
       markdownPending: 'El renderizado de tutoriales Markdown estará disponible pronto',
       autoPending: 'Los paneles autogenerados estarán disponibles pronto',
@@ -847,6 +852,9 @@ export default {
       openPathNoBridge: 'Abrir archivos locales solo está disponible en la aplicación de escritorio.',
       openPathFailed: 'No se pudo abrir la ruta: {message}',
       unsafeTargetBlocked: 'Se bloqueó una dirección de destino no segura'
+    },
+    hostedUi: {
+      pluginNotRunning: 'El plugin no está en ejecución. Inicia el plugin antes de usar esta acción.'
     }
   },
   package: {

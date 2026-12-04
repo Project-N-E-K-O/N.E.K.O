@@ -81,6 +81,7 @@ class PluginCommunicationResourceManager:
     transport: HostTransport
     logger: Any = field(default_factory=lambda: logger.bind(component="communication"))
     process_status: Optional[Callable[[], bool | None]] = None
+    on_process_exit: Optional[Callable[[], None]] = None
 
     # async internals
     _rpc_peer: Optional[RpcPeer] = field(default=None, init=False, repr=False)
@@ -108,6 +109,10 @@ class PluginCommunicationResourceManager:
     # shutdown has cancelled only to wake them; see _poll_transport.
     _polling_tasks: set = field(default_factory=set, init=False, repr=False)
     _poll_wakeups: set = field(default_factory=set, init=False, repr=False)
+    _last_service_port_update_token: str | None = field(default=None, init=False, repr=False)
+
+    def has_service_port_update(self, token: str) -> bool:
+        return bool(token) and self._last_service_port_update_token == token
 
     # ── lifecycle ────────────────────────────────────────────────
 
@@ -166,6 +171,11 @@ class PluginCommunicationResourceManager:
                 # independent consumer drain before failing the remaining calls.
                 await asyncio.sleep(0.02)
                 self._close_rpc_requests()
+                if callable(self.on_process_exit):
+                    try:
+                        self.on_process_exit()
+                    except Exception:
+                        self.logger.debug("on_process_exit callback failed for plugin {}", self.plugin_id)
                 self.logger.warning("Plugin process exited: plugin_id={}", self.plugin_id)
                 return
             await asyncio.sleep(0.05)
@@ -519,6 +529,7 @@ class PluginCommunicationResourceManager:
             "type": PERMISSIONS_UPDATE,
             "revision": snapshot.get("revision"),
             "states": dict(snapshot.get("states") or {}),
+            "checks_disabled": bool(snapshot.get("checks_disabled")),
         }
         try:
             await self.transport.send_command(msg)
@@ -609,6 +620,7 @@ class PluginCommunicationResourceManager:
         "LLM_TOOL_UNREGISTER": "_handle_llm_tool_unregister",
         # The plugin process's own system.* uses (plugin/core/system_audit.py).
         "SYSTEM_AUDIT": "_handle_system_audit",
+        "SERVICE_PORT_UPDATE": "_handle_service_port_update",
     }
 
     async def _consume_uplink(self) -> None:
@@ -1068,6 +1080,53 @@ class PluginCommunicationResourceManager:
         except Exception:
             self.logger.exception("Failed to handle STATIC_UI_REGISTER")
 
+    async def _handle_service_port_update(self, msg: Dict[str, Any]) -> None:
+        try:
+            from plugin.core.service_proxy_registry import plugin_service_registry
+
+            plugin_id = self.plugin_id
+            token = msg.get("token")
+            if not isinstance(token, str) or not token:
+                self.logger.warning(
+                    "Ignoring SERVICE_PORT_UPDATE without instance token for plugin {}",
+                    plugin_id,
+                )
+                return
+            port = msg.get("port")
+            if port is None:
+                if plugin_service_registry.unbind_port(plugin_id, token):
+                    self._last_service_port_update_token = token
+                    self.logger.info("Unbound local service port for plugin {}", plugin_id)
+                return
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                self.logger.warning(
+                    "Invalid port in SERVICE_PORT_UPDATE for plugin {}: {!r}",
+                    plugin_id,
+                    port,
+                )
+                return
+            if plugin_service_registry.bind_port(plugin_id, token, port):
+                self._last_service_port_update_token = token
+                self.logger.info("Bound local service port {} for plugin {}", port, plugin_id)
+            elif plugin_service_registry.is_current_token(plugin_id, token):
+                # SDK `bind_port()` stops any previous managed server before emitting IPC;
+                # clear the stale port binding so requests do not hit a released loopback port.
+                if plugin_service_registry.unbind_port(plugin_id, token):
+                    self._last_service_port_update_token = token
+                self.logger.warning(
+                    "Rejected SERVICE_PORT_UPDATE for plugin {} on reserved host port {}",
+                    plugin_id,
+                    port,
+                )
+            else:
+                self.logger.debug(
+                    "Ignoring stale SERVICE_PORT_UPDATE for plugin {} (port {})",
+                    plugin_id,
+                    port,
+                )
+        except Exception:
+            self.logger.exception("Failed to handle SERVICE_PORT_UPDATE")
+
     async def _handle_llm_tool_register(self, msg: Dict[str, Any]) -> None:
         """Handle an LLM_TOOL_REGISTER IPC notification from a plugin.
 
@@ -1103,6 +1162,20 @@ class PluginCommunicationResourceManager:
             fields = parse_register_request(msg)
             if fields is None:
                 self.logger.warning("LLM_TOOL_REGISTER missing or invalid name: {}", msg.get("name"))
+                return
+
+            from plugin.server.application.plugins.project_sources import (
+                plugin_in_development,
+            )
+
+            if await asyncio.to_thread(plugin_in_development, self.plugin_id):
+                # A workbench project in development stays out of the main
+                # dialogue; turning the state off reloads a running plugin,
+                # which registers its tools again.
+                self.logger.info(
+                    "LLM tool not registered, the plugin is in development: plugin={} name={}",
+                    self.plugin_id, fields["name"],
+                )
                 return
 
             try:

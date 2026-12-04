@@ -44,10 +44,16 @@
           <tr class="row" :class="{ child: row.child, open: opened === row.item.id }" :data-commission="row.item.id" @click="toggle(row.item)">
             <td><span class="state" :class="`state--${row.item.status}`">{{ statusName(row.item.status) }}</span></td>
             <td class="what">
-              <button
-                type="button" class="title" :aria-expanded="opened === row.item.id" :aria-controls="`commission-detail-${row.item.id}`"
-                @click.stop="toggle(row.item)"
-              >{{ row.item.title }}</button>
+              <div class="what-cell">
+                <button
+                  type="button" class="title" :aria-expanded="opened === row.item.id" :aria-controls="`commission-detail-${row.item.id}`"
+                  @click.stop="toggle(row.item)"
+                >{{ row.item.title }}</button>
+                <button
+                  type="button" class="detail-link" :data-testid="`commission-row-detail-${row.item.id}`"
+                  @click.stop="openDetail(row.item)"
+                >{{ t('power.commissions.openDetail') }} ↗</button>
+              </div>
             </td>
             <td>{{ doer(row.item) }}</td>
             <td>{{ row.item.project || t('power.home.loose') }}</td>
@@ -72,10 +78,30 @@
                 <el-button type="primary" :loading="busy === 'tell'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-send" @click="tell(row.item)">
                   {{ t('power.space.familiars.send') }}
                 </el-button>
+                <el-tooltip :content="t('power.space.familiars.redirectHint')" placement="top">
+                  <el-button type="warning" plain :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-redirect" @click="redirect(row.item)">
+                    {{ t('power.space.familiars.redirect') }}
+                  </el-button>
+                </el-tooltip>
+                <el-tooltip :content="t('power.space.familiars.sideAskHint')" placement="top">
+                  <el-button plain :loading="busy === 'ephemeral'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-side-ask" @click="askSide(row.item)">
+                    {{ t('power.space.familiars.sideAsk') }}
+                  </el-button>
+                </el-tooltip>
+              </div>
+              <div v-if="sideAnswer && sideAnswer.commissionId === row.item.id" class="side-answer" data-testid="commission-side-answer">
+                <div class="side-answer-head">
+                  <span class="muted">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
+                  <button type="button" class="side-close" @click="sideAnswer = null">×</button>
+                </div>
+                <p class="text">{{ sideAnswer.text }}</p>
               </div>
               <div class="say">
                 <span v-if="note" class="muted" role="status">{{ note }}</span>
                 <span class="grow" />
+                <el-button size="small" type="primary" plain data-testid="commission-open-detail" @click.stop="openDetail(row.item)">
+                  {{ t('power.commissions.openDetail') }} ↗
+                </el-button>
                 <el-button v-if="row.item.session_id" size="small" data-testid="commission-familiar" @click.stop="openFamiliar(row.item)">
                   {{ t('power.commissions.openFamiliar') }}
                 </el-button>
@@ -97,7 +123,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { getCommissionUsage, listCommissions, listProjects, stopCommission, tellCommission } from '@/api/console'
+import {
+  askEphemeralCommission, getCommissionUsage, listCommissions, listProjects, redirectCommission, stopCommission,
+  tellCommission,
+} from '@/api/console'
 import type { CommissionRow, CommissionUsage } from '@/api/console'
 import AskBox from '@/components/power/AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '@/components/power/ask'
@@ -133,6 +162,7 @@ watch(sentence, () => { draft += 1 }, { flush: 'sync' })
 const busy = ref('')
 const note = ref('')
 const answered = ref('')
+const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
 rememberAsks()
 let timer: ReturnType<typeof setTimeout> | null = null
 let alive = true
@@ -279,6 +309,42 @@ async function tell(item: CommissionRow) {
   // Only what was sent is taken away: what was typed since, for this one or another, stays.
   if (sent && draft === mine) sentence.value = ''
 }
+async function redirect(item: CommissionRow) {
+  const text = sentence.value.trim()
+  if (!text || busy.value) return
+  const mine = draft
+  const sent = await act('redirect', () => redirectCommission(item.id, text), t('power.space.familiars.redirected'))
+  if (sent && draft === mine) sentence.value = ''
+}
+const describeSideAskError: typeof describeConsoleError = (failure, translate, exists) => {
+  const marked = failure as { __ephemeralFailed?: boolean; detail?: string } | null
+  if (marked && marked.__ephemeralFailed) {
+    return marked.detail
+      ? translate('power.space.familiars.sideAskFailedDetail', { detail: marked.detail })
+      : translate('power.space.familiars.sideAskFailed')
+  }
+  return describeConsoleError(failure, translate, exists)
+}
+
+async function askSide(item: CommissionRow) {
+  const text = sentence.value.trim()
+  if (!text || busy.value) return
+  const mine = draft
+  let replyText = ''
+  const ok = await act('ephemeral', async () => {
+    const res = await askEphemeralCommission(item.id, text)
+    const errDetail = typeof res.error === 'string' ? res.error.trim() : ''
+    const trimmed = String(res.answer ?? res.text ?? '').trim()
+    if (errDetail || res.cancelled || !trimmed) {
+      throw { __ephemeralFailed: true, detail: errDetail }
+    }
+    replyText = trimmed
+  }, '', describeSideAskError)
+  if (ok && replyText) {
+    sideAnswer.value = { commissionId: item.id, text: replyText }
+    if (draft === mine) sentence.value = ''
+  }
+}
 async function answer(item: CommissionRow, given: GivenAnswer) {
   // One answer to a question: nothing more is sent while one is on its way.
   if (!saysSomething(given) || busy.value) return
@@ -289,6 +355,10 @@ async function answer(item: CommissionRow, given: GivenAnswer) {
   if (took && lost) answered.value = `${item.title}: ${lost}`
 }
 const stop = (item: CommissionRow) => act('stop', () => stopCommission(item.id), t('power.space.familiars.stopped'))
+
+function openDetail(item: CommissionRow) {
+  void router.push({ path: `/familiars/commissions/${encodeURIComponent(item.id)}` })
+}
 
 function openFamiliar(item: CommissionRow) {
   void router.push({ path: '/familiars/space', query: { project: item.project || undefined, familiar: item.session_id || undefined } })
@@ -331,7 +401,10 @@ h1 { margin: 0 0 8px; font-size: 26px; }
 .row:hover, .row.open { background: var(--el-fill-color-lighter); }
 .row.child .what { padding-left: 28px; }
 .what { overflow-wrap: anywhere; }
+.what-cell { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .title { font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; overflow-wrap: anywhere; }
+.detail-link { flex: none; font: inherit; font-size: 12px; color: var(--el-color-primary); background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
+.detail-link:hover { text-decoration: underline; }
 .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .state { display: inline-block; padding: 0 8px; font-size: 12px; white-space: nowrap; border-radius: 10px; color: var(--el-text-color-secondary); background: var(--el-fill-color); }
 .state--working { color: var(--el-color-success); background: var(--el-color-success-light-9); }
@@ -339,6 +412,11 @@ h1 { margin: 0 0 8px; font-size: 26px; }
 .state--failed, .state--blocked { color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
 .detail td { background: var(--el-fill-color-lighter); }
 .text { margin: 0 0 6px; line-height: 1.6; overflow-wrap: anywhere; }
-.say { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.say { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.say .el-input { flex: 1; min-width: 180px; }
+.say .el-button + .el-button { margin-left: 0; }
+.side-answer { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--el-color-primary-light-5); border-radius: 8px; background: var(--el-color-primary-light-9); }
+.side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.side-close { border: 0; background: none; font-size: 16px; line-height: 1; cursor: pointer; color: var(--el-text-color-secondary); }
 .grow { flex: 1; }
 </style>

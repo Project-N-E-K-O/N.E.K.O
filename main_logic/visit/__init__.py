@@ -41,6 +41,7 @@ from .sanitize import (
     defang_markdown_media,
     neutralize_display_name,
     redact_outbound,
+    sanitize_display_name,
     sanitize_relay_text,
 )
 from .spool import VisitSpool, is_digestable
@@ -88,6 +89,7 @@ __all__ = [
     "redact_outbound",
     "resolve_visit_recall_subjects",
     "run_revocation",
+    "sanitize_display_name",
     "sanitize_relay_text",
     "verify_identity_ticket",
 ]

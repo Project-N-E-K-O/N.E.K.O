@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -94,7 +96,17 @@ def client(monkeypatch: pytest.MonkeyPatch):
         return None
 
     monkeypatch.setattr(system_router_shared, "AUTOSTART_CSRF_TOKEN", "test-csrf-token")
-    monkeypatch.setattr(system_router_module.asyncio, "sleep", _sleep_noop)
+    # Patch only the router module's view of asyncio. Setting the attribute on
+    # ``system_router_module.asyncio`` would replace the global ``asyncio.sleep``:
+    # the TestClient below then imports anyio's asyncio backend, which binds
+    # ``from asyncio import sleep`` once per process, so the no-op would stay in
+    # anyio after monkeypatch restores asyncio and break later WebSocket tests.
+    # The namespace is a snapshot taken here: a later monkeypatch of a global
+    # asyncio attribute (e.g. asyncio.to_thread) does not reach the router, so
+    # patch ``system_router_module.asyncio`` directly in that case.
+    module_asyncio = SimpleNamespace(**vars(asyncio))
+    module_asyncio.sleep = _sleep_noop
+    monkeypatch.setattr(system_router_module, "asyncio", module_asyncio)
 
     app = FastAPI()
     app.include_router(system_router_module.router)
@@ -319,7 +331,11 @@ def test_reconnect_thread_start_failure_releases_guard(
         def start(self) -> None:
             raise RuntimeError("can't start new thread")
 
-    monkeypatch.setattr(system_router_module.threading, "Thread", _UnstartableThread)
+    # Swap only the router module's view of threading, not the process-wide
+    # threading.Thread that other threads may use meanwhile.
+    module_threading = SimpleNamespace(**vars(threading))
+    module_threading.Thread = _UnstartableThread
+    monkeypatch.setattr(system_router_module, "threading", module_threading)
 
     system_router_module._kick_steam_reconnect()
 

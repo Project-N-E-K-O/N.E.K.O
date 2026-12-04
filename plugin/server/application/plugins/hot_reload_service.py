@@ -4,7 +4,9 @@ Use standard-library polling of Path.stat mtime_ns/size signatures without third
 watchdog dependencies or platform filesystem notifications. Each scan:
 
 1. Target the directories of registered plugins: config directories under
-   PLUGIN_CONFIG_ROOTS and the source directories of workbench projects.
+   PLUGIN_CONFIG_ROOTS and the source directories of workbench projects,
+   except projects in development (a familiar reloads those itself, asking
+   as its permissions say).
 2. Collect *.py/plugin.toml signatures per directory and compare with the previous round.
 3. Mark changed plugins pending and reload after changes remain quiet for
    PLUGIN_HOT_RELOAD_DEBOUNCE seconds.
@@ -52,7 +54,10 @@ from plugin.utils.source_paths import (
     is_vendor_sync_path,
 )
 from plugin.server.application.plugins.project_sources import (
+    development_project_ids,
+    meta_in_development,
     preflight_source,
+    project_source_dir,
 )
 from plugin.server.application.plugins.lifecycle_service import (
     PluginLifecycleService,
@@ -452,7 +457,17 @@ class PluginHotReloadService:
         except Exception as exc:
             logger.debug("failed to read plugin registry for hot-reload: err={}", exc)
             registered_plugins = []
+        # The store is read only when a workbench project is registered.
+        development_ids = (
+            development_project_ids()
+            if any(project_source_dir(meta) is not None for _pid, meta in registered_plugins)
+            else {}
+        )
         for plugin_id, meta in registered_plugins:
+            if meta_in_development(meta, development_ids):
+                # Not watched at all: no baseline is kept, so turning the
+                # state off starts watching from the source as it is then.
+                continue
             config_path = _resolve_registered_config_path_sync(meta)
             candidate = (
                 config_path.parent
@@ -522,12 +537,14 @@ class PluginHotReloadService:
             # the except below unreachable. Use one debounce window, matching deferral.
             with bounded_operation_wait(PLUGIN_HOT_RELOAD_DEBOUNCE):
                 result = await self._lifecycle_service.reload_plugin(
-                    plugin_id, only_if_running=True
+                    plugin_id, only_if_running=True, skip_in_development=True
                 )
             if result.get("skipped"):
                 self._pending.pop(plugin_id, None)
                 self._emit_event(
-                    "plugin_hot_reload_skipped", plugin_id, reason="not_running"
+                    "plugin_hot_reload_skipped",
+                    plugin_id,
+                    reason=str(result.get("reason") or "not_running"),
                 )
                 return
             logger.info("hot-reload completed: plugin_id={}", plugin_id)

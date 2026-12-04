@@ -48,6 +48,10 @@ from utils.file_utils import atomic_write_json_async
 from utils.logger_config import get_module_logger
 from utils.url_utils import is_utf8_text
 
+from services.model_workshop.runtime import filter_catalog as _filter_workshop_models
+from services.model_workshop.tasks import _drain_sync
+from services.model_workshop.paths import WorkshopError, identity
+
 router = APIRouter(prefix="/api/model/mmd", tags=["mmd"])
 logger = get_module_logger(__name__, "Main")
 
@@ -441,6 +445,22 @@ async def upload_mmd_zip(file: UploadFile = File(...)):
     # Write upload to temporary file before extraction, avoiding memory explosion.
     tmp_path = None
     target_dir = None
+    created_target = None
+
+    def reserve_target():
+        nonlocal created_target
+        # Reserve before extraction. An existing or concurrently published
+        # directory cannot be owned by this request's failure handler.
+        target_dir.mkdir(parents=True, exist_ok=False)
+        created_target = identity(target_dir)
+
+    def cleanup_owned_target():
+        try:
+            if created_target is not None and identity(target_dir) == created_target:
+                shutil.rmtree(target_dir)
+        except (OSError, WorkshopError) as cleanup_error:
+            # Do not turn an absent/replaced directory into broader cleanup.
+            logger.warning("MMD upload cleanup skipped: %s", cleanup_error)
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix='.zip') as tmp:
             tmp_path = Path(tmp.name)
@@ -533,6 +553,10 @@ async def upload_mmd_zip(file: UploadFile = File(...)):
                     "success": False, "error": f"目录名 '{extract_dir_name}' 是保留名称，不能用作模型目录"
                 })
 
+            # Managed residue belongs to its recorded transaction, even when
+            # its entrypoint is missing. The legacy upload cannot reclaim it.
+            from services.model_workshop.runtime import reject_managed_upload
+            await _drain_sync(lambda: reject_managed_upload(config_mgr, target_dir))
             if target_dir.exists():
                 # Check valid model files; absent means leftover empty directory, automatically clean up.
                 has_valid_model = any(_iter_model_files(target_dir))
@@ -545,6 +569,8 @@ async def upload_mmd_zip(file: UploadFile = File(...)):
                     logger.info(f"清理残留的无效模型目录: {extract_dir_name}")
                     await asyncio.to_thread(shutil.rmtree, target_dir, ignore_errors=True)
 
+            await _drain_sync(reserve_target)
+
             # Extract using corrected filenames.
             if all(
                 n.startswith(extract_dir_name + '/') or n == extract_dir_name
@@ -554,14 +580,13 @@ async def upload_mmd_zip(file: UploadFile = File(...)):
                 await asyncio.to_thread(_extract_zip_with_encoding, zf, mmd_dir, name_map)
             else:
                 # Extract into target_dir.
-                target_dir.mkdir(parents=True, exist_ok=True)
                 await asyncio.to_thread(_extract_zip_with_encoding, zf, target_dir, name_map)
 
         # Find extracted PMX path.
         # Only a checked file can be returned as model_url for the frontend to load.
         pmx_candidates = [p for p in _iter_model_files(target_dir) if _file_check(p)]
         if not pmx_candidates:
-            await asyncio.to_thread(shutil.rmtree, target_dir, ignore_errors=True)
+            await _drain_sync(cleanup_owned_target)
             return JSONResponse(status_code=500, content={
                 "success": False, "error": "解压后未找到模型文件"
             })
@@ -584,13 +609,16 @@ async def upload_mmd_zip(file: UploadFile = File(...)):
             "file_size": total_size
         })
 
+    except WorkshopError as exc:
+        await _drain_sync(cleanup_owned_target)
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc),
+            # Keep the old upload response contract for older clients.
+            "error": "Model Workshop rejected this upload; check the installation state and try again."})
     except zipfile.BadZipFile:
-        if target_dir and target_dir.exists():
-            await asyncio.to_thread(shutil.rmtree, target_dir, ignore_errors=True)
+        await _drain_sync(cleanup_owned_target)
         return JSONResponse(status_code=400, content={"success": False, "error": "ZIP 文件损坏"})
     except Exception as e:
-        if target_dir and target_dir.exists():
-            await asyncio.to_thread(shutil.rmtree, target_dir, ignore_errors=True)
+        await _drain_sync(cleanup_owned_target)
         logger.error(f"上传 MMD ZIP 包失败: {e}", exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
     finally:
@@ -758,7 +786,7 @@ async def get_mmd_models():
             logger.warning(f"跳过 {skipped} 个文件名不是合法 UTF-8 的 MMD 模型")
         if unchecked:
             logger.warning(f"跳过 {unchecked} 个无法检查类型的 MMD 模型路径")
-        return JSONResponse(content={"success": True, "models": models})
+        return JSONResponse(content={"success": True, "models": await _drain_sync(lambda: _filter_workshop_models(config_mgr, models, url_encoded=False))})
     except Exception as e:
         logger.error(f"获取 MMD 模型列表失败: {e}")
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
@@ -914,20 +942,90 @@ def get_emotion_mapping(model: str = ""):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
+async def _resolve_mmd_mapping_model(config, model_name, model_url):
+    """Resolve an exact URL from the editor's model catalog under its source root."""
+    if not isinstance(model_url, str):
+        return None
+    if model_url.startswith(MMD_USER_PATH + "/"):
+        root = config.mmd_dir
+        relative = model_url[len(MMD_USER_PATH) + 1:]
+        if relative.split("/", 1)[0].lower() in RESERVED_DIRS:
+            return None
+    elif model_url.startswith(MMD_STATIC_PATH + "/"):
+        root = config.project_root / "static" / "mmd"
+        relative = model_url[len(MMD_STATIC_PATH) + 1:]
+    elif model_url.startswith("/workshop/"):
+        item_id, _, relative = model_url[len("/workshop/"):].partition("/")
+        if not item_id.isascii() or not item_id.isdigit():
+            return None
+        try:
+            result = await get_subscribed_workshop_items()
+        except Exception:
+            logger.debug("Could not refresh subscribed items for MMD mapping", exc_info=True)
+            result = None
+        if isinstance(result, dict) and result.get("success"):
+            folder = next((item.get("installedFolder") for item in result.get("items", [])
+                           if str(item.get("publishedFileId")) == item_id and item.get("installedFolder")), None)
+        else:
+            # Steam can exit while the editor stays open. Resolve its local item
+            # on disk and retain the same containment and filename checks.
+            from utils.frontend_utils import find_workshop_item_by_id
+
+            folder, prefix = await _drain_sync(lambda: find_workshop_item_by_id(item_id))
+            if prefix != "/workshop":
+                return None
+        if not folder:
+            return None
+        root = Path(folder)
+    else:
+        return None
+    path = Path(relative)
+    if (any(part in ("", ".", "..") for part in relative.split("/"))
+            or any(char in relative for char in ("\\", "\x00"))
+            or (os.name == "nt" and ":" in relative)
+            or path.stem != model_name or path.suffix.lower() not in ALLOWED_MODEL_EXTENSIONS):
+        return None
+    model_path, _ = await _drain_sync(lambda: safe_mmd_path(root, relative))
+    return model_path
+
+
 @router.post('/emotion_mapping')
 async def update_emotion_mapping(request: Request):
     """Update the emotion mapping configuration of an MMD model."""
     try:
         data = await request.json()
         model_name = data.get('model', '')
+        model_url = data.get('model_url')
         mapping = data.get('mapping', {})
 
-        if not model_name:
+        if not isinstance(model_name, str) or not model_name:
             return JSONResponse(status_code=400, content={"success": False, "error": "缺少模型名称"})
+        if '/' in model_name or '\\' in model_name or (os.name == "nt" and ":" in model_name):
+            return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型名称"})
         if not isinstance(mapping, dict):
             return JSONResponse(status_code=400, content={"success": False, "error": "映射配置格式无效"})
 
         config_mgr = get_config_manager()
+        from services.model_workshop.runtime import require_identifier, snapshot_for_mutation, write_managed_json
+
+        model_path = None
+        if model_url is None:
+            # Existing clients only send the name. Preserve their managed identity check.
+            captured = await _drain_sync(lambda: require_identifier(config_mgr, 'mmd', model_name))
+        else:
+            model_path = await _resolve_mmd_mapping_model(config_mgr, model_name, model_url)
+            if model_path is None:
+                return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型路径"})
+
+            def capture_selected_model():
+                state = snapshot_for_mutation(config_mgr)
+                row = state.mutation_record_for(model_path)
+                state.require(model_path)
+                return row, _file_check(model_path)
+
+            captured, exists = await _drain_sync(capture_selected_model)
+            if not exists:
+                return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
         mmd_dir = _ensure_mmd_directory(config_mgr)
         if not mmd_dir:
             return JSONResponse(status_code=500, content={"success": False, "error": "MMD 目录创建失败"})
@@ -935,19 +1033,21 @@ async def update_emotion_mapping(request: Request):
         config_path = mmd_dir / "emotion_config"
         config_path.mkdir(parents=True, exist_ok=True)
 
-        # Path safety: reject separators to prevent traversal.
-        if '/' in model_name or '\\' in model_name:
-            return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型名称"})
         safe_name = model_name.replace('..', '_')
         config_file = config_path / f"{safe_name}.json"
 
         if not config_file.resolve().is_relative_to(config_path.resolve()):
             return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型名称"})
 
-        await atomic_write_json_async(config_file, mapping)
+        if not await _drain_sync(lambda: write_managed_json(
+            config_mgr, config_file, mapping, kind='mmd', name=model_name, model_path=model_path, captured=captured,
+        )):
+            await atomic_write_json_async(config_file, mapping)
 
         logger.info(f"更新 MMD 情感映射: {safe_name}")
         return JSONResponse(content={"success": True, "message": "情感映射已更新"})
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"更新 MMD 情感映射失败: {e}")
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
@@ -959,6 +1059,29 @@ def _count_and_rmtree(path: Path) -> int:
     count = sum(1 for f in path.rglob('*') if _file_check(f))
     shutil.rmtree(path)
     return count
+
+
+async def _delete_managed_mmd(config_mgr, path, model_name, *, missing=False):
+    """Delete a trusted model and its existing mapping under one lifecycle fence."""
+    from services.model_workshop import runtime
+    captured = await _drain_sync(
+        lambda: runtime.snapshot_for_mutation(config_mgr).mutation_record_for(path, missing=missing)
+    )
+    if captured is None:
+        return None
+    def auxiliary():
+        config_dir = config_mgr.mmd_dir / 'emotion_config'
+        # A user may have added another PMX within the owned package directory;
+        # clean both the requested mapping and the canonical model's mapping.
+        names = {model_name, Path(captured['local_entrypoint']).stem}
+        for name in names:
+            config_file = config_dir / (name.replace('..', '_') + '.json')
+            if config_file.exists():
+                if not config_file.resolve().is_relative_to(config_dir.resolve()):
+                    return False
+                config_file.unlink()
+        return True
+    return await _drain_sync(lambda: runtime.remove_managed_model(config_mgr, captured, auxiliary))
 
 
 def _tree_has_model_named(root: Path, key: str, skip_top_dirs: frozenset[str] = frozenset()) -> bool:
@@ -1102,6 +1225,9 @@ async def delete_mmd_model(request: Request):
                         "success": False, "error": "该目录包含模型文件，请通过模型 URL 删除"
                     })
                 # Incomplete directory without model files: permit deletion.
+                managed = await _delete_managed_mmd(config_mgr, candidate, candidate.name)
+                if managed is not None:
+                    return JSONResponse(content=managed)
                 deleted_files = await asyncio.to_thread(_count_and_rmtree, candidate)
                 logger.info(f"删除残缺 MMD 模型目录: {candidate.name}")
                 return JSONResponse(content={
@@ -1112,6 +1238,10 @@ async def delete_mmd_model(request: Request):
             return JSONResponse(status_code=400, content={"success": False, "error": error})
 
         if not safe_path.exists():
+            if safe_path.suffix.lower() in ALLOWED_MODEL_EXTENSIONS:
+                managed = await _delete_managed_mmd(config_mgr, safe_path, safe_path.stem, missing=True)
+                if managed is not None:
+                    return JSONResponse(content=managed)
             return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
 
         model_parent = safe_path.parent
@@ -1130,6 +1260,9 @@ async def delete_mmd_model(request: Request):
                 return JSONResponse(status_code=400, content={"success": False, "error": "路径越界"})
             if top_subdir.name.lower() in RESERVED_DIRS:
                 return JSONResponse(status_code=400, content={"success": False, "error": "不能删除保留目录"})
+            managed = await _delete_managed_mmd(config_mgr, safe_path, model_name)
+            if managed is not None:
+                return JSONResponse(content=managed)
             deleted_files = await asyncio.to_thread(_delete_subdir_model_sync, safe_path, top_subdir)
             logger.info(f"删除 MMD 模型: {safe_path.name} ({deleted_files} 个文件)")
         else:
@@ -1147,6 +1280,8 @@ async def delete_mmd_model(request: Request):
             "message": f"已删除模型 {model_name}",
             "deleted_files": deleted_files
         })
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"删除 MMD 模型失败: {e}", exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})

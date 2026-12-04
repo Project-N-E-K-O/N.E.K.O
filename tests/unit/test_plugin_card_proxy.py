@@ -51,7 +51,11 @@ def test_proxy_forwards_to_actual_plugin_server_and_preserves_errors(monkeypatch
     class Client:
         async def post(self, url, **kwargs):
             captured.append((url, kwargs))
-            return httpx.Response(409, json={"detail": {"message": "Plugin stopped"}})
+            return httpx.Response(
+                409,
+                json={"detail": {"message": "Plugin stopped"}},
+                headers={"X-Error-Code": "PLUGIN_NOT_RUNNING"},
+            )
 
     monkeypatch.setattr(cards, "resolve_user_plugin_base", lambda: "http://127.0.0.1:59999")
     monkeypatch.setattr(cards, "get_internal_http_client", lambda: Client())
@@ -59,6 +63,7 @@ def test_proxy_forwards_to_actual_plugin_server_and_preserves_errors(monkeypatch
         card_id="one", target_lanlan="Alice", args={"id": 1}, presentation=presentation,
     )))
     assert response.status_code == 409
+    assert response.headers.get("X-Error-Code") == "PLUGIN_NOT_RUNNING"
     assert json.loads(response.body) == {"detail": {"message": "Plugin stopped"}}
     assert captured[0][0] == "http://127.0.0.1:59999/plugin/demo/chat-card/action/play"
     assert captured[0][1]["json"]["target_lanlan"] == "Alice"

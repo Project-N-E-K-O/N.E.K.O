@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from nekopower.runtime.loop.tools import AgentTool
+from nekopower.runtime.protocol import PromptProfile
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,12 @@ SYSTEM_FILE = "system.json"
 # A session that is written to is told to answer with one of them, so every
 # session has them from when it is next opened, not from its next summary.
 # 4: aligned global/tool prompts and ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` cache split.
-_VERSION = 4
+# 5: the tools needed only now and then are reached through ``more_tools``
+# (those that reach other sessions, the goal tools, what looks after task
+# agents), and ``wait_agent`` is gone. A session told of them by their own
+# names would call names that are answered by a stand-in from now on, so
+# every session is told of its tools anew when it is next opened.
+_VERSION = 5
 
 # Why a snapshot was made.
 REASON_OPENED = "opened"
@@ -99,6 +105,8 @@ class SystemSnapshot:
     # What it was put together for, as the host named it (``TaskAgentSpec.head_of``);
     # empty when the host named nothing, and for one of a build that did not keep it.
     head_of: str = ""
+    # Which prompt profile produced ``system`` (``TaskAgentSpec.prompt_profile``).
+    prompt_profile: PromptProfile = "task"
 
     @property
     def tool_names(self) -> frozenset[str]:
@@ -140,6 +148,13 @@ def read_snapshot(session_dir: Path) -> SystemSnapshot | None:
     if len({tool.name for tool in tools}) != len(tools):
         return None
     made_at, workdir, compactions = raw.get("made_at"), raw.get("workdir"), raw.get("compactions")
+    raw_profile = raw.get("prompt_profile")
+    if raw_profile is None:
+        prompt_profile: PromptProfile = "task"
+    elif raw_profile in ("task", "dialogue"):
+        prompt_profile = raw_profile
+    else:
+        return None
     return SystemSnapshot(
         system=system,
         tools=tuple(tools),
@@ -149,6 +164,7 @@ def read_snapshot(session_dir: Path) -> SystemSnapshot | None:
         compactions=compactions if isinstance(compactions, int) and not isinstance(compactions, bool) else None,
         refresh_on_resume=raw.get("refresh_on_resume") is True,
         head_of=raw.get("head_of") if isinstance(raw.get("head_of"), str) else "",
+        prompt_profile=prompt_profile,
     )
 
 
@@ -166,6 +182,7 @@ def write_snapshot(session_dir: Path, snapshot: SystemSnapshot) -> None:
             "compactions": snapshot.compactions,
             **({"refresh_on_resume": True} if snapshot.refresh_on_resume else {}),
             **({"head_of": snapshot.head_of} if snapshot.head_of else {}),
+            **({"prompt_profile": snapshot.prompt_profile} if snapshot.prompt_profile != "task" else {}),
             "system": snapshot.system,
             "tools": [
                 {"name": tool.name, "description": tool.description, "parameters": tool.parameters}

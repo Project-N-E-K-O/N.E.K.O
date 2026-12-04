@@ -6,6 +6,7 @@ import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import chinese from '@/i18n/power/zh-CN'
+import consent from '@/i18n/plugin-consent/en-US'
 import type {
   BoardAsk, CommissionRow, McpView, RoleModelsView, SessionUsage, TranscriptEntry, UsageLimit,
 } from '@/api/console'
@@ -109,6 +110,30 @@ const permission = (over: Partial<BoardAsk> = {}): BoardAsk => ({
 })
 
 describe('what a familiar asks the user', () => {
+  it('names, before a familiar\'s plugin starts, the permissions not decided as the start dialog words them', () => {
+    const both = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, pluginConsent: consent } } }).global
+    const memory = 'plugin_sdk.main_agent.memory:read'
+    const asked: BoardAsk = {
+      id: 'q2', kind: 'permission', category: 'plugin_run', options: ['once', 'deny'],
+      detail: {
+        tool: 'plugin_run', title: 'weather_now', project: 'Weather', permissions_more: 2,
+        permissions: [{ id: memory, declared: true, reason: 'remember the city' }, { id: 'odd:thing', declared: false, reason: '' }],
+      },
+    }
+    const facts = askFacts(asked, both.t, both.te)
+    const told = facts.find(fact => fact.name === 'permissions')
+    expect(told?.label).toBe(words.ask.facts.permissions)
+    expect(told?.value.split('\n')).toEqual([
+      `· ${both.t('pluginConsent.capabilities.plugin_sdk_main_agent_memory_read.title')}: ${both.t('pluginConsent.tab.pluginSays', { reason: 'remember the city' })}`,
+      `· odd:thing: ${both.t('pluginConsent.tab.undeclaredWarning')}`,
+      both.t('power.ask.permissionsMore', { n: 2 }),
+    ])
+    // Neither the list nor the count is shown again as a raw fact.
+    expect(facts.map(fact => fact.name)).toEqual(['permissions', 'title', 'project'])
+    // Without any, the question is as it was.
+    const plain = { ...asked, detail: { tool: 'plugin_run', title: 'weather_now', project: 'Weather' } }
+    expect(askFacts(plain, both.t, both.te).map(fact => fact.name)).toEqual(['title', 'project'])
+  })
   it('is told by the kind of thing, with the command it would run whole however long it is', () => {
     expect(askLines(permission(), t, te)).toEqual([`${words.runtime.permissions.categories.run_command} · bash`])
     expect(askWhole(permission())).toEqual({ kind: 'command', text: LONG })
@@ -152,6 +177,24 @@ describe('what a familiar asks the user', () => {
     expect(askLines({ category: 'open_session', detail: { tool: 'brand_new' } }, t, te)[0]).toContain('brand_new')
     expect(askFacts({ category: 'open_session', detail: { preset: 'translator' } }, t, te)[0].value).toBe('translator')
     expect(askFacts({ detail: { odd: 3, nested: { a: 1 }, empty: '' } }, t, te)).toEqual([{ name: 'odd', label: 'odd', value: '3' }])
+    // A familiar proposing a change to who works on its project: who, whom and what in a sentence, and why in its own words.
+    const merge = { category: 'staffing', options: ['once', 'deny'], detail: {
+      tool: 'staff', action: 'merge', title: 'its pages are part of the cart now', by: 'Shop', member: 'Shop/general', into: 'Shop/cart',
+      project: 'Shop', member_id: 's2', into_id: 's3',
+    } }
+    expect(askLines(merge, t, te)).toEqual([
+      words.ask.staffing.merge.replace('{by}', 'Shop').replace('{member}', 'Shop/general').replace('{into}', 'Shop/cart'),
+    ])
+    expect(askFacts(merge, t, te)).toEqual([{ name: 'why', label: words.ask.facts.why, value: 'its pages are part of the cart now' }])
+    expect(askSummary(merge, t, te, 400)).toBe(askLines(merge, t, te)[0])
+    const duty = { category: 'staffing', detail: { tool: 'staff', action: 'duty', title: '', by: 'Shop', member: 'Shop/general', preset: 'scout', member_id: 's2' } }
+    expect(askLines(duty, t, te)[0]).toContain(words.home.presets.scout)
+    expect(askFacts(duty, t, te)).toEqual([])
+    // One the pages have no sentence for is said by its kind, as any other.
+    expect(askLines({ category: 'staffing', detail: { action: 'later' } }, t, te)).toEqual([words.ask.categories.staffing])
+    // Who summons a new familiar is named; which session a name stands for is not shown.
+    expect(askFacts({ category: 'open_session', detail: { tool: 'hand_over', title: 'x', preset: 'worker', by: 'Shop', member_id: 's9' } }, t, te).map(fact => fact.name))
+      .toEqual(['title', 'preset', 'by'])
     // In a list it is one short line.
     expect(askSummary(permission(), t, te).length).toBeLessThanOrEqual(80)
     expect(askSummary(permission(), t, te)).toContain('npm run build')

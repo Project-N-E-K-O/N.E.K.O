@@ -13,7 +13,7 @@ or an accepted invitation while remaining in that layout.
 ## Storage and migration
 
 Data lives under `ConfigManager.app_docs_dir / watch_together`, outside the
-source tree. There is no automatic eviction. Import with:
+source tree. Import with:
 
 ```powershell
 uv run python scripts/migrate_watch_together.py ARCHIVE LIVE_CACHE --audio-assets AUDIO_DIRECTORY
@@ -42,13 +42,54 @@ distinct uncached objects), so a page never outgrows the probe cache before its
 rows are validated. Library rows carry the validated cover, duration, BV ID and the
 number of reactions (never their text); viewing rows carry the video title.
 
+### Automatic cleanup
+
+The main server cleans this directory ten minutes after startup and then once
+a day, on its own thread (`main_logic/watch_together/maintenance.py`):
+
+- A preparation's staging folder is deleted as soon as the library holds its
+  files. The daily run deletes leftover staging folders (including
+  `audio-repairs` runs) once the library holds them, importing any the library
+  lacks first; a folder without a timeline (an interrupted preparation) goes
+  after a day. Running and just-finished preparations are left alone.
+- Analysis frames are deleted after preparation and never kept in the library.
+- A video neither played nor prepared for seven days is evicted. While the
+  files eviction could free (video, reaction audio, partial downloads) still take
+  more than 1 GB (kept files and audio assets do not count), the least recently
+  used go next;
+  anything used in the last hour, or opened by the scene in the last six hours
+  (recorded in the library, so a restart keeps it), stays. Eviction deletes the video and reaction audio (unless a kept version
+  shares them) and removes the row from the library list. Its timeline,
+  evidence, planning and cover (wherever in the folder) stay, so viewing history keeps its title;
+  viewing records and the shared-experience card are untouched. Watching it
+  again means preparing it again; importing the same version again (re-running
+  the migration) brings it back as just used.
+- Objects no manifest names, and interrupted temporary copies, are deleted once
+  a day old. `verify()` treats deleted frames and evicted media as expected.
+- Imports and the cleanup exclude each other through `library.lock`, across
+  processes too (the migration script). A run that waits a minute for an import
+  (staging checks included) is skipped until the next day; shutting down ends
+  the wait within a second. A staging folder is deleted only after the
+  library's objects match its files by content; damaged ones are restored first.
+
 Analysis history and actual viewing history are separate tables. Legacy
 watching timestamps, progress and completion remain unknown. New viewing
 sessions record actual media events, progress and playback starts. The local
 completion field means the player reached its end, not proof that every second
-was watched (seeking remains possible). The local
-history does not grant long-term character memory consent; this scene does not
-request the memory capability.
+was watched (seeking remains possible).
+
+A video that was actually played is also kept as a shared experience in the
+character's long-term memory: one card per video (`watch:<job>`), holding the
+title, how far it was played and whether it reached its end, the same things
+this viewing history holds and nothing from inside the video. The card is
+written when playback ends, pauses or the scene is left, and when another
+video is started; a video that was only opened or selected writes nothing.
+The character may recall it later, unasked or through `recall_memory`. This
+does not depend on the game-memory switches, which only govern the built-in
+mini games. The scene still does not request the memory capability and reads
+no memory itself. Viewing records cannot be deleted, and neither can the card
+made from them: there is no delete for either in this release. See
+[Shared experiences](./design/shared-experience-memory).
 
 ## Usage counters
 
@@ -122,8 +163,9 @@ subtitles, and generate reactions and laughter in that language. Progress and
 warning keys are localized across all eight locales; legacy text/audio remains
 unchanged. Discovery has a 180-second backend deadline and a 190-second host
 timeout; metadata preparation uses a 75-second host timeout. Each preparation
-imports only its own job without writing a migration report. Staging artifacts
-remain available for recovery. SQLite connections close after each transaction.
+imports only its own job without writing a migration report. Its staging
+folder is deleted once imported; one whose import failed stays for recovery
+until the daily cleanup imports it. SQLite connections close after each transaction.
 
 ## Validation and remaining boundaries
 

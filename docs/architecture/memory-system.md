@@ -2,7 +2,7 @@
 
 N.E.K.O.'s memory is a per-character pipeline, not a single vector database. It keeps a bounded working context for the next conversation, a chronological record of turns, extracted facts, higher-level reflections, and durable persona knowledge. These layers have different write paths, retention rules, and prompt-injection behavior.
 
-This page describes the current runtime contract. Thresholds, model tiers, and maintenance intervals are tuning details defined in `config/memory_settings.py`; they may change without altering the architecture described here.
+**Status: current contract**, last checked against the code on 2026-12-03; the "2026-12-03 status" section below lists what changed recently. Thresholds, model tiers, and maintenance intervals are tuning details defined in `config/memory_settings.py`; they may change without altering the architecture described here.
 
 ## Conceptual model
 
@@ -36,7 +36,7 @@ It also records a replayable post-turn operation in `outbox.ndjson`. Expensive e
 
 `memory/recent.py::CompressedRecentHistoryManager` keeps recent context bounded. When the recent history exceeds its configured threshold, older entries are summarized and replaced by a `SystemMessage` memo at the front of `recent.json`; the newest turns remain verbatim. Oversized inputs use a bounded map-reduce path, and a final hard cap prevents an indefinitely failing summarizer from growing the prompt without limit.
 
-The summary model is selected from the configured `summary` model tier. The result remains in **recent memory**.
+The summary model is selected from the configured `memory` model tier (code name `summary` before #3970; old names are still accepted). The result remains in **recent memory**.
 
 ::: warning Legacy compressed table
 SQLite may still contain a `time_indexed_compressed` table for schema and migration compatibility, but the current runtime does not write new summaries to it. Facts and reflections replaced that old long-term abstraction path. Do not build new code against `retrieve_summary_by_timeframe()` or treat the compressed table as an active store.
@@ -48,7 +48,7 @@ Fact extraction converts conversation windows into atomic records such as a user
 
 New facts are deduplicated before persistence. Exact/hash and text-search checks are always available. When local embeddings are available, a background worker can identify likely paraphrases for later LLM arbitration. Facts already consumed by a reflection are marked `absorbed`; old absorbed facts move from `facts.json` to `facts_archive.json` rather than being discarded.
 
-In private chat the extractor can also flag a fact as pinned and give it one of four lifetimes (3, 14, 90 or 365 days). A pinned fact skips the reflection and promotion pipeline and goes straight into the pinned-fact section; when that section already has entries, a summary-tier model (thinking on) decides whether the new fact adds an entry, replaces one (the old wording stays in the file's history), renews one, or removes one that no longer holds. Candidates that contradict the character card are rejected. Expiry only takes an entry out of the section: the fact itself still goes through the ordinary pipeline. Scoped (group and member) extraction never pins.
+In private chat the extractor can also flag a fact as pinned and give it one of four lifetimes (3, 14, 90 or 365 days). A pinned fact skips the reflection and promotion pipeline and goes straight into the pinned-fact section; when that section already has entries, a `memory`-tier model (thinking on) decides whether the new fact adds an entry, replaces one (the old wording stays in the file's history), renews one, or removes one that no longer holds. Candidates that contradict the character card are rejected. Expiry only takes an entry out of the section: the fact itself still goes through the ordinary pipeline. Scoped (group and member) extraction never pins.
 
 Fact scheduling depends on the powerful-memory switch described below. In either mode, persisted facts remain available to reflection synthesis and explicit recall.
 
@@ -62,7 +62,7 @@ Reflections carry their own evidence, entity, lifecycle status, and optional eve
 
 Persona entries are grouped by entity. The built-in entities are `master`, `neko`, and `relationship`, while the storage format permits additional entity sections. Character-card-derived entries are marked as protected and are not removed by evidence decay or archive sweeps.
 
-With powerful memory enabled, promotion is evidence-driven. A confirmed reflection that reaches the promotion threshold goes through a summary-tier merge decision (thinking on): the result may become a new persona entry, merge into existing persona knowledge, be rejected, or queue a contradiction for later resolution. With powerful memory disabled, a configurable age-based fallback confirms and promotes reflections without the merge LLM. That fallback does not advance a reflection the user turned against (net score below zero), nor one resting only on the character's own words without the user's backing, the two things the score-driven path holds back too.
+With powerful memory enabled, promotion is evidence-driven. A confirmed reflection that reaches the promotion threshold goes through a `memory`-tier merge decision (thinking on): the result may become a new persona entry, merge into existing persona knowledge, be rejected, or queue a contradiction for later resolution. With powerful memory disabled, a configurable age-based fallback confirms and promotes reflections without the merge LLM. That fallback does not advance a reflection the user turned against (net score below zero), nor one resting only on the character's own words without the user's backing, the two things the score-driven path holds back too.
 
 Group and member (scoped) memory gets no feedback, so it rests on facts and reflections and rarely reaches persona:
 
@@ -96,11 +96,11 @@ The conversation model may supply a natural-language `query`, a `time` expressio
 
 | Tool arguments | Retrieval behavior |
 |---|---|
-| `query` only | BM25 over active facts, active reflections, and archived facts, plus optional cosine retrieval over active facts and reflections; fuse both ranked lists with reciprocal-rank fusion |
-| `time` only | Facts, reflections, and archived facts nearest to the parsed event-time window |
+| `query` only | BM25 over active facts, active reflections, archived facts, persona entries left out of the rendered context, and shared-experience cards, plus optional cosine retrieval over the same pool minus archived facts; fuse both ranked lists with reciprocal-rank fusion |
+| `time` only | Facts, reflections, archived facts, left-out persona entries, and shared-experience cards nearest to the parsed event-time window; when nothing falls inside the window, the nearest entries are returned with a localized notice that they lie outside it |
 | `query` and `time` | Hard-filter by the event-time window, then run semantic retrieval inside that window |
 
-For this user-facing pool, persona is intentionally excluded because it is already rendered into ordinary dialog context. The shared hard filter removes negative-score, suppressed, malformed, and terminal reflection entries. The query path takes up to four BM25 and four cosine hits by default, fuses them with RRF, and returns at most eight unique results. It does not add another LLM reranking request.
+For this user-facing pool, persona entries that are already rendered into ordinary dialog context are excluded; in private chat, entries the persona render leaves out (`PersonaManager.arecall_residency`) are searchable. Group and member callers never search the private corpus: scope filtering runs before any scoring. The shared hard filter removes negative-score, suppressed, malformed, and terminal reflection entries. The query path takes up to four BM25 and four cosine hits by default, fuses them with RRF, and returns at most eight unique results. It does not add another LLM reranking request.
 
 The HTTP endpoint returns structured rows, but the main conversation handler renders them as localized Markdown bullets before sending tool output to the model. Memory text is not translated; each bullet includes its tier/entity and, when present, the event date and relative age. If the memory-server request fails, the handler returns an empty-result message so the conversation can continue.
 
@@ -110,10 +110,10 @@ The HTTP endpoint returns structured rows, but the main conversation handler ren
 
 | Consumer | Candidate pool and query | Ranking and fallback |
 |---|---|---|
-| Stage-2 evidence-signal detection in `memory/facts.py` | Confirmed/promoted reflections plus non-protected persona; query texts are newly extracted facts | Shared hard filter, vector coarse rank to three times the budget, then an optional LLM rerank to the 30-entry observation budget. Without vectors, it keeps hard-filtered entries in evidence-score order and does not call the reranker LLM. |
+| Stage-2 evidence-signal detection in `memory/facts/signals.py` | Confirmed/promoted reflections plus non-protected persona; query texts are newly extracted facts | Shared hard filter, vector coarse rank to three times the budget, then an optional rerank to the 30-entry observation budget: one native decision request when the configured `decision` slot offers a native decision endpoint for the memory-recall site (`utils/decision_client/routing.py`), otherwise or on failure a chat rerank on the `recognition` tier. Without vectors, it keeps hard-filtered entries in evidence-score order and does not call the reranker LLM. |
 | Reflection synthesis in `memory/reflection/synthesis.py` | Absorbed facts queried separately by each unabsorbed fact | Per-query cosine top 3, then round-robin union/dedup with a total cap of 20. Without ready, valid embeddings it returns no related-context anchors rather than injecting unrelated high-score facts. |
 
-The distinction matters: persona is excluded only from user-facing hybrid recall, while non-protected persona is deliberately part of Stage-2 maintenance recall.
+The distinction matters: rendered persona is excluded only from user-facing hybrid recall, while non-protected persona is deliberately part of Stage-2 maintenance recall.
 
 The shared embedding service in `memory/embeddings.py` is optional and local, using the CPU ONNX execution provider. Its failure modes differ by caller: user-facing recall becomes BM25-only, Stage-2 maintenance recall falls back to evidence-score order, and reflection-anchor recall becomes an empty related-context block.
 
@@ -179,9 +179,9 @@ The memory-server startup hook scans pending outbox records and spawns replay ta
 - reflection synthesis;
 - persona and reflection refinement;
 - weekly introspection of the private block and of each group or member subject;
-- a behavior review right after each private introspection (one summary-tier call over a sample of recent conversation and the character card, leaving at most five short reminders whose evidence is counted by code, gated by both the powerful-memory and natural-expression switches; group chat is not reviewed);
+- a behavior review right after each private introspection (one `memory`-tier call over a sample of recent conversation and the character card, leaving at most five short reminders whose evidence is counted by code, gated by both the powerful-memory and natural-expression switches; group chat is not reviewed);
 - below-zero evidence tracking and archive sweeps;
-- an about-daily, idle-only recompute of each character's habitual-phrase avoid list (local n-gram mining, then one summary-tier call that judges only candidates without a recent verdict, gated by both the powerful-memory and natural-expression switches);
+- an about-daily, idle-only recompute of each character's habitual-phrase avoid list (local n-gram mining, then one `memory`-tier call that judges only candidates without a recent verdict, gated by both the powerful-memory and natural-expression switches);
 - slow migration of legacy fact/reflection event-time schemas;
 - optional embedding warmup and backfill.
 
@@ -222,9 +222,20 @@ Writes are atomic where a full JSON view is replaced, and per-character locks se
 - A corrupt or unavailable optional archive degrades to the active store. A recall error returns no hits. A failed summary leaves the uncompressed recent history available and is retried or bounded by the hard cap.
 - During storage-location selection, migration, or recovery, the memory server can enter a limited mode and return `409` for memory operations until storage is safe to use.
 
+## 2026-12-03 status
+
+What landed in the last three weeks and how it maps onto this page:
+
+- **Passive per-turn recall.** Before a reply from the text-chat model, the main server asks `POST /internal/memory/{lanlan_name}/turn_context` (`memory/turn_context.py`, added in #3439) for memories related to the user's message, from a pool of what the system prompt does not already hold, with high relevance bars and at most two memory entries per turn. Since #4380 the main server sends `exclude_memory_ids` (at most 64): a passively injected memory stays out for 8 settled text turns of the same session (`TURN_CONTEXT_MEMORY_COOLDOWN_TURNS`), and entries an explicit `recall_memory` call showed to the model stay out while the tool result that showed them is still in the session history. The 64 slots go to the passive cooldown IDs first, then to recalled IDs newest first, so once more IDs are in play the older recalled ones are left out and can be passively injected again. This does not limit explicit `recall_memory` calls.
+- **Worker threads and caches.** Cosine scoring, BM25 and the pool preparation before scoring (dedup, tier tags, scope and hard filters) for `recall_memory` run in worker threads; results are unchanged (#4029, #4043, #4052). The vector and token caches of hybrid recall are capped at 64 MiB each (`HYBRID_RECALL_VEC_CACHE_MAX_BYTES`, `HYBRID_RECALL_TOKEN_CACHE_MAX_BYTES`).
+- **Decision-model rerank.** The internal maintenance reranker tries one native decision request before the chat rerank (#3894, #4186); for Alibaba Bailian the decision endpoint needs a workspace ID, and without one the chat rerank is used (#3904). User-facing `recall_memory` still has no LLM rerank.
+- **Tier names.** The memory model tier is `memory` (was `summary`) and the small tier is `recognition` (was `emotion`), with migration of old config (#3970).
+- **Module layout.** `memory/facts.py` and the main server's memory router became packages (`memory/facts/`, `main_routers/memory_router/`) with no behavior change (#4218).
+- **Memory browser.** Long-term memory editing, snapshots, export, and diagnostics (#3918), described under Review UI below.
+
 ## Review UI and interfaces
 
-Open `http://localhost:48911/memory_browser` to browse and edit **recent conversation memory** and to configure recent-memory review and powerful memory. The current browser API reads and writes `recent.json`; it is not a general editor for `facts.json`, `reflections.json`, or `persona.json`.
+Open `http://localhost:48911/memory_browser` to browse and edit memory and to configure recent-memory review and powerful memory. Since #3918 the page opens on an overview of long-term memory (built by the read-only `memory/analytics/` package) and, besides editing `recent.json`, lets the user edit, archive, or flag persona entries or restore an earlier version of one, edit or archive facts, resolve queued contradictions, review reflections, and browse a star map and the lineage of an entry. It can also take and restore per-character snapshots (at most 10 manual and 3 automatic ones are kept) and export a ZIP; a developer diagnostics switch, off by default, unlocks a manual LLM contradiction check and a lineage graph. Manual long-term edits go through the memory server's managers and locks (`app/memory_server/browser_routes.py`), not by rewriting the JSON files directly.
 
 For the user-facing main-server routes, see the [Memory REST API](/api/rest/memory). For service-to-service details, see the [Memory Server API](/api/memory-server). Internal memory-server paths such as `/cache`, `/process`, `/settle`, `/new_dialog`, and `/query_memory` are implementation interfaces between N.E.K.O. processes, not externally supported public endpoints.
 

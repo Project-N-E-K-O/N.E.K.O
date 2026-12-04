@@ -133,11 +133,8 @@ def test_remaining_schemas_preserve_open_maps_and_zero_sentinels() -> None:
 
 
 def test_remaining_schemas_match_runtime_mode_choices() -> None:
-    from plugin.plugins.proactive_controller import _VALID_MODES
     from plugin.sdk.shared.storage.state import PluginStatePersistence
 
-    proactive = _schema("proactive_controller")["properties"]["proactive_controller"]["properties"]
-    assert proactive["default_mode_on_first_run"]["enum"] == list(_VALID_MODES)
     mcp = _schema("mcp_adapter")["properties"]
     assert "adapter" not in mcp
     assert set(mcp["plugin_state"]["properties"]["backend"]["enum"]) == PluginStatePersistence.VALID_BACKENDS

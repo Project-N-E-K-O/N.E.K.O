@@ -109,13 +109,16 @@ nekopower/usage_limit.json
 nekopower/landing.json
 nekopower/storage.json
 nekopower/browser.json
+nekopower/colony_layout.json
 nekopower/task_agent_space
 plugins
 plugin_shared
 plugins.lock.json
+Pictures
 live2d
 vrm
 mmd
+model_workshop
 pngtuber
 emote_templates
 avatar_tools
@@ -124,6 +127,9 @@ workshop
 theater
 jukebox
 watch_together
+theme_studio
+self_settings_ledger.db
+self_settings_ledger.db-wal
 character_cards
 card_faces
 runtimes

@@ -44,15 +44,15 @@ jobs:
             marker: frontend_contract
             pytest_args: "-n 0"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -117,15 +117,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -144,7 +144,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # No filter: blob:none here. A partial clone lazily fetches any
           # missing commit too, so the audit would also reach revisions the
@@ -152,12 +152,12 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -208,9 +208,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -223,6 +223,9 @@ jobs:
           node --test tests/frontend/audio_message_visit.test.cjs
           node --test tests/frontend/mic_recovery_route.test.cjs
           node --test tests/frontend/voice_preparing_toast.test.cjs
+          node --test tests/frontend/pngtuber_tracked_animation.test.cjs
+          node --test tests/frontend/pngtuber_downloads.test.cjs
+          node --test tests/frontend/pngtuber_preview_type_switch_race.test.cjs
           node --test tests/frontend/feedback_devices.test.cjs tests/frontend/feedback_information.test.cjs
           node --test tests/frontend/remote_voice_manager.test.cjs tests/frontend/voice_manager_review.test.cjs tests/frontend/api_key_secret_masking.test.cjs tests/frontend/remote_voice_page_diagnostics.test.cjs
           node --test tests/frontend/voice_preview.test.cjs
@@ -249,6 +252,7 @@ jobs:
           tests/frontend/cat_happy_independent_action.test.cjs
           tests/frontend/cat_drag_interruption_semantics.test.cjs
           tests/frontend/cat_playground_drag_semantics.test.cjs
+          tests/frontend/cat_playground_drag_collision.test.cjs
           tests/frontend/cat_playground_legacy_consumers.test.cjs
           tests/frontend/cat_playground_basic_interactions.test.cjs
           tests/frontend/cat_playground_stationary_actions.test.cjs
@@ -266,13 +270,15 @@ jobs:
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -286,7 +292,15 @@ jobs:
           assert len(pinned) == len(names), 'Browser test dependencies must be locked'
           subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
           PY
-          python -m playwright install --with-deps chromium
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
 
       - name: Run shared cat interactions on the actual page
         run: >-
@@ -302,20 +316,29 @@ jobs:
   social-hub-presence-browser:
     name: social hub presence (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
-      - name: Install Playwright and Chromium
-        run: |
-          python -m pip install playwright==1.63.0
-          python -m playwright install --with-deps chromium
+      - name: Install Playwright
+        run: python -m pip install playwright==1.63.0
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
 
       - name: Run social hub presence menu browser regressions
         run: python tests/frontend/test_social_hub_presence_browser.py -v
@@ -323,21 +346,31 @@ jobs:
   remote-voice-chromium:
     name: remote voice manager (Chromium actual page)
     runs-on: ubuntu-latest
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
-      - name: Install Playwright and its Chromium
+      - name: Install Playwright
         # 版本跟着 package-lock 里的 @playwright/test 走，不写死：npm ci 与
         # npx --no-install 读的是同一份 node_modules，不会对不上。
         working-directory: frontend/plugin-manager
-        run: |
-          npm ci --no-audit --no-fund
-          npx --no-install playwright install --with-deps chromium
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: npx --no-install playwright
+          working-directory: frontend/plugin-manager
 
       - name: Run actual remote voice manager page
         env:
@@ -359,7 +392,7 @@ jobs:
 
       - name: Retain remote voice Chromium diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: remote-voice-chromium-${{ github.run_attempt }}
           path: |
@@ -371,18 +404,27 @@ jobs:
   voice-enrollment-browser:
     name: voice enrollment duration (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
-      - name: Install fixed Playwright test runtime and Chromium
-        run: |
-          npm install --prefix "$RUNNER_TEMP/voice-enrollment-browser" --no-audit --no-fund --save-exact playwright@1.62.1
-          "$RUNNER_TEMP/voice-enrollment-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Install fixed Playwright test runtime
+        run: npm install --prefix "$RUNNER_TEMP/voice-enrollment-browser" --no-audit --no-fund --save-exact playwright@1.62.1
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: ${{ runner.temp }}/voice-enrollment-browser/node_modules/.bin/playwright
 
       - name: Run actual enrollment page and AudioWorklet with fixed quiet speech
         env:
@@ -396,9 +438,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -445,13 +487,23 @@ jobs:
           node tests/frontend/remote_voice_electron_runner.cjs tests/frontend/voice_recovery_electron.cjs
           if ($LASTEXITCODE -ne 0) { throw "Voice recovery Electron test failed ($LASTEXITCODE)." }
 
+      - name: Run PNGTuber state handoffs with real Electron decoding
+        shell: pwsh
+        env:
+          NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/pngtuber-state-electron
+          NEKO_TEST_ELECTRON_MODULE: ${{ runner.temp }}/voice-readiness-electron/node_modules/electron
+        run: |
+          node tests/frontend/remote_voice_electron_runner.cjs tests/frontend/pngtuber_state_electron.cjs
+          if ($LASTEXITCODE -ne 0) { throw "PNGTuber state handoff Electron test failed ($LASTEXITCODE)." }
+
       - name: Retain remote voice Electron diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: remote-voice-electron-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/remote-voice-electron
             ${{ runner.temp }}/voice-preview-electron
             ${{ runner.temp }}/voice-recovery-electron
+            ${{ runner.temp }}/pngtuber-state-electron
           if-no-files-found: warn

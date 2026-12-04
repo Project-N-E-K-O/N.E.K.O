@@ -6,7 +6,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from plugin.neko_plugin_cli.core.project import PLUGIN_ID_PATTERN
 from plugin.server.application import plugin_projects as service
@@ -27,10 +27,15 @@ from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.application.plugins.operation_lock import PluginOperationBusy, bounded_operation_wait
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.auth import require_admin
-from plugin.server.infrastructure.mutation_auth import PluginMutationGuardedRoute
+from plugin.server.infrastructure.mutation_auth import (
+    PluginMutationGuardedRoute,
+    PluginTokenMutationGuardedRoute,
+)
 
 router = APIRouter(prefix="/plugin-projects", dependencies=[require_admin])
 mutation_router = APIRouter(route_class=PluginMutationGuardedRoute)
+# Routes that set the development state: every caller must send the token.
+token_router = APIRouter(route_class=PluginTokenMutationGuardedRoute)
 
 
 class ProjectIdentityRequest(BaseModel):
@@ -51,12 +56,51 @@ class ProjectIdentityRequest(BaseModel):
         )
 
 
-class ProjectRequest(ProjectIdentityRequest):
+class FamiliarSettingsRequest(BaseModel):
+    """Workbench settings a project starts with; the familiar space sets them.
+
+    ``in_development`` left out means on for a project with a familiar
+    project and off for one without.
+    """
+
+    # Validated by the service (INVALID_FAMILIAR_PROJECT): set together or not at all.
+    familiar_project: str | None = None
+    familiar_workdir: str | None = None
+    in_development: StrictBool | None = None
+
+
+class ProjectRequest(ProjectIdentityRequest, FamiliarSettingsRequest):
     parent_dir: str = Field(min_length=1, max_length=4096)
 
 
-class RegisterRequest(BaseModel):
+class RegisterRequest(FamiliarSettingsRequest):
     source_dir: str = Field(min_length=1, max_length=4096)
+
+
+class DevelopmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    in_development: StrictBool
+
+
+class FamiliarProjectRequest(BaseModel):
+    """Name and directory of the familiar project, both or neither; ``null`` clears it."""
+
+    model_config = ConfigDict(extra="forbid")
+    # Both default to null so a one-sided body reaches the service (400); an
+    # empty body is refused here, it must not clear the setting by accident.
+    familiar_project: str | None = None
+    familiar_workdir: str | None = None
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> "FamiliarProjectRequest":
+        if not self.model_fields_set:
+            raise ValueError("familiar_project and familiar_workdir are required")
+        # Clearing takes both nulls: a lone null must not clear the other field.
+        if self.familiar_project is None and self.familiar_workdir is None and len(
+            self.model_fields_set
+        ) < 2:
+            raise ValueError("clearing needs familiar_project and familiar_workdir both null")
+        return self
 
 
 class ProjectMetadataRequest(BaseModel):
@@ -138,21 +182,49 @@ async def preview_project(body: ProjectRequest):
     )
 
 
-@mutation_router.post("/create", status_code=201, response_model=CreatedProject)
+@token_router.post("/create", status_code=201, response_model=CreatedProject)
 async def create_plugin_project(body: ProjectRequest):
     return await _call(
-        service.create_and_register_project(body.parent_dir, body.identity())
+        service.create_and_register_project(
+            body.parent_dir,
+            body.identity(),
+            familiar_project=body.familiar_project,
+            familiar_workdir=body.familiar_workdir,
+            in_development=body.in_development,
+        )
     )
 
 
-@mutation_router.post("/register", status_code=201, response_model=AuthoringProject)
+@token_router.post("/register", status_code=201, response_model=AuthoringProject)
 async def register_plugin_project(body: RegisterRequest):
-    return await _call(service.register_project(body.source_dir))
+    return await _call(
+        service.register_project(
+            body.source_dir,
+            familiar_project=body.familiar_project,
+            familiar_workdir=body.familiar_workdir,
+            in_development=body.in_development,
+        )
+    )
 
 
 @mutation_router.put("/{project_id}/metadata", response_model=AuthoringProject)
 async def update_project_metadata(project_id: str, body: ProjectMetadataRequest):
     return await _call(service.update_project_metadata(project_id, ProjectMetadata(**body.model_dump())))
+
+
+@token_router.put("/{project_id}/in-development", response_model=AuthoringProject)
+async def set_project_development(project_id: str, body: DevelopmentRequest):
+    # A running plugin is reloaded once so the change applies at once.
+    return await _call(service.set_project_development(project_id, body.in_development))
+
+
+@mutation_router.put("/{project_id}/familiar-project", response_model=AuthoringProject)
+async def set_project_familiar_project(project_id: str, body: FamiliarProjectRequest):
+    return await _call(
+        service.set_project_familiar_project(
+            project_id, body.familiar_project, body.familiar_workdir
+        )
+    )
 
 
 @mutation_router.post("/pick-directory", response_model=PickDirectoryResponse)
@@ -236,10 +308,51 @@ async def cancel_plugin_project_publish_task(project_id: str, task_id: str):
     return await _call(publish_tasks.cancel_publish(project_id, task_id))
 
 
-@mutation_router.delete("/{project_id}", response_model=OkResponse)
+class RemoveResponse(OkResponse):
+    """What came of removing a project; for one a familiar project owns, what became of that project."""
+
+    familiar_project: str | None = None
+    # Archived when the last plugin bound to it is removed; else why not (``project_busy``, ...).
+    familiar_project_archived: bool = False
+    familiar_project_kept: str | None = None
+
+
+def _familiar_owner(record: object) -> str | None:
+    owner = getattr(record, "familiar_project", None)
+    return owner.strip() if isinstance(owner, str) and owner.strip() else None
+
+
+def _same_familiar(one: str, other: str) -> bool:
+    # Compared as the task agent space compares project names: case folded, white space removed.
+    return "".join(one.split()).casefold() == "".join(other.split()).casefold()
+
+
+@mutation_router.delete("/{project_id}", response_model=RemoveResponse)
 async def remove_plugin_project(project_id: str):
+    # The familiar project it belongs to is archived with its last plugin (its experience is
+    # kept; a commission that names it brings it back), through the console's own route.
+    from plugin.server.infrastructure import authoring_project_store as store
+
+    # Read as every other route here reads (``_call``): a store that cannot be read answers with its code.
+    removed = next((item for item in await _call(asyncio.to_thread(store.list_records)) if item.project_id == project_id), None)
+    owner = _familiar_owner(removed)
     await _call(service.remove_project(project_id))
-    return OkResponse()
+    if owner is None:
+        return RemoveResponse()
+    # What is left once it is gone, read again: another removal may have come in meanwhile.
+    try:
+        left = await _call(asyncio.to_thread(store.list_records))
+    except HTTPException:
+        # Removed all the same: what is left cannot be told now, so the project is left as it is.
+        return RemoveResponse(familiar_project=owner, familiar_project_kept="store_unreadable")
+    if any((other := _familiar_owner(item)) is not None and _same_familiar(other, owner) for item in left):
+        return RemoveResponse(familiar_project=owner, familiar_project_kept="other_plugins")
+    from plugin.server.routes.console_proxy import archive_familiar_project
+
+    archived, why = await archive_familiar_project(owner)
+    return RemoveResponse(
+        familiar_project=owner, familiar_project_archived=archived, familiar_project_kept=None if archived else why
+    )
 
 
 @router.get("/{project_id}/python-packages")
@@ -269,4 +382,5 @@ async def cancel_project_python_package_task(project_id: str, task_id: str):
     return await _call(python_packages.cancel_task(project_id, task_id))
 
 
+router.include_router(token_router)
 router.include_router(mutation_router)

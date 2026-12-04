@@ -417,7 +417,7 @@ html #chat-container {
 [data-theme="dark"] .modal-overlay,
 [data-theme="dark"] .dialog-overlay,
 [data-theme="dark"] .neko-dialog-overlay {
-  background: rgba(0, 0, 0, 0.65);
+  background: var(--nts-overlay-bg, rgba(0, 0, 0, 0.65));
 }
 
 [data-theme="dark"] .modal-dialog,
@@ -425,8 +425,8 @@ html #chat-container {
 [data-theme="dark"] .dialog-content,
 [data-theme="dark"] .neko-dialog-content,
 [data-theme="dark"] .neko-dialog {
-  background: #2d2d2d;
-  color: #e0e0e0;
+  background: var(--nts-modal-bg, #2d2d2d);
+  color: var(--nts-modal-text, #e0e0e0);
   border-color: rgba(255, 255, 255, 0.1);
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
 }
@@ -439,12 +439,12 @@ html #chat-container {
 [data-theme="dark"] .modal-title,
 [data-theme="dark"] .dialog-title,
 [data-theme="dark"] .neko-dialog-title {
-  color: #ffffff;
+  color: var(--nts-modal-text, #ffffff);
 }
 
 [data-theme="dark"] .modal-body,
 [data-theme="dark"] .dialog-body {
-  color: #e0e0e0;
+  color: var(--nts-modal-text, #e0e0e0);
 }
 
 [data-theme="dark"] .modal-input,
@@ -681,7 +681,7 @@ html #chat-container {
 
 /* ===== 暗色模式：选中文本 ===== */
 [data-theme="dark"] ::selection {
-  background: rgba(74, 163, 223, 0.4);
+  background: var(--nts-highlight, rgba(74, 163, 223, 0.4));
   color: #fff;
 }
 
@@ -1987,6 +1987,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 /* 图片背景按钮无法直接随主题换色，暗色下用伪元素加一层低透明遮罩。 */
 [data-theme="dark"] #backToMainBtn,
 [data-theme="dark"] #upload-btn,
+[data-theme="dark"] #model-workshop-btn,
 [data-theme="dark"] #model-type-select-btn,
 [data-theme="dark"] #model-select-btn,
 [data-theme="dark"] #live2d-model-select-btn,
@@ -2010,6 +2011,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 [data-theme="dark"] #backToMainBtn::before,
 [data-theme="dark"] #upload-btn::before,
+[data-theme="dark"] #model-workshop-btn::before,
 [data-theme="dark"] #model-type-select-btn::before,
 [data-theme="dark"] #model-select-btn::before,
 [data-theme="dark"] #live2d-model-select-btn::before,
@@ -2043,6 +2045,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 [data-theme="dark"] #backToMainBtn:hover:not(:disabled)::before,
 [data-theme="dark"] #upload-btn:hover:not(:disabled)::before,
+[data-theme="dark"] #model-workshop-btn:hover:not(:disabled)::before,
 [data-theme="dark"] #model-type-select-btn:hover:not(:disabled)::before,
 [data-theme="dark"] #model-select-btn:hover:not(:disabled)::before,
 [data-theme="dark"] #live2d-model-select-btn:hover:not(:disabled)::before,
@@ -2067,6 +2070,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 /* 纯图片小按钮不套矩形遮罩，避免盖住透明 PNG 外沿。 */
 [data-theme="dark"] #delete-model-btn img,
+[data-theme="dark"] #pngtuber-resource-action img,
 [data-theme="dark"] #delete-mmd-model-btn img,
 [data-theme="dark"] #delete-mmd-animation-btn img,
 [data-theme="dark"] #play-motion-btn img,

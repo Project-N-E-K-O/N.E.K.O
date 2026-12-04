@@ -386,6 +386,16 @@ const messages = {
   submissionRevisionFailed: 'Could not send the new revision.',
   submissionRevisionStale: 'The submission changed on the Market and was reloaded. Check it, then send the revision again.',
   submissionWorkspaceLoadFailed: 'Could not read the Market review feedback.',
+  familiarAuthored: 'Written by a familiar',
+  familiarAuthoredTitle: 'Open the familiar project "{project}"',
+  familiarProject: 'Familiar project',
+  inDevelopment: 'In development',
+  inDevelopmentHint: 'While on, tasks given in the chat do not pick this plugin on their own, the main dialogue does not register its tools and source changes do not reload it; familiars can still call it.',
+  inDevelopmentReloaded: 'Switched; the plugin was reloaded.',
+  inDevelopmentReloadFailed: 'Switched, but the plugin could not be reloaded and is now stopped.',
+  bindingInvalid: 'Binding invalid',
+  bindingInvalidHint: 'The project folder cannot be confirmed to meet the binding of the familiar project "{project}": it must be that project\'s folder or directly inside it. The workbench does not change or remove it on its own.',
+  invalidFamiliarProject: 'The familiar project name or folder cannot be used.',
 }
 
 export type AuthoringMessageKey = keyof typeof messages

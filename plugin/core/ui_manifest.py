@@ -4,18 +4,20 @@ import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 from plugin._types.models import PluginUiSurface, PluginUiWarning
 from plugin.utils import parse_bool_config
 
 SURFACE_KINDS = {"panel", "guide", "docs"}
-SURFACE_MODES = {"static", "hosted-tsx", "markdown", "auto"}
+SURFACE_MODES = {"static", "hosted-tsx", "markdown", "service", "auto"}
 OPEN_IN_VALUES = {"iframe", "new_tab", "same_tab"}
 PERMISSIONS = {
     "state:read",
     "config:read",
     "config:write",
     "action:call",
+    "file:download",
     "document:parse",
     "logs:read",
     "runs:read",
@@ -155,12 +157,33 @@ def normalize_manifest_surface(
         add_warning(
             "mode",
             "unsupported_mode",
-            f"Unsupported mode '{mode}'. Use static, hosted-tsx, markdown, or auto; using static.",
+            f"Unsupported mode '{mode}'. Use static, hosted-tsx, markdown, service, or auto; using static.",
         )
         mode = "static"
     mode = mode.strip().lower()
 
-    if mode != "auto" and (not isinstance(entry, str) or not entry.strip()):
+    if mode == "service":
+        if kind != "panel":
+            return None, [{
+                "path": path,
+                "code": "service_mode_panel_only",
+                "message": f"Surface '{surface_id}' uses mode='service', which is supported for panels only.",
+            }]
+        if entry is not None and not isinstance(entry, str):
+            return None, [{
+                "path": f"{path}.entry",
+                "code": "invalid_service_entry",
+                "message": f"Surface '{surface_id}' entry must be a relative route path when mode is service.",
+            }]
+        normalized_service_entry = normalize_service_entry_path(entry)
+        if normalized_service_entry is None:
+            return None, [{
+                "path": f"{path}.entry",
+                "code": "invalid_service_entry",
+                "message": f"Surface '{surface_id}' has invalid service path '{entry}'.",
+            }]
+        entry = normalized_service_entry
+    elif mode != "auto" and (not isinstance(entry, str) or not entry.strip()):
         return None, [{
             "path": f"{path}.entry",
             "code": "missing_entry",
@@ -173,7 +196,7 @@ def normalize_manifest_surface(
     else:
         if open_in is not None:
             add_warning("open_in", "invalid_open_in", "open_in must be iframe, new_tab, or same_tab; using default.")
-        open_in_value = "iframe" if mode == "static" else None
+        open_in_value = "iframe" if mode in {"static", "service"} else None
 
     permissions = raw_surface.get("permissions")
     if isinstance(permissions, list):
@@ -320,6 +343,8 @@ def resolve_localized_surface_entry_path(
 
 
 def static_surface_url(plugin_id: str, mode: str, entry: str) -> str | None:
+    if mode == "service":
+        return service_surface_url(plugin_id, entry)
     if mode != "static":
         return None
     normalized_entry = entry.strip().replace("\\", "/").lstrip("/")
@@ -329,6 +354,56 @@ def static_surface_url(plugin_id: str, mode: str, entry: str) -> str | None:
         rel = normalized_entry.removeprefix("static/")
         return f"/plugin/{plugin_id}/ui/{rel}"
     return None
+
+
+def normalize_service_entry_path(entry: object = None) -> str | None:
+    """Normalize a ``mode = "service"`` entry route path (default ``"/"``)."""
+    if entry is None:
+        return "/"
+    if not isinstance(entry, str):
+        return None
+    text = entry.strip()
+    if not text or text == "/":
+        return "/"
+    if "://" in text or "\\" in text or "?" in text or "#" in text:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return None
+    trailing = "/" if text.endswith("/") else ""
+    body = text.removeprefix("/")
+    if trailing:
+        body = body[:-1]
+    if not body:
+        return None if text.startswith("//") else "/"
+    segments = body.split("/")
+    for seg in segments:
+        decoded = unquote(seg)
+        if (
+            seg in ("", ".", "..")
+            or decoded in ("", ".", "..")
+            or "/" in decoded
+            or "\\" in decoded
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded)
+        ):
+            return None
+    return "/" + "/".join(segments) + trailing
+
+
+def service_surface_url(plugin_id: str, entry: object = None) -> str | None:
+    """Build the host reverse-proxy URL for a ``mode = "service"`` surface."""
+    normalized = normalize_service_entry_path(entry)
+    if normalized is None:
+        return None
+    base = f"/plugin/{quote(plugin_id, safe='')}/service"
+    if normalized == "/":
+        return f"{base}/"
+    trailing = "/" if normalized.endswith("/") else ""
+    encoded_segments = "/".join(
+        quote(unquote(seg), safe="-._~!$&'()*+,;=:@")
+        for seg in normalized.strip("/").split("/")
+        if seg
+    )
+    return f"{base}/{encoded_segments}{trailing}" if encoded_segments else f"{base}/"
 
 
 def _sanitize_json_key(key: Any) -> str:

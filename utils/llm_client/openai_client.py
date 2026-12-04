@@ -22,7 +22,11 @@ from typing import TYPE_CHECKING, Any, AsyncIterator
 if TYPE_CHECKING:
     pass
 
-from .cache_control import _inject_cache_control
+from .cache_control import (
+    _extract_cache_hints,
+    _inject_cache_control,
+    _split_system_prefix_blocks,
+)
 from .lifecycle import (
     _active_character, _dialog_slop_lang, _close_async_openai_client_from_sync_best_effort,
     _close_chat_openai_clients_best_effort, _get_default_ssl_context,
@@ -72,6 +76,18 @@ def first_token_top_logprobs(raw_response: Any) -> list[tuple[str, float]]:
     return per_token[0] if per_token else []
 
 
+def _dump_usage(usage: Any) -> dict:
+    """Convert an OpenAI SDK usage object into a plain dict, preserving ``model_extra``."""
+    if usage is None:
+        return {}
+    result = _plain_dict(usage) or {}
+    extra = getattr(usage, "model_extra", None)
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            result.setdefault(k, v)
+    return result
+
+
 def _plain_dict(value: Any) -> dict | None:
     """Best-effort "SDK object → plain JSON-ish dict" for passthrough fields.
 
@@ -111,6 +127,16 @@ def _merge_extra_content(old: dict | None, new: dict) -> dict:
     return merged
 
 
+def _empty_sync_api_key() -> str:
+    """Return an empty API key so openai >= 2.54 allows keyless local endpoints."""
+    return ""
+
+
+async def _empty_async_api_key() -> str:
+    """Return an empty API key so openai >= 2.54 allows keyless local endpoints."""
+    return ""
+
+
 class ChatOpenAI:
     """OpenAI-compatible chat client with streaming, invoke, and resource management."""
 
@@ -132,6 +158,7 @@ class ChatOpenAI:
         request_timeout: float | Any | None = None,
         default_headers: dict | None = None,
         enable_cache_control: bool = False,
+        cache_conversation: bool = False,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
         keepalive_expiry: float | None = None,
@@ -153,12 +180,13 @@ class ChatOpenAI:
         self.extra_body: dict = extra_body or {}
         self.max_completion_tokens = max_completion_tokens
         self.max_tokens = max_tokens
-        # When True, _params() stamps a body-level Anthropic-style
-        # cache_control marker onto the cache breakpoint message. Set by
-        # create_chat_llm via config.providers.get_cache_kwargs for providers
-        # with requires_body_flag (Anthropic direct / Anthropic-compat). Header
-        # cache providers (DashScope) leave this False — their header does the job.
+        # When True, _params() stamps body-level cache_control markers onto the
+        # leading system prefix (and, when cache_conversation=True, the last
+        # non-ephemeral user message). Activated by create_chat_llm for
+        # providers with requires_body_flag=True when a caller opts in via
+        # explicit_cache / cache_conversation.
         self.enable_cache_control = enable_cache_control
+        self.cache_conversation = cache_conversation
 
         if model_kwargs and "extra_body" in model_kwargs:
             self.extra_body = {**self.extra_body, **model_kwargs["extra_body"]}
@@ -191,7 +219,13 @@ class ChatOpenAI:
         # avoiding custom endpoints' Cloudflare "Manage AI bots" blocking.
         from utils.http_client import ensure_user_agent
         client_kw["default_headers"] = ensure_user_agent(default_headers)
-        from openai import AsyncOpenAI, DefaultAsyncHttpxClient, DefaultHttpxClient, OpenAI
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient, DefaultHttpxClient, Omit, OpenAI
+
+        has_default_auth = any(
+            str(k).lower() == "authorization" and not isinstance(v, Omit)
+            for k, v in client_kw["default_headers"].items()
+        )
+        self._omit_authorization = _api_key == "" and not has_default_auth
 
         ssl_context = _get_default_ssl_context()
         http_kw: dict[str, Any] = {"verify": ssl_context}
@@ -266,10 +300,24 @@ class ChatOpenAI:
             if keepalive_expiry is not None:
                 sync_http = install_stale_connection_retry(sync_http, label="LLM HTTP")
 
-            client_kw["http_client"] = async_http
-            created_aclient = AsyncOpenAI(**client_kw)
-            client_kw["http_client"] = sync_http
-            created_client = OpenAI(**client_kw)
+            # openai >= 2.54 rejects a literal empty string api_key with
+            # OpenAIError unless credentials come from a provider callable.
+            # Using a callable that returns "" keeps auth_headers empty (no
+            # Bearer header for keyless local endpoints) and ignores
+            # OPENAI_API_KEY across openai 2.x while keeping the string key
+            # above for HTTP pool keying.
+            async_client_kw = {
+                **client_kw,
+                "api_key": _empty_async_api_key if _api_key == "" else _api_key,
+                "http_client": async_http,
+            }
+            created_aclient = AsyncOpenAI(**async_client_kw)
+            sync_client_kw = {
+                **client_kw,
+                "api_key": _empty_sync_api_key if _api_key == "" else _api_key,
+                "http_client": sync_http,
+            }
+            created_client = OpenAI(**sync_client_kw)
         except BaseException:
             if release_borrowed is not None:
                 release_borrowed()
@@ -313,17 +361,51 @@ class ChatOpenAI:
             self._resolved_token_limit_field = field
         return field
 
+    def _apply_keyless_extra_headers(self, extra_headers: Any) -> Any:
+        """Add request-level Authorization omission for explicit empty api_key.
+
+        openai >= 2.54 validates in ``_validate_headers()`` that every request
+        either carries an ``Authorization`` header or explicitly omits it in
+        per-request ``custom_headers`` (``extra_headers``).
+        """
+        if not getattr(self, "_omit_authorization", False):
+            return extra_headers
+        if isinstance(extra_headers, dict) or hasattr(extra_headers, "items"):
+            if any(str(k).lower() == "authorization" for k in extra_headers):
+                return extra_headers
+            merged = dict(extra_headers)
+        else:
+            merged = {}
+        from openai import Omit
+
+        merged["Authorization"] = Omit()
+        return merged
+
     def _params(self, messages: Any, *, stream: bool = False, **overrides: Any) -> dict:
         """Build the request body. ``overrides`` lets per-call invokers
         substitute ``max_completion_tokens`` / ``max_tokens`` / ``extra_body``
         (and any other SDK-accepted kwarg) without mutating the instance —
         critical when a single ChatOpenAI is shared across concurrent code
         paths (e.g. background ping vs. main task in computer_use)."""
+        raw_messages = (
+            messages if isinstance(messages, (list, tuple, str))
+            else list(messages)
+        )
+        prefix_splits: dict[int, int] = {}
+        ephemeral_indices: set[int] = set()
+        if getattr(self, "enable_cache_control", False):
+            prefix_splits, ephemeral_indices = _extract_cache_hints(raw_messages)
+
         p: dict[str, Any] = {
             "model": self.model,
-            "messages": _normalize_messages(messages),
+            "messages": _normalize_messages(raw_messages),
             "stream": stream,
         }
+        split_system_indices: set[int] = set()
+        if prefix_splits:
+            p["messages"], split_system_indices, ephemeral_indices = _split_system_prefix_blocks(
+                p["messages"], prefix_splits, ephemeral_indices
+            )
         # Provider-aware routing of token-limit field:
         #   Anthropic SDK / Anthropic-compat endpoints → max_tokens
         #   OpenAI-compat endpoints → whatever config.providers registers for the
@@ -381,6 +463,8 @@ class ChatOpenAI:
         # Anything else the caller passed (e.g. logit_bias) goes
         # straight through to the SDK call.
         p.update(overrides)
+        if getattr(self, "_omit_authorization", False):
+            p["extra_headers"] = self._apply_keyless_extra_headers(p.get("extra_headers"))
 
         # Resolve {MASTER_NAME}/{LANLAN_NAME} placeholders that arrived
         # from plugin-supplied prompt fragments (cue text / nudge prompt /
@@ -410,18 +494,19 @@ class ChatOpenAI:
                 # Prompt-only rewriting is best effort and must not break an LLM call.
                 pass
 
-        # Body-level cache flag: stamp an Anthropic-style cache_control marker
-        # onto the cache breakpoint. Gated on the provider opting in via
-        # requires_body_flag (no live provider does today, so this is a no-op
-        # for current traffic) — header-cache providers leave this False. Runs
-        # after character substitution so the marked text is already resolved,
-        # and before the leak check (which transparently scans list-of-parts
-        # content) so a promoted string still gets audited for placeholder leaks.
-        if self.enable_cache_control:
+        # Body-level cache flag: stamp cache_control breakpoints onto the
+        # leading system prefix (and optionally the latest non-ephemeral user
+        # turn). Runs after placeholder substitution so marked text is already
+        # resolved (while prefix_splits was computed before substitution so raw
+        # string offsets stay exact), and before the leak check (which scans
+        # list-of-parts content).
+        if getattr(self, "enable_cache_control", False):
             p["messages"] = _inject_cache_control(
                 p["messages"],
-                rolling_tail=True,
+                cache_conversation=bool(getattr(self, "cache_conversation", False)),
                 skip_cache_write=skip_cache_write,
+                split_system_indices=split_system_indices,
+                ephemeral_indices=ephemeral_indices,
             )
 
         # Catch prompt-template leaks: literal {placeholder} that should have
@@ -485,7 +570,7 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
-        usage_dict = resp.usage.model_dump() if resp.usage else {}
+        usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
@@ -500,7 +585,7 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
-        usage_dict = resp.usage.model_dump() if resp.usage else {}
+        usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
@@ -603,7 +688,7 @@ class ChatOpenAI:
                     )
                 # Terminal chunk with usage info (stream_options={"include_usage": True})
                 if chunk.usage is not None:
-                    usage_dict = chunk.usage.model_dump()
+                    usage_dict = _dump_usage(chunk.usage)
                     yield LLMStreamChunk(
                         content="",
                         usage_metadata=usage_dict,
@@ -687,7 +772,9 @@ class ChatOpenAI:
         """
         self._ensure_not_closed()
         models: list[dict[str, str]] = []
-        async for item in self._aclient.models.list():
+        extra_headers = self._apply_keyless_extra_headers(None)
+        list_kwargs = {"extra_headers": extra_headers} if extra_headers else {}
+        async for item in self._aclient.models.list(**list_kwargs):
             extra = getattr(item, "model_extra", None) or {}
             models.append({
                 "id": str(getattr(item, "id", "") or ""),

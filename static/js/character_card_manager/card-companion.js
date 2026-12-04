@@ -968,11 +968,20 @@ async function _companionRunChat(state) {
         if (state.closed) return;
         typing.remove();
         const reply = (resp.reply || '').trim();
+        const actions = Array.isArray(resp.actions) ? resp.actions : [];
         if (reply) {
             _companionAppendAssistant(state, reply);
             state.chatHistory.push({ role: 'assistant', content: reply });
+        } else if (resp.warning === 'llm_empty_reply' || !actions.length) {
+            // 后端未返回台词与动作时由前端按当前语言展示占位提示，不压入 chatHistory。
+            _companionAppendAssistant(
+                state,
+                _cardAssistT(
+                    'character.aiCompanionEmptyReply',
+                    "(Hmm... I'm not sure how to reply — could you say that again?)"
+                )
+            );
         }
-        const actions = Array.isArray(resp.actions) ? resp.actions : [];
         const summary = _companionApplyActions(state, actions);
         if (summary) {
             _companionAppendSystem(state, summary);
@@ -1507,6 +1516,8 @@ function _companionAppendError(state, err) {
     if (err && err.code === 'assist_api_not_configured') {
         msg = _cardAssistT('character.aiAssistApiMissing',
             '通用模型供应商尚未配置。请在「API Key 设置」里完成配置后再试。');
+    } else if (err && err.code === 'AGENT_QUOTA_EXCEEDED' && typeof window.translateStatusMessage === 'function') {
+        msg = window.translateStatusMessage({ code: err.code }) || msg;
     }
     const bubble = document.createElement('div');
     bubble.className = 'card-companion-bubble-system card-companion-error';

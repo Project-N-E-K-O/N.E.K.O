@@ -129,8 +129,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # ``services/theater_workshop`` is the source-only author host, separate from
 # the theater runtime and not shipped in the desktop bundle. ``launcher_core``
 # is launcher.py's bootstrap and imports app directly. ``nekopower`` is the
-# base that runs task agents (it took over from the former ``brain`` package)
-# and sits at the top of the stack.
+# base that runs task agents and sits at the top of the stack.
 
 LAYERS: List[Tuple[int, Set[str]]] = [
     (0, {"config", "steamworks"}),

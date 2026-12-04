@@ -29,6 +29,10 @@ const labels = {
     title: 'Read environment variables',
     description: "May read this computer's environment variables, which can contain API keys.",
   },
+  plugin_sdk_messenger_channel_bridge: {
+    title: 'Bridge external messaging channels',
+    description: 'May forward messages between external chat platforms and the messenger runtime.',
+  },
 } satisfies Record<string, Label>
 
 export type PermissionLabels = Record<keyof typeof labels, Label>

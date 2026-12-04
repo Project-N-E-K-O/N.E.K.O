@@ -32,10 +32,12 @@ from nekopower.host.ledger import CARD_AUTHORS, PRESET_OF_KIND, Ledger
 from nekopower.host.templates import builtin_templates
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status
+from tests.unit.nekopower.test_host_task_agents import Parent
 
 # What every session but the leader of a project is opened without: the tool that hands a commission over.
 NOT_A_LEADER = ["hand_over", "start_team"]
-CHILD_WITHHELD = ["ask_session", "hand_over", "message_session", "schedule_wake", "start_team", "subagent"]
+# (``staff``: the group of ``more_tools`` that changes who works on a project. It keeps the rest of that tool.)
+CHILD_WITHHELD = ["ask_session", "cron", "hand_over", "message_session", "plugins", "schedule_wake", "staff", "start_team", "subagent"]
 # The tool that runs commands, as the runtime offers it here.
 SHELL = "pwsh" if sys.platform == "win32" else "bash"
 
@@ -92,13 +94,12 @@ def _template(directory: Path, name: str, more: str = "", body: str = "", descri
 
 
 class _Team:
-    """A lead that starts one task agent with what it is given, waits for it and reports."""
+    """A lead that starts one task agent with what it is given, ends its turn until that one handed back, and reports."""
 
     def __init__(self, start: dict[str, Any], child: list[list[Any]] | None = None) -> None:
-        self.lead = ScriptedLLM(
+        self.lead = Parent(
             [
                 [call("subagent", {"description": "look at the tests", "prompt": "Look at the tests.", **start}), finish("tool_calls")],
-                [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
                 _report("ready", "looked at"),
             ]
         )
@@ -326,7 +327,7 @@ async def test_a_scout_cannot_write_run_commands_or_call_capabilities(hosts, tmp
     session = await host.ledger.get_session(sub.session_id)
     assert (session.kind, session.preset, session.parent_id) == ("child", "scout", receipt.commission_id)
     assert sorted(team.child_spec.disabled_tools) == sorted(
-        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "capability_call", "note_lesson"}
+        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "plugin_create"}
     )
     # Its token for the gateway finds capabilities and calls none; its lead's calls.
     assert (sub.id, True) in issued and (receipt.commission_id, False) in issued
@@ -362,7 +363,7 @@ async def test_an_inspector_runs_commands_writes_no_files_and_is_told_the_rules_
     (sub,) = await host.ledger.select(parent_id=receipt.commission_id)
     assert (await host.ledger.get_session(sub.session_id)).preset == "inspector"
     withheld = set(inspected.child_spec.disabled_tools)
-    assert withheld == {*CHILD_WITHHELD, "write", "edit", "capability_call", "note_lesson"}
+    assert withheld == {*CHILD_WITHHELD, "write", "edit", "capability_call", "note_lesson", "plugin_create"}
     # It has checks to run.
     assert {"bash", "pwsh"} & set(_tools(inspected.child)) and not {"bash", "pwsh"} & withheld
     assert (sub.id, True) in issued
@@ -549,7 +550,7 @@ async def test_a_session_is_not_opened_while_the_folder_of_templates_cannot_be_r
     assert llm.requests == []
     # The built-in presets are listed all the same, each with why it cannot be used.
     listed = await host.templates()
-    assert [item["name"] for item in listed] == ["boss", "worker", "scout", "inspector", "planner", "general"]
+    assert [item["name"] for item in listed] == ["boss", "worker", "scout", "inspector", "planner", "general", "messenger"]
     assert all(not item["valid"] and "cannot be read" in item["error"] for item in listed)
 
 
@@ -566,7 +567,7 @@ async def test_a_task_agent_has_no_tool_the_session_that_started_it_is_without(h
 
     (sub,) = await host.ledger.select(parent_id=receipt.commission_id)
     assert (await host.ledger.get_session(sub.session_id)).preset == "worker"
-    assert sorted(team.child_spec.disabled_tools) == sorted({*CHILD_WITHHELD, "write", "edit", "bash", "pwsh"})
+    assert sorted(team.child_spec.disabled_tools) == sorted({*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "plugin_create"})
     assert not {"write", "edit", "bash", "pwsh"} & set(_tools(team.child))
     # Only the tools: it calls capabilities as its starter does, and is a worker in all else.
     assert (sub.id, False) in issued and team.child_spec.limits.max_turns is None
@@ -834,6 +835,8 @@ async def test_a_task_agent_of_another_and_a_copy_do_not_say_what_a_session_take
 
     # A copy is offered the parameter (it has the tools of the session it was copied from), and writes nothing.
     assert [(await host.ledger.get_session(item.id)).duty for item in (session, theirs, copy)] == ["the budget app", "look", ""]
+    # (The task agent the lead started is over by then: while it is at work, the lead cannot say it is done.)
+    assert (await host.ledger.transition(child.id, "cancelled", reason="stopped")).applied
     assert await report(lead.id, {"status": "ready", "summary": "x", "duty": "the budget app and its charts"}) is None
     assert (await host.ledger.get_session(session.id)).duty == "the budget app and its charts"
 
@@ -911,12 +914,17 @@ async def test_every_session_has_the_preset_of_its_kind_unless_one_is_named(tmp_
             kind: await ledger.create_session(
                 lanlan_name="Lan", name=kind, kind=kind, project="p" if kind in ("project", "line") else None
             )
-            for kind in ("project", "line", "single", "child", "fork")
+            for kind in ("project", "line", "single", "child", "fork", "dialogue")
         }
 
         # The leader of a project is its lead; a member that nobody named a preset for works, like a session of its own.
         assert {kind: session.preset for kind, session in made.items()} == PRESET_OF_KIND == {
-            "project": "boss", "line": "general", "single": "general", "child": "worker", "fork": "shadow",
+            "project": "boss",
+            "line": "general",
+            "single": "general",
+            "child": "worker",
+            "fork": "shadow",
+            "dialogue": "messenger",
         }
         # The one a project has is found again, with the preset it was made with.
         found, created = await ledger.project_session("Lan", "p")
@@ -979,7 +987,7 @@ async def test_the_sessions_of_a_ledger_made_before_presets_are_given_theirs_by_
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
     finally:
         conn.close()
     # Opened again nothing is left to do, and a preset that was named since stays.

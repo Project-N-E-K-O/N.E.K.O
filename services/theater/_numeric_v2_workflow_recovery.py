@@ -370,6 +370,96 @@ def _cited_dialogue_recovery(candidate, findings, *, author_rules, dialogue_poli
     return recovered
 
 
+def _action_spans(text: str) -> list[tuple[int, int]]:
+    """Return (opener, closer) indexes of properly matched parentheses, nested ones included.
+
+    A closer that does not match the innermost open parenthesis (e.g. a full-width
+    opener closed by an ASCII one) discards every pending opener, so no span is
+    built across a mismatch.
+    """
+    pairs = {"（": "）", "(": ")"}
+    closers = frozenset(pairs.values())
+    spans: list[tuple[int, int]] = []
+    stack: list[tuple[int, str]] = []
+    for index, char in enumerate(text):
+        if char in pairs:
+            stack.append((index, pairs[char]))
+        elif char in closers:
+            if stack and stack[-1][1] == char:
+                spans.append((stack.pop()[0], index))
+            else:
+                stack.clear()
+    return spans
+
+
+def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy):
+    """Drop only the uniquely cited passages behind the remaining findings; a fresh audit must still pass.
+
+    The rewrite budget is already spent when this runs. Without it a single
+    overreaching clause (e.g. "you pick up the box and walk to the door", or
+    "we have already set off") discards the whole reply and the player only sees the safe pause.
+    Nothing is added; facts, suggestions and offers from the rejected draft are dropped.
+    """
+    if not findings or candidate.get("segments") or candidate.get("fixed_narrations"):
+        return None
+    fields = {key: candidate.get(key) for key in ("performance", "scene_narration")
+              if isinstance(candidate.get(key), str)}
+    cuts = []
+    rules = set(rules)
+    if not rules or not rules <= {finding.get("rule") for finding in findings}:
+        return None   # every remaining problem must be located by a citation
+    for finding in findings:
+        quote = finding.get("quote")
+        if finding.get("rule") not in rules:
+            continue
+        if not isinstance(quote, str) or not quote.strip():
+            return None
+        quote = quote.strip()
+        hits = [key for key, text in fields.items() if text.count(quote) == 1]
+        if len(hits) != 1 or sum(text.count(quote) for text in fields.values()) != 1:
+            return None
+        cuts.append((hits[0], quote))
+    cuts_of: dict[str, list[tuple[int, int]]] = {}
+    for key, quote in cuts:
+        text = fields[key]
+        start = text.find(quote)
+        if start < 0:
+            return None
+        end = start + len(quote)
+        # An action quote may omit its parentheses or cite only part of the action:
+        # take the whole bracketed action (matched pair), so no "(you) ..." stub is left.
+        # The innermost matched pair around the quote is the cited action; a quote
+        # that is itself a whole bracketed action is that pair, not the outer one.
+        enclosing = [(opener, closer) for opener, closer in _action_spans(text)
+                     if opener <= start and end <= closer + 1]
+        if enclosing:
+            opener, closer = min(enclosing, key=lambda span: span[1] - span[0])
+            start, end = opener, closer + 1
+        cuts_of.setdefault(key, []).append((start, end))
+    for key, spans in cuts_of.items():
+        text = fields[key]
+        merged: list[list[int]] = []
+        # Overlapping or touching citations of one sentence are one passage: the audit
+        # flagged the whole stretch, and removing them one at a time would make the later
+        # quotes unfindable in the shortened text.
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        for start, end in reversed(merged):
+            text = text[:start] + text[end:]
+        fields[key] = text.strip()
+    recovered = {**candidate, **fields, "suggested_inputs": [], "fact_candidates": [], "transition_offered": False}
+    for key in ("_published_transition_offer", "_transition_offer_provided", "transition_offer_presented"):
+        recovered.pop(key, None)
+    if not recovered.get("scene_narration"):
+        recovered.pop("scene_narration", None)
+    if not valid_mixed_performance_policy(recovered, dialogue_policy):
+        return None
+    return recovered
+
+
 def _unmarked_authored_offer(
     runtime: NumericV2Runtime, current: NumericV2StoredSession,
 ) -> str:

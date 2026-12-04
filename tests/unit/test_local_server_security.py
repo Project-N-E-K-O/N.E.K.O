@@ -19,6 +19,20 @@ SURVEY_DIR = ROOT / "local_server" / "survey_server"
 TELEMETRY_DIR = ROOT / "local_server" / "telemetry_server"
 
 
+@pytest.fixture(autouse=True)
+def _restore_uvicorn_access_logger():
+    access_logger = logging.getLogger("uvicorn.access")
+    orig_handlers = list(access_logger.handlers)
+    orig_propagate = access_logger.propagate
+    orig_disabled = access_logger.disabled
+    try:
+        yield
+    finally:
+        access_logger.handlers = list(orig_handlers)
+        access_logger.propagate = orig_propagate
+        access_logger.disabled = orig_disabled
+
+
 def _load_local_server(
     server_dir: Path,
     *,

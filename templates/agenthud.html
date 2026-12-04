@@ -42,6 +42,7 @@
             -webkit-app-region: no-drag;
         }
     </style>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body class="agent-hud-standalone-page">
     <div id="agent-hud-root">

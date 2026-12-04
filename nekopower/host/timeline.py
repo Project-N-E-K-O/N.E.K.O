@@ -100,6 +100,8 @@ TIMELINE_KINDS: tuple[str, ...] = (
     "inspected",  # an inspector looked at what a task agent changed before it was merged
     "stall_reminded",  # a leader was reminded that its team is over and its commission stands
     "duty_changed",  # the preset of a session was changed
+    "staffing",  # the user was asked about a change to who works on a project, and answered
+    "merged",  # one member of a project was merged into another, which took over all it was and had
 )
 
 # Kinds of waits. More are added later.
@@ -148,6 +150,8 @@ _EVENT_TYPES: tuple[str, ...] = (
     "stall_reminded",
     "tool_answered",
     "duty_changed",
+    "staffing",
+    "merged",
 )
 _MESSAGE_KINDS: dict[str, str] = {"note": "message", "done": "done_notice", "ask": "asked_session"}
 _UNDER_WAY: tuple[str, ...] = ("queued", "working", "waiting_user")
@@ -439,6 +443,28 @@ def _event_entry(
         if isinstance(payload.get("session"), str) and payload["session"]:
             whose = payload["session"]
         detail = {"from": _text(payload.get("from")), "to": _text(payload.get("to")), "by": _text(payload.get("by"))}
+    elif kind == "staffing":
+        # What was put to the user, and what they said: by a task agent (``session``), or by
+        # the host where a rule would give the project a leader (``reason`` says which).
+        # ``text`` names whom it is about (none for a leader, or a project made of its own work).
+        text, peer = _text(payload.get("name")), dict(_USER)
+        detail = {
+            "action": _text(payload.get("action")),
+            "project": _text(payload.get("project")) or None,
+            "allowed": payload.get("outcome") == "allowed",
+            "by": _text(payload.get("by")),
+            "reason": _text(payload.get("reason")),
+            "member_session_id": _text(payload.get("member")) or None,
+            "into": _text(payload.get("into")),
+        }
+    elif kind == "merged":
+        # ``to`` is the session that goes on; ``from`` the one that takes no work any more.
+        to = payload.get("to") if isinstance(payload.get("to"), str) else None
+        text, peer = _text(payload.get("name")), _session(to) if to else None
+        detail = {
+            "from": payload.get("from") if isinstance(payload.get("from"), str) else None,
+            "by": _text(payload.get("by")),
+        }
     elif kind == "handed_over":
         to = payload.get("to") if isinstance(payload.get("to"), str) else None
         text, peer = _text(payload.get("name")), _session(to) if to else None

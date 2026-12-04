@@ -29,6 +29,7 @@ export const PROJECT_ERROR_MESSAGES = {
   OPEN_DIRECTORY_UNAVAILABLE: 'openFolderFailed',
   OPEN_DIRECTORY_FAILED: 'openFolderFailed',
   INVALID_PROJECT_DIRECTORY: 'invalidProjectDirectory',
+  INVALID_FAMILIAR_PROJECT: 'invalidFamiliarProject',
   PROJECT_ALREADY_REGISTERED: 'projectAlreadyRegistered',
   PROJECT_PLUGIN_ID_CONFLICT: 'projectPluginIdConflict',
   PROJECT_STOP_FAILED: 'projectStopFailed',

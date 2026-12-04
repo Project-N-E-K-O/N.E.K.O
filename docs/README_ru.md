@@ -2,7 +2,7 @@
 
 ![Logo](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/neko_logo_new.jpg)
 
-[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · [简体中文](README_zh-CN.md) · [日本語](README_ja.md) · **Русский**
+[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · [简体中文](README_zh-CN.md) · [日本語](README_ja.md) · **Русский** · [한국어](README_ko.md)
 
 # Project N.E.K.O.
 
@@ -209,6 +209,24 @@ uv run python launcher.py
 Откройте адрес, который выведет лаунчер (обычно `http://127.0.0.1:48911`), и настройте провайдеров на странице `/api_key`. Ручной запуск сервисов по отдельности нужен только для диагностики. Подробнее: [Development Setup](https://project-neko.online/guide/dev-setup) и [Manual Source Setup](https://project-neko.online/deployment/manual).
 
 **Docker (Linux)**: нужен Docker Compose v2.24 или новее. В каталоге `docker/` скопируйте `env.template` в `.env`, укажите там провайдера и API-ключ (`NEKO_CORE_API` / `NEKO_CORE_API_KEY`) и выполните `docker compose up -d`. По умолчанию сервис слушает HTTP на 48911 и HTTPS на 48912; порты меняются через `NEKO_HTTP_PORT` / `NEKO_HTTPS_PORT`. Тома, TLS, теги образов, переход со старой схемы монтирования и устранение неполадок описаны в [руководстве по Docker](https://project-neko.online/deployment/docker) и в [`docker/README_Docker.md`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docker/README_Docker.md).
+
+## Пакеты тем
+
+В локальном окне N.E.K.O. откройте меню **Настройки** рядом с аватаром и выберите **Пакеты тем**. В отдельном окне нажмите **Выбрать файл** и посмотрите доступные образцы светлой и тёмной палитр. Нажмите **Установить**, затем выберите пакет в списке и нажмите **Применить**. Одновременно действует один пакет. Для восстановления исходного оформления выберите **Тема по умолчанию** и нажмите **Применить**.
+
+Размер файла ограничен 8 МиБ. Поддерживаются три структуры ZIP-архива.
+
+| Формат | Содержимое архива |
+| --- | --- |
+| Пакет N.E.K.O. v2 (`.zip`) | В корне расположен `manifest.json` с `"format_version": 2`. Настройки компонентов лежат в JSON-файлах в `assets/neko/ui/`. Файл `theme.json` отсутствует. |
+| Пакет N.E.K.O. v1 (`.zip`) | В корне расположены `manifest.json` с `"format_version": 1` и `theme.json` с объектами `vars` и `dark_vars`. |
+| Экспорт Мастерской тем (`.neko-theme`) | В корне расположен `theme.json` с `"schema_version": 1`, именем `name` и объектами `light` и `dark`. Указанные в палитрах изображения также находятся в корне. Этот формат не содержит `manifest.json`. |
+
+Старые ZIP-архивы для обмена темами Мастерской с полями `schema`, `vars` и `dark_vars` в `theme.json` и без `manifest.json` нужно преобразовать в один из поддерживаемых форматов. Переименование файла сохраняет исходную структуру архива.
+
+Для каждого анимированного фонового изображения (GIF, APNG, WebP) допускается до 120 кадров и до 64 млн пикселей суммарно. Общий размер в пикселях рассчитывается как ширина холста × высота холста × полное число кадров.
+
+Описание полей и правила проверки приведены в [англоязычной спецификации пакетов тем](plugins/theme-packages.md).
 
 ## Документация
 

@@ -185,6 +185,7 @@ export default {
     autoContextHint: '켜면 텍스트 채팅(음성 받아쓰기 포함)에서 이 팩의 내용이 나오면 모델이 직접 찾지 않아도 자동으로 참고합니다.',
     remove: '제거',
     removeConfirm: '데이터 팩 {name}을(를) 제거할까요? 항목 {count}개가 삭제됩니다.',
+    removeBrokenConfirm: '현재 사용할 수 없는 데이터 팩 {name}을(를) 제거할까요? 보관된 항목이 지식 베이스에서 제거됩니다. 원본 문서와 버전 기록은 유지됩니다.',
     removed: '{name}을(를) 제거했습니다',
     brokenTag: '일시적으로 사용 불가',
     brokenHint: '이 데이터 팩을 일시적으로 사용할 수 없습니다. 원본 파일과 지식 베이스 용량을 확인한 후 다시 가져오세요.',
@@ -248,6 +249,7 @@ export default {
     exportReadyHint: "벡터가 준비되었습니다. 팩을 내보낼 수 있습니다.",
     exportAutoVersionHint: "버전은 자동으로 관리되므로 입력할 필요가 없습니다.",
     exportHistoryTitle: "내보낸 패키지",
+    retainedExportsHint: "완료된 내보내기는 별도로 보관됩니다. 원본 팩을 제거한 후에도 여기에서 다운로드하거나 마켓에 게시하거나 삭제할 수 있습니다.",
     exportEmpty: "내보내기가 완료되면 여기에서 다운로드하거나 마켓에 공개할 수 있습니다.",
     exportCompleted: "내보내기 완료",
     exportTime: "내보낸 시간",
@@ -265,6 +267,7 @@ export default {
     exportFailed: "{name} 내보내기 실패: {reason}",
     exportCancelled: "{name} 내보내기가 취소되었습니다",
     publishMarket: "마켓에 공개",
+    loginToMarket: "마켓 계정으로 로그인",
     publishDisclosure: "공개하면 이 완성 팩의 모든 본문과 벡터를 다른 사용자가 받을 수 있습니다. 원본 첨부 파일과 이전 버전은 포함하지 않습니다. 내용을 공유할 권한을 확인하세요.",
     publishTitle: "제목",
     publishDescription: "설명",
@@ -826,6 +829,8 @@ export default {
       openLogs: '로그 보기',
       loadError: '플러그인 UI를 불러오지 못했습니다',
       noUI: '이 플러그인에는 사용자 정의 UI가 없습니다',
+      serviceNotRunningTitle: '플러그인 서비스가 실행 중이 아닙니다',
+      serviceNotRunningDescription: '로컬 웹 서비스를 시작하고 이 패널을 열려면 먼저 플러그인을 시작하세요.',
       hostedTsxPending: 'Hosted TSX 렌더링은 곧 지원됩니다',
       markdownPending: 'Markdown 튜토리얼 렌더링은 곧 지원됩니다',
       autoPending: '자동 생성 패널은 곧 지원됩니다',
@@ -847,6 +852,9 @@ export default {
       openPathNoBridge: '로컬 파일 열기는 데스크톱 앱에서만 사용할 수 있습니다.',
       openPathFailed: '경로를 열 수 없습니다: {message}',
       unsafeTargetBlocked: '안전하지 않은 대상 URL이 차단되었습니다'
+    },
+    hostedUi: {
+      pluginNotRunning: '플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.'
     }
   },
   package: {

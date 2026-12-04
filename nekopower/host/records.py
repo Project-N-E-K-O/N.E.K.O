@@ -139,17 +139,18 @@ def _shown(entry: dict[str, Any]) -> tuple[str, str] | None:
 
 def _entries(path: Path, max_bytes: int) -> Iterator[tuple[int, str, str]]:
     """Yield ``(position, label, text)`` for every entry of a record that has something to show."""
-    import os
+    from nekopower.runtime.transcript_io import TranscriptTooLargeError, open_transcript_binary
 
     try:
-        handle = path.open("rb")
+        handle, size = open_transcript_binary(path, max_decompressed_bytes=max_bytes)
+    except TranscriptTooLargeError as exc:
+        raise RecordError("the record of this session is too large to look through; read its results instead") from exc
     except OSError as exc:
         raise RecordError("this session has no record that can be read: nothing was said in it, or it was removed") from exc
     try:
         with handle:
             # As long as it is when it is opened, and no further: what is
             # added to it while it is read is not read, however much that is.
-            size = os.fstat(handle.fileno()).st_size
             if size > max_bytes:
                 raise RecordError("the record of this session is too large to look through; read its results instead")
             read = 0
@@ -462,17 +463,16 @@ def read_page(
     it (very long entries): what it has comes back, with where to go on.
     A place that is none of this record raises ``RecordError``.
     """
-    import os
+    from nekopower.runtime.transcript_io import open_transcript_binary
 
     try:
-        handle = path.open("rb")
+        handle, size = open_transcript_binary(path)
     except FileNotFoundError as exc:
         raise RecordError("this session has no record that can be read: nothing was said in it, or it was removed") from exc
     except OSError as exc:
         raise RecordUnreadable(f"the record of this session cannot be read now ({type(exc).__name__})") from exc
     try:
         with handle:
-            size = os.fstat(handle.fileno()).st_size
             if before is None:
                 end = _whole_end(handle, size)
             else:
@@ -511,13 +511,13 @@ def search_page(path: Path, query: str, *, hits: int, excerpt_tokens: int, max_b
     case are the same. Raises ``RecordError`` with no words to look for,
     and as ``read_page`` for a record that cannot be read.
     """
-    import os
+    from nekopower.runtime.transcript_io import open_transcript_binary
 
     words = _words(query)
     if not words:
         raise RecordError("give the words to look for")
     try:
-        handle = path.open("rb")
+        handle, size = open_transcript_binary(path)
     except FileNotFoundError as exc:
         raise RecordError("this session has no record that can be read: nothing was said in it, or it was removed") from exc
     except OSError as exc:
@@ -528,7 +528,6 @@ def search_page(path: Path, query: str, *, hits: int, excerpt_tokens: int, max_b
     total = 0
     try:
         with handle:
-            size = os.fstat(handle.fileno()).st_size
             # Where that is in the middle of a line, the rest of that line is no JSON and is passed over.
             begin = max(0, size - max_bytes)
             handle.seek(begin)
@@ -570,8 +569,10 @@ def read_whole_entry(path: Path, at: int, *, entry_tokens: int, max_bytes: int) 
     Raises ``RecordError`` for a place where no entry with something to
     show begins, and for a line longer than ``max_bytes``.
     """
+    from nekopower.runtime.transcript_io import open_transcript_binary
+
     try:
-        handle = path.open("rb")
+        handle, _size = open_transcript_binary(path)
     except FileNotFoundError as exc:
         raise RecordError("this session has no record that can be read: nothing was said in it, or it was removed") from exc
     except OSError as exc:

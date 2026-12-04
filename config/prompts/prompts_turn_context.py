@@ -265,3 +265,16 @@ TURN_CONTEXT_TURN_CLOSING = {
     "es": "Responde directamente al último mensaje del usuario.",
     "pt": "Responda diretamente à última mensagem do usuário.",
 }
+
+# Overview sentence when time-only recall finds no entry inside the requested
+# window and falls back to the temporally closest entries instead.
+RECALL_MEMORY_TIME_FALLBACK_HEADER = {
+    "zh": "该时段内没有找到记录，以下是最接近该时段的 {n} 条记忆供参考：",
+    "zh-TW": "該時段內沒有找到記錄，以下是最接近該時段的 {n} 條記憶供參考：",
+    "en": "No memories found within that time range; showing the {n} closest memories for reference:",
+    "ja": "その期間の記録は見つかりませんでした。時期が最も近い {n} 件の記憶を参考として表示します：",
+    "ko": "해당 기간의 기록을 찾지 못해 시기가 가장 가까운 기억 {n} 건을 참고용으로 보여드립니다:",
+    "ru": "За этот период записей не найдено; ниже {n} ближайших по времени воспоминаний для справки:",
+    "es": "No se encontraron registros en ese período; aquí tienes las {n} memorias más cercanas en el tiempo como referencia:",
+    "pt": "Não foram encontrados registros nesse período; seguem as {n} memórias mais próximas no tempo para referência:",
+}

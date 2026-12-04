@@ -40,9 +40,10 @@ this module:
 
 Design notes
 --------
-- **Dispatch entry**: ``dispatch_user_utterance`` fan-out. This module
-  self-registers via ``register_user_utterance_sink`` at import time, same
-  style as ``plugin/core/state.py`` (dedup-on-identity; repeated registration
+- **Dispatch entry**: ``dispatch_user_utterance`` fan-out. This module does
+  not register itself (``memory`` may not import ``main_logic``);
+  ``app/runtime_bindings.py`` registers ``_on_user_utterance`` via
+  ``register_user_utterance_sink`` (dedup-on-identity; repeated registration
   doesn't re-fire).
 - **Extraction**: ``config.prompts.prompts_directives.extract_directives``
   runs all locales in parallel (mixed Chinese/English speech is common); on a
@@ -83,7 +84,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from config import (
     USER_DIRECTIVE_MAX_ACTIVE,
@@ -104,6 +105,12 @@ logger = get_module_logger(__name__, "Memory")
 
 # Disk schema version: bump directive semantic changes; _load_unlocked handles legacy files.
 _SCHEMA_VERSION = 1
+
+_SIDECAR_FILENAME = "user_directives.json"
+
+_SAVE_OK = "ok"
+_SAVE_SKIPPED = "skipped"
+_SAVE_FAILED = "failed"
 
 
 def _now() -> float:
@@ -234,15 +241,37 @@ class UserDirectivesManager:
         # conflicts with complete-render semantics over new versus all terms.
         self._pending_injection: set[str] = set()
         self._pending_guard = threading.Lock()
+        # Names retired by ``retire_character``; see ``_write_file_path``.
+        self._retired: set[str] = set()
 
     # ── path / lock ───────────────────────────────────────────
 
     def _file_path(self, name: str) -> str:
-        # Lazy imports avoid memory/__init__.py cycles, matching cursors.py.
-        from memory import ensure_character_dir
+        """Return the storage path for reading; never creates the character directory."""
         return os.path.join(
-            ensure_character_dir(self._config_manager.memory_dir, name),
-            "user_directives.json",
+            str(self._config_manager.memory_dir),
+            name,
+            _SIDECAR_FILENAME,
+        )
+
+    def _write_file_path(self, name: str) -> Optional[str]:
+        """Return the save target, or None when fenced, unsafe, or retired-and-absent."""
+        from memory import _is_within_memory_root, ensure_character_dir
+        from utils.character_memory import is_character_write_fenced
+
+        if is_character_write_fenced(name):
+            return None
+        memory_dir = self._config_manager.memory_dir
+        character_dir = os.path.join(str(memory_dir), name)
+        if not _is_within_memory_root(str(memory_dir), name, character_dir):
+            return None
+        if name in getattr(self, "_retired", ()):
+            if not os.path.isdir(character_dir):
+                return None
+            return os.path.join(character_dir, _SIDECAR_FILENAME)
+        return os.path.join(
+            ensure_character_dir(memory_dir, name),
+            _SIDECAR_FILENAME,
         )
 
     def _get_lock(self, name: str) -> threading.Lock:
@@ -267,6 +296,33 @@ class UserDirectivesManager:
         with self._get_lock(name):
             self._cache.pop(name, None)
             self._cache_stat.pop(name, None)
+
+    def evict_character(self, name: str) -> None:
+        """Forget a live identity whose file changed underneath us, lifting retirement."""
+        if not name:
+            return
+        with self._get_lock(name):
+            self._retired.discard(name)
+            self._cache.pop(name, None)
+            self._cache_stat.pop(name, None)
+
+    def retire_character(self, name: str) -> None:
+        """Drop cache and mark ``name`` retired so late writes do not recreate a deleted dir."""
+        if not name:
+            return
+        with self._get_lock(name):
+            self._retired.add(name)
+            self._cache.pop(name, None)
+            self._cache_stat.pop(name, None)
+        with self._pending_guard:
+            self._pending_injection.discard(name)
+
+    def revive_character(self, name: str) -> None:
+        """Lift retirement for a live character without touching its live cache."""
+        if not name:
+            return
+        with self._get_lock(name):
+            self._retired.discard(name)
 
     # -- Load/save under caller-held locks --
 
@@ -299,7 +355,7 @@ class UserDirectivesManager:
         self._cache_stat[name] = disk_stat
         return directives
 
-    def _save_unlocked(self, name: str, *, raise_on_error: bool = False) -> None:
+    def _save_unlocked(self, name: str, *, raise_on_error: bool = False) -> str:
         # Deliberately retain synchronous persistence on the event-loop thread:
         #
         # async _process_stream_data_internal calls
@@ -321,7 +377,15 @@ class UserDirectivesManager:
         # noqa currently suppresses no warning: check_async_blocking scans depth 1,
         # missing this depth-6 call. Retain searchability and documentation for future
         # deeper guards without renewed archaeology.
-        path = self._file_path(name)
+        path = self._write_file_path(name)
+        if path is None:
+            logger.info(
+                "[UserDirectives] skipped save for %s: write fenced, unsafe, or retired character",
+                name,
+            )
+            if raise_on_error:
+                raise PermissionError(f"Character memory write blocked for {name!r}")
+            return _SAVE_SKIPPED
         payload = {
             "version": _SCHEMA_VERSION,
             "directives": self._cache.get(name, []),
@@ -329,10 +393,12 @@ class UserDirectivesManager:
         try:
             atomic_write_json(path, payload, indent=2, ensure_ascii=False)  # noqa: ASYNC_BLOCK — Synchronous fan-out contract, documented above.
             self._cache_stat[name] = self._stat_path(path)
+            return _SAVE_OK
         except Exception as exc:
             logger.warning("[UserDirectives] save failed for %s: %s", name, exc)
             if raise_on_error:
                 raise
+            return _SAVE_FAILED
 
     # ── public API ────────────────────────────────────────────
 
@@ -350,13 +416,13 @@ class UserDirectivesManager:
         """Register a directive; an existing ``(kind, term.casefold())`` hit refreshes it.
 
         Returns the final persisted dict (with merged/refreshed fields); invalid
-        input (term not a str / empty after trim / length out of range) returns
-        an empty dict.
+        input (term not a str / empty after trim / length out of range) or a
+        fenced/retired character returns an empty dict (or raises
+        ``PermissionError`` when ``raise_on_error=True``).
 
-        ⚠️ The write boundary also goes through ``_normalize_term`` — sharing
-        the same length invariant as ``_normalize_entry``'s read validation, so
-        the on-disk state always satisfies [_TERM_MIN_LEN, _TERM_MAX_LEN]
-        (CodeRabbit Minor).
+        The write boundary goes through ``_normalize_term`` -- sharing the same
+        length invariant as ``_normalize_entry``'s read validation, so the
+        on-disk state always satisfies ``[_TERM_MIN_LEN, _TERM_MAX_LEN]``.
         """
         if not name:
             return {}
@@ -368,7 +434,7 @@ class UserDirectivesManager:
         key = (kind, term.casefold())
         with self._get_lock(name):
             entries = self._load_unlocked(name)
-            prev = [dict(e) for e in entries] if raise_on_error else None
+            prev = [dict(e) for e in entries]
             target: Optional[Dict[str, Any]] = None
             for e in entries:
                 if (e["kind"], e["term"].casefold()) == key:
@@ -396,11 +462,13 @@ class UserDirectivesManager:
             # Rotate both refreshed and newly inserted entries to enforce storage cap.
             self._rotate_unlocked(name, now=ts)
             try:
-                self._save_unlocked(name, raise_on_error=raise_on_error)
+                status = self._save_unlocked(name, raise_on_error=raise_on_error)
             except Exception:
-                if prev is not None:
-                    self._cache[name] = prev
+                self._cache[name] = prev
                 raise
+            if status == _SAVE_SKIPPED:
+                self._cache[name] = prev
+                return {}
             return self._report_if_kept(name, target)
 
     def _report_if_kept(
@@ -555,8 +623,11 @@ class UserDirectivesManager:
             kept = [e for e in entries if float(e.get("expire_at", 0)) > ts]
             removed = before - len(kept)
             if removed:
+                prev = list(entries)
                 self._cache[name] = kept
-                self._save_unlocked(name)
+                if self._save_unlocked(name) == _SAVE_SKIPPED:
+                    self._cache[name] = prev
+                    return 0
             return removed
 
     def get_active_terms(
@@ -568,6 +639,19 @@ class UserDirectivesManager:
         """Active terms only, newest-first — the shape output-side filters want."""
         return [e["term"] for e in self.get_active(name, now=now) if e.get("term")]
 
+    def render_prompt_block_with_terms(
+        self,
+        name: str,
+        lang: str = "zh",
+        *,
+        now: Optional[float] = None,
+    ) -> tuple[List[str], str]:
+        """Return ``(active_terms, rendered_block)`` from a single locked snapshot."""
+        terms = self.get_active_terms(name, now=now)
+        if not terms:
+            return [], ""
+        return terms, render_directives_block(terms, lang)
+
     def render_prompt_block(
         self,
         name: str,
@@ -576,18 +660,22 @@ class UserDirectivesManager:
         now: Optional[float] = None,
     ) -> str:
         """Render active terms into a system-prompt fragment. Returns "" when empty."""
-        terms = self.get_active_terms(name, now=now)
-        if not terms:
-            return ""
-        return render_directives_block(terms, lang)
+        _, block = self.render_prompt_block_with_terms(name, lang, now=now)
+        return block
 
     def clear(self, name: str) -> None:
         """Entry point for tests / manual user clearing."""
         if not name:
             return
         with self._get_lock(name):
-            self._cache[name] = []
-            self._save_unlocked(name)
+            if self._stat_path(self._file_path(name)) is None:
+                self._cache.pop(name, None)
+                self._cache_stat.pop(name, None)
+            else:
+                self._cache[name] = []
+                if self._save_unlocked(name) == _SAVE_SKIPPED:
+                    self._cache.pop(name, None)
+                    self._cache_stat.pop(name, None)
         # Clearing all injectable content must clear pending flags too, avoiding empty
         # next-turn injections that waste take semantics.
         with self._pending_guard:
@@ -606,10 +694,13 @@ class UserDirectivesManager:
             prev = list(entries)
             self._cache[name] = kept
             try:
-                self._save_unlocked(name, raise_on_error=raise_on_error)
+                status = self._save_unlocked(name, raise_on_error=raise_on_error)
             except Exception:
                 self._cache[name] = prev
                 raise
+            if status == _SAVE_SKIPPED:
+                self._cache[name] = prev
+                return False
             return True
 
     async def aget_active(
@@ -619,8 +710,43 @@ class UserDirectivesManager:
         now: Optional[float] = None,
         limit: int = USER_DIRECTIVE_MAX_ACTIVE,
     ) -> List[Dict[str, Any]]:
+        """Async twin of ``get_active``; runs file read/stat off the event loop."""
         import asyncio
         return await asyncio.to_thread(self.get_active, name, now=now, limit=limit)
+
+    async def aget_active_terms(
+        self,
+        name: str,
+        *,
+        now: Optional[float] = None,
+    ) -> List[str]:
+        """Async twin of ``get_active_terms``; runs disk checks off the event loop."""
+        import asyncio
+        return await asyncio.to_thread(self.get_active_terms, name, now=now)
+
+    async def arender_prompt_block(
+        self,
+        name: str,
+        lang: str,
+        *,
+        now: Optional[float] = None,
+    ) -> str:
+        """Async twin of ``render_prompt_block``; keeps file IO off the event loop."""
+        import asyncio
+        return await asyncio.to_thread(self.render_prompt_block, name, lang, now=now)
+
+    async def arender_prompt_block_with_terms(
+        self,
+        name: str,
+        lang: str = "zh",
+        *,
+        now: Optional[float] = None,
+    ) -> tuple[List[str], str]:
+        """Async twin of ``render_prompt_block_with_terms``; keeps file IO off the event loop."""
+        import asyncio
+        return await asyncio.to_thread(
+            self.render_prompt_block_with_terms, name, lang, now=now,
+        )
 
     async def arecord(
         self,
@@ -656,8 +782,56 @@ class UserDirectivesManager:
 
 
 # -- Process singleton and registration --
+# Mirror anti_repeat / startup_greeting_history: retirements recorded before
+# the global manager is constructed must survive lazy singleton creation.
+_PENDING_RETIREMENTS: set[str] = set()
 _GLOBAL_MANAGER: Optional[UserDirectivesManager] = None
 _GLOBAL_MANAGER_LOCK = threading.Lock()
+
+
+def _record_pending_retirement(
+    character_names: Iterable[str], *, retired: bool,
+) -> Optional[UserDirectivesManager]:
+    """Update the pending retirement set and return the singleton under one lock."""
+    with _GLOBAL_MANAGER_LOCK:
+        for character_name in character_names:
+            if not character_name:
+                continue
+            if retired:
+                _PENDING_RETIREMENTS.add(character_name)
+            else:
+                _PENDING_RETIREMENTS.discard(character_name)
+        return _GLOBAL_MANAGER
+
+
+def evict_cached_user_directives(*character_names: str) -> None:
+    """Evict loaded identities and lift retirement without creating the global manager."""
+    names = list(dict.fromkeys(character_names))
+    manager = _record_pending_retirement(names, retired=False)
+    if manager is None:
+        return
+    for character_name in names:
+        manager.evict_character(character_name)
+
+
+def revive_cached_user_directives(*character_names: str) -> None:
+    """Lift retirement for live identities without creating the global manager."""
+    names = list(dict.fromkeys(character_names))
+    manager = _record_pending_retirement(names, retired=False)
+    if manager is None:
+        return
+    for character_name in names:
+        manager.revive_character(character_name)
+
+
+def retire_cached_user_directives(*character_names: str) -> None:
+    """Retire removed identities without creating the global manager."""
+    names = list(dict.fromkeys(character_names))
+    manager = _record_pending_retirement(names, retired=True)
+    if manager is None:
+        return
+    for character_name in names:
+        manager.retire_character(character_name)
 
 
 def get_user_directives_manager() -> UserDirectivesManager:
@@ -665,7 +839,9 @@ def get_user_directives_manager() -> UserDirectivesManager:
     if _GLOBAL_MANAGER is None:
         with _GLOBAL_MANAGER_LOCK:
             if _GLOBAL_MANAGER is None:
-                _GLOBAL_MANAGER = UserDirectivesManager()
+                built = UserDirectivesManager()
+                built._retired.update(_PENDING_RETIREMENTS)
+                _GLOBAL_MANAGER = built
     return _GLOBAL_MANAGER
 
 

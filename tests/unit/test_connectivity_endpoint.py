@@ -1018,6 +1018,29 @@ class TestOpenAICompatibleErrors:
         else:
             assert requests[0]["max_completion_tokens"] == CONNECTIVITY_TEST_MAX_TOKENS
 
+    @pytest.mark.parametrize(
+        "code",
+        ["free_quota_exhausted", "budget_exhausted", "payment_required"],
+    )
+    async def test_payment_required_fails_without_echoing_provider_text(self, code):
+        """A 402 for a gated or exhausted account must not pass the check.
+
+        The body follows the OpenAI-style error shape Standard Compute
+        documents for these codes. No network request or real credential is used.
+        """
+        def handle(request):
+            return httpx.Response(402, headers={"x-sc-gated": code}, json={"error": {
+                "message": "Synthetic upsell text https://billing.example.test",
+                "type": "insufficient_quota",
+                "code": code,
+            }})
+
+        transport = httpx.MockTransport(handle)
+        with patch("openai.DefaultAsyncHttpxClient", side_effect=lambda **_: httpx.AsyncClient(transport=transport)):
+            result = await _test_openai_compatible("https://api.stdcmpt.com/v1", "sk-test-only", "StandardCompute")
+
+        assert result == {"success": False, "error": "HTTP 402", "error_code": "unknown"}
+
     async def test_success(self):
         """Successful chat completion → success."""
         mock_response = MagicMock()

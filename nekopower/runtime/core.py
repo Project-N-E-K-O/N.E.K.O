@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol
 
 from nekopower.runtime import protocol
@@ -55,13 +55,21 @@ class AgentRuntime(Protocol):
         """Create a session, continuing its transcript if one exists."""
 
     async def prompt(
-        self, session_id: str, text: str, *, opening: bool = False, human: bool = True, serial: int | None = None
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Sequence[Any] | None = (),
     ) -> None:
         """Hand the session work; rejected while a run is in progress.
 
         ``opening`` marks the text that opens a commission, ``human``
-        says whether a person wrote the text, and ``serial`` is said again
-        where the text is refused; see ``protocol.PromptCommand``.
+        says whether a person wrote the text, ``serial`` is said again
+        where the text is refused, and ``images`` attaches optional bounded
+        inbound images; see ``protocol.PromptCommand``.
         """
 
     async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
@@ -70,14 +78,40 @@ class AgentRuntime(Protocol):
     async def follow_up(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         """Deliver text once the current run has nothing left to do."""
 
-    async def abort(self, session_id: str) -> None:
-        """Stop the current run and the session's background jobs."""
+    async def abort(
+        self, session_id: str, *, keep_queue: bool = False, spare_background_jobs: bool = False
+    ) -> None:
+        """Stop the current run (and optionally spare background jobs or queued inputs)."""
+
+    async def redirect(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        human: bool = True,
+        serial: int | None = None,
+        spare_background_jobs: bool = True,
+    ) -> None:
+        """Soft-interrupt the active run and continue immediately with ``text`` in the same session."""
+
+    async def ask_ephemeral(self, session_id: str, ask_id: str, question: str) -> None:
+        """Run a zero-tool, non-persisted one-shot side question reusing the session's prefix."""
+
+    async def cancel_ephemeral(self, session_id: str, ask_id: str) -> None:
+        """Cancel an in-flight ephemeral side question without affecting the main run."""
 
     async def close(self, session_id: str) -> None:
         """Stop the session and forget it."""
 
     async def fork(
-        self, session_id: str, *, session_dir: str, source_session_id: str, source_dir: str, upto: str | None = None
+        self,
+        session_id: str,
+        *,
+        session_dir: str,
+        source_session_id: str,
+        source_dir: str,
+        upto: str | None = None,
+        pending_tool_call_id: str | None = None,
     ) -> None:
         """Make the record of a new session from another's; see ``protocol.ForkCommand``.
 
@@ -86,7 +120,9 @@ class AgentRuntime(Protocol):
         session answers with that error.
         """
 
-    async def compact(self, session_id: str) -> None:
+    async def compact(
+        self, session_id: str, *, sidecar: bool = False, expires_at: float | None = None
+    ) -> None:
         """Sum the conversation of an idle session up now; rejected while a run is in progress."""
 
     async def shutdown(self) -> None:
@@ -146,17 +182,38 @@ class RuntimeCore:
             return False
         return not any(session.busy for session in self._sessions.values())
 
-    def _reject(self, session_id: str, command: str, message: str, serial: int | None = None) -> None:
+    def _reject(
+        self,
+        session_id: str,
+        command: str,
+        message: str,
+        serial: int | None = None,
+        *,
+        ask_id: str | None = None,
+    ) -> None:
         self._emit(
             protocol.dump(
-                protocol.ErrorEvent(session_id=session_id, command=command, message=message, serial=serial)
+                protocol.ErrorEvent(
+                    session_id=session_id,
+                    command=command,
+                    message=message,
+                    serial=serial,
+                    ask_id=ask_id,
+                )
             )
         )
 
-    def _session(self, session_id: str, command: str, serial: int | None = None) -> TaskAgentSession | None:
+    def _session(
+        self,
+        session_id: str,
+        command: str,
+        serial: int | None = None,
+        *,
+        ask_id: str | None = None,
+    ) -> TaskAgentSession | None:
         session = self._sessions.get(session_id)
         if session is None:
-            self._reject(session_id, command, f'unknown session "{session_id}"', serial)
+            self._reject(session_id, command, f'unknown session "{session_id}"', serial, ask_id=ask_id)
         return session
 
     # -- commands -------------------------------------------------------------
@@ -181,18 +238,39 @@ class RuntimeCore:
             await asyncio.shield(opening)
         if isinstance(command, protocol.PromptCommand):
             self.prompt(
-                command.session_id, command.text, opening=command.opening, human=command.human, serial=command.serial
+                command.session_id,
+                command.text,
+                opening=command.opening,
+                human=command.human,
+                serial=command.serial,
+                images=command.images,
             )
         elif isinstance(command, protocol.SteerCommand):
             self.steer(command.session_id, command.text, human=command.human, serial=command.serial)
         elif isinstance(command, protocol.FollowUpCommand):
             self.follow_up(command.session_id, command.text, human=command.human, serial=command.serial)
         elif isinstance(command, protocol.AbortCommand):
-            self.abort(command.session_id)
+            self.abort(
+                command.session_id,
+                keep_queue=command.keep_queue,
+                spare_background_jobs=command.spare_background_jobs,
+            )
+        elif isinstance(command, protocol.RedirectCommand):
+            self.redirect(
+                command.session_id,
+                command.text,
+                human=command.human,
+                serial=command.serial,
+                spare_background_jobs=command.spare_background_jobs,
+            )
+        elif isinstance(command, protocol.AskEphemeralCommand):
+            self.ask_ephemeral(command.session_id, command.ask_id, command.question)
+        elif isinstance(command, protocol.CancelEphemeralCommand):
+            self.cancel_ephemeral(command.session_id, command.ask_id)
         elif isinstance(command, protocol.CloseCommand):
             await self.close(command.session_id)
         elif isinstance(command, protocol.CompactCommand):
-            self.compact_now(command.session_id)
+            self.compact_now(command.session_id, sidecar=command.sidecar, expires_at=command.expires_at)
         else:
             raise TypeError(f"not a session command: {type(command).__name__}")
 
@@ -289,7 +367,13 @@ class RuntimeCore:
         # it, leaves a host that still has to learn that a record was
         # written, to remove it.
         copying = asyncio.ensure_future(
-            asyncio.to_thread(fork_record, Path(command.source_dir), Path(command.session_dir), upto=command.upto)
+            asyncio.to_thread(
+                fork_record,
+                Path(command.source_dir),
+                Path(command.session_dir),
+                upto=command.upto,
+                pending_tool_call_id=command.pending_tool_call_id,
+            )
         )
         self._copying.add(copying)
         copying.add_done_callback(written)
@@ -360,9 +444,19 @@ class RuntimeCore:
             self._reject(session_id, command, str(exc), serial)
 
     def prompt(
-        self, session_id: str, text: str, *, opening: bool = False, human: bool = True, serial: int | None = None
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Sequence[Any] | None = (),
     ) -> None:
-        self._text_command(session_id, "prompt", text, serial, opening=opening, human=human)
+        options: dict[str, Any] = {"opening": opening, "human": human}
+        if images:
+            options["images"] = tuple(images)
+        self._text_command(session_id, "prompt", text, serial, **options)
 
     def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         self._text_command(session_id, "steer", text, serial, human=human)
@@ -370,12 +464,51 @@ class RuntimeCore:
     def follow_up(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         self._text_command(session_id, "follow_up", text, serial, human=human)
 
-    def abort(self, session_id: str) -> None:
+    def abort(
+        self, session_id: str, *, keep_queue: bool = False, spare_background_jobs: bool = False
+    ) -> None:
         session = self._session(session_id, "abort")
         if session is not None:
-            session.abort()
+            session.abort(keep_queue=keep_queue, spare_background_jobs=spare_background_jobs)
 
-    def compact_now(self, session_id: str) -> None:
+    def redirect(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        human: bool = True,
+        serial: int | None = None,
+        spare_background_jobs: bool = True,
+    ) -> None:
+        self._text_command(
+            session_id,
+            "redirect",
+            text,
+            serial,
+            human=human,
+            spare_background_jobs=spare_background_jobs,
+        )
+
+    def ask_ephemeral(self, session_id: str, ask_id: str, question: str) -> None:
+        if self._shutdowns:
+            self._reject(session_id, "ask_ephemeral", "the runtime is shutting down", ask_id=ask_id)
+            return
+        session = self._session(session_id, "ask_ephemeral", ask_id=ask_id)
+        if session is None:
+            return
+        try:
+            session.ask_ephemeral(ask_id, question)
+        except SessionError as exc:
+            self._reject(session_id, "ask_ephemeral", str(exc), ask_id=ask_id)
+
+    def cancel_ephemeral(self, session_id: str, ask_id: str) -> None:
+        session = self._session(session_id, "cancel_ephemeral")
+        if session is not None:
+            session.cancel_ephemeral(ask_id)
+
+    def compact_now(
+        self, session_id: str, *, sidecar: bool = False, expires_at: float | None = None
+    ) -> None:
         if self._shutdowns:
             self._reject(session_id, "compact", "the runtime is shutting down")
             return
@@ -383,7 +516,7 @@ class RuntimeCore:
         if session is None:
             return
         try:
-            session.compact()
+            session.compact(sidecar=sidecar, expires_at=expires_at)
         except SessionError as exc:
             self._reject(session_id, "compact", str(exc))
 
@@ -415,8 +548,9 @@ class RuntimeCore:
         async def run() -> None:
             try:
                 await session.close()
-            except Exception:  # noqa: BLE001 - a failing close still removes the session
+            except Exception as exc:  # noqa: BLE001 - a failing close still removes the session
                 logger.exception("closing session %s failed", session_id)
+                self._reject(session_id, "close", f"closing session failed: {exc}")
             finally:
                 del self._closing[session_id]
                 closed.set_result(None)
@@ -495,11 +629,30 @@ class InProcessRuntime:
         await self._core.handle(protocol.StartCommand(spec=spec))
 
     async def prompt(
-        self, session_id: str, text: str, *, opening: bool = False, human: bool = True, serial: int | None = None
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Sequence[Any] | None = (),
     ) -> None:
-        await self._core.handle(
-            protocol.PromptCommand(session_id=session_id, text=text, opening=opening, human=human, serial=serial)
-        )
+        from pydantic import ValidationError
+
+        try:
+            cmd = protocol.PromptCommand(
+                session_id=session_id,
+                text=text,
+                opening=opening,
+                human=human,
+                serial=serial,
+                images=tuple(images or ()),
+            )
+        except ValidationError as exc:
+            self._core._reject(session_id, "prompt", str(exc), serial)
+            return
+        await self._core.handle(cmd)
 
     async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         await self._core.handle(
@@ -511,14 +664,54 @@ class InProcessRuntime:
             protocol.FollowUpCommand(session_id=session_id, text=text, human=human, serial=serial)
         )
 
-    async def abort(self, session_id: str) -> None:
-        await self._core.handle(protocol.AbortCommand(session_id=session_id))
+    async def abort(
+        self, session_id: str, *, keep_queue: bool = False, spare_background_jobs: bool = False
+    ) -> None:
+        await self._core.handle(
+            protocol.AbortCommand(
+                session_id=session_id, keep_queue=keep_queue, spare_background_jobs=spare_background_jobs
+            )
+        )
+
+    async def redirect(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        human: bool = True,
+        serial: int | None = None,
+        spare_background_jobs: bool = True,
+    ) -> None:
+        await self._core.handle(
+            protocol.RedirectCommand(
+                session_id=session_id,
+                text=text,
+                human=human,
+                serial=serial,
+                spare_background_jobs=spare_background_jobs,
+            )
+        )
+
+    async def ask_ephemeral(self, session_id: str, ask_id: str, question: str) -> None:
+        await self._core.handle(
+            protocol.AskEphemeralCommand(session_id=session_id, ask_id=ask_id, question=question)
+        )
+
+    async def cancel_ephemeral(self, session_id: str, ask_id: str) -> None:
+        await self._core.handle(protocol.CancelEphemeralCommand(session_id=session_id, ask_id=ask_id))
 
     async def close(self, session_id: str) -> None:
         await self._core.handle(protocol.CloseCommand(session_id=session_id))
 
     async def fork(
-        self, session_id: str, *, session_dir: str, source_session_id: str, source_dir: str, upto: str | None = None
+        self,
+        session_id: str,
+        *,
+        session_dir: str,
+        source_session_id: str,
+        source_dir: str,
+        upto: str | None = None,
+        pending_tool_call_id: str | None = None,
     ) -> None:
         await self._core.handle(
             protocol.ForkCommand(
@@ -527,11 +720,16 @@ class InProcessRuntime:
                 source_session_id=source_session_id,
                 source_dir=source_dir,
                 upto=upto,
+                pending_tool_call_id=pending_tool_call_id,
             )
         )
 
-    async def compact(self, session_id: str) -> None:
-        await self._core.handle(protocol.CompactCommand(session_id=session_id))
+    async def compact(
+        self, session_id: str, *, sidecar: bool = False, expires_at: float | None = None
+    ) -> None:
+        await self._core.handle(
+            protocol.CompactCommand(session_id=session_id, sidecar=sidecar, expires_at=expires_at)
+        )
 
     async def shutdown(self) -> None:
         # Bounded: a session whose creation hangs must not hold up the host's

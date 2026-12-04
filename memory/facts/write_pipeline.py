@@ -33,14 +33,18 @@ from ._shared import (
     SHARED_SOURCE_OVERLAP,
     _fact_scoped_identity,
     _readable_fact_id,
+    iter_near_dup_pending,
+    safe_importance,
 )
 
 class WritePipelineMixin:
     # Source-tier whitelist. 'user_observation' = ground truth from path A user messages;
-    # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier).
-    # Legacy facts without source fall back to 'user_observation' (backward-compatible: all facts
-    # before this PR came from user messages).
-    _SOURCE_VALUES = frozenset({'user_observation', 'ai_disclosure'})
+    # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier);
+    # 'messenger_note' = scoped real-time notes filed by external messenger channels
+    # (caller-authorized only; untrusted LLM extraction output may only claim _MODEL_SOURCE_VALUES,
+    # and 'messenger_note' is never allowed on legacy_private rows).
+    _MODEL_SOURCE_VALUES = frozenset({'user_observation', 'ai_disclosure'})
+    _SOURCE_VALUES = _MODEL_SOURCE_VALUES | frozenset({'messenger_note'})
 
     _SOURCE_DEFAULT = 'user_observation'
 
@@ -90,6 +94,7 @@ class WritePipelineMixin:
         source_accepted: list[dict] | None = None,
         extraction_path: str | None = None,
         progress_pass: str | None = None,
+        allow_messenger_note: bool = False,
     ) -> list[dict]:
         # Collect near-duplicate pairs under lock, submit only afterward: submission needs
         # FactDedupResolver's per-character lock, while aresolve reverses the order,
@@ -112,7 +117,7 @@ class WritePipelineMixin:
         if memory_subject is None and (retirements or source_messages):
             extracted = [{**candidate,
                 'entity': candidate.get('entity') if candidate.get('entity') in ('master', 'neko', 'relationship') else 'master',
-                'source': candidate.get('source') if isinstance(candidate.get('source'), str) and candidate.get('source') in self._SOURCE_VALUES else default_source}
+                'source': candidate.get('source') if isinstance(candidate.get('source'), str) and candidate.get('source') in self._MODEL_SOURCE_VALUES else default_source}
                 if isinstance(candidate, dict) else candidate for candidate in extracted]
         # The held-back proof and queue id are this device's own records. A model
         # output carrying the same keys must not pass for one: drop them first.
@@ -208,6 +213,7 @@ class WritePipelineMixin:
                         if extraction_path is not None else {}
                     ),
                     **({'held_back_out': held_back} if review_queue is not None else {}),
+                    **({'allow_messenger_note': True} if allow_messenger_note else {}),
                 )
                 progressed = source_messages
                 if review_queue is not None:
@@ -301,6 +307,7 @@ class WritePipelineMixin:
         extracted: list[dict],
         *,
         subject: MemorySubject | dict,
+        allow_messenger_note: bool = True,
     ) -> list[dict]:
         """Persist already extracted facts for an explicitly scoped adapter request."""
         memory_subject = coerce_subject(subject)
@@ -318,6 +325,7 @@ class WritePipelineMixin:
             extracted,
             subject=memory_subject,
             expected_subject_generation=expected_subject_generation,
+            allow_messenger_note=allow_messenger_note,
         )
 
     async def _apersist_new_facts_locked(
@@ -336,6 +344,7 @@ class WritePipelineMixin:
         source_accepted: list[dict] | None = None,
         extraction_path: str | None = None,
         held_back_out: list | None = None,
+        allow_messenger_note: bool = False,
     ) -> list[dict]:
         """Dedup (SHA-256 + FTS5) + persist. importance < 5 facts are KEPT
         (RFC §3.1.3)—downstream `get_unabsorbed_facts(min_importance=5)`
@@ -384,6 +393,13 @@ class WritePipelineMixin:
         if default_source not in self._SOURCE_VALUES:
             default_source = self._SOURCE_DEFAULT
         memory_subject = coerce_subject(subject)
+        # Only caller-authorized scoped paths (apersist_scoped_facts / default_source='messenger_note')
+        # may admit 'messenger_note'; untrusted LLM extraction items are restricted to _MODEL_SOURCE_VALUES.
+        allowed_item_sources = (
+            self._SOURCE_VALUES
+            if (allow_messenger_note or default_source == 'messenger_note') and memory_subject is not None
+            else self._MODEL_SOURCE_VALUES
+        )
 
         from memory.long_term_sync import retirement_evidence, fact_source_evidence, FactEvidenceUnavailable, STORED_PROOF
         from memory.retirement_review_queue import RETRY_LATER
@@ -450,7 +466,18 @@ class WritePipelineMixin:
             extracted = accepted
             effect_keys = accepted_effects
         if source_accepted is not None:
-            source_accepted.extend(candidate for candidate in extracted if isinstance(candidate, dict))
+            for candidate in extracted:
+                if not isinstance(candidate, dict):
+                    continue
+                raw_cand_source = candidate.get('source')
+                cand_source = (
+                    raw_cand_source
+                    if isinstance(raw_cand_source, str) and raw_cand_source in allowed_item_sources
+                    else default_source
+                )
+                if cand_source == 'messenger_note' and memory_subject is None:
+                    continue
+                source_accepted.append(candidate)
 
         new_facts: list[dict] = []
         # Stage-2 candidates (new fact, existing fact, text overlap). Only collect into caller's
@@ -460,6 +487,7 @@ class WritePipelineMixin:
         # referencing facts not yet in facts.json would hold dangling references.
         near_dup_pairs: list[tuple[dict, dict, float]] = []
         upgraded_count = 0
+        preserved_note_count = 0
         provenance_updated_count = 0
         # (entry, original source, original signal_processed): restore in-place upgrades on persistence/index
         # failure, otherwise retries hit guard and skip saving.
@@ -608,21 +636,66 @@ class WritePipelineMixin:
             if on_disk and not self._facts.get(lanlan_name):
                 self._facts.pop(lanlan_name, None)
         existing_facts = await self.aload_facts(lanlan_name)
-        existing_hashes = {f.get('hash') for f in existing_facts if f.get('hash')}
+        existing_hashes = {
+            h for f in existing_facts
+            if isinstance(f, dict) and isinstance(h := f.get('hash'), str) and h
+        }
         # hash → fact lookup (upgrade path only). aload_facts already caches the list in place;
         # read without copying here.
         hash_to_existing = {
-            f.get('hash'): f for f in existing_facts if f.get('hash')
+            h: f for f in existing_facts
+            if isinstance(f, dict) and isinstance(h := f.get('hash'), str) and h
         }
         # id → fact lookup: after Stage-2 semantic match, find existing fact by ID and compare daily
         # event_date for exemptions (repeated events on different dates are not duplicates, CodeRabbit).
-        facts_by_id = {f.get('id'): f for f in existing_facts if f.get('id')}
+        facts_by_id = {
+            fid: f for f in existing_facts
+            if isinstance(f, dict) and (fid := _readable_fact_id(f)) is not None
+        }
 
         if semantic_dedup and self._time_indexed is not None:
             # Check once per batch, not per fact; no process cache needed outside loop.
             await self._aensure_fact_index_backfilled(
                 lanlan_name, existing_facts,
             )
+
+        # Lazily read facts_archive.json at most once per batch when an FTS hit
+        # falls outside the active set (avoids re-reading archive + cold shards
+        # on every fact inside the extraction loop).
+        archived_by_id: dict | None = None
+
+        async def _aarchived_by_id() -> dict:
+            nonlocal archived_by_id
+            if archived_by_id is None:
+                def _read() -> dict:
+                    from memory.archive_shards import (
+                        fact_archive_file_paths,
+                        read_fact_archive_sync,
+                    )
+
+                    path = self._facts_archive_path(lanlan_name)
+                    char_dir = self._character_dir(lanlan_name)
+                    if fact_archive_file_paths(char_dir, legacy_path=path):
+                        try:
+                            cold = self._cold_identities(lanlan_name)
+                        except cold_store.ColdStoreUnreadable:
+                            cold = set()
+                        data = read_fact_archive_sync(
+                            char_dir,
+                            strict=False,
+                            identity_fn=_fact_scoped_identity,
+                            legacy_path=path,
+                        )
+                        # A copy also held cold is cold: it never
+                        # blocks a new statement of the same fact.
+                        return {
+                            r.get('id'): r for r in data
+                            if isinstance(r, dict)
+                            and _fact_scoped_identity(r) not in cold
+                        }
+                    return {}
+                archived_by_id = await _facts_facade.asyncio.to_thread(_read)
+            return archived_by_id
 
         # Effect-key set (only keyed scoped_history provides effect_keys): existing effect_key values
         # across active + archive pools. Without them, read no archives and construct no set.
@@ -689,14 +762,17 @@ class WritePipelineMixin:
                         )
                         entity = 'master'
 
-                # Source resolution: explicit LLM source first + whitelist + default fallback.
+                # Source resolution: explicit item source within allowed_item_sources + default fallback.
                 raw_source = fact.get('source')
                 # Type first: a list/dict source is unhashable and would abort the
                 # whole batch; it falls back to the default like any other junk.
-                if isinstance(raw_source, str) and raw_source in self._SOURCE_VALUES:
+                if isinstance(raw_source, str) and raw_source in allowed_item_sources:
                     source = raw_source
                 else:
                     source = default_source
+                # Fail-closed: messenger_note is strictly scoped and must never enter legacy_private.
+                if source == 'messenger_note' and memory_subject is None:
+                    continue
 
                 # Stage 1: SHA-256 exact dedup（+ source monotonic upgrade）。
                 # Daily import uses event_date + text as exact key: same-day retries remain idempotent,
@@ -716,25 +792,79 @@ class WritePipelineMixin:
                 if memory_subject is not None:
                     hash_input = f"{memory_subject.key}\n{memory_subject.scope}\n{hash_input}"
                 content_hash = hashlib.sha256(hash_input.encode()).hexdigest()[:16]
+                upgrade_extra_keys = (
+                    self._SIGNAL_RESET_PENDING,
+                    'external_import',
+                    'tags',
+                    'event_start_at',
+                    'importance',
+                    'messenger_note',
+                )
+
+                def _snapshot_upgrade_extra(entry: dict) -> dict:
+                    return {
+                        k: (
+                            list(entry[k]) if isinstance(entry[k], list)
+                            else dict(entry[k]) if isinstance(entry[k], dict)
+                            else entry[k]
+                        )
+                        for k in upgrade_extra_keys
+                        if k in entry
+                    }
+
+                def _preserve_messenger_note_origin(survivor: dict | None) -> None:
+                    nonlocal preserved_note_count
+                    if (
+                        survivor is None
+                        or source != 'messenger_note'
+                        or survivor.get('source') == 'messenger_note'
+                        or survivor.get('messenger_note') is True
+                        or survivor.get('absorbed') is True
+                        or survivor.get('subject_archived_at')
+                    ):
+                        return
+                    survivor_id = _readable_fact_id(survivor)
+                    if survivor_id is None or survivor_id not in facts_by_id:
+                        return
+                    upgraded_snapshots.append((
+                        survivor,
+                        survivor.get('source', self._SOURCE_DEFAULT),
+                        survivor.get('signal_processed'),
+                        _snapshot_upgrade_extra(survivor),
+                    ))
+                    survivor['messenger_note'] = True
+                    preserved_note_count += 1
+
                 if content_hash in existing_hashes:
                     existing = hash_to_existing.get(content_hash)
                     _reconcile_existing_provenance(existing, dedup_stage='exact')
                     if (
                         existing is not None
-                        and existing.get('source', self._SOURCE_DEFAULT) == 'ai_disclosure'
+                        and existing.get('source', self._SOURCE_DEFAULT) in ('ai_disclosure', 'messenger_note')
                         and source == 'user_observation'
                     ):
                         # Path A user messages confirm ai_disclosure facts previously written by path B:
-                        # upgrade source and reenter Stage-2 evidence loop.
-                        # Scoped facts are exempt: simplified pipeline skips Stage-2; upgrade source but
-                        # retain signal_processed=True.
+                        # upgrade source and reenter Stage-2 evidence loop (when importance >= 5).
+                        # Scoped facts and weak clues (importance < 5) stay signal_processed=True.
+                        extra_snapshot = _snapshot_upgrade_extra(existing)
+                        prev_source = existing.get('source', self._SOURCE_DEFAULT)
                         upgraded_snapshots.append((
                             existing,
-                            existing.get('source', self._SOURCE_DEFAULT),
+                            prev_source,
                             existing.get('signal_processed'),
+                            extra_snapshot,
                         ))
+                        if prev_source == 'messenger_note':
+                            existing['messenger_note'] = True
                         existing['source'] = 'user_observation'
-                        existing['signal_processed'] = memory_subject is not None
+                        if memory_subject is None:
+                            existing['importance'] = max(
+                                safe_importance(existing, 5), importance,
+                            )
+                        existing['signal_processed'] = (
+                            memory_subject is not None
+                            or safe_importance(existing, 5) < 5
+                        )
                         if not source_provenance.get(id(fact), {}).get('source_message_ids'):
                             # Without its own citation the claim keeps no proof at all:
                             # the character lines must not read as the user's source.
@@ -753,6 +883,8 @@ class WritePipelineMixin:
                         if existing.get('signal_processed') is False:
                             existing[self._SIGNAL_RESET_PENDING] = True
                         upgraded_count += 1
+                    else:
+                        _preserve_messenger_note_origin(existing)
                     continue
 
                 # Stage 2: FTS5 near-duplicate retrieval (lightweight, no LLM).
@@ -763,7 +895,7 @@ class WritePipelineMixin:
                 # token sets (overlap 1.0, Stage-1 hash variants from Traditional/Simplified folding
                 # or stop-name removal), persist all matches normally, submitting (new, old) pairs
                 # to fact_dedup LLM arbitration for merge / replace / keep_both.
-                arbitration_hit: tuple[dict, float] | None = None
+                arbitration_hits: list[tuple[dict, float]] = []
                 if semantic_dedup and self._time_indexed is not None:
                     # Fanout (same event stored for N subjects, tied BM25 ranks) may fill
                     # all first-window ten slots, putting this subject's candidates below rank 10;
@@ -773,54 +905,19 @@ class WritePipelineMixin:
                     is_dup = False
                     duplicate_hit: dict | None = None
                     raw_limit = 10
-                    archived_by_id: dict | None = None
-
-                    async def _aarchived_by_id() -> dict:
-                        # Lazily read facts_archive.json only for FTS hits outside the active set:
-                        # archive rows remain FTS-indexed, while facts_by_id contains active rows only.
-                        # Without archive metadata, archived identical text bypasses deduplication
-                        # (legacy blocked this on main, so regression; scoped needs
-                        # subject stamps for boundaries).
-                        nonlocal archived_by_id
-                        if archived_by_id is None:
-                            def _read() -> dict:
-                                path = self._facts_archive_path(lanlan_name)
-                                if os.path.exists(path):
-                                    try:
-                                        cold = self._cold_identities(lanlan_name)
-                                    except cold_store.ColdStoreUnreadable:
-                                        cold = set()
-                                    try:
-                                        with open(path, encoding='utf-8') as fh:
-                                            data = json.load(fh)
-                                        if isinstance(data, list):
-                                            # A copy also held cold is cold: it never
-                                            # blocks a new statement of the same fact.
-                                            return {
-                                                r.get('id'): r for r in data
-                                                if isinstance(r, dict)
-                                                and _fact_scoped_identity(r) not in cold
-                                            }
-                                    except (
-                                        json.JSONDecodeError,
-                                        UnicodeDecodeError,
-                                        OSError,
-                                    ):
-                                        # Corrupt archives degrade to active-only data (matching
-                                        # load_facts_full), never blocking this write.
-                                        pass
-                                return {}
-                            archived_by_id = await _facts_facade.asyncio.to_thread(_read)
-                        return archived_by_id
+                    max_fts_candidates = max(
+                        1, int(_facts_facade.FACT_NEAR_DUP_FTS_MAX_CANDIDATES),
+                    )
 
                     while True:
                         similar = await self._time_indexed.asearch_similar_facts(
                             lanlan_name, text, raw_limit,
                         )
-                        # Rescan and select across the full window each pass: dice is calculated after SQL LIMIT,
+                        # Rescan and select across the full window each pass: similarity is calculated after SQL LIMIT,
                         # so highest-BM25 first-window rows need not have highest overlap;
                         # expansion requires reconsidering the larger window.
-                        arbitration_hit = None
+                        arbitration_hits = []
+                        seen_fts_ids: set = set()
                         for fid, overlap in similar:
                             hit = facts_by_id.get(fid)
                             if hit is None:
@@ -834,6 +931,7 @@ class WritePipelineMixin:
                                 hit is None
                                 or hit.get('subject_archived_at')
                                 or hit.get('arbitration_archived_at')
+                                or hit.get('weak_archived_at')
                                 or not entry_matches_subject(hit, memory_subject)
                             ):
                                 continue
@@ -884,13 +982,16 @@ class WritePipelineMixin:
                                 # also omit entity, so identical sentences across entities already
                                 # retain only one row; absorbed rows blocking duplicates is existing behavior.
                                 continue
-                            # No candidate budget anymore: take only first (descending overlap,
-                            # hence strongest), making quota counting pointless. Its break could
-                            # stop scanning before an exactly identical row:
-                            # several rows with equal token sets but differing order (all overlap
-                            # 1.0) ahead of it could permanently hide the true text match.
-                            if arbitration_hit is None:
-                                arbitration_hit = (hit, overlap)
+                            # Collect up to FACT_NEAR_DUP_FTS_MAX_CANDIDATES distinct candidates
+                            # (descending similarity) without breaking early so an exact-text
+                            # duplicate later in the scan is never hidden.
+                            hit_id = hit.get('id')
+                            if (
+                                len(arbitration_hits) < max_fts_candidates
+                                and hit_id not in seen_fts_ids
+                            ):
+                                arbitration_hits.append((hit, overlap))
+                                seen_fts_ids.add(hit_id)
                         if (
                             is_dup
                             or len(similar) < raw_limit
@@ -898,11 +999,9 @@ class WritePipelineMixin:
                         ):
                             # Only reason to stop: initial window not full (nothing outside it).
                             #
-                            # Deliberately do not stop because a candidate was selected or budget exhausted:
-                            # dice is computed after SQL LIMIT, so three 0.26 matches in first window
-                            # must not block the true 0.9 duplicate outside it,
-                            # not yet scored. Three-candidate budgets govern candidates examined
-                            # per pass, never whether to expand the window.
+                            # Deliberately do not stop because candidates were selected:
+                            # similarity is computed after SQL LIMIT, so weak matches in first window
+                            # must not block a stronger duplicate outside it, not yet scored.
                             break
                         raw_limit = 200
                     if is_dup:
@@ -915,25 +1014,32 @@ class WritePipelineMixin:
                             _reconcile_existing_provenance(
                                 duplicate_hit, dedup_stage='semantic',
                             )
+                            _preserve_messenger_note_origin(duplicate_hit)
                         continue
 
-                if arbitration_hit is None and memory_subject is None and self._dedup_resolver is not None:
+                if memory_subject is None and self._dedup_resolver is not None:
                     # The same chat lines can reach extraction twice: on two devices, or
                     # after their progress entry aged out. Sharing a source proves nothing
                     # about meaning, so the pair only goes to the arbitration a text
                     # near-duplicate gets; nothing is folded together without its verdict.
+                    # Run independently of FTS hits so a topically close FTS match cannot
+                    # hide a cross-device duplicate extracted from the exact same message.
                     cited = set(source_provenance.get(id(fact), {}).get('source_message_ids') or ())
                     if cited:
                         from memory.scopes import is_legacy_private_entry as _private
                         # One message often yields several facts; those of this batch are
                         # siblings, not repeats, so only rows from an earlier pass qualify.
                         siblings = {id(row) for row in new_facts}
-                        arbitration_hit = next((
+                        already_hit_ids = {hit.get('id') for hit, _ in arbitration_hits}
+                        shared_hit = next((
                             (row, SHARED_SOURCE_OVERLAP) for row in existing_facts
                             if isinstance(row, dict) and row.get('id') and not row.get('absorbed')
                             and id(row) not in siblings
+                            and row.get('id') not in already_hit_ids
                             and (row.get('entity') or 'master') == entity and _private(row)
                             and cited & set(row.get('source_message_ids') or ())), None)
+                        if shared_hit is not None:
+                            arbitration_hits.append(shared_hit)
 
                 created_at_iso = datetime.now().isoformat()
                 # Event timing (schema v2): LLM outputs relative offsets + units; system
@@ -990,8 +1096,13 @@ class WritePipelineMixin:
                     # not Stage-2 evidence. Scoped partitions lack user-confirm channels,
                     # leaving observation pools empty at cold start; queued entries permanently consume batch
                     # slots and starve legacy private-chat processing.
+                    # ⚠️ Weak clues (importance < 5) also persist with True: reflection synthesis
+                    # ignores < 5 entries, so routing them through Stage-2 thinking wastes calls;
+                    # if later dedup merges promote an entry to >= 5, Stage-2 is reopened there.
                     'signal_processed': (
-                        source == 'ai_disclosure' or memory_subject is not None
+                        source == 'ai_disclosure'
+                        or memory_subject is not None
+                        or importance < 5
                     ),
                     # Vector-embedding cache (memory-enhancements P2 — see
                     # memory/embeddings.py). Written as None so /process
@@ -1007,6 +1118,8 @@ class WritePipelineMixin:
                 fact_entry.update(source_provenance.get(id(fact), {}))
                 if memory_subject is not None:
                     fact_entry.update(memory_subject.as_entry_fields())
+                if source == 'messenger_note':
+                    fact_entry['messenger_note'] = True
                 if request_provenance and source == 'user_observation':
                     # Whitelisted, request-derived fields only. Model-produced
                     # lookalike keys never enter request_provenance.
@@ -1037,24 +1150,39 @@ class WritePipelineMixin:
                 # the new user_observation upgrade (Codex P2 round-10 on PR #1408).
                 hash_to_existing[content_hash] = fact_entry
                 new_facts.append(fact_entry)
-                if arbitration_hit is not None:
+                if arbitration_hits:
                     if self._dedup_resolver is not None:
                         # Persist the ids-only handoff with the fact, before either file can commit alone.
-                        fact_entry['_near_dup_pending'] = {
-                            'existing_id': arbitration_hit[0]['id'], 'text_overlap': arbitration_hit[1],
-                        }
-                    near_dup_pairs.append(
-                        (fact_entry, arbitration_hit[0], arbitration_hit[1]),
-                    )
+                        # Keep the legacy single-dict shape for 1 hit and use a list for 2+ hits.
+                        handoff_entries = [
+                            {'existing_id': hit['id'], 'text_overlap': overlap}
+                            for hit, overlap in arbitration_hits
+                        ]
+                        fact_entry['_near_dup_pending'] = (
+                            handoff_entries[0]
+                            if len(handoff_entries) == 1
+                            else handoff_entries
+                        )
+                    for hit, overlap in arbitration_hits:
+                        near_dup_pairs.append((fact_entry, hit, overlap))
 
                 if self._time_indexed is not None:
-                    await self._time_indexed.aindex_fact(lanlan_name, fact_entry['id'], text)
+                    indexed = await self._time_indexed.aindex_fact(
+                        lanlan_name, fact_entry['id'], text,
+                    )
+                    if indexed is False:
+                        _facts_facade.logger.warning(
+                            "[FactStore] %s: FTS 索引事实失败 (fact_id=%s entity=%s)",
+                            lanlan_name,
+                            fact_entry['id'],
+                            fact_entry.get('entity', '?'),
+                        )
 
             # Save additions, source upgrades and reconciled evidence. Without
             # upgrade persistence, B after A hits hash but
             # differing sources lose in-place modifications, and next startup's facts.json reload
             # wipes the upgrade.
-            if new_facts or upgraded_count or provenance_updated_count:
+            if new_facts or upgraded_count or preserved_note_count or provenance_updated_count:
                 save_task = _facts_facade.asyncio.create_task(self.asave_facts(lanlan_name))
                 try:
                     await _facts_facade.asyncio.shield(save_task)
@@ -1095,8 +1223,10 @@ class WritePipelineMixin:
                         f"len={len(nf.get('text','') or '')}"
                     )
                 else:
+                    # Never log private fact plaintext via logger: metadata and length only.
                     _facts_facade.logger.debug(
-                        f"   - [{nf.get('entity','?')}/{nf.get('source','?')}] {nf.get('text','')[:80]}"
+                        f"   - [{nf.get('entity','?')}/{nf.get('source','?')}] "
+                        f"len={len(nf.get('text','') or '')}"
                     )
         if upgraded_count:
             _facts_facade.logger.info(
@@ -1173,29 +1303,19 @@ class WritePipelineMixin:
                 # that durable marker prevents retries after repair/restart, leaving those rows unable
                 # to block duplicates, contrary to this method's docstring promise.
                 def _read_archive() -> list[tuple[object, str]] | None:
+                    from memory.archive_shards import read_fact_archive_sync
+
                     path = self._facts_archive_path(lanlan_name)
-                    if not os.path.exists(path):
-                        return []
+                    char_dir = self._character_dir(lanlan_name)
                     try:
-                        with open(path, encoding='utf-8') as fh:
-                            data = json.load(fh)
-                    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+                        data = read_fact_archive_sync(
+                            char_dir,
+                            strict=True,
+                            identity_fn=_fact_scoped_identity,
+                            legacy_path=path,
+                        )
+                    except RuntimeError:
                         return None
-                    if not isinstance(data, list):
-                        return None
-                    # Index all archive rows, including arbitration losers.
-                    #
-                    # Previously excluded them because Stage-2 skips losers and they consume window space;
-                    # but `arestore_arbitrated_fact` can restore losers to active,
-                    # requiring index repair on resurrection. Every repair step
-                    # (index_fact / invalidate backfill marker) swallows its own exceptions,
-                    # making success indistinguishable from failure; four consecutive review rounds found
-                    # more invisible failures along this chain.
-                    #
-                    # This exclusion was a tiny candidate-window optimization, introducing an entire
-                    # class of silent failures. Retain rows: Stage-2 skips them before consuming candidate
-                    # budget, with one expansion to 200 if first window fills;
-                    # resurrection then needs no work because rows are already indexed.
                     return [
                         (fid, str(r.get('text') or ''))
                         for r in data
@@ -1242,39 +1362,80 @@ class WritePipelineMixin:
                 rows = await self.aload_facts(name)
                 changed = []
                 for row in rows:
-                    pending = row.get('_near_dup_pending') if isinstance(row, dict) else None
-                    if pending and (row.get('id'), pending.get('existing_id'), _fact_dedup_domain(row)) in acknowledgements:
-                        changed.append((row, row.pop('_near_dup_pending')))
+                    pending_entries = iter_near_dup_pending(row)
+                    if not pending_entries:
+                        continue
+                    row_domain = _fact_dedup_domain(row)
+                    remaining = [
+                        entry for entry in pending_entries
+                        if (row.get('id'), entry.get('existing_id'), row_domain) not in acknowledgements
+                    ]
+                    if len(remaining) == len(pending_entries):
+                        continue
+                    prev_pending = row.get('_near_dup_pending')
+                    if not remaining:
+                        row.pop('_near_dup_pending', None)
+                    elif len(remaining) == 1:
+                        row['_near_dup_pending'] = remaining[0]
+                    else:
+                        row['_near_dup_pending'] = remaining
+                    changed.append((row, prev_pending))
                 if changed:
                     try:
                         await self.asave_facts(name)
                     except Exception:
-                        for row, pending in changed:
-                            row['_near_dup_pending'] = pending
+                        for row, prev_pending in changed:
+                            row['_near_dup_pending'] = prev_pending
                         raise
         await await_retirement(commit())
 
     async def aretry_pending_near_dups(self, name) -> bool:
         """Recover durable fact-to-queue handoffs before resolving or publishing them."""
         from memory.fact_dedup import _fact_dedup_domain
+        from utils.asyncio_retirement import await_retirement
 
         async with self._get_persist_alock(name):
             rows = await self.aload_facts(name)
             pairs, stale = [], set()
+            malformed: list[tuple[dict, object]] = []
             for row in rows:
-                pending = row.get('_near_dup_pending') if isinstance(row, dict) else None
-                if not pending:
+                if not isinstance(row, dict):
                     continue
-                target = next((other for other in rows if isinstance(other, dict)
-                               and other.get('id') == pending.get('existing_id')
-                               and _fact_dedup_domain(other) == _fact_dedup_domain(row)), None)
-                if target is None:
-                    stale.add((row.get('id'), pending.get('existing_id'), _fact_dedup_domain(row)))
-                else:
-                    pairs.append((row, target, pending.get('text_overlap', 0.0)))
+                pending_entries = iter_near_dup_pending(row)
+                if not pending_entries:
+                    if '_near_dup_pending' in row:
+                        malformed.append((row, row.pop('_near_dup_pending')))
+                    continue
+                row_domain = _fact_dedup_domain(row)
+                for pending in pending_entries:
+                    if row_domain is None:
+                        stale.add((row.get('id'), pending.get('existing_id'), None))
+                        continue
+                    target = next((other for other in rows if isinstance(other, dict)
+                                   and other.get('id') == pending.get('existing_id')
+                                   and _fact_dedup_domain(other) == row_domain), None)
+                    if target is None:
+                        stale.add((row.get('id'), pending.get('existing_id'), row_domain))
+                    else:
+                        pairs.append((row, target, pending.get('text_overlap', 0.0)))
+            malformed_ok = True
+            if malformed:
+                async def _persist_malformed_cleanup():
+                    nonlocal malformed_ok
+                    try:
+                        await self.asave_facts(name)
+                    except Exception as e:
+                        for row, prev_pending in malformed:
+                            row['_near_dup_pending'] = prev_pending
+                        malformed_ok = False
+                        _facts_facade.logger.warning(
+                            f"[FactStore] {name}: 清理无效近重复标记失败: {e}"
+                        )
+                await await_retirement(_persist_malformed_cleanup())
         if stale:
             await self._aack_near_dup_pairs(name, stale)
-        return await self._aenqueue_near_dup_pairs(name, pairs, durable=True) if pairs else True
+        enqueued_ok = await self._aenqueue_near_dup_pairs(name, pairs, durable=True) if pairs else True
+        return enqueued_ok and malformed_ok
 
     async def _aenqueue_near_dup_pairs(
         self, lanlan_name: str,
@@ -1306,7 +1467,7 @@ class WritePipelineMixin:
         payload: list[dict] = []
         for candidate, existing, overlap in pairs:
             domain = _fact_dedup_domain(existing)
-            if domain is None:
+            if domain is None or _fact_dedup_domain(candidate) is None:
                 continue
             payload.append({
                 'candidate_id': candidate.get('id'),
@@ -1326,9 +1487,20 @@ class WritePipelineMixin:
                 'text_overlap': overlap,
                 'detector': 'shared_source' if overlap == SHARED_SOURCE_OVERLAP else 'fts_near_dup',
             })
+        acknowledgements = {
+            (candidate.get('id'), existing.get('id'), _fact_dedup_domain(candidate))
+            for candidate, existing, _ in pairs
+        }
         if not payload:
+            if durable and acknowledgements:
+                try:
+                    await self._aack_near_dup_pairs(lanlan_name, acknowledgements)
+                except Exception as e:
+                    _facts_facade.logger.warning(
+                        f"[FactStore] {lanlan_name}: 清理无效近重复标记失败: {e}"
+                    )
+                    return False
             return True
-        acknowledgements = {(candidate.get('id'), existing.get('id'), _fact_dedup_domain(candidate)) for candidate, existing, _ in pairs}
         acknowledged = False
 
         async def acknowledge():

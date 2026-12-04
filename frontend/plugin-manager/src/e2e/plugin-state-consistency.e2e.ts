@@ -160,7 +160,7 @@ test('a populated market drawer revalidates installed actions after a registry c
   await page.route('**/market/oauth/status', (route) =>
     route.fulfill({ json: { authenticated: false, auth_state: 'disconnected' } })
   )
-  await page.route('**/market/installed?*', (route) => {
+  await page.route('**/market/installed*', (route) => {
     projectionRequests += 1
     return route.fulfill({
       json: {

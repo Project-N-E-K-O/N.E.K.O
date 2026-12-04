@@ -51,7 +51,11 @@ async function readNames() {
     const board = await getProjectBoard(props.project)
     if (mine !== turn) return
     cards.value = props.project === null
-      ? [...(board.projects ?? []).flatMap(project => project.members), ...(board.loose ?? [])]
+      ? [
+          ...(board.projects ?? []).flatMap(project => project.members),
+          ...(board.loose ?? []),
+          ...(board.channels ?? []).map(item => item.card).filter((c): c is BoardCard => Boolean(c?.id)),
+        ]
       : (board.projects ?? []).find(project => project.name === props.project)?.members ?? []
   } catch {
     // Named as the entries name them.

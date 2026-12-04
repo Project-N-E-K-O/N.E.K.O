@@ -22,6 +22,7 @@ from plugin.server.infrastructure.plugin_permissions import (
     PluginPermissionStore,
     PluginSource,
 )
+from utils import language_utils
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -84,6 +85,7 @@ def test_every_permission_has_the_tier_of_the_requirement():
         ENV: "high",
         MEMORY: "high",
         CONVERSATIONS: "high",
+        "plugin_sdk.messenger.channel:bridge": "high",
         FS_READ: "medium",
         PUSH: "medium",
         LISTEN: "low",
@@ -115,8 +117,8 @@ def test_catalog_payload_is_what_the_ui_reads():
         "tier": "high", "enforced": False, "lock": False, "privacy_group": "process_env",
     }
     groups = {row["group"]: row for row in payload["privacy_groups"]}
-    assert groups["memory"]["partial_block"] and groups["conversations"]["partial_block"]
-    assert not any(row["partial_block"] for key, row in groups.items() if key not in ("memory", "conversations"))
+    assert groups["memory"]["partial_block"] and groups["conversations"]["partial_block"] and groups["listen"]["partial_block"]
+    assert not any(row["partial_block"] for key, row in groups.items() if key not in ("memory", "conversations", "listen"))
     assert groups["process_env"]["permissions"] == [SPAWN, ENV]
     assert groups["fs_read"]["tier"] == "medium" and groups["models"]["tier"] == "low"
 
@@ -425,8 +427,17 @@ class Env:
             self.reports[pid] = report
 
 
+def _app_language(monkeypatch, language):
+    """Set the app language without touching the per-request override."""
+    monkeypatch.setattr(language_utils, "_global_language_initialized", True)
+    monkeypatch.setattr(language_utils, "_global_language", language.split("-")[0])
+    monkeypatch.setattr(language_utils, "_global_language_full", language)
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path, store):
+    # A panel read without a locale uses the app language: fixed, not the machine's.
+    _app_language(monkeypatch, "en")
     return Env(monkeypatch, tmp_path, store)
 
 
@@ -450,7 +461,7 @@ def test_panel_reconciles_declaration_and_scan(env):
     env.store.decide("weather", FS_READ, "granted", source=MARKET)
     env.store.decide("weather", MEMORY, "granted", condition="anytime", source=MARKET)
 
-    panel = permission_panel.plugin_panel("weather", index=env.index)
+    panel = permission_panel.plugin_panel("weather", index=env.index, locale="en")
 
     rows = {row["permission"]: row for row in panel["rows"]}
     assert rows[CONNECT]["reconcile"] == "matched"
@@ -460,7 +471,7 @@ def test_panel_reconciles_declaration_and_scan(env):
     assert rows[CONNECT]["scan"] == {"files": 2, "sites": 2, "basis": "resolved_call", "possible_only": False}
     assert rows[FS_WRITE]["scan"]["possible_only"] is True
     assert rows[CONNECT]["declared"]["hosts"] == ["api.example.com"]
-    assert rows[FS_READ]["declared"]["reason"] == {"en": "import", "zh-CN": "导入"}
+    assert rows[FS_READ]["declared"]["reason"] == "import"
     assert rows[MEMORY]["condition"] == "anytime" and rows[MEMORY]["condition_basis"] == "plugin_reported"
     assert rows[PUSH]["enforced"] is False
     # Ordered by tier, then by catalogue order.
@@ -555,6 +566,69 @@ def test_pending_list(env):
     assert [(row["plugin_id"], row["permission"], row["count"]) for row in result["first_use"]] == [("legacy", SPAWN, 1)]
 
 
+def _undeclared(env, pid="legacy", manifest="[plugin]\nid='{pid}'\n", **found):
+    env.plugin(pid, manifest=manifest, report=_report(
+        **{key: {"declared": None, "findings": [_finding("a.py", 1)], "basis": "resolved_call"} for key in found}
+    ))
+
+
+def test_undeclared_high_tier_items_are_asked_before_a_start(env):
+    _undeclared(
+        env,
+        system_fs__write=True, system_process__spawn=True, system_fs__read=True,
+        plugin_sdk_main_agent_messages__push=True, plugin_sdk_models__invoke=True,
+    )
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == [{"plugin_id": "legacy", "items": [FS_WRITE, SPAWN]}]
+    # The privacy page lists every inferred item as before, and asks nothing more.
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_WRITE, SPAWN, FS_READ, PUSH, MODELS])
+    assert result["to_confirm"] == [] and result["upgraded"] == []
+
+    env.store.decide("legacy", SPAWN, "granted")
+    assert permission_panel.pending(index=env.index)["inferred_high"] == [{"plugin_id": "legacy", "items": [FS_WRITE]}]
+    env.store.decide("legacy", FS_WRITE, "denied")
+    result = permission_panel.pending(index=env.index)
+    assert result["inferred_high"] == []
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_READ, PUSH, MODELS])
+
+
+def test_undeclared_with_no_manifest_is_asked_too(env):
+    _undeclared(env, manifest=None, system_env__read=True)
+    assert permission_panel.pending(index=env.index)["inferred_high"] == [{"plugin_id": "legacy", "items": [ENV]}]
+
+
+def test_undeclared_medium_and_low_items_are_not_asked_before_a_start(env):
+    _undeclared(env, system_fs__read=True, plugin_sdk_main_agent_messages__push=True, system_network__listen=True)
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == []
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_READ, PUSH, LISTEN])
+
+
+def test_declared_plugins_are_not_in_the_inferred_start_list(env):
+    _weather(env)  # declared: its undeclared high items are asked in to_confirm
+    env.plugin("upgraded", report=_report())
+    env.store.decide("upgraded", MEMORY, "granted", source=MARKET)
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == []
+    assert result["to_confirm"] == [{"plugin_id": "weather", "items": [CONNECT, FS_WRITE, ENV, FS_READ]}]
+    assert result["upgraded"] == [{"plugin_id": "upgraded", "items": [CONNECT, FS_READ]}]
+    assert result["inferred"] == []
+
+
+def test_inferred_start_list_is_not_counted_on_the_privacy_page(env):
+    _undeclared(env, system_fs__write=True, system_fs__read=True)
+
+    overview = permission_panel.privacy_overview(index=env.index)
+
+    assert overview["pending"] == {"to_confirm": 0, "upgraded": 0, "inferred": 2, "first_use": 0}
+
+
 def test_first_use_is_dropped_once_decided(env):
     env.plugin("legacy", manifest=None, report=_report(
         system_process__spawn={"declared": None, "findings": [_finding("a.py", 1)], "basis": "resolved_call"},
@@ -605,6 +679,16 @@ def test_privacy_group_detail_lists_plugins_and_recent_records(env):
     assert detail["partial_block"] is True
 
 
+def test_privacy_group_recent_records_carry_how_many_uses_they_stand_for(env):
+    _weather(env)
+    env.index.observe(_decision("weather", MEMORY))
+    env.index.observe({"ts": _ts(), "kind": "allow_summary", "call_id": "c1", "target": "weather", "counts": {MEMORY: 10}})
+
+    detail = permission_panel.privacy_group("memory", index=env.index)
+
+    assert sorted(row["count"] for row in detail["recent"]) == [1, 10]
+
+
 def test_unknown_group_and_plugin_are_404(env):
     from plugin.server.domain.errors import ServerDomainError
 
@@ -621,18 +705,18 @@ def test_unknown_group_and_plugin_are_404(env):
 # ---------------------------------------------------------------------------
 
 
-async def _call(method: str, path: str, body=None):
+async def _call(method: str, path: str, body=None, params=None):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from plugin.server.infrastructure.mutation_auth import require_plugin_mutation_access
+    from plugin.server.infrastructure.mutation_auth import require_plugin_token_mutation_access
     from plugin.server.routes import plugin_permissions as routes
 
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[require_plugin_mutation_access] = lambda: None
+    app.dependency_overrides[require_plugin_token_mutation_access] = lambda: None
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
-        return await client.request(method, path, json=body)
+        return await client.request(method, path, json=body, params=params)
 
 
 @pytest.mark.asyncio
@@ -707,13 +791,15 @@ async def test_read_routes_respond(env):
         assert response.status_code == 200, (path, response.text)
 
 
-def test_writes_require_mutation_access():
-    from plugin.server.infrastructure.mutation_auth import require_plugin_mutation_access
+def test_writes_require_the_token():
+    from plugin.server.infrastructure.mutation_auth import require_plugin_token_mutation_access
     from plugin.server.routes import plugin_permissions as routes
 
     for route in routes.router.routes:
         if route.methods & {"PUT", "DELETE", "POST"}:
-            assert any(dep.call is require_plugin_mutation_access for dep in route.dependant.dependencies), route.path
+            assert any(
+                dep.call is require_plugin_token_mutation_access for dep in route.dependant.dependencies
+            ), route.path
 
 
 def test_legacy_denied_record_reads_as_denied_in_the_panel(env):
@@ -2717,3 +2803,339 @@ def test_a_gap_is_saved_before_the_rotation_goes_on(env, monkeypatch):
     rows = {row["permission"]: row for row in permission_panel.plugin_panel("weather", index=index)["rows"]}
     assert rows[CONNECT]["unused_30d"] is None
     assert index.last_use_since() == first._created
+
+
+@pytest.mark.parametrize("summary_fails", ["read", "write"])
+def test_a_gap_outlives_a_summary_that_cannot_be_read_or_written(env, monkeypatch, summary_fails):
+    """An audit backup cannot be read and, in the same run, the summary
+    cannot be read (so it is never written over) or its write fails. The
+    rotation deletes the unread backup and the host stops before any other
+    save. After the restart (summary readable again) "unused" stays unknown."""
+    import builtins
+    import logging
+
+    import utils.file_utils as file_utils
+
+    now = datetime.now(timezone.utc)
+    _summary_with_an_old_use(env, now)
+    directory = env.tmp_path / "audit"
+    summary = _summary_path(env.tmp_path)
+    backup = directory / "call_audit.jsonl.1"
+    backup.write_text(json.dumps(_system_use("weather", CONNECT, ts=(now - timedelta(days=3)).isoformat())) + "\n",
+                      encoding="utf-8")
+    base = directory / "call_audit.jsonl"
+    base.write_text("x" * 200 + "\n", encoding="utf-8")
+    locked = {str(backup)} | ({str(summary)} if summary_fails == "read" else set())
+    real_open, real_write = builtins.open, file_utils.atomic_write_json
+
+    def flaky_open(name, *args, **kwargs):
+        if str(name) in locked:
+            raise PermissionError("locked")
+        return real_open(name, *args, **kwargs)
+
+    def flaky_write(path, *args, **kwargs):
+        if str(path) == str(summary):
+            raise OSError("disk busy")
+        return real_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", flaky_open)
+    if summary_fails == "write":
+        monkeypatch.setattr(file_utils, "atomic_write_json", flaky_write)
+    first = _rebuilt(env)
+    call_audit.add_rollover_observer(first.ensure_seeded)
+    handler = call_audit._AuditFileHandler(str(base), maxBytes=100, backupCount=1, encoding="utf-8", delay=True)
+    try:
+        handler.emit(logging.LogRecord("x", logging.INFO, "", 0, "{}", None, None))
+    finally:
+        handler.close()
+        call_audit.remove_rollover_observer(first.ensure_seeded)
+        monkeypatch.setattr(builtins, "open", real_open)
+        monkeypatch.setattr(file_utils, "atomic_write_json", real_write)
+    assert "weather" not in backup.read_text(encoding="utf-8")  # the unread backup is gone
+    assert summary.exists()  # the old summary is still there, without the gap
+    # No other save: the host stopped here. Restart.
+    index = _rebuilt(env)
+    rows = {row["permission"]: row for row in permission_panel.plugin_panel("weather", index=index)["rows"]}
+    assert rows[CONNECT]["unused_30d"] is None
+    assert index.last_use_since() == first._created
+
+
+def test_the_gap_file_is_read_with_the_summary(tmp_path):
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_text(json.dumps({"gap_at": _ts(timedelta(days=2))}), encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": _ts(timedelta(days=31)),
+        "plugins": {},
+    }), encoding="utf-8")
+    index = _index(tmp_path)
+    assert index.last_use_since() == NOW - timedelta(days=2)
+    assert index.save_summary() is True  # the summary takes it over
+    assert json.loads(_summary_path(tmp_path).read_text(encoding="utf-8"))["gap_at"] == _ts(timedelta(days=2))
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"gap_at": "soon"}', "{}"])
+def test_a_gap_file_that_is_not_one_is_a_gap_of_its_own(tmp_path, content):
+    """Damaged, or a newer build's format: the gap it held is unknown."""
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    gap_file = tmp_path / "audit" / GAP_FILE
+    gap_file.write_text(content, encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    index = _index(tmp_path, created=NOW - timedelta(minutes=1))
+    assert index.last_use_since() == index._created
+    # Moved aside, kept for a look; the gap file now holds this run's start.
+    assert (tmp_path / "audit" / (GAP_FILE + ".bad")).read_text(encoding="utf-8") == content
+    assert json.loads(gap_file.read_text(encoding="utf-8"))["gap_at"] == index._created.isoformat()
+
+
+def test_an_oversized_gap_file_is_copied_aside_only_as_far_as_it_was_read(tmp_path):
+    from plugin.server.application.plugins.permission_usage import _GAP_MAX_BYTES, GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_bytes(b"x" * (_GAP_MAX_BYTES * 50))
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    index = _index(tmp_path, created=NOW - timedelta(minutes=1))
+    assert index.last_use_since() == index._created
+    assert (tmp_path / "audit" / (GAP_FILE + ".bad")).stat().st_size == _GAP_MAX_BYTES + 1
+
+
+def test_an_unusable_gap_file_stays_until_this_runs_gap_replaces_it(tmp_path):
+    """The host stops right after the unusable gap file was found, before
+    this run's gap is written: the next start still counts a gap."""
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_text("{}", encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    first = _index(tmp_path, created=NOW - timedelta(minutes=1))
+    assert first._load_gap_marker() is False  # stopped here, nothing written
+    index = _index(tmp_path)
+    assert index.last_use_since() == index._created
+    assert index.last_use_covers_days(30) is False
+
+
+def test_a_gap_file_busy_for_a_moment_is_read_after_a_retry(tmp_path, monkeypatch):
+    """Windows reports the file busy (e.g. a scanner) on the first open:
+    read on a retry, so the run is not counted as a gap."""
+    import builtins
+    import errno
+    import os
+
+    import utils.file_utils as file_utils
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    gap_file = tmp_path / "audit" / GAP_FILE
+    gap_file.write_text(json.dumps({"gap_at": _ts(timedelta(days=2))}), encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    real_open = builtins.open
+    busy = {"left": 2}  # two short backoffs (15 ms) before the read works
+
+    def flaky(name, *args, **kwargs):
+        if str(name) == str(gap_file) and busy["left"]:
+            busy["left"] -= 1
+            # As Windows' CRT open() reports a sharing violation: EACCES,
+            # no winerror.
+            raise PermissionError(errno.EACCES, "Permission denied", str(name))
+        return real_open(name, *args, **kwargs)
+
+    class _WindowsOs:
+        name = "nt"
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
+    monkeypatch.setattr(builtins, "open", flaky)
+    monkeypatch.setattr(file_utils, "os", _WindowsOs())
+    index = _index(tmp_path, created=NOW - timedelta(minutes=1))
+    assert index.last_use_since() == NOW - timedelta(days=2)
+    assert busy["left"] == 0
+
+
+def test_a_gap_file_that_cannot_be_read_is_a_gap_of_its_own(tmp_path, monkeypatch):
+    """E.g. locked for a moment at start: the gap it holds is unknown, so
+    the run is covered only from its own start, and that is saved."""
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    gap_file = tmp_path / "audit" / GAP_FILE
+    gap_file.write_text(json.dumps({"gap_at": _ts(timedelta(days=2))}), encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    restore = _unreadable(monkeypatch, gap_file, "open")
+    index = _index(tmp_path)
+    assert index.last_use_since() == index._created
+    restore()
+    assert json.loads(gap_file.read_text(encoding="utf-8"))["gap_at"] == index._created.isoformat()
+    assert json.loads(_summary_path(tmp_path).read_text(encoding="utf-8"))["gap_at"] == index._created.isoformat()
+
+
+def test_a_gap_file_time_after_now_is_taken_as_now(tmp_path):
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_text(json.dumps({"gap_at": _ts(-timedelta(days=10))}), encoding="utf-8")
+    index = _index(tmp_path)
+    index.observe({"ts": _ts(timedelta(days=90)), "kind": "usage_coverage_start"})
+    assert index.last_use_since() == NOW
+    # Written back as now: 31 days later the gap no longer matters.
+    assert json.loads((tmp_path / "audit" / GAP_FILE).read_text(encoding="utf-8"))["gap_at"] == NOW.isoformat()
+    assert index.save_summary() is True
+    later = UsageIndex(now=lambda: NOW + timedelta(days=31), directory=str(tmp_path / "audit"))
+    assert later.last_use_since() == NOW
+    assert later.last_use_covers_days(30) is True
+
+
+# ---------------------------------------------------------------------------
+# Declared reasons in the display language
+# ---------------------------------------------------------------------------
+
+
+LOCALIZED_MANIFEST = """
+[plugin]
+id = "{pid}"
+version = "1.0"
+
+[permissions.require]
+"system.network:connect" = {{ reason = "download", hosts = ["api.example.com"] }}
+"system.fs:read" = {{ reason = {{ zh-CN = "导入", en = "import", ja = "インポート" }} }}
+
+[permissions.ask]
+"plugin_sdk.main_agent.memory:read" = {{ reason = {{ zh-CN = "城市", en = "city" }}, background = true, background_reason = {{ zh-CN = "每日", en = "daily", ja = "毎日" }} }}
+"plugin_sdk.main_agent.messages:push" = {{ reason = {{ ja = "送信", ru = "отправка" }} }}
+"""
+
+
+def _declared(env, pid="localized", locale=None):
+    return {
+        row["permission"]: row["declared"]
+        for row in permission_panel.plugin_panel(pid, index=env.index, locale=locale)["rows"]
+        if row["declared"] is not None
+    }
+
+
+@pytest.mark.parametrize(
+    ("locale", "fs_read", "memory", "memory_background", "push"),
+    [
+        # Exact language.
+        ("ja", "インポート", "city", "毎日", "送信"),
+        ("zh-CN", "导入", "城市", "每日", "送信"),
+        # Same base language: zh-TW falls to zh-CN.
+        ("zh-TW", "导入", "城市", "每日", "送信"),
+        # Missing language: English, then the alphabetically first one.
+        ("ko", "import", "city", "daily", "送信"),
+        ("ru", "import", "city", "daily", "отправка"),
+    ],
+)
+def test_localized_reasons_resolve_for_the_display_language(
+    env, locale, fs_read, memory, memory_background, push
+):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+
+    declared = _declared(env, locale=locale)
+
+    assert declared[FS_READ]["reason"] == fs_read
+    assert declared[MEMORY]["reason"] == memory
+    assert declared[MEMORY]["background_reason"] == memory_background
+    assert declared[PUSH]["reason"] == push
+    # A plain string is passed on unchanged in every language.
+    assert declared[CONNECT]["reason"] == "download"
+    assert declared[CONNECT]["background_reason"] is None
+    assert declared[MEMORY]["background"] is True and declared[CONNECT]["hosts"] == ["api.example.com"]
+
+
+def test_plain_string_reasons_are_unchanged(env):
+    env.plugin("weather")
+
+    declared = _declared(env, "weather", locale="ja")
+
+    assert declared[MEMORY]["reason"] == "city"
+    assert declared[MEMORY]["background_reason"] == "daily"
+    assert declared[CONNECT]["reason"] == "download"
+
+
+def test_without_a_request_language_the_app_language_is_used(env, monkeypatch):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "zh-CN")
+
+    declared = _declared(env)
+
+    assert declared[FS_READ]["reason"] == "导入"
+    assert declared[MEMORY]["background_reason"] == "每日"
+
+
+def _route_reasons(response):
+    assert response.status_code == 200, response.text
+    rows = {row["permission"]: row["declared"] for row in response.json()["rows"]}
+    return rows[FS_READ]["reason"], rows[MEMORY]["background_reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [
+        ("ja", ("インポート", "毎日")),
+        ("zh-TW", ("导入", "每日")),
+        # Normalized as language_context does: a Steam language name, a region.
+        ("schinese", ("导入", "每日")),
+        ("ja-JP", ("インポート", "毎日")),
+        # No parameter, or one that is not a supported language: the app language.
+        (None, ("import", "daily")),
+        ("xx", ("import", "daily")),
+    ],
+)
+async def test_panel_route_resolves_reasons_for_the_locale_parameter(env, monkeypatch, locale, expected):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "en")
+    params = {"locale": locale} if locale else None
+
+    response = await _call("GET", "/plugin-permissions/plugins/localized/panel", params=params)
+
+    assert _route_reasons(response) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "body"), [("PUT", {"state": "granted"}), ("DELETE", None)])
+async def test_decision_routes_return_the_panel_in_the_locale_parameter(env, monkeypatch, method, body):
+    # The panel these return replaces the one on screen after Allow, Refuse
+    # or Clear, so it must stay in the requested language.
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "en")
+
+    response = await _call(
+        method, f"/plugin-permissions/plugins/localized/permissions/{CONNECT}", body, params={"locale": "ja"}
+    )
+
+    assert _route_reasons(response) == ("インポート", "毎日")
+
+
+@pytest.mark.asyncio
+async def test_a_save_does_not_fail_when_the_locale_parameter_cannot_be_read(env, monkeypatch):
+    # The parameter is read before the save: trouble with it must not lose the answer.
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "ja")
+
+    def broken(_code):
+        raise RuntimeError("language table unavailable")
+
+    monkeypatch.setattr(language_utils, "is_supported_language_code", broken)
+
+    response = await _call(
+        "PUT", f"/plugin-permissions/plugins/localized/permissions/{CONNECT}", {"state": "granted"}, params={"locale": "ja"}
+    )
+
+    assert response.status_code == 200
+    assert _route_reasons(response) == ("import", "daily")
+    assert next(r for r in response.json()["rows"] if r["permission"] == CONNECT)["state"] == "granted"

@@ -407,9 +407,19 @@
         }
         return true;
     }
+    function _dispatchConversationSettingsHydrated() {
+        try {
+            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
+            }
+        } catch (_) {}
+    }
+
     function _mergeConversationSettingsSnapshot(data, preservedKeys) {
         const serverSettings = _serverSettingsForMerge(data);
         if (!serverSettings || typeof serverSettings !== 'object') return;
+        const previousSubtitleEnabled = S.subtitleEnabled;
+        const previousUserLanguage = S.userLanguage;
         const protectedKeys = preservedKeys || _pendingSettingsKeys;
         const resetSnapshot = !!(data && data.reset === true);
         const rawServerAsrDecision = _serverAsrDecision(data);
@@ -443,12 +453,16 @@
                 acceptedSettings[key] = serverSettings[key];
             }
         }
+        let shouldReschedule = hasSharedSchedulingChanges(acceptedSettings);
         let changed = applySharedRuntimeSettings(acceptedSettings);
         // Preserve server-only conversation keys that are intentionally not in
         // the cross-window shared-settings list.
         for (const key of Object.keys(acceptedSettings)) {
             if (_SHARED_SETTINGS_KEYS.indexOf(key) !== -1 || key === 'userLanguage') continue;
-            if (S[key] !== acceptedSettings[key]) changed = true;
+            if (S[key] !== acceptedSettings[key]) {
+                changed = true;
+                shouldReschedule = true;
+            }
             S[key] = acceptedSettings[key];
             if (Object.prototype.hasOwnProperty.call(window, key)) {
                 window[key] = S[key];
@@ -457,6 +471,8 @@
         _settingsMergedFromServer = true;
         S.settingsHydrated = true;
         S.independentAsrAuthoritative = true;
+        S.voiceInputResourceOptimizationAuthoritative = true;
+        S.independentAsrProviderPreferenceAuthoritative = true;
         if (_settingsBaseline) {
             for (const key of Object.keys(serverSettings)) {
                 if (protectedKeys.has(key)) continue;
@@ -475,7 +491,25 @@
                 (key) => _SHARED_SETTINGS_KEYS.indexOf(key) !== -1
             )
         });
-        if (changed) {
+        if (Object.prototype.hasOwnProperty.call(acceptedSettings, 'subtitleEnabled')
+            && S.subtitleEnabled !== previousSubtitleEnabled
+            && window.subtitleBridge
+            && typeof window.subtitleBridge.setSubtitleEnabled === 'function') {
+            window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled, {
+                persist: false,
+                source: 'server-settings-refresh'
+            });
+        }
+        if (Object.prototype.hasOwnProperty.call(acceptedSettings, 'userLanguage')
+            && S.userLanguage !== previousUserLanguage
+            && window.subtitleBridge
+            && typeof window.subtitleBridge.setUserLanguage === 'function') {
+            window.subtitleBridge.setUserLanguage(S.userLanguage, {
+                persist: false,
+                source: 'server-settings-refresh'
+            });
+        }
+        if (changed && shouldReschedule) {
             if (typeof window.appProactive !== 'undefined'
                 && window.appProactive.scheduleProactiveChat) {
                 window.appProactive.scheduleProactiveChat();
@@ -483,6 +517,7 @@
                 window.scheduleProactiveChat();
             }
         }
+        _dispatchConversationSettingsHydrated();
     }
     // Bounded gate for the boot settings GET: settings POST bodies are built
     // at send time AFTER awaiting this gate, so once the GET settled the merge
@@ -553,6 +588,7 @@
     const _PROACTIVE_INTERVAL_AB_BRANCH = 'proactive_interval_40s';
     const _PROACTIVE_INTERVAL_AB_VALUE = 40;
     const _SHARED_SETTINGS_KEYS = [
+        'activityContextPromptEnabled',
         'proactiveChatEnabled',
         'proactiveVisionEnabled',
         'proactiveVisionChatEnabled',
@@ -599,6 +635,7 @@
 
     function _defaultConversationSettingsForReset() {
         return {
+            activityContextPromptEnabled: true,
             proactiveChatEnabled: true,
             proactiveVisionEnabled: _isUserRegionChina(),
             proactiveVisionChatEnabled: true,
@@ -665,6 +702,7 @@
      */
     function getConversationSettings() {
         const settings = {
+            activityContextPromptEnabled: S.activityContextPromptEnabled,
             proactiveChatEnabled: S.proactiveChatEnabled,
             proactiveVisionEnabled: S.proactiveVisionEnabled,
             proactiveVisionChatEnabled: S.proactiveVisionChatEnabled,
@@ -1188,6 +1226,14 @@
         });
     }
 
+    // Preserve existing scheduling behavior except for the dialog-only preference.
+    function hasSharedSchedulingChanges(settings) {
+        return !!settings && _SHARED_SETTINGS_KEYS.some((key) =>
+            key !== 'activityContextPromptEnabled'
+            && Object.prototype.hasOwnProperty.call(settings, key)
+            && S[key] !== settings[key]);
+    }
+
     function applySharedRuntimeSettings(settings) {
         if (!settings || typeof settings !== 'object') return false;
         let changed = false;
@@ -1222,7 +1268,14 @@
         if (changed && S.renderQuality) {
             window.cursorFollowPerformanceLevel = U.mapRenderQualityToFollowPerf(S.renderQuality);
         }
+        syncActivityContextPromptSetting();
         return changed;
+    }
+
+    function syncActivityContextPromptSetting() {
+        if (window.appContextPrompt && typeof window.appContextPrompt.syncSetting === 'function') {
+            window.appContextPrompt.syncSetting();
+        }
     }
 
     function isManualScreenShareActive() {
@@ -1439,15 +1492,31 @@
      * 从服务器加载对话设置（异步）
      * 成功时返回设置对象，失败时返回 null
      */
-    async function loadSettingsFromServer() {
+    async function loadSettingsFromServer(options) {
+        const bounded = !!(options && options.bounded);
         try {
-            const response = await fetch('/api/config/conversation-settings', {
-                method: 'GET',
-                headers: { 'Content-Type': 'application/json' }
-            });
-            if (!response.ok) return null;
-            const data = await response.json();
-            if (!data.success) return null;
+            let response;
+            let data;
+            if (bounded) {
+                const res = await _fetchConversationSettingsJsonWithTimeout(
+                    '/api/config/conversation-settings',
+                    {
+                        method: 'GET',
+                        headers: { 'Content-Type': 'application/json' }
+                    }
+                );
+                response = res.response;
+                data = res.data;
+                if (!response.ok) return null;
+            } else {
+                response = await fetch('/api/config/conversation-settings', {
+                    method: 'GET',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                if (!response.ok) return null;
+                data = await response.json();
+            }
+            if (!data || !data.success) return null;
             const hasSettings = data.settings && Object.keys(data.settings).length > 0;
             const telemetryBranch = (typeof data.telemetryBranch === 'string' && data.telemetryBranch) || null;
             const etag = _responseEtag(response);
@@ -1818,6 +1887,84 @@
     }
 
     /**
+     * Refresh conversation settings from the server (e.g. on a
+     * `conversation_settings_changed` WebSocket broadcast). Chained onto
+     * `_syncChainTail` with revision deduplication and bounded timeout so
+     * unsaved local edits are preserved and subsequent saves carry the latest
+     * ETag/revision without ever wedging `_syncChainTail`.
+     */
+    function refreshFromServer(notice) {
+        const runRefresh = async () => {
+            await _settingsGetGate;
+            try {
+                const noticeRevision = notice && Number.isInteger(notice.revision)
+                    ? notice.revision
+                    : null;
+                if (noticeRevision !== null
+                    && Number.isInteger(_conversationSettingsRevision)
+                    && noticeRevision <= _conversationSettingsRevision) {
+                    return false;
+                }
+                const mutationVersionAtGetStart = _crossWindowMutationVersion;
+                const etagKeyMutationVersionsBeforeGet = _etagKeyMutationVersionsSnapshot();
+                const data = await loadSettingsFromServer({ bounded: true });
+                if (!data) return false;
+                const dataRevision = Number.isInteger(data.revision) ? data.revision : null;
+                if (dataRevision !== null
+                    && Number.isInteger(_conversationSettingsRevision)
+                    && dataRevision < _conversationSettingsRevision) {
+                    return false;
+                }
+                const preservedKeys = new Set(_pendingSettingsKeys);
+                _crossWindowSettingsNewerThanEtag(etagKeyMutationVersionsBeforeGet).forEach((key) => {
+                    preservedKeys.add(key);
+                });
+                for (const key of Object.keys(_crossWindowKeyMutationVersions)) {
+                    if ((_crossWindowKeyMutationVersions[key] || 0) > mutationVersionAtGetStart) {
+                        preservedKeys.add(key);
+                    }
+                }
+                const refreshServerSettings = _serverSettingsForMerge(data);
+                for (const key of Array.from(preservedKeys)) {
+                    if (_pendingSettingsKeys.has(key)) continue;
+                    if (_confirmedValueSupersededOnServer(
+                        key,
+                        refreshServerSettings,
+                        data.revision
+                    )) {
+                        preservedKeys.delete(key);
+                    }
+                }
+                const currentSettingsBeforeMerge = getConversationSettings();
+                if (data.etag) {
+                    _conversationSettingsEtag = data.etag;
+                    _SHARED_SETTINGS_KEYS.forEach((key) => {
+                        const serverAlreadyMatchesPreserved = preservedKeys.has(key)
+                            && !_pendingSettingsKeys.has(key)
+                            && refreshServerSettings
+                            && Object.prototype.hasOwnProperty.call(refreshServerSettings, key)
+                            && refreshServerSettings[key] === currentSettingsBeforeMerge[key];
+                        if (preservedKeys.has(key) && !serverAlreadyMatchesPreserved) return;
+                        _conversationSettingsEtagKeyMutationVersions[key] =
+                            mutationVersionAtGetStart;
+                    });
+                }
+                if (dataRevision !== null) {
+                    _conversationSettingsRevision = dataRevision;
+                }
+                _mergeConversationSettingsSnapshot(data, preservedKeys);
+                return true;
+            } catch (err) {
+                console.warn('[app-settings] Failed to refresh settings from server:', err);
+                return false;
+            }
+        };
+        const chained = _syncChainTail.then(runRefresh, runRefresh);
+        _syncChainTail = chained;
+        return chained;
+    }
+
+    /**
      * 检测用户是否处于中国地区
      * 通过时区和浏览器语言判断
      */
@@ -1869,6 +2016,9 @@
                 ? window.proactiveVisionEnabled
                 : S.proactiveVisionEnabled
         );
+        const currentContextPrompt = typeof window.activityContextPromptEnabled !== 'undefined'
+            ? window.activityContextPromptEnabled !== false
+            : S.activityContextPromptEnabled !== false;
         const currentVisionChat = typeof window.proactiveVisionChatEnabled !== 'undefined'
             ? window.proactiveVisionChatEnabled
             : S.proactiveVisionChatEnabled;
@@ -1983,6 +2133,7 @@
             : (subtitleState ? subtitleState.userLanguage : (localStorage.getItem('userLanguage') || null));
 
         const settings = {
+            activityContextPromptEnabled: currentContextPrompt,
             proactiveChatEnabled: currentProactive,
             proactiveVisionEnabled: currentVision,
             proactiveVisionChatEnabled: currentVisionChat,
@@ -2035,6 +2186,8 @@
         );
 
         // 同步回共享状态，保持一致性
+        S.activityContextPromptEnabled = currentContextPrompt;
+        syncActivityContextPromptSetting();
         S.proactiveChatEnabled = currentProactive;
         S.proactiveVisionEnabled = currentVision;
         S.proactiveVisionChatEnabled = currentVisionChat;
@@ -2227,6 +2380,7 @@
                 // 使用 ?? 运算符提供更好的默认值处理（避免将 false 误判为需要使用默认值）
                 S.proactiveChatEnabled = settings.proactiveChatEnabled ?? true;
                 S.proactiveVisionEnabled = settings.proactiveVisionEnabled ?? false;
+                S.activityContextPromptEnabled = settings.activityContextPromptEnabled ?? true;
                 S.proactiveVisionChatEnabled = settings.proactiveVisionChatEnabled ?? true;
                 S.proactiveNewsChatEnabled = settings.proactiveNewsChatEnabled ?? false;
                 S.proactiveCommunityChatEnabled = settings.proactiveCommunityChatEnabled ?? false;
@@ -2349,6 +2503,7 @@
                 // 首次启动默认开启音乐/meme搭话 + mini-game 邀请
                 S.proactiveMusicEnabled = true;
                 S.proactiveMemeEnabled = true;
+                S.activityContextPromptEnabled = true;
                 S.proactiveMiniGameInviteEnabled = true;
                 S.proactiveTheaterInviteEnabled = true;
                 // 首次启动默认 token 上限 300（tiktoken o200k_base）
@@ -2517,6 +2672,7 @@
                     });
                 }
                 let hasUpdate = false;
+                let shouldReschedule = false;
 
                 // 只要 server 给了 branch，本次首启决议就算完成，清掉 pending marker；下次
                 // 启动不再尝试。GET 失败则 marker 留着，下次在线启动重新决议。原本这里还会
@@ -2532,6 +2688,7 @@
                     // 若用户在 60s periodic 之前关掉 app，首启的本地默认值就永远到不了服务器。
                     // 这里 hasUpdate=true 让下方 saveSettings 走完整路径推一次
                     hasUpdate = true;
+                    shouldReschedule = true;
                 }
 
                 const acceptedSharedSettings = {};
@@ -2557,8 +2714,10 @@
                         } else if (S[key] !== serverSettings[key]) {
                             S[key] = serverSettings[key];
                             hasUpdate = true;
+                            shouldReschedule = true;
                         }
                     }
+                    shouldReschedule = shouldReschedule || hasSharedSchedulingChanges(acceptedSharedSettings);
                     if (applySharedRuntimeSettings(acceptedSharedSettings)) {
                         hasUpdate = true;
                     }
@@ -2590,6 +2749,7 @@
                     if (adoptedAsrDecision
                         || S.independentAsrEnabled !== previousAsr) {
                         hasUpdate = true;
+                        shouldReschedule = true;
                     }
                 }
 
@@ -2604,12 +2764,14 @@
                     || (_crossWindowKeyMutationVersions.proactiveChatInterval || 0)
                         > mutationVersionAtGetStart;
                 if (branchResolutionFinalized
+                        && !serverSnapshotOlderThanCurrent
                         && telemetryBranch === _PROACTIVE_INTERVAL_AB_BRANCH
                         && !serverHasIntervalPref
                         && !userTouchedInterval
                         && S.proactiveChatInterval === C.DEFAULT_PROACTIVE_CHAT_INTERVAL) {
                     S.proactiveChatInterval = _PROACTIVE_INTERVAL_AB_VALUE;
                     hasUpdate = true;
+                    shouldReschedule = true;
                     console.log('[app-settings] A/B 实验组', telemetryBranch, '：主动搭话间隔默认', _PROACTIVE_INTERVAL_AB_VALUE, '秒');
                 }
 
@@ -2623,6 +2785,7 @@
                     // 同步 window 镜像变量，防止 saveSettings() 回滚
                     window.proactiveChatEnabled = S.proactiveChatEnabled;
                     window.proactiveVisionEnabled = S.proactiveVisionEnabled;
+                    window.activityContextPromptEnabled = S.activityContextPromptEnabled;
                     window.proactiveVisionChatEnabled = S.proactiveVisionChatEnabled;
                     window.proactiveNewsChatEnabled = S.proactiveNewsChatEnabled;
                     window.proactiveCommunityChatEnabled = S.proactiveCommunityChatEnabled;
@@ -2652,19 +2815,19 @@
                         )
                     });
                     // 重新初始化主动搭话调度器（使用最新标志）
-                    if (typeof window.appProactive !== 'undefined' && window.appProactive.scheduleProactiveChat) {
-                        window.appProactive.scheduleProactiveChat();
-                    } else if (typeof window.scheduleProactiveChat === 'function') {
-                        window.scheduleProactiveChat();
+                    if (shouldReschedule) {
+                        if (typeof window.appProactive !== 'undefined' && window.appProactive.scheduleProactiveChat) {
+                            window.appProactive.scheduleProactiveChat();
+                        } else if (typeof window.scheduleProactiveChat === 'function') {
+                            window.scheduleProactiveChat();
+                        }
                     }
                 }
 
                 // An open voice panel decided its local-ASR switch from the boot
                 // default; let it re-decide now that every server value is merged
                 // into S (dispatching earlier would still show the boot default).
-                try {
-                    window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
-                } catch (_) {}
+                _dispatchConversationSettingsHydrated();
 
                 // 把 branch 暴露给情境弹窗模块（app-context-prompt.js）并广播 settings-ready
                 // 信号——必须放在所有设置合并（server merge + saveSettings）之后。否则被缓存的
@@ -3012,6 +3175,7 @@
                 }
             }
             _noteCrossWindowMutations(incoming, meta ? meta.changedKeys : null);
+            const shouldReschedule = hasSharedSchedulingChanges(incoming);
             const changed = applySharedRuntimeSettings(incoming);
             // Adopted = survived every stale / revision check and was applied.
             // Not this window's handshake authority, but an open voice panel
@@ -3175,7 +3339,7 @@
             }
             stopVisionAfterPrivacyEnabled();
             syncSpeechVisionWithSwitches();
-            if (changed && typeof window.scheduleProactiveChat === 'function') {
+            if (changed && shouldReschedule && typeof window.scheduleProactiveChat === 'function') {
                 window.scheduleProactiveChat();
             }
             if (pendingKeysToReassert.length > 0 && !(meta && meta.pendingRecovery)) {
@@ -3290,6 +3454,7 @@
     mod.sharedSwitchRevokedElsewhere = sharedSwitchRevokedElsewhere;
     mod.loadSettings = loadSettings;
     mod.syncSettingsToServer = syncSettingsToServer;
+    mod.refreshFromServer = refreshFromServer;
     mod.getConversationSettings = getConversationSettings;
     mod.initProactiveChatScheduler = initProactiveChatScheduler;
     mod._isUserRegionChina = _isUserRegionChina;

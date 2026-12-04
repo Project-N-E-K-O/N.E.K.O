@@ -34,6 +34,8 @@ def _role_state_from_session_managers(session_managers: dict) -> dict:
 import pytest
 
 from utils.cloudsave_autocloud import CloudSaveManager
+
+
 from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
 from utils.cloudsave_runtime import export_cloudsave_character_unit
 from utils.cloudsave_runtime import import_cloudsave_character_unit
@@ -45,6 +47,19 @@ from utils.steam_cloud_bundle import (
 )
 from utils.config_manager import ConfigManager
 from utils.file_utils import atomic_write_json
+
+
+@pytest.fixture(autouse=True)
+def _isolate_model_workshop_shutdown(monkeypatch):
+    """Keep real Main shutdown from stopping the next test's model admission."""
+    from services.model_workshop import runtime
+
+    # Main's N3 shutdown now drains this service too. Exercise that real step
+    # against an empty owned registry, then restore the prior process state.
+    monkeypatch.setattr(runtime, "_services", {})
+    monkeypatch.setattr(runtime, "_stopped", False)
+    yield
+    runtime.close_all()
 
 
 def _make_config_manager(tmp_root: Path):
@@ -351,6 +366,7 @@ async def test_main_server_manual_startup_performs_fallback_import_and_continues
     with contextlib.ExitStack() as stack:
         # This storage test does not own optional sync work on its temporary loop.
         stack.enter_context(patch("services.chat_sync.runtime.schedule_desktop_chat_sync_start"))
+        stack.enter_context(patch("main_logic.watch_together.maintenance.schedule"))
         stack.enter_context(patch.object(main_server, "_IS_MAIN_PROCESS", True))
         stack.enter_context(_isolate_main_limited_mode(main_server))
         stack.enter_context(patch.object(main_server, "_runtime_startup_init_completed", False))
@@ -872,7 +888,7 @@ async def test_release_storage_startup_barrier_starts_integration_workers_after_
     ) as mock_start_workers, patch(
         # Sync startup and shutdown have their own lifecycle regression coverage.
         "services.chat_sync.runtime.schedule_desktop_chat_sync_start",
-    ):
+    ), patch("main_logic.watch_together.maintenance.schedule"):
         result = await main_server.release_storage_startup_barrier(reason="unit_test")
 
     assert result == {"ok": True, "initialized": True}

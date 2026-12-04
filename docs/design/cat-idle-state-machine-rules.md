@@ -2,7 +2,7 @@
 
 ## 一、用途与口径
 
-本文记录当前代码实际使用的精确数值和提示词规则，作为调参、测试和 review 的共同口径。数值变更必须同时更新代码、相关断言和本文。
+文档状态：当前契约（以现行代码和测试为准）。本文记录当前代码实际使用的精确数值和提示词规则，作为调参、测试和 review 的共同口径。数值变更必须同时更新代码、相关断言和本文。
 
 本规则由 Web 主页面和 NEKO-PC 的 Pet renderer 页面内同一套 Cat Mind 执行。NEKO-PC 桌面壳只提供安全的桌面事实与能力，其中需要进入 Cat Mind 的部分由页面 consumer 转换为 observation；它不持有五维、短时意图、cooldown、pending/active action 或 episode，不运行 selector，也不发 action request。因此下列数值、provider、生命周期和摘要规则在两端完全共用，不存在桌面专用评分分支。
 
@@ -149,7 +149,7 @@ CAT2/CAT3 猫本体右键不进入上述 CAT1 随机池，而是直接请求原�
 
 `cat1_idle_random` 与六个五维评分动作争夺同一个 Cat Mind 动作槽，但不进入五维评分排序。每个没有用户触发合并的 CAT1 `cat_elapsed` tick，在全局硬门、5 分钟硬 cooldown 和本组资源能力都通过后先掷一次 `20%`；命中则本轮由该动作占用，未命中才继续原有评分候选。统一 runner 再在 `happy / touch / laugh / love1 / wagging / banana / ninjutsu / oiia` 八项间按等宽区间各 `1/8` 抽取一次并锁定到终态。OIIA 沿用独立动作的三轮播放和配乐，随机组校验它的动画和音频资源，声音服从猫形态音频开关。硬 cooldown 只从严格 `started` 开始，期间不做 provider 预检、不消耗概率；直接 API 和右键验收不写该 cooldown。该动作的 done/cancelled/interrupted 只结算生命周期，不修改五维、不生成短时 intent、不写 return episode。
 
-CAT2/CAT3 复用同一随机入口时钟、硬门与唯一动作槽，分别以 `cat2_idle_random`、`cat3_idle_random` 作为形态限定的组动作；并不复用 CAT1 的成员池。每个合格自主 tick 也以 `20%` 争夺动作槽；CAT2 硬 cooldown 为 `1m`，CAT3 为 `5m`，都只从严格 `started` 起算。CAT2 组抽 `turn_1 80% / back1_1 20%`，CAT3 组抽 `turn_2 80% / back1_1 10% / back1_2 10%`，只抽一次并保持到终态。随机未命中时，原 `cat2_nap_feedback` 和 `cat3_sleep_feedback` 继续按各自五维评分、软 cooldown 与音频门禁运行；视觉组不要求音频开启，也不领取睡眠反馈的五维或 return episode。turn 完成恢复原形态，back 完成并成功调用既有视觉降级入口才回 CAT1；取消和中断只关闭生命周期。
+CAT2/CAT3 复用同一随机入口时钟、硬门与唯一动作槽，分别以 `cat2_idle_random`、`cat3_idle_random` 作为形态限定的组动作；并不复用 CAT1 的成员池。每个合格自主 tick 也以 `20%` 争夺动作槽；CAT2 硬 cooldown 为 `1m`，CAT3 为 `5m`，都只从严格 `started` 起算。CAT2 组抽 `turn_1 80% / back1_1 20%`，CAT3 组抽 `turn_2 80% / back1_1 10% / back1_2 10%`，只抽一次并保持到终态。随机未命中时，原 `cat2_nap_feedback` 和 `cat3_sleep_feedback` 继续按各自五维评分、软 cooldown 与音频门禁运行；视觉组不要求音频开启，也不领取睡眠反馈的五维或 return episode。turn 完成恢复原形态，back 完成并成功调用既有视觉降级入口才回 CAT1，这次降级使用单独来源 `cat-sleep-wake-demotion`（#3986）：聊天窗不把它当作用户回来，因 idle dock 自动收起的聊天窗解除贴靠后仍保持收起、不自动展开（网页端与 Electron 两条路径一致），恢复展开留给之后真正的回归；取消和中断只关闭生命周期。
 
 `cat1_inactive_sad` 是独立的确定性 CAT1 时序动作，不进入五维评分、随机库或 cooldown。自动离开进入 CAT1 时，它沿用全局标准 inactivity 的原始 `lastInteractionAt`，所以通常在全局无交互第 13 分钟获得资格，而不是从第 10 分钟 CAT1 出现后再等 13 分钟；它先于 `cat1_idle_random` 检查并占用同一动作槽。只有 runner 严格确认 `started` 才把本轮 inactivity episode 标为已触发；provider 拒绝、仅 accepted 或启动失败均在下一自主 tick 重试。CAT1 存续期间的标准全局 pointer/key/touch/wheel、消息/语音活动，以及既有猫交互 observation，只重置该动作的计时锚点和已触发标记，不改视觉 tier 的 15/18 分钟时钟；再次持续 13 分钟且届时仍为 CAT1 才可再次触发。done/cancelled/interrupted 不改五维、短时 intent 或 return episode。
 

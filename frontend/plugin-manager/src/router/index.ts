@@ -76,6 +76,14 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
+        path: 'familiars/commissions/:id',
+        name: 'CommissionDetail',
+        component: () => import('@/views/CommissionDetail.vue'),
+        meta: {
+          titleKey: 'power.commissions.detail.title'
+        }
+      },
+      {
         path: 'familiars/mcp',
         name: 'McpTools',
         component: () => import('@/views/McpTools.vue'),

@@ -125,8 +125,8 @@ def handle(args: argparse.Namespace) -> int:
             "plugin_dir": str(args.plugin),
             "passed": False,
             "ruff_version": RUFF_LINT_SPEC.version,
-            "environment_issues": [],
             "stages": [StageResult(STAGE_LINT, False, str(exc)).as_dict()],
+            "environment_issues": [],
         }
         if capture:
             print(json.dumps(report, ensure_ascii=False))
@@ -156,14 +156,16 @@ def handle(args: argparse.Namespace) -> int:
     except Exception:
         plugin_id = None
         version = None
+    # The stages come before the environment issues: a reader that keeps only the start of a long
+    # report (the workbench's plugin_check) still gets the gate results, which alone decide "passed".
     report = {
         "plugin_id": plugin_id,
         "version": version,
         "plugin_dir": str(plugin_dir),
         "passed": passed,
         "ruff_version": RUFF_LINT_SPEC.version,
-        "environment_issues": [list(issue) for issue in environment_issues],
         "stages": [stage.as_dict() for stage in stages],
+        "environment_issues": [list(issue) for issue in environment_issues],
     }
     print(json.dumps(report, ensure_ascii=False))
     return 0 if passed else 1

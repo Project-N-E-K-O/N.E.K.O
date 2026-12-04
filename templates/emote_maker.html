@@ -30,6 +30,7 @@
     <script src="/static/js/emote_sheet.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/emote_select.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/emote_maker.js?v={{ static_asset_version | default('0') }}" defer></script>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body>
     <header class="page-title-bar">

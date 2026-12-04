@@ -18,7 +18,7 @@ import FamiliarBoard from '../home/FamiliarBoard.vue'
 import LandingCard from '../LandingCard.vue'
 import FamiliarColony from './FamiliarColony.vue'
 import { inTerritory } from './layout'
-import { BESIDE_POLL_MS, besideAsksOf, mayBeAsked } from './useBesideAsks'
+import { BESIDE_POLL_MS, besideAsksOf, besideMayBeAsked, mayBeAsked } from './useBesideAsks'
 
 const api = vi.hoisted(() => ({
   getBoard: vi.fn(), getTimeline: vi.fn(), getTimelineStart: vi.fn(), getWaits: vi.fn(),
@@ -175,11 +175,33 @@ describe('where such a question is looked for', () => {
       row({ id: 'c5', ask: null }),
     ]
     expect(besideAsksOf(rows)).toEqual([
-      { id: 'c9', title: 'Write the newsletter', project: 'Shop', ask: rows[0].ask, beside: 'shop', member: 'Shop/general-2' },
+      { id: 'c9', title: 'Write the newsletter', project: 'Shop', ask: rows[0].ask, beside: 'shop', member: 'Shop/general-2', leader: false },
     ])
   })
 
-  it('is read only while a project without a leader has a familiar at something', () => {
+  it('is among them as well where NekoPower asks whether a project gets a leader, and not where a familiar proposes one', () => {
+    const leader = { id: 'q7', kind: 'permission', category: 'staffing', options: ['once', 'deny'], detail: {
+      tool: 'staff', action: 'leader', title: 'Shop', project: 'Shop', reason: 'third_member', by: 'host',
+    } }
+    const proposed = { ...leader, detail: { ...leader.detail, reason: 'asked', by: 'Shop/general' } }
+    const rows = [row({ id: 'c7', ask: leader }), row({ id: 'c8', ask: proposed })]
+    expect(besideAsksOf(rows)).toEqual([
+      { id: 'c7', title: 'Write the newsletter', project: 'Shop', ask: leader, beside: '', member: '', leader: true },
+    ])
+  })
+
+  it('is read while a project has no leader: one may be asked about before anybody of it is at anything', () => {
+    expect(mayBeAsked(board())).toBe(true)
+    expect(mayBeAsked(null)).toBe(false)
+    expect(mayBeAsked(board([card({ state: 'idle', commission: null })]))).toBe(true)
+    expect(mayBeAsked(board([card(), card({ id: 'boss', leader: true, commission: null })]))).toBe(false)
+    const gone = board()
+    gone.projects![0].archived = true
+    expect(mayBeAsked(gone)).toBe(false)
+  })
+
+  it('is shown of another beside a busy one only while a project without a leader has a familiar at something', () => {
+    const mayBeAsked = besideMayBeAsked
     expect(mayBeAsked(board())).toBe(true)
     expect(mayBeAsked(board([card({ commission: { id: 'c1', title: 'x', status: 'waiting_user', started_at: 0 } })]))).toBe(true)
     expect(mayBeAsked(null)).toBe(false)
@@ -321,7 +343,7 @@ describe('the question in the colony', () => {
     expect(document.querySelector('[data-fact]')).toBeNull()
   })
 
-  it('goes at once when nobody is at anything any more, and is not looked for then', async () => {
+  it('goes at once when nobody is at anything any more', async () => {
     vi.useFakeTimers()
     await mount(FamiliarColony)
     expect(cat('beside:c9')).toBeTruthy()
@@ -331,10 +353,6 @@ describe('the question in the colony', () => {
     await flush()
     expect(cat('beside:c9')).toBeNull()
     expect(document.querySelector('[data-beside]')).toBeNull()
-    const calls = api.listCommissions.mock.calls.length
-    await vi.advanceTimersByTimeAsync(BESIDE_POLL_MS * 3)
-    await flush()
-    expect(api.listCommissions.mock.calls.length).toBe(calls)
   })
 
   it('is not looked for in a project with a leader', async () => {

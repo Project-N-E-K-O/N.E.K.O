@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AxiosError, AxiosHeaders } from 'axios'
-import type { PermissionCatalog, UsageHistory } from '@/api/pluginPermissions'
+import type { PermissionCatalog, PermissionPanel, UsageHistory } from '@/api/pluginPermissions'
 import { panel, row } from './permissionTab.fixtures'
 import {
   blindSpotFiles,
@@ -19,7 +19,9 @@ import {
   reconcileMark,
   relativeDay,
   scanFiles,
-  showsCondition,
+  conditionEditable,
+  hasConditionLine,
+  needsNoPermission,
   tierSections,
   usageLine,
 } from './permissionTab'
@@ -143,12 +145,20 @@ describe('declaration side', () => {
 })
 
 describe('when it may', () => {
-  it('is not shown for required items or items not granted', () => {
-    expect(showsCondition(row())).toBe(true)
-    expect(showsCondition(row({ declared: { ...row().declared!, level: 'require' } }))).toBe(false)
-    expect(showsCondition(row({ state: 'undecided' }))).toBe(false)
-    expect(showsCondition(row({ state: 'denied' }))).toBe(false)
-    expect(showsCondition(row({ declared: null }))).toBe(true)
+  it('has a line on every item that is not required, whatever the decision', () => {
+    expect(hasConditionLine(row())).toBe(true)
+    expect(hasConditionLine(row({ declared: { ...row().declared!, level: 'require' } }))).toBe(false)
+    expect(hasConditionLine(row({ state: 'undecided' }))).toBe(true)
+    expect(hasConditionLine(row({ state: 'denied' }))).toBe(true)
+    expect(hasConditionLine(row({ declared: null }))).toBe(true)
+  })
+
+  it('can be changed only once the item is allowed', () => {
+    expect(conditionEditable(row())).toBe(true)
+    expect(conditionEditable(row({ state: 'undecided' }))).toBe(false)
+    expect(conditionEditable(row({ state: 'denied' }))).toBe(false)
+    expect(conditionEditable(row({ declared: { ...row().declared!, level: 'require' } }))).toBe(false)
+    expect(conditionEditable(row({ declared: null }))).toBe(true)
   })
 
   it('says why "any time" cannot be chosen', () => {
@@ -355,5 +365,32 @@ describe('validPanel', () => {
     expect(validPanel({ ...panel(), developer: { ...panel().developer, findings: null } })).toBe(false)
     expect(validPanel({ ...panel(), developer: { ...panel().developer, blind_spots: null } })).toBe(false)
     expect(validPanel({ ...panel(), blind_spots: { counted: 0, not_analyzed_files: 0 } })).toBe(false)
+  })
+})
+
+describe('a plugin that needs no permission', () => {
+  const none = (over: Partial<PermissionPanel> = {}) =>
+    panel({ rows: [], counts: { total: 0, granted: 0, denied: 0, undecided: 0, undeclared_found: 0 }, ...over })
+
+  it('is one with no item after a finished scan and a declaration that was read', () => {
+    expect(needsNoPermission(none(), null)).toBe(true)
+    expect(needsNoPermission(none({ manifest: 'cached' }), null)).toBe(true)
+    expect(needsNoPermission(panel(), null)).toBe(false)
+  })
+
+  it('is not claimed with an unusable declaration or files the scan cannot see into', () => {
+    expect(needsNoPermission(none({ manifest: 'unusable' }), null)).toBe(false)
+    const spot = { file: 'a.py', count: 1, types: { code_exec: 1 }, high_risk: false }
+    expect(needsNoPermission(none({ blind_spots: { files: [spot], counted: 1, not_analyzed_files: 0 } }), null)).toBe(false)
+    // Test and interface files are left out of the scan on purpose: they do not count.
+    expect(needsNoPermission(none({ blind_spots: { files: [], counted: 0, not_analyzed_files: 4 } }), null)).toBe(true)
+  })
+
+  it('is not claimed while the scan or the declaration is still unknown', () => {
+    for (const status of ['queued', 'running', 'unavailable', 'partial', 'failed']) {
+      expect(needsNoPermission(none({ analysis: { ...panel().analysis, status } }), null)).toBe(false)
+    }
+    expect(needsNoPermission(none({ manifest: 'unavailable' }), null)).toBe(false)
+    expect(needsNoPermission(none(), { first_use: [], incomplete: ['demo'] } as never)).toBe(false)
   })
 })

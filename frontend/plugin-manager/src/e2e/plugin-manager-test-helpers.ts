@@ -73,7 +73,7 @@ export async function isolateAppearanceApis(page: Page) {
   await page.route('**/market/feedback?*', route =>
     route.fulfill({ status: 409, json: { detail: { code: 'market_auth_required' } } })
   )
-  await page.route('**/market/installed?*', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/market/installed*', (route) => route.fulfill({ json: { items: [] } }))
   await page.route('**/plugin-cli/plugins', (route) =>
     route.fulfill({ json: { plugins: [], plugin_refs: [], count: 0 } })
   )
@@ -175,6 +175,9 @@ export async function stubCorePluginManagerApis(page: Page) {
   )
   await page.route('**/console/board*', (route) =>
     route.fulfill({ json: { success: true, revision: 'e2e', projects: [], loose: [] } })
+  )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({ json: { success: true, positions: {} } })
   )
   // What happened among them: nothing yet.
   await page.route('**/console/timeline*', (route) =>

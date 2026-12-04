@@ -1207,6 +1207,45 @@ def test_build_metadata_does_not_store_absolute_source_paths(tmp_path: Path) -> 
     assert 'paths = ["metadata_demo"]' in metadata
 
 
+def test_pack_metadata_does_not_store_absolute_source_paths(tmp_path: Path) -> None:
+    from plugin.neko_plugin_cli.public import pack_bundle, pack_plugin
+    from plugin.neko_plugin_cli.public.pack import PackPaths, PluginPacker
+
+    plugin_one = _make_plugin_dir(tmp_path, plugin_id="pack_demo_one")
+    plugin_two = _make_plugin_dir(tmp_path, plugin_id="pack_demo_two")
+
+    single_pkg = tmp_path / "pack_demo_one.neko-plugin"
+    pack_plugin(plugin_one, single_pkg)
+    with zipfile.ZipFile(single_pkg) as archive:
+        single_meta = archive.read("metadata.toml").decode("utf-8")
+    assert str(plugin_one.resolve()) not in single_meta
+    assert 'paths = ["pack_demo_one"]' in single_meta
+
+    bundle_pkg = tmp_path / "pack_bundle.neko-bundle"
+    pack_bundle([plugin_one, plugin_two], bundle_pkg)
+    with zipfile.ZipFile(bundle_pkg) as archive:
+        bundle_meta = archive.read("metadata.toml").decode("utf-8")
+    assert str(plugin_one.resolve()) not in bundle_meta
+    assert str(plugin_two.resolve()) not in bundle_meta
+    assert 'paths = ["pack_demo_one", "pack_demo_two"]' in bundle_meta
+
+    paths = PackPaths.create(package_id="direct_meta")
+    try:
+        PluginPacker().write_metadata(
+            payload_hash="deadbeef",
+            source_kind="local",
+            source_paths=[plugin_one.resolve()],
+            paths=paths,
+        )
+        raw_bytes = paths.metadata_path.read_bytes()
+        assert b"\r\n" not in raw_bytes
+        direct_meta = raw_bytes.decode("utf-8")
+        assert str(plugin_one.resolve()) not in direct_meta
+        assert 'paths = ["pack_demo_one"]' in direct_meta
+    finally:
+        shutil.rmtree(paths.staging_root, ignore_errors=True)
+
+
 def test_plugin_tree_walk_does_not_descend_into_sync_work_dirs(tmp_path, monkeypatch):
     # A backup is retained when it holds a mount; build/pack must not walk it.
     from plugin.neko_plugin_cli.core import build_rules

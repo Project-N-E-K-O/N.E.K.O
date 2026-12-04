@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from inspect import isawaitable
 from typing import Literal
@@ -19,7 +19,7 @@ from nekopower.runtime.loop.events import (
     MessageEndEvent,
     MessageStartEvent,
 )
-from nekopower.runtime.loop.loop import AfterToolCall, BeforeToolCall, run_agent_loop
+from nekopower.runtime.loop.loop import AfterToolCall, BeforeToolCall, CanPreDispatch, run_agent_loop
 from nekopower.runtime.loop.messages import (
     AgentMessage,
     AssistantMessage,
@@ -57,11 +57,14 @@ class AgentHarnessConfig:
     system: str
     tools: list[AgentTool] = field(default_factory=list)
     max_turns: int | None = None
+    max_tool_calls_per_turn: int | None = None
     queue_mode: QueueMode = "one_at_a_time"
     session_id: str | None = None
     before_tool_call: BeforeToolCall | None = None
     after_tool_call: AfterToolCall | None = None
     finish_turn: FinishTurn | None = None
+    # Local change: pure zero-prompt gate for streaming read-only tool pre-dispatch.
+    can_pre_dispatch: CanPreDispatch | None = None
 
 
 class SimpleCancellationToken:
@@ -190,27 +193,35 @@ class AgentHarness:
             repaired_from = len(self._messages)
             self._append_interrupted_tool_results(text=INTERRUPTED_TOOL_UNKNOWN)
             repairs = self._messages[repaired_from:]
-            async for event in run_agent_loop(
-                provider=self._config.provider,
-                model=self._config.model,
-                system=self._config.system,
-                messages=self._messages,
-                prompts=prompts,
-                prelude_messages=repairs,
-                tools=self._config.tools,
-                max_turns=self._config.max_turns,
-                turns_taken=turns_taken,
-                signal=signal,
-                session_id=self._config.session_id,
-                get_steering_messages=self._drain_steering_messages,
-                get_follow_up_messages=self._drain_follow_up_messages,
-                before_tool_call=self._config.before_tool_call,
-                after_tool_call=self._config.after_tool_call,
-                finish_turn=self._config.finish_turn,
-                started_tool_call_ids=started_call_ids,
-            ):
-                await self._notify(event)
-                yield event
+            # Local change: close the inner loop generator before repairing
+            # history or releasing ``_running`` so any pre-dispatched tool tasks
+            # finish cancelling before the next turn can start.
+            async with aclosing(
+                run_agent_loop(
+                    provider=self._config.provider,
+                    model=self._config.model,
+                    system=self._config.system,
+                    messages=self._messages,
+                    prompts=prompts,
+                    prelude_messages=repairs,
+                    tools=self._config.tools,
+                    max_turns=self._config.max_turns,
+                    max_tool_calls_per_turn=self._config.max_tool_calls_per_turn,
+                    turns_taken=turns_taken,
+                    signal=signal,
+                    session_id=self._config.session_id,
+                    get_steering_messages=self._drain_steering_messages,
+                    get_follow_up_messages=self._drain_follow_up_messages,
+                    before_tool_call=self._config.before_tool_call,
+                    after_tool_call=self._config.after_tool_call,
+                    finish_turn=self._config.finish_turn,
+                    started_tool_call_ids=started_call_ids,
+                    can_pre_dispatch=self._config.can_pre_dispatch,
+                )
+            ) as events:
+                async for event in events:
+                    await self._notify(event)
+                    yield event
         finally:
             if signal.is_cancelled():
                 repaired_from = len(self._messages)

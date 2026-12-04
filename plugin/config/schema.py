@@ -80,6 +80,12 @@ class PluginStoreSchema(BaseModel):
     backend: Optional[str] = None
 
 
+class PluginServiceSchema(BaseModel):
+    """Plugin local HTTP/SSE/WebSocket service proxy schema"""
+    enabled: bool = False
+    websocket: bool = False
+
+
 class PluginConfigProfilesFilesSchema(BaseModel):
     """Profile file-mapping schema"""
     model_config = {"extra": "allow"}  # Allow arbitrary profile names as keys
@@ -242,6 +248,7 @@ class PluginSectionSchema(BaseModel):
     author: Optional[PluginAuthorSchema] = None
     sdk: Optional[PluginSdkSchema] = None
     store: Optional[PluginStoreSchema] = None
+    service: Optional[PluginServiceSchema] = None
     config_profiles: Optional[PluginConfigProfilesSchema] = None
     safety: Optional[PluginSafetySchema] = None
     install: Optional[PluginInstallSchema] = None
@@ -644,6 +651,7 @@ __all__ = [
     "PluginAuthorSchema",
     "PluginSdkSchema",
     "PluginStoreSchema",
+    "PluginServiceSchema",
     "PluginInstallKindSchema",
     "PluginInstallSchema",
     "PluginModelRequirementSchema",

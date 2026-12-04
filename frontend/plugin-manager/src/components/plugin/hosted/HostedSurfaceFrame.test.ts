@@ -20,8 +20,35 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('@/api/plugins', () => apiMocks)
 
+const serviceModeMocks = vi.hoisted(() => ({
+  piniaActive: false,
+  startWithReview: vi.fn(async () => true),
+}))
+
+const pluginStatusRef = ref<'stopped' | 'running'>('stopped')
+
+vi.mock('pinia', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    getActivePinia: () => (serviceModeMocks.piniaActive ? {} : undefined),
+  }
+})
+
+vi.mock('@/stores/plugin', () => ({
+  usePluginStore: () => ({
+    getPluginById: () => ({ id: 'study_companion', status: pluginStatusRef.value }),
+  }),
+}))
+
+vi.mock('@/composables/usePluginStartGate', () => ({
+  usePluginStartGate: () => ({
+    startWithReview: serviceModeMocks.startWithReview,
+  }),
+}))
+
 const elementPlusMocks = vi.hoisted(() => ({
-  ElMessage: vi.fn(),
+  ElMessage: Object.assign(vi.fn(), { error: vi.fn() }),
   ElMessageBox: {
     confirm: vi.fn(() => Promise.resolve('confirm')),
     close: vi.fn(),
@@ -34,7 +61,8 @@ vi.mock('element-plus', async (importOriginal) => ({
 }))
 
 const localeRef = ref('zh-CN')
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useI18n: () => ({
     locale: localeRef,
     t: (key: string) => key,
@@ -411,6 +439,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     const staticTokens = staticFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/) || []
     expect(staticTokens).toContain('allow-modals')
     expect(staticTokens).toContain('allow-same-origin')
+    expect(staticTokens).not.toContain('allow-downloads')
 
     apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
     apiMocks.getPluginHostedSurfaceContext.mockResolvedValue({ state: { label: 'ready' } })
@@ -418,6 +447,32 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     const hostedTokens = hostedFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/) || []
     expect(hostedTokens).toContain('allow-scripts')
     expect(hostedTokens).not.toContain('allow-same-origin')
+    expect(hostedTokens).not.toContain('allow-downloads')
+  })
+
+  it('allows downloads only on a static panel that declares the capability', async () => {
+    const staticFrame = await mountFrame({ ...makeSurface(), permissions: ['file:download'] })
+    expect(staticFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/)).toContain('allow-downloads')
+
+    apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
+    apiMocks.getPluginHostedSurfaceContext.mockResolvedValue({ state: {} })
+    const hostedFrame = await mountFrame({ ...makeHostedSurface(), permissions: ['file:download'] })
+    expect(hostedFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/)).not.toContain('allow-downloads')
+  })
+
+  it('recreates a static document when download permission is granted or revoked', async () => {
+    const surface = makeSurface()
+    const frame = await mountFrame(surface)
+    const initialIframe = frame.iframe()
+    await frame.setSurface({ ...surface, permissions: ['file:download'] })
+    const grantedIframe = frame.iframe()
+    expect(grantedIframe).not.toBe(initialIframe)
+    expect(grantedIframe?.getAttribute('sandbox')?.split(/\s+/)).toContain('allow-downloads')
+
+    await frame.setSurface(surface)
+    const revokedIframe = frame.iframe()
+    expect(revokedIframe).not.toBe(grantedIframe)
+    expect(revokedIframe?.getAttribute('sandbox')?.split(/\s+/)).not.toContain('allow-downloads')
   })
 
   it('rejects mismatched origins on static surface postMessage', async () => {
@@ -2010,5 +2065,141 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
     await flushPromises()
 
     expect(actionDialog()).toBeNull()
+  })
+})
+
+describe('HostedSurfaceFrame service mode', () => {
+  beforeEach(() => {
+    serviceModeMocks.piniaActive = true
+    pluginStatusRef.value = 'stopped'
+    serviceModeMocks.startWithReview.mockClear()
+  })
+
+  afterEach(() => {
+    serviceModeMocks.piniaActive = false
+    pluginStatusRef.value = 'stopped'
+  })
+
+  it('shows start-plugin placeholder while stopped and mounts iframe once plugin starts running', async () => {
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>service-ready</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: false })
+    expect(frame.iframe()).toBeNull()
+    expect(frame.container.querySelector('[data-testid="surface-placeholder"]')?.textContent).toContain(
+      'plugins.ui.serviceNotRunningTitle',
+    )
+
+    const startBtn = frame.container.querySelector<HTMLButtonElement>('[data-testid="surface-start-plugin"]')
+    expect(startBtn).not.toBeNull()
+    startBtn!.click()
+    await flushPromises()
+    expect(serviceModeMocks.startWithReview).toHaveBeenCalledWith('study_companion')
+
+    pluginStatusRef.value = 'running'
+    await flushPromises()
+    const mountedIframe = frame.iframe()
+    expect(mountedIframe).not.toBeNull()
+    expect(mountedIframe?.getAttribute('src')).toBe('data:text/html,<html><body>service-ready</body></html>')
+  })
+
+  it('mounts iframe immediately for service mode when plugin is already running', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>already-running</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    expect(frame.iframe()?.getAttribute('src')).toBe('data:text/html,<html><body>already-running</body></html>')
+    expect(frame.container.querySelector('[data-testid="surface-start-plugin"]')).toBeNull()
+  })
+
+  it('unmounts iframe cleanly on running -> stopped -> running transitions without leaving stale display state', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>lifecycle</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    await frame.setActive(true)
+    const firstIframe = frame.iframe()
+    expect(firstIframe).not.toBeNull()
+    expect(frame.postMessage.mock.calls.some(([msg]) => msg?.type === 'neko-hosted-surface-activated')).toBe(true)
+
+    pluginStatusRef.value = 'stopped'
+    await flushPromises()
+    expect(frame.iframe()).toBeNull()
+    expect(frame.container.querySelector('[data-testid="surface-start-plugin"]')).not.toBeNull()
+
+    frame.postMessage.mockClear()
+    await frame.setActivationRevision(2)
+    expect(frame.postMessage).not.toHaveBeenCalled()
+
+    pluginStatusRef.value = 'running'
+    await flushPromises()
+    const remountedIframe = frame.iframe()
+    expect(remountedIframe).not.toBeNull()
+    expect(remountedIframe).not.toBe(firstIframe)
+  })
+
+  it('preserves the service iframe across refreshContext while running', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>keep-state</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    const initialIframe = frame.iframe()
+    expect(initialIframe).not.toBeNull()
+
+    await frame.refreshContext()
+    await flushPromises()
+    const reloadedIframe = frame.iframe()
+    expect(reloadedIframe).not.toBeNull()
+    expect(reloadedIframe).toBe(initialIframe)
+  })
+
+  it('handles startWithReview rejection gracefully and notifies the user', async () => {
+    serviceModeMocks.startWithReview.mockRejectedValueOnce(new Error('start blocked'))
+    elementPlusMocks.ElMessage.error.mockReset()
+
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>err</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: false })
+    const startBtn = frame.container.querySelector<HTMLButtonElement>('[data-testid="surface-start-plugin"]')
+    expect(startBtn).not.toBeNull()
+    startBtn!.click()
+    await flushPromises()
+
+    expect(elementPlusMocks.ElMessage.error).toHaveBeenCalled()
+    expect(frame.iframe()).toBeNull()
   })
 })

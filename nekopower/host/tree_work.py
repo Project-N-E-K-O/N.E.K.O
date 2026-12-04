@@ -54,7 +54,7 @@ import shutil
 import stat
 import time
 from pathlib import Path
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Any, Literal
 
 from nekopower.host.ledger import (
@@ -149,6 +149,7 @@ class _Done:
     sent: int
     # Set once the run that said so is over: nothing of it is under way in the worktree.
     run_over: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+    artifacts: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass
@@ -407,10 +408,9 @@ class TreeWork:
         self._tree_tasks: set[asyncio.Task[Any]] = set()
         # Inspectors the host started, by their commission: what each reported, once it is over.
         self._inspections: dict[str, asyncio.Future[tuple[str, str]]] = {}
-        # Commissions of leaders for which the user allowed a team that changes files.
+        # Commissions of leaders for which the user allowed a team.
         self._team_allowed: set[str] = set()
-        # Commissions of leaders that started a team, those reminded that it stands still, and who watches.
-        self._teams: set[str] = set()
+        # Commissions reminded that the task agents they started are over and they stand still, and who watches.
         self._stall_reminded: set[str] = set()
         self._stall_watches: dict[str, asyncio.Task[Any]] = {}
 
@@ -1470,7 +1470,14 @@ class TreeWork:
     # -- landing ----------------------------------------------------------
 
     async def _lands_first(
-        self, session: Any, *, text: str, reason: str, delivery: Any = None, run_over: bool = False
+        self,
+        session: Any,
+        *,
+        text: str,
+        reason: str,
+        delivery: Any = None,
+        run_over: bool = False,
+        artifacts: Sequence[str] = (),
     ) -> bool:
         """Have what a commission changed in its worktree landed before it is put down as done; False when it works in none.
 
@@ -1482,7 +1489,13 @@ class TreeWork:
         commission_id = session.commission_id
         if commission_id not in self._tree_of or self._closed:
             return False
-        done = _Done(text=text, reason=reason, delivery=delivery, sent=session.sent)
+        done = _Done(
+            text=text,
+            reason=reason,
+            delivery=delivery,
+            sent=session.sent,
+            artifacts=tuple(artifacts or ()),
+        )
         if run_over:
             done.run_over.set()
         self._replace_done(commission_id, done)
@@ -1520,8 +1533,13 @@ class TreeWork:
         if done is None:
             return False
         if session.sent != done.sent:
+            last_words = str(event.get("text") or "")
             done = _Done(
-                text=str(event.get("text") or "") or done.text, reason=done.reason, delivery=done.delivery, sent=session.sent
+                text=last_words or done.text,
+                reason=done.reason,
+                delivery=done.delivery,
+                sent=session.sent,
+                artifacts=() if last_words else done.artifacts,
             )
             self._replace_done(session.commission_id, done)
         session.idle = True
@@ -1635,9 +1653,11 @@ class TreeWork:
             # More was said to it since, and it is at work on that: what it started for that is
             # not stopped, and nothing is landed under it.
             return await self._at_work_again(row)
-        # A task agent it started works in the same worktree, and may still be at it though the
-        # commission says it is done: stopped, as when a commission is done anywhere, and gone
-        # from its runtime before what was changed is read.
+        # A task agent it started works in the same worktree. A report that says done is refused
+        # while one is at work (``_agents_still_at_work``), but a run that ends without a report
+        # can get here with one, and one it stopped itself may not have left its runtime yet:
+        # whatever is still under way is stopped, as when a commission is done anywhere, and
+        # gone from its runtime before what was changed is read.
         await self._end_what_it_started(commission_id)
         if not await self._gone_from_runtime(commission_id, itself=False):
             if self._stale(commission_id, done):
@@ -1930,8 +1950,10 @@ class TreeWork:
         if result.status in ("landed", "unchanged"):
             files, more = files_of(result.files, settings.TREE_FILES_LISTED)
             outside = outside_of(result.files, getattr(handle, "subpath", ""))
+            diff_relpath: str | None = None
             if result.status == "landed":
                 await self._note_tree_event(commission_id, "landed", self._landed_payload(row, result, outside))
+                diff_relpath = await self._capture_landed_diff(row, handle, commission, result)
             if self._stale(commission_id, done):
                 # More was said to it while the merge ran, and it is at work on that in its worktree:
                 # what it had changed is landed, the worktree stays, and what it changes now lands
@@ -1944,7 +1966,7 @@ class TreeWork:
                 # More was said to it while checking delivery state: it is at work in its worktree.
                 await self._ledger.update_tree(row.id, state="active")
                 return "again"
-            told, shown = self._landed_texts(
+            told, shown, ui_notice = self._landed_texts(
                 row,
                 commission.lang,
                 files,
@@ -1959,6 +1981,20 @@ class TreeWork:
                 pending_note = f"{pending_detail}; the worktree was kept."
                 told = f"{told}\n\n{pending_note}" if told else pending_note
                 shown = f"{shown}\n\n{pending_note}" if shown else pending_note
+                pending_part = {
+                    "key": "agent.hudNotice.treeLanded.pendingKept",
+                    "params": {"detail": pending_detail},
+                    "fallback": pending_note,
+                }
+                if ui_notice is not None:
+                    ui_notice = {
+                        **ui_notice,
+                        "parts": [*ui_notice.get("parts", []), "\n\n", pending_part],
+                    }
+                else:
+                    ui_notice = {"parts": [pending_part]}
+            if ui_notice is not None and done.text:
+                ui_notice = {**ui_notice, "prefix_text": done.text, "joiner": "\n\n"}
             text = "\n\n".join(part for part in (done.text, told) if part)
             # Done first, and its worktree seen to after: what the user says to it while its
             # directory goes is a new commission's, and no run begins in it. Not done under a
@@ -1979,7 +2015,13 @@ class TreeWork:
                     ended = await self._end(
                         commission_id, "done", reason=done.reason, text=text,
                         shown="\n\n".join(part for part in (done.text, shown) if part) if shown else None,
+                        ui_notice=ui_notice,
                         suggested_delivery=done.delivery, result_summary=self._summary(text),
+                        report_artifacts=done.artifacts,
+                        report_allowed_roots=(row.workdir,) if row.workdir else (),
+                        ephemeral_roots=tuple(p for p in (row.workdir, row.path) if p),
+                        has_diff=bool(diff_relpath),
+                        landed_files_count=len(result.files) if result.status == "landed" else 0,
                         unless=lambda: self._stale(commission_id, done),
                     )
                 except BaseException:
@@ -2089,6 +2131,58 @@ class TreeWork:
             return fallback
         return str(detail) if detail else fallback
 
+    async def _capture_landed_diff(
+        self, row: Tree, handle: Any, commission: Commission | None, result: Any
+    ) -> str | None:
+        """Write a bounded landed diff snapshot into ``<session_dir>/outputs/`` before worktree removal."""
+        if commission is None or result.status != "landed" or not getattr(result, "files", ()):
+            return None
+        from nekopower.host.commission_archive import write_diff_snapshot_sync
+
+        try:
+            session_dir = commission.session_dir
+            if not session_dir and commission.session_id:
+                session = await self._ledger.get_session(commission.session_id)
+                session_dir = session.session_dir if session is not None else None
+            if not session_dir:
+                return None
+            capture_fn = getattr(self.worktrees, "capture_diff_entries", None)
+            if callable(capture_fn) and handle is not None:
+                entries = await capture_fn(handle, result)
+            else:
+                status_codes = {"added": "A", "modified": "M", "deleted": "D"}
+                entries = [
+                    {
+                        "path": change.path,
+                        "status": status_codes.get(change.status, "M"),
+                        "additions": 0 if (change.added is None and change.deleted is None) else int(change.added or 0),
+                        "deletions": 0 if (change.added is None and change.deleted is None) else int(change.deleted or 0),
+                        "binary": change.added is None and change.deleted is None,
+                        "size_bytes": None,
+                        "patch": "",
+                        "truncated": not (change.added is None and change.deleted is None),
+                    }
+                    for change in result.files
+                ]
+            if not entries:
+                return None
+            saved = await asyncio.to_thread(write_diff_snapshot_sync, session_dir, commission.id, entries)
+            if saved is None:
+                return None
+            relpath = saved[0]
+            await self._ledger.save_commission_diff_relpath(commission.id, relpath)
+            return relpath
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - diff snapshot is best-effort and must never abort landing
+            logger.warning(
+                "capturing landed diff snapshot for commission %s (tree %s) failed",
+                commission.id,
+                row.id,
+                exc_info=True,
+            )
+            return None
+
     async def _seen_to_once_landed(self, row: Tree, handle: Any, result: Any) -> None:
         """Remove a worktree whose changes are landed, or keep it for what was never carried over."""
         if result.skipped:
@@ -2138,8 +2232,8 @@ class TreeWork:
         branch: str = "",
         commit: str = "",
         pr_url: str = "",
-    ) -> tuple[str, str]:
-        """Return what is told of a landing after the result of its commission: to a model, and to the user in the language of the dialogue.
+    ) -> tuple[str, str, dict[str, Any] | None]:
+        """Return what is told of a landing: to a model, English HUD fallback, and structured UI notice.
 
         Which files it changed; which of them lie outside the project's
         directory (a worktree is of the whole repository: what a command
@@ -2149,33 +2243,89 @@ class TreeWork:
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_brain import _texts
 
+        del lang
         most, third = settings.TREE_FILES_LISTED, settings.LANDED_NOTE_MAX_TOKENS // 3
-        words = _texts(texts.TREE_LANDED_TEXTS, lang or "en")
+        words = texts.TREE_LANDED_FALLBACK_EN
         told = shown = ""
+        parts: list[dict[str, Any]] = []
         if files:
             rendered_files = files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS)
-            listed = ", ".join(str(item["path"]) for item in files) + (words["more"].format(more=more) if more else "")
+            base_names = ", ".join(str(item["path"]) for item in files)
+            listed = base_names + (words["more"].format(more=more) if more else "")
+            files_param: Any = (
+                {
+                    "parts": [
+                        base_names,
+                        {
+                            "key": "agent.hudNotice.treeLanded.more",
+                            "params": {"more": more},
+                            "fallback": words["more"].format(more=more),
+                        },
+                    ]
+                }
+                if more
+                else base_names
+            )
             if pr_url:
                 told = texts.TREE_LANDED_PR.format(branch=branch, pr_url=pr_url, files=rendered_files)
                 shown = words["pr"].format(branch=branch, pr_url=pr_url, files=listed)
+                parts.append(
+                    {
+                        "key": "agent.hudNotice.treeLanded.pr",
+                        "params": {"branch": branch, "pr_url": pr_url, "files": files_param},
+                        "fallback": shown,
+                    }
+                )
             elif branch:
                 short_commit = commit[:10] if commit else ""
                 told = texts.TREE_LANDED_BRANCH.format(branch=branch, commit=short_commit, files=rendered_files)
                 shown = words["branch"].format(branch=branch, commit=short_commit, files=listed)
+                parts.append(
+                    {
+                        "key": "agent.hudNotice.treeLanded.branch",
+                        "params": {"branch": branch, "commit": short_commit, "files": files_param},
+                        "fallback": shown,
+                    }
+                )
             else:
                 told = texts.TREE_LANDED.format(project=row.project_dir, files=rendered_files)
                 shown = words["landed"].format(files=listed)
+                parts.append(
+                    {
+                        "key": "agent.hudNotice.treeLanded.landed",
+                        "params": {"files": files_param},
+                        "fallback": shown,
+                    }
+                )
         if outside:
             told += texts.TREE_LANDED_OUTSIDE.format(files=names_text(outside, most, third))
-            shown += words["outside"].format(files=", ".join(outside[:most]))
+            outside_names = ", ".join(outside[:most])
+            outside_text = words["outside"].format(files=outside_names)
+            shown += outside_text
+            parts.append(
+                {
+                    "key": "agent.hudNotice.treeLanded.outside",
+                    "params": {"files": outside_names},
+                    "fallback": outside_text,
+                }
+            )
         if skipped:
             told += (" " if told else "") + texts.TREE_LANDED_SKIPPED.format(
                 files=names_text(skipped, most, third), path=row.workdir
             )
-            shown += words["skipped"].format(files=", ".join(list(skipped)[:most]), path=row.workdir)
-        return told, shown.strip()
+            skipped_names = ", ".join(list(skipped)[:most])
+            skipped_text = words["skipped"].format(files=skipped_names, path=row.workdir)
+            shown += skipped_text
+            parts.append(
+                {
+                    "key": "agent.hudNotice.treeLanded.skipped",
+                    "params": {"files": skipped_names, "path": row.workdir},
+                    "fallback": skipped_text,
+                }
+            )
+        ui_notice = {"parts": parts} if parts else None
+        return told, shown.strip(), ui_notice
 
     async def _keep_for_skipped(self, row: Tree, skipped: Any, *, kept: bool = False) -> Tree:
         """Keep a worktree whose changes were landed but for files that are never carried over, for the user to see to.
@@ -2201,13 +2351,13 @@ class TreeWork:
     def _not_landed_texts(
         self, row: Tree, lang: str | None, reason: str, *, rounds: int = 0, detail: str = "",
         conflicts: Any = (), kept_copies: str = "",
-    ) -> tuple[str, str]:
-        """Return what is told of a worktree that was not landed: to a model, and to the user in the language of the dialogue."""
+    ) -> tuple[str, str, dict[str, Any]]:
+        """Return what is told of a worktree that was not landed: to a model, English HUD fallback, and UI notice."""
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_brain import _texts
         from utils.tokenize import truncate_to_tokens
 
+        del lang
         why = texts.TREE_NOT_LANDED_WHY[reason].format(rounds=rounds, detail=detail or "no reason given")
         clashed = names_text(conflicts, settings.TREE_FILES_LISTED, settings.TREE_NOT_LANDED_MAX_TOKENS // 2) if conflicts else ""
         told = texts.TREE_NOT_LANDED.format(
@@ -2216,15 +2366,52 @@ class TreeWork:
         if reason == REASON_ASK:
             # Nothing went wrong: said so, lest whoever is told (a leader, of a part of its team) has it done again.
             told = texts.TREE_HELD.format(path=row.workdir)
-        words = _texts(texts.TREE_NOT_LANDED_TEXTS, lang or "en")
-        shown = words[reason].format(rounds=rounds) + words["where"].format(path=row.workdir)
+        words = texts.TREE_NOT_LANDED_FALLBACK_EN
+        reason_text = words[reason].format(rounds=rounds)
+        where_text = words["where"].format(path=row.workdir)
+        shown = reason_text + where_text
+        parts: list[dict[str, Any]] = [
+            {
+                "key": f"agent.hudNotice.treeNotLanded.{reason}",
+                "params": {"rounds": rounds},
+                "fallback": reason_text,
+            },
+            {
+                "key": "agent.hudNotice.treeNotLanded.where",
+                "params": {"path": row.workdir},
+                "fallback": where_text,
+            },
+        ]
         if clashed:
-            shown += words["files"].format(files=clashed)
+            files_text_en = words["files"].format(files=clashed)
+            shown += files_text_en
+            parts.append(
+                {
+                    "key": "agent.hudNotice.treeNotLanded.files",
+                    "params": {"files": clashed},
+                    "fallback": files_text_en,
+                }
+            )
         if kept_copies:
             told += texts.TREE_NOT_LANDED_COPIES.format(path=kept_copies)
-            shown += words["copies"].format(path=kept_copies)
-        shown += words["choices_ask" if reason == REASON_ASK else "choices"]
-        return truncate_to_tokens(told, settings.TREE_NOT_LANDED_MAX_TOKENS), shown
+            copies_text_en = words["copies"].format(path=kept_copies)
+            shown += copies_text_en
+            parts.append(
+                {
+                    "key": "agent.hudNotice.treeNotLanded.copies",
+                    "params": {"path": kept_copies},
+                    "fallback": copies_text_en,
+                }
+            )
+        choices_key = "choices_ask" if reason == REASON_ASK else "choices"
+        shown += words[choices_key]
+        parts.append(
+            {
+                "key": f"agent.hudNotice.treeNotLanded.{choices_key}",
+                "fallback": words[choices_key],
+            }
+        )
+        return truncate_to_tokens(told, settings.TREE_NOT_LANDED_MAX_TOKENS), shown, {"parts": parts}
 
     async def _not_landed(
         self, row: Tree, commission: Commission, done: _Done, reason: str, *, rounds: int = 0, detail: str = "",
@@ -2274,9 +2461,11 @@ class TreeWork:
                     left_changed=list(left_changed)[: settings.TREE_FILES_LISTED], kept_copies=kept_copies,
                 )
             await self._note_tree_event(commission.id, "landing_held" if reason == REASON_ASK else "not_landed", payload)
-            told, shown = self._not_landed_texts(
+            told, shown, ui_notice = self._not_landed_texts(
                 row, commission.lang, reason, rounds=rounds, detail=detail, conflicts=conflicts, kept_copies=kept_copies
             )
+            if done.text:
+                ui_notice = {**ui_notice, "prefix_text": done.text, "joiner": "\n\n"}
             said = "\n\n".join(part for part in (done.text, findings, told) if part)
             await self._end(
                 commission.id,
@@ -2284,8 +2473,12 @@ class TreeWork:
                 reason="what it changed was not landed in its project's directory",
                 text=said,
                 shown="\n\n".join(part for part in (done.text, shown) if part),
+                ui_notice=ui_notice,
                 suggested_delivery=done.delivery,
                 result_summary=self._summary(said),
+                report_artifacts=done.artifacts,
+                report_allowed_roots=(row.workdir,) if row.workdir else (),
+                ephemeral_roots=tuple(p for p in (row.workdir, row.path) if p),
             )
         await self._wrap_up_in_tree(commission.id)
         return state
@@ -2307,7 +2500,6 @@ class TreeWork:
         if commission.status not in ENDED_STATUSES or previous in ENDED_STATUSES or self._closed:
             return
         self._team_allowed.discard(commission.id)
-        self._teams.discard(commission.id)
         self._stall_reminded.discard(commission.id)
         watch = self._stall_watches.pop(commission.id, None)
         if watch is not None:
@@ -2318,7 +2510,7 @@ class TreeWork:
         if inspection is not None and not inspection.done() and commission.status == "cancelled":
             # Stopped, which no report of its own tells of.
             inspection.set_result(("cancelled", ""))
-        if commission.parent_id in self._teams and commission.parent_id not in self._stall_reminded:
+        if self._started_by_its_parent(commission) and commission.parent_id not in self._stall_reminded:
             # Anew with every one that ends: a watch that looked while this one was still at work
             # does not stand for the one that looks after it.
             earlier = self._stall_watches.pop(commission.parent_id, None)
@@ -2388,9 +2580,15 @@ class TreeWork:
             commission.id, "not_landed", {"tree": row.id, "path": row.workdir, "reason": REASON_STOPPED}
         )
         if commission.parent_id is None:
-            _told, shown = self._not_landed_texts(row, commission.lang, REASON_STOPPED)
+            _told, shown, ui_notice = self._not_landed_texts(row, commission.lang, REASON_STOPPED)
             try:
-                await self._reporter.note(commission.lanlan_name, about="tree_not_landed", text=shown, commission=commission)
+                await self._reporter.note(
+                    commission.lanlan_name,
+                    about="tree_not_landed",
+                    text=shown,
+                    ui_notice=ui_notice,
+                    commission=commission,
+                )
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - it is on the task agent's card all the same
@@ -2400,13 +2598,45 @@ class TreeWork:
 
     async def trees_view(self, *, project: str | None = None, lanlan_name: str | None = None) -> list[dict[str, Any]]:
         """Return the worktrees on record as a page shows them, the oldest first; each with what its commission and session are called."""
+        rows = await self._ledger.trees(project=project, lanlan_name=lanlan_name, states=_SHOWN_STATES)
+        known_kinds: dict[str, str] = {}
+        unresolved: dict[str, str] = {}
+        for row in rows:
+            handle = self._tree_handles.get(row.id)
+            if handle is not None:
+                known_kinds[row.id] = handle.kind
+            elif row.path:
+                unresolved[row.id] = row.path
+
+        if unresolved:
+            from nekopower.host import _copy_trees
+
+            def _classify() -> dict[str, str]:
+                found: dict[str, str] = {}
+                for tid, raw_path in unresolved.items():
+                    path = Path(raw_path)
+                    try:
+                        is_copy = (
+                            _copy_trees.copy_meta_dir(path).exists()
+                            or _copy_trees.read_copy_meta(path, strict=True) is not None
+                        )
+                        found[tid] = "copy" if is_copy else "git"
+                    except (OSError, ValueError):
+                        # Fail closed to "copy" on unreadable/corrupt metadata so git-only
+                        # branch/PR delivery actions are never exposed for broken copy trees.
+                        found[tid] = "copy"
+                return found
+
+            known_kinds.update(await asyncio.to_thread(_classify))
+
         shown: list[dict[str, Any]] = []
-        for row in await self._ledger.trees(project=project, lanlan_name=lanlan_name, states=_SHOWN_STATES):
+        for row in rows:
             commission = await self._ledger.get(row.commission_id) if row.commission_id else None
             session = await self._ledger.get_session(row.session_id) if row.session_id else None
             shown.append(
                 {
                     **row.to_json(),
+                    "kind": known_kinds.get(row.id, "git"),
                     "title": commission.title if commission is not None else "",
                     "session_name": session.name if session is not None else "",
                 }
@@ -2543,6 +2773,7 @@ class TreeWork:
                 await self._note_tree_event(
                     row.commission_id, "landed", {**self._landed_payload(row, result, outside), "by": "user"}
                 )
+                await self._capture_landed_diff(row, handle, commission, result)
             pending_detail = await self._pending_delivery_detail(row, handle)
             if pending_detail is not None:
                 answer["pending_delivery"] = True
@@ -2597,6 +2828,7 @@ class TreeWork:
                         await self._end(
                             commission.id, "done", reason="what it changed was landed at the user's word", text=text,
                             result_summary=self._summary(text),
+                            preserve_archive_full_result=True,
                         )
                     except asyncio.CancelledError:
                         raise
@@ -3806,9 +4038,10 @@ class TreeWork:
         named (a worker when none is): one that changes files in a
         worktree made for it, whose changes the host lands when it is
         done, and one that reads in the project's directory. The user
-        is asked once for a team that changes files (``OPEN_SESSION``,
-        with who is to be started); allowed, the rest of this
-        commission's team is not asked about again.
+        is asked once for a team (``OPEN_SESSION``, with who is to be
+        started), whatever its members do, as for a member a task agent
+        starts; allowed, the rest of this commission's team is not asked
+        about again.
 
         ``ahead`` of the call (``TaskAgentManager._rule_on_host_tool``)
         the user is asked what the call would ask, and nobody is started.
@@ -3875,47 +4108,54 @@ class TreeWork:
                         there=there, most=settings.WORKTREES_PER_PROJECT, room=max(0, settings.WORKTREES_PER_PROJECT - there)
                     )
                 )
-            if commission_id not in self._team_allowed:
-                members = [
-                    truncate_to_tokens(
-                        f"{model_name(part['preset'])}: {part['description']}", settings.TEAM_ASK_MEMBERS_MAX_TOKENS
-                    )
-                    for part in writers
-                ]
-                decision = await self._may_open(
-                    commission_id,
-                    ahead=ahead,
-                    detail={
-                        "tool": "start_team",
-                        "title": "; ".join(members),
-                        "members": members,
-                        # The same, apart: for a page that names a preset in its own words.
-                        "parts": [
-                            {
-                                "preset": part["preset"],
-                                "description": truncate_to_tokens(
-                                    part["description"], settings.TEAM_ASK_MEMBERS_MAX_TOKENS
-                                ),
-                            }
-                            for part in writers
-                        ],
-                        "count": len(writers),
-                        "tree": True,
-                    },
+        if commission_id not in self._team_allowed:
+            # Who is to be started, every one of them: whether one changes files is the host's own
+            # matter (where it works), and nothing the user is asked to weigh.
+            members = [
+                truncate_to_tokens(
+                    f"{model_name(part['preset'])}: {part['description']}", settings.TEAM_ASK_MEMBERS_MAX_TOKENS
                 )
-                if not decision.allow:
-                    raise RuntimeError(texts.START_TEAM_NOT_ALLOWED.format(reason=decision.reason or "declined"))
-                # The user may have taken a while: looked at once more.
-                live = self._sessions.get(commission_id)
-                commission = await self._ledger.get(commission_id)
-                if live is None or live.closing or commission is None or commission.status != "working":
-                    raise RuntimeError("the commission is not at work any more; no team is started")
-                if live.handing_over is not None:
-                    raise RuntimeError(texts.HANDED_OVER_ALREADY)
-                self._team_allowed.add(commission_id)
+                for part in parts
+            ]
+            decision = await self._may_open(
+                commission_id,
+                ahead=ahead,
+                detail={
+                    "tool": "start_team",
+                    "title": "; ".join(members),
+                    "members": members,
+                    # Who asks, as what is asked names it.
+                    "by": leader.name,
+                    # The same, apart: for a page that names a preset in its own words.
+                    "parts": [
+                        {
+                            "preset": part["preset"],
+                            "description": truncate_to_tokens(
+                                part["description"], settings.TEAM_ASK_MEMBERS_MAX_TOKENS
+                            ),
+                        }
+                        for part in parts
+                    ],
+                    "count": len(parts),
+                },
+            )
+            if not decision.allow:
+                raise RuntimeError(texts.START_TEAM_NOT_ALLOWED.format(reason=decision.reason or "declined"))
+            # The user may have taken a while: looked at once more.
+            live = self._sessions.get(commission_id)
+            commission = await self._ledger.get(commission_id)
+            if live is None or live.closing or commission is None or commission.status != "working":
+                raise RuntimeError("the commission is not at work any more; no team is started")
+            if live.handing_over is not None:
+                raise RuntimeError(texts.HANDED_OVER_ALREADY)
+            self._team_allowed.add(commission_id)
         if ahead:
             return {}
         inspect = bool(payload.get("inspect"))
+        from nekopower.runtime.tools.tasks import TASKS_FILENAME
+
+        leader_dir = leader.session_dir or str(await asyncio.to_thread(self._session_dir_of, leader))
+        team_board_path = str(Path(leader_dir) / TASKS_FILENAME) if leader_dir else None
         taken: list[dict[str, Any]] = []
         refused: list[tuple[str, str]] = []
         # Stagger sibling members of the same preset behind the first member's
@@ -3933,6 +4173,8 @@ class TreeWork:
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(first_live.first_output.wait(), timeout=stagger_seconds)
             chosen: dict[str, Any] = {"team": True}
+            if team_board_path:
+                chosen["task_board_path"] = team_board_path
             if part["writes"]:
                 chosen["seat"] = "tree"
                 if inspect:
@@ -3954,7 +4196,6 @@ class TreeWork:
         started = [item for item in taken if item["commission_id"] not in without]
         refused.extend((item["name"], without[item["commission_id"]]) for item in taken if item["commission_id"] in without)
         if started:
-            self._teams.add(commission_id)
             await self._note_tree_event(commission_id, "team_formed", {"members": started, "inspect": inspect})
         if not started:
             raise RuntimeError("; ".join(f"{name}: {why}" for name, why in refused) or "no task agent was started")
@@ -3992,15 +4233,30 @@ class TreeWork:
             await asyncio.sleep(_POLL_SECONDS)
         return without
 
-    async def _team_still_at_work(self, session_id: str, payload: dict[str, Any]) -> None:
-        """Raise when a leader reports a commission done while task agents of the team it started for it are still at work.
+    async def _agents_still_at_work(self, session_id: str, payload: dict[str, Any]) -> None:
+        """Raise when a session reports a commission done while task agents it started for it are still at work.
 
         A commission that is done has what it started stopped: reported
         done too early, a part that is still being worked on would be
-        stopped half way, with its changes not in the project, under a
-        report that says it is all there. The leader waits for them, or
-        stops the ones it no longer wants, and reports then. (Giving up,
+        stopped half way, under a report that says it is all there (for
+        one of a leader's team, with its changes not in the project).
+        Nothing waits for a task agent with a tool: the session ends its
+        turn, what each hands back starts its next one, and it reports
+        then; or it stops the ones it no longer wants first. (Giving up,
         ``blocked`` or ``failed``, is let through: that stops them.)
+
+        A report that says ``waiting`` is let through: it is a question
+        to the user, which a session may well have while what it started
+        goes on. (A model with nothing to wait with reaches for it to
+        wait for its task agents as well, measured: three leaders of
+        nine. Its commission then stands at a question; what each hands
+        back gives it a turn all the same, and the report it makes once
+        they are back takes the question back, ``_takes_its_question_back``.)
+
+        Those it started itself, by ``subagent`` or as a team. Not a copy
+        of another session that answers a question it asked
+        (``ask_session``): it may go on without the answer. Nor an
+        inspector the host started for what it changed.
         """
         from config.prompts import prompts_nekopower_brain as texts
         from nekopower.host.task_agents import _STILL_WORKING
@@ -4008,25 +4264,34 @@ class TreeWork:
         commission_id = self._at_work_in(session_id)
         if payload.get("status") != "ready":
             return
-        if commission_id not in self._teams and not await self._ledger.has_event(commission_id, "team_formed"):
-            # (By what is on record as well: a host started since knows of no team it started.)
-            return
-        working = await self._ledger.select(parent_id=commission_id, statuses=_STILL_WORKING, oldest_first=True)
+        working = [
+            started
+            for started in await self._ledger.select(parent_id=commission_id, statuses=_STILL_WORKING, oldest_first=True)
+            if self._started_by_its_parent(started)
+        ]
         if working:
             raise RuntimeError(
-                texts.TEAM_STILL_AT_WORK.format(
+                texts.AGENTS_STILL_AT_WORK.format(
                     count=len(working), names=", ".join(member.name or member.id[:8] for member in working)
                 )
             )
 
-    async def _watch_stall(self, commission_id: str) -> None:
-        """Remind a leader, once, that every task agent it started for a commission is over and the commission stands still.
+    def _started_by_its_parent(self, commission: Commission) -> bool:
+        """Whether a commission is a task agent another one started itself (``subagent``, ``start_team``), which that one waits for."""
+        return commission.parent_id is not None and commission.source == "task_agent" and commission.id not in self._inspections
 
-        A task agent's end is told to the leader as it comes, and wakes
-        it; this is for where it was not (one was stopped by the user,
-        say, which no report tells of). Looked at a while after one of
-        them ended: by rule, with no model asked. The reminder gives
-        the leader a turn.
+    async def _watch_stall(self, commission_id: str) -> None:
+        """Remind a session, once, that every task agent it started for a commission is over and the commission stands still.
+
+        A task agent's end is told to the session that started it as it
+        comes, and wakes it; this is for where it was not (one was
+        stopped by the user, or by the session itself, which no report
+        tells of). For a leader's team and for what any session started
+        with ``subagent``: a session ends its turn to wait for them, and
+        has no tool to look with meanwhile. Looked at a while after one
+        of them ended: by rule, with no model asked. The reminder gives
+        the session a turn. Not sent while the commission still waits to
+        be woken for something else (``wakes_pending``): that gives it one.
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
@@ -4040,14 +4305,31 @@ class TreeWork:
             commission = await self._ledger.get(commission_id)
             if commission is None or commission.status != "working" or commission.resting:
                 return
-            if await self._ledger.select(parent_id=commission_id, statuses=_STILL_WORKING):
+            # Those it started itself, as what keeps it from reporting (``_agents_still_at_work``)
+            # and what sets this watch: a copy that answers a question it asked is none of them,
+            # and neither holds the reminder back while it answers nor is named in it. (Its
+            # answer wakes the session by itself, and its end would set no watch anew.)
+            started = [
+                item
+                for item in await self._ledger.select(parent_id=commission_id, oldest_first=True)
+                if self._started_by_its_parent(item)
+            ]
+            if any(item.status in _STILL_WORKING for item in started):
+                return
+            if await self._ledger.wakes_pending(commission_id=commission_id):
+                # It does not stand still: something it asked to be woken for is still to come
+                # (a member it opened or a note it asked to hear back of, a time it set), and
+                # gives it a turn by itself. Mostly such a commission rests, and is left alone
+                # above; not while its session is kept open (a copy answers a question it
+                # asked, a job of its own runs). Reminded now, it would be told to carry on or
+                # report, and report over the head of what it waits for.
                 return
             live = self._sessions.get(commission_id)
             if live is not None and (not live.ready or not live.idle or live.settling or live.awaiting_prompt or live.closing):
                 return
             if commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up:
                 return
-            members = await self._ledger.select(parent_id=commission_id, oldest_first=True)
+            members = started
             listed = ", ".join(
                 texts.TEAM_STALLED_MEMBER.format(name=member.name or member.id[:8], outcome=member.status)
                 for member in members

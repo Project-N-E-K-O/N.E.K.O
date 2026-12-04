@@ -34,6 +34,10 @@ _repo_root = os.path.dirname(
 if sys.path[0:1] != [_repo_root]:
     sys.path.insert(0, _repo_root)
 
+# Takes the tool registration credential out of the environment before this
+# process starts any child process.
+from utils import tool_registration_credential as _tool_registration_credential  # noqa: F401,E402
+
 # Wire DI bindings (config._runtime resolvers ← utils.language_utils /
 # utils.tokenize). Under launcher this is also done by app/__init__.py's
 # side effect when ``from app import main_server`` runs. The explicit call is
@@ -213,11 +217,13 @@ from main_routers.workshop_router import (
     sync_workshop_character_cards,
     warmup_ugc_cache,
 )  # noqa
+from main_routers.local_access import is_direct_loopback_request  # noqa
 
 # Resolve templates through _get_app_root.
 template_dir = _get_app_root()
 
 templates = Jinja2Templates(directory=template_dir)
+templates.env.globals["theme_packages_available"] = is_direct_loopback_request
 
 
 def initialize_steamworks(*, quiet: bool = False):
@@ -608,6 +614,14 @@ def _is_main_limited_mode_allowed_path(path: str, method: str) -> bool:
     )
 
 
+# Register the importer before the startup middleware: Starlette wraps earlier
+# registrations with later ones. Storage selection must reject the request
+# before the importer acquires a writer, recovers transactions or reads a body.
+# The existing Host/instance/global-body guards below remain outside both.
+from main_routers.model_market_router import ModelImportBodyGuard
+app.add_middleware(ModelImportBodyGuard, config_getter=lambda: _config_manager)
+
+
 @app.middleware("http")
 async def main_storage_limited_mode_guard(request: Request, call_next):
     if _runtime_startup_init_completed or not _main_runtime_limited_mode_enabled:
@@ -649,13 +663,17 @@ def _avatar_tool_multipart_preflight(scope):
     return _validate_local_mutation_request(request)
 
 
+# Work in the guard runs off-loop; Monitor only consumes read-only metadata.
+from app.model_workshop_static import ModelWorkshopRequestGate
+app.add_middleware(ModelWorkshopRequestGate, config_getter=lambda: _config_manager)
+
+
 def _emote_template_multipart_preflight(scope):
     if scope.get("path", "").rstrip("/") == "/api/emote-maker/export/file":
         from main_routers.emote_template_router import _reject_unscoped_export
 
         return _reject_unscoped_export(Request(scope))
     return None
-
 
 # Global nonmultipart requests retain 16 MiB Content-Length guards. Custom-prop
 # POST/PUT also check local access, CSRF/origin, and aggregate size before FastAPI
@@ -667,12 +685,14 @@ from main_routers.emote_template_router import MAX_MULTIPART_BODY_BYTES as EMOTE
 from main_routers.workshop_router.preview_cards import (  # noqa: E402
     WORKSHOP_PREVIEW_MAX_MULTIPART_BODY_BYTES,
 )
+from utils.screenshot_store import MAX_REQUEST_BODY_BYTES as SCREENSHOT_MAX_REQUEST_BODY_BYTES
 
 _non_multipart_body_limits = {
     "/api/public-knowledge/packs/import": PACK_BODY_MAX_BYTES,
     "/market/knowledge/packs/import": PACK_BODY_MAX_BYTES,
     "/api/memory/external_import/preview": EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
     "/api/memory/external_import/commit": EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
+    "/api/screenshot/save": SCREENSHOT_MAX_REQUEST_BODY_BYTES,
 }
 app.add_middleware(
     InboundBodySizeLimitMiddleware,
@@ -734,6 +754,7 @@ from .web_app import (  # noqa: F401
     live2d_router,
     memory_router,
     mmd_router,
+    model_market_router,
     music_router,
     pages_router,
     pngtuber_router,
@@ -1192,6 +1213,15 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             _runtime_startup_init_completed = True
             _disable_main_storage_limited_mode()
 
+            # Shared success point for both the direct startup and the deferred
+            # storage barrier: only here is the final storage root known.
+            try:
+                from utils.screenshot_store import start_screenshot_janitor
+
+                start_screenshot_janitor(_config_manager)
+            except Exception as _e:
+                logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
+
             # Start heavyweight lazy-module background warmup after runtime init, preimporting the
             # SDKs the current config can reach (genai/mcp, router dependencies) before
             # first use. Avoid early on_startup placement, which competes for GIL with critical
@@ -1280,6 +1310,9 @@ async def release_storage_startup_barrier(
     schedule_desktop_chat_sync_start(_config_manager)
     from main_routers.proactive_feedback_router import schedule_start as schedule_proactive_feedback_start
     schedule_proactive_feedback_start()
+    # Detached; its first run waits ten minutes and works on its own thread.
+    from main_logic.watch_together.maintenance import schedule as schedule_watch_together_maintenance
+    schedule_watch_together_maintenance()
     return {
         "ok": True,
         "initialized": bool(initialized),
@@ -1394,6 +1427,8 @@ async def on_startup():
         schedule_desktop_chat_sync_start(_config_manager)
         from main_routers.proactive_feedback_router import schedule_start as schedule_proactive_feedback_start
         schedule_proactive_feedback_start()
+        from main_logic.watch_together.maintenance import schedule as schedule_watch_together_maintenance
+        schedule_watch_together_maintenance()
 
 
 @app.on_event("shutdown")
@@ -1412,9 +1447,31 @@ async def on_shutdown():
             except Exception as e:
                 logger.debug(f"loop stall watchdog stop failed: {e}")
             _loop_stall_watchdog = None
+        # A model commit may outlive its awaiter. Finish real I/O before any
+        # shutdown cancellation is propagated or storage ownership is released.
+        from services.model_workshop.runtime import close_all as close_model_workshop
+        from services.model_workshop.tasks import _drain_sync as drain_model_workshop_io
+        workshop_shutdown_cancellation = None
+        # Stop network receivers before releasing the installer's root owner;
+        # a disconnected HTTP caller does not own these accepted background jobs.
+        from main_routers.model_market_router import connected_downloads
+        try:
+            await connected_downloads.close()
+        except asyncio.CancelledError as exc:
+            workshop_shutdown_cancellation = exc
+        except Exception as exc:
+            logger.error("model market download shutdown failed: %s", exc)
+        try:
+            await drain_model_workshop_io(close_model_workshop)
+        except asyncio.CancelledError as exc:
+            # The worker has finished; carry cancellation through the existing
+            # cleanup sequence rather than skipping other services' shutdown.
+            workshop_shutdown_cancellation = exc
+        except Exception as exc:
+            logger.error("model workshop shutdown failed: %s", exc)
         # Isolate each step's failure; after first caller cancellation share 8 s including cancellation grace.
         # Skip subsequent async steps only on total-budget exhaustion, then reraise the first cancellation.
-        shutdown_cancellation: asyncio.CancelledError | None = None
+        shutdown_cancellation: asyncio.CancelledError | None = workshop_shutdown_cancellation
         cancellation_budget = _ShutdownCancellationBudget()
         # Finalize visits first: seal uploads before finalized state, without leave, within VISIT_SHUTDOWN_BUDGET_S;
         # expiry cannot block later hooks, and unfinished work remains for startup backfill.
@@ -1712,6 +1769,20 @@ async def on_shutdown():
                 cancellation_budget=cancellation_budget,
             )
 
+        # Drain tracked self-settings turn-check tasks before closing HTTP/LLM pools.
+        try:
+            from .character_runtime import aclose_self_settings_turn_check_tasks
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_self_settings_turn_check_tasks,
+                what="self_settings_turn_check_tasks 清理",
+                deadline_monotonic=time.monotonic() + 2.5,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"self_settings_turn_check_tasks 清理失败: {e}", exc_info=True)
+
         # Close shared internal httpx pools after dependent release/upload.
         try:
             from utils.internal_http_client import aclose_internal_http_client
@@ -1739,6 +1810,21 @@ async def on_shutdown():
             )
         except Exception as e:
             logger.debug(f"external_http_client 清理失败: {e}", exc_info=True)
+
+        # ConfiguredTurnCheckLLM is exclusively owned by main_server, so close it even when
+        # merged-mode defers shared cross-server pool cleanup.
+        try:
+            from utils.turn_check import aclose_turn_check_llm
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_turn_check_llm,
+                what="turn_check_llm 清理",
+                deadline_monotonic=time.monotonic() + 2.0,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"turn_check_llm 清理失败: {e}", exc_info=True)
 
         # Close pooled LLM and decision httpx clients owned by this loop
         # unless a merged-mode host owns the shared loop and closes them after

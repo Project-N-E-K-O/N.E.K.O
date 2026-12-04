@@ -1,11 +1,11 @@
 <template>
-  <el-drawer :model-value="modelValue" :title="pack?.source.name || pack?.pack_id" size="min(760px, 96vw)" @close="emit('update:modelValue', false)">
-    <template v-if="pack">
-      <div class="pack-summary">
+  <el-drawer :model-value="modelValue" :title="exportsOnly ? t('knowledge.exportHistoryTitle') : pack?.source.name || pack?.pack_id" size="min(760px, 96vw)" @close="emit('update:modelValue', false)">
+    <template v-if="pack || exportsOnly">
+      <div v-if="pack && !exportsOnly" class="pack-summary">
         <el-tag :type="pack.enabled === false ? 'info' : 'success'">{{ t(pack.enabled === false ? 'knowledge.entryDisabled' : 'knowledge.entryEnabled') }}</el-tag>
         <span>{{ t('knowledge.vectorCounts', { ready: pack.chunks_ready, total: pack.chunks_total }) }}</span>
       </div>
-      <template v-if="pack.sources_managed === true">
+      <template v-if="pack && !exportsOnly && pack.sources_managed === true">
       <h3>{{ t('knowledge.sourceDocuments') }}</h3>
       <input ref="sourceInput" type="file" accept=".txt,.md,.docx,.pdf" hidden @change="selectSource" />
       <el-button v-if="!pack.retained" type="primary" plain @click="chooseSource()">{{ t('knowledge.addSource') }}</el-button>
@@ -24,7 +24,7 @@
       </template>
 
       <section class="export-panel">
-        <div class="export-create">
+        <div v-if="pack && !exportsOnly" class="export-create">
           <div class="export-heading">
             <span class="export-icon" aria-hidden="true"><el-icon :size="22"><FolderOpened /></el-icon></span>
             <div class="export-heading-copy">
@@ -46,6 +46,7 @@
             <p class="export-version-hint">{{ t('knowledge.exportAutoVersionHint') }}</p>
           </template>
         </div>
+        <p v-if="exportsOnly" class="export-version-hint">{{ t('knowledge.retainedExportsHint') }}</p>
         <div class="export-history-heading">
           <h4>{{ t('knowledge.exportHistoryTitle') }}</h4>
           <span class="export-count">{{ exports.length }}</span>
@@ -59,7 +60,7 @@
             <span class="artifact-icon" aria-hidden="true"><el-icon :size="22"><Document /></el-icon></span>
             <div class="artifact-info">
               <!-- Opaque task/release identities remain protocol metadata, never card titles. -->
-              <div class="artifact-name">{{ job.result?.name || pack.source.name || t('knowledge.pack') }}</div>
+              <div class="artifact-name">{{ job.result?.name || pack?.source.name || t('knowledge.pack') }}</div>
               <div class="artifact-meta">
                 <time :datetime="job.created_at" :title="t('knowledge.exportTime')">{{ formatTime(job.created_at, true) }}</time>
                 <span v-if="job.result" :title="t('knowledge.exportSize')">{{ formatSize(job.result.bytes) }}</span>
@@ -101,11 +102,18 @@
       <el-form label-position="top">
         <el-form-item :label="t('knowledge.publishTitle')"><el-input v-model="publicationTitle" :disabled="publicationStarted" maxlength="120" /></el-form-item>
         <el-form-item :label="t('knowledge.publishDescription')"><el-input v-model="publicationDescription" :disabled="publicationStarted" type="textarea" maxlength="2000" :rows="4" /></el-form-item>
-        <el-checkbox v-model="publicationConfirmed" data-testid="knowledge-publish-confirm">{{ t('knowledge.publishConfirmation') }}</el-checkbox>
+        <el-checkbox v-if="publicationMarketReady" v-model="publicationConfirmed" data-testid="knowledge-publish-confirm">{{ t('knowledge.publishConfirmation') }}</el-checkbox>
       </el-form>
+      <p v-if="!publicationMarketReady" role="status">
+        {{ t(authCheck === 'loading' ? 'common.loading' : authCheck === 'unpaired' ? 'market.pairRequired' : authCheck === 'failed' ? 'market.loginFailed'
+          : marketAuthStateMessageKey || (marketAuthBusy ? 'market.loginStarted' : 'knowledge.reasons.market_auth_required')) }}
+      </p>
       <template #footer>
         <el-button :disabled="publishing" @click="publicationOpen = false">{{ t('common.cancel') }}</el-button>
-        <el-button type="primary" :disabled="!publicationConfirmed || !publicationTitle.trim()" :loading="publishing" @click="publish">{{ t('knowledge.publishMarket') }}</el-button>
+        <el-button v-if="publicationMarketReady" type="primary" :disabled="!publicationConfirmed || !publicationTitle.trim()" :loading="publishing" @click="publish">{{ t('knowledge.publishMarket') }}</el-button>
+        <el-button v-else-if="authCheck === 'ready' && (!marketAuthStateMessageKey || marketAuth.market_state === 'token_rejected')"
+          type="primary" :loading="marketAuthBusy" @click="startMarketLogin()">{{ t('knowledge.loginToMarket') }}</el-button>
+        <el-button v-else type="primary" :loading="authCheck === 'loading' || marketAuthBusy" @click="checkPublicationAuth">{{ t('common.refresh') }}</el-button>
       </template>
     </el-dialog>
   </el-drawer>
@@ -119,8 +127,11 @@ import { useI18n } from 'vue-i18n'
 import dayjs from 'dayjs'
 import { createKnowledgePublicationId, knowledgeApi, knowledgeFailureReason, type KnowledgeDocument, type KnowledgeDocumentVersion, type KnowledgeImportResponse, type KnowledgePack, type KnowledgePackJob } from '@/api/knowledge'
 import KnowledgeSourceImport from './KnowledgeSourceImport.vue'
+import { useMarketAuth } from '@/composables/useMarketAuth'
 
-const props = defineProps<{ modelValue: boolean; pack: KnowledgePack | null; jobs: KnowledgePackJob[] }>()
+// The global export history has no live pack. Reuse this instance's existing
+// deletion tombstones and frozen publication requests when switching modes.
+const props = defineProps<{ modelValue: boolean; pack: KnowledgePack | null; jobs: KnowledgePackJob[]; exportsOnly?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; updated: [response?: KnowledgeImportResponse] }>()
 const { t, locale } = useI18n()
 const documents = ref<KnowledgeDocument[]>([])
@@ -162,6 +173,10 @@ const publicationDescription = ref('')
 const publicationConfirmed = ref(false)
 const publicationStarted = ref(false)
 const publishing = ref(false)
+const { marketAuth, marketAuthBusy, marketAuthCheck: authCheck, marketAuthStateMessageKey,
+  loadMarketAuthStatus, startMarketLogin, onExternalAccountChange } = useMarketAuth()
+const publicationMarketReady = computed(() => authCheck.value === 'ready' && marketAuth.value.authenticated && !marketAuthStateMessageKey.value)
+let marketAccountGeneration = 0
 let publicationId = ''
 // Keep uncertain requests per immutable artifact, even after opening another form.
 const publicationRequests = new Map<string, { id: string; title: string; description: string }>()
@@ -169,21 +184,30 @@ let generation = 0
 let historyGeneration = 0
 // Retain old tasks on disk without exposing a retired JSON artifact's download.
 const exports = computed(() => props.jobs.filter(job => job.kind === 'pack_export'
-  && job.pack_id === props.pack?.pack_id && !deletedExports.value.has(job.job_id)
+  && (props.exportsOnly ? job.state === 'active' && Boolean(job.result?.artifact_id) : job.pack_id === props.pack?.pack_id)
+  && !deletedExports.value.has(job.job_id)
   && (!job.result || job.result.format_version === 2)))
 
-watch([() => props.modelValue, () => props.pack?.pack_id], () => {
+watch([() => props.modelValue, () => props.pack?.pack_id, () => props.exportsOnly], () => {
   generation += 1
   historyGeneration += 1
   documents.value = []
   historyOpen.value = false
   acknowledged.value = false
   sourceDialog.value = false
-  if (props.modelValue && props.pack) void loadDocuments()
+  if (props.modelValue && props.pack && !props.exportsOnly) void loadDocuments()
 }, { immediate: true })
 watch(requiresAcknowledgment, () => { acknowledged.value = false })
+watch(publicationOpen, (open, _, onCleanup) => {
+  if (!open) return
+  onCleanup(onExternalAccountChange(() => {
+    marketAccountGeneration += 1
+    publicationConfirmed.value = false
+    void loadMarketAuthStatus()
+  }))
+})
 watch(() => props.jobs.map(job => `${job.job_id}:${job.state}`).join('|'), () => {
-  if (props.modelValue && props.pack) void loadDocuments()
+  if (props.modelValue && props.pack && !props.exportsOnly) void loadDocuments()
 })
 onBeforeUnmount(() => { generation += 1; historyGeneration += 1 })
 
@@ -333,6 +357,10 @@ async function deleteExport(job: KnowledgePackJob) {
   finally { deleting.value = '' }
 }
 
+function checkPublicationAuth() {
+  if (authCheck.value !== 'loading') void loadMarketAuthStatus()
+}
+
 function preparePublication(job: KnowledgePackJob) {
   if (!job.result || deleting.value === job.job_id) return
   const frozen = publicationRequests.get(job.result.artifact_id)
@@ -344,11 +372,13 @@ function preparePublication(job: KnowledgePackJob) {
   publicationStarted.value = Boolean(frozen)
   publicationConfirmed.value = false
   publicationOpen.value = true
+  void checkPublicationAuth()
 }
 
 async function publish() {
   const job = publicationJob.value
-  if (!job?.result || !publicationConfirmed.value || publishing.value || !publicationTitle.value.trim()) return
+  if (!job?.result || !publicationMarketReady.value || !publicationConfirmed.value || publishing.value || !publicationTitle.value.trim()) return
+  const accountGeneration = marketAccountGeneration
   publishing.value = true
   publicationStarted.value = true
   const frozen = publicationRequests.get(job.result.artifact_id) ?? {
@@ -364,7 +394,14 @@ async function publish() {
     })
     ElMessage.success(t('knowledge.publishSucceeded'))
     publicationOpen.value = false
-  } catch (error) { failure(error) }
+  } catch (error) {
+    if (knowledgeFailureReason(error) === 'market_auth_required') {
+      // An account change already triggered a status check for the new session.
+      if (accountGeneration !== marketAccountGeneration) return
+      marketAuth.value = { authenticated: false }
+      publicationConfirmed.value = false
+    } else failure(error)
+  }
   finally { publishing.value = false }
 }
 </script>

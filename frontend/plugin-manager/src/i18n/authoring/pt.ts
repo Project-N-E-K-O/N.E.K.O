@@ -383,6 +383,16 @@ const messages: AuthoringMessages = {
   submissionRevisionFailed: 'Não foi possível enviar a nova revisão.',
   submissionRevisionStale: 'A submissão mudou no Market e foi recarregada. Confira e envie a revisão de novo.',
   submissionWorkspaceLoadFailed: 'Não foi possível ler os comentários de revisão do Market.',
+  familiarAuthored: 'Escrito por um familiar',
+  familiarAuthoredTitle: 'Abrir o projeto do familiar "{project}"',
+  familiarProject: 'Projeto do familiar',
+  inDevelopment: 'Em desenvolvimento',
+  inDevelopmentHint: 'Enquanto ativado, as tarefas pedidas no chat não escolhem este plugin sozinhas, o diálogo principal não registra suas ferramentas e mudanças no código não o recarregam; os familiares ainda podem chamá-lo.',
+  inDevelopmentReloaded: 'Alterado; o plugin foi recarregado.',
+  inDevelopmentReloadFailed: 'Alterado, mas não foi possível recarregar o plugin e ele agora está parado.',
+  bindingInvalid: 'Vínculo inválido',
+  bindingInvalidHint: 'Não foi possível confirmar que a pasta do projeto atende ao vínculo com o projeto do familiar "{project}": ela deve ser a pasta desse projeto ou estar diretamente dentro dela. A oficina não o altera nem o remove por conta própria.',
+  invalidFamiliarProject: 'O nome ou a pasta do projeto do familiar não pode ser usado.',
 }
 
 export default messages

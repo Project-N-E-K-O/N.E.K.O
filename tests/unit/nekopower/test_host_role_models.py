@@ -42,6 +42,7 @@ from tests.unit.nekopower.host_fakes import (
     wait_status,
     wait_until,
 )
+from tests.unit.nekopower.test_host_task_agents import Parent
 from utils.file_utils import atomic_write_json
 
 AGENT_SLOT = "slot_" + "a" * 32
@@ -165,16 +166,15 @@ def _report(summary: str = "done") -> list[Any]:
 
 
 class _Team:
-    """A lead that starts one task agent (with ``start``), waits for it and reports."""
+    """A lead that starts one task agent (with ``start``), ends its turn until that one handed back, and reports."""
 
     def __init__(self, start: dict[str, Any] | None = None) -> None:
-        self.lead = ScriptedLLM(
+        self.lead = Parent(
             [
                 [
                     call("subagent", {"description": "look", "prompt": "Look at the tests.", **(start or {})}),
                     finish("tool_calls"),
                 ],
-                [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
                 _report("looked at"),
             ]
         )
@@ -699,7 +699,7 @@ async def test_the_settings_are_read_whole_and_written_one_preset_at_a_time(host
 
     view = await host.role_models()
     by = {item["preset"]: item for item in view["presets"]}
-    assert list(by) == ["boss", "worker", "scout", "inspector", "planner", "general"]
+    assert list(by) == ["boss", "worker", "scout", "inspector", "planner", "general", "messenger"]
     assert {name: (item["setting"], item["default"], item["can_inherit"]) for name, item in by.items()} == {
         "boss": (None, "agent", False),
         "worker": (None, "inherit", True),
@@ -707,6 +707,7 @@ async def test_the_settings_are_read_whole_and_written_one_preset_at_a_time(host
         "inspector": (None, "inherit", True),
         "planner": (None, "advanced", True),
         "general": (None, "agent", False),
+        "messenger": (None, "agent", False),
     }
     assert by["boss"]["in_effect"] == {
         "follows": None, "slot": AGENT_SLOT, "model": "agent-model", "agent": True, "free": False, "fallback": None,
@@ -2349,9 +2350,9 @@ async def test_the_other_presets_keep_their_defaults_beside_an_advanced_planner(
 
     assert {name: item["default"] for name, item in by.items()} == {
         "boss": "agent", "worker": "inherit", "scout": "inherit", "inspector": "inherit", "planner": "advanced",
-        "general": "agent",
+        "general": "agent", "messenger": "agent",
     }
-    for name in ("boss", "general"):
+    for name in ("boss", "general", "messenger"):
         assert (by[name]["in_effect"]["slot"], by[name]["in_effect"]["model"]) == (AGENT_SLOT, "agent-model")
     for name in ("worker", "scout", "inspector"):
         assert by[name]["in_effect"] == {"follows": "starter", "fallback": None}

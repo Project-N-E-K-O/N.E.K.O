@@ -17,6 +17,7 @@ from plugin.core.ui_manifest import (
     normalize_warnings,
     resolve_localized_surface_entry_path,
     resolve_surface_entry_path,
+    service_surface_url,
     static_surface_url,
 )
 from plugin.sdk.shared.core.entry_runtime import resolve_entry_timeout
@@ -46,16 +47,9 @@ _HOSTED_TRANSLATIONS_DEFAULT_SOURCE_LOCALE = "en-US"
 _HOSTED_TSX_DEPENDENCIES_MAX_FILES = 32
 _HOSTED_TSX_DEPENDENCIES_MAX_BYTES = 512 * 1024
 _HOSTED_TSX_CODE_EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
-_PLUGIN_NOT_RUNNING_MESSAGES = {
-    "en": "The plugin is not running. Start the plugin before using this action.",
-    "zh-CN": "插件未运行。请先启动该插件，再执行这个操作。",
-    "zh-TW": "外掛未執行。請先啟動該外掛，再執行這個操作。",
-    "ja": "プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。",
-    "ko": "플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.",
-    "es": "El plugin no está en ejecución. Inicia el plugin antes de usar esta acción.",
-    "pt": "O plugin não está em execução. Inicie o plugin antes de usar esta ação.",
-    "ru": "Плагин не запущен. Сначала запустите плагин, затем повторите действие.",
-}
+_PLUGIN_NOT_RUNNING_MESSAGE_EN = (
+    "The plugin is not running. Start the plugin before using this action."
+)
 
 
 def _resolve_hosted_entry_timeout(plugin_id: str, entry_id: str) -> float | None:
@@ -111,34 +105,12 @@ def _to_bool(value: object, *, default: bool) -> bool:
     return default
 
 
-def _hosted_plugin_not_running_message(locale: str | None) -> str:
-    normalized = str(locale or "").strip().replace("_", "-")
-    lowered = normalized.lower()
-    if lowered in {"zh-tw", "zh-hk", "zh-mo"} or (lowered.startswith("zh") and "hant" in lowered):
-        key = "zh-TW"
-    elif lowered.startswith("zh"):
-        key = "zh-CN"
-    elif lowered.startswith("ja"):
-        key = "ja"
-    elif lowered.startswith("ko"):
-        key = "ko"
-    elif lowered.startswith("es"):
-        key = "es"
-    elif lowered.startswith("pt"):
-        key = "pt"
-    elif lowered.startswith("ru"):
-        key = "ru"
-    else:
-        key = "en"
-    return _PLUGIN_NOT_RUNNING_MESSAGES[key]
-
-
 def _get_plugin_meta_sync(plugin_id: str) -> dict[str, object] | None:
     with state.acquire_plugins_read_lock():
         plugin_meta_obj = state.plugins.get(plugin_id)
-    if not isinstance(plugin_meta_obj, Mapping):
-        return None
-    return _normalize_mapping(plugin_meta_obj, context=f"plugins[{plugin_id}]")
+        if not isinstance(plugin_meta_obj, Mapping):
+            return None
+        return _normalize_mapping(plugin_meta_obj, context=f"plugins[{plugin_id}]")
 
 
 def _get_static_ui_config_from_meta(plugin_meta: Mapping[str, object]) -> dict[str, object] | None:
@@ -217,6 +189,18 @@ def _has_static_ui_from_meta(plugin_meta: Mapping[str, object]) -> bool:
     return static_dir is not None and (static_dir / "index.html").exists()
 
 
+def _service_enabled_from_meta(plugin_meta: Mapping[str, object]) -> bool:
+    # Design decision: PluginRegistryService / plugin.core.registry already
+    # normalizes [plugin.service] into plugin_meta["service"] (None when omitted).
+    # Never fall back to reading plugin.toml synchronously from disk here — doing
+    # so would violate the packaged-metadata / non-blocking refresh invariants on
+    # every plugin that omits [plugin.service].
+    service_obj = plugin_meta.get("service")
+    if isinstance(service_obj, Mapping):
+        return _to_bool(service_obj.get("enabled"), default=False)
+    return False
+
+
 def _surface_from_mapping(
     raw_surface: object,
     *,
@@ -235,7 +219,7 @@ def _surface_from_mapping(
     mode = mode_obj.strip().lower() if isinstance(mode_obj, str) and mode_obj.strip() else "static"
     entry_obj = surface.get("entry")
     entry = entry_obj.strip() if isinstance(entry_obj, str) and entry_obj.strip() else ""
-    if not entry and mode != "auto":
+    if not entry and mode not in {"auto", "service"}:
         return None
     title_obj = surface.get("title")
     resolved_title: str | None = None
@@ -255,6 +239,40 @@ def _surface_from_mapping(
     permissions = [item for item in permissions_obj if isinstance(item, str)] if isinstance(permissions_obj, list) else default_permissions(kind)
     available = True
     warnings: list[dict[str, object]] = []
+    if mode == "service":
+        if kind != "panel":
+            return None
+        resolved_url = service_surface_url(plugin_id, entry or "/")
+        if resolved_url is None:
+            available = False
+            warnings.append(PluginUiWarning(
+                path=f"plugin.ui.{kind}[{index}].entry",
+                code="invalid_service_entry",
+                message=f"Service surface '{surface_id}' has an invalid entry path '{entry}'.",
+            ).model_dump())
+        elif not _service_enabled_from_meta(plugin_meta):
+            available = False
+            warnings.append(PluginUiWarning(
+                path="plugin.service.enabled",
+                code="service_not_enabled",
+                message="Plugin service is not enabled under [plugin.service].",
+            ).model_dump())
+        normalized = PluginUiSurface(
+            id=surface_id,
+            kind="docs" if kind == "docs" else kind,  # type: ignore[arg-type]
+            mode=mode,  # type: ignore[arg-type]
+            title=resolved_title,
+            entry=entry or "/",
+            url=resolved_url,
+            ui_path=resolved_url,
+            open_in=open_in,  # type: ignore[arg-type]
+            context=surface.get("context") if isinstance(surface.get("context"), str) else None,
+            permissions=permissions,
+            available=available,
+        ).model_dump(exclude_none=True)
+        if warnings:
+            normalized["_warnings"] = warnings
+        return normalized
     if entry and mode in {"static", "hosted-tsx", "markdown"}:
         entry_path = resolve_surface_entry_path(plugin_meta, entry)
         available = entry_path is not None and entry_path.is_file()
@@ -357,6 +375,20 @@ def _static_ui_action_target(plugin_id: str, plugin_meta: Mapping[str, object]) 
     if static_surface is not None:
         return str(static_surface.get("ui_path") or static_surface.get("url")).strip()
 
+    return None
+
+
+def _service_ui_action_target(plugin_id: str, plugin_meta: Mapping[str, object]) -> str | None:
+    if not _service_enabled_from_meta(plugin_meta):
+        return None
+    for surface in _build_manifest_surfaces(plugin_id, plugin_meta):
+        if surface.get("kind") != "panel" or surface.get("mode") != "service":
+            continue
+        if surface.get("available") is False:
+            continue
+        target = surface.get("ui_path") or surface.get("url")
+        if isinstance(target, str) and target.strip():
+            return target.strip()
     return None
 
 
@@ -1389,6 +1421,17 @@ def _build_plugin_list_actions_from_meta(
                 "open_in": "new_tab",
             })
             seen_ids.add("open_ui")
+        else:
+            service_target = _service_ui_action_target(plugin_id, plugin_meta)
+            if service_target is not None:
+                actions.append({
+                    "id": "open_ui",
+                    "kind": "ui",
+                    "target": service_target,
+                    "open_in": "new_tab",
+                    "requires_running": True,
+                })
+                seen_ids.add("open_ui")
 
     _add_surface_route_actions(actions, seen_ids, plugin_id=plugin_id, plugin_meta=plugin_meta)
 
@@ -1407,7 +1450,9 @@ class PluginUiQueryService:
                     details={"plugin_id": plugin_id},
                 )
 
-            surfaces, warnings = _build_surfaces_sync(plugin_id, plugin_meta, locale=locale)
+            surfaces, warnings = await asyncio.to_thread(
+                _build_surfaces_sync, plugin_id, plugin_meta, locale=locale
+            )
 
             return {
                 "plugin_id": plugin_id,
@@ -1448,7 +1493,9 @@ class PluginUiQueryService:
                     details={"plugin_id": plugin_id},
                 )
 
-            surfaces, warnings = _build_surfaces_sync(plugin_id, plugin_meta, locale=locale)
+            surfaces, warnings = await asyncio.to_thread(
+                _build_surfaces_sync, plugin_id, plugin_meta, locale=locale
+            )
             surface = next(
                 (
                     item for item in surfaces
@@ -1546,7 +1593,9 @@ class PluginUiQueryService:
                     details={"plugin_id": plugin_id},
                 )
 
-            surfaces, warnings = _build_surfaces_sync(plugin_id, plugin_meta, locale=locale)
+            surfaces, warnings = await asyncio.to_thread(
+                _build_surfaces_sync, plugin_id, plugin_meta, locale=locale
+            )
             surface = next(
                 (
                     item for item in surfaces
@@ -1698,7 +1747,9 @@ class PluginUiQueryService:
             if _card_context is not None:
                 surface = {"id": "__chat_card__", "context": "__chat_card__"}
             else:
-                surfaces, _warnings = _build_surfaces_sync(plugin_id, plugin_meta)
+                surfaces, _warnings = await asyncio.to_thread(
+                    _build_surfaces_sync, plugin_id, plugin_meta
+                )
                 surface = _find_surface(surfaces, kind=kind, surface_id=surface_id)
                 if surface is None:
                     logger.warning(
@@ -1744,7 +1795,7 @@ class PluginUiQueryService:
                 )
                 raise ServerDomainError(
                     code="PLUGIN_NOT_RUNNING",
-                    message=_hosted_plugin_not_running_message(locale),
+                    message=_PLUGIN_NOT_RUNNING_MESSAGE_EN,
                     status_code=409,
                     details={"plugin_id": plugin_id, "message_key": "plugins.hostedUi.pluginNotRunning"},
                     log_level="debug",

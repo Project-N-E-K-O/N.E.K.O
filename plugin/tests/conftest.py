@@ -45,6 +45,17 @@ from tests.xdist_crash_guard import (  # noqa: E402
 
 import asyncio.events as _events
 import os
+
+# Load anyio's asyncio backend now, before any test can patch asyncio. It binds
+# `from asyncio import sleep` once per process, so a test that patches the
+# global asyncio.sleep while the backend loads for the first time would leave
+# anyio.sleep_forever() returning at once and break later TestClient WebSockets.
+try:
+    import anyio._backends._asyncio  # noqa: F401
+except ImportError:
+    # The module is private to anyio. If a release moves it, skip the preload
+    # rather than fail collection of every test.
+    pass
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -58,6 +69,16 @@ from plugin.server.routes.health import router as health_router
 from plugin.server.routes.metrics import router as metrics_router
 from plugin.server.routes.runs import router as runs_router
 
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # Real-data write guard (tests/real_data_write_guard.py): a test that tries to write
+    # into this machine's real N.E.K.O directories fails with the path and the stack.
+    # Registered as a plugin object: the pytest_runtest_* names in this conftest are taken
+    # by the guards imported above, and a second hook of the same name would replace them.
+    from tests import real_data_write_guard
+
+    real_data_write_guard.register(config)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -257,3 +278,26 @@ async def plugin_async_client(plugin_test_app: FastAPI) -> AsyncIterator[AsyncCl
     transport = ASGITransport(app=plugin_test_app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
+
+
+@pytest.fixture(scope="session")
+def pinned_ruff() -> None:
+    """Skip a test that runs the Market CI's pinned ruff when it cannot run here.
+
+    Probed once per session: uvx needs network to fetch the pinned version the
+    first time, and without it retries until the timeout.
+    """
+    import shutil
+    import subprocess
+
+    from plugin.neko_plugin_cli.core.lint import RUFF_LINT_SPEC
+
+    command = ["uvx", f"ruff=={RUFF_LINT_SPEC.version}", "--version"]
+    try:
+        available = shutil.which("uvx") is not None and (
+            subprocess.run(command, capture_output=True, text=True, timeout=60, check=False).returncode == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        available = False
+    if not available:
+        pytest.skip(f"ruff {RUFF_LINT_SPEC.version} cannot be run through uvx here")

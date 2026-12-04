@@ -3,6 +3,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 import pytest
+from main_logic.asr_client import AsrConfigRead
 from main_logic.asr_client.runtime import AsrStartResult, AsrStartStatus
 from main_logic.asr_client.lifecycle import VoiceLifecycleState
 from main_logic.voice_turn.contracts import SpeechActivityEvent
@@ -118,7 +119,8 @@ async def test_runtime_builds_primary_candidate_from_its_single_selection(
 
     await runtime._start_independent_asr_if_enabled("audio")
 
-    resolver.assert_called_once_with("gemini")
+    # The resolver decides on the read the slot decision was made on.
+    resolver.assert_called_once_with("gemini", asr_config=AsrConfigRead(config={}))
     assert builder.call_args.kwargs["selection"] is selection
     asr.connect.assert_awaited_once_with()
     assert runtime._asr_session is asr

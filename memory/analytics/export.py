@@ -78,6 +78,8 @@ _KEEPSAKE_RAW_FILES: tuple[str, ...] = (
     "persona_corrections.json",
     "user_directives.json",
     "imprint_notes_cache.json",
+    # Shared-experience cards (memory/experiences.py); their cold shards are added below.
+    "shared_experiences.json",
 )
 
 
@@ -224,6 +226,21 @@ def build_memory_export_zip(
                     shard_path = char_dir / rel
                     if shard_path.is_file():
                         zf.writestr(f"raw/{rel}", shard_path.read_bytes())
+            # Same for the shared-experience cards that aged out of the active file.
+            from memory.experiences import cold_shard_relatives
+            for rel in sorted(cold_shard_relatives(str(char_dir))):
+                shard_path = char_dir / rel
+                if shard_path.is_file():
+                    zf.writestr(f"raw/{rel}", shard_path.read_bytes())
+            # Same for sharded searchable fact archive files under fact_archive/.
+            from memory.archive_shards import FACT_ARCHIVE_DIRNAME, fact_archive_shard_paths
+            for shard_str in sorted(fact_archive_shard_paths(str(char_dir))):
+                shard_path = Path(shard_str)
+                if shard_path.is_file():
+                    zf.writestr(
+                        f"raw/{FACT_ARCHIVE_DIRNAME}/{shard_path.name}",
+                        shard_path.read_bytes(),
+                    )
         else:
             # Diagnostics filename uses a fixed non-PII prefix so raw character names
             # (which may contain sensitive identifiers) never leak into download headers.

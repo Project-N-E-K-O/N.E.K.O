@@ -16,11 +16,14 @@ See docker/README_Docker.md for the deployment contract itself.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -357,3 +360,108 @@ def test_entrypoint_exports_shared_instance_id_before_starting_services():
         check=True,
     )
     assert probe_preserved.stdout.strip() == "custom-shared-id"
+
+
+def test_entrypoint_hands_the_tool_registration_credential_to_main_and_agent_only():
+    """Docker three-process launches give main_server and agent_server one shared
+    tool registration credential through read-once files, never through the
+    environment or the log."""
+    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    start_block = script.split("start_services()", 1)[1].split("\n}\n", 1)[0]
+    prepare_pos = start_block.index("prepare_tool_registration_token_files")
+    for launch_marker in ("app.main_server", "app.agent_server"):
+        assert prepare_pos < start_block.index(launch_marker)
+    lines = start_block.splitlines()
+
+    def launch_command(module: str) -> str:
+        # The runuser line and its continuation line form one command.
+        index = next(i for i, line in enumerate(lines) if f"-m {module}" in line)
+        return lines[index - 1] + lines[index] if lines[index - 1].rstrip().endswith("\\") else lines[index]
+
+    assert "NEKO_TOOL_REGISTRATION_TOKEN_FILE=\"$TOOL_REGISTRATION_TOKEN_DIR/main\"" in launch_command("app.main_server")
+    assert "NEKO_TOOL_REGISTRATION_TOKEN_FILE=\"$TOOL_REGISTRATION_TOKEN_DIR/agent\"" in launch_command("app.agent_server")
+    assert "NEKO_TOOL_REGISTRATION_TOKEN" not in launch_command("app.memory_server")
+    # Each server's credential file must be consumed before the start goes on;
+    # one never consumed fails the start, and neither file is left behind.
+    helper_start = script.index("wait_for_tool_registration_credential()")
+    helper = script[helper_start:script.index("\n}\n", helper_start)]
+    assert 'kill -0 "$pid"' in helper
+    failure = helper.split('if [ -e "$file" ]; then', 1)[1]
+    assert 'rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"' in failure
+    assert "return 1" in failure
+    assert 'wait_for_tool_registration_credential main "$pid" || return 1' in start_block
+    assert 'wait_for_tool_registration_credential agent "$pid" || return 1' in start_block
+    # Nothing of the credential stays on disk once the servers are started.
+    assert start_block.index('rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"') < start_block.index("Performing health checks")
+    services = re.search(r"local services=\(([^)]*)\)", start_block).group(1)
+    assert services.index("app/main_server/") < services.index("app/agent_server/")
+    assert "export NEKO_TOOL_REGISTRATION_TOKEN" not in script
+    for line in script.splitlines():
+        if "echo" in line:
+            assert "$token" not in line and "${token" not in line, line
+
+    bash_bin = shutil.which("bash")
+    if not bash_bin:
+        return
+    fn_start = script.index("prepare_tool_registration_token_files()")
+    fn_end = script.index("\n}\n", fn_start) + 3
+    fn_src = script[fn_start:fn_end]
+
+    import os
+    import sys
+
+    probe_env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
+    probe = subprocess.run(
+        [
+            bash_bin, "-euo", "pipefail", "-c",
+            f'{fn_src}\nprepare_tool_registration_token_files "$1"\n'
+            # Git Bash on Windows: hand Python a native path.
+            '{ cygpath -w "$TOOL_REGISTRATION_TOKEN_DIR" 2>/dev/null || printf "%s\\n" "$TOOL_REGISTRATION_TOKEN_DIR"; }',
+            "bash", sys.executable,
+        ],
+        env=probe_env, capture_output=True, text=True, check=True,
+    )
+    token_dir = Path(probe.stdout.strip().splitlines()[-1])
+    try:
+        # Python's stat, not GNU stat flags, so the probe also runs on macOS.
+        # POSIX modes only: NTFS does not keep them.
+        if os.name == "posix":
+            assert stat.S_IMODE(os.stat(token_dir).st_mode) == 0o700
+            for name in ("main", "agent"):
+                assert stat.S_IMODE(os.stat(token_dir / name).st_mode) == 0o600
+        main_value = (token_dir / "main").read_text(encoding="utf-8")
+        agent_value = (token_dir / "agent").read_text(encoding="utf-8")
+        assert main_value and main_value == agent_value
+    finally:
+        shutil.rmtree(token_dir, ignore_errors=True)
+
+
+def test_credential_wait_fails_when_the_server_exits_without_reading_its_file(tmp_path):
+    bash_bin = shutil.which("bash")
+    if not bash_bin or os.name != "posix":
+        pytest.skip("needs a POSIX bash")
+    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    start = script.index("wait_for_tool_registration_credential()")
+    fn_src = script[start:script.index("\n}\n", start) + 3]
+    token_dir = tmp_path / "tokens"
+    token_dir.mkdir()
+    for name in ("main", "agent"):
+        (token_dir / name).write_text("value", encoding="utf-8")
+
+    def run(body: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [bash_bin, "-uo", "pipefail", "-c", f'{fn_src}\nTOOL_REGISTRATION_TOKEN_DIR="$1"\n{body}', "bash", str(token_dir)],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    # The server reads its file: the wait returns success.
+    consumed = run('( sleep 0.3; rm -f "$TOOL_REGISTRATION_TOKEN_DIR/agent" ) & reader=$!\n'
+                   'wait_for_tool_registration_credential agent "$reader"; echo "rc=$?"')
+    assert "rc=0" in consumed.stdout
+    assert (token_dir / "main").exists()
+
+    # The server exits without reading it: failure, and the directory is removed.
+    exited = run('true & gone=$!; wait "$gone"\n'
+                 'wait_for_tool_registration_credential main "$gone"; echo "rc=$?"')
+    assert "rc=1" in exited.stdout
+    assert not token_dir.exists()

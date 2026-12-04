@@ -16,14 +16,47 @@
       <el-button v-if="!skipped" type="primary" size="small" :loading="busy === 'land'" :disabled="busy !== ''" data-testid="tree-land" @click="land">
         {{ retries ? t('power.trees.retry') : t('power.trees.land') }}
       </el-button>
+      <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-branch" @click="openDeliver('branch')">
+        {{ t('power.trees.deliverBranch') }}
+      </el-button>
+      <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-pr" @click="openDeliver('pr')">
+        {{ t('power.trees.deliverPr') }}
+      </el-button>
       <el-button size="small" :disabled="busy !== ''" data-testid="tree-discard" @click="discarding = true">{{ t('power.trees.discard') }}</el-button>
       <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
       <el-button
         v-if="tree.state !== 'kept'" size="small" text :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
       >{{ t('power.trees.keep') }}</el-button>
     </div>
-    <p v-if="note" class="muted" role="status" data-testid="tree-note">{{ note }}</p>
+    <p v-if="note" class="muted" role="status" data-testid="tree-note">{{ note }}<a v-if="prUrl" :href="prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-pr-link">{{ prUrl }}</a></p>
     <p v-if="error" class="error" role="alert" data-testid="tree-error">{{ error }}</p>
+
+    <el-dialog v-model="delivering" :title="t(deliverMode === 'pr' ? 'power.trees.deliverPrTitle' : 'power.trees.deliverBranchTitle')" width="480px" append-to-body>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item :label="t('power.trees.branchName')">
+          <el-input v-model="deliverForm.branch" :placeholder="t('power.trees.branchPlaceholder')" data-testid="tree-deliver-branch" />
+        </el-form-item>
+        <el-form-item v-if="deliverMode === 'branch'" :label="t('power.trees.commitMessage')">
+          <el-input v-model="deliverForm.message" :placeholder="title || ''" data-testid="tree-deliver-message" />
+        </el-form-item>
+        <template v-else>
+          <el-form-item :label="t('power.trees.prTitle')">
+            <el-input v-model="deliverForm.prTitle" data-testid="tree-deliver-pr-title" />
+          </el-form-item>
+          <el-form-item :label="t('power.trees.prBody')">
+            <el-input v-model="deliverForm.prBody" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" data-testid="tree-deliver-pr-body" />
+          </el-form-item>
+          <el-checkbox v-model="deliverForm.draft">{{ t('power.trees.prDraft') }}</el-checkbox>
+        </template>
+      </el-form>
+      <p v-if="deliverError" class="error">{{ deliverError }}</p>
+      <template #footer>
+        <el-button @click="delivering = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="busy === 'deliver'" data-testid="tree-deliver-confirm" @click="submitDeliver">
+          {{ t(deliverMode === 'pr' ? 'power.trees.deliverPr' : 'power.trees.deliverBranch') }}
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="discarding" :title="t('power.trees.discardTitle')" width="460px" append-to-body>
       <p>{{ title || tree.id }}</p>
@@ -38,10 +71,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { discardWorktree, keepWorktree, landWorktree, openWorktree } from '@/api/console'
-import type { BoardTree, Landing, Worktree } from '@/api/console'
+import type { BoardTree, LandWorktreePayload, Landing, Worktree } from '@/api/console'
 import { describeConsoleError } from '../powerFormat'
 
 /**
@@ -51,12 +84,17 @@ import { describeConsoleError } from '../powerFormat'
  */
 const props = defineProps<{ tree: BoardTree | Worktree; title?: string }>()
 // What came of it is passed on as well: once it is merged or let go, this one is not shown any more.
-const emit = defineEmits<{ changed: [tree: string, said: string] }>()
+const emit = defineEmits<{ changed: [tree: string, said: string, prUrl?: string]; delivering: [tree: string, active: boolean] }>()
 const { t, te } = useI18n()
 const busy = ref('')
 const note = ref('')
+const prUrl = ref('')
 const error = ref('')
 const discarding = ref(false)
+const delivering = ref(false)
+const deliverMode = ref<'branch' | 'pr'>('branch')
+const deliverError = ref('')
+const deliverForm = reactive({ branch: '', message: '', prTitle: '', prBody: '', draft: true })
 const CONFLICTS_SHOWN = 5
 
 // Merging once more is trying again, but for one an inspector did not pass: the host merges that
@@ -67,6 +105,8 @@ const skipped = computed(() => ['unlanded', 'kept'].includes(props.tree.state) &
 const retries = computed(() => props.tree.state === 'unlanded' && props.tree.reason !== 'inspection')
 /** The states the user decides on; in the others it is at work. */
 const decides = computed(() => ['held', 'unlanded', 'kept'].includes(props.tree.state))
+/** Branch / PR delivery only applies to real git worktrees, not non-git directory copies. */
+const canGitDeliver = computed(() => !skipped.value && props.tree.kind !== 'copy')
 const stateWords = computed(() => {
   const key = `power.trees.states.${props.tree.state}`
   return te(key) ? t(key) : props.tree.state
@@ -78,18 +118,34 @@ const reasonWords = computed(() => {
   return te(key) ? t(key) : props.tree.reason
 })
 
-watch(() => props.tree.id, () => {
+watch(() => props.tree.id, (nextId, prevId) => {
+  if (prevId && prevId !== nextId && (delivering.value || busy.value === 'deliver')) {
+    emit('delivering', prevId, false)
+  }
   note.value = ''
+  prUrl.value = ''
   error.value = ''
   discarding.value = false
+  delivering.value = false
+})
+watch(() => delivering.value || busy.value === 'deliver', active => {
+  emit('delivering', props.tree.id, active)
 })
 
 /** What came of landing it, in words. */
 function landed(result: Landing, state: string): string {
+  if (result.pr_url && /^https?:\/\//i.test(result.pr_url)) prUrl.value = result.pr_url
   if (result.status === 'landed' || result.status === 'unchanged') {
-    // What changed outside the project's directory landed without being asked about; what was not
-    // carried over stays in the worktree.
-    const told = [result.status === 'landed' ? t('power.trees.landed', { count: result.files.length + result.more }) : t('power.trees.unchanged')]
+    const told: string[] = []
+    if (result.pending_delivery) {
+      told.push(t('power.trees.pendingDelivery', { branch: result.branch || '', detail: result.detail || '—' }))
+    } else if (result.pr_url) {
+      told.push(t('power.trees.landedPr', { branch: result.branch || '' }))
+    } else if (result.branch) {
+      told.push(t('power.trees.landedBranch', { branch: result.branch, commit: (result.commit || '').slice(0, 8) }))
+    } else {
+      told.push(result.status === 'landed' ? t('power.trees.landed', { count: result.files.length + result.more }) : t('power.trees.unchanged'))
+    }
     if (result.outside?.length) told.push(t('power.trees.outsideNote', { files: result.outside.join(', ') }))
     if (result.skipped?.length) told.push(t('power.trees.skippedNote', { files: result.skipped.join(', ') }))
     return told.join(' ')
@@ -114,6 +170,7 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
   const tree = props.tree
   busy.value = name
   note.value = ''
+  prUrl.value = ''
   error.value = ''
   let said = ''
   let failed = false
@@ -129,13 +186,64 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
     else note.value = said
   }
   // Gone, taken in hand elsewhere, at work again: what is shown is not how it stands.
-  emit('changed', tree.id, same ? said : '')
+  if (same && !failed && prUrl.value) emit('changed', tree.id, said, prUrl.value)
+  else emit('changed', tree.id, same ? said : '')
   busy.value = ''
 }
 
 const land = () => act('land', async tree => landed(await landWorktree(tree.id), tree.state))
 const keep = () => act('keep', async tree => { await keepWorktree(tree.id); return t('power.trees.keptNote') })
 const open = () => act('open', async tree => { await openWorktree(tree.id); return '' })
+function openDeliver(mode: 'branch' | 'pr') {
+  deliverMode.value = mode
+  deliverError.value = ''
+  Object.assign(deliverForm, {
+    branch: '',
+    message: props.title || '',
+    prTitle: props.title || '',
+    prBody: '',
+    draft: true,
+  })
+  delivering.value = true
+}
+async function submitDeliver() {
+  deliverError.value = ''
+  if (deliverMode.value === 'pr' && !deliverForm.prTitle.trim()) {
+    deliverError.value = t('power.trees.prTitleRequired')
+    return
+  }
+  const payload: LandWorktreePayload = deliverMode.value === 'pr'
+    ? {
+      strategy: 'pr',
+      title: deliverForm.prTitle.trim(),
+      body: deliverForm.prBody.trim(),
+      branch: deliverForm.branch.trim(),
+      draft: deliverForm.draft,
+      commit_message: deliverForm.message.trim(),
+    }
+    : {
+      strategy: 'branch',
+      branch: deliverForm.branch.trim(),
+      message: deliverForm.message.trim(),
+    }
+  let outcome: Landing | null = null
+  let summary = ''
+  await act('deliver', async tree => {
+    outcome = await landWorktree(tree.id, payload)
+    summary = landed(outcome, tree.state)
+    return summary
+  })
+  if (error.value) {
+    deliverError.value = error.value
+    return
+  }
+  const res = outcome as Landing | null
+  if (!res || res.status === 'failed' || res.status === 'conflict' || res.pending_delivery) {
+    deliverError.value = summary
+    return
+  }
+  delivering.value = false
+}
 async function discard() {
   await act('discard', async tree => {
     const { removed } = await discardWorktree(tree.id)
@@ -156,4 +264,5 @@ async function discard() {
 .buttons .el-button + .el-button { margin-left: 0; }
 .warn { margin: 8px 0 0; font-size: 13px; color: var(--el-color-danger); overflow-wrap: anywhere; }
 .error { margin: 6px 0 0; color: var(--el-color-danger); font-size: 12px; }
+.pr-link { margin-left: 6px; color: var(--el-color-primary); text-decoration: underline; word-break: break-all; }
 </style>

@@ -260,6 +260,18 @@ describe('how the familiars stood at a moment of what happened', () => {
     expect(say('ended', { text: 'moved', detail: { reason: 'done' } })).toBe('Blog ended: moved')
     expect(say('handed_over', { text: 'Blog/worker', peer: { type: 'session', session_id: 'scout', commission_id: null }, detail: { preset: 'worker', new: true } }))
       .toBe('The boss cat handed this over to Scout')
+    // What the user said to a change of who works on a project: what was proposed, and their answer.
+    const you = { type: 'user' as const, session_id: null, commission_id: null }
+    expect(say('staffing', { text: '', peer: you, detail: { action: 'leader', project: 'Blog', allowed: true, by: 'host', reason: 'busy' } }))
+      .toBe('You allowed giving "Blog" a boss cat')
+    expect(say('staffing', { text: 'Blog/old', peer: you, detail: { action: 'merge', project: 'Blog', allowed: false, by: 'session', into: 'Blog/new' } }))
+      .toBe('You declined merging "Blog/old" into "Blog/new"')
+    expect(say('staffing', { text: 'Blog/old', peer: you, detail: { action: 'retire', project: 'Blog', allowed: true } }))
+      .toBe('You allowed retiring "Blog/old" to the library')
+    // One the page has no words for is told by its kind.
+    expect(say('staffing', { text: 'x', peer: you, detail: { action: 'later', allowed: true } })).toBe('Blog · staffing · x')
+    expect(say('merged', { text: 'Blog/old', peer: { type: 'session', session_id: 'scout', commission_id: null }, detail: { from: 'old', by: 'user' } }))
+      .toBe('"Blog/old" was merged into Scout, which has its work and its record from now on')
     expect(say('orchestrated', { peer: { type: 'session', session_id: 'scout', commission_id: null }, detail: { action: 'continue', placed: 'summon_stray' } }))
       .toBe('This went to Scout, not where it was first meant to go')
     // A familiar that was made another kind: both kinds by the names the page has, a template of the user's by its own.
@@ -1374,5 +1386,40 @@ describe('several familiars at work in one project', () => {
     state.props = { territory: territory([lead, { ...kid, hidden: true }, other]) }
     await flush()
     expect(document.querySelector('[data-team]')).toBeNull()
+  })
+
+  it('renders bound dialogue channel cards from board.channels in their own territory', async () => {
+    const messenger = card({
+      id: 'dlg-1',
+      name: 'messenger-main-main',
+      kind: 'dialogue',
+      preset: 'messenger',
+      avatar: 'messenger',
+      leader: false,
+      state: 'idle',
+      commission: null,
+    })
+    api.getBoard.mockResolvedValue({
+      revision: 'r-chan',
+      projects: [],
+      loose: [],
+      channels: [
+        {
+          id: 1,
+          lanlan_name: 'Xiao8',
+          channel_kind: 'main',
+          session_key: 'main',
+          session_id: 'dlg-1',
+          runtime_set: 'builtin',
+          memory_policy: { scope: 'main' },
+          created_at: 1,
+          updated_at: 1,
+          card: messenger,
+        },
+      ],
+    })
+    await mount(FamiliarColony)
+    expect(cat('dlg-1')).toBeTruthy()
+    expect(document.body.textContent).toContain(words.home.presets.messenger)
   })
 })

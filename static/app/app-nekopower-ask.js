@@ -8,11 +8,11 @@
  * question that was shown: one put meanwhile does not get it (409).
  *
  * A question is `{id, kind, ...}` as the agent process hands it over:
- *   - `permission`: `options` (always / session / once / deny), `line` (what is to be
- *     allowed, in words), `line_cut` (the command or path in it is not whole), `lines` (the
- *     two of them in each language of the interface, by its code), `detail`;
+ *   - `permission`: `options` (always / session / once / deny), `wording` (template key),
+ *     `subject` / `subject_cut` / `subject_parts` (and optional `content_to*`), `line` / `line_cut`
+ *     (single-language English fallback), `detail`;
  *   - `confirmation`: `question`; answered yes or no, or in words;
- *   - `questions`: `questions` (each `{question, options?, multi_select?}`);
+ *   - `questions`: `questions` (each `{header?, header_key?, question, question_key?, question_params?, options?, multi_select?}`);
  *   - anything else (`report`): `question`, `details`; answered in words.
  */
 (function () {
@@ -29,20 +29,32 @@
     // that never ends would keep every later one waiting on it, and nothing looked into.
     var READ_MS = 8000;
     var WIDE_CHOICES = ['always', 'session'];
+    var SETTING_CHOICES = ['once', 'deny'];
     // A command or path longer than this is not read at a glance: it is shown whole before an
     // approval that holds for more than this once is offered.
     var GLANCE_CHARS = 80;
+    var SETTING_DIFF_LONG_CHARS = 80;
 
     function tr(key, fallback, vars) {
+        var arg = vars ? Object.assign({}, vars, { defaultValue: fallback }) : fallback;
         var text = '';
         try {
-            if (typeof window.safeT === 'function') text = window.safeT(key, fallback);
-            else if (typeof window.t === 'function') text = window.t(key);
+            if (typeof window.safeT === 'function') {
+                var fromSafe = window.safeT(key, arg);
+                if (typeof fromSafe === 'string' && fromSafe && fromSafe !== key && fromSafe !== fallback) text = fromSafe;
+            }
+            if (!text && typeof window.t === 'function') {
+                var fromT = window.t(key, vars ? arg : undefined);
+                if (typeof fromT === 'string' && fromT && fromT !== key && fromT !== fallback) text = fromT;
+            }
         } catch (_) { text = ''; }
-        if (!text || text === key) text = fallback;
-        Object.keys(vars || {}).forEach(function (name) {
-            text = text.split('{{' + name + '}}').join(String(vars[name])).split('{' + name + '}').join(String(vars[name]));
-        });
+        if (typeof text !== 'string' || !text || text === key) text = fallback;
+        if (vars && typeof vars === 'object') {
+            text = text.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
+                var name = dbl || sgl;
+                return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
+            });
+        }
         return text;
     }
 
@@ -70,11 +82,272 @@
         unsure: ['agent.ask.unsure', '还不确定送到没有，过一会儿再看。'],
         goneUnsure: ['agent.ask.goneUnsure', '这个问题已经结束了；这次的回答有没有算上，不确定。'],
         wideBlocked: ['agent.ask.wideBlocked', '这里看不到完整内容，「始终允许」这类选项请到喵能力界面里选'],
-        cwd: ['agent.ask.cwd', '在目录']
+        cwd: ['agent.ask.cwd', '在目录'],
+        expandChatApproval: ['agent.ask.expandChatApproval', '展开聊天窗审批'],
+        openDetailShort: ['agent.ask.openDetailShort', '详文'],
+        heavyPlanHint: ['agent.ask.heavyPlanHint', '方案较长，请到聊天窗或使魔详文审批'],
+        heavyPermissionHint: ['agent.ask.heavyPermissionHint', '需查看完整内容后再决定'],
+        heavyQuestionsHint: ['agent.ask.heavyQuestionsHint', '包含多项选择，请在聊天窗中完成'],
+        heavyQuestionsSummary: ['agent.ask.heavyQuestionsSummary', '{{count}} 个问题待确认']
     };
     function word(name, vars) { return tr(WORDS[name][0], WORDS[name][1], vars); }
 
     function text(value) { return typeof value === 'string' ? value.trim() : ''; }
+
+    var PRESET_ID_PATTERN = /^[a-z0-9_]+$/;
+
+    function formatRawSettingValue(value, field) {
+        if (value === null) {
+            return tr('agent.ask.settings.defaultValue', 'Default');
+        }
+        if (value === undefined || value === '') {
+            return tr('agent.ask.settings.emptyValue', '(empty)');
+        }
+        if (typeof value === 'boolean') {
+            return value
+                ? tr('agent.ask.settings.valueOn', 'On')
+                : tr('agent.ask.settings.valueOff', 'Off');
+        }
+        if (typeof value === 'string') {
+            if ((field === 'character.persona_preset' || field === 'persona_preset') && PRESET_ID_PATTERN.test(value)) {
+                return tr('memory.characterSelection.' + value + '.name', value);
+            }
+            return value;
+        }
+        if (typeof value === 'number') return String(value);
+        try { return JSON.stringify(value); } catch (_) { return String(value); }
+    }
+
+    function formatSettingValue(value, options) {
+        var opts = options && typeof options === 'object' ? options : null;
+        if (opts && opts.inherited) {
+            var defaultLabel = tr('agent.ask.settings.defaultValue', 'Default');
+            if (value === null || value === undefined || value === '') {
+                return defaultLabel;
+            }
+            return defaultLabel + ' (' + formatRawSettingValue(value, opts.field) + ')';
+        }
+        return formatRawSettingValue(value, opts ? opts.field : '');
+    }
+
+    function settingFieldLabel(field) {
+        if (!field) return '';
+        return tr('agent.ask.settings.settingKeys.' + field, field);
+    }
+
+    function settingSummaryLine(settingChange) {
+        if (!settingChange) return '';
+        var keyLabel = settingChange.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
+        var head = keyLabel && settingChange.targetName
+            ? keyLabel + ' · ' + settingChange.targetName
+            : keyLabel;
+        if (!settingChange.diffs || !settingChange.diffs.length) return head;
+        if (settingChange.settingKey === 'user.profile') {
+            var diffText = settingChange.diffs.map(function (d) {
+                return settingFieldLabel(d.field) + ': ' + d.before + ' → ' + d.after;
+            }).join('; ');
+            return head ? (head + ': ' + diffText) : diffText;
+        }
+        var first = settingChange.diffs[0];
+        var changeText = first.before + ' → ' + first.after;
+        return head ? (head + ': ' + changeText) : changeText;
+    }
+
+    var DEFAULT_CONFLICT_LOCATIONS = {
+        privacy_mode_blocks_vision: 'privacy',
+        custom_prompt_conflicts_with_preset: 'character_editor',
+        voice_incompatible_or_starting: 'api_settings'
+    };
+    var MISSING_LOCATION_SENTINEL = '__NEKO_MISSING_LOCATION__';
+
+    function settingConflictText(warning) {
+        var locId = warning.uiLocationId || DEFAULT_CONFLICT_LOCATIONS[warning.code] || '';
+        var location = locId ? tr('agent.ask.settings.uiLocations.' + locId, locId) : '';
+        if (location) {
+            return tr('agent.ask.settings.conflicts.' + warning.code, warning.message || warning.code, { location: location });
+        }
+        var rendered = tr(
+            'agent.ask.settings.conflicts.' + warning.code,
+            warning.message || warning.code,
+            { location: MISSING_LOCATION_SENTINEL }
+        );
+        if (rendered.indexOf(MISSING_LOCATION_SENTINEL) !== -1) {
+            return warning.message || warning.code;
+        }
+        return rendered;
+    }
+
+    function settingChangeOf(asked, detail) {
+        var raw = detail && detail.setting_change && typeof detail.setting_change === 'object' && !Array.isArray(detail.setting_change)
+            ? detail.setting_change
+            : null;
+        if (!raw && asked && asked.domain === 'self_settings') {
+            var merged = Object.assign({}, detail || {}, asked);
+            var hasMeta = Boolean(
+                text(merged.setting_key)
+                || text(merged.warning)
+                || text(merged.risk)
+                || text(merged.action_kind)
+                || merged.restarts_session === true
+                || merged.clears_recent_history === true
+                || Array.isArray(merged.diffs)
+                || Array.isArray(merged.diff_items)
+                || Array.isArray(merged.conflict_warnings)
+            );
+            if (hasMeta) raw = merged;
+        }
+        if (!raw) return null;
+        var category = text(asked && asked.category);
+        var risk = text(raw.risk) || (category === 'self_persona' ? 'persona' : 'medium');
+        var isPersona = risk === 'persona' || category === 'self_persona';
+        var conflictWarnings = (Array.isArray(raw.conflict_warnings) ? raw.conflict_warnings : [])
+            .map(function (item) {
+                if (typeof item === 'string') {
+                    var codeOnly = text(item);
+                    return codeOnly ? { code: codeOnly, uiLocationId: '', message: '' } : null;
+                }
+                if (!item || typeof item !== 'object') return null;
+                var code = text(item.code);
+                if (!code) return null;
+                return {
+                    code: code,
+                    uiLocationId: text(item.ui_location_id),
+                    message: text(item.message)
+                };
+            })
+            .filter(Boolean);
+        var directWarning = text(raw.warning);
+        if (directWarning && !conflictWarnings.some(function (item) { return item.message === directWarning; })) {
+            conflictWarnings.push({ code: 'warning', uiLocationId: '', message: directWarning });
+        }
+        var rawDiffs = Array.isArray(raw.diffs) ? raw.diffs : (Array.isArray(raw.diff_items) ? raw.diff_items : []);
+        var diffs = rawDiffs
+            .map(function (item) {
+                if (!item || typeof item !== 'object') return null;
+                var field = text(item.field) || text(item.label) || text(item.key);
+                if (!field) return null;
+                var beforeVal = 'before' in item ? item.before : ('old' in item ? item.old : item.old_value);
+                var afterVal = 'after' in item ? item.after : ('new' in item ? item.new : item.new_value);
+                var beforeInherited = item.before_inherited === true;
+                return {
+                    field: field,
+                    before: formatSettingValue(beforeVal, { inherited: beforeInherited, field: field }),
+                    after: formatSettingValue(afterVal, { field: field })
+                };
+            })
+            .filter(Boolean);
+        var hasLongDiff = diffs.some(function (item) {
+            return item.before.length > SETTING_DIFF_LONG_CHARS
+                || item.after.length > SETTING_DIFF_LONG_CHARS
+                || item.before.indexOf('\n') !== -1
+                || item.after.indexOf('\n') !== -1;
+        });
+        return {
+            settingKey: text(raw.setting_key),
+            risk: risk,
+            isPersona: isPersona,
+            via: text(raw.via) || text(raw.action_kind),
+            targetName: text(raw.target_name),
+            restartsSession: raw.restarts_session === true,
+            clearsRecentHistory: raw.clears_recent_history === true,
+            conflictWarnings: conflictWarnings,
+            diffs: diffs,
+            hasLongDiff: hasLongDiff
+        };
+    }
+
+    function isPlanReviseOption(option, index, total) {
+        if (option && (option.role === 'revise' || option.value === 'revise')) return true;
+        if (option && (option.role === 'approve' || option.value === 'approve_keep' || option.value === 'approve_clear')) return false;
+        return total > 1 && index === total - 1;
+    }
+
+    var PERMISSION_WORDING_PATTERN = /^[a-z0-9_]+$/;
+    var ROLE_PRESET_PATTERN = /^[a-z_]+$/;
+    var MISSING_PERMISSION_WORDING_SENTINEL = '__NEKO_MISSING_PERMISSION_WORDING__';
+    var DEFAULT_PERMISSION_CUT_MARK = ' …[middle left out, not shown in full]… ';
+
+    function collapseInlineWs(value) {
+        if (value === null || value === undefined) return '';
+        return String(value).trim().replace(/\s+/g, ' ');
+    }
+
+    function toI18nParams(raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+        var keys = Object.keys(raw);
+        if (!keys.length) return undefined;
+        var out = {};
+        keys.forEach(function (k) {
+            out[k] = raw[k] == null ? '' : String(raw[k]);
+        });
+        return out;
+    }
+
+    function permissionPiece(raw, cut, parts, cutMark) {
+        if (cut === true && Array.isArray(parts) && parts.length === 2) {
+            return String(parts[0] == null ? '' : parts[0]) + cutMark + String(parts[1] == null ? '' : parts[1]);
+        }
+        return typeof raw === 'string' ? raw : '';
+    }
+
+    function renderPermissionTemplate(key, fallback, params) {
+        var keys = Object.keys(params || {});
+        var joinedValues = keys.map(function (k) { return String(params[k]); }).join('\n');
+        var nonce = '__NEKO_PERM_TOK_';
+        while (joinedValues.indexOf(nonce) !== -1 || String(fallback || '').indexOf(nonce) !== -1) {
+            nonce += '_';
+        }
+        var tokenByKey = {};
+        var valueByToken = {};
+        keys.forEach(function (name) {
+            var token = nonce + name + '__';
+            tokenByKey[name] = token;
+            valueByToken[token] = String(params[name]);
+        });
+        var templateWithTokens = tr(key, fallback, tokenByKey);
+        if (templateWithTokens === fallback) return fallback;
+        var escapedNonce = nonce.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return templateWithTokens.replace(new RegExp(escapedNonce + '[a-zA-Z0-9_]+__', 'g'), function (tok) {
+            return Object.prototype.hasOwnProperty.call(valueByToken, tok) ? valueByToken[tok] : tok;
+        });
+    }
+
+    function localizedPermissionLine(asked) {
+        var wording = text(asked && asked.wording);
+        if (!wording || !PERMISSION_WORDING_PATTERN.test(wording)) return '';
+        var detail = asked.detail && typeof asked.detail === 'object' ? asked.detail : {};
+        var cutMark = tr('agent.ask.permissions.cutMark', DEFAULT_PERMISSION_CUT_MARK);
+        var shownDetail = permissionPiece(asked.subject, asked.subject_cut, asked.subject_parts, cutMark);
+        var preset = text(detail.preset);
+        var role = preset
+            ? (ROLE_PRESET_PATTERN.test(preset) ? tr('agent.taskHud.roles.' + preset, preset) : preset)
+            : '';
+        var params = {
+            used: detail.used == null ? '' : String(detail.used),
+            more: detail.more == null ? '' : String(detail.more),
+            count: detail.count == null ? '' : String(detail.count),
+            by: collapseInlineWs(detail.by),
+            member: collapseInlineWs(detail.member),
+            into: collapseInlineWs(detail.into),
+            role: role,
+            detail: shownDetail
+        };
+        var rendered = renderPermissionTemplate(
+            'agent.ask.permissions.wordings.' + wording,
+            MISSING_PERMISSION_WORDING_SENTINEL,
+            params
+        ).trim();
+        if (!rendered || rendered === MISSING_PERMISSION_WORDING_SENTINEL) return '';
+        var hasContentTo = typeof asked.content_to === 'string' && asked.content_to.trim().length > 0;
+        if (!hasContentTo) return rendered;
+        var shownContentTo = permissionPiece(asked.content_to, asked.content_to_cut, asked.content_to_parts, cutMark);
+        var contentLine = renderPermissionTemplate(
+            'agent.ask.permissions.wordings.managed_delivery_content',
+            'deliver content to the model {{detail}}',
+            { detail: shownContentTo }
+        ).trim();
+        return contentLine ? (rendered + ' · ' + contentLine) : rendered;
+    }
 
     /** The questions of an `ask_user_question` call, each named by where it stands among them. */
     function questionsOf(question) {
@@ -83,79 +356,187 @@
         list.forEach(function (item, index) {
             if (!item || typeof item !== 'object') return;
             var options = (Array.isArray(item.options) ? item.options : []).map(function (option) {
-                return option && typeof option === 'object'
-                    ? { label: text(option.label), description: text(option.description) }
-                    : { label: text(String(option == null ? '' : option)), description: '' };
-            }).filter(function (option) { return option.label; });
-            made.push({ id: String(index), text: text(item.question), options: options, multi: item.multi_select === true });
+                if (option && typeof option === 'object') {
+                    var value = text(option.value);
+                    var rawLabel = text(option.label);
+                    var labelKey = text(option.label_key);
+                    var label = labelKey ? tr(labelKey, rawLabel || value) : rawLabel;
+                    var rawDesc = text(option.description);
+                    var descriptionKey = text(option.description_key);
+                    var description = descriptionKey ? tr(descriptionKey, rawDesc) : rawDesc;
+                    var role = text(option.role);
+                    var built = { label: label, description: description, role: role };
+                    if (value) built.value = value;
+                    if (labelKey) built.labelKey = labelKey;
+                    if (descriptionKey) built.descriptionKey = descriptionKey;
+                    return built;
+                }
+                return { label: text(String(option == null ? '' : option)), description: '', role: '' };
+            }).filter(function (option) { return Boolean(option.label || option.value); });
+            var rawHeader = text(item.header);
+            var headerKey = text(item.header_key);
+            var header = headerKey ? tr(headerKey, rawHeader) : rawHeader;
+            var rawQuestion = text(item.question);
+            var questionKey = text(item.question_key);
+            var questionParams = toI18nParams(item.question_params);
+            var questionText = questionKey ? tr(questionKey, rawQuestion, questionParams) : rawQuestion;
+            var entry = {
+                id: String(index),
+                header: header,
+                text: questionText,
+                options: options,
+                multi: item.multi_select === true
+            };
+            if (headerKey) entry.headerKey = headerKey;
+            if (questionKey) entry.questionKey = questionKey;
+            if (questionParams) entry.questionParams = questionParams;
+            made.push(entry);
         });
         return made;
     }
 
-    /** The language the page is shown in, by its code (`zh-CN`, `en`, ...); '' where it cannot be read. */
-    function pageLanguage() {
-        var i18n = window.i18next || window.i18n;
-        return i18n && typeof i18n.language === 'string' ? i18n.language : '';
-    }
-
     /**
-     * What a request for approval asks to allow, in one line: in the language of the page, as its
-     * buttons are, where the question has the line in that one (`lines`); else in the language of
-     * the commission (`line`). With whether that very line leaves part of the command out.
+     * What a request for approval asks to allow, in one line: localized from structured
+     * `wording` / `subject` / `detail` via the active frontend locale pack, falling back
+     * to the backend single-language English `line`. With whether that line leaves part
+     * of the command or path out (`line_cut`).
      * The same as `saidHere` in frontend/react-neko-chat/src/NekoPowerAskBlock.tsx: what is
      * changed in one is changed in the other.
      */
     function saidHere(asked) {
-        var lines = asked.lines && typeof asked.lines === 'object' ? asked.lines : {};
-        var language = pageLanguage();
-        var mine = lines[language] || lines[language.split('-')[0]];
-        if (mine && typeof mine === 'object' && text(mine.line)) return { line: text(mine.line), cut: mine.line_cut === true };
-        return { line: text(asked.line), cut: asked.line_cut === true };
+        var localized = localizedPermissionLine(asked);
+        return { line: localized || text(asked.line), cut: asked.line_cut === true };
     }
 
     /** What a question is shown and answered by. */
     function view(question) {
         var asked = question && typeof question === 'object' ? question : {};
         var detail = asked.detail && typeof asked.detail === 'object' ? asked.detail : {};
-        var options = Array.isArray(asked.options) ? asked.options.filter(function (option) { return WORDS[option]; }) : [];
+        var settingChange = settingChangeOf(asked, detail);
+        var isSelfSetting = Boolean(settingChange)
+            || asked.domain === 'self_settings'
+            || asked.category === 'self_setting'
+            || asked.category === 'self_persona';
+        var isSelfPersona = Boolean(settingChange && settingChange.isPersona) || asked.category === 'self_persona';
+        var rawOptions = Array.isArray(asked.options) && asked.options.length > 0
+            ? asked.options
+            : (Array.isArray(asked.choices) ? asked.choices : []);
+        var options = rawOptions.filter(function (option) {
+            if (!WORDS[option]) return false;
+            if (isSelfSetting && SETTING_CHOICES.indexOf(option) === -1) return false;
+            return true;
+        });
         var questions = questionsOf(asked);
-        var whole = text(detail.command) || text(detail.path);
-        var said = saidHere(asked);
-        // The line that says it left part of something out: of the command or path, or (where it
-        // names neither) of whatever else it is said by, and of whom something is delivered to.
-        var cut = said.cut;
-        if (cut) {
-            whole = [whole || text(asked.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
-                .filter(Boolean).join('\n');
-        }
         var shape = options.length ? 'permission'
             : asked.kind === 'confirmation' ? 'confirmation'
                 : questions.some(function (item) { return item.options.length; }) ? 'questions' : 'words';
-        var line = shape === 'permission' ? (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category))
-            : [text(asked.question), text(asked.details)].filter(Boolean).join(' ');
+        var requireWholeBeforeApprove = shape === 'permission' && asked.category === 'cron_schedule';
+        var whole = requireWholeBeforeApprove ? text(detail.command) : (text(detail.command) || text(detail.path));
+        var said = saidHere(asked);
+        // The line that says it left part of something out: of the command or path, or (where it
+        // names neither) of whatever else it is said by, and of whom something is delivered to.
+        // For cron_schedule, require the actual bound command payload (never fall back to a short title/tool name).
+        var cut = said.cut;
+        if (cut && !requireWholeBeforeApprove) {
+            whole = [whole || text(asked.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
+                .filter(Boolean).join('\n');
+        }
+        var headerKey = text(asked.header_key);
+        var header = headerKey ? tr(headerKey, text(asked.header)) : text(asked.header);
+        var questionKey = text(asked.question_key);
+        var questionParams = toI18nParams(asked.question_params);
+        var questionText = questionKey
+            ? tr(questionKey, text(asked.question), questionParams)
+            : text(asked.question);
+        var settingSummary = settingChange ? settingSummaryLine(settingChange) : '';
+        var line = shape === 'permission'
+            ? (isSelfSetting
+                ? (settingSummary || said.line || questionText || whole || text(detail.title) || text(detail.tool) || text(asked.category))
+                : (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category) || questionText))
+            : [questionText, text(asked.details)].filter(Boolean).join(' ');
         if (!line && questions.length) line = questions.map(function (item) { return item.text; }).filter(Boolean).join(' ');
         return {
             id: text(asked.id),
             shape: shape,
+            header: header,
             line: line,
             whole: whole,
             // The folder a command is to be run in, where it names one: the same command does
             // something else in another project, so it is said beside what is approved.
             cwd: shape === 'permission' ? text(detail.cwd) : '',
-            // Whether all of what it would do has to be opened before a wider approval is offered.
+            // Whether all of what it would do has to be opened before a wider approval (or any approval for cron_schedule) is offered.
             needsWhole: shape === 'permission'
-                && (cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
+                && (requireWholeBeforeApprove || cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
+            requireWholeBeforeApprove: requireWholeBeforeApprove,
+            category: text(asked.category),
+            lineCut: cut,
+            wholeBlocked: shape === 'permission' && (Boolean(requireWholeBeforeApprove && !whole) || Boolean(cut && !whole)),
+            planApproval: asked.plan_approval === true,
+            planText: text(asked.plan_text),
+            planPath: text(asked.plan_path),
+            planSummary: text(asked.plan_summary),
+            settingChange: settingChange,
+            isSelfSetting: isSelfSetting,
+            isSelfPersona: isSelfPersona,
             options: options,
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
         };
     }
 
+    /**
+     * Classify how a question should render inside the narrow HUD (decision 4C + 3B):
+     *   - 'light': quick one-click approval (simple permission, confirmation, single-select single question, non-plan) — zero input box;
+     *   - 'words': free-text-only ask (report(waiting) / optionless question) — 1-line input + Send + Detail, no Deny button;
+     *   - 'heavy': plan approval, permission requiring full inspection or plugin_dependencies, multi-question or multi-select — 2-line summary + Focus Chat + Detail + optional Deny.
+     */
+    function classifyHudTier(question, shown) {
+        var asked = question && typeof question === 'object' ? question : {};
+        var s = shown || view(asked);
+        if (s.planApproval || Boolean(s.planText)) return 'heavy';
+        if (s.isSelfSetting && s.shape === 'permission') {
+            if (
+                s.isSelfPersona
+                || !s.settingChange
+                || s.settingChange.conflictWarnings.length > 0
+                || s.settingChange.restartsSession
+                || s.settingChange.clearsRecentHistory
+            ) {
+                return 'heavy';
+            }
+            return 'light';
+        }
+        if (s.shape === 'words') return 'words';
+        if (s.shape === 'permission') {
+            var wholeBlocked = Boolean(s.wholeBlocked) || Boolean(s.requireWholeBeforeApprove && !s.whole) || Boolean(s.lineCut && !s.whole);
+            if (s.needsWhole || s.requireWholeBeforeApprove || wholeBlocked || asked.category === 'plugin_dependencies') {
+                return 'heavy';
+            }
+            return 'light';
+        }
+        if (s.shape === 'confirmation') return 'light';
+        if (s.shape === 'questions') {
+            if (s.quick && !s.planApproval && !s.planText) return 'light';
+            return 'heavy';
+        }
+        return 'words';
+    }
+
     /** What an answer reads as once it is given: the button that was pressed, the words. */
-    function shownAnswer(given) {
+    function shownAnswer(given, shown) {
         var parts = [];
         if (given.choice && WORDS[given.choice]) parts.push(word(given.choice));
-        Object.keys(given.selected || {}).forEach(function (key) { parts = parts.concat(given.selected[key]); });
+        var questions = shown && Array.isArray(shown.questions) ? shown.questions : null;
+        Object.keys(given.selected || {}).forEach(function (key) {
+            var q = questions ? questions.find(function (item) { return item && item.id === key; }) : null;
+            var pickedValues = given.selected[key] || [];
+            pickedValues.forEach(function (val) {
+                var matched = q && Array.isArray(q.options)
+                    ? q.options.find(function (opt) { return opt && ((opt.value || opt.label) === val); })
+                    : null;
+                parts.push(matched && matched.label ? matched.label : val);
+            });
+        });
         if (text(given.text)) parts.push(text(given.text));
         if (text(given.note)) parts.push(text(given.note));
         return parts.join(' · ');
@@ -222,13 +603,28 @@
         return waits ? { ok: false, stale: false, noteLost: false } : { ok: false, stale: false, noteLost: false, gone: true };
     }
 
+    function isLocalTaskId(taskId) {
+        var id = String(taskId || '');
+        return id.indexOf('self-settings:') === 0 || id.indexOf('nekopower-enable:') === 0;
+    }
+
+    function isSelfSettingsAsk(options, shown) {
+        var taskId = text(options && options.taskId != null ? String(options.taskId) : '');
+        var questionId = text(shown && shown.id);
+        return taskId.indexOf('self-settings:') === 0
+            || questionId.indexOf('self-settings:') === 0
+            || Boolean(shown && shown.isSelfSetting);
+    }
+
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
     async function whetherWaits(taskId, questionId) {
-        var rows = await waiting();
-        if (!rows) return null;
-        return rows.some(function (row) {
+        var snapshot = await readWaiting();
+        if (!snapshot) return null;
+        var found = snapshot.rows.some(function (row) {
             return row && String(row.task_id) === String(taskId) && view(row.question).id === (questionId || '');
         });
+        if (!found && snapshot.agentUnreadable && !isLocalTaskId(taskId)) return null;
+        return found;
     }
 
     /**
@@ -249,8 +645,8 @@
         }, looks < RECHECKS ? RECHECK_MS : RECHECK_SLOW_MS);
     }
 
-    /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
-    async function waiting() {
+    /** Read waiting questions along with whether agent_server was unreadable (partial local-only response). */
+    async function readWaiting() {
         var gate = typeof AbortController === 'function' ? new AbortController() : null;
         var timer = null;
         // Given up on after a while: not read, which is not the same as nothing waiting.
@@ -260,19 +656,40 @@
                 resolve(null);
             }, READ_MS);
         });
+        var fetchOpts = gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' };
         var read = (async function () {
             try {
-                var response = await fetch('/api/agent/questions', gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' });
-                if (!response.ok) return null;
-                var result = await response.json();
-                return Array.isArray(result && result.questions) ? result.questions : [];
+                var response = await fetch('/api/agent/questions', fetchOpts);
+                if (response.ok) {
+                    var result = await response.json();
+                    return {
+                        rows: Array.isArray(result && result.questions) ? result.questions : [],
+                        agentUnreadable: Boolean(result && result.agent_unreadable)
+                    };
+                }
+                // Main endpoint preserves non-2xx (e.g. 502) when NekoPower is ON and agent_server
+                // is down; fall back to local_only=1 so main_server self-settings cards still render
+                // while agentUnreadable prevents wiping existing task cards.
+                var localResponse = await fetch('/api/agent/questions?local_only=1', fetchOpts);
+                if (!localResponse.ok) return null;
+                var localResult = await localResponse.json();
+                return {
+                    rows: Array.isArray(localResult && localResult.questions) ? localResult.questions : [],
+                    agentUnreadable: true
+                };
             } catch (_) {
                 return null;
             }
         })();
-        var rows = await Promise.race([read, deadline]);
+        var snapshot = await Promise.race([read, deadline]);
         clearTimeout(timer);
-        return rows;
+        return snapshot;
+    }
+
+    /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
+    async function waiting() {
+        var snapshot = await readWaiting();
+        return snapshot ? snapshot.rows : null;
     }
 
     // ------------------------------------------------------------------------------------
@@ -296,19 +713,113 @@
     var PLAIN = { borderColor: 'var(--neko-popup-border-color, rgba(0, 0, 0, 0.18))', color: 'var(--neko-popup-text-sub, #666)' };
     var ROW = { display: 'flex', flexWrap: 'wrap', gap: '4px' };
 
+    function buildDetailRef(options, shown) {
+        // Self-settings confirmation cards belong to main_server, never to familiar CommissionDetail.vue (404).
+        if (isSelfSettingsAsk(options, shown)) return null;
+        if (options && options.detailRef && typeof options.detailRef === 'object' && options.detailRef.page) {
+            return options.detailRef;
+        }
+        var taskId = text(options && options.taskId != null ? String(options.taskId) : '');
+        if (!taskId) return null;
+        return {
+            page: 'commission',
+            commission: taskId,
+            tab: (shown && (shown.planApproval || shown.planText)) ? 'plan' : 'overview'
+        };
+    }
+
+    function openDetailFromAsk(options, shown) {
+        var ref = buildDetailRef(options, shown);
+        if (!ref) return false;
+        if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
+            window.AgentHUD.openPowerWindow(ref);
+            return true;
+        }
+        return false;
+    }
+
+    function isElectronPetMultiWindowHost() {
+        var pathname = (window.location && typeof window.location.pathname === 'string') ? window.location.pathname : '';
+        if (/^\/chat(?:_full)?(?:\/|$)/.test(pathname)) return false;
+        return Boolean(window.nekoPet) || window.__NEKO_MULTI_WINDOW__ === true;
+    }
+
+    function canFocusChatForApproval() {
+        if (window.nekoPet && typeof window.nekoPet.focusChatWindow === 'function') {
+            return true;
+        }
+        // On legacy Electron Pet multi-window shells without nekoPet.focusChatWindow,
+        // the Pet window disables in-page React chat, so a focus-chat button would be a dead click.
+        if (isElectronPetMultiWindowHost()) {
+            return false;
+        }
+        return true;
+    }
+
+    function focusChatForApproval(options, shown) {
+        if (window.nekoPet && typeof window.nekoPet.focusChatWindow === 'function') {
+            window.nekoPet.focusChatWindow({
+                reason: 'heavy_ask',
+                taskId: options && options.taskId != null ? String(options.taskId) : '',
+                questionId: shown ? shown.id : ''
+            });
+            return true;
+        }
+        if (isElectronPetMultiWindowHost()) {
+            return false;
+        }
+        if (window.reactChatWindowHost && typeof window.reactChatWindowHost.openWindow === 'function') {
+            window.reactChatWindowHost.openWindow();
+            return true;
+        }
+        return false;
+    }
+
+    function extractConciseQuestionText(shown) {
+        if (shown.planApproval || shown.planText) {
+            var trimmedPlan = shown.planText ? shown.planText.trim() : '';
+            var firstQuestion = shown.questions && shown.questions[0] ? shown.questions[0] : null;
+            var candidate = shown.planSummary || '';
+            if (!candidate && firstQuestion && firstQuestion.text) {
+                var qText = firstQuestion.text;
+                if (trimmedPlan && qText.indexOf(trimmedPlan) !== -1) {
+                    qText = qText.replace(trimmedPlan, '').trim();
+                }
+                candidate = qText || firstQuestion.header || '';
+            }
+            if (!candidate && shown.line) {
+                var cleanLine = trimmedPlan ? shown.line.replace(trimmedPlan, '').trim() : shown.line;
+                candidate = cleanLine;
+            }
+            return candidate || shown.header || shown.planPath || word('title');
+        }
+        if (shown.shape === 'questions') {
+            var first = shown.questions[0];
+            if (shown.questions.length > 1) {
+                var countText = word('heavyQuestionsSummary', { count: shown.questions.length });
+                return first && first.text ? (countText + ' · ' + first.text) : countText;
+            }
+            return (first && first.text) || shown.line || word('title');
+        }
+        return shown.line || word('title');
+    }
+
     /**
-     * Draw a question with the ways to answer it. `options`: `taskId`, `question`,
-     * `noNote` (nothing can take a sentence added to a choice: a plugin does the work),
-     * `settle` (it took the place of another question a moment ago: its buttons wait).
-     * The box has `settle()`, for one drawn earlier and kept out of sight that is put in the
-     * place of another later: its buttons wait the same, and nothing is sent meanwhile.
+     * Draw a question inside a narrow HUD card using 4C + 3B three-tier static layering:
+     *   - 'light': 1-line prompt + 1 row of quick buttons (zero input box);
+     *   - 'words': 1-2 line prompt + 1-line input + [Send] + [Details] (no [Deny]);
+     *   - 'heavy': 2-line summary + [Open chat to review] + [Details] + optional [Deny] (no 140px pre / no multi-form).
+     * `options`: `taskId`, `question`, `noNote`, `settle`, `detailRef`, `onNoteLost`.
+     * The returned node always exposes `box.settle()`.
      */
     function render(options) {
         var shown = view(options.question);
+        var tier = classifyHudTier(options.question, shown);
         var box = el('div', { display: 'flex', flexDirection: 'column', gap: '5px', marginTop: '6px', fontSize: '12px', lineHeight: '1.45' });
         box.className = 'task-ask';
         box.dataset.questionId = shown.id;
         box.dataset.shape = shown.shape;
+        box.dataset.tier = tier;
         // Pressing in it neither drags the HUD nor does what a press on the card does.
         ['mousedown', 'touchstart', 'pointerdown', 'click'].forEach(function (name) {
             box.addEventListener(name, function (event) { event.stopPropagation(); });
@@ -319,35 +830,162 @@
         // Whether an answer was taken is not known yet: nothing more is sent until it is.
         var unknown = false;
         var settling = Boolean(options.settle);
-        var wholeOpen = false;
-        var picked = {};
+        var settingChange = shown.settingChange;
+        var personaDiffMissing = Boolean(shown.isSelfPersona && (!settingChange || settingChange.diffs.length === 0));
+        var hasApproveButton = tier === 'light'
+            && shown.shape === 'permission'
+            && shown.options.some(function (option) { return option !== 'deny'; });
+        var settingDiffOpen = Boolean(
+            settingChange && (hasApproveButton || settingChange.isPersona || !settingChange.hasLongDiff)
+        );
         var buttons = [];
-        var wide = [];
+        var input = null;
 
         function refresh() {
-            buttons.forEach(function (button) {
-                button.disabled = busy || done || settling || unknown;
-                button.style.opacity = button.disabled ? '0.55' : '1';
-                button.style.cursor = button.disabled ? 'default' : 'pointer';
+            buttons.forEach(function (btn) {
+                if (btn._navOnly) {
+                    btn.disabled = false;
+                    btn.style.opacity = '1';
+                    btn.style.cursor = 'pointer';
+                    return;
+                }
+                btn.disabled = busy || done || settling || unknown
+                    || (personaDiffMissing && btn._personaDiffGated === true);
+                btn.style.opacity = btn.disabled ? '0.55' : '1';
+                btn.style.cursor = btn.disabled ? 'default' : 'pointer';
             });
-            wide.forEach(function (button) { button.style.display = shown.needsWhole && !wholeOpen ? 'none' : ''; });
-            if (hint) {
-                hint.style.display = shown.needsWhole && !wholeOpen && wide.length ? '' : 'none';
-                // Cut, and nothing here to show it whole by: the wider approvals are given elsewhere.
-                hint.textContent = word(shown.whole ? 'wideHint' : 'wideBlocked');
-            }
             if (input) input.disabled = busy || done || unknown;
         }
-        function button(label, style, press) {
+        function button(label, style, press, navOnly) {
             var node = el('button', Object.assign({}, BUTTON, style || {}), label);
             node.type = 'button';
             node.title = label;
+            node._navOnly = Boolean(navOnly);
             node.addEventListener('click', function () { if (!node.disabled) press(); });
             buttons.push(node);
             return node;
         }
+        function buildSettingChangeBlock() {
+            if (!settingChange && !personaDiffMissing) return null;
+            var settingWrap = el('div', { display: 'flex', flexDirection: 'column', gap: '4px' });
+            settingWrap.className = 'task-ask-setting';
+            settingWrap.dataset.askSetting = 'true';
+            var risk = (settingChange && settingChange.risk) || (shown.isSelfPersona ? 'persona' : '');
+            if (risk) settingWrap.dataset.settingRisk = risk;
+
+            if ((settingChange && settingChange.settingKey) || risk) {
+                var metaRow = el('div', { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px', fontSize: '11px' });
+                metaRow.className = 'task-ask-setting-meta';
+                if (settingChange && settingChange.settingKey) {
+                    var keyLabel = settingFieldLabel(settingChange.settingKey);
+                    var keyText = settingChange.targetName ? keyLabel + ' · ' + settingChange.targetName : keyLabel;
+                    var keyEl = el('span', { fontWeight: '600', overflowWrap: 'anywhere' }, keyText);
+                    keyEl.className = 'task-ask-setting-key';
+                    metaRow.appendChild(keyEl);
+                }
+                if (risk) {
+                    var isPersonaRisk = Boolean((settingChange && settingChange.isPersona) || risk === 'persona');
+                    var riskBadge = el('span', {
+                        fontSize: '10px', padding: '1px 6px', borderRadius: '999px',
+                        background: isPersonaRisk ? 'rgba(220, 38, 38, 0.12)' : 'rgba(217, 119, 6, 0.14)',
+                        color: isPersonaRisk ? 'var(--neko-popup-error, #b91c1c)' : '#a16207'
+                    }, tr('agent.ask.settings.risk.' + risk, risk));
+                    riskBadge.className = 'task-ask-setting-badge';
+                    metaRow.appendChild(riskBadge);
+                }
+                settingWrap.appendChild(metaRow);
+            }
+
+            var warnings = [];
+            (settingChange ? settingChange.conflictWarnings : []).forEach(function (warning) {
+                warnings.push({ code: warning.code, text: settingConflictText(warning) });
+            });
+            if (settingChange && settingChange.restartsSession) {
+                warnings.push({
+                    code: 'restarts_session',
+                    text: tr('agent.ask.settings.restartsSession', 'This change will end the current voice/chat session.')
+                });
+            }
+            if (settingChange && settingChange.clearsRecentHistory) {
+                warnings.push({
+                    code: 'clears_recent_history',
+                    text: tr('agent.ask.settings.clearsRecentHistory', 'This change will clear recent conversation history (undoing will not restore cleared messages).')
+                });
+            }
+            if (personaDiffMissing) {
+                warnings.push({
+                    code: 'diff_missing',
+                    text: tr('agent.ask.settings.diffMissing', 'Change details are missing; approval is disabled for safety.')
+                });
+            }
+            if (warnings.length) {
+                var warningList = el('div', { display: 'flex', flexDirection: 'column', gap: '3px' });
+                warningList.className = 'task-ask-setting-warnings';
+                warningList.setAttribute('role', 'alert');
+                warnings.forEach(function (item) {
+                    var banner = el('div', {
+                        fontSize: '11px', padding: '4px 7px', borderRadius: '6px', overflowWrap: 'anywhere',
+                        background: 'rgba(217, 119, 6, 0.14)', border: '1px solid rgba(217, 119, 6, 0.35)',
+                        color: 'var(--neko-popup-text, inherit)'
+                    }, item.text);
+                    banner.className = 'task-ask-setting-warning';
+                    banner.dataset.settingWarning = item.code;
+                    warningList.appendChild(banner);
+                });
+                settingWrap.appendChild(warningList);
+            }
+
+            if (settingChange && settingChange.diffs.length) {
+                var diffsBox = el('div', {
+                    display: settingDiffOpen ? 'flex' : 'none', flexDirection: 'column', gap: '4px',
+                    padding: '6px 8px', maxHeight: '150px', overflow: 'auto', borderRadius: '6px',
+                    background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', fontSize: '11px'
+                });
+                diffsBox.className = 'task-ask-setting-diffs';
+                diffsBox.dataset.askSettingDiffs = 'true';
+                settingChange.diffs.forEach(function (diff) {
+                    var row = el('div', { display: 'flex', flexDirection: 'column', gap: '2px', overflowWrap: 'anywhere' });
+                    row.className = 'task-ask-setting-diff-row';
+                    row.dataset.settingDiffField = diff.field;
+                    var fieldEl = el('div', { fontWeight: '600' }, settingFieldLabel(diff.field));
+                    var valuesEl = el('div', { fontFamily: 'Consolas, Menlo, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' });
+                    var beforeLabel = tr('agent.ask.settings.before', 'Before');
+                    var afterLabel = tr('agent.ask.settings.after', 'After');
+                    var beforeSpan = el('span', { opacity: '0.8', whiteSpace: 'pre-wrap' }, beforeLabel + ': ' + diff.before);
+                    beforeSpan.dataset.settingDiffBefore = 'true';
+                    var arrowSpan = el('span', { margin: '0 4px', opacity: '0.6' }, '→');
+                    var afterSpan = el('span', { fontWeight: '600', whiteSpace: 'pre-wrap' }, afterLabel + ': ' + diff.after);
+                    afterSpan.dataset.settingDiffAfter = 'true';
+                    valuesEl.appendChild(beforeSpan);
+                    valuesEl.appendChild(arrowSpan);
+                    valuesEl.appendChild(afterSpan);
+                    row.appendChild(fieldEl);
+                    row.appendChild(valuesEl);
+                    diffsBox.appendChild(row);
+                });
+                var diffToggle = el('button', Object.assign({}, BUTTON, PLAIN), settingDiffOpen
+                    ? tr('agent.ask.settings.diffToggleHide', 'Hide changes')
+                    : tr('agent.ask.settings.diffToggleShow', 'Show changes'));
+                diffToggle.type = 'button';
+                diffToggle.dataset.askSettingDiff = 'toggle';
+                diffToggle.setAttribute('aria-expanded', settingDiffOpen ? 'true' : 'false');
+                diffToggle.addEventListener('click', function () {
+                    settingDiffOpen = !settingDiffOpen;
+                    diffsBox.style.display = settingDiffOpen ? 'flex' : 'none';
+                    diffToggle.textContent = settingDiffOpen
+                        ? tr('agent.ask.settings.diffToggleHide', 'Hide changes')
+                        : tr('agent.ask.settings.diffToggleShow', 'Show changes');
+                    diffToggle.setAttribute('aria-expanded', settingDiffOpen ? 'true' : 'false');
+                });
+                settingWrap.appendChild(el('div', ROW)).appendChild(diffToggle);
+                settingWrap.appendChild(diffsBox);
+            }
+
+            return settingWrap;
+        }
         async function give(given) {
             if (busy || done || settling || unknown) return;
+            if (personaDiffMissing && given && given.choice && given.choice !== 'deny') return;
             busy = true;
             status.textContent = '';
             refresh();
@@ -355,7 +993,7 @@
             busy = false;
             if (result.ok) {
                 done = true;
-                var said = shownAnswer(given);
+                var said = shownAnswer(given, shown);
                 status.textContent = said ? word('answered', { answer: said }) : word('answeredPlain');
                 // Said by whoever shows this, outside it: the question is taken away the moment the
                 // task goes on, which may be before this is known.
@@ -384,101 +1022,71 @@
             refresh();
         }
 
-        // What it asks: its questions each with what they offer, or one line.
-        var input = null;
-        var hint = null;
-        if (shown.shape === 'questions') {
-            shown.questions.forEach(function (item, index) {
-                box.appendChild(el('div', { overflowWrap: 'anywhere' }, shown.questions.length > 1 ? (index + 1) + '. ' + item.text : item.text));
-                if (!item.options.length) return;
-                var row = el('div', ROW);
-                item.options.forEach(function (option) {
-                    var node = button(option.label, null, function () {
-                        if (shown.quick) {
-                            var selected = {};
-                            selected[item.id] = [option.label];
-                            give({ selected: selected, text: input ? input.value : '' });
-                            return;
-                        }
-                        var had = picked[item.id] || [];
-                        picked[item.id] = had.indexOf(option.label) !== -1
-                            ? had.filter(function (each) { return each !== option.label; })
-                            : item.multi ? had.concat([option.label]) : [option.label];
-                        Array.prototype.forEach.call(row.children, function (each) {
-                            var on = (picked[item.id] || []).indexOf(each.dataset.option) !== -1;
-                            each.setAttribute('aria-pressed', on ? 'true' : 'false');
-                            each.style.background = on ? 'var(--neko-popup-accent-bg, rgba(42, 123, 196, 0.16))' : BUTTON.background;
-                            each.style.fontWeight = on ? '600' : '';
-                        });
-                    });
-                    node.dataset.option = option.label;
-                    if (option.description) node.title = option.label + ' — ' + option.description;
-                    row.appendChild(node);
-                });
-                box.appendChild(row);
-            });
-        } else {
-            // What an approval is asked for is drawn whole where nothing here opens all of it: a
-            // narrow HUD cuts three lines of it short sooner than its length says, and either the
-            // wider approvals are offered at once, or (cut by the host, with nothing to open) this
-            // is all there is to go by. Anything else is kept to three lines.
-            var all = shown.shape === 'permission' && !(shown.needsWhole && shown.whole);
-            var line = el('div', all ? { overflowWrap: 'anywhere' } : {
-                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '3', overflowWrap: 'anywhere'
-            }, shown.line);
-            line.className = 'task-ask-line';
-            box.appendChild(line);
+        var detailRef = options.hideDetail ? null : buildDetailRef(options, shown);
+
+        if (tier === 'light') {
+            // Tier 1 (Light approval): full-wrap prompt (never truncate commands/cwd before approval) + 1 row of quick buttons, zero input box.
+            var hasStructuredSettingCard = Boolean(
+                settingChange && (settingChange.settingKey || settingChange.diffs.length > 0)
+            ) && shown.shape !== 'questions';
+            if (!hasStructuredSettingCard) {
+                var lightPromptText = shown.shape === 'questions'
+                    ? ((shown.questions[0] && shown.questions[0].text) || shown.line)
+                    : shown.line;
+                var lightLine = el('div', { overflowWrap: 'anywhere' }, lightPromptText);
+                lightLine.className = 'task-ask-line';
+                if (lightPromptText) lightLine.title = lightPromptText;
+                box.appendChild(lightLine);
+            }
             if (shown.cwd) {
-                // Never cut short: it is part of what is approved.
                 var where = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere' }, word('cwd') + ' ' + shown.cwd);
                 where.className = 'task-ask-cwd';
+                where.title = shown.cwd;
                 box.appendChild(where);
             }
-        }
-
-        if (shown.shape === 'permission') {
-            if (shown.needsWhole && shown.whole) {
-                var whole = el('pre', {
-                    display: 'none', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-all', font: '11px/1.5 Consolas, Menlo, monospace', borderRadius: '6px',
-                    background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', userSelect: 'text'
-                }, shown.whole);
-                whole.className = 'task-ask-whole';
-                var toggle = button(word('showWhole'), PLAIN, function () {
-                    wholeOpen = !wholeOpen;
-                    whole.style.display = wholeOpen ? 'block' : 'none';
-                    toggle.textContent = word(wholeOpen ? 'hideWhole' : 'showWhole');
-                    refresh();
+            var settingBlock = buildSettingChangeBlock();
+            if (settingBlock) box.appendChild(settingBlock);
+            var quickRow = el('div', ROW);
+            if (shown.shape === 'permission') {
+                shown.options.forEach(function (option) {
+                    var node = button(word(option), option === 'deny' ? DENY : null, function () {
+                        give({ choice: option });
+                    });
+                    node.dataset.choice = option;
+                    if (personaDiffMissing && option !== 'deny') node._personaDiffGated = true;
+                    quickRow.appendChild(node);
                 });
-                toggle.dataset.askWhole = 'toggle';
-                box.appendChild(whole);
-                box.appendChild(el('div', ROW)).appendChild(toggle);
+            } else if (shown.shape === 'confirmation') {
+                [['yes', null], ['no', DENY]].forEach(function (pair) {
+                    var node = button(word(pair[0]), pair[1], function () { give({ choice: pair[0] }); });
+                    node.dataset.confirm = pair[0];
+                    quickRow.appendChild(node);
+                });
+            } else if (shown.shape === 'questions' && shown.questions[0]) {
+                var singleQ = shown.questions[0];
+                singleQ.options.forEach(function (option) {
+                    var submitValue = option.value || option.label;
+                    var node = button(option.label, null, function () {
+                        var selected = {};
+                        selected[singleQ.id] = [submitValue];
+                        give({ selected: selected });
+                    });
+                    node.dataset.option = submitValue;
+                    if (option.description) node.title = option.label + ' — ' + option.description;
+                    quickRow.appendChild(node);
+                });
             }
-            var choices = el('div', ROW);
-            shown.options.forEach(function (option) {
-                var node = button(word(option), option === 'deny' ? DENY : null, function () {
-                    give({ choice: option, note: input ? input.value : '' });
-                });
-                node.dataset.choice = option;
-                if (WIDE_CHOICES.indexOf(option) !== -1) wide.push(node);
-                choices.appendChild(node);
-            });
-            box.appendChild(choices);
-            hint = el('div', { fontSize: '10px', color: 'var(--neko-popup-text-sub, #888)' }, word('wideHint'));
-            box.appendChild(hint);
-        } else if (shown.shape === 'confirmation') {
-            var yesNo = el('div', ROW);
-            [['yes', null], ['no', DENY]].forEach(function (pair) {
-                var node = button(word(pair[0]), pair[1], function () { give({ choice: pair[0], text: input ? input.value : '' }); });
-                node.dataset.confirm = pair[0];
-                yesNo.appendChild(node);
-            });
-            box.appendChild(yesNo);
-        }
+            box.appendChild(quickRow);
+        } else if (tier === 'words') {
+            // Tier 2 (Free-text exception): 1-2 line prompt + 1-line input + [Send] + [Details], never [Deny].
+            var wordsLine = el('div', {
+                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '2', overflowWrap: 'anywhere'
+            }, shown.line);
+            wordsLine.className = 'task-ask-line';
+            if (shown.line) wordsLine.title = shown.line;
+            box.appendChild(wordsLine);
 
-        // A line for words: the answer itself, or a sentence that goes with the button.
-        if (!(shown.shape === 'permission' && options.noNote)) {
-            var say = el('div', { display: 'flex', gap: '4px' });
+            var say = el('div', { display: 'flex', gap: '4px', alignItems: 'center' });
             input = el('input', {
                 flex: '1', minWidth: '0', font: 'inherit', fontSize: '11px', padding: '2px 6px', borderRadius: '6px',
                 border: '1px solid var(--neko-popup-border-color, rgba(0, 0, 0, 0.18))', color: 'inherit',
@@ -486,29 +1094,88 @@
             });
             input.type = 'text';
             input.className = 'task-ask-input';
-            input.placeholder = word(shown.shape === 'permission' ? 'note' : shown.shape === 'words' ? 'reply' : 'add');
+            input.placeholder = word('reply');
             input.setAttribute('aria-label', input.placeholder);
             say.appendChild(input);
-            if (shown.shape !== 'permission') {
-                // Words alone answer anything but a request for approval, which reads them as a refusal.
-                var sendWords = function () {
-                    var somePicked = Object.keys(picked).some(function (key) { return picked[key].length; });
-                    if (!text(input.value) && !somePicked) return;
-                    give(somePicked ? { selected: picked, text: input.value } : { text: input.value });
-                };
-                var send = button(word('send'), null, sendWords);
-                send.dataset.askSend = 'true';
-                say.appendChild(send);
-                input.addEventListener('keydown', function (event) {
-                    // Not while a word is being composed: that Enter picks the word.
-                    // (229: what some browsers say of that key once the word is picked.)
-                    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); sendWords(); }
-                    event.stopPropagation();
-                });
-            } else {
-                input.addEventListener('keydown', function (event) { event.stopPropagation(); });
+
+            var sendWords = function () {
+                if (!text(input.value)) return;
+                give({ text: input.value });
+            };
+            var send = button(word('send'), null, sendWords);
+            send.dataset.askSend = 'true';
+            say.appendChild(send);
+            if (detailRef) {
+                var wordsDetailBtn = button(word('openDetailShort') + ' ↗', PLAIN, function () {
+                    openDetailFromAsk(options, shown);
+                }, true);
+                wordsDetailBtn.dataset.askAction = 'open-detail';
+                say.appendChild(wordsDetailBtn);
             }
+            input.addEventListener('keydown', function (event) {
+                // Not while a word is being composed: that Enter picks the word.
+                if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); sendWords(); }
+                event.stopPropagation();
+            });
             box.appendChild(say);
+        } else {
+            // Tier 3 (Heavy approval): 2-line concise prompt + [Open chat to review] + [Details] + optional [Deny].
+            var heavyText = extractConciseQuestionText(shown);
+            var heavyLine = el('div', {
+                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '1', overflowWrap: 'anywhere',
+                fontWeight: '500'
+            }, heavyText);
+            heavyLine.className = 'task-ask-line';
+            if (heavyText) heavyLine.title = heavyText;
+            box.appendChild(heavyLine);
+
+            var heavyHintText = (shown.planApproval || shown.planText)
+                ? word('heavyPlanHint')
+                : (shown.isSelfSetting && shown.settingChange && shown.settingChange.conflictWarnings.length > 0)
+                    ? settingConflictText(shown.settingChange.conflictWarnings[0])
+                    : (shown.isSelfSetting && shown.settingChange && shown.settingChange.clearsRecentHistory)
+                        ? tr('agent.ask.settings.clearsRecentHistory', 'This change will clear recent conversation history (undoing will not restore cleared messages).')
+                        : (shown.isSelfSetting && shown.settingChange && shown.settingChange.restartsSession)
+                            ? tr('agent.ask.settings.restartsSession', 'This change will end the current voice/chat session.')
+                            : shown.shape === 'permission'
+                                ? word('heavyPermissionHint')
+                                : word('heavyQuestionsHint');
+            var heavyHint = el('div', {
+                fontSize: '11px', color: 'var(--neko-popup-text-sub, #666)',
+                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '1', overflowWrap: 'anywhere'
+            }, heavyHintText);
+            heavyHint.className = 'task-ask-heavy-hint';
+            if (heavyHintText) heavyHint.title = heavyHintText;
+            if (shown.isSelfSetting && shown.settingChange && shown.settingChange.conflictWarnings.length > 0) {
+                heavyHint.dataset.settingWarning = shown.settingChange.conflictWarnings[0].code;
+            }
+            box.appendChild(heavyHint);
+
+            var heavyRow = el('div', ROW);
+            if (canFocusChatForApproval()) {
+                var focusChatBtn = button(word('expandChatApproval'), null, function () {
+                    focusChatForApproval(options, shown);
+                }, true);
+                focusChatBtn.dataset.askAction = 'focus-chat';
+                heavyRow.appendChild(focusChatBtn);
+            }
+
+            if (detailRef) {
+                var heavyDetailBtn = button(word('openDetailShort') + ' ↗', PLAIN, function () {
+                    openDetailFromAsk(options, shown);
+                }, true);
+                heavyDetailBtn.dataset.askAction = 'open-detail';
+                heavyRow.appendChild(heavyDetailBtn);
+            }
+
+            if (shown.shape === 'permission' && shown.options.indexOf('deny') !== -1) {
+                var denyBtn = button(word('deny'), DENY, function () {
+                    give({ choice: 'deny' });
+                });
+                denyBtn.dataset.choice = 'deny';
+                heavyRow.appendChild(denyBtn);
+            }
+            box.appendChild(heavyRow);
         }
 
         var status = el('div', { fontSize: '11px' });
@@ -654,6 +1321,9 @@
         }
         // Shown from here on: what waited for the window of this task is older, and is let go of.
         queued = queued.filter(function (args) { return args[0] !== taskId; });
+        rehydrateFromChat();
+        // Rehydration may just have marked this question as already answered/closed.
+        if (isOver(shown.id)) return;
         var card = open.get(taskId);
         if (card && card.questionId === shown.id) {
             // The chat keeps only its latest messages: a card that was pushed out while its
@@ -682,6 +1352,11 @@
             flying.delete(key);
         });
         var now = new Date();
+        var resolvedTitle = (question && typeof question === 'object' && text(question.title_key))
+            ? tr(text(question.title_key), text(title))
+            : (shown.isSelfSetting
+                ? tr('agent.ask.settings.title', text(title) || 'Confirm setting change')
+                : text(title));
         var message = {
             id: PREFIX + taskId + '-' + (shown.id || now.getTime()),
             role: 'system',
@@ -689,7 +1364,7 @@
             time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             createdAt: now.getTime(),
             blocks: [{
-                type: 'nekopower_ask', taskId: taskId, questionId: shown.id, title: text(title), question: question,
+                type: 'nekopower_ask', taskId: taskId, questionId: shown.id, title: resolvedTitle, question: question,
                 state: 'pending', noNote: route === 'plugin'
             }]
         };
@@ -727,12 +1402,68 @@
 
     var syncing = null;
     var again = false;
+    var restoringWebAsk = false;
+    /**
+     * Adopt ask cards already present in the chat window (for example after Electron hands chat
+     * history over between compact and full windows, or Web mode restores answered cards).
+     */
+    function rehydrateFromChat() {
+        var api = host();
+        if (!api || typeof api.getState !== 'function') return;
+        var state = null;
+        try { state = api.getState(); } catch (_) { state = null; }
+        var list = state && Array.isArray(state.messages) ? state.messages : [];
+        if (!list.length) return;
+        list.forEach(function (message) {
+            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return;
+            var block = message.blocks[0];
+            if (!block || block.type !== 'nekopower_ask') return;
+            var taskId = String(block.taskId || '');
+            var questionId = text(block.questionId);
+            if (block.state === 'answered' || block.state === 'closed') {
+                if (questionId) setOver(questionId);
+                if (taskId) {
+                    var tracked = open.get(taskId);
+                    if (tracked && (!questionId || tracked.questionId === questionId)) {
+                        open.delete(taskId);
+                    }
+                    if (questionId) flying.delete(taskId + ':' + questionId);
+                }
+            }
+        });
+        for (var i = list.length - 1; i >= 0; i -= 1) {
+            var message = list[i];
+            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) continue;
+            var block = message.blocks[0];
+            if (!block || block.type !== 'nekopower_ask') continue;
+            if (block.state !== 'pending' && block.state !== 'sending') continue;
+            var taskId = String(block.taskId || '');
+            var questionId = text(block.questionId);
+            if (!taskId || isOver(questionId) || open.has(taskId)) continue;
+            var flight = taskId + ':' + questionId;
+            var inFlight = flying.get(flight);
+            if (inFlight) {
+                open.set(taskId, inFlight);
+                continue;
+            }
+            var adopted = { message: message, questionId: questionId, whose: '' };
+            open.set(taskId, adopted);
+            if (block.state === 'sending') lookFor(adopted, flight);
+        }
+    }
     /**
      * Read what waits now: questions put while the page was away are shown, cards of ones that are
      * over closed. What the page's connection said of a task while the read was on its way is
      * newer than the read, and stands; so does the character the page is with by then.
      */
     function sync() {
+        var api = host();
+        if (!window.nekoChatHistory && api && typeof api.restoreWebAskHistory === 'function') {
+            restoringWebAsk = true;
+            try { api.restoreWebAskHistory(character()); } catch (_) { /* ignore */ }
+            restoringWebAsk = false;
+        }
+        rehydrateFromChat();
         if (syncing) {
             // Asked for while one is on its way: that one may have been answered before what
             // prompted this, so another follows it.
@@ -741,11 +1472,13 @@
         }
         var since = tellings;
         var mine = character();
-        syncing = waiting().then(function (rows) {
+        syncing = readWaiting().then(function (snapshot) {
             syncing = null;
             var rerun = again || mine !== character();
             again = false;
-            if (rows && mine === character()) {
+            if (snapshot && mine === character()) {
+                var rows = snapshot.rows;
+                var agentUnreadable = snapshot.agentUnreadable;
                 var asked = new Map();
                 rows.forEach(function (row) {
                     if (row && row.task_id && row.question) asked.set(String(row.task_id), row);
@@ -770,12 +1503,16 @@
                         return;
                     }
                     if (fresh(taskId)) return;
+                    // Partial response (agent_server unreadable, only local cards returned): never
+                    // prematurely close non-local task-agent cards that were absent from the read.
+                    if (agentUnreadable && !isLocalTaskId(taskId)) return;
                     if (!row || view(row.question).id !== open.get(taskId).questionId) close(taskId);
                 });
                 // What waits for the chat window to be there, likewise: one that is over is not shown then.
                 queued = queued.filter(function (args) {
                     var row = asked.get(args[0]);
                     if (ofAnother(mine, (row && row.lanlan_name) || args[4])) return false;
+                    if (agentUnreadable && !isLocalTaskId(args[0])) return true;
                     if (fresh(args[0]) || (row && view(row.question).id === view(args[2]).id)) return true;
                     // The read lists it no more: it is over, and a late report of it is not shown.
                     setOver(view(args[2]).id);
@@ -834,12 +1571,24 @@
         });
     }
 
+    window.addEventListener('react-chat-window:messages-replaced', function (event) {
+        if (restoringWebAsk) return;
+        var detail = event && event.detail ? event.detail : {};
+        rehydrateFromChat();
+        if (detail.historyRestore) sync();
+    });
+
     window.addEventListener('react-chat-window:action', function (event) {
         var detail = event.detail || {};
         var action = detail.action || {};
         if (action.action !== 'nekopower_ask_answer') return;
         var payload = action.payload || {};
-        var card = open.get(String(payload.taskId || ''));
+        var taskId = String(payload.taskId || '');
+        var card = open.get(taskId);
+        if (!card) {
+            rehydrateFromChat();
+            card = open.get(taskId);
+        }
         if (!card || card.questionId !== text(payload.questionId)) return;
         var block = card.message.blocks[0];
         if (block.state !== 'pending') return;
@@ -879,7 +1628,7 @@
                 var api = host();
                 // (Not of a chat that was emptied meanwhile: its cards are gone.)
                 if (!api || !inChat(api, card.message.id)) return;
-                if (result.ok) patch(card, { state: 'answered', answer: shownAnswer(given), notice: result.noteLost ? word('noteLost') : '' });
+                if (result.ok) patch(card, { state: 'answered', answer: shownAnswer(given, view(block.question)), notice: result.noteLost ? word('noteLost') : '' });
                 // It stays closed; what is not known of this answer is said on it. (Of one that
                 // was plainly refused nothing is: it did not count, and the card says it is over.)
                 else if (result.stale) patch(card, { notice: word('stale') });
@@ -889,7 +1638,7 @@
             if (result.ok) {
                 forget();
                 setOver(card.questionId);
-                patch(card, { state: 'answered', answer: shownAnswer(given), notice: result.noteLost ? word('noteLost') : '' });
+                patch(card, { state: 'answered', answer: shownAnswer(given, view(block.question)), notice: result.noteLost ? word('noteLost') : '' });
             } else if (result.stale || result.gone) {
                 forget();
                 setOver(card.questionId);
@@ -922,7 +1671,8 @@
     }
 
     window.NekoPowerAsk = {
-        view: view, answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, shownAnswer: shownAnswer,
+        view: view, classifyHudTier: classifyHudTier, buildDetailRef: buildDetailRef, focusChatForApproval: focusChatForApproval,
+        answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, rehydrate: rehydrateFromChat, shownAnswer: shownAnswer,
         word: word, SETTLE_MS: SETTLE_MS, RECHECK_MS: RECHECK_MS, RECHECKS: RECHECKS, RECHECK_SLOW_MS: RECHECK_SLOW_MS, READ_MS: READ_MS
     };
 })();

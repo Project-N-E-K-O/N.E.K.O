@@ -185,6 +185,7 @@ export default {
     autoContextHint: 'オンにすると、テキストチャット（音声の文字起こしを含む）でこのパックの内容に触れたとき、モデルが調べなくても自動で参照します。',
     remove: '削除',
     removeConfirm: 'データパック {name} を削除しますか？{count} 件の項目が削除されます。',
+    removeBrokenConfirm: '現在利用できないデータパック {name} を削除しますか？保持されている項目は知識ベースから削除されます。元の文書とバージョン履歴は保持されます。',
     removed: '{name} を削除しました',
     brokenTag: '一時的に利用不可',
     brokenHint: 'このデータパックは一時的に利用できません。元のファイルとナレッジベースの容量を確認してから、再インポートしてください。',
@@ -248,6 +249,7 @@ export default {
     exportReadyHint: "ベクトルの準備が完了しました。書き出せます。",
     exportAutoVersionHint: "バージョンは自動管理されるため、入力は不要です。",
     exportHistoryTitle: "書き出したパック",
+    retainedExportsHint: "完了したエクスポートは個別に保持されます。元のパックを削除した後も、ここからダウンロード、市場への公開、削除ができます。",
     exportEmpty: "書き出しが完了すると、ここからダウンロードやマーケットへの公開ができます。",
     exportCompleted: "書き出し完了",
     exportTime: "書き出し日時",
@@ -265,6 +267,7 @@ export default {
     exportFailed: "{name} の書き出しに失敗しました：{reason}",
     exportCancelled: "{name} の書き出しはキャンセルされました",
     publishMarket: "マーケットに公開",
+    loginToMarket: "マーケットにログイン",
     publishDisclosure: "公開すると、この完成パックの全本文とベクトルを他の利用者が取得できます。元の添付ファイルと過去のバージョンは含みません。共有する権利があることを確認してください。",
     publishTitle: "タイトル",
     publishDescription: "説明",
@@ -826,6 +829,8 @@ export default {
       openLogs: 'ログを表示',
       loadError: 'プラグインUIの読み込みに失敗しました',
       noUI: 'このプラグインにはカスタムUIがありません',
+      serviceNotRunningTitle: 'プラグインサービスが起動していません',
+      serviceNotRunningDescription: 'このパネルを表示するには、プラグインを起動してローカルWebサービスを開始してください。',
       hostedTsxPending: 'Hosted TSX レンダリングは近日対応予定です',
       markdownPending: 'Markdown チュートリアル表示は近日対応予定です',
       autoPending: '自動生成パネルは近日対応予定です',
@@ -847,6 +852,9 @@ export default {
       openPathNoBridge: 'ローカルファイルを開けるのはデスクトップアプリのみです。',
       openPathFailed: 'パスを開けませんでした：{message}',
       unsafeTargetBlocked: '安全でない遷移先のためブロックしました'
+    },
+    hostedUi: {
+      pluginNotRunning: 'プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。'
     }
   },
   package: {

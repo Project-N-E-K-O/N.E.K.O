@@ -91,6 +91,7 @@
             try {
                 resolve({ reason });
             } catch (_) {}
+            window.dispatchEvent(new CustomEvent('neko:model-transition-end'));
         }
     }
 
@@ -945,6 +946,7 @@
     I.releaseNekoModelCatTransition = function releaseNekoModelCatTransition(token) {
         if (I.nekoModelCatTransitionActive && I.nekoModelCatTransitionActive.token === token) {
             I.nekoModelCatTransitionActive = null;
+            window.dispatchEvent(new CustomEvent('neko:model-transition-end'));
         }
     }
 
