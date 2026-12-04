@@ -134,6 +134,8 @@ class Engine:
         #: window is still loading (what it pushes then is the greeting).
         self._page_session: PlannedSession | None = None
         self._page_opening = False
+        #: The Ctrl-C that ended this run, if one did; raised again once the summary is written.
+        self._interrupted: BaseException | None = None
         self._neko_call_cursor = 0
         self._wake_cursor = 0
         self._wake_log: dict[str, Any] = {"origins": [], "wakes": []}
@@ -613,6 +615,11 @@ class Engine:
                 except Exception as exc:  # noqa: BLE001 - figures are lost, the run's record and summary are not
                     # A transport error, an answer that is not JSON, one with a key missing.
                     self._wind_down_problem("collecting from the child", exc)
+        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+            # Ctrl-C while winding down. The figures not taken yet are given up;
+            # the page and the stack are still closed below, and run() still
+            # writes the summary before it passes the interruption on.
+            self._note_interruption(exc, during="wind_down")
         finally:
             try:
                 # Empty unless closing the window failed above: then this is
@@ -622,9 +629,26 @@ class Engine:
                         self._record_unsolicited(turn, stopped_in, kind=stopped_kind, taken_at="close")
             except Exception as exc:  # noqa: BLE001 - a page that will not close must not cost the summary
                 self._wind_down_problem("closing the page", exc)
+            except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                self._note_interruption(exc, during="wind_down")
             finally:
-                exit_code = await self.stack.stop()
+                try:
+                    exit_code = await self.stack.stop()
+                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                    # Not negotiable: a child left running keeps its ports and
+                    # goes on calling models. Once more, to the end.
+                    self._note_interruption(exc, during="wind_down")
+                    exit_code = await self.stack.stop()
         return exit_code, token_usage, net, child_totals
+
+    def _note_interruption(self, exc: BaseException, *, during: str) -> None:
+        """Remember the first Ctrl-C of a run; run() raises it again after the summary."""
+        if self._interrupted is not None:
+            return
+        self._interrupted = exc
+        self.log("[nekobox] run interrupted; winding down and writing the summary")
+        if self.recorder is not None:
+            self._event("run_interrupted", during=during)
 
     def _wind_down_problem(self, step: str, exc: BaseException) -> None:
         problem = f"{type(exc).__name__}: {exc}"[:300]
@@ -657,7 +681,7 @@ class Engine:
         _quiet_closed_socket_noise(asyncio.get_running_loop())
         self._started_real = time.monotonic()
         failure = ""
-        interrupted: BaseException | None = None
+        self._interrupted = None
         token_usage: dict[str, Any] = {}
         net: dict[str, Any] = {}
         child_totals: dict[str, Any] = {}
@@ -689,12 +713,13 @@ class Engine:
             # Ctrl-C. The run ends here, but not without its record: it is wound
             # down and summed up like any other, and the interruption is raised
             # again once that is on disk.
-            interrupted = exc
             failure = "interrupted"
-            self.log("[nekobox] run interrupted; winding down and writing the summary")
-            self._event("run_interrupted")
+            self._note_interruption(exc, during="run")
         finally:
             exit_code, token_usage, net, child_totals = await self._wind_down()
+        if self._interrupted is not None and not failure:
+            # The sessions were all done; the Ctrl-C came while winding down.
+            failure = "interrupted while winding down"
         after = realroot.snapshot(roots)
         summary = self._summarize(
             failure=failure,
@@ -714,8 +739,8 @@ class Engine:
         )
         self.recorder.write_json("wakes.json", self._wake_log)
         self.recorder.write_json("summary.json", summary)
-        if interrupted is not None:
-            raise interrupted
+        if self._interrupted is not None:
+            raise self._interrupted
         return summary
 
     # ------------------------------------------------------------------- summary

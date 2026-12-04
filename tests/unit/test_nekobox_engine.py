@@ -712,6 +712,8 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
         engine._summarize = lambda **fields: {"failure": fields["failure"], "exit_code": fields["exit_code"]}
 
         async def run_session(session) -> bool:
+            if failing_with is None:
+                return True
             raise failing_with
 
         engine._run_session = run_session
@@ -723,7 +725,41 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
     summary = json.loads((tmp_path / "interrupted" / "record" / "summary.json").read_text(encoding="utf-8"))
     assert summary == {"failure": "interrupted", "exit_code": 0} and engine.stack.stopped == 1
     assert (tmp_path / "interrupted" / "record" / "wakes.json").is_file()
-    assert "run_interrupted" in [event["event"] for event in engine.recorder.read_stream("events")]
+    interruptions = [event for event in engine.recorder.read_stream("events") if event["event"] == "run_interrupted"]
+    assert [event["during"] for event in interruptions] == ["run"]
+
+    # The sessions are all done and the first Ctrl-C arrives while the last
+    # figures are being fetched: the page and the stack are still closed, and
+    # the summary is still written before the interruption goes on.
+    engine = harness(tmp_path / "late", None)
+
+    async def net() -> dict:
+        raise asyncio.CancelledError()
+
+    engine.stack.net = net
+    with pytest.raises(asyncio.CancelledError):
+        await engine.run()
+    summary = json.loads((tmp_path / "late" / "record" / "summary.json").read_text(encoding="utf-8"))
+    assert summary == {"failure": "interrupted while winding down", "exit_code": 0}
+    assert engine.stack.stopped == 1 and engine.front.connected is False
+    interruptions = [event for event in engine.recorder.read_stream("events") if event["event"] == "run_interrupted"]
+    assert [event["during"] for event in interruptions] == ["wind_down"]
+
+    # Even when it lands on stopping the stack: stopping is done over, to the end.
+    engine = harness(tmp_path / "stopping", None)
+    real_stop, attempts = engine.stack.stop, []
+
+    async def stop(*, reason: str = "orchestrator") -> int:
+        attempts.append(reason)
+        if len(attempts) == 1:
+            raise asyncio.CancelledError()
+        return await real_stop(reason=reason)
+
+    engine.stack.stop = stop
+    with pytest.raises(asyncio.CancelledError):
+        await engine.run()
+    assert len(attempts) == 2 and engine.stack.stopped == 1
+    assert json.loads((tmp_path / "stopping" / "record" / "summary.json").read_text(encoding="utf-8"))["exit_code"] == 0
 
     # An ordinary failure is summed up the same way, and returned, not raised.
     engine = harness(tmp_path / "failed", EngineError("two sessions in a row failed"))
