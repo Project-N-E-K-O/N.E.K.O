@@ -511,6 +511,50 @@ def test_placeholder_promotes_same_provider_key_when_core_key_is_empty(
 
 
 @pytest.mark.unit
+def test_standardcompute_key_survives_save_and_placeholder_resave(
+    config_manager,
+    core_config_router,
+):
+    """Saving through the settings route keeps the Standard Compute key and uses it for assist tasks."""
+    _write_core_config(config_manager, {
+        'coreApiKey': 'sk-qwen-core',
+        'coreApi': 'qwen',
+        'assistApi': 'qwen',
+        'enableCustomApi': False,
+    })
+
+    response = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        'coreApiKey': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        'coreApi': 'qwen',
+        'assistApi': 'standardcompute',
+        'assistApiKeyStandardcompute': 'sk-sc-saved',
+        'enableCustomApi': False,
+    })))
+    assert response['success'] is True
+    saved = config_manager.load_json_config('core_config.json', {})
+    assert saved['assistApi'] == 'standardcompute'
+    assert saved['assistApiKeyStandardcompute'] == 'sk-sc-saved'
+    assert saved['coreApiKey'] == 'sk-qwen-core'
+
+    # A page reload posts the placeholder back; the stored key must stay.
+    response = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        'coreApiKey': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        'coreApi': 'qwen',
+        'assistApi': 'standardcompute',
+        'assistApiKeyStandardcompute': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        'enableCustomApi': False,
+    })))
+    assert response['success'] is True
+    saved = config_manager.load_json_config('core_config.json', {})
+    assert saved['assistApiKeyStandardcompute'] == 'sk-sc-saved'
+
+    resolved = config_manager.get_model_api_config('conversation')
+    assert resolved['api_key'] == 'sk-sc-saved'
+    assert resolved['base_url'] == 'https://api.stdcmpt.com/v1'
+    assert resolved['model'] == 'StandardCompute'
+
+
+@pytest.mark.unit
 def test_provider_key_lookup_rejects_non_assist_secret_fields(core_config_router):
     registry = {
         'qwen': {'config_field': 'assistApiKeyQwen'},
