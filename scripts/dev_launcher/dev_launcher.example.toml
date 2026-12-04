@@ -1,0 +1,35 @@
+# N.E.K.O 开发版启动器配置。
+# 复制为 dev_launcher.toml，把 repo.path 改成你的主仓库路径。
+
+[repo]
+path = "D:/path/to/N.E.K.O"
+branch = "main"
+
+[update]
+enabled = true
+on_dirty = "skip"          # skip | stash
+timeout_seconds = 30
+mirrors = []               # 可选镜像，按顺序尝试
+remote = "origin"
+
+[frontend]
+mode = "build"             # build | dev
+dev_servers = ["plugin-manager"]
+dev_port = 5173
+
+[fastgithub]
+# 默认关闭。本工具不安装 FastGithub、不装根证书，只探测本机是否已有实例在监听。
+# 自行安装并信任其证书意味着接受相应风险。
+enabled = false
+proxy = "http://127.0.0.1:38457"
+
+[launch]
+enabled = true
+command = ["uv", "run", "python", "launcher.py"]
+stdout_encoding = "utf-8"
+
+[startup]
+timeout_seconds = 45       # 起过后端仍存活时自动延长到 slow_seconds
+slow_seconds = 180
+show_elapsed_after_seconds = 12
+

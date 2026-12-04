@@ -1,0 +1,384 @@
+"""Start or attach the N.E.K.O backend and decide when it is really ready.
+
+Readiness is not "the port answers": the backend publishes a runtime record and
+every service answers ``/health`` with an application signature plus the shared
+instance id. A random process squatting on 48911 must not look like a success.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import platform
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+
+from .config import LauncherConfig
+from .logbus import LogBus
+
+HEALTH_APP_SIGNATURE = "N.E.K.O"
+HEALTH_PATHS = ("/health",)
+SERVICE_PORTS = ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT")
+
+
+def runtime_record_path() -> Path:
+    """Where the backend publishes its instance record (mirrors launcher_core)."""
+    override = os.environ.get("NEKO_RUNTIME_RECORD")
+    if override:
+        return Path(override).expanduser()
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")
+    return Path(base) / "N.E.K.O.runtime" / "launcher.json"
+
+
+@dataclasses.dataclass(frozen=True)
+class RuntimeRecord:
+    instance_id: str
+    state: str
+    ports: dict[str, int]
+    pid: int | None = None
+    launch_mode: str = ""
+
+    @property
+    def alive_state(self) -> bool:
+        return self.state in {"ready", "running", "starting"}
+
+
+def read_runtime_record(path: Path | None = None) -> RuntimeRecord | None:
+    path = path or runtime_record_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("app") != HEALTH_APP_SIGNATURE:
+        return None
+    ports_raw = raw.get("ports")
+    ports: dict[str, int] = {}
+    if isinstance(ports_raw, dict):
+        ports = {
+            str(key): int(value)
+            for key, value in ports_raw.items()
+            if isinstance(value, (int, float))
+        }
+    pid = raw.get("pid")
+    return RuntimeRecord(
+        instance_id=str(raw.get("instance_id") or ""),
+        state=str(raw.get("state") or ""),
+        ports=ports,
+        pid=int(pid) if isinstance(pid, int) else None,
+        launch_mode=str(raw.get("launch_mode") or ""),
+    )
+
+
+def http_health(port: int, *, timeout: float = 1.5) -> dict | None:
+    """GET /health and return the payload when it really is N.E.K.O."""
+    for path in HEALTH_PATHS:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except (OSError, ValueError, urllib.error.URLError):
+            continue
+        if isinstance(payload, dict) and payload.get("app") == HEALTH_APP_SIGNATURE:
+            return payload
+    return None
+
+
+@dataclasses.dataclass(frozen=True)
+class HealthSnapshot:
+    ready: bool
+    instance_id: str
+    services: dict[str, str]
+    missing: tuple[str, ...]
+
+    @property
+    def summary(self) -> str:
+        if self.ready:
+            return f"三个服务就绪（实例 {self.instance_id[:8]}）"
+        if self.services:
+            return f"部分就绪：{', '.join(sorted(self.services))}"
+        return "没有可用的服务"
+
+
+def probe_services(ports: dict[str, int], *, timeout: float = 1.5) -> HealthSnapshot:
+    """All three services must answer, share one instance id, and report ok."""
+    services: dict[str, str] = {}
+    instance_ids: set[str] = set()
+    missing: list[str] = []
+    for key in SERVICE_PORTS:
+        port = ports.get(key)
+        if not port:
+            missing.append(key)
+            continue
+        payload = http_health(port, timeout=timeout)
+        if payload is None or payload.get("status") != "ok":
+            missing.append(key)
+            continue
+        services[key] = str(payload.get("service") or key)
+        instance_ids.add(str(payload.get("instance_id") or ""))
+    ready = len(services) == len(SERVICE_PORTS) and len(instance_ids) == 1 and "" not in instance_ids
+    return HealthSnapshot(
+        ready=ready,
+        instance_id=next(iter(instance_ids)) if len(instance_ids) == 1 else "",
+        services=services,
+        missing=tuple(missing),
+    )
+
+
+@dataclasses.dataclass
+class LaunchEvent:
+    name: str
+    payload: dict
+
+
+def parse_event_line(line: str) -> LaunchEvent | None:
+    """``NEKO_EVENT {json}`` lines are the launcher's structured progress channel."""
+    if not line.startswith("NEKO_EVENT "):
+        return None
+    try:
+        envelope = json.loads(line[len("NEKO_EVENT ") :])
+    except ValueError:
+        return None
+    if not isinstance(envelope, dict):
+        return None
+    name = envelope.get("event")
+    payload = envelope.get("payload")
+    if not isinstance(name, str):
+        return None
+    return LaunchEvent(name=name, payload=payload if isinstance(payload, dict) else {})
+
+
+class Backend:
+    """One backend, either spawned by us or attached from the runtime record."""
+
+    def __init__(self, config: LauncherConfig, bus: LogBus) -> None:
+        self.config = config
+        self.bus = bus
+        self.process: subprocess.Popen | None = None
+        self.attached = False
+        self.instance_id = ""
+        self.ports: dict[str, int] = {}
+        self.events: list[LaunchEvent] = []
+        self.failure_message = ""
+        self._lock = threading.Lock()
+        self._reader: threading.Thread | None = None
+
+    # -- attach ---------------------------------------------------------- #
+
+    def try_attach(self) -> bool:
+        """Reuse a backend that is already running and healthy, never a stranger."""
+        if not self.config.startup.reuse_existing:
+            return False
+        record = read_runtime_record()
+        if record is None or not record.alive_state:
+            return False
+        snapshot = probe_services(record.ports, timeout=1.0)
+        if not snapshot.ready:
+            return False
+        if record.instance_id and snapshot.instance_id != record.instance_id:
+            self.bus.write("运行记录与健康检查的实例标识不一致，不复用")
+            return False
+        self.attached = True
+        self.instance_id = snapshot.instance_id
+        self.ports = dict(record.ports)
+        self.bus.write(f"复用已在运行的 N.E.K.O（实例 {self.instance_id[:8]}）")
+        return True
+
+    # -- spawn ----------------------------------------------------------- #
+
+    def spawn(self) -> None:
+        repo = self.config.repo.path
+        command = list(self.config.launch.command) + list(self.config.launch.extra_args)
+        self.bus.write(f"启动：{' '.join(command)}")
+        self.process = subprocess.Popen(
+            command,
+            cwd=str(repo),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding=self.config.launch.stdout_encoding,
+            errors="replace",
+            bufsize=1,
+        )
+        self._reader = threading.Thread(target=self._pump, daemon=True)
+        self._reader.start()
+
+    def _pump(self) -> None:
+        assert self.process is not None and self.process.stdout is not None
+        for raw in iter(self.process.stdout.readline, ""):
+            if not raw:
+                break
+            line = raw.rstrip("\n")
+            self.bus.write(line)
+            event = parse_event_line(line)
+            if event is None:
+                continue
+            with self._lock:
+                self.events.append(event)
+                if event.name == "startup_failure":
+                    self.failure_message = str(
+                        event.payload.get("message") or event.payload.get("reason") or ""
+                    ) or "后端自报启动失败"
+                instance_id = event.payload.get("instance_id")
+                if isinstance(instance_id, str) and instance_id:
+                    self.instance_id = instance_id
+                selected = event.payload.get("selected")
+                if isinstance(selected, dict):
+                    self.ports.update(
+                        {
+                            str(key): int(value)
+                            for key, value in selected.items()
+                            if isinstance(value, (int, float))
+                        }
+                    )
+                ports = event.payload.get("selected") or event.payload.get("ports")
+                if event.name == "port_plan" and isinstance(ports, dict):
+                    self.ports.update(
+                        {
+                            str(key): int(value)
+                            for key, value in ports.items()
+                            if isinstance(value, (int, float))
+                        }
+                    )
+
+    def healthy(self) -> HealthSnapshot:
+        with self._lock:
+            ports = dict(self.ports)
+        return probe_services(ports, timeout=1.0) if ports else HealthSnapshot(
+            ready=False, instance_id="", services={}, missing=SERVICE_PORTS
+        )
+
+    def saw_ready_event(self) -> bool:
+        with self._lock:
+            return any(event.name == "startup_ready" for event in self.events)
+
+    def saw_failure_event(self) -> bool:
+        with self._lock:
+            return bool(self.failure_message)
+
+    def exited(self) -> bool:
+        return self.process is not None and self.process.poll() is not None
+
+    @property
+    def exit_code(self) -> int | None:
+        if self.process is None:
+            return None
+        return self.process.returncode
+
+    def stop(self, *, timeout: float = 15.0) -> None:
+        if self.process is None or self.process.poll() is not None:
+            return
+        self.bus.write("正在停止 N.E.K.O …")
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=timeout,
+            )
+        else:
+            self.process.terminate()
+        try:
+            self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+        self.bus.write("已停止")
+        self.process = None
+
+
+@dataclasses.dataclass
+class ReadyResult:
+    ready: bool
+    reason: str = ""
+    instance_id: str = ""
+    ports: dict[str, int] = dataclasses.field(default_factory=dict)
+    exit_code: int | None = None
+
+
+def wait_until_ready(
+    backend: Backend,
+    config: LauncherConfig,
+    *,
+    on_progress: Callable[[str], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> ReadyResult:
+    """Race the structured event against health checks; extend while the child lives."""
+    started = time.monotonic()
+    base_deadline = started + config.startup.timeout_seconds
+    hard_deadline = started + max(config.startup.timeout_seconds, config.startup.slow_seconds)
+    deadline = base_deadline
+
+    while True:
+        if should_stop is not None and should_stop():
+            return ReadyResult(ready=False, reason="用户取消了启动")
+
+        if backend.saw_ready_event():
+            snapshot = backend.healthy()
+            return ReadyResult(
+                ready=True,
+                reason="startup_ready",
+                instance_id=backend.instance_id or snapshot.instance_id,
+                ports=dict(backend.ports),
+            )
+
+        snapshot = backend.healthy()
+        if snapshot.ready:
+            if on_progress:
+                on_progress("三个服务已就绪，正在确认实例标识")
+            return ReadyResult(
+                ready=True,
+                reason="health",
+                instance_id=snapshot.instance_id,
+                ports=dict(backend.ports),
+            )
+
+        if backend.saw_failure_event():
+            return ReadyResult(ready=False, reason=backend.failure_message, exit_code=backend.exit_code)
+
+        if backend.exited():
+            return ReadyResult(
+                ready=False,
+                reason="后端进程提前退出",
+                exit_code=backend.exit_code,
+            )
+
+        now = time.monotonic()
+        if now >= deadline:
+            # A slow first start is normal; give it more time while it is alive.
+            if deadline < hard_deadline and not backend.exited():
+                deadline = hard_deadline
+                if on_progress:
+                    on_progress("首次启动可能较慢，继续等待")
+            else:
+                return ReadyResult(
+                    ready=False,
+                    reason=f"等待超过 {int(now - started)} 秒仍未就绪",
+                    exit_code=backend.exit_code,
+                )
+        time.sleep(0.25)
+
+
+def open_main_window(port: int, bus: LogBus) -> bool:
+    url = f"http://127.0.0.1:{port}"
+    try:
+        import webbrowser
+
+        webbrowser.open(url)
+        bus.write(f"已在浏览器打开 {url}")
+        return True
+    except Exception as exc:
+        bus.write(f"打开浏览器失败：{exc}（地址：{url}）")
+        return False
+
+
+def platform_name() -> str:
+    return platform.system() or "unknown"

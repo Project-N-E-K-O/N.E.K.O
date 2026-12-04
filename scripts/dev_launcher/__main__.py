@@ -1,0 +1,145 @@
+"""CLI entry point: ``python -m scripts.dev_launcher``.
+
+Runs the developer-mode sequence once (update -> dependencies -> frontend ->
+start) and stays in front of the backend afterwards. Exit codes:
+
+* ``0`` ready, or nothing was started (``--no-launch`` / ``launch.enabled=false``)
+* ``1`` the backend failed to start
+* ``2`` configuration or repository problem
+* ``130`` interrupted with Ctrl+C
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+if __package__ in (None, ""):
+    # Allow ``python scripts/dev_launcher/__main__.py`` as well as ``-m``.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    __package__ = "scripts.dev_launcher"
+
+from .config import ConfigError, LauncherConfig, example_toml, load_config
+from .errors import diagnostics_report
+from .logbus import LogBus
+from .pipeline import Pipeline
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_NAME = "dev_launcher.toml"
+
+
+def resolve_config(explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser()
+    candidate = PACKAGE_ROOT / DEFAULT_CONFIG_NAME
+    if candidate.is_file():
+        return candidate
+    raise ConfigError(
+        f"找不到配置 {candidate}。用 --config 指定，或先运行 --init-config 生成一份。"
+    )
+
+
+def apply_overrides(config: LauncherConfig, args: argparse.Namespace) -> LauncherConfig:
+    if args.repo:
+        config = dataclasses.replace(
+            config, repo=dataclasses.replace(config.repo, path=Path(args.repo).expanduser().resolve())
+        )
+    if args.branch:
+        config = dataclasses.replace(config, repo=dataclasses.replace(config.repo, branch=args.branch))
+    if args.no_update:
+        config = dataclasses.replace(config, update=dataclasses.replace(config.update, enabled=False))
+    if args.no_launch:
+        config = dataclasses.replace(config, launch=dataclasses.replace(config.launch, enabled=False))
+    return config
+
+
+def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
+    """Run the pipeline; return once the backend is ready (or failed)."""
+    result = Pipeline(config, bus).run(dry_run=dry_run)
+    if not result.ok:
+        failure = result.failure
+        assert failure is not None
+        bus.write(f"失败：{failure.reason}")
+        if failure.detail:
+            bus.write(f"详情：{failure.detail}")
+        report = diagnostics_report(
+            failure=failure,
+            repo=config.repo.path,
+            branch=config.repo.branch,
+            head=result.report.after or result.report.before,
+            config_path=config.config_path,
+            log_text=bus.text(120),
+            ports=tuple(result.report.ports.values()),
+        )
+        print("\n" + report + "\n", flush=True)
+        return 1
+    if result.backend is None or result.report.attached:
+        return 0
+    bus.write("后端在运行，按 Ctrl+C 停止")
+    try:
+        assert result.backend.process is not None
+        code = result.backend.process.wait()
+    except KeyboardInterrupt:
+        bus.write("收到 Ctrl+C")
+        result.backend.stop()
+        return 130
+    return code or 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.dev_launcher",
+        description="同步 N.E.K.O 源码到最新、按需装依赖/构建前端，然后用源码方式启动它。",
+    )
+    parser.add_argument("--config", help="配置文件路径（默认读仓库根目录的 dev_launcher.toml）")
+    parser.add_argument("--repo", help="覆盖 repo.path")
+    parser.add_argument("--branch", help="覆盖 repo.branch")
+    parser.add_argument("--no-update", action="store_true", help="跳过 git 更新")
+    parser.add_argument("--no-launch", action="store_true", help="只更新，不启动")
+    parser.add_argument("--dry-run", action="store_true", help="只报告将要做什么，不改任何文件")
+    parser.add_argument(
+        "--init-config",
+        nargs="?",
+        const=str(PACKAGE_ROOT / DEFAULT_CONFIG_NAME),
+        help="生成一份示例配置后退出",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
+    args = build_parser().parse_args(argv)
+
+    if args.init_config:
+        target = Path(args.init_config).expanduser().resolve()
+        if target.exists():
+            print(f"{target} 已存在，未覆盖", flush=True)
+            return 2
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(example_toml(), encoding="utf-8")
+        print(f"已写入示例配置：{target}", flush=True)
+        return 0
+
+    try:
+        config = apply_overrides(load_config(resolve_config(args.config)), args)
+    except ConfigError as exc:
+        print(f"配置错误：{exc}", flush=True)
+        return 2
+
+    bus = LogBus()
+    try:
+        return run_once(config, bus, dry_run=args.dry_run)
+    except RuntimeError as exc:
+        # git/stash failures are reported, not raised as tracebacks.
+        bus.write(f"已停止：{exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
