@@ -836,7 +836,11 @@ async def proxy_questions(local_only: bool = False):
             if local_rows and not agent_active:
                 return {"questions": local_rows, "agent_unreadable": True}
             return JSONResponse({"questions": [], "error": f"tool_server responded {r.status_code}"}, status_code=502)
-        return {"questions": (r.json().get("questions") or []) + local_rows}
+        payload = r.json()
+        resp: dict[str, Any] = {"questions": (payload.get("questions") or []) + local_rows}
+        if payload.get("governance_unavailable"):
+            resp["governance_unavailable"] = True
+        return resp
     except Exception as e:
         if local_rows and not agent_active:
             return {"questions": local_rows, "agent_unreadable": True}

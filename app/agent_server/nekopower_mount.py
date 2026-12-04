@@ -647,6 +647,35 @@ def _on_milestone(commission_id: str, milestone_text: str) -> None:
         _queue_update(task, doing_only=True)
 
 
+async def _on_governance_approval_opened(card: Dict[str, Any]) -> None:
+    """Broadcast a newly opened ``Q<id>`` governance approval card to desktop web, chat, and HUD."""
+    question = card.get("question")
+    q_id = str((question or {}).get("id") or "") if isinstance(question, dict) else ""
+    await _emit_main_event(
+        "nekopower_question",
+        card.get("lanlan_name") or None,
+        task_id=card.get("task_id"),
+        title=card.get("title") or "",
+        route=card.get("route") or "messenger_governance",
+        question_id=q_id,
+        question=question,
+    )
+
+
+async def _on_governance_approval_closed(approval: Dict[str, Any]) -> None:
+    """Broadcast close of a resolved or expired ``Q<id>`` approval card to all desktop surfaces."""
+    q_id = str(approval.get("id") or "")
+    if not q_id:
+        return
+    await _emit_main_event(
+        "nekopower_question",
+        approval.get("lanlan_name") or None,
+        task_id=f"approval:{q_id}",
+        question_id=q_id,
+        question=None,
+    )
+
+
 async def send_report(item: Any) -> bool:
     """Deliver one outbox row to the main server. True once the bridge has taken it."""
     payload = dict(item.payload or {})
@@ -1531,6 +1560,12 @@ async def ready_host() -> Any:
     _hold_for_stops(host)
     if _filled_from is not host:
         try:
+            governance = getattr(host, "governance", None)
+            if governance is not None and callable(getattr(governance, "set_hooks", None)):
+                governance.set_hooks(
+                    on_approval_opened=_on_governance_approval_opened,
+                    on_approval_closed=_on_governance_approval_closed,
+                )
             for commission in await host.ledger.select(statuses=ACTIVE_STATUSES, oldest_first=True):
                 if hud.get(commission.id) is None:
                     hud.update(commission)

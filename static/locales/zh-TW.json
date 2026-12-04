@@ -4927,6 +4927,18 @@
             "heavyPermissionHint": "需檢視完整內容後再決定",
             "heavyQuestionsHint": "包含多項選擇，請在聊天視窗中完成",
             "heavyQuestionsSummary": "{{count}} 個問題待確認",
+            "governance": {
+                "title": "需要確認",
+                "scopeLabel": "作用範圍",
+                "desktopOnly": "僅限本機桌面確認",
+                "ultraHighRisk": "高風險",
+                "limitAdjustment": "臨時限額調整",
+                "atRequestTime": "申請時預估",
+                "durationLabel": "有效時長",
+                "durationHours": "{{hours}} 小時",
+                "untilUtcMidnight": "至當日 UTC 零點",
+                "evidenceLabel": "依據"
+            },
             "settings": {
                 "title": "調整設定",
                 "categories": {

@@ -2782,4 +2782,88 @@ DIALOGUE_SYSTEM_CONTEXT_MAX_TOKENS = 2_000
 DIALOGUE_PROMPT_TEXT_MAX_TOKENS = 4_000
 """Hard input token caps on caller-supplied system context and prompt text for dialogue turns."""
 
+# -- Messenger Phase 2/3 governance, unified limit registry, and shared artifacts --
+
+MESSENGER_EVIDENCE_TTL_SECONDS = 24 * 3600
+"""Maximum age (seconds) for an inbound owner ``M<id>`` message to serve as formal governance evidence."""
+
+MESSENGER_APPROVAL_TTL_SECONDS = 24 * 3600
+"""Time-to-live (seconds) for pending single-use ``Q<id>`` governance/limit-raise approval requests."""
+
+MESSENGER_APPROVAL_REQUESTS_PER_CHANNEL_HOUR = 6
+"""Per-channel hourly cap on newly created external ``Q<id>`` approval requests (anti-spam)."""
+
+MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS = 15
+"""Hard maximum cumulative bonus above ``DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS`` allowed via ``limit_bonuses``."""
+
+MESSENGER_GOVERNANCE_REAP_INTERVAL_SECONDS = 900.0
+"""Host-managed periodic sweep interval (15 minutes) for expired governance rows and shared artifacts."""
+
+MESSENGER_EVIDENCE_EXCERPT_CHARS = 60
+"""Fixed prefix length persisted in ``governance_audit`` for evidence traceability (``ref: text[:60]``)."""
+
+MESSENGER_REMOTE_UNLOCK_DEFAULT_HOURS = 4.0
+"""Default temporary unlock duration (hours) for an ultra-high-risk category unlocked in Settings."""
+
+MESSENGER_REMOTE_UNLOCK_MAX_HOURS = 168.0
+"""Hard ceiling (hours, 7 days) on a single Settings-triggered remote unlock window."""
+
+MESSENGER_CONSOLIDATION_INTERVAL_HOURS = 8.0
+"""Default per-channel consolidation interval (hours)."""
+
+MESSENGER_CONSOLIDATION_INPUT_MAX_TOKENS = 4_000
+"""Hard token ceiling on new messages ingested by one per-channel consolidation pass."""
+
+MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE = 40
+"""Independent active card cap for ``kind='channel'`` shared experience cards."""
+
+MESSENGER_MESSAGE_SESSION_PER_HOUR = 20
+"""Default hourly cap on cross-session ``message_session`` sends per session."""
+
+MESSENGER_MESSAGE_SESSION_COOLDOWN_SECONDS = 60
+"""Default per-target cooldown (seconds) for cross-session ``message_session`` sends."""
+
+MESSENGER_MESSAGE_SESSION_MAX_TOKENS = 1_500
+"""Hard token ceiling for a single cross-session ``message_session`` or ``ask_session`` payload."""
+
+MESSENGER_ASK_SESSION_PER_HOUR = 10
+"""Default hourly cap on cross-session ``ask_session`` requests per session."""
+
+MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS = 3
+"""Hard ceiling on model requests inside a forked dialogue session answering ``ask_session``."""
+
+MESSENGER_CROSS_SESSION_MAX_DEPTH = 2
+"""Default maximum relay depth for cross-session message chains."""
+
+MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR = 10
+"""Default hourly cap on main-session body-side side-answer calls per requester session."""
+
+MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES = 3
+"""Default maximum Stage-1 extraction batches per owner-DM consolidation pass."""
+
+SHARED_ARTIFACT_MAX_BYTES = 20 * 1024 * 1024
+"""Maximum byte size (20 MiB) accepted for a single zero-copy ``F<hash16>`` shared artifact."""
+
+SHARED_ARTIFACT_TEXT_THRESHOLD_BYTES = 20 * 1024
+"""Byte size threshold (20 KiB) above which long text payloads are stored as ``F<hash16>`` references."""
+
+SHARED_ARTIFACT_TTL_SECONDS = 7 * 24 * 3600
+"""Default retention window (7 days) for unpinned zero-copy shared artifacts."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_ENTRIES = 512
+"""Maximum member entries permitted inside an archive artifact (zip-bomb defense)."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+"""Maximum total uncompressed size (64 MiB) permitted inside an archive artifact (zip-bomb defense)."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_RATIO = 50.0
+"""Maximum uncompressed-to-compressed ratio permitted for archive artifacts (zip-bomb defense)."""
+
+SHARED_ARTIFACT_PROBE_MAX_BYTES = 8 * 1024
+"""Maximum bytes read per ``probe`` slice against a shared artifact."""
+
+SHARED_ARTIFACT_PROBE_MAX_TOKENS = 1_200
+"""Hard token ceiling on formatted ``probe`` output returned to a model."""
+
+
 
