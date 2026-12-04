@@ -203,6 +203,10 @@ class ChatOpenAI:
             if base_url is not None
             else os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
         )
+        # The endpoint the SDK actually talks to (constructor arg > OPENAI_BASE_URL > default).
+        # ``self.base_url`` stays None when the caller relies on the env var, so request-time
+        # endpoint checks must key off this resolved value, not the raw constructor argument.
+        self._effective_base_url = effective_base_url
         _timeout = build_split_http_timeout(timeout)
         if _timeout is None:
             _timeout = build_split_http_timeout(request_timeout)
@@ -415,7 +419,8 @@ class ChatOpenAI:
             p['reasoning_effort'] = router_effort
         # Loopback llama.cpp only reads enable_thinking under chat_template_kwargs
         # (see config.providers.rewrite_local_thinking); a no-op for remote hosts.
-        extra_body = rewrite_local_thinking(self.base_url, extra_body)
+        # Keyed off the resolved endpoint so OPENAI_BASE_URL-configured local servers are covered.
+        extra_body = rewrite_local_thinking(self._effective_base_url, extra_body)
         if extra_body:
             p["extra_body"] = extra_body
         # Tool calling: per-call overrides take priority over instance default

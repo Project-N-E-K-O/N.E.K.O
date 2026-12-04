@@ -179,3 +179,27 @@ def test_params_remote_qwen_keeps_top_level_enable_thinking():
     params = _params_for(REMOTE, "qwen-flash", get_extra_body("qwen-flash", REMOTE))
     assert params["extra_body"] == {"enable_thinking": False}
     assert "chat_template_kwargs" not in params["extra_body"]
+
+
+def test_params_local_qwen_via_env_base_url_sends_chat_template_kwargs(monkeypatch):
+    """Endpoint configured only through OPENAI_BASE_URL: ``base_url`` arg stays None while the SDK
+    talks to the env host, so the rewrite must key off the resolved endpoint, not the raw argument."""
+    monkeypatch.setenv("OPENAI_BASE_URL", LOCAL)
+    params = _params_for(None, "qwen3.5-4b", get_extra_body("qwen3.5-4b", LOCAL))
+    assert params["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "enable_thinking" not in params["extra_body"]
+
+
+def test_params_remote_qwen_via_env_base_url_keeps_top_level_enable_thinking(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", REMOTE)
+    params = _params_for(None, "qwen-flash", get_extra_body("qwen-flash", REMOTE))
+    assert params["extra_body"] == {"enable_thinking": False}
+    assert "chat_template_kwargs" not in params["extra_body"]
+
+
+def test_params_explicit_remote_endpoint_wins_over_local_env(monkeypatch):
+    """An explicit remote base_url outranks a loopback OPENAI_BASE_URL: original wire format kept."""
+    monkeypatch.setenv("OPENAI_BASE_URL", LOCAL)
+    params = _params_for(REMOTE, "qwen-flash", get_extra_body("qwen-flash", REMOTE))
+    assert params["extra_body"] == {"enable_thinking": False}
+    assert "chat_template_kwargs" not in params["extra_body"]
