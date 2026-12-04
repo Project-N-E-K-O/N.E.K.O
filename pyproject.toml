@@ -256,6 +256,9 @@ constraint-dependencies = [
     # Not a security floor: huggingface-hub (pulled in by tokenizers and
     # faster-whisper) depends on httpx2 instead of httpx from 2.0.0. Capped for
     # the same reason as openai / anthropic / google-genai above; see #4463.
+    # Unlike those three, a constraint only applies when uv resolves this
+    # project (uv lock / uv sync). It is not written into the package metadata,
+    # so an install that does not go through uv does not see this cap.
     "huggingface-hub<2",
 ]
 override-dependencies = [
