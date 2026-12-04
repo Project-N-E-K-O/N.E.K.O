@@ -244,8 +244,10 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # (lanlan_name, channel_kind, session_key) 1:1 to a dialogue task agent
 # session. 17: external channel tables (plugin bindings, channel policies,
 # quarantine rejections, messages, outbox, pairing codes, memseen_state,
-# share_no_entities) and ``commissions.origin_trust_tier``.)
-_SCHEMA_VERSION = 17
+# share_no_entities) and ``commissions.origin_trust_tier``. 18: composable
+# messenger governance, unified limit bonuses, single-use Q<id> approvals,
+# remote 1A unlocks, audit, and zero-copy shared artifacts / grants.)
+_SCHEMA_VERSION = 18
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -1859,8 +1861,9 @@ class Ledger:
             # As the ledger was left: 0 for one that is made now.
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             from nekopower.host.channel_adapter import EXTERNAL_CHANNEL_SCHEMA
+            from nekopower.host.governance_schema import GOVERNANCE_SCHEMA
 
-            conn.executescript(_SCHEMA + call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA)
+            conn.executescript(_SCHEMA + call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA + GOVERNANCE_SCHEMA)
             self._add_columns(conn)
             # Not in the script above: in a ledger of an earlier build the
             # column is only there once it was added.

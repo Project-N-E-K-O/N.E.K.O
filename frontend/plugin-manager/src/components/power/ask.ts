@@ -431,6 +431,14 @@ export function askLines(ask: BoardAsk, t: Translate, te: Exists): string[] {
     const summary = settingSummaryLine(settingChange, t, te)
     if (summary) return [summary]
   }
+  if (isGovernanceApprovalAsk(ask)) {
+    const detail = ask.detail ?? {}
+    const approvalId = text(detail.approval_id) || text(ask.id)
+    const reason = text(detail.reason) || text((ask as { line?: unknown }).line)
+    const actionKind = text(detail.action_kind) || text(detail.approval_kind)
+    const parts = [approvalId, actionKind, reason].filter(Boolean)
+    if (parts.length) return [parts.join(' · ')]
+  }
   if (isPlanApprovalAsk(ask)) {
     const planLine = resolvePlanApprovalQuestion(ask, t, te)
     if (planLine) return [planLine]
@@ -596,6 +604,13 @@ export function isSelfSettingAsk(ask: BoardAsk | null | undefined): boolean {
     || settingChangeOf(ask.detail) !== null
 }
 
+/** Whether an ask represents a Messenger governance / limit-raise approval card (``Q<id>``). */
+export function isGovernanceApprovalAsk(ask: BoardAsk | null | undefined): boolean {
+  if (!ask) return false
+  const domain = (ask as { domain?: unknown }).domain
+  return domain === 'messenger_governance' || Boolean(text(ask.detail?.approval_id))
+}
+
 /**
  * Whether the 2-line AskBubble must hide direct quick-approve and require
  * opening AskBox via "More" so the user sees the full payload and warnings.
@@ -604,6 +619,9 @@ export function blocksBubbleQuickApprove(ask: BoardAsk | null | undefined): bool
   if (!ask) return false
   if (ask.category === 'cron_schedule') return true
   if (isSelfPersonaAsk(ask)) return true
+  if (isGovernanceApprovalAsk(ask)) {
+    return Boolean(text(ask.detail?.ultra_high_risk_category))
+  }
   const change = settingChangeOf(ask.detail)
   const domain = (ask as { domain?: unknown }).domain
   if (ask.category === 'self_setting' || domain === 'self_settings' || change !== null) {

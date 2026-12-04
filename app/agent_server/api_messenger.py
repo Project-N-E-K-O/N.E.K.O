@@ -178,3 +178,224 @@ def register_messenger_console_routes(
         except ValueError:
             raise refuse(400, "bad_entity_key") from None
         return {"success": True, "entry": entry}
+
+    # ------------------------------------------------------------------
+    # Composable governance, 1A Settings-only remote unlocks, limits, Q<id>
+    # ------------------------------------------------------------------
+
+    @router.get("/messenger/governance")
+    async def get_messenger_governance() -> dict[str, Any]:
+        """Return governance policies, budget rules, remote unlocks, limits, approvals, and audit log."""
+        host = await get_host()
+        data = await host.governance.overview()
+        return {"success": True, **data}
+
+    @router.post("/messenger/governance/policies")
+    async def upsert_messenger_policy(payload: dict[str, Any]) -> dict[str, Any]:
+        """Create or update a composable governance policy ``R<id>`` from local Console UI."""
+        body = payload or {}
+        scope_kind = str(body.get("scope_kind") or "all").strip().lower()
+        scope_value = str(body.get("scope_value") or "").strip()
+        action_pattern = str(body.get("action_pattern") or "").strip()
+        mode = str(body.get("mode") or "").strip().lower()
+        policy_id = str(body.get("policy_id") or "").strip()
+        raw_expires = body.get("expires_at")
+        expires_at: float | None = None
+        if raw_expires is not None:
+            if isinstance(raw_expires, bool) or not isinstance(raw_expires, (int, float)):
+                raise refuse(400, "bad_number", field="expires_at")
+            expires_at = float(raw_expires)
+        host = await get_host()
+        try:
+            policy = await host.governance.upsert_policy(
+                scope_kind=scope_kind,
+                scope_value=scope_value,
+                action_pattern=action_pattern,
+                mode=mode,
+                policy_id=policy_id,
+                evidence_ref="desktop_ui",
+                evidence_excerpt=str(body.get("reason") or "Local console policy update")[:200],
+                created_by="desktop_ui",
+                expires_at=expires_at,
+            )
+        except ValueError as exc:
+            raise refuse(400, "bad_governance_policy", detail=str(exc)) from None
+        return {"success": True, "policy": policy}
+
+    @router.delete("/messenger/governance/policies/{policy_id}")
+    async def delete_messenger_policy(policy_id: str) -> dict[str, Any]:
+        """Delete a governance policy ``R<id>``."""
+        host = await get_host()
+        removed = await host.governance.delete_policy(policy_id, actor="desktop_ui")
+        return {"success": True, "removed": bool(removed)}
+
+    @router.post("/messenger/governance/budgets")
+    async def upsert_messenger_budget(payload: dict[str, Any]) -> dict[str, Any]:
+        """Create or update an external-channel budget rule ``B<id>`` from local Console UI."""
+        body = payload or {}
+        scope_kind = str(body.get("scope_kind") or "all").strip().lower()
+        scope_value = str(body.get("scope_value") or "").strip()
+        actor_key = str(body.get("actor_key") or "").strip()
+        dimension = str(body.get("dimension") or "").strip().lower()
+        period = str(body.get("period") or "daily").strip().lower()
+        raw_limit = body.get("limit_value")
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, (int, float)):
+            raise refuse(400, "bad_number", field="limit_value")
+        rule_id = str(body.get("rule_id") or "").strip()
+        host = await get_host()
+        try:
+            rule = await host.governance.upsert_budget_rule(
+                scope_kind=scope_kind,
+                scope_value=scope_value,
+                actor_key=actor_key,
+                dimension=dimension,
+                period=period,
+                limit_value=float(raw_limit),
+                rule_id=rule_id,
+                evidence_ref="desktop_ui",
+                evidence_excerpt=str(body.get("reason") or "Local console budget update")[:200],
+                created_by="desktop_ui",
+            )
+        except ValueError as exc:
+            raise refuse(400, "bad_budget_rule", detail=str(exc)) from None
+        return {"success": True, "budget": rule}
+
+    @router.delete("/messenger/governance/budgets/{rule_id}")
+    async def delete_messenger_budget(rule_id: str) -> dict[str, Any]:
+        """Delete an external-channel budget rule ``B<id>``."""
+        host = await get_host()
+        removed = await host.governance.delete_budget_rule(rule_id, actor="desktop_ui")
+        return {"success": True, "removed": bool(removed)}
+
+    @router.get("/messenger/remote-unlocks")
+    async def list_messenger_remote_unlocks() -> dict[str, Any]:
+        """List all 12 ultra-high-risk categories and their local-Settings remote unlock state."""
+        host = await get_host()
+        unlocks = await host.governance.list_remote_unlocks()
+        return {"success": True, "unlocks": unlocks}
+
+    @router.post("/messenger/remote-unlocks")
+    async def set_messenger_remote_unlock(payload: dict[str, Any]) -> dict[str, Any]:
+        """Toggle remote approval unlock for one 1A ultra-high-risk category (local Settings UI only)."""
+        body = payload or {}
+        category = str(body.get("category") or "").strip().lower()
+        enabled = body.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise refuse(400, "bad_flag", field="enabled")
+        raw_hours = body.get("duration_hours")
+        duration_hours: float | None = None
+        if raw_hours is not None:
+            if isinstance(raw_hours, bool) or not isinstance(raw_hours, (int, float)):
+                raise refuse(400, "bad_number", field="duration_hours")
+            duration_hours = float(raw_hours)
+        reason = str(body.get("reason") or "").strip()
+        host = await get_host()
+        try:
+            entry = await host.governance.set_remote_unlock(
+                category,
+                enabled=enabled,
+                duration_hours=duration_hours,
+                reason=reason,
+                unlocked_by="desktop_ui",
+            )
+        except ValueError as exc:
+            raise refuse(400, "bad_remote_unlock", detail=str(exc)) from None
+        unlocks = await host.governance.list_remote_unlocks()
+        return {"success": True, "entry": entry, "unlocks": unlocks}
+
+    @router.delete("/messenger/remote-unlocks/{category}")
+    async def revoke_messenger_remote_unlock(category: str) -> dict[str, Any]:
+        """Revoke one active 1A remote unlock category immediately."""
+        host = await get_host()
+        try:
+            entry = await host.governance.set_remote_unlock(
+                category,
+                enabled=False,
+                unlocked_by="desktop_ui",
+            )
+        except ValueError as exc:
+            raise refuse(400, "bad_remote_unlock", detail=str(exc)) from None
+        unlocks = await host.governance.list_remote_unlocks()
+        return {"success": True, "entry": entry, "unlocks": unlocks}
+
+    @router.post("/messenger/remote-unlocks/revoke-all")
+    async def revoke_all_messenger_remote_unlocks() -> dict[str, Any]:
+        """Immediately revoke all active 1A remote unlocks (one-click Settings reset)."""
+        host = await get_host()
+        removed = await host.governance.revoke_all_remote_unlocks()
+        unlocks = await host.governance.list_remote_unlocks()
+        return {"success": True, "revoked": removed, "unlocks": unlocks}
+
+    @router.get("/messenger/limits")
+    async def get_messenger_limits(scope: str = "global") -> dict[str, Any]:
+        """Return unified numeric limits and active bonuses for ``scope``."""
+        host = await get_host()
+        snapshot = await host.governance.get_limit_snapshot(scope_key=scope)
+        return {"success": True, **snapshot}
+
+    @router.post("/messenger/limits/bonus")
+    async def add_messenger_limit_bonus(payload: dict[str, Any]) -> dict[str, Any]:
+        """Apply a positive or negative temporary ``limit_bonuses`` delta from local Console UI."""
+        body = payload or {}
+        limit_key = str(body.get("limit_key") or "").strip()
+        scope_key = str(body.get("scope_key") or "global").strip() or "global"
+        raw_delta = body.get("delta")
+        if isinstance(raw_delta, bool) or not isinstance(raw_delta, (int, float)):
+            raise refuse(400, "bad_number", field="delta")
+        raw_hours = body.get("duration_hours")
+        duration_hours: float | None = None
+        if raw_hours is not None:
+            if isinstance(raw_hours, bool) or not isinstance(raw_hours, (int, float)):
+                raise refuse(400, "bad_number", field="duration_hours")
+            duration_hours = float(raw_hours)
+        reason = str(body.get("reason") or "").strip()
+        host = await get_host()
+        try:
+            bonus = await host.governance.apply_limit_bonus(
+                limit_key=limit_key,
+                delta=float(raw_delta),
+                scope_key=scope_key,
+                duration_hours=duration_hours,
+                reason=reason,
+                evidence_ref="desktop_ui",
+                granted_by="desktop_ui",
+            )
+        except ValueError as exc:
+            raise refuse(400, "bad_limit_bonus", detail=str(exc)) from None
+        return {"success": True, "bonus": bonus}
+
+    @router.get("/messenger/approvals")
+    async def list_messenger_approvals(status: str | None = None, limit: int = 50) -> dict[str, Any]:
+        """List unified ``Q<id>`` approval requests."""
+        host = await get_host()
+        approvals = await host.governance.list_approvals(status=status, limit=limit)
+        return {"success": True, "approvals": approvals}
+
+    @router.post("/messenger/approvals/{approval_id}/resolve")
+    async def resolve_messenger_approval(approval_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Resolve a pending ``Q<id>`` approval from local Console UI via single-use CAS."""
+        body = payload or {}
+        choice = str(body.get("choice") or body.get("decision") or "").strip()
+        note = str(body.get("note") or "").strip()
+        if not choice:
+            raise refuse(400, "bad_text", field="choice")
+        host = await get_host()
+        try:
+            resolved = await host.governance.resolve_approval_desktop(
+                approval_id,
+                choice,
+                note=note,
+                decided_by="desktop_ui",
+            )
+        except ValueError:
+            raise refuse(400, "bad_text", field="choice") from None
+        if resolved is None:
+            raise refuse(409, "not_taken")
+        return {"success": True, "approval": resolved}
+
+    @router.get("/messenger/audit")
+    async def list_messenger_audit(limit: int = 100) -> dict[str, Any]:
+        """List recent governance audit records newest-first."""
+        host = await get_host()
+        audit = await host.governance.list_audit(limit=limit)
+        return {"success": True, "audit": audit}

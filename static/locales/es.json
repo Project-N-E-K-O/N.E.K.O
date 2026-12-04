@@ -4919,6 +4919,14 @@
             "heavyPermissionHint": "Revisa el contenido completo antes de decidir",
             "heavyQuestionsHint": "Requiere varias opciones: complétalo en el chat",
             "heavyQuestionsSummary": "{{count}} preguntas pendientes",
+            "governance": {
+                "title": "Se requiere aprobación",
+                "scopeLabel": "Ámbito",
+                "desktopOnly": "Solo en escritorio",
+                "ultraHighRisk": "Alto riesgo",
+                "limitAdjustment": "Ajuste temporal de límite",
+                "evidenceLabel": "Evidencia"
+            },
             "settings": {
                 "title": "Cambiar ajuste",
                 "categories": {

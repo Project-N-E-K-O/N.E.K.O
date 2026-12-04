@@ -4919,6 +4919,14 @@
             "heavyPermissionHint": "Review full details before deciding",
             "heavyQuestionsHint": "Multiple choices required — finish in chat",
             "heavyQuestionsSummary": "{{count}} questions waiting",
+            "governance": {
+                "title": "Approval required",
+                "scopeLabel": "Scope",
+                "desktopOnly": "Desktop only",
+                "ultraHighRisk": "High risk",
+                "limitAdjustment": "Temporary limit adjustment",
+                "evidenceLabel": "Evidence"
+            },
             "settings": {
                 "title": "Change setting",
                 "categories": {

@@ -4919,6 +4919,14 @@
             "heavyPermissionHint": "전체 내용을 확인한 뒤 결정해 주세요",
             "heavyQuestionsHint": "복수 선택이 필요합니다. 채팅창에서 완료해 주세요",
             "heavyQuestionsSummary": "확인 대기 질문 {{count}}건",
+            "governance": {
+                "title": "승인이 필요합니다",
+                "scopeLabel": "적용 범위",
+                "desktopOnly": "데스크톱 전용",
+                "ultraHighRisk": "고위험",
+                "limitAdjustment": "임시 한도 조정",
+                "evidenceLabel": "근거"
+            },
             "settings": {
                 "title": "설정 변경",
                 "categories": {

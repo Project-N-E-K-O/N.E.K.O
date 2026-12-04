@@ -418,12 +418,27 @@
             || asked.category === 'self_setting'
             || asked.category === 'self_persona';
         var isSelfPersona = Boolean(settingChange && settingChange.isPersona) || asked.category === 'self_persona';
+        var isGovernanceApproval = asked.domain === 'messenger_governance' || Boolean(text(detail.approval_id));
+        var governanceApproval = isGovernanceApproval ? {
+            approvalId: text(detail.approval_id) || text(asked.id),
+            approvalKind: text(detail.approval_kind),
+            actionKind: text(detail.action_kind),
+            targetScope: text(detail.target_scope),
+            ultraHighRiskCategory: text(detail.ultra_high_risk_category),
+            desktopOnly: detail.desktop_only === true,
+            limitKey: text(detail.limit_key),
+            delta: typeof detail.delta === 'number' ? detail.delta : null,
+            proposedEffective: typeof detail.proposed_effective === 'number' ? detail.proposed_effective : null,
+            unit: text(detail.unit),
+            reason: text(detail.reason) || text(asked.line),
+            evidenceExcerpt: text(detail.evidence_excerpt)
+        } : null;
         var rawOptions = Array.isArray(asked.options) && asked.options.length > 0
             ? asked.options
             : (Array.isArray(asked.choices) ? asked.choices : []);
         var options = rawOptions.filter(function (option) {
             if (!WORDS[option]) return false;
-            if (isSelfSetting && SETTING_CHOICES.indexOf(option) === -1) return false;
+            if ((isSelfSetting || isGovernanceApproval) && SETTING_CHOICES.indexOf(option) === -1) return false;
             return true;
         });
         var questions = questionsOf(asked);
@@ -478,6 +493,8 @@
             settingChange: settingChange,
             isSelfSetting: isSelfSetting,
             isSelfPersona: isSelfPersona,
+            governanceApproval: governanceApproval,
+            isGovernanceApproval: isGovernanceApproval,
             options: options,
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
@@ -494,6 +511,10 @@
         var asked = question && typeof question === 'object' ? question : {};
         var s = shown || view(asked);
         if (s.planApproval || Boolean(s.planText)) return 'heavy';
+        if (s.isGovernanceApproval && s.shape === 'permission') {
+            if (s.governanceApproval && s.governanceApproval.ultraHighRiskCategory) return 'heavy';
+            return 'light';
+        }
         if (s.isSelfSetting && s.shape === 'permission') {
             if (
                 s.isSelfPersona
@@ -616,6 +637,11 @@
             || Boolean(shown && shown.isSelfSetting);
     }
 
+    function isGovernanceApprovalAsk(options, shown) {
+        var taskId = text(options && options.taskId != null ? String(options.taskId) : '');
+        return taskId.indexOf('approval:') === 0 || Boolean(shown && shown.isGovernanceApproval);
+    }
+
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
     async function whetherWaits(taskId, questionId) {
         var snapshot = await readWaiting();
@@ -714,8 +740,9 @@
     var ROW = { display: 'flex', flexWrap: 'wrap', gap: '4px' };
 
     function buildDetailRef(options, shown) {
-        // Self-settings confirmation cards belong to main_server, never to familiar CommissionDetail.vue (404).
-        if (isSelfSettingsAsk(options, shown)) return null;
+        // Self-settings and messenger governance approval cards are not familiar commissions:
+        // never route them to CommissionDetail.vue (which would 404).
+        if (isSelfSettingsAsk(options, shown) || isGovernanceApprovalAsk(options, shown)) return null;
         if (options && options.detailRef && typeof options.detailRef === 'object' && options.detailRef.page) {
             return options.detailRef;
         }
@@ -1046,6 +1073,23 @@
             }
             var settingBlock = buildSettingChangeBlock();
             if (settingBlock) box.appendChild(settingBlock);
+            if (shown.governanceApproval) {
+                var gov = shown.governanceApproval;
+                var govMeta = el('div', { display: 'flex', flexWrap: 'wrap', gap: '4px', fontSize: '11px', opacity: '0.88' });
+                govMeta.className = 'task-ask-governance-meta';
+                govMeta.dataset.askGovernance = gov.approvalId || 'true';
+                if (gov.approvalId) govMeta.appendChild(el('span', { fontFamily: 'monospace' }, gov.approvalId));
+                if (gov.targetScope) govMeta.appendChild(el('span', null, tr('agent.ask.governance.scopeLabel', 'Scope') + ': ' + gov.targetScope));
+                if (gov.approvalKind === 'limit_raise' && gov.limitKey && gov.delta != null) {
+                    var sign = gov.delta >= 0 ? '+' : '';
+                    var deltaText = gov.limitKey + ' ' + sign + gov.delta + (gov.unit ? ' ' + gov.unit : '');
+                    govMeta.appendChild(el('span', { fontFamily: 'monospace' }, deltaText));
+                }
+                if (gov.desktopOnly) {
+                    govMeta.appendChild(el('span', { color: 'var(--neko-popup-error, #dc2626)' }, tr('agent.ask.governance.desktopOnly', 'Desktop only')));
+                }
+                box.appendChild(govMeta);
+            }
             var quickRow = el('div', ROW);
             if (shown.shape === 'permission') {
                 shown.options.forEach(function (option) {
@@ -1356,7 +1400,9 @@
             ? tr(text(question.title_key), text(title))
             : (shown.isSelfSetting
                 ? tr('agent.ask.settings.title', text(title) || 'Confirm setting change')
-                : text(title));
+                : (shown.isGovernanceApproval
+                    ? tr('agent.ask.governance.title', text(title) || 'Approval required')
+                    : text(title)));
         var message = {
             id: PREFIX + taskId + '-' + (shown.id || now.getTime()),
             role: 'system',

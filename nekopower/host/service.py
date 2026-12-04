@@ -69,7 +69,9 @@ from nekopower.host.channel_adapter import (
 )
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
+from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id, is_approval_task_id
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
+from nekopower.host.shared_artifacts import SharedArtifactStore
 from nekopower.host.task_agents import (
     TaskAgentManager,
     LessonSink,
@@ -341,6 +343,19 @@ class NekoPowerHost:
             project_busy=self._project_busy,
             places=self.places,
         )
+        # Read-only bridge to memory_server (injected from L6; defaults to safe no-op).
+        self.memory_bridge: MemoryBridge = memory_bridge if memory_bridge is not None else NullMemoryBridge()
+        # Composable governance engine (10 formal checks, 1A remote unlocks, unified limits & Q<id> CAS)
+        # and zero-copy content-addressed shared artifact store (F<hash16>).
+        self.governance = GovernanceEngine(
+            self.ledger,
+            self.memory_bridge,
+            conversation=self.conversation,
+        )
+        self.shared_artifacts = SharedArtifactStore(
+            self.ledger,
+            self.paths,
+        )
         # Reviews of finished commissions and the tidying of the space, in
         # the background; started by a commission ending, never at startup.
         self.space_keeper = SpaceKeeper(
@@ -355,6 +370,8 @@ class NekoPowerHost:
             forget_dsh_session=self.dsh.forget_session,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,
+            reap_governance=self.governance.cleanup_expired,
+            reap_shared_artifacts=self.shared_artifacts.reap_expired,
             is_tainted=self.task_agents.is_commission_tainted,
         )
         self.storage.attach_space_keeper(self.space_keeper)
@@ -403,8 +420,6 @@ class NekoPowerHost:
             enabled=enabled,
             on_progress=on_progress,
         )
-        # Read-only bridge to memory_server (injected from L6; defaults to safe no-op).
-        self.memory_bridge: MemoryBridge = memory_bridge if memory_bridge is not None else NullMemoryBridge()
         # 1:1 channel-bound silent dialogue sessions (Messenger task agents).
         self.channels = ChannelService(
             ledger=self.ledger,
@@ -425,6 +440,12 @@ class NekoPowerHost:
             downlink_pusher=downlink_pusher,
             prefilter_fn=channel_prefilter,
             default_lanlan_provider=default_lanlan_provider,
+            governance=self.governance,
+            shared_artifacts=self.shared_artifacts,
+        )
+        self.governance.set_hooks(
+            on_owner_notify=self.channel_adapter.deliver_governance_notice,
+            on_requester_wake=self.channel_adapter.wake_after_approval,
         )
         self.task_agents.set_dialogue_compacted_callback(self.channel_adapter.forget_seen_for_session)
         # Set when shutting down starts; the task finishes when it is done.
@@ -690,6 +711,19 @@ class NekoPowerHost:
         selected: dict[str, list[str]] | None = None,
     ) -> bool:
         self._first_use()
+        if is_approval_task_id(commission_id):
+            q_id = approval_id_from_task_id(commission_id)
+            if not q_id or (question_id is not None and question_id != q_id):
+                return False
+            try:
+                resolved = await self.governance.resolve_approval_desktop(
+                    q_id,
+                    choice or text,
+                    note=text if choice else "",
+                )
+            except ValueError:
+                return False
+            return resolved is not None
         return await self.brain.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected)
 
     async def complete_deferred(self, commission_id: str) -> bool:

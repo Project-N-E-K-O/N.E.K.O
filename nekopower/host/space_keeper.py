@@ -687,6 +687,8 @@ class SpaceKeeper:
         forget_dsh_session: Callable[[Path], bool] | None = None,
         reap_work_dirs: Callable[[float, dict[str, Any]], Any] | None = None,
         reap_worktrees: Callable[[float, dict[str, Any]], Any] | None = None,
+        reap_governance: Callable[[], Any] | None = None,
+        reap_shared_artifacts: Callable[[], Any] | None = None,
         is_tainted: Callable[[Commission], bool] | None = None,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
@@ -703,6 +705,8 @@ class SpaceKeeper:
         self._forget_dsh_session = forget_dsh_session
         self._reap_work_dirs = reap_work_dirs
         self._reap_worktrees = reap_worktrees
+        self._reap_governance = reap_governance
+        self._reap_shared_artifacts = reap_shared_artifacts
         self._is_tainted = is_tainted
         self._clock = clock
         self._mono = monotonic
@@ -1885,6 +1889,10 @@ class SpaceKeeper:
                 steps.append(("old work dirs", lambda: self._reap_work_dirs(now, state)))
             if self._reap_worktrees is not None:
                 steps.append(("old worktrees", lambda: self._reap_worktrees(now, state)))
+            if self._reap_governance is not None:
+                steps.append(("expired governance", lambda: self._reap_governance()))
+            if self._reap_shared_artifacts is not None:
+                steps.append(("expired shared artifacts", lambda: self._reap_shared_artifacts()))
             # Last: it looks over what the steps before left.
             steps.append(("entries", lambda: self._consolidate(now, state)))
             for name, step in steps:

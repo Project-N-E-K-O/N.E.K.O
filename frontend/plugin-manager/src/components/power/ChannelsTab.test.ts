@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   rejectMessengerPairing: vi.fn(),
   unbindMessengerOwner: vi.fn(),
   setMessengerShareNo: vi.fn(),
+  resolveMessengerApproval: vi.fn(),
 }))
 
 vi.mock('@/api/messenger', () => api)
@@ -278,5 +279,64 @@ describe('ChannelsTab', () => {
     saveBtn.click()
     await flush()
     expect(api.setMessengerChannelPolicy).not.toHaveBeenCalled()
+  })
+
+  it('shows disabled-channel inline hint and resolves pending Q<id> approvals', async () => {
+    api.resolveMessengerApproval.mockResolvedValue({ approval: { id: 'Qabc12345', status: 'approved' } })
+    api.getMessengerOverview.mockResolvedValue(sampleOverview({
+      channels: [
+        {
+          platform: 'qq',
+          external_chat_id: 'g_disabled',
+          chat_type: 'group',
+          lanlan_name: 'Xiao8',
+          authorized: false,
+          respond_mode: 'mention_only',
+          display_name: 'Disabled Group',
+          expand_cross_group: false,
+          updated_at: 1_800_000_000,
+        },
+      ],
+      pending_approvals: [
+        {
+          id: 'Qabc12345',
+          kind: 'limit_raise',
+          lanlan_name: 'Xiao8',
+          requester_channel_slug: 'ch_1',
+          requester_session_id: '',
+          action_kind: 'limit_raise',
+          target_scope: 'ch_1',
+          ultra_high_risk_category: '',
+          desktop_only: false,
+          payload: { limit_key: 'dialogue_external_max_requests', delta: 4 },
+          reason: 'Need extra requests for active thread',
+          evidence_ref: '',
+          evidence_excerpt: '',
+          status: 'pending',
+          decision: '',
+          decision_note: '',
+          decided_by: '',
+          decided_evidence_ref: '',
+          created_at: 1_800_000_000,
+          expires_at: 1_800_000_900,
+          decided_at: null,
+        },
+      ],
+    }))
+    const root = await mountTab()
+    const platInput = root.querySelector('[data-testid="policy-platform-input"]') as HTMLInputElement
+    const chatInput = root.querySelector('[data-testid="policy-chat-input"]') as HTMLInputElement
+    platInput.value = 'qq'
+    platInput.dispatchEvent(new Event('input', { bubbles: true }))
+    chatInput.value = 'g_disabled'
+    chatInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(root.querySelector('[data-testid="policy-disabled-hint"]')).toBeTruthy()
+
+    const approveBtn = root.querySelector('[data-testid="approval-approve-Qabc12345"]') as HTMLButtonElement
+    expect(approveBtn).toBeTruthy()
+    approveBtn.click()
+    await flush()
+    expect(api.resolveMessengerApproval).toHaveBeenCalledWith('Qabc12345', 'once')
   })
 })

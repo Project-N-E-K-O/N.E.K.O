@@ -95,6 +95,94 @@ export interface MessengerOutboxCounts {
   expired: number
 }
 
+export interface MessengerRemoteUnlockItem {
+  category: string
+  unlocked: boolean
+  unlocked_at: number | null
+  expires_at: number | null
+  unlocked_by: string
+  reason: string
+}
+
+export interface MessengerApprovalRequest {
+  id: string
+  kind: string
+  lanlan_name: string
+  requester_channel_slug: string
+  requester_session_id: string
+  action_kind: string
+  target_scope: string
+  ultra_high_risk_category: string
+  desktop_only: boolean
+  payload: Record<string, unknown>
+  reason: string
+  evidence_ref: string
+  evidence_excerpt: string
+  status: 'pending' | 'approved' | 'denied' | 'expired' | (string & {})
+  decision: string
+  decision_note: string
+  decided_by: string
+  decided_evidence_ref: string
+  created_at: number
+  expires_at: number
+  decided_at: number | null
+}
+
+export interface MessengerGovernancePolicy {
+  id: string
+  scope_kind: string
+  scope_value: string
+  action_pattern: string
+  mode: string
+  evidence_ref: string
+  evidence_excerpt: string
+  created_by: string
+  created_at: number
+  updated_at: number
+  expires_at: number | null
+  enabled: boolean
+}
+
+export interface MessengerBudgetRule {
+  id: string
+  scope_kind: string
+  scope_value: string
+  actor_key: string
+  dimension: string
+  period: string
+  limit_value: number
+  evidence_ref: string
+  evidence_excerpt: string
+  created_by: string
+  created_at: number
+  updated_at: number
+  enabled: boolean
+}
+
+export interface MessengerAuditEntry {
+  id: number
+  ts: number
+  actor_channel_slug: string
+  actor_trust_tier: string
+  action_kind: string
+  target_scope: string
+  evidence_ref: string
+  evidence_excerpt: string
+  decision: string
+  ok: boolean
+  reason: string
+  detail: Record<string, unknown>
+}
+
+export interface MessengerGovernanceOverview {
+  policies: MessengerGovernancePolicy[]
+  budgets: MessengerBudgetRule[]
+  remote_unlocks: MessengerRemoteUnlockItem[]
+  limits: Record<string, unknown>
+  approvals: MessengerApprovalRequest[]
+  audit: MessengerAuditEntry[]
+}
+
 export interface MessengerOverview {
   owner: MessengerOwnerIdentity
   plugin_bindings: MessengerPluginBinding[]
@@ -103,6 +191,7 @@ export interface MessengerOverview {
   pairing_codes: MessengerPairingCode[]
   share_no: MessengerShareNoEntry[]
   outbox: MessengerOutboxCounts
+  pending_approvals?: MessengerApprovalRequest[]
 }
 
 export const getMessengerOverview = () =>
@@ -152,3 +241,47 @@ export const unbindMessengerOwner = (accountId: string) =>
 
 export const setMessengerShareNo = (payload: { entity_key: string; blocked: boolean; platform?: string; reason?: string }) =>
   send<{ entry: MessengerShareNoEntry }>('post', '/console/messenger/share-no', payload)
+
+export const getMessengerGovernance = () =>
+  get<MessengerGovernanceOverview>('/console/messenger/governance')
+
+export const getMessengerRemoteUnlocks = () =>
+  get<{ unlocks: MessengerRemoteUnlockItem[] }>('/console/messenger/remote-unlocks')
+
+export const setMessengerRemoteUnlock = (payload: {
+  category: string
+  enabled: boolean
+  duration_hours?: number
+  reason?: string
+}) =>
+  send<{ entry: MessengerRemoteUnlockItem; unlocks: MessengerRemoteUnlockItem[] }>(
+    'post',
+    '/console/messenger/remote-unlocks',
+    payload,
+  )
+
+export const revokeMessengerRemoteUnlock = (category: string) =>
+  send<{ entry: MessengerRemoteUnlockItem; unlocks: MessengerRemoteUnlockItem[] }>(
+    'delete',
+    `/console/messenger/remote-unlocks/${encodeURIComponent(category)}`,
+  )
+
+export const revokeAllMessengerRemoteUnlocks = () =>
+  send<{ revoked: number; unlocks: MessengerRemoteUnlockItem[] }>(
+    'post',
+    '/console/messenger/remote-unlocks/revoke-all',
+    {},
+  )
+
+export const listMessengerApprovals = (status?: string) =>
+  get<{ approvals: MessengerApprovalRequest[] }>(
+    '/console/messenger/approvals',
+    status ? { status } : undefined,
+  )
+
+export const resolveMessengerApproval = (approvalId: string, choice: 'once' | 'deny', note?: string) =>
+  send<{ approval: MessengerApprovalRequest }>(
+    'post',
+    `/console/messenger/approvals/${encodeURIComponent(approvalId)}/resolve`,
+    { choice, ...(note ? { note } : {}) },
+  )

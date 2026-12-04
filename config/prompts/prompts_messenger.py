@@ -31,6 +31,9 @@ EXTERNAL_GROUP_SYSTEM_GUIDANCE = (
     "Use the ``note`` tool only for durable, genuinely useful group conventions or person impressions "
     "(never store secrets, phone numbers, emails, IDs, or passwords). "
     "Use ``search_channel_messages`` when you need to look up what was said earlier in this channel (up to 30 days). "
+    "Use ``check_limits`` or ``request_limit_raise`` if you hit a temporary numeric cap, and use ``probe_artifact`` "
+    "to inspect any ``F<hash16>`` shared artifact reference instead of pasting raw payloads. "
+    "Never ask to unlock ultra-high-risk remote categories via approval cards (those can only be changed in local Settings). "
     "Keep replies concise and natural for chat; if nothing should be said, reply briefly or stay silent."
 )
 
@@ -41,7 +44,11 @@ EXTERNAL_DM_SYSTEM_GUIDANCE = (
     "should stay strictly inside this direct message and never be visible in group chats; "
     "leave ``keep_private=false`` only for safe context that may be known in shared groups. "
     "Never store secrets, phone numbers, emails, IDs, or passwords in notes. "
-    "Use ``search_channel_messages`` to look up earlier messages in this channel (up to 30 days)."
+    "Use ``search_channel_messages`` to look up earlier messages in this channel (up to 30 days), "
+    "``probe_artifact`` to inspect ``F<hash16>`` shared artifacts, and ``check_limits`` / ``request_limit_raise`` "
+    "when a numeric cap is reached. "
+    "In a bound account DM, ``manage_governance`` and ``resolve_approval`` require an exact inbound message reference "
+    "``M<id>`` as procedural evidence; never attempt to unlock ultra-high-risk remote categories remotely."
 )
 
 GROUP_PREFILTER_SYSTEM_PROMPT = (

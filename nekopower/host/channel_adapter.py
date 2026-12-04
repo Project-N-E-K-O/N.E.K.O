@@ -258,6 +258,155 @@ _SEARCH_CHANNEL_MESSAGES_TOOL_DEF: dict[str, Any] = {
     },
 }
 
+_CHECK_LIMITS_TOOL_DEF: dict[str, Any] = {
+    "name": "check_limits",
+    "description": (
+        "Inspect active numeric limits and temporary bonuses for this channel or globally."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "scope": {
+                "type": "string",
+                "enum": ["channel", "global"],
+                "description": "Whether to inspect limits for this channel (default) or global scope.",
+            },
+        },
+    },
+}
+
+_REQUEST_LIMIT_RAISE_TOOL_DEF: dict[str, Any] = {
+    "name": "request_limit_raise",
+    "description": (
+        "Create a single-use approval card (``Q<id>``) requesting a temporary numeric limit bonus "
+        "for a registered limit key. Hard safety boundaries and remote unlocks cannot be requested."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "limit_key": {
+                "type": "string",
+                "description": "Registered numeric limit key (e.g. 'dialogue_external_max_requests', 'channel_daily_tokens').",
+            },
+            "delta": {
+                "type": "number",
+                "description": "Temporary bonus delta to add (positive to raise, negative to tighten).",
+            },
+            "duration_hours": {
+                "type": "number",
+                "description": "Optional duration in hours (omit to expire at end of current UTC day).",
+            },
+            "reason": {
+                "type": "string",
+                "description": "Short explanation of why the adjustment is needed.",
+            },
+        },
+        "required": ["limit_key", "delta", "reason"],
+    },
+}
+
+_PROBE_ARTIFACT_TOOL_DEF: dict[str, Any] = {
+    "name": "probe_artifact",
+    "description": (
+        "Inspect metadata and a bounded preview slice of a zero-copy shared artifact (``F<hash16>``) "
+        "accessible to this channel."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "artifact_id": {
+                "type": "string",
+                "description": "Shared artifact identifier in ``F<hash16>`` format.",
+            },
+            "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Optional byte offset for text slice reading (default 0).",
+            },
+            "max_bytes": {
+                "type": "integer",
+                "minimum": 64,
+                "maximum": 32768,
+                "description": "Optional byte cap for the returned slice.",
+            },
+        },
+        "required": ["artifact_id"],
+    },
+}
+
+_MANAGE_GOVERNANCE_TOOL_DEF: dict[str, Any] = {
+    "name": "manage_governance",
+    "description": (
+        "Bound owner DM only: inspect or manage composable governance policies (``R<id>``) and "
+        "budget rules (``B<id>``). Every mutating action requires a concrete inbound message reference "
+        "``evidence_ref`` (``M<id>``). Ultra-high-risk remote unlocks cannot be modified here."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "list_policies",
+                    "list_budgets",
+                    "list_audit",
+                    "upsert_policy",
+                    "delete_policy",
+                    "upsert_budget",
+                    "delete_budget",
+                ],
+                "description": "Governance operation to perform.",
+            },
+            "evidence_ref": {
+                "type": "string",
+                "description": "Inbound message reference like 'M42' (required for mutating actions).",
+            },
+            "policy_id": {"type": "string"},
+            "rule_id": {"type": "string"},
+            "scope_kind": {"type": "string", "enum": ["channel", "platform", "chat_type", "all"]},
+            "scope_value": {"type": "string"},
+            "action_pattern": {"type": "string"},
+            "mode": {"type": "string", "enum": ["allow", "allow_and_notify", "require_approval", "deny"]},
+            "actor_key": {"type": "string"},
+            "dimension": {"type": "string", "enum": ["money", "duration", "tokens", "count"]},
+            "period": {"type": "string", "enum": ["daily", "weekly"]},
+            "limit_value": {"type": "number"},
+        },
+        "required": ["action"],
+    },
+}
+
+_RESOLVE_APPROVAL_TOOL_DEF: dict[str, Any] = {
+    "name": "resolve_approval",
+    "description": (
+        "Bound owner DM only: approve or deny a pending ``Q<id>`` approval card using a concrete "
+        "inbound message reference ``evidence_ref`` (``M<id>``) as formal procedural evidence."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "approval_id": {
+                "type": "string",
+                "description": "Pending approval identifier such as 'Q1a2b3c4d'.",
+            },
+            "evidence_ref": {
+                "type": "string",
+                "description": "Inbound owner DM message reference such as 'M42'.",
+            },
+            "decision": {
+                "type": "string",
+                "enum": ["approve", "deny"],
+                "description": "Whether to approve or deny the pending request.",
+            },
+            "note": {
+                "type": "string",
+                "description": "Optional short note recorded in the approval audit trail.",
+            },
+        },
+        "required": ["approval_id", "evidence_ref", "decision"],
+    },
+}
+
 
 DownlinkPusher = Callable[[str, dict[str, Any]], Awaitable[bool | None]]
 PrefilterFn = Callable[[str, Sequence[dict[str, Any]]], Awaitable[bool]]
@@ -464,6 +613,8 @@ class ExternalChannelAdapter:
         pending_retry_delay: float = 15.0,
         clock: Callable[[], float] = time.time,
         default_lanlan_provider: DefaultLanlanProvider | None = None,
+        governance: Any = None,
+        shared_artifacts: Any = None,
     ) -> None:
         self._ledger = ledger
         self._paths = paths
@@ -479,6 +630,9 @@ class ExternalChannelAdapter:
         self._pending_retry_delay = max(0.0, float(pending_retry_delay))
         self._clock = clock
         self._default_lanlan_provider = default_lanlan_provider
+        self._governance = governance
+        self._shared_artifacts = shared_artifacts
+        self._last_trust_unavailable_warn_at: float = 0.0
         self._rate_windows: dict[str, deque[float]] = defaultdict(deque)
         self._pairing_fail_windows: dict[str, deque[float]] = defaultdict(deque)
         self._pending_batches: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -2247,10 +2401,204 @@ class ExternalChannelAdapter:
                 lines.append(f"- [M{row['id']}] {who}: {snippet}")
             return truncate_to_tokens("\n".join(lines), settings.MESSENGER_SEARCH_MAX_TOKENS)
 
-        return {
+        tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] = {
             "note": (_NOTE_TOOL_DEF, _note),
             "search_channel_messages": (_SEARCH_CHANNEL_MESSAGES_TOOL_DEF, _search_channel_messages),
         }
+
+        if self._governance is not None:
+            governance = self._governance
+
+            async def _check_limits(args: dict[str, Any]) -> str:
+                scope_arg = str(args.get("scope") or "channel").strip().lower()
+                scope_key = "global" if scope_arg == "global" else channel_slug
+                snapshot = await governance.get_limit_snapshot(scope_key=scope_key)
+                return json.dumps(snapshot, ensure_ascii=False)
+
+            async def _request_limit_raise(args: dict[str, Any]) -> str:
+                limit_key = str(args.get("limit_key") or "").strip()
+                raw_delta = args.get("delta")
+                if isinstance(raw_delta, bool) or not isinstance(raw_delta, (int, float)):
+                    return "Limit raise rejected: delta must be a finite number."
+                raw_hours = args.get("duration_hours")
+                duration_hours: float | None = None
+                if raw_hours is not None:
+                    if isinstance(raw_hours, bool) or not isinstance(raw_hours, (int, float)):
+                        return "Limit raise rejected: duration_hours must be a positive number."
+                    duration_hours = float(raw_hours)
+                reason = str(args.get("reason") or "").strip()
+                if not reason:
+                    return "Limit raise rejected: reason must not be empty."
+                try:
+                    approval = await governance.request_limit_raise(
+                        limit_key=limit_key,
+                        delta=float(raw_delta),
+                        scope_key=channel_slug,
+                        duration_hours=duration_hours,
+                        reason=reason,
+                        lanlan_name=lanlan_name,
+                        requester_channel_slug=channel_slug,
+                    )
+                except ValueError as exc:
+                    return f"Limit raise rejected: {exc}"
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "approval_id": approval["id"],
+                        "status": approval["status"],
+                        "limit_key": limit_key,
+                        "delta": float(raw_delta),
+                        "expires_at": approval["expires_at"],
+                    },
+                    ensure_ascii=False,
+                )
+
+            tools["check_limits"] = (_CHECK_LIMITS_TOOL_DEF, _check_limits)
+            tools["request_limit_raise"] = (_REQUEST_LIMIT_RAISE_TOOL_DEF, _request_limit_raise)
+
+            if chat_type == "dm" and trust_tier == "T1":
+                async def _manage_governance(args: dict[str, Any]) -> str:
+                    live_tier = await self._resolve_live_trust_tier(
+                        platform=platform, chat_type=chat_type, sender_ids=team_check_senders
+                    )
+                    if live_tier != "T1":
+                        return "Governance action rejected: bound owner DM verification failed."
+                    action = str(args.get("action") or "").strip().lower()
+                    if action == "remote_unlock":
+                        await governance.record_audit(
+                            actor_channel_slug=channel_slug,
+                            actor_trust_tier="T1",
+                            action_kind="remote_unlock",
+                            target_scope=str(args.get("category") or ""),
+                            decision="deny",
+                            ok=False,
+                            reason="remote_unlock_settings_only",
+                        )
+                        return (
+                            "Rejected: remote unlock of ultra-high-risk categories can only be "
+                            "toggled in local Settings."
+                        )
+                    if action == "list_policies":
+                        return json.dumps({"policies": await governance.list_policies()}, ensure_ascii=False)
+                    if action == "list_budgets":
+                        return json.dumps({"budgets": await governance.list_budget_rules()}, ensure_ascii=False)
+                    if action == "list_audit":
+                        return json.dumps({"audit": await governance.list_audit(limit=20)}, ensure_ascii=False)
+                    if action not in ("upsert_policy", "delete_policy", "upsert_budget", "delete_budget"):
+                        return f"Governance action rejected: unsupported action '{action}'."
+
+                    evidence_ref = str(args.get("evidence_ref") or "").strip()
+                    require_non_negated = action in ("upsert_policy", "upsert_budget")
+                    target_scope = str(
+                        args.get("policy_id")
+                        or args.get("rule_id")
+                        or args.get("scope_value")
+                        or args.get("scope_kind")
+                        or "all"
+                    )
+                    ev = await governance.verify_evidence(
+                        evidence_ref=evidence_ref,
+                        caller_channel_slug=channel_slug,
+                        action_kind=action,
+                        target_scope=target_scope,
+                        require_non_negated=require_non_negated,
+                        require_owner_dm=True,
+                    )
+                    if not ev.ok:
+                        return json.dumps(
+                            {"ok": False, "reason": ev.reason, "evidence_ref": ev.ref},
+                            ensure_ascii=False,
+                        )
+                    try:
+                        if action == "upsert_policy":
+                            policy_row = await governance.upsert_policy(
+                                scope_kind=str(args.get("scope_kind") or "all"),
+                                scope_value=str(args.get("scope_value") or ""),
+                                action_pattern=str(args.get("action_pattern") or "*"),
+                                mode=str(args.get("mode") or "allow_and_notify"),
+                                policy_id=str(args.get("policy_id") or ""),
+                                evidence_ref=ev.ref,
+                                evidence_excerpt=ev.excerpt,
+                                created_by=f"owner_dm:{channel_slug}",
+                            )
+                            return json.dumps({"ok": True, "policy": policy_row}, ensure_ascii=False)
+                        if action == "delete_policy":
+                            removed = await governance.delete_policy(
+                                str(args.get("policy_id") or ""),
+                                actor=f"owner_dm:{channel_slug}",
+                            )
+                            return json.dumps({"ok": True, "removed": bool(removed)}, ensure_ascii=False)
+                        if action == "upsert_budget":
+                            raw_limit = args.get("limit_value")
+                            if isinstance(raw_limit, bool) or not isinstance(raw_limit, (int, float)):
+                                return "Budget update rejected: limit_value must be a number."
+                            budget_row = await governance.upsert_budget_rule(
+                                scope_kind=str(args.get("scope_kind") or "all"),
+                                scope_value=str(args.get("scope_value") or ""),
+                                actor_key=str(args.get("actor_key") or ""),
+                                dimension=str(args.get("dimension") or "count"),
+                                period=str(args.get("period") or "daily"),
+                                limit_value=float(raw_limit),
+                                rule_id=str(args.get("rule_id") or ""),
+                                evidence_ref=ev.ref,
+                                evidence_excerpt=ev.excerpt,
+                                created_by=f"owner_dm:{channel_slug}",
+                            )
+                            return json.dumps({"ok": True, "budget": budget_row}, ensure_ascii=False)
+                        removed = await governance.delete_budget_rule(
+                            str(args.get("rule_id") or ""),
+                            actor=f"owner_dm:{channel_slug}",
+                        )
+                        return json.dumps({"ok": True, "removed": bool(removed)}, ensure_ascii=False)
+                    except ValueError as exc:
+                        return f"Governance action rejected: {exc}"
+
+                async def _resolve_approval(args: dict[str, Any]) -> str:
+                    live_tier = await self._resolve_live_trust_tier(
+                        platform=platform, chat_type=chat_type, sender_ids=team_check_senders
+                    )
+                    if live_tier != "T1":
+                        return "Approval resolution rejected: bound owner DM verification failed."
+                    res = await governance.resolve_approval_from_owner_dm(
+                        str(args.get("approval_id") or ""),
+                        evidence_ref=str(args.get("evidence_ref") or ""),
+                        channel_slug=channel_slug,
+                        decision=str(args.get("decision") or "deny"),
+                        note=str(args.get("note") or ""),
+                    )
+                    return json.dumps(res, ensure_ascii=False)
+
+                tools["manage_governance"] = (_MANAGE_GOVERNANCE_TOOL_DEF, _manage_governance)
+                tools["resolve_approval"] = (_RESOLVE_APPROVAL_TOOL_DEF, _resolve_approval)
+
+        if self._shared_artifacts is not None:
+            shared_artifacts = self._shared_artifacts
+
+            async def _probe_artifact(args: dict[str, Any]) -> str:
+                artifact_id = str(args.get("artifact_id") or "").strip()
+                raw_offset = args.get("offset", 0)
+                raw_max = args.get("max_bytes")
+                try:
+                    offset = max(0, int(raw_offset))
+                except (TypeError, ValueError):
+                    offset = 0
+                max_bytes: int | None = None
+                if raw_max is not None:
+                    try:
+                        max_bytes = int(raw_max)
+                    except (TypeError, ValueError):
+                        max_bytes = None
+                res = await shared_artifacts.probe(
+                    artifact_id,
+                    channel_slug,
+                    offset=offset,
+                    max_bytes=max_bytes,
+                )
+                return json.dumps(res, ensure_ascii=False)
+
+            tools["probe_artifact"] = (_PROBE_ARTIFACT_TOOL_DEF, _probe_artifact)
+
+        return tools
 
     async def _channel_is_currently_authorized(
         self,
@@ -2314,6 +2662,18 @@ class ExternalChannelAdapter:
                 await asyncio.sleep(delay)
         return authorized, policy_row, transient
 
+    def _warn_trust_store_unavailable(self, channel_slug: str, stage: str) -> None:
+        """Emit a rate-limited warning when a batch is deferred due to transient trust-store outage."""
+        now = self._clock()
+        if (now - self._last_trust_unavailable_warn_at) < 30.0:
+            return
+        self._last_trust_unavailable_warn_at = now
+        logger.warning(
+            "[Messenger] trust store unavailable during %s for %s; deferring batch for retry",
+            stage,
+            channel_slug,
+        )
+
     async def process_batch(
         self, batch: Sequence[dict[str, Any]], *, _retried: bool = False
     ) -> DialogueTurnResult | None:
@@ -2343,6 +2703,7 @@ class ExternalChannelAdapter:
         )
         if auth_unavailable:
             # Fail closed without running the model, while keeping dispatch_pending=1 for recovery.
+            self._warn_trust_store_unavailable(channel_slug, "pre_auth")
             return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
         if not authorized_now:
             return None
@@ -2399,6 +2760,7 @@ class ExternalChannelAdapter:
                 raise_on_unavailable=True,
             )
         except _TrustStoreUnavailableError:
+            self._warn_trust_store_unavailable(channel_slug, "policy_build")
             return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
 
         msg_lines = [
@@ -2479,6 +2841,16 @@ class ExternalChannelAdapter:
             actor_scope_global=actor_scope_global,
         )
 
+        effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
+        if self._governance is not None:
+            try:
+                effective_max_requests = max(
+                    1,
+                    int(await self._governance.effective_limit("dialogue_external_max_requests", channel_slug)),
+                )
+            except Exception:  # noqa: BLE001 - fall back to configured default on transient read error
+                effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
+
         result = await self._channels.run_dialogue_turn(
             lanlan_name=lanlan_name,
             prompt_text="",
@@ -2491,8 +2863,8 @@ class ExternalChannelAdapter:
             boundary_subjects=policy.boundary_subjects,
             expand_cross_group=policy.expand_cross_group,
             context_tier=CONTEXT_TIER_PRIVATE,
-            max_requests=settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS,
-            max_requests_ceiling=settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS,
+            max_requests=effective_max_requests,
+            max_requests_ceiling=effective_max_requests,
             extra_tools=extra_tools,
         )
         if not result.ok:
@@ -2536,6 +2908,7 @@ class ExternalChannelAdapter:
                 )
             )
             if auth_unavailable_after:
+                self._warn_trust_store_unavailable(channel_slug, "post_auth")
                 return DialogueTurnResult(
                     ok=False,
                     fallback=False,
@@ -3114,6 +3487,151 @@ class ExternalChannelAdapter:
         return await self._ledger.run(work)
 
     # ------------------------------------------------------------------
+    # Programmatic governance notices & requester wake hooks (0 LLM calls)
+    # ------------------------------------------------------------------
+
+    async def deliver_governance_notice(self, event: dict[str, Any]) -> int:
+        """Copy approval requests, close receipts, or ``allow_and_notify`` alerts to all active bound owner DMs."""
+        if self._closed or not isinstance(event, dict):
+            return 0
+        kind = str(event.get("kind") or "").strip().lower()
+        owner = await self._memory_bridge.get_owner_identity()
+        accounts = owner.get("accounts") if isinstance(owner, dict) else None
+        if not isinstance(accounts, list) or not accounts:
+            return 0
+        bindings = {
+            b["platform"]: b["plugin_id"]
+            for b in await self.list_plugin_platform_bindings()
+            if b.get("enabled")
+        }
+        if not bindings:
+            return 0
+
+        approval = event.get("approval") if isinstance(event.get("approval"), dict) else {}
+        q_id = str(approval.get("id") or "")
+        force_notify = bool(event.get("force_notify", False))
+        decided_slug = str(event.get("decided_channel_slug") or "")
+
+        if kind == "approval_requested":
+            if not q_id:
+                return 0
+            desktop_only = bool(approval.get("desktop_only", False))
+            action_kind = str(approval.get("action_kind") or approval.get("kind") or "")
+            scope_text = str(approval.get("target_scope") or "global")
+            reason_text = str(approval.get("reason") or "")
+            cat = str(approval.get("ultra_high_risk_category") or "")
+            cat_part = f" | High-risk category: {cat}" if cat else ""
+            if desktop_only:
+                notice_text = (
+                    f"[Approval {q_id} | Desktop Only] Action: {action_kind} | Scope: {scope_text}"
+                    f"{cat_part} | Reason: {reason_text}. Please confirm in the local desktop window."
+                )
+            else:
+                notice_text = (
+                    f"[Approval {q_id}] Action: {action_kind} | Scope: {scope_text}"
+                    f"{cat_part} | Reason: {reason_text}. Reply with {q_id} to approve or deny."
+                )
+            sem_prefix = f"gov:req:{q_id}"
+        elif kind == "approval_resolved":
+            if not q_id:
+                return 0
+            decision = str(approval.get("status") or approval.get("decision") or "resolved")
+            decided_by = str(approval.get("decided_by") or "desktop_ui")
+            cat = str(approval.get("ultra_high_risk_category") or "")
+            cat_part = f" ({cat})" if cat else ""
+            notice_text = f"[Approval {q_id} Closed] Decision: {decision}{cat_part} by {decided_by}."
+            sem_prefix = f"gov:res:{q_id}:{decision}"
+        elif kind == "allow_and_notify":
+            action_kind = str(event.get("action_kind") or "")
+            scope_text = str(event.get("channel_slug") or "")
+            policy_id = str(event.get("policy_id") or "")
+            reason_text = str(event.get("reason") or "")
+            notice_text = (
+                f"[Auto-Allow Notice] Action: {action_kind} | Scope: {scope_text}"
+                f"{f' | Policy: {policy_id}' if policy_id else ''}"
+                f"{f' | {reason_text}' if reason_text else ''}"
+            )
+            sem_prefix = f"gov:notify:{int(self._clock() * 1000)}:{secrets.token_hex(4)}"
+        else:
+            return 0
+
+        def _lookup_dm_target(conn: sqlite3.Connection, platform: str, actor: str) -> tuple[str, str, str]:
+            row = conn.execute(
+                "SELECT external_chat_id, channel_slug, lanlan_name FROM channel_messages "
+                "WHERE platform = ? AND chat_type = 'dm' AND direction = 'in' AND sender_id = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (platform, actor),
+            ).fetchone()
+            if row is not None:
+                return str(row["external_chat_id"]), str(row["channel_slug"]), str(row["lanlan_name"] or "")
+            prow = conn.execute(
+                "SELECT external_chat_id, lanlan_name FROM channel_policies "
+                "WHERE platform = ? AND chat_type = 'dm' AND external_chat_id = ? AND authorized = 1",
+                (platform, actor),
+            ).fetchone()
+            if prow is not None:
+                lan = str(prow["lanlan_name"] or "")
+                return str(prow["external_chat_id"]), _channel_storage_key(lan, f"ext_{platform}_dm", actor), lan
+            return actor, "", ""
+
+        delivered = 0
+        for acc in accounts:
+            if not isinstance(acc, dict):
+                continue
+            account_id = _canonical_account_id(acc.get("account_id"))
+            if ":" not in account_id:
+                continue
+            plat, actor = account_id.split(":", 1)
+            plugin_id = bindings.get(plat)
+            if not plugin_id or not actor:
+                continue
+            target_chat_id, target_slug, target_lanlan = await self._ledger.run(
+                lambda conn, p=plat, a=actor: _lookup_dm_target(conn, p, a)
+            )
+            if not target_lanlan:
+                target_lanlan = str(approval.get("lanlan_name") or "")
+            if not target_slug:
+                target_slug = _channel_storage_key(target_lanlan, f"ext_{plat}_dm", target_chat_id)
+            if kind == "approval_resolved" and not force_notify and decided_slug and decided_slug == target_slug:
+                continue
+            enq = await self.enqueue_outbound(
+                channel_slug=target_slug,
+                plugin_id=plugin_id,
+                platform=plat,
+                external_chat_id=target_chat_id,
+                chat_type="dm",
+                peer_sender_id=actor,
+                text=notice_text,
+                semantic_key=f"{sem_prefix}:{plat}:{target_chat_id}",
+                expected_lanlan_name=target_lanlan,
+            )
+            if enq.get("queued"):
+                delivered += 1
+        return delivered
+
+    async def wake_after_approval(self, approval: dict[str, Any]) -> None:
+        """Record an audit-friendly wake note when a pending approval is resolved for an active session."""
+        if self._closed or not isinstance(approval, dict):
+            return
+        session_id = str(approval.get("requester_session_id") or "").strip()
+        if not session_id:
+            return
+        q_id = str(approval.get("id") or "")
+        status = str(approval.get("status") or "")
+        note_body = f"Approval {q_id} ({approval.get('action_kind', '')}) resolved: {status}."
+        try:
+            session = await self._ledger.get_session(session_id)
+            if session is not None:
+                await self._ledger.add_note(
+                    to_session_id=session_id,
+                    from_session_id=session_id,
+                    body=note_body,
+                    kind="approval_resolved",
+                )
+        except Exception as exc:  # noqa: BLE001 - best-effort wake note
+            logger.debug("[Messenger] wake_after_approval skipped (exc_type=%s)", type(exc).__name__)
+
+    # ------------------------------------------------------------------
     # Console management overview
     # ------------------------------------------------------------------
 
@@ -3138,6 +3656,9 @@ class ExternalChannelAdapter:
             return counts
 
         outbox = await self._ledger.run(outbox_stats)
+        pending_approvals: list[dict[str, Any]] = []
+        if self._governance is not None:
+            pending_approvals = await self._governance.list_approvals(status="pending", limit=25)
         return {
             "owner": owner,
             "plugin_bindings": bindings,
@@ -3146,4 +3667,5 @@ class ExternalChannelAdapter:
             "pairing_codes": pairing_codes,
             "share_no": share_no,
             "outbox": outbox,
+            "pending_approvals": pending_approvals,
         }

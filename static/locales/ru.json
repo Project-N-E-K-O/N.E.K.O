@@ -4919,6 +4919,14 @@
             "heavyPermissionHint": "Просмотрите полные данные перед решением",
             "heavyQuestionsHint": "Нужен множественный выбор — завершите в чате",
             "heavyQuestionsSummary": "Вопросов к подтверждению: {{count}}",
+            "governance": {
+                "title": "Требуется подтверждение",
+                "scopeLabel": "Область",
+                "desktopOnly": "Только на рабочем столе",
+                "ultraHighRisk": "Высокий риск",
+                "limitAdjustment": "Временное изменение лимита",
+                "evidenceLabel": "Основание"
+            },
             "settings": {
                 "title": "Изменение настройки",
                 "categories": {
