@@ -87,6 +87,11 @@ describe('parseGradient', () => {
     expect(parsed!.stops.map(stop => stop.position)).toEqual([0, 0.2, 0.5, 0.8, 1]);
   });
 
+  it('fixes up explicitly decreasing stop positions like CSS', () => {
+    const parsed = parseGradient('linear-gradient(red 0%, green 80%, blue 20%, white 100%)');
+    expect(parsed!.stops.map(stop => stop.position)).toEqual([0, 0.8, 0.8, 1]);
+  });
+
   it('rejects non-linear, empty and out-of-range stop counts', () => {
     expect(parseGradient('none')).toBeNull();
     expect(parseGradient('radial-gradient(circle, red, blue)')).toBeNull();
@@ -218,7 +223,7 @@ describe('readGlassSceneTheme', () => {
 });
 
 describe('paintThemeScene', () => {
-  function canvasStub(naturalWidth = 100, naturalHeight = 200) {
+  function canvasStub(naturalWidth = 100, naturalHeight = 200, options: { pattern?: boolean } = {}) {
     class FakeImage {
       complete = true;
       naturalWidth = naturalWidth;
@@ -235,10 +240,13 @@ describe('paintThemeScene', () => {
       closePath() {}
     });
     const drawImage = vi.fn();
+    const pattern = { setTransform: vi.fn() };
+    const createPattern = vi.fn(() => options.pattern === false ? null : pattern);
     const fills: Array<{ style: unknown; args: number[] }> = [];
     const gradient = { addColorStop: vi.fn() };
     const ctx = {
       drawImage,
+      createPattern,
       fillRect: vi.fn((...args: number[]) => fills.push({ style: ctx.fillStyle, args })),
       createLinearGradient: vi.fn(() => gradient),
       createRadialGradient: vi.fn(() => gradient),
@@ -248,7 +256,7 @@ describe('paintThemeScene', () => {
       stroke: vi.fn(),
       fill: vi.fn(),
     } as unknown as CanvasRenderingContext2D;
-    return { ctx, drawImage, fills };
+    return { ctx, drawImage, fills, createPattern, pattern };
   }
 
   it('honors contain/right image placement and image brightness', () => {
@@ -265,7 +273,7 @@ describe('paintThemeScene', () => {
   });
 
   it('honors repeat-y and top placement', () => {
-    const { ctx, drawImage } = canvasStub(100, 50);
+    const { ctx, drawImage, createPattern, pattern, fills } = canvasStub(100, 50);
     const theme = sceneTheme({
       image: '/repeat-y.png',
       imageFit: 'contain',
@@ -273,9 +281,37 @@ describe('paintThemeScene', () => {
       imageRepeat: 'repeat-y',
     });
     paintThemeScene(theme)(ctx, { width: 100, height: 200, dpr: 1, scene: 'lens' });
-    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 100, 50);
-    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 50, 100, 50);
-    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 100, 100, 50);
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(createPattern).toHaveBeenCalledWith(expect.anything(), 'repeat-y');
+    expect(pattern.setTransform).toHaveBeenCalledWith({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+    expect(fills).toContainEqual({ style: pattern, args: [0, 0, 100, 200] });
+  });
+
+  it('uses one pattern fill for extreme contain/repeat aspect ratios', () => {
+    const { ctx, drawImage, createPattern, pattern, fills } = canvasStub(1, 1_000_000);
+    const theme = sceneTheme({
+      image: '/extreme-tall-repeat.png',
+      imageFit: 'contain',
+      imageRepeat: 'repeat',
+    });
+    paintThemeScene(theme)(ctx, { width: 100, height: 100, dpr: 1, scene: 'lens' });
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(createPattern).toHaveBeenCalledOnce();
+    expect(pattern.setTransform).toHaveBeenCalledWith(expect.objectContaining({ a: 0.0001, d: 0.0001 }));
+    expect(fills).toContainEqual({ style: pattern, args: [0, 0, 100, 100] });
+  });
+
+  it('rejects extreme repeats when canvas patterns are unavailable', () => {
+    const { ctx, drawImage, fills } = canvasStub(1, 1_000_000, { pattern: false });
+    const theme = sceneTheme({
+      image: '/extreme-tall-no-pattern.png',
+      imageFit: 'contain',
+      imageRepeat: 'repeat',
+      imageBrightness: 0.5,
+    });
+    paintThemeScene(theme)(ctx, { width: 100, height: 100, dpr: 1, scene: 'lens' });
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(fills.some(fill => fill.style === 'rgba(0,0,0,0.5)')).toBe(false);
   });
 });
 
@@ -326,9 +362,10 @@ describe('theme image cache', () => {
     return FakeImage;
   }
 
-  function paintImage(src: string, onImageLoad?: () => void) {
+  function paintContext() {
     const gradient = { addColorStop: vi.fn() };
-    const fillRect = vi.fn();
+    const fills: Array<{ style: unknown; args: number[] }> = [];
+    const fillRect = vi.fn((...args: number[]) => fills.push({ style: ctx.fillStyle, args }));
     const ctx = {
       drawImage: vi.fn(),
       fillRect,
@@ -340,9 +377,65 @@ describe('theme image cache', () => {
       stroke: vi.fn(),
       fill: vi.fn(),
     } as unknown as CanvasRenderingContext2D;
-    paintThemeScene(sceneTheme({ image: src }), onImageLoad)(ctx, { width: 100, height: 100, dpr: 1, scene: 'lens' });
-    return { fillRect };
+    return { ctx, fillRect, fills };
   }
+
+  function paintImage(src: string, onImageLoad?: () => void, overrides: Partial<GlassSceneTheme> = {}) {
+    const context = paintContext();
+    paintThemeScene(sceneTheme({ image: src, ...overrides }), onImageLoad)(
+      context.ctx,
+      { width: 100, height: 100, dpr: 1, scene: 'lens' },
+    );
+    return context;
+  }
+
+  const hasBrightnessShade = (fills: Array<{ style: unknown }>) =>
+    fills.some(fill => fill.style === 'rgba(0,0,0,0.6)');
+
+  it('does not paint the brightness shade for a pending or failed image', () => {
+    const FakeImage = installImageStub();
+    const pending = paintImage('/pending-brightness.png', undefined, { imageBrightness: 0.4 });
+    expect(hasBrightnessShade(pending.fills)).toBe(false);
+    FakeImage.instances[0].emitError();
+    expect(hasBrightnessShade(pending.fills)).toBe(false);
+  });
+
+  it('paints the brightness shade after the image successfully loads', () => {
+    const FakeImage = installImageStub();
+    const { ctx, fills } = paintContext();
+    const info = { width: 100, height: 100, dpr: 1, scene: 'lens' };
+    const artwork = paintThemeScene(
+      sceneTheme({ image: '/loaded-brightness.png', imageBrightness: 0.4 }),
+      () => artwork(ctx, info),
+    );
+    artwork(ctx, info);
+    expect(hasBrightnessShade(fills)).toBe(false);
+    FakeImage.instances[0].emitLoad();
+    expect(hasBrightnessShade(fills)).toBe(true);
+  });
+
+  it('replaces the pending listener when the same artwork is repainted', () => {
+    const FakeImage = installImageStub();
+    const { ctx } = paintContext();
+    const onImageLoad = vi.fn();
+    const artwork = paintThemeScene(sceneTheme({ image: '/repaint-pending.png' }), onImageLoad);
+    const info = { width: 100, height: 100, dpr: 1, scene: 'lens' };
+    artwork(ctx, info);
+    artwork(ctx, info);
+    FakeImage.instances[0].emitLoad();
+    expect(onImageLoad).toHaveBeenCalledOnce();
+  });
+
+  it('can unsubscribe a pending image listener when the artwork is disposed', () => {
+    const FakeImage = installImageStub();
+    const { ctx } = paintContext();
+    const onImageLoad = vi.fn();
+    const artwork = paintThemeScene(sceneTheme({ image: '/dispose-pending.png' }), onImageLoad);
+    artwork(ctx, { width: 100, height: 100, dpr: 1, scene: 'lens' });
+    artwork.dispose();
+    FakeImage.instances[0].emitLoad();
+    expect(onImageLoad).not.toHaveBeenCalled();
+  });
 
   it('bounds the cache to eight LRU entries', () => {
     const FakeImage = installImageStub();

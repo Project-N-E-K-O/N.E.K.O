@@ -253,6 +253,9 @@ def build(output: Path) -> str:
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for name, path in entries():
             info = zipfile.ZipInfo(name, date_time=_FIXED_DATE)
+            # Keep the archive byte-identical across Linux, macOS and Windows.
+            # ZipInfo otherwise derives this field from the host platform.
+            info.create_system = 3
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             zf.writestr(info, path.read_bytes())

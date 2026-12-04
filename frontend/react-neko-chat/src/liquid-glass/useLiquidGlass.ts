@@ -185,6 +185,11 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
         if (!stage.contains(element)) {
           jelly.unregister(element);
           registered.delete(element);
+          // tagGlassSurfaces skips already-tagged nodes. Drop our metadata
+          // with the registration so a virtualized bubble that is inserted
+          // again is tagged and receives a fresh jelly body.
+          delete element.dataset.glass;
+          element.removeAttribute('data-neko-lg-tagged');
         }
       }
     });
@@ -248,7 +253,13 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
   // an explicit off cannot be lost when localStorage is unavailable.
   const localPreference = useRef<boolean | null>(null);
   const remotePreference = useRef<boolean | null>(null);
+  // A fallback value is enough to render while offline, but it must not make
+  // a later GET look stale. Requests capture this revision so only an actual
+  // remote update during the request invalidates their response.
+  const remoteRevision = useRef(0);
+  const selectionVersion = useRef(0);
   const optimisticPreference = useRef<boolean | null>(null);
+  const optimisticSource = useRef<'local' | 'migration' | null>(null);
   const optimisticUntil = useRef(0);
   const explicitLocalPreference = useRef<boolean | null>(null);
   useEffect(() => {
@@ -289,6 +300,7 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
     };
     const clearOptimistic = () => {
       optimisticPreference.current = null;
+      optimisticSource.current = null;
       if (optimisticTimer !== null) clearTimeout(optimisticTimer);
       optimisticTimer = null;
     };
@@ -320,22 +332,24 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
               // reports the old value. Keep the user's explicit same-partition
               // choice for this session instead of reviving the stale state.
               remotePreference.current = state.webgl_enabled;
+              remoteRevision.current += 1;
               syncMount();
             }
             return;
           } catch {
             // If confirmation is unavailable, keep the latest same-partition
             // choice for this session instead of reverting to a known-stale
-            // startup snapshot. A later remount/GET can still reconcile it.
+            // startup snapshot. A failed probe is not authoritative remote
+            // state, so leave the optimistic override pending for a later
+            // remount/GET/SSE snapshot to reconcile it.
           }
-          if (disposed || optimisticPreference.current !== requested || optimisticUntil.current !== deadline) return;
-          applyRemote(requested, true, false);
         })();
       }, Math.max(0, deadline - Date.now()));
     };
     const applyRemote = (value: boolean, authoritative = false, initial = false) => {
       if (disposed) return;
       remotePreference.current = value;
+      remoteRevision.current += 1;
       if (optimisticPreference.current === value || (authoritative && !initial)) {
         clearOptimistic();
         lastKnownLiquidGlassPreference = value;
@@ -348,8 +362,10 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
       scheduleOptimisticExpiry();
     };
     const applyLocal = (value: boolean) => {
+      selectionVersion.current += 1;
       localPreference.current = value;
       optimisticPreference.current = value;
+      optimisticSource.current = 'local';
       lastKnownLiquidGlassPreference = value;
       optimisticUntil.current = Date.now() + 5000;
       syncMount();
@@ -380,6 +396,7 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
     const themeAttrObserver = new MutationObserver(onSheetChange);
     themeAttrObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     const loadRemote = async () => {
+      const requestRevision = remoteRevision.current;
       try {
         const response = await fetch('/api/theme-packages/webgl', {
           cache: 'no-store', signal: fetchAbort.signal,
@@ -389,12 +406,19 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
         if (typeof state.webgl_enabled === 'boolean') {
           // An SSE snapshot may have arrived while this GET was in flight.
           // Never overwrite that authoritative state with an older response.
-          if (remotePreference.current !== null) return;
+          if (disposed || remoteRevision.current !== requestRevision) return;
           const local = explicitLocalPreference.current;
-          if (state.webgl_configured === false && local !== null && optimisticPreference.current === null) {
+          const resumableMigration = optimisticSource.current === 'migration'
+            && optimisticPreference.current === local;
+          if (state.webgl_configured === false && local !== null
+              && (optimisticPreference.current === null || resumableMigration)) {
             // Migrate the previous release's localStorage opt-out before the
             // backend's default-on can silently re-enable an existing user.
+            // A remount can interrupt the CSRF wait; retry that migration when
+            // no newer local selection has replaced it.
+            const migrationSelection = selectionVersion.current;
             optimisticPreference.current = local;
+            optimisticSource.current = 'migration';
             optimisticUntil.current = Date.now() + 5000;
             syncMount();
             scheduleOptimisticExpiry();
@@ -402,18 +426,23 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
               const config = await fetch('/api/config/page_config', { cache: 'no-store', signal: fetchAbort.signal });
               const token = (await config.json()).autostart_csrf_token;
               if (!config.ok || !token) throw Error('failed');
-              if (remotePreference.current !== null) return;
+              if (disposed || remoteRevision.current !== requestRevision
+                  || selectionVersion.current !== migrationSelection) return;
               const saved = await fetch('/api/theme-packages/webgl', {
                 method: 'PUT', cache: 'no-store', signal: fetchAbort.signal,
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
                 body: JSON.stringify({ webgl_enabled: local }),
               });
               if (!saved.ok) throw Error('failed');
-              if (remotePreference.current === null) applyRemote(local, true, true);
+              if (disposed || remoteRevision.current !== requestRevision
+                  || selectionVersion.current !== migrationSelection) return;
+              applyRemote(local, true, true);
             } catch {
-              if (remotePreference.current === null) {
-                applyRemote(localPreference.current ?? local);
-              }
+              if (disposed || remoteRevision.current !== requestRevision
+                  || selectionVersion.current !== migrationSelection) return;
+              // Keep the migration's local fallback rendered, but do not
+              // promote a failed CSRF/PUT request to confirmed remote state.
+              // A later effect can retry while the backend is unconfigured.
             }
           } else {
             applyRemote(state.webgl_enabled, false, true);

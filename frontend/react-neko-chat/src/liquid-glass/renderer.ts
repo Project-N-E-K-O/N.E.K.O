@@ -49,7 +49,9 @@ export interface ScenePaintInfo {
   scene: string;
 }
 
-export type Artwork = (ctx: CanvasRenderingContext2D, info: ScenePaintInfo) => void;
+export type Artwork = ((ctx: CanvasRenderingContext2D, info: ScenePaintInfo) => void) & {
+  dispose?: () => void;
+};
 
 export interface OpticMotion {
   bend: [number, number];
@@ -116,8 +118,8 @@ uniform sampler2D uScene;
 uniform vec2 uResolution;
 uniform float uOpacity;
 void main(){
-  // Premultiplied window translucency: --nts-chat-opacity thins the whole
-  // glass scene the same way the CSS tier factors its own fills.
+  // Premultiplied window translucency: --neko-chat-opacity-factor thins the
+  // whole glass scene the same way the CSS tier factors its own fills.
   vec3 c = texture(uScene, vPixel / uResolution).rgb;
   outColor = vec4(c * uOpacity, uOpacity);
 }
@@ -503,6 +505,7 @@ export class GlassRenderer {
   private targets: FramebufferTarget[] = [];
   private resizeObserver: ResizeObserver;
   private mutationObserver: MutationObserver;
+  private opacityObserver: MutationObserver;
   private intersectionObserver: IntersectionObserver;
   private abort = new AbortController();
   private gpuLease: { get active(): boolean; destroy(): void } | null = null;
@@ -537,13 +540,20 @@ export class GlassRenderer {
     );
     this.invalidate(0, true);
   };
+  private finishEntryAnimation = (event: Event) => {
+    const target = event.target;
+    if (!(target instanceof Element) || !target.closest('[data-glass]')) return;
+    // CSS has applied its final keyframe (or removed a cancelled animation).
+    // Refresh once more so the cache cannot retain the last animated box.
+    this.invalidate(0, true);
+  };
   private styleSignatures = new WeakMap<Element, string>();
   /** Jelly-only transform updates refresh those elements instead of rescanning
    * every lens in a long chat history. */
   private rectTargets = new Set<Element>();
   /** Per-frame compositing counters, useful for regression/perf tests. */
   stats: GlassRenderStats = { lenses: 0, blits: 0, blitPixels: 0, unionPixels: 0, drawCalls: 0 };
-  /** Window translucency from the theme (--nts-chat-opacity, default 1). */
+  /** User chat translucency from --neko-chat-opacity-factor (default 1). */
   private windowOpacity = 1;
 
   constructor(canvas: HTMLCanvasElement, stage: HTMLElement, options: GlassRendererOptions = {}) {
@@ -643,6 +653,11 @@ export class GlassRenderer {
         'data-message-status', 'data-lg-progress', 'data-lg-streaming',
       ],
     });
+    this.opacityObserver = new MutationObserver(this.refreshOpacity);
+    this.opacityObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style'],
+    });
     this.intersectionObserver = new IntersectionObserver(entries => {
       this.visible = entries[0]?.isIntersecting ?? true;
       if (this.visible) this.invalidate();
@@ -665,6 +680,10 @@ export class GlassRenderer {
     // settle; animationiteration extends the window for multi-run entrances.
     stage.addEventListener('animationstart', this.noteEntryAnimation, { capture: true, signal, passive: true });
     stage.addEventListener('animationiteration', this.noteEntryAnimation, { capture: true, signal, passive: true });
+    stage.addEventListener('animationend', this.finishEntryAnimation, { capture: true, signal, passive: true });
+    stage.addEventListener('animationcancel', this.finishEntryAnimation, { capture: true, signal, passive: true });
+    window.addEventListener('neko-ui-opacity-changed', this.refreshOpacity, { signal });
+    window.addEventListener('storage', this.refreshOpacity, { signal });
     window.addEventListener('resize', () => {
       this.resize();
       this.invalidate(300);
@@ -825,6 +844,10 @@ export class GlassRenderer {
 
   private initGL(): void {
     const gl = this.gl!;
+    // A live context survives suspend/resume when WEBGL_lose_context is not
+    // available. Drop the previous generation before allocating its replacement
+    // so repeated GPU leases cannot leak programs, buffers, VAOs or targets.
+    this.releaseGLResources();
     this.programs = {
       background: program(gl, BACKGROUND),
       copy: program(gl, COPY),
@@ -847,6 +870,21 @@ export class GlassRenderer {
     gl.disable(gl.BLEND);
     this.width = 0;
     this.height = 0;
+  }
+
+  private releaseGLResources(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    for (const bundle of Object.values(this.programs)) gl.deleteProgram(bundle.p);
+    for (const texture of Object.values(this.textures)) gl.deleteTexture(texture);
+    for (const target of this.targets) gl.deleteFramebuffer(target.framebuffer);
+    if (this.buffer) gl.deleteBuffer(this.buffer);
+    if (this.vao) gl.deleteVertexArray(this.vao);
+    this.programs = {};
+    this.buffer = null;
+    this.vao = null;
+    this.textures = {};
+    this.targets = [];
   }
 
   private makeTexture(): WebGLTexture {
@@ -941,10 +979,24 @@ export class GlassRenderer {
     if (!this.frame) this.frame = requestAnimationFrame(t => this.render(t));
   }
 
-  private readGeometry(): void {
+  private readWindowOpacity(): void {
+    const opacityRaw = parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue('--neko-chat-opacity-factor'),
+    );
+    this.windowOpacity = Number.isFinite(opacityRaw)
+      ? Math.min(Math.max(opacityRaw, 0), 2)
+      : 1;
+  }
+
+  private refreshOpacity = (): void => {
+    this.readWindowOpacity();
+    this.invalidate(0, false);
+  };
+
+  private readGeometry(forceFull = false): void {
     const stage = this.stage.getBoundingClientRect();
     const s = this.dpr;
-    const targeted = !this.fullGeometryDirty && this.rectTargets.size > 0;
+    const targeted = !forceFull && !this.fullGeometryDirty && this.rectTargets.size > 0;
     const retained = targeted ? this.geometry.filter(item => !this.rectTargets.has(item.el)) : [];
     const candidates = targeted
       ? [...this.rectTargets]
@@ -955,13 +1007,7 @@ export class GlassRenderer {
     this.emission = [...(this.settings.emission
       ?? parseEmission(getComputedStyle(this.stage).getPropertyValue('--lg-emission'))
       ?? DEFAULT_EMISSION)];
-    // Window translucency: themes emit --nts-chat-opacity on :root (the CSS
-    // tier consumes it through --neko-chat-opacity-factor); the WebGL tier
-    // applies it to the final composite instead.
-    const opacityRaw = parseFloat(getComputedStyle(this.stage).getPropertyValue('--nts-chat-opacity'));
-    this.windowOpacity = Number.isFinite(opacityRaw)
-      ? Math.min(Math.max(opacityRaw, 0), 1)
-      : 1;
+    this.readWindowOpacity();
     const matrices = new Map<Element, DOMMatrix>();
     const transformFor = (el: Element | null): DOMMatrix => {
       if (!el || el === this.stage) return new DOMMatrix();
@@ -1113,7 +1159,8 @@ export class GlassRenderer {
     const lerp = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 13);
     this.smoothPointer.x += (this.pointer.x - this.smoothPointer.x) * lerp;
     this.smoothPointer.y += (this.pointer.y - this.smoothPointer.y) * lerp;
-    if (this.rectDirty || now < this.geometryAnimationUntil) this.readGeometry();
+    const geometryAnimating = now < this.geometryAnimationUntil;
+    if (this.rectDirty || geometryAnimating) this.readGeometry(geometryAnimating);
     const gl = this.gl;
     const p = this.programs;
     this.stats = { lenses: 0, blits: 0, blitPixels: 0, unionPixels: 0, drawCalls: 0 };
@@ -1148,7 +1195,11 @@ export class GlassRenderer {
         gl.uniform1f(u.uScale, this.dpr);
         gl.uniform2f(u.uLocalSize, g.localW, g.localH);
         gl.uniformMatrix2fv(u.uInverse, false, g.inverse);
-        const optical = this.motionSource?.optics(g.el) || { bend: [0, 0], pressure: 0, energy: 0 };
+        // The CSS/jelly tier keeps a reduced 65% press under reduced motion,
+        // but the WebGL material must remain undeformed like the CSS fallback.
+        const optical = this.reducedMotion
+          ? { bend: [0, 0], pressure: 0, energy: 0 }
+          : this.motionSource?.optics(g.el) || { bend: [0, 0], pressure: 0, energy: 0 };
         gl.uniform2f(u.uBend, optical.bend[0] * this.dpr, -optical.bend[1] * this.dpr);
         gl.uniform1f(u.uPressure, optical.pressure);
         gl.uniform1f(u.uEnergy, optical.energy);
@@ -1207,7 +1258,9 @@ export class GlassRenderer {
           // Fallback completion path: the status flipped without a mutation
           // record (element rebuilt, observer raced) — still fill and flash.
           this.wasStreaming.delete(el);
-          this.completions.set(el, now);
+          // The observer may already have recorded the actual transition.
+          // Overwriting it here would restart the flash late and erase its age.
+          if (!this.completions.has(el)) this.completions.set(el, now);
         }
         const completed = this.completions.get(el);
         if (!explicitProgress && completed !== undefined) {
@@ -1291,16 +1344,14 @@ export class GlassRenderer {
     this.abort.abort();
     this.resizeObserver.disconnect();
     this.mutationObserver.disconnect();
+    this.opacityObserver.disconnect();
     this.intersectionObserver.disconnect();
     this.gpuLease?.destroy();
     this.stage.classList.remove('neko-lg-ready', 'neko-lg-fallback');
+    this.artwork?.dispose?.();
     const gl = this.gl;
     if (!gl) return;
-    Object.values(this.programs || {}).forEach(bundle => gl.deleteProgram(bundle.p));
-    Object.values(this.textures || {}).forEach(t => gl.deleteTexture(t));
-    (this.targets || []).forEach(t => gl.deleteFramebuffer(t.framebuffer));
-    gl.deleteBuffer(this.buffer);
-    gl.deleteVertexArray(this.vao);
+    this.releaseGLResources();
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }

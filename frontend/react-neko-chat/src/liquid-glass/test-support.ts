@@ -28,12 +28,22 @@ export interface MockGL {
   blits: BlitEvent[];
   scissorCalls: [number, number, number, number][];
   textureAllocations: { width: number; height: number }[];
+  resourceAllocations: ResourceCounts;
+  resourceDeletions: ResourceCounts;
   contextOptions: WebGLContextAttributes[];
   isContextLost: () => boolean;
   loseContext: ReturnType<typeof vi.fn>;
   restoreContext: ReturnType<typeof vi.fn>;
   dispatchContextLost: (canvas: HTMLCanvasElement) => void;
   dispatchContextRestored: (canvas: HTMLCanvasElement) => void;
+}
+
+export interface ResourceCounts {
+  programs: number;
+  buffers: number;
+  vertexArrays: number;
+  textures: number;
+  framebuffers: number;
 }
 
 /** Uniforms the renderer looks up per program (keys of p.uniforms.*). */
@@ -49,11 +59,20 @@ const UNIFORM_NAMES: Record<string, string[]> = {
   ],
 };
 
-export function createMockGL(frameClock: { frameIndex: number }): MockGL {
+export function createMockGL(
+  frameClock: { frameIndex: number },
+  { loseContextExtension = true }: { loseContextExtension?: boolean } = {},
+): MockGL {
   const events: Record<string, UniformEvent[]> = { background: [], copy: [], lens: [] };
   const blits: BlitEvent[] = [];
   const scissorCalls: [number, number, number, number][] = [];
   const textureAllocations: { width: number; height: number }[] = [];
+  const resourceAllocations: ResourceCounts = {
+    programs: 0, buffers: 0, vertexArrays: 0, textures: 0, framebuffers: 0,
+  };
+  const resourceDeletions: ResourceCounts = {
+    programs: 0, buffers: 0, vertexArrays: 0, textures: 0, framebuffers: 0,
+  };
   const contextOptions: WebGLContextAttributes[] = [];
   let lensDrawCount = 0;
   let currentKind = '';
@@ -95,7 +114,10 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
     getShaderParameter: () => true,
     getShaderInfoLog: () => '',
     deleteShader: () => {},
-    createProgram: () => ({ __shaders: [], __kind: '' }),
+    createProgram: () => {
+      resourceAllocations.programs++;
+      return { __shaders: [], __kind: '' };
+    },
     attachShader: (p: any, s: any) => { p.__shaders.push(s); },
     linkProgram: (p: any) => { p.__kind = detectKind(p); },
     getProgramParameter: (p: any, pname: number) =>
@@ -103,32 +125,46 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
     getProgramInfoLog: () => '',
     getActiveUniform: (p: any, i: number) => ({ name: UNIFORM_NAMES[p.__kind][i] }),
     getUniformLocation: (_p: any, name: string) => name,
-    deleteProgram: () => {},
+    deleteProgram: () => { resourceDeletions.programs++; },
     useProgram: (p: any) => { currentKind = p.__kind; },
     // buffers / VAO
-    createBuffer: () => ({}),
+    createBuffer: () => {
+      resourceAllocations.buffers++;
+      return {};
+    },
     bindBuffer: () => {}, bufferData: () => {},
-    createVertexArray: () => ({}), bindVertexArray: () => {},
-    deleteBuffer: () => {}, deleteVertexArray: () => {},
+    createVertexArray: () => {
+      resourceAllocations.vertexArrays++;
+      return {};
+    }, bindVertexArray: () => {},
+    deleteBuffer: () => { resourceDeletions.buffers++; },
+    deleteVertexArray: () => { resourceDeletions.vertexArrays++; },
     // textures
-    createTexture: () => ({}), bindTexture: () => {}, texParameteri: () => {},
+    createTexture: () => {
+      resourceAllocations.textures++;
+      return {};
+    }, bindTexture: () => {}, texParameteri: () => {},
     texImage2D: (_target: number, _level: number, _internal: number, ...args: unknown[]) => {
       if (args.length === 6) textureAllocations.push({ width: args[0] as number, height: args[1] as number });
-    }, pixelStorei: () => {}, deleteTexture: () => {},
+    }, pixelStorei: () => {}, deleteTexture: () => { resourceDeletions.textures++; },
     // framebuffers
-    createFramebuffer: () => ({}), bindFramebuffer: () => {}, framebufferTexture2D: () => {},
+    createFramebuffer: () => {
+      resourceAllocations.framebuffers++;
+      return {};
+    }, bindFramebuffer: () => {}, framebufferTexture2D: () => {},
     checkFramebufferStatus: () => 36053,
     blitFramebuffer: (
       sx: number, sy: number, sr: number, st: number,
       dx: number, dy: number, dr: number, dt: number,
     ) => { blits.push({ frame: frameClock.frameIndex, src: [sx, sy, sr, st], dst: [dx, dy, dr, dt] }); },
-    deleteFramebuffer: () => {},
+    deleteFramebuffer: () => { resourceDeletions.framebuffers++; },
     // state
     disable: () => {}, enable: () => {}, scissor: (x: number, y: number, w: number, h: number) => { scissorCalls.push([x, y, w, h]); },
     viewport: () => {}, activeTexture: () => {},
     getAttribLocation: () => 0, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
     drawArrays: () => { if (currentKind === 'lens') lensDrawCount += 1; },
-    getExtension: (name: string) => name === 'WEBGL_lose_context' ? contextExtension : null,
+    getExtension: (name: string) =>
+      loseContextExtension && name === 'WEBGL_lose_context' ? contextExtension : null,
     isContextLost: () => contextLost,
     // uniform setters (recorded)
     uniform1i: (l: any, x: number) => record(l, x),
@@ -146,6 +182,8 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
     blits,
     scissorCalls,
     textureAllocations,
+    resourceAllocations,
+    resourceDeletions,
     contextOptions,
     isContextLost: () => contextLost,
     loseContext,

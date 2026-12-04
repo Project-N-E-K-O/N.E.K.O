@@ -108,9 +108,9 @@ function flushMutations(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 0));
 }
 
-function createHarness(): Harness {
+function createHarness({ loseContextExtension = true }: { loseContextExtension?: boolean } = {}): Harness {
   const { driver, mqState } = installEnvironment();
-  const mock = createMockGL(driver);
+  const mock = createMockGL(driver, { loseContextExtension });
   stubWebGL(mock);
   const stage = document.createElement('div');
   const canvas = document.createElement('canvas');
@@ -521,20 +521,35 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     renderer.destroy();
   });
 
-  it('window translucency: --nts-chat-opacity drives the copy pass uOpacity (premultiplied)', () => {
+  it('window translucency: --neko-chat-opacity-factor drives copy opacity and all redraw channels', async () => {
     const h = createHarness();
     glassChild(h.stage);
+    cleanups.push(() => document.documentElement.style.removeProperty('--neko-chat-opacity-factor'));
     const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
     h.driver.steps(3);
     expect(series(h, 'copy', 'uOpacity').length).toBeGreaterThanOrEqual(3);
     expect(series(h, 'copy', 'uOpacity').every(a => a[0] === 1)).toBe(true); // opaque default
-    h.stage.style.setProperty('--nts-chat-opacity', '0.6');
-    renderer.invalidate();
+
+    document.documentElement.style.setProperty('--neko-chat-opacity-factor', '0.6');
+    window.dispatchEvent(new CustomEvent('neko-ui-opacity-changed', { detail: { name: 'chat', value: 30 } }));
     h.driver.steps(3);
-    const after = series(h, 'copy', 'uOpacity').filter(a => a[0] !== 1);
-    expect(after.length).toBeGreaterThanOrEqual(2); // subsequent frames picked up the theme value
-    expect(after.every(a => a[0] === 0.6)).toBe(true);
+    expect(series(h, 'copy', 'uOpacity').slice(-3).every(a => a[0] === 0.6)).toBe(true);
+
+    // The preference range is 0..2; values above 1 must not be clamped away.
+    document.documentElement.style.setProperty('--neko-chat-opacity-factor', '1.5');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'nekoChatOpacity', newValue: '75' }));
+    expect(h.driver.pending).toBe(1);
+    h.driver.steps(2);
+    expect(series(h, 'copy', 'uOpacity').slice(-2).every(a => a[0] === 1.5)).toBe(true);
+
+    // Cross-tab/theme-manager writes update the root style without a custom
+    // event; the documentElement observer must notice and repaint on its own.
+    document.documentElement.style.setProperty('--neko-chat-opacity-factor', '0.25');
+    await flushMutations();
+    expect(h.driver.pending).toBe(1);
+    h.driver.steps(2);
+    expect(series(h, 'copy', 'uOpacity').slice(-2).every(a => a[0] === 0.25)).toBe(true);
     renderer.destroy();
   });
 
@@ -577,6 +592,52 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     // No second DOM event: the next animation frame must still re-read the
     // moving rectangle instead of reusing the first frame's cached box.
     mockRect(el, 180, 80, 200, 60);
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uBox').slice(-1)[0]?.[0]).toBe(180);
+    renderer.destroy();
+  });
+
+  it('finite entry animations force full geometry reads despite pending jelly targets', async () => {
+    const h = createHarness();
+    const moving = glassChild(h.stage);
+    const animated = glassChild(h.stage);
+    mockRect(animated, 420, 80, 200, 60);
+    animated.style.animationDuration = '1s';
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    await flushMutations(); // drain startup class mutations before the targeted update
+
+    animated.dispatchEvent(new Event('animationstart'));
+    h.driver.steps(1); // consume the animation start's initial full refresh
+    mockRect(animated, 460, 90, 200, 60);
+    moving.dataset.nekoJelly = 'press';
+    moving.style.setProperty('--jelly-matrix', 'matrix(1.02,0,0,0.98,0,0)');
+    await flushMutations();
+    expect(renderer.fullGeometryDirty).toBe(false);
+
+    const mark = h.mock.events.lens.length;
+    h.driver.steps(1);
+    const boxes = h.mock.events.lens.slice(mark).filter(event => event.name === 'uBox').map(event => event.args[0]);
+    expect(boxes).toEqual([100, 460]); // animated lens cannot be omitted by targeted mode
+    renderer.destroy();
+  });
+
+  it.each(['animationend', 'animationcancel'])('%s performs a final full geometry refresh', type => {
+    const h = createHarness();
+    const el = glassChild(h.stage);
+    el.style.animationDuration = '1s';
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    el.dispatchEvent(new Event('animationstart'));
+    h.driver.steps(1);
+
+    mockRect(el, 180, 80, 200, 60);
+    el.dispatchEvent(new Event(type));
+    expect(renderer.rectDirty).toBe(true);
     h.driver.steps(1);
     expect(series(h, 'lens', 'uBox').slice(-1)[0]?.[0]).toBe(180);
     renderer.destroy();
@@ -640,6 +701,35 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     expect(Math.abs(lastBend[1])).toBeLessThan(1e-6);
     // scene 'theme': everything settled → renderer idles again
     expect(h.driver.pending).toBe(0);
+    renderer.destroy();
+  });
+
+  it('reduced-motion keeps WebGL jelly optics undeformed even while the CSS spring is active', () => {
+    const h = createHarness();
+    h.mqState.matches = true;
+    const el = glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    h.driver.steps(12);
+    const jelly = new JellyPressController(renderer, { intensity: 0.7 });
+    renderer.setMotionSource(jelly);
+    jelly.register(el);
+    cleanups.push(() => jelly.destroy());
+
+    const mark = h.mock.events.lens.length;
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 160, 100) as Event);
+    h.driver.steps(8);
+    const optical = jelly.optics(el);
+    expect(Math.abs(optical.bend[0]) + Math.abs(optical.bend[1]) + Math.abs(optical.pressure)).toBeGreaterThan(0);
+    const bends = h.mock.events.lens.slice(mark).filter(event => event.name === 'uBend').map(event => event.args);
+    const pressures = h.mock.events.lens.slice(mark).filter(event => event.name === 'uPressure').map(event => event.args);
+    const energies = h.mock.events.lens.slice(mark).filter(event => event.name === 'uEnergy').map(event => event.args);
+    expect(bends.length).toBeGreaterThan(0);
+    expect(bends.every(args => args[0] === 0 && args[1] === 0)).toBe(true);
+    expect(pressures.every(args => args[0] === 0)).toBe(true);
+    expect(energies.every(args => args[0] === 0)).toBe(true);
     renderer.destroy();
   });
 });
@@ -905,6 +995,39 @@ describe('GlassRenderer regression gates', () => {
     expect(h.canvas.dataset.nekoLgState).toBe('active');
   });
 
+  it('disposes artwork-owned listeners when the renderer is destroyed', () => {
+    const h = createHarness();
+    const dispose = vi.fn();
+    const artwork = Object.assign(() => {}, { dispose });
+    const renderer = createRenderer(h.canvas, h.stage, { artwork });
+    renderer.destroy();
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases every live GL resource across suspend/resume without WEBGL_lose_context', () => {
+    const h = createHarness({ loseContextExtension: false });
+    glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+    for (let i = 0; i < 3; i++) {
+      renderer.suspendGPU();
+      expect(h.mock.isContextLost()).toBe(false);
+      renderer.resumeGPU();
+      h.driver.steps(1);
+    }
+
+    expect(h.mock.contextOptions).toHaveLength(1); // the live context is reused
+    expect(h.mock.resourceAllocations).toEqual({
+      programs: 12, buffers: 4, vertexArrays: 4, textures: 12, framebuffers: 8,
+    });
+    expect(h.mock.resourceDeletions).toEqual({
+      programs: 9, buffers: 3, vertexArrays: 3, textures: 9, framebuffers: 6,
+    });
+    renderer.destroy();
+    expect(h.mock.resourceDeletions).toEqual(h.mock.resourceAllocations);
+  });
+
   it('honors reduced-motion changes after construction without reloading', () => {
     const h = createHarness();
     glassChild(h.stage);
@@ -1076,6 +1199,27 @@ describe('GlassRenderer regression gates', () => {
     bubble.dataset.messageStatus = 'streaming';
     await flushMutations();
     expect(completions.has(bubble)).toBe(false);
+  });
+
+  it('does not overwrite an observer-recorded completion time with the wasStreaming fallback', async () => {
+    const h = createHarness();
+    const bubble = glassChild(h.stage);
+    bubble.className = 'message-bubble';
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    bubble.dataset.messageStatus = 'streaming';
+    await flushMutations();
+    h.driver.steps(1);
+
+    bubble.dataset.messageStatus = 'sent';
+    await flushMutations();
+    const completions = Reflect.get(renderer, 'completions') as WeakMap<Element, number>;
+    const observedAt = completions.get(bubble);
+    expect(observedAt).toBeTypeOf('number');
+    h.driver.step(120);
+    expect(completions.get(bubble)).toBe(observedAt);
+    renderer.destroy();
   });
 
   it('reduced-motion skips fresh-bubble pulses and completion transients', async () => {

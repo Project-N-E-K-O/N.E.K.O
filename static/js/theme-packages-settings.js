@@ -37,13 +37,15 @@
         let remoteWebglSeen = false;
         let remoteLiquidGlassPreference = null;
 
-        function storeLiquidGlass(enabled) {
+        function storeLiquidGlass(enabled, persist = true) {
             lastLiquidGlassPreference = enabled;
             liquidGlassInput.checked = enabled;
-            try {
-                localStorage.setItem(liquidGlassStorageKey, enabled ? '1' : '0');
-            } catch {
-                // Restricted hosts still keep the in-memory preference + backend state.
+            if (persist) {
+                try {
+                    localStorage.setItem(liquidGlassStorageKey, enabled ? '1' : '0');
+                } catch {
+                    // Restricted hosts still keep the in-memory preference + backend state.
+                }
             }
         }
 
@@ -52,7 +54,7 @@
             storeLiquidGlass(enabled);
         }
 
-        function applyLiquidGlassRemote(enabled) {
+        function applyLiquidGlassRemote(enabled, { persist = true } = {}) {
             // Always remember the confirmed backend value, even while an
             // optimistic local toggle is pending. Otherwise a failed write can
             // roll the UI back to null and then revive a stale enabled state.
@@ -61,7 +63,7 @@
             // for its PUT/SSE round trip; the matching event clears the override.
             if (liquidGlassOverride !== null && liquidGlassOverride !== enabled) return;
             liquidGlassOverride = null;
-            storeLiquidGlass(enabled);
+            storeLiquidGlass(enabled, persist);
         }
 
         async function flushLiquidGlassWrites() {
@@ -76,6 +78,7 @@
                             method: 'PUT', type: 'application/json',
                             body: JSON.stringify({ webgl_enabled: enabled }),
                             keepalive: true,
+                            isCurrent: () => write === liquidGlassWrite,
                         });
                         remoteLiquidGlassPreference = enabled;
                         if (write === liquidGlassWrite) liquidGlassOverride = null;
@@ -85,8 +88,11 @@
                         // selection that is already queued or confirmed.
                         if (write === liquidGlassWrite) {
                             liquidGlassOverride = null;
-                            if (remoteLiquidGlassPreference === null) await refreshLiquidGlass();
-                            else applyLiquidGlassRemote(remoteLiquidGlassPreference);
+                            if (remoteLiquidGlassPreference === null) await refreshLiquidGlass({ persist: false });
+                            else applyLiquidGlassRemote(remoteLiquidGlassPreference, { persist: false });
+                            // Roll back only this settings tab. Persisting the
+                            // old value here would emit a storage event and
+                            // erase the other tabs' still-optimistic choice.
                             updateStatus(status, 'failed');
                         }
                     }
@@ -96,7 +102,7 @@
             }
         }
 
-        async function refreshLiquidGlass() {
+        async function refreshLiquidGlass({ persist = true } = {}) {
             const write = liquidGlassWrite;
             try {
                 const state = await request('/webgl');
@@ -109,12 +115,13 @@
                         await request('/webgl', {
                             method: 'PUT', type: 'application/json', keepalive: true,
                             body: JSON.stringify({ webgl_enabled: storedLiquidGlassPreference }),
+                            isCurrent: () => write === liquidGlassWrite,
                         });
                         if (write === liquidGlassWrite && !remoteWebglSeen) {
-                            applyLiquidGlassRemote(storedLiquidGlassPreference);
+                            applyLiquidGlassRemote(storedLiquidGlassPreference, { persist });
                         }
                     } else {
-                        applyLiquidGlassRemote(state.webgl_enabled);
+                        applyLiquidGlassRemote(state.webgl_enabled, { persist });
                     }
                 }
             } catch {
@@ -156,22 +163,34 @@
         const electronHost = !!(window.electronShell
             && typeof window.electronShell.openExternal === 'function');
         if (electronHost && typeof EventSource === 'function') {
-            const source = new EventSource(api + '/changes');
-            source.addEventListener('webgl', event => {
-                try {
-                    const state = JSON.parse(event.data);
-                    if (typeof state.webgl_enabled === 'boolean') {
-                        // The unconfigured default must not preempt migration of
-                        // the previous release's explicit localStorage choice.
-                        if (state.webgl_configured === false && storedLiquidGlassPreference !== null) return;
-                        remoteWebglSeen = true;
-                        applyLiquidGlassRemote(state.webgl_enabled);
+            let source = null;
+            const connect = () => {
+                source?.close();
+                source = new EventSource(api + '/changes');
+                source.addEventListener('webgl', event => {
+                    try {
+                        const state = JSON.parse(event.data);
+                        if (typeof state.webgl_enabled === 'boolean') {
+                            // The unconfigured default must not preempt migration of
+                            // the previous release's explicit localStorage choice.
+                            if (state.webgl_configured === false && storedLiquidGlassPreference !== null) return;
+                            remoteWebglSeen = true;
+                            applyLiquidGlassRemote(state.webgl_enabled);
+                        }
+                    } catch {
+                        // Ignore malformed events; the next snapshot/change reconciles.
                     }
-                } catch {
-                    // Ignore malformed events; the next snapshot/change reconciles.
-                }
+                });
+            };
+            const disconnect = () => {
+                source?.close();
+                source = null;
+            };
+            connect();
+            window.addEventListener('pagehide', disconnect);
+            window.addEventListener('pageshow', event => {
+                if (event.persisted) connect();
             });
-            window.addEventListener('pagehide', () => source.close(), { once: true });
         }
         refreshLiquidGlass();
     }
@@ -220,6 +239,10 @@
             const config = await fetch('/api/config/page_config', { cache: 'no-store' });
             const token = (await config.json()).autostart_csrf_token;
             if (!config.ok || !token) throw Error('failed');
+            // A newer toggle may have arrived while the CSRF request was in
+            // flight. Do not send the older value after it and overwrite the
+            // newer selection on the backend.
+            if (options.isCurrent && !options.isCurrent()) throw Error('stale');
             headers['X-CSRF-Token'] = token;
             headers['Content-Type'] = options.type;
         }

@@ -70,7 +70,7 @@ store.set_active_package(digest, effects_enabled=True)
 ## 校验
 
 - `services.theme_packages.parse_package()` 解析通过：21 个资源文件、浅/深各 95 变量、0 个被忽略字段。
-- `tests/unit/test_theme_packages.py`（77 用例）与 `tests/frontend/test_theme_packages.py`（18 用例）共 95 个主题测试。
+- `tests/unit/test_theme_packages.py` 与 `tests/frontend/test_theme_packages.py` 全部通过；浏览器用例由 Playwright job 执行。
 - 无头 Chromium 计算样式核验：折射 filter、squircle 圆角（`superellipse(2)`）、五层玻璃叠加（焦散/扫掠/环境/镜面/噪点）、13s 扫掠动画、Lens 主题色 `#2875ed` 均按预期生效。
 
 ## WebGL 实折射档
@@ -108,6 +108,6 @@ Lens 风格的 WebGL2 渲染器位于 [`frontend/react-neko-chat/src/liquid-glas
 
 ## 校验（WebGL 档）
 
-- `frontend/react-neko-chat`：`tsc -b --noEmit` 零错误；`vitest run src/liquid-glass` 6 文件 97 用例（弹性物理、标记/un 标记、渐变与颜色解析、材质/图片布局映射、开关读取、动态、脏矩形与 Lens shader 公式）。
+- `frontend/react-neko-chat`：`tsc -b --noEmit` 零错误；`vitest run src/liquid-glass` 全部通过（弹性物理、标记/un 标记、渐变与颜色解析、材质/图片布局映射、开关读取、动态、脏矩形与 shader 公式）。
 - 无头 Chromium（挂载宿主页）实测：7 个 `data-glass` 几何（panel/dock/free 分级正确）、按压弹性注册、`--jelly-matrix` 写入、深浅模式切换、SSE/广播开关切换（关闭→CSS 玻璃恢复 blur(18px)；重开→重挂载）、localStorage 预选关闭→不挂载；GL 侧程序/顶点缓冲/纹理内容/绘制调用均用 `getParameter`/`readPixels` 逐项核实，`gl.getError()==0`。
 - 像素级对比：本机 Chromium/SwiftShader 连最小三角形都无法栅格化，故改用 Mesa llvmpipe EGL 独立渲染同一场景纹理与面板几何。修复前 N.E.K.O 与 Lens 在 6 个采样点的 CIE76 最大差为 7.70；恢复 Lens 原始 bevel/thickness 公式并移除自适应 tint 与额外 rim 后，6 点差值全部为 `0.0`，像素逐一一致。该对比是离屏 shader 级验证，不替代有 GPU 的浏览器整窗截图。

@@ -272,7 +272,7 @@ jobs:
     runs-on: ubuntu-latest
     # The Chromium install step is capped at 9 minutes (timeout-minutes on the
     # step); this budget covers that plus the job's normal run time.
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -282,16 +282,15 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install locked browser test dependencies
-        run: |
-          python - <<'PY'
-          import pathlib, subprocess, sys, tomllib
-          packages = tomllib.loads(pathlib.Path('uv.lock').read_text())['package']
-          names = {'pytest', 'pytest-playwright', 'playwright', 'pillow'}
-          pinned = [f"{p['name']}=={p['version']}" for p in packages if p['name'] in names]
-          assert len(pinned) == len(names), 'Browser test dependencies must be locked'
-          subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
-          PY
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install locked application and browser test dependencies
+        # test_theme_packages.py imports the real FastAPI theme router, not a
+        # stub. Use the same locked environment as the backend test gates.
+        run: uv sync --locked
 
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
@@ -304,13 +303,15 @@ jobs:
 
       - name: Run shared cat interactions on the actual page
         run: >-
-          python -m pytest -c /dev/null --confcutdir=tests/frontend
+          uv run --locked pytest -c /dev/null --confcutdir=tests/frontend
           tests/frontend/test_avatar_ui_buttons_split.py
           tests/frontend/test_cat_playground_basic_interactions.py
           tests/frontend/test_cat_playground_stationary_actions.py
           tests/frontend/test_cat_playground_small_move.py
           tests/frontend/test_cat_playground_yarn_movement.py
           tests/frontend/test_cat_playground_yarn_action.py
+          tests/frontend/test_theme_packages.py
+          tests/frontend/test_liquid_glass_webgl.py
           --browser chromium -q -o cache_dir=${{ runner.temp }}/cat-basic-pytest-cache
 
   social-hub-presence-browser:

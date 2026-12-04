@@ -161,6 +161,13 @@ export function parseGradient(value: string): { angle: number; stops: Array<{ co
     }
     start = end + 1;
   }
+  // CSS fixes up explicitly decreasing stops after omitted positions have
+  // been distributed: a stop may not precede the stop before it.
+  let previousPosition = Number.NEGATIVE_INFINITY;
+  for (const stop of parsed) {
+    if ((stop.position as number) < previousPosition) stop.position = previousPosition;
+    previousPosition = stop.position as number;
+  }
   const stops = parsed.map(stop => ({ color: stop.color, position: stop.position as number }));
   return { angle, stops };
 }
@@ -312,10 +319,23 @@ export function readGlassSceneTheme(root: Document | HTMLElement = document): Gl
   };
 }
 
-const imageCache = new Map<string, { image: HTMLImageElement; listeners: Set<() => void> }>();
-const MAX_IMAGE_CACHE_ENTRIES = 8;
+interface ImageCacheEntry {
+  image: HTMLImageElement;
+  // The cache must not keep a renderer alive while an image is pending. The
+  // artwork closure owns its callback; the cache only holds a weak reference.
+  listeners: Set<{ deref(): (() => void) | undefined }>;
+}
 
-function rememberImage(src: string, entry: { image: HTMLImageElement; listeners: Set<() => void> }): void {
+const imageCache = new Map<string, ImageCacheEntry>();
+const MAX_IMAGE_CACHE_ENTRIES = 8;
+const MAX_REPEAT_DRAW_CALLS = 4096;
+// WeakRef is available in the WebGL2 browsers this renderer targets. Keep a
+// strong-listener fallback for older embedded WebViews and test environments.
+const WeakImageListener = (globalThis as unknown as {
+  WeakRef?: new (target: object) => { deref(): (() => void) | undefined };
+}).WeakRef;
+
+function rememberImage(src: string, entry: ImageCacheEntry): void {
   // Map insertion order doubles as LRU order: a cache hit moves to the end.
   imageCache.delete(src);
   imageCache.set(src, entry);
@@ -334,22 +354,21 @@ function rememberImage(src: string, entry: { image: HTMLImageElement; listeners:
   }
 }
 
-function loadImage(src: string, onLoad: () => void): HTMLImageElement | null {
+function loadImage(src: string, onLoad?: () => void): { image: HTMLImageElement | null; unsubscribe: () => void } {
+  const noop = () => {};
   let cached = imageCache.get(src);
-  if (cached) {
-    if (cached.image.complete) {
-      if (cached.image.naturalWidth > 0) {
-        rememberImage(src, cached);
-        return cached.image;
-      }
-      // A failed image must not leave listeners attached forever or block a
-      // later theme from retrying the same URL.
-      imageCache.delete(src);
-      cached.listeners.clear();
-      cached = undefined;
-    } else {
+  if (cached?.image.complete) {
+    if (cached.image.naturalWidth > 0) {
       rememberImage(src, cached);
+      return { image: cached.image, unsubscribe: noop };
     }
+    // A failed image must not leave listeners attached forever or block a
+    // later theme from retrying the same URL.
+    imageCache.delete(src);
+    cached.listeners.clear();
+    cached = undefined;
+  } else if (cached) {
+    rememberImage(src, cached);
   }
   if (!cached) {
     const image = new Image();
@@ -358,9 +377,9 @@ function loadImage(src: string, onLoad: () => void): HTMLImageElement | null {
     const entry = cached;
     image.addEventListener('load', () => {
       if (imageCache.get(src) === entry || !imageCache.has(src)) rememberImage(src, entry);
-      const listeners = entry.listeners;
-      listeners?.forEach(listener => listener());
-      listeners?.clear();
+      const listeners = [...entry.listeners];
+      entry.listeners.clear();
+      for (const listener of listeners) listener.deref()?.();
     }, { once: true });
     image.addEventListener('error', () => {
       if (imageCache.get(src) === entry) imageCache.delete(src);
@@ -371,12 +390,22 @@ function loadImage(src: string, onLoad: () => void): HTMLImageElement | null {
     image.src = src;
     rememberImage(src, entry);
   }
-  cached.listeners.add(onLoad);
-  if (cached.image.complete && cached.image.naturalWidth > 0) {
-    cached.listeners.delete(onLoad);
-    return cached.image;
+  if (!onLoad || cached.image.complete) {
+    return {
+      image: cached.image.complete && cached.image.naturalWidth > 0 ? cached.image : null,
+      unsubscribe: noop,
+    };
   }
-  return null;
+  const listener = WeakImageListener
+    ? new WeakImageListener(onLoad)
+    : { deref: () => onLoad };
+  cached.listeners.add(listener);
+  return {
+    image: null,
+    unsubscribe: () => {
+      cached.listeners.delete(listener);
+    },
+  };
 }
 
 function rgba(color: Rgb, alpha: number): string {
@@ -389,9 +418,10 @@ function drawThemeImage(
   width: number,
   height: number,
   onImageLoad?: () => void,
-): void {
-  if (!theme.image) return;
-  const image = loadImage(theme.image, onImageLoad ?? (() => {}));
+): (() => void) | undefined {
+  if (!theme.image) return undefined;
+  const { image, unsubscribe } = loadImage(theme.image, onImageLoad);
+  let painted = false;
   if (image && image.naturalWidth > 0 && image.naturalHeight > 0) {
     const scale = theme.imageFit === 'contain'
       ? Math.min(width / image.naturalWidth, height / image.naturalHeight)
@@ -406,22 +436,47 @@ function drawThemeImage(
     const repeatY = theme.imageRepeat === 'repeat' || theme.imageRepeat === 'repeat-y';
     if (!repeatX && !repeatY) {
       ctx.drawImage(image, x, y, iw, ih);
+      painted = true;
     } else {
-      const startX = repeatX ? ((x % iw) + iw) % iw - iw : x;
-      const startY = repeatY ? ((y % ih) + ih) % ih - ih : y;
-      for (let tileX = startX; tileX < width; tileX += iw) {
-        for (let tileY = startY; tileY < height; tileY += ih) {
-          ctx.drawImage(image, tileX, tileY, iw, ih);
+      // A pattern is rasterized by the canvas in one fill. The old nested
+      // loop could issue millions of synchronous draws for a 1px-wide image
+      // with contain + repeat.
+      let pattern: CanvasPattern | null = null;
+      try {
+        pattern = ctx.createPattern(image, repeatX && repeatY ? 'repeat' : repeatX ? 'repeat-x' : 'repeat-y');
+        pattern?.setTransform({ a: scale, b: 0, c: 0, d: scale, e: x, f: y } as DOMMatrix);
+      } catch {
+        pattern = null;
+      }
+      if (pattern) {
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, width, height);
+        painted = true;
+      } else {
+        const startX = repeatX ? ((x % iw) + iw) % iw - iw : x;
+        const startY = repeatY ? ((y % ih) + ih) % ih - ih : y;
+        const tilesX = repeatX ? Math.max(0, Math.ceil((width - startX) / iw)) : 1;
+        const tilesY = repeatY ? Math.max(0, Math.ceil((height - startY) / ih)) : 1;
+        // Older WebViews may not expose pattern transforms. Reject extreme
+        // repeat layouts there instead of blocking the main thread.
+        if (tilesX * tilesY <= MAX_REPEAT_DRAW_CALLS) {
+          for (let tileX = startX; tileX < width; tileX += iw) {
+            for (let tileY = startY; tileY < height; tileY += ih) {
+              ctx.drawImage(image, tileX, tileY, iw, ih);
+            }
+          }
+          painted = true;
         }
       }
     }
   }
   // Match the CSS shade layer: it is above the image (and base fill) but
   // below the theme gradient. A missing image does not emit that CSS layer.
-  if (theme.imageBrightness < 1) {
+  if (painted && theme.imageBrightness < 1) {
     ctx.fillStyle = `rgba(0,0,0,${1 - theme.imageBrightness})`;
     ctx.fillRect(0, 0, width, height);
   }
+  return unsubscribe;
 }
 
 /** A palette of six colors from the theme's own gradient and fill. */
@@ -447,8 +502,18 @@ export function paletteFromTheme(theme: GlassSceneTheme): string[] {
  * Paint the chat background field: base fill, optional image, theme gradient
  * overlay, then the Lens-inspired ribbon/glow technique over the derived palette.
  */
-export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void): Artwork {
-  return (ctx: CanvasRenderingContext2D, { width: w, height: h, dpr }: ScenePaintInfo) => {
+export interface ThemeArtwork extends Artwork {
+  /** Cancel the pending image notification owned by this artwork. */
+  dispose(): void;
+}
+
+export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void): ThemeArtwork {
+  let unsubscribeImage: (() => void) | undefined;
+  const artwork = ((ctx: CanvasRenderingContext2D, { width: w, height: h, dpr }: ScenePaintInfo) => {
+    // setScene may repaint the same artwork repeatedly while an image loads.
+    // Only the latest paint should request the follow-up repaint.
+    unsubscribeImage?.();
+    unsubscribeImage = undefined;
     const p = paletteFromTheme(theme);
     // Base fill from the angle of the theme gradient.
     const angle = ((theme.gradient.angle - 90) * Math.PI) / 180;
@@ -464,7 +529,7 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
     ctx.fillStyle = base;
     ctx.fillRect(0, 0, w, h);
     // Optional theme background image, using chat.image_* layout fields.
-    drawThemeImage(ctx, theme, w, h, onImageLoad);
+    unsubscribeImage = drawThemeImage(ctx, theme, w, h, onImageLoad);
     // The theme gradient rides on top of the base so both windows agree on hue.
     const overlay = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
     for (const stop of theme.gradient.stops) {
@@ -524,5 +589,10 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
     glow.addColorStop(1, '#ffffff00');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, w, h);
+  }) as ThemeArtwork;
+  artwork.dispose = () => {
+    unsubscribeImage?.();
+    unsubscribeImage = undefined;
   };
+  return artwork;
 }
