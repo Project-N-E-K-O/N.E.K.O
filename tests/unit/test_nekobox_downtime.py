@@ -21,7 +21,7 @@ from tests.nekobox.schedule import (
     PlannedDowntime, PlannedSession, ScheduleError, build_downtimes, build_schedule, summarize,
 )
 from tests.nekobox.simuser.ledger import Ledger
-from tests.nekobox.simuser.simulated_user import SimUserMessage, build_turn_prompt, TurnContext
+from tests.nekobox.simuser.simulated_user import TurnContext, build_turn_prompt
 from tests.nekobox.stack import provision
 from tests.nekobox.visuals.library import Library
 from tests.unit.test_nekobox_engine import START, FakePage, FakeStack, FakeUser

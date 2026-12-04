@@ -60,11 +60,11 @@ def force_free_route(non_mainland: bool | None) -> list[str]:
         return []
     import config
     import config.application
-    import utils.config_manager
-    import utils.config_manager.core_config as core_config
+    from utils import config_manager
+    from utils.config_manager import core_config
 
     changed = []
-    for module in (config.application, config, core_config, utils.config_manager):
+    for module in (config.application, config, core_config, config_manager):
         if hasattr(module, FREE_ROUTE_OVERRIDE):
             setattr(module, FREE_ROUTE_OVERRIDE, bool(non_mainland))
             changed.append(f"{module.__name__}.{FREE_ROUTE_OVERRIDE}")

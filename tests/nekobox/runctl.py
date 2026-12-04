@@ -103,11 +103,18 @@ def clear_flag_set_before(run_dir: Path, flag: str, moment: float) -> bool:
         try:
             os.link(aside, path)
         except FileExistsError:
-            pass
+            pass  # a newer request is there already: that one stays
         except OSError:
-            if not path.exists():
-                os.replace(aside, path)  # a file system without links
-                return False
+            # A file system without links. Created exclusively, which is
+            # refused in the same way when the name is taken; and with the
+            # time it was set, which is what the next look at it goes by.
+            try:
+                times = aside.stat()
+                with open(path, "xb") as handle:
+                    handle.write(aside.read_bytes())
+                os.utime(path, (times.st_atime, times.st_mtime))
+            except FileExistsError:
+                pass  # as above
     aside.unlink(missing_ok=True)
     return stale
 

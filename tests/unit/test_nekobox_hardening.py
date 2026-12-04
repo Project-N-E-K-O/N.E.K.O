@@ -256,6 +256,29 @@ def test_clearing_an_old_stop_does_not_take_a_new_one_with_it(tmp_path, monkeypa
     assert json.loads(new.read_bytes())["note"] == "arrived in between"
     assert sorted(item.name for item in runctl.control_dir(run).iterdir()) == ["stop"]
 
+    # On a file system without links the flag goes back by being created anew, exclusively:
+    # as it was when nothing came in between, and not at all over a request that did.
+    def no_links(source, target):
+        raise OSError(1, "links are not supported here")
+
+    monkeypatch.setattr(runctl.os, "link", no_links)
+    runctl.set_flag(run, "stop", note="still wanted")
+    os.utime(new, (came_up + 5.0, came_up + 5.0))
+    assert runctl.clear_flag_set_before(run, "stop", came_up) is False
+    assert json.loads(new.read_bytes())["note"] == "still wanted"
+    # It is the flag it was, set when it was set: asked again, the answer is the same.
+    assert new.stat().st_mtime == came_up + 5.0
+    assert runctl.clear_flag_set_before(run, "stop", came_up) is False
+
+    def no_links_and_a_newer_request(source, target):
+        runctl.set_flag(run, "stop", note="newer")
+        raise OSError(1, "links are not supported here")
+
+    monkeypatch.setattr(runctl.os, "link", no_links_and_a_newer_request)
+    assert runctl.clear_flag_set_before(run, "stop", came_up) is False
+    assert json.loads(new.read_bytes())["note"] == "newer"
+    assert sorted(item.name for item in runctl.control_dir(run).iterdir()) == ["stop"]
+
 
 def test_a_window_title_is_the_library_s_only_when_it_is_that_title():
     known = {"Stardew Valley", "运营后台 - 订单概览", 'He said "hi" - Notes', "x" * 150}
