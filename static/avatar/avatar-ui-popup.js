@@ -1191,6 +1191,22 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
         yarnMassWrap.appendChild(yarnMassSlider);
         container.appendChild(yarnMassWrap);
         syncYarnMassDisplay();
+        // Another window may change the weight while this panel is open; the
+        // storage event only fires in the other windows, so re-read on it. The
+        // listener drops itself once the slider has left the document.
+        if (typeof window.addEventListener === 'function') {
+            const onYarnMassStorage = (event) => {
+                if (yarnMassSlider.isConnected === false) {
+                    window.removeEventListener('storage', onYarnMassStorage);
+                    return;
+                }
+                // Same key as the playground state layer; null means storage.clear().
+                const key = event ? event.key : null;
+                if (key !== null && key !== undefined && key !== 'neko.gravityCat.yarnMass') return;
+                syncYarnMassDisplay();
+            };
+            window.addEventListener('storage', onYarnMassStorage);
+        }
     }
 
     // 双入口同步：弹层 DOM 在页面加载时只创建一次，桌面壳聚合设置页回写状态层后

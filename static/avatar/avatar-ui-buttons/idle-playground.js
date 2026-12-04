@@ -1945,6 +1945,15 @@ function _getNekoIdleCat1PlaygroundDragPushVelocity(dragSpeedPxPerSec) {
 
 // Resolver options for passes that run while a body is being dragged; empty
 // (original resolver behaviour) when nothing is dragged.
+// Pointer event time for drag-speed sampling. DOM events expose `timeStamp`;
+// desktop-forwarded events carry a lowercase `timestamp`.
+function _getNekoIdleCat1PlaygroundPointerEventTime(event, fallback = performance.now()) {
+    const eventTime = event && Number.isFinite(event.timeStamp)
+        ? event.timeStamp
+        : Number(event && event.timestamp);
+    return Number.isFinite(eventTime) && eventTime > 0 ? eventTime : fallback;
+}
+
 function _getNekoIdleCat1PlaygroundDragResolveOptions(state) {
     const dragged = state && state.draggingBodyId && state.bodies
         ? state.bodies.get(state.draggingBodyId)
@@ -2664,6 +2673,11 @@ function _handleNekoIdleCat1PlaygroundPointerDownForBody(button, body, event) {
     const clientY = Number.isFinite(Number(event.clientY)) ? Number(event.clientY) : body.y;
     state.pointerStartX = clientX;
     state.pointerStartY = clientY;
+    // The drag speed's first sample is timed from the press, so a slow lift
+    // past the drag threshold does not read as a one-frame fling.
+    state.dragSpeedPxPerSec = 0;
+    state.dragSpeedSampledAt = _getNekoIdleCat1PlaygroundPointerEventTime(event);
+    state.dragSpeedSampledPerfAt = performance.now();
     state.pointerOffsetX = clientX - body.x;
     state.pointerOffsetY = clientY - body.y;
     body.dragging = true;
@@ -2766,6 +2780,7 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     const pointer = _resolveNekoIdleCat1PlaygroundPointerClient(state, body, event);
     const deltaX = pointer.x - state.pointerStartX;
     const deltaY = pointer.y - state.pointerStartY;
+    const firstDragSample = !state.draggingBodyId;
     const movedPastThreshold = body.id === 'cat'
         ? _isNekoIdleReturnCatDragMovement(deltaX, deltaY)
         : Math.hypot(deltaX, deltaY) > _NEKO_IDLE_CAT1_PLAYGROUND_MIN_CLICK_DRAG_PX;
@@ -2774,8 +2789,6 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         try { event.stopPropagation(); } catch (_) {}
         state.phase = 'dragging';
         state.draggingBodyId = body.id;
-        state.dragSpeedPxPerSec = 0;
-        state.dragSpeedSampledAt = NaN;
         state.pointerMoved = true;
         if (state.pointerSampleSession) state.pointerSampleSession.moved = true;
         body.dragging = true;
@@ -2814,19 +2827,29 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     const pushedCat = body.id === 'cat' ? null : (state.bodies.get('cat') || null);
     const sweepNow = performance.now();
     // Drag speed for the contact push: distance of this pointer step over the
-    // time since the previous one. Same-timestamp or first samples assume one
-    // 60Hz frame; long pauses are bounded so a slow restart reads as slow.
-    const dragSampleAt = event && Number.isFinite(event.timeStamp) && event.timeStamp > 0
-        ? event.timeStamp
-        : sweepNow;
-    const dragElapsedMs = Number.isFinite(state.dragSpeedSampledAt) && dragSampleAt > state.dragSpeedSampledAt
-        ? Math.min(100, Math.max(4, dragSampleAt - state.dragSpeedSampledAt))
+    // time since the previous sample. Same-timestamp samples assume one 60Hz
+    // frame. Later samples bound long pauses so a restart is measured on its
+    // own step; the first sample is timed from the press without that bound,
+    // because its distance covers everything moved since the press. Event
+    // times are preferred (batched desktop-forwarded events arrive together),
+    // but an event-time gap that is negative or far beyond the local clock's
+    // gap means the two samples used different clocks, so the local clock wins.
+    const dragSampleAt = _getNekoIdleCat1PlaygroundPointerEventTime(event, sweepNow);
+    const dragSinceLastPerfMs = sweepNow - state.dragSpeedSampledPerfAt;
+    let dragSinceLastSampleMs = dragSampleAt - state.dragSpeedSampledAt;
+    if (Number.isFinite(dragSinceLastPerfMs) && (!Number.isFinite(dragSinceLastSampleMs)
+        || dragSinceLastSampleMs < 0 || dragSinceLastSampleMs > dragSinceLastPerfMs + 1000)) {
+        dragSinceLastSampleMs = dragSinceLastPerfMs;
+    }
+    const dragElapsedMs = Number.isFinite(dragSinceLastSampleMs) && dragSinceLastSampleMs > 0
+        ? Math.max(4, firstDragSample ? dragSinceLastSampleMs : Math.min(100, dragSinceLastSampleMs))
         : 1000 / 60;
     const dragStepDistance = Math.hypot(clampedX - body.x, clampedY - body.y);
     state.dragSpeedPxPerSec = Number.isFinite(dragStepDistance)
         ? dragStepDistance / (dragElapsedMs / 1000)
         : 0;
     state.dragSpeedSampledAt = dragSampleAt;
+    state.dragSpeedSampledPerfAt = sweepNow;
     const sweepResolveOptions = {
         publish: false,
         preserveContacts: true,

@@ -40,7 +40,7 @@ function installYarnActivation(r) {
   for (const name of ['_getNekoIdleCat1PlaygroundScreenPoint', '_recordNekoIdleCat1PlaygroundPointerSample',
     '_getNekoIdleCat1PlaygroundPointerVelocity', '_getNekoIdleCat1PlaygroundThrowAngularVelocity',
     '_handleNekoIdleCat1PlaygroundPointerDownForBody', '_handleNekoIdleCat1PlaygroundPointerUp',
-    '_suppressNekoIdleCat1PlaygroundClick',
+    '_suppressNekoIdleCat1PlaygroundClick', '_getNekoIdleCat1PlaygroundPointerEventTime',
     '_finishNekoIdleCat1PlaygroundBubblePointer',
     '_dispatchNekoIdleCat1PlaygroundDragState', '_disposeNekoIdleCat1PlaygroundBody',
     '_removeNekoIdleCat1PlaygroundYarnBody',
@@ -2736,6 +2736,7 @@ function installPlaygroundPointerDrag(r) {
     '_handleNekoIdleCat1PlaygroundPointerDownForBody',
     '_handleNekoIdleCat1PlaygroundPointerMove', '_resolveNekoIdleCat1PlaygroundBodyCollisions',
     '_getNekoIdleCat1PlaygroundDragPushVelocity', '_getNekoIdleCat1PlaygroundDragResolveOptions',
+    '_getNekoIdleCat1PlaygroundPointerEventTime',
     '_stepNekoIdleCat1PlaygroundPhysics', '_startNekoIdleCat1PlaygroundPhysics']) {
     const start = source.indexOf(`function ${name}(`);
     assert.notEqual(start, -1, name);

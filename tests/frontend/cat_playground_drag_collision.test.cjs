@@ -729,6 +729,59 @@ test('pointer drags measure speed from event time: slow drags push softly, fast 
   assert.ok(Math.abs(fast.peak - 220 / 0.65) < 1e-9, `fast push keeps the original value (${fast.peak})`);
 });
 
+test('a slow lift past the drag threshold pushes an adjacent yarn at the still-hold floor', async () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 300 + 96 - 30); // tucked against the cat's right side
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  grab(r, r.body);
+  // Hold for 500ms, then creep 8px: the threshold-crossing sample carries the
+  // whole pre-threshold distance and must not read as a one-frame fling.
+  await r.advance(500);
+  movePointer(r, r.body.x + 48 + 8, r.body.y + 48);
+  assert.equal(r.state.draggingBodyId, 'cat');
+  assert.ok(Math.abs(r.state.dragSpeedPxPerSec - 8 / 0.5) < 1e-6,
+    `the first sample is timed from the press (${r.state.dragSpeedPxPerSec})`);
+  assert.ok(Math.abs(yarn.vx) > 0, 'the creep touched the yarn');
+  assert.ok(Math.abs(yarn.vx) <= 20 / 0.65 + 1e-9, `push stays at the floor (${yarn.vx})`);
+});
+
+test('desktop-forwarded pointer events time the drag speed from their lowercase timestamp', () => {
+  const r = runtime();
+  settleCat(r, 300);
+  grab(r, r.body);
+  const x0 = r.body.x + 48;
+  const y0 = r.body.y + 48;
+  const move = (clientX, timestamp) => r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button, {
+    type: 'pointermove', pointerId: 7, clientX, clientY: y0, timestamp, preventDefault() {},
+  });
+  move(x0 + 12, 1000);
+  const before = { x: r.body.x, y: r.body.y };
+  move(x0 + 22, 1050); // forwarded 50ms apart, delivered in one batch
+  const expected = Math.hypot(r.body.x - before.x, r.body.y - before.y) / 0.05;
+  assert.ok(expected > 0);
+  assert.ok(Math.abs(r.state.dragSpeedPxPerSec - expected) < 1e-6,
+    `speed ${r.state.dragSpeedPxPerSec} vs ${expected}`);
+});
+
+test('a press and move timed on different clocks fall back to the local clock instead of a near-zero speed', async () => {
+  const r = runtime();
+  settleCat(r, 300);
+  grab(r, r.body); // DOM-style press: no event time, so the local clock is used
+  await r.advance(16);
+  const x0 = r.body.x;
+  // Forwarded move stamped with a wall-clock time far from the local clock.
+  r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button, {
+    type: 'pointermove', pointerId: 7, clientX: r.body.x + 48 + 120, clientY: r.body.y + 48,
+    timestamp: 1.7e12, preventDefault() {},
+  });
+  const moved = Math.abs(r.body.x - x0);
+  assert.ok(moved > 100);
+  assert.ok(Math.abs(r.state.dragSpeedPxPerSec - moved / 0.016) < 1e-6,
+    `a 16ms fling must read as fast (${r.state.dragSpeedPxPerSec})`);
+});
+
 test('a still hold after a fling decays the push speed instead of reusing the fling', async () => {
   const r = runtime();
   settleCat(r, 300);

@@ -67,6 +67,17 @@ function setup({ stored = null, withHost = true } = {}) {
     nekoAutoGoodbye: undefined,
     nekoIdleCatAudio: undefined,
   };
+  const windowListeners = new Map();
+  context.addEventListener = (type, cb) => {
+    windowListeners.set(type, [...(windowListeners.get(type) || []), cb]);
+  };
+  context.removeEventListener = (type, cb) => {
+    windowListeners.set(type, (windowListeners.get(type) || []).filter((fn) => fn !== cb));
+  };
+  context.dispatchWindowEvent = (type, event = {}) => {
+    (windowListeners.get(type) || []).slice().forEach((cb) => cb({ type, ...event }));
+  };
+  context.windowListenerCount = (type) => (windowListeners.get(type) || []).length;
   context.window = context;
   class FakeManager {}
   context.Live2DManager = FakeManager;
@@ -82,7 +93,7 @@ function setup({ stored = null, withHost = true } = {}) {
   FakeManager.prototype._createSettingsToggleItem = () => makeNode('div');
   const panel = new FakeManager()._createCatSettingsSidePanel(makeNode('div'));
   const slider = find(panel, (node) => node.id === 'live2d-yarn-mass');
-  return { panel, slider, host, expandCalls: () => expandCalls };
+  return { panel, slider, host, context, expandCalls: () => expandCalls };
 }
 
 test('the yarn weight slider shows the default mass when nothing is stored', () => {
@@ -113,6 +124,23 @@ test('expanding the panel re-reads the mass written by another entry and still e
   assert.equal(slider.value, '4');
   assert.equal(slider.parentNode.children[0].children[1].textContent, '4.00');
   assert.equal(expandCalls(), 1);
+});
+
+test('an open panel follows a weight change made in another window', () => {
+  const { slider, host, context } = setup({ stored: 1 });
+  host.value = 3.5;
+  context.dispatchWindowEvent('storage', { key: 'some.other.key' });
+  assert.equal(slider.value, '1', 'unrelated keys do not refresh the slider');
+  context.dispatchWindowEvent('storage', { key: 'neko.gravityCat.yarnMass' });
+  assert.equal(slider.value, '3.5');
+  assert.equal(slider.parentNode.children[0].children[1].textContent, '3.50');
+  // Once the slider is detached the listener removes itself.
+  const listenersBefore = context.windowListenerCount('storage');
+  slider.isConnected = false;
+  host.value = 1.5;
+  context.dispatchWindowEvent('storage', { key: 'neko.gravityCat.yarnMass' });
+  assert.equal(slider.value, '3.5');
+  assert.equal(context.windowListenerCount('storage'), listenersBefore - 1);
 });
 
 test('the slider is labelled through i18n, and every locale ships the key', () => {
