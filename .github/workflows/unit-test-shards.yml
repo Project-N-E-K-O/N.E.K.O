@@ -270,8 +270,9 @@ jobs:
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
     runs-on: ubuntu-latest
-    # The Chromium install step can take up to ~8 minutes before it gives up
-    # (three time-limited apt attempts), so this budget leaves room for it.
+    # The Chromium install step gives up after at most ~8.5 minutes (its shared
+    # 480 s deadline plus one kill grace period); this budget covers that plus
+    # the job's normal run time.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -312,8 +313,9 @@ jobs:
   social-hub-presence-browser:
     name: social hub presence (Chromium actual page)
     runs-on: ubuntu-latest
-    # The Chromium install step can take up to ~8 minutes before it gives up
-    # (three time-limited apt attempts), so this budget leaves room for it.
+    # The Chromium install step gives up after at most ~8.5 minutes (its shared
+    # 480 s deadline plus one kill grace period); this budget covers that plus
+    # the job's normal run time.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -338,9 +340,10 @@ jobs:
   remote-voice-chromium:
     name: remote voice manager (Chromium actual page)
     runs-on: ubuntu-latest
-    # The Chromium install step can take up to ~8 minutes before it gives up
-    # (three time-limited apt attempts), so this budget leaves room for it.
-    timeout-minutes: 20
+    # The Chromium install step gives up after at most ~8.5 minutes (its shared
+    # 480 s deadline plus one kill grace period); this budget covers that plus
+    # the job's normal run time.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -392,8 +395,9 @@ jobs:
   voice-enrollment-browser:
     name: voice enrollment duration (Chromium actual page)
     runs-on: ubuntu-latest
-    # The Chromium install step can take up to ~8 minutes before it gives up
-    # (three time-limited apt attempts), so this budget leaves room for it.
+    # The Chromium install step gives up after at most ~8.5 minutes (its shared
+    # 480 s deadline plus one kill grace period); this budget covers that plus
+    # the job's normal run time.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

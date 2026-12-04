@@ -5,12 +5,18 @@
 #   PW              shell command that runs the Playwright CLI
 #   PW_DEB_DIR      directory holding cached .deb files (restored by the caller)
 #   PW_DEBS_CACHED  "true" when PW_DEB_DIR was restored from the cache
-#   PW_BROWSER_TIMEOUT / PW_DEPS_TIMEOUT / PW_ATTEMPTS  optional overrides
+#   PW_BROWSER_TIMEOUT / PW_DEPS_TIMEOUT / PW_ATTEMPTS / PW_TOTAL_BUDGET
+#                   optional overrides
 #
 # Every attempt runs under `timeout`, so a download that trickles instead of
 # failing ends after the limit and the next attempt gets its turn. The limits
 # are several times the normal duration measured on ubuntu-latest: about 8 s
 # for the browser and about 20 s for the system packages.
+#
+# On top of that the whole script shares one deadline (PW_TOTAL_BUDGET, 8
+# minutes): every attempt, repair and cached install is cut to the time that
+# is left, so the step ends within the budget plus one kill grace period
+# (KILL_GRACE) and callers can size their job timeout from that.
 set -uo pipefail
 
 : "${PW:?PW must name the Playwright CLI command}"
@@ -19,20 +25,49 @@ BROWSER_TIMEOUT="${PW_BROWSER_TIMEOUT:-90}"
 DEPS_TIMEOUT="${PW_DEPS_TIMEOUT:-150}"
 ATTEMPTS="${PW_ATTEMPTS:-3}"
 RETRY_PAUSE="${PW_RETRY_PAUSE:-10}"
+TOTAL_BUDGET="${PW_TOTAL_BUDGET:-480}"
+KILL_GRACE=15
+MIN_ATTEMPT=20
+DEADLINE=$((SECONDS + TOTAL_BUDGET))
+
+# capped LIMIT: print LIMIT cut to the time left before the deadline, or
+# nothing when less than MIN_ATTEMPT seconds are left.
+capped() {
+  local left=$((DEADLINE - SECONDS))
+  [ "$left" -lt "$MIN_ATTEMPT" ] && return 1
+  [ "$1" -lt "$left" ] && echo "$1" || echo "$left"
+}
+
+# repair_dpkg: a killed dpkg leaves the package database half-configured, and
+# the next apt-get refuses to run until `dpkg --configure -a` has finished.
+# The repair runs package scripts, so it gets a limit too. If it fails or runs
+# out of time we only warn: the next attempt is bounded anyway and reports
+# apt's own error if the database is still broken.
+repair_dpkg() {
+  local limit
+  limit="$(capped 60)" || return 0
+  if ! sudo timeout --kill-after="$KILL_GRACE" "$limit" dpkg --configure -a >/dev/null 2>&1; then
+    echo "::warning::dpkg --configure -a did not finish cleanly within ${limit}s"
+  fi
+}
 
 # run_bounded LABEL LIMIT AS_ROOT COMMAND
 # Runs COMMAND (a shell string) up to ATTEMPTS times, each under LIMIT seconds.
 # AS_ROOT=1 runs timeout itself as root, so it can also stop the apt/dpkg
 # processes that Playwright starts under sudo.
 run_bounded() {
-  local label="$1" limit="$2" as_root="$3" cmd="$4" attempt rc started
+  local label="$1" max="$2" as_root="$3" cmd="$4" attempt rc started limit
   for attempt in $(seq 1 "$ATTEMPTS"); do
+    if ! limit="$(capped "$max")"; then
+      echo "::error::$label: the ${TOTAL_BUDGET}s install budget is used up"
+      return 1
+    fi
     started=$SECONDS
     echo "::group::$label (attempt $attempt/$ATTEMPTS, limit ${limit}s)"
     if [ "$as_root" = 1 ]; then
-      sudo env "PATH=$PATH" timeout --kill-after=15 "$limit" bash -c "$cmd"
+      sudo env "PATH=$PATH" timeout --kill-after="$KILL_GRACE" "$limit" bash -c "$cmd"
     else
-      timeout --kill-after=15 "$limit" bash -c "$cmd"
+      timeout --kill-after="$KILL_GRACE" "$limit" bash -c "$cmd"
     fi
     rc=$?
     echo "::endgroup::"
@@ -46,9 +81,7 @@ run_bounded() {
       echo "::warning::$label failed with exit code $rc (attempt $attempt/$ATTEMPTS)"
     fi
     if [ "$attempt" -lt "$ATTEMPTS" ]; then
-      # A killed dpkg leaves the package database half-configured; the next
-      # apt-get refuses to run until this is done.
-      [ "$as_root" = 1 ] && sudo dpkg --configure -a >/dev/null 2>&1
+      [ "$as_root" = 1 ] && repair_dpkg
       sleep "$RETRY_PAUSE"
     fi
   done
@@ -64,12 +97,13 @@ run_bounded "Chromium download" "$BROWSER_TIMEOUT" 0 "$PW install chromium" || e
 #    the apt mirror at all (not even apt-get update).
 if [ "${PW_DEBS_CACHED:-}" = "true" ] && compgen -G "$PW_DEB_DIR/*.deb" >/dev/null; then
   echo "Installing $(ls "$PW_DEB_DIR"/*.deb | wc -l) cached system packages"
-  if sudo timeout --kill-after=15 120 dpkg -i "$PW_DEB_DIR"/*.deb >/dev/null; then
+  limit="$(capped 120)" || { echo "::error::the ${TOTAL_BUDGET}s install budget is used up"; exit 1; }
+  if sudo timeout --kill-after="$KILL_GRACE" "$limit" dpkg -i "$PW_DEB_DIR"/*.deb >/dev/null; then
     echo "Cached system packages installed"
     exit 0
   fi
   echo "::warning::installing the cached system packages failed; falling back to apt"
-  sudo dpkg --configure -a >/dev/null 2>&1
+  repair_dpkg
 fi
 
 # Keep what apt downloads, both so the caller can cache it and so a retry after
