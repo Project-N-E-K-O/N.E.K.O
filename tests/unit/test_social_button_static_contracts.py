@@ -1355,14 +1355,21 @@ def test_credit_drop_uses_layout_coordinates_for_visible_and_cached_social_targe
 const assert = require('node:assert/strict');
 global.window = {{ innerWidth: 1600, innerHeight: 900 }};
 let lastSocialCenter = null;
-let button = {{ getBoundingClientRect: () => ({{ left: 70, top: 50, width: 40, height: 40 }}) }};
+const buttonRect = {{ left: 70, top: 50, width: 40, height: 40 }};
+const socialButton = {{ getBoundingClientRect: () => buttonRect }};
+let button = socialButton;
 const findSocialButton = () => button;
 const estimateHiddenSocialCenter = () => null;
 {functions}
 
 assert.deepEqual(getFlyTarget(), {{ x: 90, y: 70 }});
+const toLayout = (rect) => ({{ ...rect, x: rect.x + 640, y: rect.y + 360 }});
 window.__nekoNiriPetPhysicalCrop = {{
-  toLayoutVirtualRect: (rect) => ({{ ...rect, x: rect.x + 640, y: rect.y + 360 }}),
+  toVirtualRect: toLayout,
+}};
+assert.deepEqual(getFlyTarget(), {{ x: 730, y: 430 }});
+window.__nekoNiriPetPhysicalCrop = {{
+  toLayoutVirtualRect: toLayout,
   toVirtualRect: () => {{ throw new Error('Expected the layout conversion'); }},
 }};
 assert.deepEqual(getFlyTarget(), {{ x: 730, y: 430 }});
@@ -1373,6 +1380,23 @@ delete window.__nekoNiriPetPhysicalCrop;
 assert.deepEqual(getFlyTarget(), {{ x: 730, y: 430 }});
 window.nekoCommunityEntry = {{ isHidden: () => true }};
 assert.equal(getFlyTarget(), null);
+
+button = socialButton;
+delete window.nekoCommunityEntry;
+let legacyCalls = 0;
+for (const invalidConversion of [
+  () => {{ throw new Error('Crop state unavailable'); }},
+  () => null,
+  (rect) => ({{ width: rect.width, height: rect.height }}),
+  (rect) => ({{ ...rect, x: Infinity }}),
+]) {{
+  window.__nekoNiriPetPhysicalCrop = {{
+    toLayoutVirtualRect: invalidConversion,
+    toVirtualRect: (rect) => {{ legacyCalls++; return toLayout(rect); }},
+  }};
+  assert.deepEqual(getFlyTarget(), {{ x: 90, y: 70 }});
+}}
+assert.equal(legacyCalls, 0, 'an invalid layout conversion must not use the legacy converter');
 """
     result = run_node_stdin(node, script, capture_output=True, check=False)
     assert result.returncode == 0, result.stderr

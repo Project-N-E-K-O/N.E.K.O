@@ -191,11 +191,21 @@
 
   function readLayoutRect(element) {
     var bounds = element.getBoundingClientRect();
-    var rect = { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height };
     // 裁剪会平移 body。getBoundingClientRect 读到窗口内坐标，券卡的 left/top 仍用整屏布局坐标。
-    var crop = window.__nekoNiriPetPhysicalCrop;
-    var layout = crop?.toLayoutVirtualRect?.(rect) ?? crop?.toVirtualRect?.(rect) ?? rect;
-    return { left: layout.x, top: layout.y, width: layout.width, height: layout.height };
+    try {
+      var crop = window.__nekoNiriPetPhysicalCrop;
+      var convert = typeof crop?.toLayoutVirtualRect === 'function'
+        ? crop.toLayoutVirtualRect
+        : crop?.toVirtualRect;
+      if (typeof convert === 'function') {
+        var layout = convert.call(crop, { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height });
+        if (layout && [layout.x, layout.y, layout.width, layout.height].every(Number.isFinite)
+            && layout.width >= 0 && layout.height >= 0) {
+          return { left: layout.x, top: layout.y, width: layout.width, height: layout.height };
+        }
+      }
+    } catch (_) {}
+    return bounds;
   }
 
   /** 从可见 DOM 读按钮中心；不可见时返回 null。 */
