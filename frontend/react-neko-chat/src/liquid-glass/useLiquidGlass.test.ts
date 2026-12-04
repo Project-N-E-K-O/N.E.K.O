@@ -300,6 +300,31 @@ describe('useLiquidGlass mount gating', () => {
     unmount();
   }, 10000);
 
+  it('reschedules optimistic confirmation after the surface remounts', async () => {
+    setGlassTheme(true);
+    const { stage } = setup();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ webgl_enabled: true, webgl_configured: true }),
+    });
+    const { rerender, unmount } = renderHook(
+      ({ enabled }) => useLiquidGlass({ current: stage }, enabled),
+      { initialProps: { enabled: true } },
+    );
+    await act(async () => {});
+    const initialFetches = fetchMock.mock.calls.length;
+    act(() => channels[0].emit('off'));
+    rerender({ enabled: false });
+    rerender({ enabled: true });
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5100));
+    });
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(initialFetches);
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    unmount();
+  }, 10000);
+
   it('ignores a stale initial GET after an optimistic same-partition off', async () => {
     let resolveFetch!: (value: unknown) => void;
     fetchMock.mockReturnValue(new Promise(resolve => { resolveFetch = resolve; }));

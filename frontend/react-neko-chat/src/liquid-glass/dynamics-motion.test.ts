@@ -850,13 +850,33 @@ describe('GlassRenderer regression gates', () => {
     const inverse = series(h, 'lens', 'uInverse')[0];
     expect(inverse).toHaveLength(4);
     const [a, b, c, d] = inverse;
-    // uInverse is column-major. DOMMatrix uses row vectors [[a,c],[b,d]],
-    // so these four products are (inverse * original) for the composed matrix.
+    // uInverse is column-major. CSS matrices are top-down while shader space is
+    // bottom-up, so it inverts S * original * S where S=diag(1,-1).
     const original = { a: 1.1 * 1.2 + -0.1 * 0.3, b: 0.2 * 1.2 + 0.9 * 0.3, c: 1.1 * -0.2 + -0.1 * 0.8, d: 0.2 * -0.2 + 0.9 * 0.8 };
-    expect(a * original.a + c * original.b).toBeCloseTo(1, 10);
-    expect(a * original.c + c * original.d).toBeCloseTo(0, 10);
-    expect(b * original.a + d * original.b).toBeCloseTo(0, 10);
-    expect(b * original.c + d * original.d).toBeCloseTo(1, 10);
+    expect(a * original.a - c * original.b).toBeCloseTo(1, 10);
+    expect(-a * original.c + c * original.d).toBeCloseTo(0, 10);
+    expect(b * original.a - d * original.b).toBeCloseTo(0, 10);
+    expect(-b * original.c + d * original.d).toBeCloseTo(1, 10);
+    renderer.destroy();
+  });
+
+  it('maps a CSS shear back into bottom-up shader coordinates', () => {
+    const h = createHarness();
+    const wrapper = document.createElement('div');
+    const el = glassChild(h.stage);
+    wrapper.append(el);
+    h.stage.append(wrapper);
+    wrapper.style.transform = 'matrix(1,0,0.5,1,0,0)';
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+
+    const inverse = series(h, 'lens', 'uInverse')[0];
+    expect(inverse).toEqual([1, 0, 0.5, 1]);
+    // world_gl=(10,-20) is CSS local=(0,-20) after the Y-axis flip.
+    const [a, b, c, d] = inverse;
+    expect([a * 10 + c * -20, b * 10 + d * -20]).toEqual([0, -20]);
+    renderer.destroy();
   });
 
   it('completes an immediate suspend→resume while loseContext is still queued', async () => {

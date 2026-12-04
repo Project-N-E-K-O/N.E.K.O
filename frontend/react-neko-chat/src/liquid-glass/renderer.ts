@@ -1034,7 +1034,10 @@ export class GlassRenderer {
         this.styleSignatures.set(el, geometryStyleSignature(el.style));
         const m = transformFor(el);
         const det = m.a * m.d - m.b * m.c;
-        const inverse = Math.abs(det) > 0.001 ? [m.d / det, -m.b / det, -m.c / det, m.a / det] : [1, 0, 0, 1];
+        // CSS transforms are top-down while the shader's local/world space is
+        // bottom-up. With S=diag(1,-1), local_gl = S * M^-1 * S * world_gl.
+        // In column-major mat2 order that inverse is [d, b, c, a] / det.
+        const inverse = Math.abs(det) > 0.001 ? [m.d / det, m.b / det, m.c / det, m.a / det] : [1, 0, 0, 1];
         let opacity = 1;
         for (let parent: Element | null = el; parent && parent !== this.stage; parent = parent.parentElement) {
           opacity *= Number(getComputedStyle(parent).opacity);

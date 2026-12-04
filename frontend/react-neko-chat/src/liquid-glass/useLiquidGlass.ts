@@ -455,6 +455,10 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
       }
     }
     syncMount();
+    // A full↔compact remount aborts the confirmation GET and clears its timer.
+    // Re-arm the same optimistic deadline so a local choice cannot become an
+    // unconfirmed override that silently wins forever.
+    scheduleOptimisticExpiry();
     return () => {
       disposed = true;
       fetchAbort.abort();
