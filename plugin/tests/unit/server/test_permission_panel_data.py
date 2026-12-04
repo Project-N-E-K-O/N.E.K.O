@@ -85,6 +85,7 @@ def test_every_permission_has_the_tier_of_the_requirement():
         ENV: "high",
         MEMORY: "high",
         CONVERSATIONS: "high",
+        "plugin_sdk.messenger.channel:bridge": "high",
         FS_READ: "medium",
         PUSH: "medium",
         LISTEN: "low",

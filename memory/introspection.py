@@ -303,17 +303,45 @@ async def arender_injected_memory(
     return InjectedMemory(pinned=pinned, persona=persona)
 
 
+def _filter_live_messenger_notes(facts: list[dict] | None) -> list[dict]:
+    """Return active, unabsorbed, non-archived messenger-note scoped facts.
+
+    Honors both ``source == 'messenger_note'`` and the preserved ``messenger_note: True``
+    origin marker so a note corroborated into ``user_observation`` keeps rendering until absorbed.
+    """
+    if not isinstance(facts, list) or not facts:
+        return []
+    out: list[dict] = []
+    for entry in facts:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get('source') != 'messenger_note' and entry.get('messenger_note') is not True:
+            continue
+        if entry.get('absorbed') is True:
+            continue
+        if entry.get('subject_archived_at'):
+            continue
+        if not str(entry.get('text') or '').strip():
+            continue
+        out.append(entry)
+    return out
+
+
 async def arender_scoped_injected_memory(
     persona_manager, reflection_engine, name: str, subjects,
     *, participant_groups=None, annotator: RenderAnnotator | None = None,
+    fact_store=None, preloaded_scoped_notes: list[dict] | None = None,
 ) -> str:
-    """The persona + reflection block ``/scoped_context`` injects for
-    ``subjects``.
+    """The persona + reflection (+ live messenger notes) block ``/scoped_context``
+    injects for ``subjects``.
 
     The single definition the route and the scoped review both call, the
     scoped twin of ``arender_injected_memory``: same suppression refresh, same
     reflection selection (only these subjects, never private rows), same
-    render.
+    render. When ``fact_store`` (or ``preloaded_scoped_notes``) is supplied,
+    unabsorbed ``messenger_note`` facts for ``subjects`` are rendered inside
+    the same ``SCOPED_RENDER_TOTAL_MAX_TOKENS`` gate (up to
+    ``SCOPED_NOTES_RENDER_MAX_TOKENS`` per slot) with zero LLM calls.
     """
     try:
         await reflection_engine.aupdate_suppressions(name)
@@ -325,7 +353,19 @@ async def arender_scoped_injected_memory(
     confirmed = await reflection_engine.aget_confirmed_reflections(
         name, subjects=subjects, include_legacy_private=False,
     )
-    extra = {'annotator': annotator} if annotator is not None else {}
+    scoped_notes: list[dict] | None = None
+    if preloaded_scoped_notes is not None:
+        scoped_notes = _filter_live_messenger_notes(preloaded_scoped_notes)
+    elif fact_store is not None:
+        try:
+            all_facts = await fact_store.aload_facts(name)
+            scoped_notes = _filter_live_messenger_notes(all_facts)
+        except Exception as e:  # noqa: BLE001 - degrade gracefully if fact_store unreadable
+            logger.warning(f"[scoped] 读取实时 messenger_note 失败（降级跳过）: {e}")
+            scoped_notes = []
+    extra: dict = {'annotator': annotator} if annotator is not None else {}
+    if scoped_notes:
+        extra['scoped_notes'] = scoped_notes
     return await persona_manager.arender_persona_markdown(
         name, pending, confirmed,
         subjects=subjects,

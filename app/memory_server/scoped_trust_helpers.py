@@ -38,7 +38,7 @@ class MemorySubjectRequest(BaseModel):
 class ScopedFactInput(BaseModel):
     text: str
     importance: int = Field(default=5, ge=1, le=10)
-    source: Literal["user_observation", "ai_disclosure"] = "user_observation"
+    source: Literal["user_observation", "ai_disclosure", "messenger_note"] = "user_observation"
 
 
 class ScopedFactsWriteRequest(BaseModel):
@@ -398,7 +398,13 @@ def _forget_fanout_targets(subject):
     return sorted(targets, key=lambda item: (item.key, item.scope))
 
 
-def _fold_request_subjects(wire_subjects):
+def _fold_request_subjects(
+    wire_subjects,
+    *,
+    expand_cross_group_participants: bool = False,
+    known_subjects=None,
+    cross_group_excluded_accounts=None,
+):
     """``wire subjects -> (participant groups, flattened authorization list)``.
 
     Read-side expansion is never truncated: a participant's marker set is every
@@ -412,7 +418,13 @@ def _fold_request_subjects(wire_subjects):
     from memory import trust_store
 
     domain = [subject.to_domain() for subject in wire_subjects]
-    groups = fold_participants(domain, trust_store.trust_snapshot())
+    groups = fold_participants(
+        domain,
+        trust_store.trust_snapshot(),
+        expand_cross_group_participants=expand_cross_group_participants,
+        known_subjects=known_subjects,
+        cross_group_excluded_accounts=cross_group_excluded_accounts,
+    )
     return groups, list(flatten_groups(groups))
 
 
@@ -624,6 +636,8 @@ def _trust_response_block(parsed: dict, result, outcome) -> dict:
 class ScopedContextRequest(BaseModel):
     subjects: list[MemorySubjectRequest]
     language: str | None = None
+    expand_cross_group_participants: bool = False
+    cross_group_excluded_accounts: list[str] = Field(default_factory=list)
 
 
 class ScopedMentionsRequest(BaseModel):

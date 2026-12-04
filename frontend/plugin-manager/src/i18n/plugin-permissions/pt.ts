@@ -29,6 +29,10 @@ const labels: PermissionLabels = {
     title: 'Ler variáveis de ambiente',
     description: 'Pode ler as variáveis de ambiente deste computador, que podem conter chaves de API.',
   },
+  plugin_sdk_messenger_channel_bridge: {
+    title: 'Fazer ponte com canais de mensagens externos',
+    description: 'Pode encaminhar mensagens entre plataformas de chat externas e o mensageiro.',
+  },
 }
 
 export default labels
