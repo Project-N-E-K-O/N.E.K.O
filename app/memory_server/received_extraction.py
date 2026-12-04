@@ -133,8 +133,12 @@ async def extract_owner_dm_messages(
             if sid:
                 extra["memory_source_id"] = sid
             raw_ts = prov_list[idx].get("created_at")
-            if type(raw_ts) in (int, float) and _sync_iso(raw_ts) is not None:
-                extra["memory_source_created_at"] = float(raw_ts)
+            if type(raw_ts) in (int, float) and raw_ts > 0:
+                # ``memory.long_term_sync.iso`` interprets timestamps as epoch milliseconds;
+                # normalize callers passing epoch seconds (< 1e11) to milliseconds.
+                ts_ms = int(round(float(raw_ts) * 1000.0)) if float(raw_ts) < 1e11 else int(round(float(raw_ts)))
+                if _sync_iso(ts_ms) is not None:
+                    extra["memory_source_created_at"] = ts_ms
         unread.append(HumanMessage(content=cleaned, additional_kwargs=extra))
     if not unread:
         return 0

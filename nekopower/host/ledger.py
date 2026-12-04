@@ -5779,6 +5779,7 @@ class Ledger:
         notify_when_done: bool,
         notice_after: float,
         limits: MessageLimits,
+        forbid_tainted_sender: bool = False,
     ) -> tuple[Message | None, str, float]:
         """Put a note of one session for another on record, to be handed over; ``(message, refusal, wait)``.
 
@@ -5805,9 +5806,16 @@ class Ledger:
             if from_commission is not None:
                 # As it stands now, in this transaction, and not as it stood
                 # when the call came in.
-                writer = conn.execute("SELECT status FROM commissions WHERE id = ?", (from_commission,)).fetchone()
+                writer = conn.execute(
+                    "SELECT status, origin_trust_tier FROM commissions WHERE id = ?",
+                    (from_commission,),
+                ).fetchone()
                 if writer is None or writer["status"] not in ("working", "waiting_user"):
                     return None, "over", 0.0
+                if forbid_tainted_sender and str(writer["origin_trust_tier"] or "T0") not in ("T0", "T1"):
+                    return None, "tainted", 0.0
+            if forbid_tainted_sender and self._session_is_tainted_conn(conn, from_session):
+                return None, "tainted", 0.0
             digest = body_hash(body)
             # What counts against a note is what was written in the time
             # before it. A note with a later time than now was written

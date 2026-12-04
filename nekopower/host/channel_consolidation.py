@@ -810,7 +810,7 @@ class ChannelConsolidator:
                 chunk_pairs = pending_owner_msgs[idx : idx + _OWNER_EXTRACT_BATCH_SIZE]
                 chunk_texts = [txt for _, txt, _ in chunk_pairs]
                 chunk_prov = [
-                    {"source_id": f"owner_dm:{channel_slug}:M{mid}", "created_at": ts}
+                    {"source_id": f"owner_dm:{channel_slug}:M{mid}", "created_at": int(round(ts * 1000.0))}
                     for mid, _, ts in chunk_pairs
                 ]
                 chunk_last_id = chunk_pairs[-1][0]

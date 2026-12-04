@@ -2051,9 +2051,15 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         still_pending = [w for w in await ledger.wakes_due(due_by=clock.now + 1.0) if w.message_id in note_ids]
         assert len(still_pending) == 2
 
-        # 6. extract_owner_dm_messages preserves original message provenance for trusted_message_source().
+        # 6. extract_owner_dm_messages normalizes timestamps to epoch milliseconds so
+        # fact_source_evidence() distinguishes a newer owner DM reassertion from a prior retirement!
         from app.memory_server import received_extraction
-        from memory.long_term_sync import trusted_message_source
+        from memory.long_term_sync import fact_source_evidence, iso as sync_iso, trusted_message_source
+
+        # Verify ChannelConsolidator itself forwards epoch milliseconds (>= 1e12) in message_provenance.
+        assert bridge.extract_calls
+        sent_prov = bridge.extract_calls[-1].get("message_provenance") or []
+        assert sent_prov and all(int(p["created_at"]) >= 1_000_000_000_000 for p in sent_prov)
 
         captured_hms: list = []
 
@@ -2068,15 +2074,38 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
 
             orig_queue = _lts_mod.queue_capture_after_extraction
             _lts_mod.queue_capture_after_extraction = lambda _name: None
+            msg_sec = 1_800_000_123.0  # 2027-01-15 in epoch seconds
+            expected_ms = 1_800_000_123_000
             count_ext = await received_extraction.extract_owner_dm_messages(
                 "小满",
                 ["I live in Kyoto now."],
-                message_provenance=[{"source_id": "owner_dm:dm_slug:M42", "created_at": 1_800_000_123.0}],
+                message_provenance=[{"source_id": "owner_dm:dm_slug:M42", "created_at": msg_sec}],
             )
             assert count_ext == 1 and len(captured_hms) == 1
             src_id, src_at = trusted_message_source(captured_hms[0])
             assert src_id == "owner_dm:dm_slug:M42"
-            assert src_at == 1_800_000_123.0
+            assert src_at == expected_ms
+
+            # Real retirement cutoff in 2026 (ms): newer 2027 DM reassertion MUST pass fact_source_evidence()!
+            retirements = [
+                {
+                    "id": "ret_1",
+                    "subject": "master",
+                    "text": "I live in Kyoto now.",
+                    "retired_at": 1_770_000_000_000,
+                    "source_message_ids": ["old_msg_1"],
+                    "source_created_at": 1_769_000_000_000,
+                }
+            ]
+            verdict = fact_source_evidence(
+                retirements,
+                {"text": "I live in Kyoto now.", "source_indices": [1]},
+                "master",
+                captured_hms,
+            )
+            assert isinstance(verdict, dict) and verdict.get("source_message_ids") == ["owner_dm:dm_slug:M42"]
+            assert verdict.get("source_created_at") == sync_iso(expected_ms)
+            assert str(verdict.get("source_created_at") or "").startswith("2027-01-15")
         finally:
             received_extraction.runtime.fact_store = orig_fs
             if orig_queue is not None:

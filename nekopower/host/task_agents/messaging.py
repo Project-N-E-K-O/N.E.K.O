@@ -1468,6 +1468,8 @@ class MessagingMixin:
             raise RuntimeError(refusals["over"])
         if action is not None:
             action.require()
+        if target.kind == "dialogue" and self._is_externally_tainted(caller):
+            raise RuntimeError("message_session to dialogue is forbidden for T2 or externally tainted sessions")
         message, refusal, wait = await self._ledger.message_add(
             from_session=str(caller.session_id),
             from_commission=caller.id,
@@ -1482,8 +1484,11 @@ class MessagingMixin:
                 queue_max=settings.SESSION_MESSAGE_QUEUE_MAX,
                 dedup_seconds=settings.SESSION_MESSAGE_DEDUP_SECONDS,
             ),
+            forbid_tainted_sender=(target.kind == "dialogue"),
         )
         if message is None:
+            if refusal == "tainted":
+                raise RuntimeError("message_session to dialogue is forbidden for T2 or externally tainted sessions")
             raise RuntimeError(
                 refusals[refusal].format(
                     name=target.name,
