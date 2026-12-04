@@ -329,3 +329,48 @@ def test_expand_report_ungrounded_uncertain_history_red_line_keeps_red_lines_unr
     assert run("不在任何块里")["player_authority"] == {"c0": "uncertain"}
     # Grounded in its own history block: really about already-played story.
     assert run("旧事")["player_authority"] == {"c0": "none"}
+
+
+@pytest.mark.parametrize("prior", ["", "a0"])
+def test_expand_report_cause_bound_rule_row_is_never_relocated(prior):
+    """wehos round 6: repeated completion (c…/h… cause) and the next rule (a… cause in the
+    same phase) are checked downstream beyond the pointer prefix; a mis-tagged row on
+    them fails instead of being relocated and then skipped without a trace."""
+    row = {"verdict": "violation", "rule_index": 2, "candidate_ref": "c1", "quote": "已经到了大厅", "prior_ref": prior}
+    with pytest.raises(ValueError, match="compact_contract_finding_invalid"):
+        expand_report({"verdict": "violation", "findings": [row]}, _relocation_schema(), author_count=0,
+            player_rule=1, fixed_rule=None, sources=_RELOCATION_SOURCES, fixed_refs=[], route_rule=3,
+            cause_bound_rules=(2,))
+
+
+@pytest.mark.asyncio
+async def test_single_pass_review_marks_the_cause_bound_rules(monkeypatch):
+    """The evaluator passes exactly the repeated-completion rule and the one after it."""
+    from services.theater import numeric_v2_compact_review as compact
+
+    engine, session = _frame()
+    body = _body()
+    seen = []
+    original = compact.expand_report
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("cause_bound_rules"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(compact, "expand_report", spy)
+    rules = []
+
+    def respond(messages, data, kwargs):
+        rules.append(data)
+        return _clear(kwargs)
+
+    _install(monkeypatch, respond)
+    await _review(engine, session, body, _bound(engine, session, body), [], single_pass=True)
+    assert seen and all(isinstance(value, tuple) and len(value) == 2 for value in seen)
+    first, second = seen[0]
+    assert second == first + 1
+    # The prompt lists the rules in index order: the marked pair is the repeated-completion
+    # rule and the author-plan-timing rule right after it.
+    text = {row["rule_index"]: row["text"] for row in rules[0]["author_boundaries"]}
+    assert text[first] == ev._REPEAT_COMPLETION_RULE
+    assert "暂不执行" in text[second]

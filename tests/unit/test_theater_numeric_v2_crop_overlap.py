@@ -100,3 +100,22 @@ def test_a_quote_inside_the_inner_parentheses_takes_only_the_inner_pair():
     cropped = _crop(candidate, [{"rule": RULE, "quote": "你接过箱子"}])
     assert cropped is not None
     assert cropped["scene_narration"] == "（她递来箱子后转身）门边仍亮着灯。"
+
+
+@pytest.mark.parametrize("quote", ["（你接过箱子）", "（你接过箱子", "你接过箱子）"])
+def test_a_quote_that_carries_the_inner_parentheses_takes_only_the_inner_pair(quote):
+    # A quote that includes the inner pair's own brackets is that inner action;
+    # the outer NPC action must survive.
+    candidate = {"performance": "「我等你。」",
+                 "scene_narration": "（她递来箱子（你接过箱子）后转身）门边仍亮着灯。"}
+    cropped = _crop(candidate, [{"rule": RULE, "quote": quote}])
+    assert cropped is not None
+    assert cropped["scene_narration"] == "（她递来箱子后转身）门边仍亮着灯。"
+
+
+def test_a_quote_that_is_a_whole_top_level_action_removes_just_that_action():
+    candidate = {"performance": "「我等你。」",
+                 "scene_narration": "（你推开门）门边仍亮着灯。（她点头）"}
+    cropped = _crop(candidate, [{"rule": RULE, "quote": "（你推开门）"}])
+    assert cropped is not None
+    assert cropped["scene_narration"] == "门边仍亮着灯。（她点头）"

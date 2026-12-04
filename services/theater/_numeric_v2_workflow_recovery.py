@@ -428,9 +428,10 @@ def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy)
         end = start + len(quote)
         # An action quote may omit its parentheses or cite only part of the action:
         # take the whole bracketed action (matched pair), so no "(you) ..." stub is left.
-        # The innermost matched pair around the quote is the cited action.
+        # The innermost matched pair around the quote is the cited action; a quote
+        # that is itself a whole bracketed action is that pair, not the outer one.
         enclosing = [(opener, closer) for opener, closer in _action_spans(text)
-                     if opener < start and end <= closer]
+                     if opener <= start and end <= closer + 1]
         if enclosing:
             opener, closer = min(enclosing, key=lambda span: span[1] - span[0])
             start, end = opener, closer + 1

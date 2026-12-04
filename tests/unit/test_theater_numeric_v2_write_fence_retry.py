@@ -190,14 +190,19 @@ def test_concurrent_saves_with_the_real_fence_all_land(tmp_path, monkeypatch, fa
             errors.append(exc)
 
     threads = [threading.Thread(target=save, args=(index,)) for index in range(4)]
-    for thread in threads:
-        thread.start()
-    # Every save must have been turned away by the held lock before it is released.
-    assert all_contended.wait(timeout=10)
-    assert not target.exists()
-    fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
-    holder.close()
-    for thread in threads:
-        thread.join(timeout=10)
+    try:
+        for thread in threads:
+            thread.start()
+        # Every save must have been turned away by the held lock before it is released.
+        assert all_contended.wait(timeout=10)
+        assert not target.exists()
+    finally:
+        # Also when an assertion above fails: let go of the lock and wait for the save
+        # threads, so none keeps retrying in the background into later tests.
+        fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+        holder.close()
+        for thread in threads:
+            if thread.ident is not None:  # started
+                thread.join(timeout=10)
     assert errors == []
     assert sorted(target.read_text(encoding="utf-8").split()) == ["0", "1", "2", "3"]
