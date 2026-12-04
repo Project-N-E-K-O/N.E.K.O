@@ -1337,6 +1337,48 @@ def test_forge_drop_effects_can_be_disabled_without_hiding_credit_updates():
 
 
 @pytest.mark.unit
+def test_credit_drop_uses_layout_coordinates_for_visible_and_cached_social_target():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not found")
+    overlay = FORGE_DROP_OVERLAY_PATH.read_text(encoding="utf-8")
+    functions = "\n".join(
+        _extract_js_function(overlay, signature)
+        for signature in (
+            "function rememberSocialCenter(x, y)",
+            "function readLayoutRect(element)",
+            "function readVisibleSocialCenter()",
+            "function getFlyTarget()",
+        )
+    )
+    script = f"""
+const assert = require('node:assert/strict');
+global.window = {{ innerWidth: 1600, innerHeight: 900 }};
+let lastSocialCenter = null;
+let button = {{ getBoundingClientRect: () => ({{ left: 70, top: 50, width: 40, height: 40 }}) }};
+const findSocialButton = () => button;
+const estimateHiddenSocialCenter = () => null;
+{functions}
+
+assert.deepEqual(getFlyTarget(), {{ x: 90, y: 70 }});
+window.__nekoNiriPetPhysicalCrop = {{
+  toLayoutVirtualRect: (rect) => ({{ ...rect, x: rect.x + 640, y: rect.y + 360 }}),
+  toVirtualRect: () => {{ throw new Error('Expected the layout conversion'); }},
+}};
+assert.deepEqual(getFlyTarget(), {{ x: 730, y: 430 }});
+
+// The cached point still uses layout coordinates after leaving the crop.
+button = null;
+delete window.__nekoNiriPetPhysicalCrop;
+assert.deepEqual(getFlyTarget(), {{ x: 730, y: 430 }});
+window.nekoCommunityEntry = {{ isHidden: () => true }};
+assert.equal(getFlyTarget(), null);
+"""
+    result = run_node_stdin(node, script, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.unit
 def test_credit_drop_avatar_bounds_and_clamp_execute_for_each_model_type():
     node = shutil.which("node")
     if node is None:

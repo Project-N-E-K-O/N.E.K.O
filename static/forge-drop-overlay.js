@@ -189,11 +189,20 @@
     lastSocialCenter = { x: x, y: y };
   }
 
+  function readLayoutRect(element) {
+    var bounds = element.getBoundingClientRect();
+    var rect = { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height };
+    // 裁剪会平移 body。getBoundingClientRect 读到窗口内坐标，券卡的 left/top 仍用整屏布局坐标。
+    var crop = window.__nekoNiriPetPhysicalCrop;
+    var layout = crop?.toLayoutVirtualRect?.(rect) ?? crop?.toVirtualRect?.(rect) ?? rect;
+    return { left: layout.x, top: layout.y, width: layout.width, height: layout.height };
+  }
+
   /** 从可见 DOM 读按钮中心；不可见时返回 null。 */
   function readVisibleSocialCenter() {
     var btn = findSocialButton();
     if (!btn) return null;
-    var rect = btn.getBoundingClientRect();
+    var rect = readLayoutRect(btn);
     if (!(rect.width > 0 && rect.height > 0)) return null;
     var center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     rememberSocialCenter(center.x, center.y);
@@ -575,7 +584,7 @@
             // 1) 停掉 float 动画，冻结当前像素位置（避免 animation 与 transition 抢 transform）
             card.classList.remove('holding');
             card.style.animation = 'none';
-            var cur = card.getBoundingClientRect();
+            var cur = readLayoutRect(card);
             card.style.left = Math.round(cur.left) + 'px';
             card.style.top = Math.round(cur.top) + 'px';
             card.style.transform = 'scale(1)';
