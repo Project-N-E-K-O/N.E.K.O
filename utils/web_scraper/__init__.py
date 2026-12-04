@@ -47,7 +47,6 @@ import locale
 
 from ._shared import (
     USER_AGENTS,
-    _extract_llm_text_content,
     _fix_bilibili_api_env,
     get_random_user_agent,
     is_china_region,
@@ -97,21 +96,12 @@ from .steam_store_feed import fetch_steam_featured, steam_game_details, steam_ga
 from .twitch_feed import fetch_twitch_live_streams
 from .youtube_feed import fetch_youtube_home_feed
 from .window_context import (
-    _SEARCH_TEXT_WS_RE,
-    _sanitize_search_text,
     clean_window_title,
     fetch_window_context_content,
-    format_baidu_search_results,
-    format_search_results,
     format_window_context_content,
-    generate_diverse_queries,
     get_active_window_title,
-    parse_baidu_results,
-    parse_duckduckgo_results,
-    parse_google_results,
     search_baidu,
     search_duckduckgo,
-    search_google,
 )
 from .personal_dynamics import (
     _fetch_twitter_personal_web_scraping,
