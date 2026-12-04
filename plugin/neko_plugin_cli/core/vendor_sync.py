@@ -204,11 +204,10 @@ def sync_vendor(
             external_deps = _filter_external(declared_deps or [])
             # Only a lock the host installs from (one pinning dependencies it
             # does not provide), as `neko-plugin pack` decides.
-            if (
-                use_lock
-                and not (plugin_dir / "requirements.txt").exists()
-                and lock_installs_dependencies(plugin_dir, project_toml or {})
-            ):
+            lock_mode_possible = (
+                use_lock and has_lock(plugin_dir) and not (plugin_dir / "requirements.txt").exists()
+            )
+            if lock_mode_possible and lock_installs_dependencies(plugin_dir, project_toml or {}):
                 # What the lock pins replaces vendor/ entirely: never on top of it.
                 args = replace(args, clean=True, lock_project=plugin_dir, index_url=index_url)
                 emit(f"  {plugin_dir.name}: installing from {LOCK_FILE_NAME}")
@@ -254,12 +253,14 @@ def sync_vendor(
                 # Leftovers of finished swaps would otherwise never go away.
                 _remove_retained_backups(plugin_dir)
                 emit(f"[OK] {plugin_dir.name}: no external dependencies to sync")
-                if use_lock and has_lock(plugin_dir) and declared_deps is not None and _has_files(vendor_dir):
-                    # What an earlier sync installed from the lock stays and
-                    # would be packed with the plugin.
+                if lock_mode_possible and declared_deps is not None and _has_files(vendor_dir):
+                    # Maybe what an earlier sync installed from the lock, maybe
+                    # kept by hand: either way it is packed with the plugin.
                     emit(
-                        f"  {plugin_dir.name}: vendor/ still holds packages; "
-                        "run `neko-plugin sync --clean` to empty it."
+                        f"[WARN] {plugin_dir.name}: vendor/ still holds files and will be packed with the "
+                        "plugin; if they are left over from an earlier lock install, run "
+                        "`neko-plugin sync --clean`.",
+                        file=sys.stderr,
                     )
                 return 0
 

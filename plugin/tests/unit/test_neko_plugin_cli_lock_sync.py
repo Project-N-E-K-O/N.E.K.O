@@ -227,9 +227,15 @@ def test_a_lock_with_nothing_to_install_syncs_as_without_one(uv, plugin_dir, mon
     assert sync_vendor(plugin_dir, python="/host/python", use_lock=True, clean=False) == 0
     assert uv.commands == []
     assert (plugin_dir / "vendor" / "dropped_pkg").is_dir()
-    # What is left there would be packed: say how to empty it.
-    assert "run `neko-plugin sync --clean` to empty it" in capsys.readouterr().out
+    # What is left there would be packed: say so, and how to empty it.
+    assert "[WARN] demo: vendor/ still holds files and will be packed" in capsys.readouterr().err
+
+    # Not for a plugin synced from requirements.txt, which never used the lock.
+    (plugin_dir / "requirements.txt").write_text("", encoding="utf-8")
+    assert sync_vendor(plugin_dir, python="/host/python", use_lock=True, clean=False) == 0
+    assert "--clean" not in capsys.readouterr().err
+    (plugin_dir / "requirements.txt").unlink()
 
     (plugin_dir / "vendor" / "dropped_pkg" / "__init__.py").unlink()
     assert sync_vendor(plugin_dir, python="/host/python", use_lock=True, clean=False) == 0
-    assert "--clean" not in capsys.readouterr().out
+    assert "--clean" not in capsys.readouterr().err

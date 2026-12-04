@@ -234,6 +234,7 @@ def test_dependencies_reached_through_extras_are_checked(tmp_path):
 
 
 def test_a_lock_that_excludes_the_hosts_python_blocks_with_that_reason(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
     commands: list[list[str]] = []
     report = _check(
         tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl"), requires_python=">=3.12"),
@@ -249,18 +250,22 @@ def test_a_lock_that_excludes_the_hosts_python_blocks_with_that_reason(tmp_path)
     assert commands == []
 
 
-@pytest.mark.parametrize("project_requires", ['">=3.10"', '"not a specifier"'])
-def test_a_lock_narrower_than_its_project_says_to_lock_again(tmp_path, project_requires):
-    (tmp_path / "pyproject.toml").write_text(
-        f'[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = {project_requires}\n', encoding="utf-8",
-    )
+@pytest.mark.parametrize(("project", "fix"), [
+    ('requires-python = ">=3.10"', "is out of date: run `uv lock`"),
+    # Written but wrong: point at it, adding another would duplicate the key.
+    ('requires-python = ">=three"', "requires-python in pyproject.toml is not a valid version specifier"),
+    ("requires-python = 310", "requires-python in pyproject.toml is not a valid version specifier"),
+    (None, "Fix pyproject.toml so it can be read"),
+])
+def test_a_lock_narrower_than_its_project_says_what_to_fix(tmp_path, project, fix):
+    if project is not None:
+        (tmp_path / "pyproject.toml").write_text(
+            f'[project]\nname = "demo"\nversion = "0.1.0"\n{project}\n', encoding="utf-8",
+        )
     report = _check(tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl"), requires_python=">=3.12"))
     (error,) = report.errors
-    assert "requires-python in uv.lock" in error
-    if project_requires == '">=3.10"':
-        assert "is out of date: run `uv lock`" in error and "Add a requires-python" not in error
-    else:
-        assert "Add a requires-python" in error
+    assert "requires-python in uv.lock" in error and fix in error
+    assert "Add a requires-python" not in error
 
 
 def test_a_project_excluding_the_hosts_python_blocks_before_its_lock_is_redone(tmp_path):

@@ -182,14 +182,21 @@ def python_excluded(
         if not covered:
             if where == "pyproject.toml":
                 fix = "Widen requires-python in pyproject.toml to include that version, run `uv lock`, and try again."
-            elif _valid_specifier(candidates[0]):
-                fix = f"pyproject.toml does not exclude it, so {LOCK_FILE_NAME} is out of date: run `uv lock` and try again."
-            else:
+            elif pyproject_toml is None:
+                fix = "Fix pyproject.toml so it can be read, run `uv lock`, and try again."
+            elif candidates[0] is None:
                 # Without one uv derives the bound from the developer's interpreter,
                 # so locking again would give the same range.
                 fix = (
                     f"Add a requires-python to pyproject.toml that includes Python {version[0]}.{version[1]}, "
                     "run `uv lock`, and try again."
+                )
+            elif _valid_specifier(candidates[0]):
+                fix = f"pyproject.toml does not exclude it, so {LOCK_FILE_NAME} is out of date: run `uv lock` and try again."
+            else:
+                fix = (
+                    "requires-python in pyproject.toml is not a valid version specifier: "
+                    "fix it, run `uv lock`, and try again."
                 )
             return (
                 f"The plugin requires Python {requires_python} (requires-python in {where}), but N.E.K.O runs "
