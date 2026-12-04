@@ -2419,6 +2419,7 @@ class Ledger:
         title: str = "",
         duty: str = "",
         rotate: bool = False,
+        expected_session_id: str | None = None,
     ) -> tuple[ChannelBinding, Session, bool]:
         if not lanlan_name or not lanlan_name.strip():
             raise ValueError("lanlan_name is required")
@@ -2428,6 +2429,9 @@ class Ledger:
             raise ValueError("session_key is required")
         now = self._clock()
         existing = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        if expected_session_id is not None:
+            if existing is None or existing.session_id != expected_session_id:
+                raise ValueError("channel_binding_rotated")
         if existing is not None:
             bound_session = _session(
                 conn.execute("SELECT * FROM sessions WHERE id = ?", (existing.session_id,)).fetchone()
@@ -2590,6 +2594,7 @@ class Ledger:
         title: str = "",
         duty: str = "",
         rotate: bool = False,
+        expected_session_id: str | None = None,
     ) -> tuple[ChannelBinding, Session, bool]:
         """Atomically look up or create the 1:1 dialogue session bound to a channel."""
         return await self.run(
@@ -2607,6 +2612,7 @@ class Ledger:
                 title=title,
                 duty=duty,
                 rotate=rotate,
+                expected_session_id=expected_session_id,
             )
         )
 

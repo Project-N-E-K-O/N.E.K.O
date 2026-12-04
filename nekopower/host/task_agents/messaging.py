@@ -1919,6 +1919,16 @@ class MessagingMixin:
                     await not_asked()
                     return refusals["no_copy"].format(name=target.name, reason=str(exc))
                 copies.append(copy)
+                if target.kind == "dialogue":
+                    live_binding = await self._ledger.get_channel_binding_by_session(target.id)
+                    if live_binding is None or (
+                        live_binding.channel_kind.startswith("ext_")
+                        and live_binding.channel_kind.endswith("_dm")
+                    ):
+                        await not_asked()
+                        copies.remove(copy)
+                        await self._discard_copy(copy)
+                        return "ask_session cannot target unbound or rotated-out dialogue sessions"
                 async with self._naming_members:
                     # Read and filed with no other member of a team named
                     # between: one started at once would read the names

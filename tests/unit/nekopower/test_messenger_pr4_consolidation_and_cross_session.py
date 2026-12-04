@@ -1703,7 +1703,6 @@ async def test_consolidation_pending_memo_pins_original_window_when_new_messages
 @pytest.mark.asyncio
 async def test_dialogue_note_delivery_does_not_redeliver_after_completion_failure(tmp_path: Path):
     """If wakes_complete_dialogue fails after deliver succeeds, retries finish ledger state without re-delivering."""
-    import sqlite3
     from nekopower.host.task_agents.messaging import MessagingMixin
 
     clock = FakeClock()
@@ -1846,13 +1845,38 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         assert len(bridge.memo_calls) == 1  # No duplicate shorter memo emitted!
         cur_row = await ledger.run(
             lambda conn: conn.execute(
-                "SELECT last_message_id, pending_memo_key FROM channel_consolidation_cursors WHERE channel_slug = ?",
+                "SELECT last_message_id, pending_memo_key, pending_memo_text "
+                "FROM channel_consolidation_cursors WHERE channel_slug = ?",
                 (dm_slug,),
             ).fetchone()
         )
         assert int(cur_row["last_message_id"]) == 0
-        assert str(cur_row["pending_memo_key"]).endswith(f"-{m2}")
+        orig_key = bridge.memo_calls[0]["idempotency_key"]
+        assert str(cur_row["pending_memo_key"]) == orig_key
+        assert str(cur_row["pending_memo_text"]) == "Pinned memo"
         assert m1 < m2
+
+        # Restore budget and switch LLM to emit a DIFFERENT memo -> MUST still replay exact original key & text!
+        await gov.apply_limit_bonus(
+            limit_key="channel_consolidation_input_max_tokens",
+            delta=3900.0,
+            scope_key=dm_slug,
+            duration_hours=2.0,
+            reason="restore for test",
+            evidence_ref="desktop_ui",
+            granted_by="desktop_ui",
+        )
+
+        async def _diff_llm(_s: str, _u: str) -> str:
+            return json.dumps({"title": "T2", "summary": "S2", "outcome": "", "owner_dm_memo": "REGENERATED DIFFERENT MEMO", "for_owner": []})
+
+        consolidator._llm_fn = _diff_llm
+        r_resumed = await consolidator.consolidate_channel(dm_slug, now=clock.now + 20)
+        assert r_resumed["status"] == "consolidated"
+        assert r_resumed["last_message_id"] == m2
+        assert len(bridge.memo_calls) == 2
+        assert bridge.memo_calls[1]["idempotency_key"] == orig_key
+        assert bridge.memo_calls[1]["memo_text"] == "Pinned memo"
 
         # 2. ChannelService.run_dialogue_turn rejects note delivery when binding rotated before lock acquisition.
         _b_old, sess_old, _ = await ledger.bind_channel_session(

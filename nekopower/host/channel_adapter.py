@@ -3125,6 +3125,7 @@ class ExternalChannelAdapter:
         policy: MemoryAccessPolicy,
         actor_scope_global: bool = False,
         session_id_getter: Callable[[], str] | None = None,
+        on_owner_private_delivered: Callable[[], None] | None = None,
         budget_actor_key: str = "",
         budget_extra_actor_keys: Sequence[str] = (),
         origin_budget_actors: Sequence[str] = (),
@@ -3600,6 +3601,8 @@ class ExternalChannelAdapter:
                     channel_kind=f"ext_{platform}_{chat_type}",
                     session_key=external_chat_id,
                 )
+                if callable(on_owner_private_delivered):
+                    on_owner_private_delivered()
                 return str(res["answer"]).strip()
 
             tools["ask_main_session"] = (
@@ -4622,6 +4625,7 @@ class ExternalChannelAdapter:
             "profile_complete": False,
             "session_id": "",
             "system_notice_ids": [],
+            "owner_private_delivered": False,
         }
 
         memseen_slug = _channel_storage_key(lanlan_name, channel_kind, session_key)
@@ -4793,6 +4797,10 @@ class ExternalChannelAdapter:
 
         system_context = EXTERNAL_GROUP_SYSTEM_GUIDANCE if chat_type == "group" else EXTERNAL_DM_SYSTEM_GUIDANCE
         session_id_getter = lambda: str(turn_state.get("session_id") or "")
+
+        def _mark_owner_private_delivered() -> None:
+            turn_state["owner_private_delivered"] = True
+
         extra_tools = self._build_external_tools(
             channel_slug=channel_slug,
             lanlan_name=lanlan_name,
@@ -4805,6 +4813,7 @@ class ExternalChannelAdapter:
             policy=policy,
             actor_scope_global=actor_scope_global,
             session_id_getter=session_id_getter,
+            on_owner_private_delivered=_mark_owner_private_delivered,
             budget_actor_key=usage_actor_key,
             budget_extra_actor_keys=eval_extra_actors,
             origin_budget_actors=budget_actors,
@@ -5129,7 +5138,7 @@ class ExternalChannelAdapter:
             raise
 
         owner_private_mark_failed = False
-        if "ask_main_session" in (result.tools_called or ()):
+        if bool(turn_state.get("owner_private_delivered")):
             try:
                 await self._mark_session_owner_private_provenance(
                     str(result.session_id or turn_state.get("session_id") or ""),
@@ -5334,7 +5343,7 @@ class ExternalChannelAdapter:
             semantic_key = f"reply:{channel_slug}:{last['event_id']}"
             batch_msg_ids = [int(item["id"]) for item in batch if isinstance(item.get("id"), int)]
             max_enqueue_attempts = 3
-            used_owner_private_context = "ask_main_session" in (result.tools_called or ())
+            used_owner_private_context = bool(turn_state.get("owner_private_delivered"))
             provenance_check_failed = owner_private_mark_failed
             if not used_owner_private_context and not provenance_check_failed and chat_type == "dm":
                 try:

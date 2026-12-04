@@ -949,6 +949,7 @@ class TaskAgentManager(
                     and (
                         commission_id in self._tainted_commissions
                         or (self._session_of.get(commission_id) or "") in self._tainted_sessions
+                        or bool(self._pending_input_taint.get(commission_id))
                     )
                 )
                 if not live() or not self._permissions.grant_active(grant) or tainted_main:

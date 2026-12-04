@@ -818,19 +818,27 @@ class ChannelService:
                         else:
                             stored_policy = merge_policy_high_water(prev_policy, policy)
 
-                    _binding, session, created = await _await_with_deadline(
-                        self._ledger.bind_channel_session(
-                            clean_name,
-                            clean_channel,
-                            clean_key,
-                            runtime_set="builtin",
-                            memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
-                            title=f"{clean_channel}:{clean_key}",
-                            duty="1:1 dialogue messenger session",
-                            rotate=rotate,
-                        ),
-                        deadline,
-                    )
+                    try:
+                        _binding, session, created = await _await_with_deadline(
+                            self._ledger.bind_channel_session(
+                                clean_name,
+                                clean_channel,
+                                clean_key,
+                                runtime_set="builtin",
+                                memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
+                                title=f"{clean_channel}:{clean_key}",
+                                duty="1:1 dialogue messenger session",
+                                rotate=rotate,
+                                expected_session_id=expected_session_id,
+                            ),
+                            deadline,
+                        )
+                    except ValueError as exc:
+                        if str(exc) == "channel_binding_rotated":
+                            return DialogueTurnResult(
+                                ok=False, fallback=True, reason="channel_binding_rotated"
+                            )
+                        raise
                 except asyncio.TimeoutError:
                     return DialogueTurnResult(ok=False, fallback=True, reason="timeout")
                 return await self._execute_locked_turn(
