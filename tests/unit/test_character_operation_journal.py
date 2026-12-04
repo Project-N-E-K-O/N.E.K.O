@@ -1652,6 +1652,29 @@ def test_journal_is_not_carried_a_second_time_after_its_copy_was_recovered(tmp_p
 
 
 @pytest.mark.unit
+def test_carried_journal_has_its_deferred_note_before_it_becomes_visible(tmp_path, monkeypatch):
+    """The launcher may die right after the copy got its name: the note must already be there."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root = tmp_path / "moved"
+    journal_module._leave_deferred_note(journal.path)
+    destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    note = destination.with_name(destination.name + ".deferred")
+    real_replace = os.replace
+    seen = []
+
+    def replace(source, target, *args, **kwargs):
+        if Path(target) == destination:
+            seen.append(note.exists())
+        return real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(journal_module.os, "replace", replace)
+
+    assert carry_pending_character_operations(old_root, new_root) == 1
+    assert seen == [True]
+    assert note.exists() and (destination / JOURNAL_FILENAME).is_file()
+
+
+@pytest.mark.unit
 def test_journal_taken_out_of_the_scan_follows_the_migration_and_stays_out(tmp_path):
     cm, journal, old_root = _interrupted_rename(tmp_path)
     new_root = tmp_path / "moved"

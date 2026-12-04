@@ -1196,10 +1196,12 @@ def carry_pending_character_operations(source_root, target_root) -> int:
                 # On disk before the copy becomes visible: from here on this
                 # journal counts as handed over, whatever happens to the source.
                 carried_note.touch()
+                if os.path.lexists(_deferred_note(directory)):
+                    # Also before the copy becomes visible: a journal that could
+                    # not record a launch must never be scanned without its note.
+                    _deferred_note(destination).touch()
                 _flush_directory(target)
                 os.replace(staging, destination)
-                if os.path.lexists(_deferred_note(directory)):
-                    _deferred_note(destination).touch()
                 _flush_directory(target)
                 # Marker first: the old root must not replay it if it is ever used again.
                 _settle_directory(directory)
