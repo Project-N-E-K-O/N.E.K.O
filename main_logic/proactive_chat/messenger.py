@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from config import (
+    PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS,
     PROACTIVE_MESSENGER_MAX_IMAGE_BASE64_CHARS,
     PROACTIVE_MESSENGER_MAX_OUTPUT_TOKENS,
     PROACTIVE_MESSENGER_MAX_REQUESTS,
@@ -36,19 +37,24 @@ from config import (
     PROACTIVE_MESSENGER_TURN_TIMEOUT_SECONDS,
     TOOL_SERVER_PORT,
 )
+from config.prompts.prompts_messenger import FOR_OWNER_UNTRUSTED_FRAME_HEADER
 from config.prompts.prompts_proactive import get_proactive_format_sections
 from utils.internal_http_client import (
     InternalServiceSigningError,
     get_internal_http_client,
 )
 from utils.logger_config import get_module_logger
-from utils.tokenize import truncate_head_tail_tokens, truncate_to_tokens
+from utils.prompt_fence import fence_safe
+from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
 
 logger = get_module_logger(__name__, "Main")
 
 _PROACTIVE_TURN_PATH = "/nekopower/dialogue/proactive_turn"
 _DIALOGUE_CAPABILITIES_PATH = "/nekopower/dialogue/capabilities"
+_OWNER_INBOX_PEEK_PATH = "/internal/messenger/owner_inbox/peek"
+_OWNER_INBOX_ACK_PATH = "/internal/messenger/owner_inbox/ack"
 _DIALOGUE_CAPABILITIES_TIMEOUT_SECONDS = 2.0
+_OWNER_INBOX_TIMEOUT_SECONDS = 1.5
 _ALLOWED_IMAGE_MIME_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/webp", "image/gif"}
 )
@@ -187,6 +193,131 @@ def build_messenger_system_context(character_prompt: str) -> str:
     )
 
 
+def format_for_owner_block(
+    items: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
+    *,
+    max_tokens: int = PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS,
+) -> tuple[str, list[int]]:
+    """Format pending ``for_owner`` inbox notes into a bounded untrusted data block.
+
+    Returns ``(block_text, included_item_ids)``. Never modifies ``system_context``
+    and is intentionally unaffected by desktop/screen ``privacy_mode``.
+    """
+    if not items or max_tokens <= 0:
+        return "", []
+    header = FOR_OWNER_UNTRUSTED_FRAME_HEADER
+    header_tokens = count_tokens(header) + 2
+    remaining = max_tokens - header_tokens
+    if remaining <= 16:
+        return "", []
+    lines: list[str] = []
+    included_ids: list[int] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw_text = str(item.get("body") or item.get("text") or "").strip()
+        if not raw_text:
+            continue
+        raw_id = item.get("id")
+        item_id = int(raw_id) if isinstance(raw_id, int) and not isinstance(raw_id, bool) and raw_id > 0 else None
+        source = " ".join(str(item.get("source_label") or item.get("source_channel") or "").split())[:48]
+        safe_body = fence_safe(" ".join(raw_text.split()))
+        line = f"- [{fence_safe(source)}] {safe_body}" if source else f"- {safe_body}"
+        line_tokens = count_tokens(line) + 1
+        if line_tokens > remaining:
+            if not lines:
+                clipped = truncate_to_tokens(line, remaining).strip()
+                if clipped:
+                    lines.append(clipped)
+                    if item_id is not None:
+                        included_ids.append(item_id)
+            break
+        lines.append(line)
+        remaining -= line_tokens
+        if item_id is not None:
+            included_ids.append(item_id)
+    if not lines:
+        return "", []
+    block = f"{header}\n" + "\n".join(lines)
+    return truncate_to_tokens(block, max_tokens).strip(), included_ids
+
+
+async def peek_owner_inbox(
+    *,
+    lanlan_name: str,
+    limit: int = 5,
+    log: logging.Logger | None = None,
+) -> list[dict[str, Any]]:
+    """Peek pending ``for_owner`` notes from ``agent_server`` without dequeuing them."""
+    active_logger = log or logger
+    clean_name = str(lanlan_name or "").strip()
+    if not clean_name:
+        return []
+    url = f"http://127.0.0.1:{TOOL_SERVER_PORT}{_OWNER_INBOX_PEEK_PATH}"
+    try:
+        client = get_internal_http_client()
+        resp = await asyncio.wait_for(
+            client.post(
+                url,
+                json={"lanlan_name": clean_name, "limit": max(1, min(int(limit), 10))},
+                timeout=_OWNER_INBOX_TIMEOUT_SECONDS,
+            ),
+            _OWNER_INBOX_TIMEOUT_SECONDS,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        active_logger.debug(
+            "[%s] owner_inbox peek unavailable (%s)",
+            clean_name,
+            type(exc).__name__,
+        )
+        return []
+    if resp.status_code != 200:
+        return []
+    try:
+        data = resp.json()
+    except Exception:
+        return []
+    items = data.get("items") if isinstance(data, dict) else None
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+async def ack_owner_inbox(
+    *,
+    lanlan_name: str,
+    item_ids: list[int],
+    log: logging.Logger | None = None,
+) -> bool:
+    """Dequeue surfaced ``for_owner`` notes ONLY after a non-[PASS] proactive turn delivered."""
+    active_logger = log or logger
+    clean_name = str(lanlan_name or "").strip()
+    clean_ids = [int(i) for i in (item_ids or ()) if isinstance(i, int) and not isinstance(i, bool) and i > 0]
+    if not clean_name or not clean_ids:
+        return False
+    url = f"http://127.0.0.1:{TOOL_SERVER_PORT}{_OWNER_INBOX_ACK_PATH}"
+    try:
+        client = get_internal_http_client()
+        resp = await asyncio.wait_for(
+            client.post(
+                url,
+                json={"lanlan_name": clean_name, "item_ids": clean_ids},
+                timeout=_OWNER_INBOX_TIMEOUT_SECONDS,
+            ),
+            _OWNER_INBOX_TIMEOUT_SECONDS,
+        )
+        return resp.status_code == 200
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        active_logger.debug(
+            "[%s] owner_inbox ack failed (%s)",
+            clean_name,
+            type(exc).__name__,
+        )
+        return False
+
+
 def build_messenger_prompt_text(
     *,
     prompt_context: Any | None,
@@ -197,15 +328,18 @@ def build_messenger_prompt_text(
     privacy_mode: bool,
     strip_screen: bool = False,
     window_source_active: bool = False,
+    for_owner_block: str = "",
 ) -> str:
     """Assemble bounded, privacy-safe per-turn dynamic proactive cues.
 
     When privacy_mode is True, strips all activity state, screen hints, and
     window-derived external sections before rendering. When strip_screen is
     True (e.g. live vision consent revoked without global privacy mode), strips
-    screen_section while keeping non-screen activity state intact. Uses
-    head+tail token truncation so closing directives, format tags, and [PASS]
-    rules survive.
+    screen_section while keeping non-screen activity state intact. Optional
+    ``for_owner_block`` (already bounded to ``PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS``)
+    is placed between ``rendered`` and ``trigger`` so it sits inside the 70%
+    protected tail and survives ``privacy_mode``. Uses head+tail token truncation
+    so closing directives, format tags, and [PASS] rules survive.
     """
     omit_screen = bool(privacy_mode or strip_screen)
     if prompt_context is not None:
@@ -246,10 +380,13 @@ def build_messenger_prompt_text(
         rendered = (fallback_system_prompt or "").strip()
 
     trigger = (human_text or "").strip()
-    if rendered and trigger:
-        combined = f"{rendered}\n\n{trigger}"
-    else:
-        combined = rendered or trigger
+    bounded_for_owner = (
+        truncate_to_tokens(for_owner_block.strip(), PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS).strip()
+        if isinstance(for_owner_block, str) and for_owner_block.strip()
+        else ""
+    )
+    parts = [part for part in (rendered, bounded_for_owner, trigger) if part]
+    combined = "\n\n".join(parts)
 
     head_budget = max(1, PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS * 3 // 10)
     tail_budget = max(1, PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS - head_budget)
@@ -276,6 +413,7 @@ def build_messenger_turn_payload(
     vision_allowed: bool,
     images_supported: bool = True,
     window_source_active: bool = False,
+    for_owner_block: str = "",
     log: logging.Logger | None = None,
 ) -> dict[str, Any]:
     """Build the JSON request body for POST /nekopower/dialogue/proactive_turn."""
@@ -303,6 +441,7 @@ def build_messenger_turn_payload(
         privacy_mode=effective_privacy,
         strip_screen=not allow_screen_media,
         window_source_active=window_source_active,
+        for_owner_block=for_owner_block,
     )
     # Keep context_tier strictly driven by user privacy/consent state (never by
     # model image capability) so text-only Messenger channels do not rotate and

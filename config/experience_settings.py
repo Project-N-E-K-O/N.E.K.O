@@ -54,6 +54,12 @@ move to this device's cold shards (``experience_cold/``): not recalled, not in
 the cloud save. Finished cards and stale ongoing ones go first. Bounds the
 recall pool and the vector matrix."""
 
+EXPERIENCE_CHANNEL_MAX_ACTIVE = 40
+"""Independent active-card cap for Messenger external-channel consolidation cards (``kind='channel'``).
+- Purpose: isolates channel digest eviction from the 200-card private experience bucket so active
+  external groups/DMs never displace watch-together, game, theater, or visit cards.
+- Upstream: memory/experiences.py (_move_overflow_to_cold, can_admit_legacy_card)."""
+
 EXPERIENCE_ONGOING_STALE_DAYS = 90
 """Days without an update after which an "ongoing" card is moved to cold
 storage as readily as a finished one. A summary writes "ongoing" whenever it

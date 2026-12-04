@@ -2811,8 +2811,29 @@ MESSENGER_REMOTE_UNLOCK_MAX_HOURS = 168.0
 MESSENGER_CONSOLIDATION_INTERVAL_HOURS = 8.0
 """Default per-channel consolidation interval (hours)."""
 
+MESSENGER_CONSOLIDATION_QUIET_SECONDS = 600.0
+"""Quiet tail window (10 minutes) required after the latest message before consolidating a due channel."""
+
+MESSENGER_CONSOLIDATION_MAX_WAIT_SECONDS = 3_600.0
+"""Maximum deferral (1 hour) past due time before consolidating an active channel anyway."""
+
 MESSENGER_CONSOLIDATION_INPUT_MAX_TOKENS = 4_000
 """Hard token ceiling on new messages ingested by one per-channel consolidation pass."""
+
+MESSENGER_CONSOLIDATION_OUTPUT_MAX_TOKENS = 500
+"""``max_completion_tokens`` ceiling for one per-channel consolidation LLM call."""
+
+MESSENGER_CONSOLIDATION_TIMEOUT_SECONDS = 60.0
+"""Timeout (seconds) for one per-channel consolidation LLM call on the ``memory`` tier."""
+
+MESSENGER_OWNER_DM_MEMO_MAX_TOKENS = 200
+"""Token cap for the idempotent ``owner-dm-memo:<id>`` entry written to ``recent.json``."""
+
+MESSENGER_OWNER_INBOX_TTL_SECONDS = 24 * 3_600.0
+"""Default TTL (24 hours) for ``for_owner`` notes queued in ``owner_inbox_messages``."""
+
+MESSENGER_OWNER_INBOX_MAX_VIEWS = 3
+"""Legacy default for the ``owner_inbox_messages.max_views`` column; peeking is read-only, so unacknowledged notes decay by TTL or the 20-item FIFO cap, not by peek count."""
 
 MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE = 40
 """Independent active card cap for ``kind='channel'`` shared experience cards."""
@@ -2836,7 +2857,7 @@ MESSENGER_CROSS_SESSION_MAX_DEPTH = 2
 """Default maximum relay depth for cross-session message chains."""
 
 MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR = 10
-"""Default hourly cap on main-session body-side side-answer calls per requester session."""
+"""Default hourly cap on main-session body-side side-answer calls, counted globally across all requester sessions."""
 
 MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES = 3
 """Default maximum Stage-1 extraction batches per owner-DM consolidation pass."""
