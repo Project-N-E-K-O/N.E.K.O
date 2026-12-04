@@ -43,13 +43,16 @@ async def watches(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, g
 
 @router.get("/jobs/{job}/{version}")
 async def timeline(job: str, version: str):
+    def load():
+        library = application_library()
+        # The scene loads a video here before playing it; cleanup keeps its media
+        # for a while. Recorded first: a cleanup run either sees it or has finished.
+        library.mark_opened(job, version)
+        return library.timeline(job, version)
     try:
-        loaded = await asyncio.to_thread(_library_call, "timeline", job, version)
+        return await asyncio.to_thread(load)
     except (KeyError, ValueError, OSError):
         raise HTTPException(404, "Timeline unavailable")
-    # The scene loads a video here before playing it; keep its media until then.
-    maintenance.note_opened(job, version)
-    return loaded
 
 
 @router.get("/media/{job}/{version}/{filename:path}")

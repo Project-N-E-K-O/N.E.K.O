@@ -68,8 +68,8 @@ def _utc(value):
 
 
 _library_lock = Lock()
-# See _exclusive; the file lock alone would also exclude threads, this keeps
-# threads of this process from queueing on the operating system lock.
+# See _exclusive. Library.mark_opened takes only this one, so a scene load never
+# waits on another process, only on a store or maintenance run in this one.
 _store_lock = Lock()
 # How long maintenance waits for an import before skipping its run.
 MAINTENANCE_WAIT_SECONDS = 60.0
@@ -83,13 +83,13 @@ def _exclusive(root: Path, timeout: float = -1):
     Covers other processes too (scripts/migrate_watch_together.py importing
     while the server runs). Raises ``filelock.Timeout`` when not acquired in time.
     """
-    if not _store_lock.acquire(timeout=timeout):
-        raise Timeout(str(root / "library.lock"))
-    try:
-        with FileLock(root / "library.lock", timeout=timeout, thread_local=False):
+    with FileLock(root / "library.lock", timeout=timeout, thread_local=False):
+        if not _store_lock.acquire(timeout=timeout):
+            raise Timeout(str(root / "library.lock"))
+        try:
             yield
-    finally:
-        _store_lock.release()
+        finally:
+            _store_lock.release()
 # Probe results keyed by (path, size, mtime_ns, role): objects are immutable, stat
 # changes invalidate damaged files, and failures to run a probe are never stored.
 _probe_cache: OrderedDict = OrderedDict()
@@ -203,6 +203,9 @@ class Library:
                 CREATE TABLE IF NOT EXISTS evictions (
                     job TEXT NOT NULL, version TEXT NOT NULL, evicted_at TEXT NOT NULL,
                     reason TEXT NOT NULL, PRIMARY KEY(job, version));
+                CREATE TABLE IF NOT EXISTS opened (
+                    job TEXT NOT NULL, version TEXT NOT NULL, opened_at TEXT NOT NULL,
+                    PRIMARY KEY(job, version));
             """)
             if "imported_at" not in {row["name"] for row in db.execute("PRAGMA table_info(versions)")}:
                 try:
@@ -732,6 +735,20 @@ class Library:
                     self.store(folder / name)
         return True
 
+    def mark_opened(self, job: str, version: str) -> None:
+        """Record that the scene loaded this version; maintenance spares it for a while.
+
+        Stored, so a restart keeps it. Waits for a maintenance run in progress in
+        this process: either that run sees this record or it has already finished.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with _store_lock:
+            with self.connect() as db:
+                db.execute("INSERT INTO opened(job, version, opened_at) SELECT ?, ?, ? WHERE EXISTS ("
+                           "SELECT 1 FROM versions WHERE job=? AND version=?) "
+                           "ON CONFLICT(job, version) DO UPDATE SET opened_at=excluded.opened_at",
+                           (job, version, now, job, version))
+
     def _last_use(self, row, manifest):
         """Newest playback or import of a version; legacy rows without an import time use the timeline's object."""
         stamps = [_utc(row["played"]), _utc(row["imported_at"])]
@@ -746,13 +763,14 @@ class Library:
         return max(stamps) if stamps else datetime.min.replace(tzinfo=timezone.utc)
 
     def maintain(self, now: datetime, *, retention: timedelta, capacity: int, recent: timedelta,
-                 protected=frozenset(), stop=None, wait: float = MAINTENANCE_WAIT_SECONDS) -> dict:
+                 opened_within: timedelta = timedelta(0), stop=None,
+                 wait: float = MAINTENANCE_WAIT_SECONDS) -> dict:
         """Evict versions unused for ``retention``, then the least recently used while above ``capacity``.
 
         A version's last use is its newest playback or its import, whichever is
-        later. Versions used within ``recent`` and ``protected`` (job, version)
-        pairs are never evicted; ``protected`` may be a callable, read once the
-        library is held, so videos opened meanwhile count. An evicted version keeps its timeline, evidence,
+        later. Versions used within ``recent`` are never evicted for capacity;
+        versions the scene opened (``mark_opened``) within ``opened_within`` are
+        never evicted. An evicted version keeps its timeline, evidence,
         planning and cover, so viewing history keeps its title, and leaves the
         analysis list; its video and reaction audio are deleted unless a kept
         version shares them. Analysis frames are always deleted, as are objects
@@ -762,13 +780,14 @@ class Library:
         try:
             with _exclusive(self.root, timeout=wait):
                 return self._maintain(now, retention=retention, capacity=capacity, recent=recent,
-                                      protected=protected, stop=stop)
+                                      opened_within=opened_within, stop=stop)
         except Timeout:
             return {"skipped": "busy"}
 
-    def _maintain(self, now, *, retention, capacity, recent, protected, stop) -> dict:
-        protected = frozenset(protected() if callable(protected) else protected)
+    def _maintain(self, now, *, retention, capacity, recent, opened_within, stop) -> dict:
         with self.connect() as db:
+            db.execute("DELETE FROM opened WHERE opened_at < ?", ((now - opened_within).isoformat(),))
+            protected = {(row["job"], row["version"]) for row in db.execute("SELECT job, version FROM opened")}
             rows = list(db.execute(
                 "SELECT v.rowid AS position, v.job, v.version, v.manifest, v.imported_at, "
                 "(SELECT MAX(w.last_watched) FROM watches w WHERE w.job=v.job AND w.version=v.version) AS played, "

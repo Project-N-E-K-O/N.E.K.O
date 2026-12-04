@@ -16,7 +16,6 @@ import asyncio
 import shutil
 import sys
 import threading
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -34,7 +33,7 @@ CAPACITY_BYTES = 1024 ** 3
 # Never evicted for capacity: anything played or prepared this recently.
 RECENT = timedelta(hours=1)
 # A video the scene opened stays playable this long even if never played.
-OPENED_PROTECTION_SECONDS = 6 * 3600
+OPENED_PROTECTION = timedelta(hours=6)
 # Staging folders this fresh may still be written or saved by their preparation.
 SETTLE = timedelta(hours=1)
 # Interrupted preparations (no timeline) are deleted after this.
@@ -43,26 +42,9 @@ INITIAL_DELAY_SECONDS = 600
 INTERVAL_SECONDS = 24 * 3600
 _DISCARD_PREFIX = ".discard-"
 
-_opened: dict = {}
-_opened_lock = threading.Lock()
 _stop = threading.Event()
 _task = None
 _executor = None
-
-
-def note_opened(job: str, version: str) -> None:
-    """Keep a video the scene just opened out of eviction for a while."""
-    now = time.monotonic()
-    with _opened_lock:
-        _opened[(job, version)] = now
-        for key in [key for key, at in _opened.items() if now - at > OPENED_PROTECTION_SECONDS]:
-            del _opened[key]
-
-
-def _protected() -> frozenset:
-    now = time.monotonic()
-    with _opened_lock:
-        return frozenset(key for key, at in _opened.items() if now - at <= OPENED_PROTECTION_SECONDS)
 
 
 def _active_jobs() -> frozenset:
@@ -145,14 +127,13 @@ def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None) -> d
     return report
 
 
-def run_once(library=None, *, now=None, active=frozenset(), protected=_protected, stop=None) -> dict:
-    """One cleanup pass. ``protected`` is read only when eviction is decided (see Library.maintain)."""
+def run_once(library=None, *, now=None, active=frozenset(), stop=None) -> dict:
     library = library or application_library()
     now = now or datetime.now(timezone.utc)
     report = {"staging": sweep_staging(library, now=now, active=active, stop=stop)}
     if stop is None or not stop.is_set():
         report["library"] = library.maintain(now, retention=RETENTION, capacity=CAPACITY_BYTES,
-                                             recent=RECENT, protected=protected, stop=stop)
+                                             recent=RECENT, opened_within=OPENED_PROTECTION, stop=stop)
     return report
 
 
@@ -164,7 +145,7 @@ async def _run_periodically() -> None:
         if _executor is None:
             # Its own thread: the first run may hash a large backlog of staging copies.
             _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="watch-together-maintenance")
-        task = partial(run_once, active=_active_jobs(), protected=_protected, stop=_stop)
+        task = partial(run_once, active=_active_jobs(), stop=_stop)
         try:
             logger.info("watch-together maintenance: %s", await loop.run_in_executor(_executor, task))
         except Exception as error:

@@ -12,7 +12,6 @@ import pytest
 from main_logic.watch_together import library as library_module
 from main_logic.watch_together import maintenance
 from main_logic.watch_together.library import Library
-from tests.fake_clock import patch_module_clock
 
 JOB_A, JOB_B, JOB_C = "a" * 32, "b" * 32, "c" * 32
 DAY, HOUR = 24 * 3600, 3600
@@ -231,8 +230,9 @@ def test_recent_and_opened_videos_survive_capacity_pressure(tmp_path):
     add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=3))
     opened = add(library, tmp_path, JOB_B, "b", imported=NOW - timedelta(days=10))
     add(library, tmp_path, JOB_C, "c", imported=NOW - timedelta(days=2), played=NOW - timedelta(minutes=10))
+    library.mark_opened(*opened)
     report = library.maintain(NOW, retention=timedelta(days=7), capacity=0, recent=timedelta(hours=1),
-                              protected=frozenset({opened}))
+                              opened_within=timedelta(hours=6))
     assert report["evicted_for_capacity"] == 1 and report["evicted"] == 0
     assert sorted(row["job"] for row in library.history()) == [JOB_B, JOB_C]
     assert report["library_bytes"] > 0
@@ -310,11 +310,10 @@ def test_maintenance_waits_for_an_import_in_another_process(tmp_path):
 def test_video_opened_while_staging_is_swept_is_protected(tmp_path, monkeypatch):
     library = Library(tmp_path / "data")
     key = add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
-    monkeypatch.setattr(maintenance, "_opened", {})
 
     def sweep(*_args, **_kwargs):
         # The first sweep can take a while; the scene loads this video meanwhile.
-        maintenance.note_opened(*key)
+        library.mark_opened(*key)
         return {}
 
     monkeypatch.setattr(maintenance, "sweep_staging", sweep)
@@ -354,14 +353,30 @@ def test_staging_copy_of_an_evicted_video_does_not_bring_its_media_back(tmp_path
 # Scheduling
 
 
-def test_opened_videos_are_protected_for_a_while(monkeypatch):
-    clock = [1000.0]
-    patch_module_clock(monkeypatch, maintenance, monotonic=lambda: clock[0])
-    monkeypatch.setattr(maintenance, "_opened", {})
-    maintenance.note_opened(JOB_A, "v1")
-    assert maintenance._protected() == {(JOB_A, "v1")}
-    clock[0] += maintenance.OPENED_PROTECTION_SECONDS + 1
-    assert maintenance._protected() == frozenset()
+def test_opened_videos_stay_protected_across_a_restart_for_six_hours(tmp_path):
+    library = Library(tmp_path / "data")
+    key = add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
+    library.mark_opened(*key)
+    library.mark_opened(JOB_B, "unknown")  # Not in the library: nothing recorded.
+    restarted = Library(library.root)
+    rule = dict(retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1),
+                opened_within=maintenance.OPENED_PROTECTION)
+    assert restarted.maintain(datetime.now(timezone.utc) + timedelta(hours=5), **rule)["evicted"] == 0
+    assert restarted.maintain(datetime.now(timezone.utc) + timedelta(hours=7), **rule)["evicted"] == 1
+    with restarted.connect() as db:
+        assert list(db.execute("SELECT * FROM opened")) == []
+
+
+def test_marking_opened_waits_for_a_maintenance_decision_in_progress(tmp_path):
+    library = Library(tmp_path / "data")
+    key = add(library, tmp_path, JOB_A, "a", imported=NOW)
+    done = threading.Event()
+    with library_module._store_lock:
+        worker = threading.Thread(target=lambda: (library.mark_opened(*key), done.set()))
+        worker.start()
+        assert not done.wait(0.3)
+    assert done.wait(5)
+    worker.join()
 
 
 def test_run_once_sweeps_staging_then_maintains_the_library(tmp_path):
@@ -391,8 +406,29 @@ async def test_schedule_runs_on_its_own_thread_and_stop_ends_it(monkeypatch):
             await asyncio.sleep(0.01)
         [(thread, kwargs)] = calls
         assert thread.startswith("watch-together-maintenance")
-        assert set(kwargs) == {"active", "protected", "stop"}
+        assert set(kwargs) == {"active", "stop"}
     finally:
         await maintenance.stop()
     assert maintenance._task is None and first.done()
     assert maintenance._stop.is_set()
+
+
+@pytest.mark.asyncio
+async def test_loading_a_video_records_the_open_before_reading_it(monkeypatch):
+    from types import SimpleNamespace
+    from main_routers import watch_together_router as router
+    calls = []
+    fake = SimpleNamespace(mark_opened=lambda job, version: calls.append(("mark", job, version)),
+                           timeline=lambda job, version: calls.append(("read", job, version)) or {"status": "ready"})
+    monkeypatch.setattr(router, "application_library", lambda: fake)
+    assert await router.timeline(JOB_A, "v1") == {"status": "ready"}
+    assert calls == [("mark", JOB_A, "v1"), ("read", JOB_A, "v1")]
+
+
+def test_run_once_applies_the_six_hour_opened_window(tmp_path):
+    library = Library(tmp_path / "data")
+    key = add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
+    library.mark_opened(*key)
+    later = datetime.now(timezone.utc) + timedelta(hours=5)
+    assert maintenance.run_once(library, now=later)["library"]["evicted"] == 0
+    assert [row["job"] for row in library.history()] == [JOB_A]
