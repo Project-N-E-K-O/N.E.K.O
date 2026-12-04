@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 from tests.nekobox import paths
 from tests.nekobox.model_config import ModelGroupConfig
 
 _handed_out: set[str] = set()
+#: What a key looks like when nobody has said that it is one.
+KEY_SHAPED = re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}")
 
 KEY_FILE_EXAMPLE = {
     "_note": "Local only. Never copy these values into tracked files, logs, PR text or notes.",
@@ -55,6 +58,68 @@ def scrub(text: str) -> str:
         if secret in text:
             text = text.replace(secret, "<redacted>")
     return text
+
+
+def scrub_shapes(text: str) -> str:
+    """Take out of ``text`` whatever looks like a key, known here or not."""
+    return KEY_SHAPED.sub("<redacted>", text)
+
+
+def scrub_cut_off(text: str, cut_marks: Any, *, least: int = 6) -> str:
+    """Replace the start of a known key that ends where ``text`` was cut.
+
+    A text shortened before anyone who knows the keys saw it can end in most
+    of a key: :func:`scrub` finds whole keys only. ``cut_marks`` is a compiled
+    pattern of the marks left where texts were cut; what stands right before
+    one and is the beginning of a key, ``least`` characters or more of it, is
+    replaced like a whole key.
+    """
+    if not _handed_out:
+        return text
+    for mark in reversed(list(cut_marks.finditer(text))):
+        head = text[: mark.start()]
+        longest = 0
+        for secret in _handed_out:
+            for length in range(min(len(secret) - 1, len(head)), max(least, longest + 1) - 1, -1):
+                if head.endswith(secret[:length]):
+                    longest = length
+                    break
+        if longest:
+            text = head[:-longest] + "<redacted>" + text[mark.start():]
+    return text
+
+
+def remember_file_secrets() -> int:
+    """Make :func:`scrub` know every key in the local key file. Returns how many it holds.
+
+    For a process that hands run records to somebody else (the MCP server)
+    without ever resolving a model itself: whatever key the file holds must
+    not leave, even if it had found its way into a record. The values are
+    only remembered for scrubbing; nothing is returned.
+    """
+    path = paths.keys_file()
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return 0
+    found = 0
+
+    def walk(value: Any) -> None:
+        nonlocal found
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(item, str) and "key" in str(key).lower() and "model" not in str(key).lower():
+                    before = len(_handed_out)
+                    _remember(item)
+                    found += len(_handed_out) - before
+                else:
+                    walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(data)
+    return found
 
 
 def _from_file(section: str) -> dict[str, Any]:
@@ -129,4 +194,4 @@ def resolve_model_config(
     )
 
 
-__all__ = ["KEY_FILE_EXAMPLE", "KeyError_", "resolve_model_config", "scrub"]
+__all__ = ["KEY_FILE_EXAMPLE", "KeyError_", "remember_file_secrets", "resolve_model_config", "scrub", "scrub_cut_off", "scrub_shapes", "KEY_SHAPED"]

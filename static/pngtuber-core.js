@@ -6619,6 +6619,9 @@
         }
     }
 
+    let pngtuberSettingsPopupShowSync = null;
+    let pngtuberSettingsPopupSyncWarned = false;
+
     function applyPNGTuberAvatarUiMixins() {
         if (PNGTuberManager.prototype._pngtuberAvatarUiApplied) return;
         if (typeof AvatarPopupMixin !== 'undefined') {
@@ -6643,6 +6646,24 @@
                     return typeof this.isMouseTrackingEnabled === 'function'
                         ? this.isMouseTrackingEnabled()
                         : window.mouseTrackingEnabled !== false;
+                },
+                // Same show-time refresh as Live2D / VRM / MMD, so a switch
+                // changed elsewhere (another window, or "Don't remind me" in a
+                // dialog) is not shown stale. Created on first show because
+                // avatar-ui-popup-config.js can load after this file.
+                overrides: {
+                    _onPopupShow: function(popup, buttonId) {
+                        if (!pngtuberSettingsPopupShowSync
+                            && typeof createSettingsPopupShowSync === 'function') {
+                            pngtuberSettingsPopupShowSync = createSettingsPopupShowSync('pngtuber');
+                        }
+                        if (pngtuberSettingsPopupShowSync) {
+                            pngtuberSettingsPopupShowSync.call(this, popup, buttonId);
+                        } else if (buttonId === 'settings' && !pngtuberSettingsPopupSyncWarned) {
+                            pngtuberSettingsPopupSyncWarned = true;
+                            console.warn('[PNGTuber] avatar-ui-popup-config.js is not loaded; settings switches will not refresh when the popup opens.');
+                        }
+                    }
                 }
             });
         }

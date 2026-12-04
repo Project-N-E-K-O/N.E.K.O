@@ -15,10 +15,16 @@
     "core_api": "free",
     "assist_api": "free",
     "character_name": "奈奈",
-    "language": "zh-CN"
+    "language": "zh-CN",
+    "free_route": "mainland",
+    "content_region": "china"
   },
   "routine": {
     "noon_probability": 1.0,
     "late_night_probability": 1.0
+  },
+  "proactive": {
+    "_note": "和 18 天配置同一个上限，见那边的说明。",
+    "max_requests_per_linger": 12
   }
 }

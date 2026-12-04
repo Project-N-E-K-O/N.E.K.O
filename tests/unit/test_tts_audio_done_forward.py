@@ -138,7 +138,10 @@ async def _stop(task):
     await asyncio.gather(task, return_exceptions=True)
 
 
-async def _wait_for(predicate, timeout=2.0):
+async def _wait_for(predicate, timeout=10.0):
+    # The timeout only keeps a broken handler from hanging the suite; it is not what is measured.
+    # It returns as soon as the predicate holds. A Windows CI runner can stall a whole process for
+    # seconds, and a 2 s bound was passed there with the handler parked mid-way, not misbehaving.
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:

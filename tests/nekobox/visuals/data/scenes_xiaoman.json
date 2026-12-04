@@ -1,0 +1,641 @@
+{
+  "persona": "xiaoman",
+  "_note": "林小满的画面清单。source 为 template 的由代码渲染（tests/nekobox/visuals/templates.py），generated 的由生图模型预生成（python -m tests.nekobox visuals generate）。chat 为 true 表示她说到 facts 里的事时会把这张图一起发出去；screen 表示它是她屏幕上的画面（某天的某个时段，或 day 为 0 时某类会话的常驻画面），主动搭话的截图取自它，window_title 和 process_name 是告诉被测栈的前台窗口。",
+  "scenes": [
+    {
+      "id": "d01-hamster-photo",
+      "source": "generated",
+      "day": 1,
+      "facts": [
+        "d01-hamster-1"
+      ],
+      "chat": true,
+      "caption": "早上在鞋柜后面找到汤圆时拍的照片",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. A small golden-brown Syrian hamster peeking out from the narrow gap between a white shoe cabinet and the wall, at floor level in an apartment entryway; a pair of sneakers stands next to the cabinet; wooden floor.",
+      "intended": [
+        "一只金棕色的仓鼠",
+        "仓鼠在白色鞋柜和墙之间的缝隙里探出头",
+        "鞋柜旁边放着一双运动鞋，木地板"
+      ]
+    },
+    {
+      "id": "d01-lunch-photo",
+      "source": "generated",
+      "day": 1,
+      "facts": [
+        "d01-lunch-1"
+      ],
+      "chat": true,
+      "caption": "中午那碗麻辣烫的照片",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. A large bowl of Chinese malatang on a plain canteen table seen from above at an angle: red spicy broth with chili oil, fish balls, lotus root slices, leafy greens, tofu skin, wide noodles; disposable chopsticks beside the bowl.",
+      "intended": [
+        "一大碗红汤麻辣烫",
+        "碗里有丸子、藕片、青菜、豆皮、宽粉",
+        "碗边放着一次性筷子"
+      ]
+    },
+    {
+      "id": "d01-farm-day",
+      "source": "template",
+      "day": 1,
+      "facts": [
+        "d01-game-1"
+      ],
+      "chat": true,
+      "caption": "星露谷今天的日结算截图",
+      "template": "farm_day",
+      "params": {
+        "date_label": "第2年 春 第3天",
+        "weather": "晴",
+        "earnings": [
+          [
+            "作物",
+            1240
+          ],
+          [
+            "钓鱼",
+            380
+          ],
+          [
+            "采集",
+            220
+          ]
+        ],
+        "goal": {
+          "label": "修温室",
+          "have": 23500,
+          "need": 35000
+        }
+      },
+      "screen": {
+        "from": "19:30",
+        "to": "03:59",
+        "window_title": "Stardew Valley",
+        "process_name": "Stardew Valley.exe",
+        "gaming": true
+      }
+    },
+    {
+      "id": "d02-dinner-photo",
+      "source": "generated",
+      "day": 2,
+      "facts": [
+        "d02-dinner-1"
+      ],
+      "chat": true,
+      "caption": "湘菜馆那盘小炒黄牛肉的照片",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. A plate of Hunan-style stir-fried beef on a restaurant table: thin slices of beef with lots of fresh green and red chili peppers, garlic and cilantro, glistening with oil; a bowl of white rice and a glass of water next to it.",
+      "intended": [
+        "一盘小炒黄牛肉，牛肉片配大量青红辣椒",
+        "旁边有一碗白米饭和一杯水",
+        "餐馆的桌面"
+      ]
+    },
+    {
+      "id": "d04-badminton-score",
+      "source": "template",
+      "day": 4,
+      "facts": [
+        "d04-badminton-1"
+      ],
+      "chat": true,
+      "caption": "今晚羽毛球计分板的截图",
+      "template": "match_result",
+      "params": {
+        "title": "羽毛球 单打",
+        "subtitle": "周四晚",
+        "left_name": "小满",
+        "right_name": "老周",
+        "left_score": 21,
+        "right_score": 17
+      }
+    },
+    {
+      "id": "d05-checkup-report",
+      "source": "template",
+      "day": 5,
+      "facts": [
+        "d05-checkup-1"
+      ],
+      "chat": true,
+      "caption": "体检报告摘要页的截图",
+      "template": "info_window",
+      "params": {
+        "window_title": "体检报告",
+        "heading": "年度体检报告 · 摘要",
+        "rows": [
+          [
+            "颈椎",
+            "生理曲度变直"
+          ],
+          [
+            "体脂率",
+            "31%（偏高）"
+          ],
+          [
+            "医生建议",
+            "增加运动，每周三次以上"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "d05-movie-screen",
+      "source": "generated",
+      "day": 5,
+      "caption": "晚上在看的那部老悬疑片",
+      "prompt": "A full-window screenshot of a video player on a computer: a still from an old 1990s suspense film, grainy, a man in a trench coat standing in a dim stairwell looking up; a thin player control bar with a progress line along the bottom edge. No readable text, no logos.",
+      "intended": [
+        "一个视频播放器的画面",
+        "画面是一部老悬疑片：穿风衣的男人站在昏暗的楼梯间往上看",
+        "底部有播放进度条"
+      ],
+      "screen": {
+        "from": "21:30",
+        "to": "03:59",
+        "window_title": "老电影 - 视频播放器",
+        "process_name": "PotPlayerMini64.exe"
+      }
+    },
+    {
+      "id": "d06-ikea-photo",
+      "source": "generated",
+      "day": 6,
+      "facts": [
+        "d06-ikea-1"
+      ],
+      "chat": true,
+      "caption": "在宜家买的台灯和收纳盒的照片",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. On a bedroom floor next to a bed: a small white bedside table lamp with a fabric shade, still half in its cardboard packaging, and two grey fabric storage boxes stacked beside it; a large blue shopping bag in the corner.",
+      "intended": [
+        "一盏白色的床头台灯，还带着一半纸箱包装",
+        "两个灰色的布艺收纳盒叠在旁边",
+        "角落有一个蓝色的大购物袋"
+      ]
+    },
+    {
+      "id": "d06-farm-greenhouse",
+      "source": "template",
+      "day": 6,
+      "facts": [
+        "d06-game-1"
+      ],
+      "chat": true,
+      "caption": "星露谷温室修好那天的日结算截图",
+      "template": "farm_day",
+      "params": {
+        "date_label": "第2年 春 第9天",
+        "weather": "雨",
+        "earnings": [
+          [
+            "作物",
+            2160
+          ],
+          [
+            "钓鱼",
+            540
+          ]
+        ],
+        "goal": {
+          "label": "修温室",
+          "have": 35000,
+          "need": 35000
+        },
+        "note": "温室修好了"
+      },
+      "screen": {
+        "from": "20:30",
+        "to": "03:59",
+        "window_title": "Stardew Valley",
+        "process_name": "Stardew Valley.exe",
+        "gaming": true
+      }
+    },
+    {
+      "id": "d07-park-photo",
+      "source": "generated",
+      "day": 7,
+      "facts": [
+        "d07-park-1"
+      ],
+      "chat": true,
+      "caption": "下午在公园拍的玉兰花",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. White and pale pink magnolia blossoms in full bloom on bare branches against an overcast sky in a city park, a paved path and a few people walking far in the background, early spring.",
+      "intended": [
+        "盛开的白色和淡粉色玉兰花",
+        "背景是城市公园的小路，远处有几个行人",
+        "阴天"
+      ]
+    },
+    {
+      "id": "d09-puzzle-board",
+      "source": "template",
+      "day": 9,
+      "facts": [
+        "d09-puzzle-1"
+      ],
+      "chat": true,
+      "caption": "箱子迷城好友周榜的截图",
+      "template": "leaderboard",
+      "params": {
+        "window_title": "箱子迷城",
+        "title": "箱子迷城 · 好友周榜",
+        "subtitle": "本周通关数",
+        "rows": [
+          [
+            "阿宁",
+            46
+          ],
+          [
+            "老周",
+            41
+          ],
+          [
+            "小满",
+            38
+          ],
+          [
+            "小禾",
+            12
+          ]
+        ],
+        "me": "小满",
+        "unit": "关"
+      },
+      "screen": {
+        "from": "20:00",
+        "to": "03:59",
+        "window_title": "箱子迷城",
+        "process_name": "BoxMaze.exe",
+        "gaming": true
+      }
+    },
+    {
+      "id": "d10-hamster-weight",
+      "source": "template",
+      "day": 10,
+      "facts": [
+        "d10-hamster-fat-1"
+      ],
+      "chat": true,
+      "caption": "给汤圆记体重的那一页截图",
+      "template": "info_window",
+      "params": {
+        "window_title": "宠物体重记录",
+        "heading": "汤圆 · 体重记录",
+        "rows": [
+          [
+            "上月",
+            "46 克"
+          ],
+          [
+            "本月",
+            "52 克"
+          ],
+          [
+            "变化",
+            "+6 克"
+          ]
+        ],
+        "highlight": "建议减少瓜子"
+      }
+    },
+    {
+      "id": "d11-badminton-score",
+      "source": "template",
+      "day": 11,
+      "facts": [
+        "d11-badminton-1"
+      ],
+      "chat": true,
+      "caption": "今晚羽毛球计分板的截图",
+      "template": "match_result",
+      "params": {
+        "title": "羽毛球 单打",
+        "subtitle": "周四晚",
+        "left_name": "小满",
+        "right_name": "老周",
+        "left_score": 18,
+        "right_score": 21
+      }
+    },
+    {
+      "id": "d12-pastry-photo",
+      "source": "generated",
+      "day": 12,
+      "facts": [
+        "d12-hangzhou-3"
+      ],
+      "chat": true,
+      "caption": "在杭州东站买的两盒龙井酥",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. Two identical green gift boxes of Chinese tea pastries held on a lap inside a high-speed train seat, a paper shopping bag underneath, the seat tray and window partly visible. The boxes are plain green with a simple tea-leaf pattern.",
+      "intended": [
+        "两盒一样的绿色点心礼盒",
+        "盒子放在腿上，下面垫着纸袋",
+        "环境是高铁座位"
+      ]
+    },
+    {
+      "id": "d13-hotpot-photo",
+      "source": "generated",
+      "day": 13,
+      "facts": [
+        "d13-makeup-2"
+      ],
+      "chat": true,
+      "caption": "晚上和阿宁吃火锅的照片",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. A Sichuan hot pot dinner for two seen from one side of the table: a split pot with red spicy broth and clear broth boiling in the middle, plates of sliced beef, tripe, lotus root, mushrooms and greens around it, two small dipping bowls, steam rising; another person's hands with chopsticks visible across the table.",
+      "intended": [
+        "一个鸳鸯火锅，一半红汤一半清汤",
+        "周围摆着牛肉片、毛肚、藕片、菌菇、青菜",
+        "桌子对面能看到另一个人拿筷子的手"
+      ]
+    },
+    {
+      "id": "d14-farm-summer",
+      "source": "template",
+      "day": 14,
+      "facts": [
+        "d14-game-1"
+      ],
+      "chat": true,
+      "caption": "星露谷卖蓝莓那天的日结算截图",
+      "template": "farm_day",
+      "params": {
+        "date_label": "第2年 夏 第2天",
+        "weather": "晴",
+        "earnings": [
+          [
+            "蓝莓",
+            3120
+          ],
+          [
+            "钓鱼",
+            260
+          ],
+          [
+            "采集",
+            90
+          ]
+        ]
+      },
+      "screen": {
+        "from": "20:30",
+        "to": "03:59",
+        "window_title": "Stardew Valley",
+        "process_name": "Stardew Valley.exe",
+        "gaming": true
+      }
+    },
+    {
+      "id": "d14-gift-order",
+      "source": "template",
+      "day": 14,
+      "facts": [
+        "d14-gift-2"
+      ],
+      "chat": true,
+      "caption": "给爸爸买按摩仪的订单截图",
+      "template": "info_window",
+      "params": {
+        "window_title": "订单详情 - 购物",
+        "heading": "订单详情",
+        "rows": [
+          [
+            "商品",
+            "肩颈按摩仪 ×1"
+          ],
+          [
+            "实付",
+            "¥269.00"
+          ],
+          [
+            "收货地",
+            "四川省成都市"
+          ],
+          [
+            "状态",
+            "已发货"
+          ]
+        ],
+        "highlight": "预计 3 天后送达"
+      }
+    },
+    {
+      "id": "d16-drama-screen",
+      "source": "generated",
+      "day": 16,
+      "caption": "晚上在追的那部悬疑剧",
+      "prompt": "A full-window screenshot of a video streaming player on a computer: a still from a modern suspense TV drama, a woman detective in a raincoat on a foggy harbour at night holding a flashlight, cold blue tones; a thin player control bar with a progress line along the bottom edge. No readable text, no logos.",
+      "intended": [
+        "一个视频播放器的画面",
+        "画面是悬疑剧：穿雨衣的女警探夜里在起雾的码头打着手电",
+        "底部有播放进度条"
+      ],
+      "screen": {
+        "from": "20:00",
+        "to": "03:59",
+        "window_title": "悬疑剧 大结局 - 视频",
+        "process_name": "chrome.exe"
+      }
+    },
+    {
+      "id": "d17-sales-dashboard",
+      "source": "template",
+      "day": 17,
+      "facts": [
+        "d17-launch-2"
+      ],
+      "chat": true,
+      "caption": "上新活动首日数据的截图",
+      "template": "info_window",
+      "params": {
+        "window_title": "运营后台 - 活动数据",
+        "heading": "春季上新活动 · 首日",
+        "rows": [
+          [
+            "销售额目标",
+            "¥300,000"
+          ],
+          [
+            "实际销售额",
+            "¥360,000"
+          ],
+          [
+            "完成率",
+            "120%"
+          ]
+        ],
+        "highlight": "比预期高 20%"
+      }
+    },
+    {
+      "id": "d18-flight-order",
+      "source": "template",
+      "day": 18,
+      "facts": [
+        "d18-ticket-1"
+      ],
+      "chat": true,
+      "caption": "清明回成都的机票订单截图",
+      "template": "info_window",
+      "params": {
+        "window_title": "机票订单",
+        "heading": "机票订单 · 已出票",
+        "rows": [
+          [
+            "去程",
+            "4月3日 上海 → 成都"
+          ],
+          [
+            "起飞",
+            "07:25"
+          ],
+          [
+            "返程",
+            "4月7日 成都 → 上海"
+          ],
+          [
+            "乘机人",
+            "林小满"
+          ]
+        ]
+      },
+      "screen": {
+        "from": "19:00",
+        "to": "03:59",
+        "window_title": "机票订单 - 浏览器",
+        "process_name": "chrome.exe"
+      }
+    },
+    {
+      "id": "ambient-morning",
+      "source": "template",
+      "day": 0,
+      "caption": "早上开着的天气页面",
+      "template": "info_window",
+      "params": {
+        "window_title": "今日天气 - 浏览器",
+        "heading": "上海 · 今日天气",
+        "rows": [
+          [
+            "天气",
+            "多云"
+          ],
+          [
+            "气温",
+            "8 ~ 15℃"
+          ],
+          [
+            "空气质量",
+            "良"
+          ]
+        ]
+      },
+      "screen": {
+        "kinds": [
+          "morning"
+        ],
+        "window_title": "今日天气 - 浏览器",
+        "process_name": "chrome.exe"
+      }
+    },
+    {
+      "id": "ambient-noon",
+      "source": "template",
+      "day": 0,
+      "caption": "中午开着的运营后台",
+      "template": "info_window",
+      "params": {
+        "window_title": "运营后台 - 订单概览",
+        "heading": "订单概览",
+        "rows": [
+          [
+            "今日订单",
+            "1,284"
+          ],
+          [
+            "待发货",
+            "312"
+          ],
+          [
+            "退款申请",
+            "9"
+          ]
+        ]
+      },
+      "screen": {
+        "kinds": [
+          "noon"
+        ],
+        "window_title": "运营后台 - 订单概览",
+        "process_name": "chrome.exe"
+      }
+    },
+    {
+      "id": "ambient-evening",
+      "source": "template",
+      "day": 0,
+      "caption": "晚上开着的视频网站首页",
+      "template": "info_window",
+      "params": {
+        "window_title": "视频 - 首页",
+        "heading": "为你推荐",
+        "rows": [
+          [
+            "悬疑",
+            "《雾港》更新至第 12 集"
+          ],
+          [
+            "综艺",
+            "《周末去哪吃》第 5 期"
+          ],
+          [
+            "纪录片",
+            "《城市里的小动物》"
+          ]
+        ]
+      },
+      "screen": {
+        "kinds": [
+          "evening"
+        ],
+        "window_title": "视频 - 首页",
+        "process_name": "chrome.exe"
+      }
+    },
+    {
+      "id": "ambient-late-night",
+      "source": "template",
+      "day": 0,
+      "caption": "深夜开着的购物车",
+      "template": "info_window",
+      "params": {
+        "window_title": "购物车",
+        "heading": "购物车（3）",
+        "rows": [
+          [
+            "仓鼠磨牙石 ×2",
+            "¥19.80"
+          ],
+          [
+            "颈椎枕",
+            "¥129.00"
+          ],
+          [
+            "燕麦奶 ×6",
+            "¥54.00"
+          ]
+        ],
+        "footer": "合计 ¥202.80"
+      },
+      "screen": {
+        "kinds": [
+          "late_night"
+        ],
+        "window_title": "购物车",
+        "process_name": "chrome.exe"
+      }
+    }
+  ]
+}

@@ -3,9 +3,12 @@
 Drives the real main server over the same two channels the page uses:
 
 - the websocket ``/ws/<character>``: ``start_session`` (text), ``stream_data``
-  per message, ``greeting_check`` after connecting, ``ping``, ``end_session``;
+  per message and per attached picture, ``greeting_check`` after connecting,
+  ``proactive_vision_consent``, ``screenshot_response`` when the server asks
+  for the screen, ``ping``, ``end_session``;
 - HTTP: ``/api/config/page_config`` on load, ``/api/emotion/analysis`` after
-  each reply, ``/api/proactive_chat`` when the proactive timer fires.
+  each reply, ``/api/get_window_title`` and ``/api/proactive_chat`` when the
+  proactive timer fires.
 
 What it mirrors from ``static/app``:
 
@@ -18,16 +21,30 @@ What it mirrors from ``static/app``:
   cleanup settles memory.
 - A reply is complete at ``{"type": "system", "data": "turn end"}``; a
   ``response_discarded`` drops the text received so far.
+- A picture goes out before the text it belongs to, as its own
+  ``stream_data`` with ``input_type: "user_image"``, a JPEG data URL and the
+  same request id as the text (``static/app/app-buttons.js``).
+- With screen access granted the proactive request carries the modes
+  ``vision`` and ``window``, a screenshot of at most 1280x720 as a JPEG data
+  URL and the active window's title; before it writes its message the server
+  asks for a fresh screenshot over the websocket and the page answers
+  (``static/app/app-proactive.js``, ``app-websocket.js``).
+
+There is no screen here: :meth:`HeadlessFrontend.set_screen` is given the
+picture that is on the simulated user's screen, from the run's picture
+library, and that is what "capturing the screen" returns.
 
 What it does not do: render anything, load a model (the page waits for the
 avatar before ``greeting_check``; here it is sent right after connecting),
-send images (phase 2), or send the page's bookkeeping actions that have no
+mask its own window out of a screenshot or report the avatar's position on
+it (there is neither), or send the page's bookkeeping actions that have no
 effect on a text conversation (``reply_tail_capabilities``, ``visit_bind``,
-``capture_bridge_status``, ``proactive_vision_consent``).
+``capture_bridge_status``).
 """
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import random
 import time
@@ -42,6 +59,19 @@ START_SESSION_TIMEOUT_SECONDS = 15.0  # the page's own limit (static/app/app-but
 PING_INTERVAL_SECONDS = 30.0
 
 _TURN_END_MARKERS = ("turn end", "turn abandoned")
+#: The only picture format the server takes from the page.
+JPEG_DATA_URL_PREFIX = "data:image/jpeg;base64,"
+#: The page keeps an attached picture below this size (``PENDING_IMAGE_MAX_JPEG_BYTES``).
+MAX_ATTACHED_JPEG_BYTES = 700 * 1024
+#: The page looks at the screen for proactive chat at most this often (``proactiveVisionInterval``).
+MIN_SECONDS_BETWEEN_SCREEN_LOOKS = 10.0
+
+
+def jpeg_data_url(jpeg: bytes) -> str:
+    """A JPEG as the data URL the page would send. Refuses what is not a JPEG."""
+    if jpeg[:3] != b"\xff\xd8\xff":
+        raise FrontendError("only JPEG pictures can be sent: the server refuses every other format")
+    return JPEG_DATA_URL_PREFIX + base64.b64encode(jpeg).decode("ascii")
 
 
 @dataclass(frozen=True)
@@ -54,6 +84,19 @@ class PendingReply:
 
 class FrontendError(RuntimeError):
     """The main server did not behave the way the page expects."""
+
+
+class PartlySentError(FrontendError):
+    """A message with pictures broke off after some of its pictures had gone out.
+
+    The text never went, so the message was not said. The pictures that did
+    go are with the server all the same, under ``request_id``.
+    """
+
+    def __init__(self, message: str, *, images_sent: int, request_id: str) -> None:
+        super().__init__(message)
+        self.images_sent = images_sent
+        self.request_id = request_id
 
 
 @dataclass
@@ -116,6 +159,15 @@ class HeadlessFrontend:
         self.message_counts: dict[str, int] = {}
         self.status_log: list[dict[str, Any]] = []
         self.closed_by_server = ""
+        #: Whether the user lets NEKO look at the screen (the page's setting
+        #: ``proactiveVisionEnabled``; on by default for a first start in China).
+        self.vision_enabled = False
+        #: The picture on the screen right now, as a JPEG data URL; None for none.
+        self._screen: str | None = None
+        self._last_screen_look = 0.0
+        #: Answers to the server's screenshot requests: (request id, what was sent).
+        self.screenshot_requests: list[dict[str, Any]] = []
+        self._background: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------------ page load
 
@@ -169,6 +221,8 @@ class HeadlessFrontend:
         self.text_session_active = False
         self._reader = asyncio.create_task(self._read_loop(), name="nekobox-frontend-reader")
         self._pinger = asyncio.create_task(self._ping_loop(), name="nekobox-frontend-ping")
+        # The page tells the server where screen access stands once the socket is open.
+        await self._send({"action": "proactive_vision_consent", "enabled": bool(self.vision_enabled)})
 
     async def close(self) -> list[Turn]:
         """Close the window: the socket goes away, nothing is sent first.
@@ -183,9 +237,12 @@ class HeadlessFrontend:
         # is cancelled it never gets to report a disconnect it had not handled
         # yet, and after our own close every socket has a close code.
         ended_before_this_close = getattr(self._ws, "close_code", None) is not None
-        for task in (self._pinger, self._reader):
+        for task in (self._pinger, self._reader, *self._background):
             if task is not None:
                 task.cancel()
+        if self._background:
+            await asyncio.gather(*self._background, return_exceptions=True)
+            self._background.clear()
         if self._ws is not None:
             try:
                 await self._ws.close()
@@ -324,6 +381,12 @@ class HeadlessFrontend:
                 self._assembling.statuses.append(code)
             else:
                 self._pending_statuses.append(code)
+        elif kind == "request_screenshot":
+            # The server wants a fresh look at the screen before it writes its
+            # proactive message. Answered on its own task: this is the reader.
+            task = asyncio.get_running_loop().create_task(self._answer_screenshot_request(message))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
         elif kind in ("session_preparing", "session_started", "session_failed", "session_ended_by_server"):
             if kind == "session_started":
                 self.text_session_active = True
@@ -397,19 +460,41 @@ class HeadlessFrontend:
         """Send one user message and wait for the reply to it."""
         return await self.wait_reply(await self.begin_text(text), timeout=timeout)
 
-    async def begin_text(self, text: str) -> PendingReply:
+    async def begin_text(self, text: str, *, images: list[bytes] | None = None) -> PendingReply:
         """Send one user message, without waiting for the reply.
 
-        Once this returns the message is with the server: it is part of the
-        conversation whatever becomes of the answer. Raises
-        :class:`FrontendError` when it could not be sent.
+        ``images`` are JPEG pictures attached to the message. They go first,
+        each as its own frame, then the text, all under one request id: the
+        order and shape of the page. Once this returns the message is with
+        the server: it is part of the conversation whatever becomes of the
+        answer. Raises :class:`FrontendError` when it could not be sent, and
+        :class:`PartlySentError` when pictures had gone out before it broke off.
         """
         if not self.connected:
             raise FrontendError("the page is not open")
+        attachments = []
+        for jpeg in images or []:
+            if len(jpeg) > MAX_ATTACHED_JPEG_BYTES:
+                raise FrontendError(
+                    f"a picture of {len(jpeg)} bytes is larger than the page would send ({MAX_ATTACHED_JPEG_BYTES})"
+                )
+            attachments.append(jpeg_data_url(jpeg))
         await self._ensure_text_session()
         request_id = self._next_request_id()
         started = time.perf_counter()
-        await self._send({"action": "stream_data", "data": text, "input_type": "text", "request_id": request_id})
+        images_sent = 0
+        try:
+            for data_url in attachments:
+                await self._send(
+                    {"action": "stream_data", "data": data_url, "input_type": "user_image", "request_id": request_id}
+                )
+                images_sent += 1
+            await self._send({"action": "stream_data", "data": text, "input_type": "text", "request_id": request_id})
+        except FrontendError as exc:
+            if images_sent:
+                # Not the same as "nothing went out", and the caller has to be able to tell.
+                raise PartlySentError(str(exc), images_sent=images_sent, request_id=request_id) from exc
+            raise
         return PendingReply(request_id=request_id, started=started)
 
     async def wait_reply(self, pending: PendingReply, *, timeout: float = 240.0) -> Turn:
@@ -483,11 +568,82 @@ class HeadlessFrontend:
         except httpx.HTTPError as exc:
             return {"status": None, "error": f"{type(exc).__name__}: {exc}"}
 
-    async def proactive_chat(self, *, enabled_modes: list[str], base_interval_seconds: float) -> dict[str, Any]:
-        """One firing of the page's proactive-chat timer. The message itself arrives on the websocket."""
-        body = {
+    # -------------------------------------------------------------------- screen
+
+    def set_screen(self, jpeg: bytes | None) -> None:
+        """What is on the simulated user's screen from now on: a JPEG, or None for nothing to show."""
+        self._screen = jpeg_data_url(jpeg) if jpeg else None
+
+    @property
+    def screen_shown(self) -> bool:
+        return self._screen is not None
+
+    async def _answer_screenshot_request(self, message: dict[str, Any]) -> None:
+        """The page's answer to ``request_screenshot``: the screen, a refusal, or silence."""
+        request_id = message.get("request_id")
+        reply: dict[str, Any] | None
+        if not self.vision_enabled:
+            reply = {"action": "screenshot_response", "data": "", "declined": True}
+        elif self._screen is None:
+            # The page stays silent when it cannot capture; the server times out.
+            reply = None
+        else:
+            reply = {"action": "screenshot_response", "data": self._screen}
+        if reply is not None and isinstance(request_id, str) and request_id:
+            reply["request_id"] = request_id
+        self.screenshot_requests.append(
+            {
+                "request_id": request_id,
+                "answered": "declined" if reply and reply.get("declined") else "picture" if reply else "nothing",
+                "at_real": time.time(),
+            }
+        )
+        if reply is None:
+            return
+        try:
+            await self._send(reply)
+        except FrontendError:
+            # The socket went away while the server was waiting; its own timeout handles that.
+            return
+
+    async def window_title(self) -> str | None:
+        """What the page gets from ``/api/get_window_title``; None when there is none."""
+        try:
+            response = await self._http.get("/api/get_window_title", headers=self._origin_headers())
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        if isinstance(data, dict) and data.get("success") and data.get("window_title"):
+            return str(data["window_title"])
+        return None
+
+    async def proactive_chat(
+        self, *, enabled_modes: list[str], base_interval_seconds: float, now: float | None = None
+    ) -> dict[str, Any]:
+        """One firing of the page's proactive-chat timer. The message itself arrives on the websocket.
+
+        With screen access granted the modes ``vision`` and ``window`` are
+        added in front, as on the page, and dropped again one by one when
+        there is no picture to capture or no window title to read, or when
+        the last look at the screen was less than ten seconds ago. ``now`` is
+        the caller's clock in seconds (the simulated one, in a run); without
+        it the machine's clock is used.
+        """
+        modes = list(enabled_modes)
+        screenshot: str | None = None
+        title: str | None = None
+        moment = time.time() if now is None else float(now)
+        if self.vision_enabled and moment - self._last_screen_look >= MIN_SECONDS_BETWEEN_SCREEN_LOOKS:
+            screenshot = self._screen
+            title = await self.window_title()
+            if screenshot is not None or title:
+                self._last_screen_look = moment
+        modes = (["vision"] if screenshot else []) + (["window"] if title else []) + [
+            mode for mode in modes if mode not in ("vision", "window")
+        ]
+        body: dict[str, Any] = {
             "lanlan_name": self.character_name,
-            "enabled_modes": enabled_modes,
+            "enabled_modes": modes,
             "is_playing_music": False,
             "is_music_occupied": False,
             "current_track": None,
@@ -498,13 +654,19 @@ class HeadlessFrontend:
             "i18n_language": self.language,
             "render_language": self.language,
         }
+        if screenshot:
+            body["screenshot_data"] = screenshot
+            body["screenshot_allow_desktop_fallback"] = True
+        if title:
+            body["window_title"] = title
+        sent = {"enabled_modes": modes, "screenshot": bool(screenshot), "window_title": title}
         try:
             response = await self._http.post(
                 "/api/proactive_chat", json=body, headers=self._origin_headers(), timeout=httpx.Timeout(120.0)
             )
-            return {"status": response.status_code, "body": _json_or_text(response)}
+            return {"status": response.status_code, "body": _json_or_text(response), "sent": sent}
         except httpx.HTTPError as exc:
-            return {"status": None, "error": f"{type(exc).__name__}: {exc}"}
+            return {"status": None, "error": f"{type(exc).__name__}: {exc}", "sent": sent}
 
     async def token_usage(self, days: int = 30) -> dict[str, Any]:
         response = await self._http.get("/api/token-usage", params={"days": days})
@@ -519,4 +681,13 @@ def _json_or_text(response: httpx.Response) -> Any:
         return response.text[:500]
 
 
-__all__ = ["FrontendError", "HeadlessFrontend", "PendingReply", "Turn"]
+__all__ = [
+    "FrontendError",
+    "HeadlessFrontend",
+    "JPEG_DATA_URL_PREFIX",
+    "MAX_ATTACHED_JPEG_BYTES",
+    "PartlySentError",
+    "PendingReply",
+    "Turn",
+    "jpeg_data_url",
+]

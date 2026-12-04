@@ -61,7 +61,9 @@ class TurnContext:
     planned_turns: int
     character_name: str
     #: What prompted this turn: "open" (first message after opening the app),
-    #: "chat" (the conversation is going), "proactive" (NEKO spoke first while she was idle).
+    #: "chat" (the conversation is going), "proactive" (NEKO spoke first while
+    #: she was idle), "no_reply" (her last message got no answer),
+    #: "crash_reopen" (the app closed by itself and she opened it again).
     trigger: str = "chat"
 
 
@@ -114,9 +116,13 @@ def mood_now(day: Any, *, hour: int, minute: int = 0) -> str:
 
 
 def facts_on_her_mind(
-    persona: Persona, ledger: Ledger, *, sim_day: int, hour: int, minute: int = 0
+    persona: Persona, ledger: Ledger, *, sim_day: int, hour: int, minute: int = 0,
+    pictures: dict[str, str] | None = None,
 ) -> list[tuple[Fact, str]]:
     """Calendar facts she could bring up now, each with a note for the prompt.
+
+    ``pictures`` maps a fact id to the caption of a picture she has of it and
+    has not sent yet; the note then says the picture goes out with the message.
 
     Only what has happened by this time of this day, and of earlier days only
     what she has not said yet and is still recent enough to be on her mind.
@@ -164,6 +170,8 @@ def facts_on_her_mind(
                 notes.append("这几天找机会说")
             elif fact.id in superseded_later:
                 notes.append("这几天找机会提一句")
+            if pictures and fact.id in pictures:
+                notes.append(f"你有一张图：{pictures[fact.id]}。说这件事时这张图会跟这条消息一起发出去，可以让它看图")
             offered.append((fact, "；".join(notes)))
     return offered
 
@@ -203,7 +211,9 @@ def _format_dialogue(dialogue: list[dict[str, Any]], *, character_name: str) -> 
             last_session = item.get("session_id")
             lines.append(f"—— {item.get('sim_label', '')} ——")
         speaker = "你" if item.get("role") == "user" else character_name
-        lines.append(f"{speaker}：{item.get('text', '')}")
+        count = int(item.get("image_count") or 1)
+        attached = f"［附了{'一' if count == 1 else count}张图：{item['image']}］" if item.get("image") else ""
+        lines.append(f"{speaker}：{attached}{item.get('text', '')}")
     return "\n".join(lines) if lines else "（还没有聊过）"
 
 
@@ -212,6 +222,7 @@ def build_turn_prompt(
     ledger: Ledger,
     context: TurnContext,
     dialogue: list[dict[str, Any]],
+    pictures: dict[str, str] | None = None,
 ) -> tuple[str, set[str]]:
     """The user-role prompt of one turn, and the fact ids it offers."""
     today = persona.day(context.sim_day)
@@ -219,7 +230,8 @@ def build_turn_prompt(
     # up the evening would tell her in the morning what has not happened yet.
     mood = mood_now(today, hour=context.sim_now.hour, minute=context.sim_now.minute) if today else ""
     offered = facts_on_her_mind(
-        persona, ledger, sim_day=context.sim_day, hour=context.sim_now.hour, minute=context.sim_now.minute
+        persona, ledger, sim_day=context.sim_day, hour=context.sim_now.hour, minute=context.sim_now.minute,
+        pictures=pictures,
     )
     offered_ids = {fact.id for fact, _note in offered}
     if offered:
@@ -238,6 +250,13 @@ def build_turn_prompt(
         situation = "你刚打开聊天窗口。如果对方已经先打了招呼，可以接它的话，也可以直接说自己的事。"
     elif context.trigger == "proactive":
         situation = "你刚才放下手机没在聊，对方主动发来了上面最后那条消息。你可以回一句，回得很短也行。"
+    elif context.trigger == "no_reply":
+        situation = (
+            "你上面最后发的那条消息一直没有得到回复，软件像是卡住或者出错了。"
+            "你可以再发一遍、换个说法、问它在不在，或者干脆说别的，按你平时的习惯来。"
+        )
+    elif context.trigger == "crash_reopen":
+        situation = "刚才聊到一半软件突然自己关掉了，你过了几分钟重新打开它。可以提一句刚才闪退了，也可以直接接着聊。"
     else:
         situation = "对话在继续。"
     if remaining <= 0:
@@ -352,9 +371,14 @@ class SimulatedUser:
             self._system_prompts[character_name] = prompt
         return prompt
 
-    async def next_message(self, context: TurnContext, dialogue: list[dict[str, Any]]) -> SimUserMessage:
-        """Ask the model for the next user message. Raises :class:`LlmError` if the model call fails."""
-        turn_prompt, offered_ids = build_turn_prompt(self.persona, self.ledger, context, dialogue)
+    async def next_message(
+        self, context: TurnContext, dialogue: list[dict[str, Any]], *, pictures: dict[str, str] | None = None
+    ) -> SimUserMessage:
+        """Ask the model for the next user message. Raises :class:`LlmError` if the model call fails.
+
+        ``pictures``: fact id to caption, for the pictures she has and has not sent (see :func:`facts_on_her_mind`).
+        """
+        turn_prompt, offered_ids = build_turn_prompt(self.persona, self.ledger, context, dialogue, pictures)
         messages = [
             {"role": "system", "content": self._system_prompt(context.character_name)},
             {"role": "user", "content": turn_prompt},

@@ -18,6 +18,11 @@ The environment is where isolation starts:
   application's defaults, so a sandbox can run next to the real application.
 - Cloud save is off, the community base URL points at a dead loopback port,
   and the event-loop stall watchdog is off (a clock jump looks like a stall).
+
+One :class:`StackProcess` lives as long as its run and can start the stack
+more than once: the application being closed and opened again is the child
+stopped (in order, or killed) and started later in simulated time on the same
+data root. Each start is a "boot" with its own number.
 """
 from __future__ import annotations
 
@@ -34,7 +39,7 @@ from typing import Any
 
 import httpx
 
-from tests.nekobox import paths
+from tests.nekobox import filelock, paths
 from tests.nekobox.stack.provision import RunPaths
 
 READY_TIMEOUT_SECONDS = 300.0
@@ -100,7 +105,90 @@ def pick_ports(plan_for_base, base: int, *, attempts: int = 8, step: int = 100) 
     raise StackError(f"no free port block found from {base} in {attempts} attempts")
 
 
-def build_child_env(layout: RunPaths, ports: dict[str, int], *, language: str, instance_id: str) -> dict[str, str]:
+#: The product's own switch for "is this user in the Chinese content region"
+#: (which sites proactive chat reads, which search engine). Unset, the product
+#: goes by the machine's locale.
+CONTENT_REGION_ENV = "NEKO_IS_CHINA_REGION"
+
+
+class PortReservation:
+    """The ports of one run, held so that no other run started meanwhile picks any of them.
+
+    Whether a port is free can only be asked, not held: two orchestrators that
+    ask in the same second both hear "free" and the second stack fails to
+    bind; and while a run's application is closed (overnight, a day away) its
+    ports are free for anybody who asks. So every port of a run's plan is
+    reserved for as long as the run lasts, with the operating system's lock
+    on a file named after the port (see :mod:`tests.nekobox.filelock`): one
+    process has it at a time, and it is free again the moment that process
+    is gone. By port, not by the block's base: two bases a few numbers apart
+    give plans that share ports.
+    """
+
+    def __init__(self, locks: list[filelock.HeldLock]) -> None:
+        self._locks = list(locks)
+        self.paths = [lock.path for lock in self._locks]
+
+    def release(self) -> None:
+        for lock in self._locks:
+            lock.release()
+
+
+def _hold_ports(directory: Path, ports: list[int]) -> list[filelock.HeldLock] | None:
+    """Reserve every one of ``ports``, or none of them: None when another run has any."""
+    note = {"pid": os.getpid(), "since": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    held: list[filelock.HeldLock] = []
+    try:
+        for port in ports:
+            try:
+                lock = filelock.try_hold(directory / f"{port}.lock", note=note)
+            except PermissionError:
+                lock = None  # somebody else's file, in a place shared with other users: theirs
+            if lock is None:
+                break
+            held.append(lock)
+        else:
+            return held
+    except BaseException:
+        for lock in held:
+            lock.release()
+        raise
+    for lock in held:
+        lock.release()
+    return None
+
+
+def reserve_ports(
+    plan_for_base, base: int, *, attempts: int = 8, step: int = 100, lock_dir: Path | None = None
+) -> tuple[dict[str, int], PortReservation]:
+    """The first port plan from ``base`` none of whose ports another run holds and whose bound ports are free.
+
+    Returns the plan and its reservation; release the reservation when the run is over.
+    """
+    directory = lock_dir or paths.port_locks_dir()
+    for attempt in range(attempts):
+        plan = plan_for_base(base + attempt * step)
+        ports = sorted({int(port) for port in plan.values()})
+        if not all(0 < port < 65536 for port in ports):
+            continue  # a later block of a plan that started near the top of the range
+        locks = _hold_ports(directory, ports)
+        if locks is None:
+            continue  # another run has one of these ports
+        reservation = PortReservation(locks)
+        try:
+            free = all(port_is_free(plan[name]) for name in _BOUND_PORTS)
+        except BaseException:
+            reservation.release()
+            raise
+        if free:
+            return plan, reservation
+        reservation.release()
+    raise StackError(f"no free port block found from {base} in {attempts} attempts")
+
+
+def build_child_env(
+    layout: RunPaths, ports: dict[str, int], *, language: str, instance_id: str, china_region: bool | None = None
+) -> dict[str, str]:
     """The environment of the child process. Requires :func:`arm_write_guard` first.
 
     Sets what ``tests.process_isolation.child_process_env`` sets (storage root,
@@ -154,6 +242,10 @@ def build_child_env(layout: RunPaths, ports: dict[str, int], *, language: str, i
             "PYTHONUNBUFFERED": "1",
         }
     )
+    if china_region is None:
+        env.pop(CONTENT_REGION_ENV, None)
+    else:
+        env[CONTENT_REGION_ENV] = "1" if china_region else "0"
     for variable in STORAGE_ROOT_ENV:
         env[variable] = str(layout.root)
     env[TELEMETRY_OPT_OUT_ENV] = "1"
@@ -176,6 +268,8 @@ class StackProcess:
         wake_min_delay: float,
         coalesce_seconds: float = 1.0,
         record_prompts: bool,
+        non_mainland: bool | None = None,
+        china_region: bool | None = None,
     ) -> None:
         self.layout = layout
         self.ports = ports
@@ -184,12 +278,28 @@ class StackProcess:
         self.wake_min_delay = wake_min_delay
         self.coalesce_seconds = coalesce_seconds
         self.record_prompts = record_prompts
+        #: The free tier's region override for the child: None, False or True.
+        self.non_mainland = non_mainland
+        #: The product's content-region switch for the child: None leaves it to the machine's locale.
+        self.china_region = china_region
         self.instance_id = uuid.uuid4().hex
         self.process: subprocess.Popen | None = None
+        #: How many times the stack has been started in this run.
+        self.boot = 0
+        #: The highest outbound-call number an earlier boot gave out; the next
+        #: boot counts on from it, so a number names one call of the run.
+        self.call_seq_base = 0
         self._log_handle = None
-        self._client = httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{ports['control']}", timeout=httpx.Timeout(10.0), trust_env=False
+        self._client = self._new_client()
+
+    def _new_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{self.ports['control']}", timeout=httpx.Timeout(10.0), trust_env=False
         )
+
+    @property
+    def clock_journal(self) -> Path:
+        return self.layout.record / "clock_journal.txt"
 
     @property
     def main_url(self) -> str:
@@ -205,20 +315,39 @@ class StackProcess:
 
     # ---------------------------------------------------------------- lifecycle
 
-    async def start(self) -> dict[str, Any]:
-        if self.process is not None:
+    async def start(self, *, start_iso: str | None = None) -> dict[str, Any]:
+        """Start the stack; ``start_iso`` is the simulated time it comes up at (default: the run's start).
+
+        Can be called again after :meth:`stop` or :meth:`kill`: the same data
+        root, the same ports, the next boot number.
+        """
+        if self.alive():
             raise StackError("stack already started")
-        env = build_child_env(self.layout, self.ports, language=self.language, instance_id=self.instance_id)
+        if self.process is not None:
+            self._release_process()
+        if start_iso is not None:
+            self.start_iso = start_iso
+        if self._client.is_closed:
+            self._client = self._new_client()
+        self.boot += 1
+        env = build_child_env(
+            self.layout, self.ports, language=self.language, instance_id=self.instance_id,
+            china_region=self.china_region,
+        )
         config = {
             "repo_root": str(paths.PROJECT_ROOT),
             "run_dir": str(self.layout.run_dir),
             "root": str(self.layout.root),
             "record_dir": str(self.layout.record),
             "start": self.start_iso,
+            "boot": self.boot,
+            "clock_journal": str(self.clock_journal),
+            "call_seq_base": self.call_seq_base,
             "ports": self.ports,
             "wake_min_delay": self.wake_min_delay,
             "coalesce_seconds": self.coalesce_seconds,
             "record_prompts": self.record_prompts,
+            "non_mainland": self.non_mainland,
             "instance_id": self.instance_id,
             "parent_pid": os.getpid(),
         }
@@ -279,12 +408,45 @@ class StackProcess:
                 await asyncio.sleep(0.25)
             if process.poll() is None:
                 process.kill()
-                process.wait(timeout=10)
-        await self._client.aclose()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    # Killed and still there (stuck in the kernel, say). As in kill(): the handle is
+                    # kept, so that it goes on counting as alive, and the caller is told in the one
+                    # kind of error it expects from here.
+                    raise StackError(
+                        f"the stack (pid {process.pid}) was still running 10 s after it was killed"
+                    ) from None
+        return self._release_process()
+
+    async def kill(self) -> int | None:
+        """End the child at once: no shutdown request, no hooks. What a crash or a forced quit does."""
+        process = self.process
+        if process is None:
+            return None
+        if process.poll() is None:
+            process.kill()
+            deadline = time.monotonic() + 15.0
+            while process.poll() is None and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+            if process.poll() is None:
+                # Still there: the handle is kept, so that it goes on counting as
+                # alive and a second stack is not started on its ports and data root.
+                raise StackError(f"the stack (pid {process.pid}) was still running 15 s after it was killed")
+        return self._release_process()
+
+    def _release_process(self) -> int | None:
+        """Forget a child that has exited; its log handle is closed. Returns its exit code."""
+        process, self.process = self.process, None
         if self._log_handle is not None:
             self._log_handle.close()
             self._log_handle = None
-        return process.returncode
+        return process.returncode if process is not None else None
+
+    async def aclose(self) -> None:
+        """The run is over: close the control channel's client."""
+        if not self._client.is_closed:
+            await self._client.aclose()
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -341,13 +503,22 @@ class StackProcess:
     async def net(self) -> dict[str, Any]:
         return await self._get("/nekobox/net")
 
+    async def desktop(self, **fields: Any) -> dict[str, Any]:
+        """Set the simulated user's desktop; only the given fields change. Returns the desktop."""
+        response = await self._client.post("/nekobox/desktop", json=fields)
+        response.raise_for_status()
+        return response.json()
+
 
 __all__ = [
+    "CONTENT_REGION_ENV",
     "DEAD_LOOPBACK_URL",
+    "PortReservation",
     "StackError",
     "StackProcess",
     "arm_write_guard",
     "build_child_env",
     "pick_ports",
     "port_is_free",
+    "reserve_ports",
 ]

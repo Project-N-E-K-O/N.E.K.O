@@ -326,6 +326,9 @@ dev = [
     # time.time / datetime.now）。只在沙箱子进程里启用，产品代码不导入它，
     # 所以不会进打包产物。
     "time-machine>=2.16.0",
+    # tests/nekobox 的 MCP 服务（python -m tests.nekobox mcp）：把沙箱的运行记录
+    # 暴露给外部 agent。只有这个命令和它的单测导入它，产品代码不导入，不进打包产物。
+    "mcp>=2.3.0,<3",
 ]
 # Marketplace Galgame native deps. NOT installed by default `uv sync` — keeps
 # dev installs lean. Build scripts add `--group galgame` so packaged
