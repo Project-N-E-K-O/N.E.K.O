@@ -113,6 +113,14 @@ EXTRA_BODY_OPENROUTER_LOW = {"reasoning": {"effort": "low"}}
 # Documentation: https://platform.minimax.io/docs/guides/text-m3-function-call
 #      https://platform.minimax.io/docs/api-reference/text-openai-api
 EXTRA_BODY_MINIMAX = {"reasoning_split": True}
+# M3.1-Flash cannot turn thinking off either (see its MODELS_EXTRA_BODY_MAP entry): run it
+# at the lowest effort and keep reasoning_split so the chain of thought stays out of
+# content, as for M2.x. Both fields pass parameter validation (observed 2026-12-04,
+# api.minimax.io; reasoning_split is type-checked as a bool). Live calls on the CN
+# endpoint api.minimaxi.com the same day returned the reasoning in reasoning_content
+# with a clean content, with or without reasoning_split. Kept out of
+# _THINKING_ENABLE_FORM: focused cognition sends the same body.
+EXTRA_BODY_MINIMAX_LOW = {"reasoning_effort": "low", "reasoning_split": True}
 
 # Step reasoning_effort does not support none: three-level models accept low / medium / high,
 # while step-3.5-flash-2603 accepts low / high only. Flash family and step-5-preview cannot disable
@@ -198,8 +206,16 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "MiniMax-M2.5": EXTRA_BODY_MINIMAX,
     "MiniMax-M2.7": EXTRA_BODY_MINIMAX,
     "MiniMax-M3": EXTRA_BODY_CLAUDE,
-    # MiniMax M Plan default; same dialect as M3, not yet tested with a real plan key.
-    "MiniMax-M3.1-Flash": EXTRA_BODY_CLAUDE,
+    # MiniMax M Plan default. Thinking cannot be turned off: thinking.type=disabled (and
+    # reasoning_effort=none) returns 400 code 2013 "requires adaptive thinking"; accepted
+    # efforts are low / medium / high / xhigh / max (observed 2026-12-04, api.minimax.io).
+    # low is the floor, for ordinary and focused turns alike. Image input is accepted (a
+    # valid PNG passes validation; a corrupt one returns 400 "invalid image content";
+    # a live call on api.minimaxi.com named the colour of a test image). Low effort
+    # adapts to the task: 0-19 reasoning tokens for one-line JSON verdicts, 40-115 for
+    # a one-sentence line, 300+ for arithmetic (api.minimaxi.com, 2026-12-04), and the
+    # output cap covers reasoning + answer, so small caps need room for it.
+    "MiniMax-M3.1-Flash": EXTRA_BODY_MINIMAX_LOW,
     # MiMo V2.6 (V2.5 was retired 2026-10-21). MiMo documents a `thinking` request
     # field; the thinking.type form is assumed, not yet tested with a real key.
     "mimo-v2.6-pro": EXTRA_BODY_CLAUDE,
@@ -287,6 +303,10 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "google/gemini-3.7-flash": EXTRA_BODY_OPENROUTER_LOW,
     "google/gemini-3.8-flash": EXTRA_BODY_OPENROUTER_LOW,
     "qwen/qwen3.5-9b": EXTRA_BODY_OPENROUTER,
+    # Standard Compute's routed id (only exists on api.stdcmpt.com). The gateway takes the
+    # OpenRouter reasoning dialect; measured 2026-11-11 (PR #3664): effort none gave 0
+    # reasoning tokens, while thinking:{type:disabled} was ignored.
+    "StandardCompute": EXTRA_BODY_OPENROUTER,
 }
 
 
@@ -394,6 +414,7 @@ UPSTREAM_REASONING_FLOOR: dict[str, str] = {
     "gemini-3.7-flash": "low",
     "gemini-3.8-flash": "low",
     "gpt-5-nano": "minimal",
+    "minimax-m3.1-flash": "low",
 }
 UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
     ("claude-", "low"),
@@ -404,7 +425,8 @@ UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
 def reasoning_effort_floor(model: str) -> str | None:
     """Lowest effort the model's upstream vendor accepts, or ``None`` if unrestricted."""
     # Router prefix and variant suffix ("google/…", "…:flex", "…:free") do not change the upstream model.
-    upstream = (model or "").rsplit("/", 1)[-1].split(":", 1)[0]
+    # Case does not either: floor keys are lowercase, vendor ids may not be ("MiniMax-M3.1-Flash").
+    upstream = (model or "").rsplit("/", 1)[-1].split(":", 1)[0].lower()
     floor = UPSTREAM_REASONING_FLOOR.get(upstream)
     if floor is not None:
         return floor
@@ -542,11 +564,15 @@ _TENCENT_TOKEN_PLAN_REASONING = RouterReasoningConfig(
         "deepseek-v4.1-flash-1017": "deepseek-v4.1-flash",
         "deepseek-v4-pro-0813": "deepseek-v4-pro",
         "minimax-m3": "MiniMax-M3",
+        "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
     },
 )
 _LOWERCASE_MINIMAX_REASONING = RouterReasoningConfig(
     strip_prefixes=("",),
-    model_aliases={"minimax-m3": "MiniMax-M3"},
+    model_aliases={
+        "minimax-m3": "MiniMax-M3",
+        "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
+    },
 )
 
 ROUTER_REASONING: dict[str, RouterReasoningConfig] = {

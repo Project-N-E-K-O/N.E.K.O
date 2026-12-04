@@ -2521,6 +2521,41 @@ def get_fact_extraction_group_source_addendum(lang: str = "zh") -> str:
     return _localized_fact_extraction_prompt(FACT_EXTRACTION_GROUP_SOURCE_ADDENDUM, lang)
 
 
+# Appended conditionally to FACT_EXTRACTION_PROMPT and FACT_EXTRACTION_AI_AWARE_PROMPT
+# only when at least one user line in the batch carries a verified catalog-game mark.
+FACT_EXTRACTION_PLAYING_GAME_ADDENDUM = {
+    "zh": """
+
+- 标有〔在玩《……》时〕的发言，表示当时前台运行着该游戏：标记本身不是提取近况的依据，只有对话里说到在玩、最近在玩时才按原规则提取，标记只用来补上具体作品名；写入事实文本时优先沿用对话里{MASTER_NAME}的叫法（如无直接称呼再用标记里的名称），关于人的长期信息照常提取，游戏内部细节不提取""",
+    "zh-TW": """
+
+- 標有〔在玩《……》時〕的發言，表示當時前景運行著該遊戲：標記本身不是擷取近況的依據，只有對話裡說到在玩、最近在玩時才按原規則擷取，標記只用來補上具體作品名；寫入事實文字時優先沿用對話裡{MASTER_NAME}的叫法（如無直接稱呼再用標記裡的名稱），關於人的長期資訊照常擷取，遊戲內部細節不擷取""",
+    "en": """
+
+- Lines marked [while playing ...] indicate that game was in the foreground: the mark alone is NOT a reason to extract a recent-playing status fact—only extract one when the conversation itself mentions playing it, using the mark solely to supply the game's title; prefer the name {MASTER_NAME} uses in conversation over forcing the English catalog title, extract personal facts normally, and skip in-game details""",
+    "ja": """
+
+- 〔「……」をプレイ中〕と付いた発言は、そのとき前面でそのゲームが起動していたことを示します：この印自体は近況を抽出する根拠にはせず、会話内でプレイ中や最近遊んでいる話題が出たときだけ既存ルールどおり抽出し、印は作品名を補うためだけに使ってください。事実に書くときはカタログの英語正式名ではなく会話内で{MASTER_NAME}が使う呼び方を優先し、人に関する長期情報は通常どおり抽出して、ゲーム内部の細部は抽出しないでください""",
+    "ko": """
+
+- [... 플레이 중]이 붙은 발화는 당시 포그라운드에서 해당 게임이 실행 중이었음을 뜻합니다. 이 표시 자체는 근황 사실을 추출하는 근거가 아니며, 대화에서 게임을 하고 있거나 요즘 즐긴다는 말이 나왔을 때만 기존 규칙대로 추출하고 표시는 작품 이름을 보완하는 데만 사용하세요. 사실 문구에는 영어 정식명보다 대화에서 {MASTER_NAME}이(가) 부르는 이름을 우선 쓰고, 사람에 관한 장기 정보는 평소대로 추출하되 게임 내부 세부 내용은 추출하지 마세요""",
+    "ru": """
+
+- Реплики с пометкой [во время игры в ...] означают, что на переднем плане была запущена эта игра: сама по себе пометка не является поводом извлекать факт о том, во что играют сейчас — извлекайте его по обычным правилам только если об игре говорится в самом разговоре, используя пометку лишь для уточнения названия; в тексте факта используйте то название, которое употребляет {MASTER_NAME}, а не навязывайте английский заголовок из каталога; долгосрочную информацию о человеке извлекайте как обычно, а внутриигровые детали не извлекайте""",
+    "es": """
+
+- Las líneas marcadas con [jugando a ...] indican que ese juego estaba en primer plano: la marca por sí sola NO es motivo para extraer un hecho reciente de juego; extráelo según la regla habitual solo cuando la conversación mencione jugarlo y usa la marca únicamente para aportar el título; prioriza el nombre que usa {MASTER_NAME} en la conversación antes que el título oficial en inglés, extrae con normalidad los datos personales duraderos y omite los detalles internos del juego""",
+    "pt": """
+
+- As falas marcadas com [jogando ...] indicam que esse jogo estava em primeiro plano: a marca por si só NÃO é motivo para extrair um fato recente de jogo; extraia conforme a regra habitual apenas quando a conversa mencionar jogá-lo e use a marca somente para fornecer o título; dê preferência ao nome que {MASTER_NAME} usa na conversa em vez de forçar o título em inglês do catálogo, extraia normalmente informações duradouras sobre a pessoa e ignore detalhes internos do jogo""",
+}
+
+
+def get_fact_extraction_playing_game_addendum(lang: str = "zh") -> str:
+    """Return localized fact-extraction guidance for catalog-game line marks."""
+    return _localized_fact_extraction_prompt(FACT_EXTRACTION_PLAYING_GAME_ADDENDUM, lang)
+
+
 # Batch extraction for /scoped_history segments: one LLM call processes multiple speakers'
 # message segments, returning one object per segment: {"segment":n,"facts":[...]}.
 # Structured segment ownership, rather than per-fact segment numbers, provides two guarantees
@@ -8366,6 +8401,64 @@ def get_fact_source_context_tag(context: str, lang: str | None) -> str:
     """The mark for one line context in the fact prompt's language; "" for an unknown context."""
     table = FACT_SOURCE_CONTEXT_TAG.get(str(context or ""))
     return _loc(table, _normalize_memory_prompt_lang(lang)) if table else ""
+
+
+PLAYING_GAME_CONTEXT_TAG_SINGLE = {
+    "zh": "〔在玩《{canonical}》时〕",
+    "zh-TW": "〔在玩《{canonical}》時〕",
+    "en": "[while playing {canonical}]",
+    "ja": "〔「{canonical}」をプレイ中〕",
+    "ko": "[{canonical} 플레이 중]",
+    "ru": "[во время игры в {canonical}]",
+    "es": "[jugando a {canonical}]",
+    "pt": "[jogando {canonical}]",
+}
+
+PLAYING_GAME_CONTEXT_TAG_DUAL = {
+    "zh": "〔在玩《{alias}》({canonical}) 时〕",
+    "zh-TW": "〔在玩《{alias}》({canonical}) 時〕",
+    "en": "[while playing {alias} ({canonical})]",
+    "ja": "〔「{alias}」({canonical}) をプレイ中〕",
+    "ko": "[{alias}({canonical}) 플레이 중]",
+    "ru": "[во время игры в {alias} ({canonical})]",
+    "es": "[jugando a {alias} ({canonical})]",
+    "pt": "[jogando {alias} ({canonical})]",
+}
+
+
+def get_playing_game_context_tag(
+    canonical: str | None, alias: str | None, lang: str | None,
+) -> str:
+    """Render the speaker-prefix mark for a verified static-catalog game."""
+    canon = str(canonical or "").strip()
+    if not canon:
+        return ""
+    resolved_alias = str(alias or "").strip()
+    target_lang = _normalize_memory_prompt_lang(lang)
+    if not resolved_alias or resolved_alias.casefold() == canon.casefold():
+        return _loc(PLAYING_GAME_CONTEXT_TAG_SINGLE, target_lang).replace("{canonical}", canon)
+    return (
+        _loc(PLAYING_GAME_CONTEXT_TAG_DUAL, target_lang)
+        .replace("{canonical}", canon)
+        .replace("{alias}", resolved_alias)
+    )
+
+
+RECENT_COMPRESS_PLAYING_GAME_ADDENDUM = {
+    "zh": "- 标有〔在玩《……》时〕的发言，表示当时前台运行着该游戏：写共同经历卡时可用该标记确认对应作品名，卡标题优先沿用对话里{MASTER_NAME}的常用叫法，避免同一款游戏因中英文名拆成两张卡；若当句只是顺口闲聊与该游戏无关的日常，不要硬归入游戏卡；切勿把〔在玩《……》时〕这类来源标记原样抄进摘要备忘",
+    "zh-TW": "- 標有〔在玩《……》時〕的發言，表示當時前景運行著該遊戲：寫共同經歷卡時可用該標記確認對應作品名，卡標題優先沿用對話裡{MASTER_NAME}的常用叫法，避免同一款遊戲因中英文名拆成兩張卡；若當句只是順口閒聊與該遊戲無關的日常，不要硬歸入遊戲卡；切勿把〔在玩《……》時〕這類來源標記原樣抄進摘要備忘",
+    "en": "- Lines marked [while playing ...] indicate that game was in the foreground: use the mark to confirm the game title when writing a shared-experience card, preferring the name {MASTER_NAME} uses in conversation so one game is not split across languages; do not attach unrelated everyday chatter to the game card; never copy the [while playing ...] source tag verbatim into the summary memo",
+    "ja": "- 〔「……」をプレイ中〕と付いた発言は、そのとき前面でそのゲームが起動していたことを示します：一緒に体験した記録カードを書くときはこの印で作品名を確認し、カードのタイトルは同じ作品が言語違いで二枚に分かれないよう、会話内で{MASTER_NAME}が普段使う呼び方を優先してください。その発言がゲームと無関係な日常の雑談であれば無理にゲームカードへ紐づけないでください。また、〔「……」をプレイ中〕のような出典タグを要約メモへそのまま書き写さないでください",
+    "ko": "- [... 플레이 중]이 붙은 발화는 당시 포그라운드에서 해당 게임이 실행 중이었음을 뜻합니다. 함께한 경험 카드를 쓸 때 이 표시로 작품 이름을 확인하되, 같은 게임이 언어별로 두 장의 카드로 갈라지지 않도록 대화에서 {MASTER_NAME}이(가) 주로 쓰는 이름을 우선하세요. 게임과 무관한 일상 잡담은 게임 카드에 억지로 엮지 말고, [... 플레이 중] 같은 출처 태그를 요약 메모에 그대로 옮겨 적지 마세요",
+    "ru": "- Реплики с пометкой [во время игры в ...] означают, что на переднем плане была запущена эта игра: используйте пометку, чтобы уточнить название при создании карточки совместного опыта, отдавая предпочтение названию, которое {MASTER_NAME} обычно использует в беседе, чтобы одна игра не разделилась на две карточки из-за разных языков; не привязывайте к карточке игры постороннюю повседневную болтовню; никогда не переписывайте теги источника вроде [во время игры в ...] в заметку-резюме",
+    "es": "- Las líneas marcadas con [jugando a ...] indican que ese juego estaba en primer plano: usa la marca para confirmar el título al escribir una tarjeta de experiencia compartida, priorizando el nombre que {MASTER_NAME} suele usar en la conversación para no dividir un mismo juego entre idiomas; no mezcles charla cotidiana ajena al juego en su tarjeta; nunca copies literalmente etiquetas de origen como [jugando a ...] en el resumen",
+    "pt": "- As falas marcadas com [jogando ...] indicam que esse jogo estava em primeiro plano: use a marca para confirmar o título ao escrever um cartão de experiência compartilhada, dando preferência ao nome que {MASTER_NAME} costuma usar na conversa para não dividir o mesmo jogo em dois idiomas; não junte conversa cotidiana sem relação ao jogo no cartão; nunca copie literalmente marcas de origem como [jogando ...] para o resumo",
+}
+
+
+def get_recent_compress_playing_game_addendum(lang: str = "zh") -> str:
+    """Return localized compression guidance for catalog-game line marks."""
+    return _loc(RECENT_COMPRESS_PLAYING_GAME_ADDENDUM, lang)
 
 
 # Wording of the cards the structured channels write (no model call). A card's

@@ -1098,7 +1098,7 @@ class GovernanceEngine:
         clean_ev_ref = str(evidence_ref or "").strip()
         clean_ev_excerpt = str(evidence_excerpt or "")[:200]
         actor_slug = str(created_by or "desktop_ui")
-        actor_tier = "T0" if created_by == "desktop_ui" else "T1"
+        actor_tier = "T0" if created_by in ("desktop_ui", "desktop_text") else "T1"
         target_scope = f"{clean_scope_kind}:{clean_scope_value or '*'}"
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -1178,7 +1178,7 @@ class GovernanceEngine:
         rid = "R" + clean[1:].lower()
         clean_ev_ref = str(evidence_ref or "").strip()
         clean_ev_excerpt = str(evidence_excerpt or "")[:200]
-        actor_tier = "T0" if actor == "desktop_ui" else "T1"
+        actor_tier = "T0" if actor in ("desktop_ui", "desktop_text") else "T1"
         now = self._clock()
 
         def work(conn: sqlite3.Connection) -> bool:
@@ -1278,7 +1278,7 @@ class GovernanceEngine:
         clean_ev_ref = str(evidence_ref or "").strip()
         clean_ev_excerpt = str(evidence_excerpt or "")[:200]
         actor_slug = str(created_by or "desktop_ui")
-        actor_tier = "T0" if created_by == "desktop_ui" else "T1"
+        actor_tier = "T0" if created_by in ("desktop_ui", "desktop_text") else "T1"
         target_scope = f"{clean_scope_kind}:{clean_scope_value or '*'}"
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -1363,7 +1363,7 @@ class GovernanceEngine:
         bid = "B" + clean[1:].lower()
         clean_ev_ref = str(evidence_ref or "").strip()
         clean_ev_excerpt = str(evidence_excerpt or "")[:200]
-        actor_tier = "T0" if actor == "desktop_ui" else "T1"
+        actor_tier = "T0" if actor in ("desktop_ui", "desktop_text") else "T1"
         now = self._clock()
 
         def work(conn: sqlite3.Connection) -> bool:
@@ -1519,11 +1519,18 @@ class GovernanceEngine:
             sk, sv = "chat_type", clean_scope.split(":", 1)[1]
         else:
             sk, sv = "channel", clean_scope
-        row = conn.execute(
-            "SELECT MIN(limit_value) AS min_cap FROM budget_rules "
-            "WHERE enabled = 1 AND dimension = ? AND scope_kind = ? AND LOWER(scope_value) = LOWER(?)",
-            (dim, sk, sv),
-        ).fetchone()
+        if sk == "channel":
+            row = conn.execute(
+                "SELECT MIN(limit_value) AS min_cap FROM budget_rules "
+                "WHERE enabled = 1 AND dimension = ? AND scope_kind = 'channel' AND scope_value = ?",
+                (dim, sv),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT MIN(limit_value) AS min_cap FROM budget_rules "
+                "WHERE enabled = 1 AND dimension = ? AND scope_kind = ? AND LOWER(scope_value) = LOWER(?)",
+                (dim, sk, sv),
+            ).fetchone()
         if row is not None and row["min_cap"] is not None:
             return float(row["min_cap"])
         return None
@@ -1593,7 +1600,7 @@ class GovernanceEngine:
 
         clean_ev_ref = str(evidence_ref or "").strip()
         actor_slug = str(granted_by or "desktop_ui")
-        actor_tier = "T0" if granted_by == "desktop_ui" else "T1"
+        actor_tier = "T0" if granted_by in ("desktop_ui", "desktop_text") else "T1"
         clean_reason = str(reason or "").strip()[:240]
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -2442,7 +2449,18 @@ class GovernanceEngine:
                 ),
             )
 
-        await self._ledger.run(work)
+        for attempt in range(5):
+            try:
+                await self._ledger.run(work)
+                return
+            except sqlite3.OperationalError:
+                if attempt >= 4:
+                    logger.warning(
+                        "[Governance] failed to restore consumed dialogue messages %s after retries",
+                        approval_id,
+                    )
+                    return
+                await asyncio.sleep(0.05 * (2 ** attempt))
 
     async def consume_approved_action_and_reserve_budget(
         self,
@@ -3019,27 +3037,48 @@ class GovernanceEngine:
                 f"WHERE id IN ({placeholders}) AND status = 'pending'",
                 (now, *ids),
             )
-            return [self._row_to_approval(r, now=now) for r in rows]
+            expired_items = [self._row_to_approval(r, now=now) for r in rows]
+            for item in expired_items:
+                conn.execute(
+                    "INSERT INTO governance_audit "
+                    "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                    "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                    "VALUES (?, 'system:ttl', 'T0', ?, ?, ?, ?, 'expired', 0, 'approval_ttl_expired', ?)",
+                    (
+                        now,
+                        f"approval_expired:{item['action_kind']}",
+                        str(item["target_scope"] or ""),
+                        str(item["evidence_ref"] or ""),
+                        str(item["evidence_excerpt"] or "")[:200],
+                        json.dumps({"approval_id": item["id"]}, ensure_ascii=False),
+                    ),
+                )
+            return expired_items
 
-        expired = await self._ledger.run(work)
-        for item in expired:
-            await self.record_audit(
-                actor_channel_slug="system:ttl",
-                actor_trust_tier="T0",
-                action_kind=f"approval_expired:{item['action_kind']}",
-                target_scope=item["target_scope"],
-                evidence_ref=item["evidence_ref"],
-                evidence_excerpt=item["evidence_excerpt"],
-                decision="expired",
-                ok=False,
-                reason="approval_ttl_expired",
-                detail={"approval_id": item["id"]},
-            )
-            await _invoke_hook(self._on_approval_closed, item, "on_approval_closed")
-            if str(item.get("action_kind") or "").strip().lower() == "dialogue_turn":
-                # Release waiting_msg_ids from _scheduled_msg_ids and dispatch_pending so
-                # expired unapproved dialogue batches are never stranded in memory.
-                await _invoke_hook(self._on_requester_wake, item, "on_requester_wake")
+        async def _dispatch_expired(items: list[dict[str, Any]]) -> None:
+            for item in items:
+                await _invoke_hook(self._on_approval_closed, item, "on_approval_closed")
+                if str(item.get("action_kind") or "").strip().lower() == "dialogue_turn":
+                    # Release waiting_msg_ids from _scheduled_msg_ids and dispatch_pending so
+                    # expired unapproved dialogue batches are never stranded in memory.
+                    await _invoke_hook(self._on_requester_wake, item, "on_requester_wake")
+
+        expire_task = self._track_bg_task(self._ledger.run(work))
+        try:
+            expired = await asyncio.shield(expire_task)
+        except asyncio.CancelledError:
+            def _on_late_expire(fut: asyncio.Future[Any]) -> None:
+                if fut.cancelled() or fut.exception() is not None:
+                    return
+                late_items = fut.result()
+                if late_items:
+                    self._track_bg_task(_dispatch_expired(late_items))
+
+            expire_task.add_done_callback(_on_late_expire)
+            raise
+        if expired:
+            hook_task = self._track_bg_task(_dispatch_expired(expired))
+            await asyncio.shield(hook_task)
         return expired
 
     async def list_approvals(self, *, status: str | None = None, limit: int | None = 50) -> list[dict[str, Any]]:

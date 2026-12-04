@@ -245,26 +245,26 @@
       "name": "MiniMax（国服）",
       "description": "支持语音克隆（TTS），国服版本",
       "openrouter_url": "https://api.minimaxi.com/v1",
-      "conversation_model": "MiniMax-M3",
-      "memory_model": "MiniMax-M3",
-      "recognition_model": "MiniMax-M3",
-      "decision_model": "MiniMax-M3",
+      "conversation_model": "MiniMax-M3.1-Flash",
+      "memory_model": "MiniMax-M3.1-Flash",
+      "recognition_model": "MiniMax-M3.1-Flash",
+      "decision_model": "MiniMax-M3.1-Flash",
       "decision_protocol": "chat_fallback",
-      "vision_model": "MiniMax-M3",
-      "agent_model": "MiniMax-M3"
+      "vision_model": "MiniMax-M3.1-Flash",
+      "agent_model": "MiniMax-M3.1-Flash"
     },
     "minimax_intl": {
       "key": "minimax_intl",
       "name": "MiniMax（国际服）",
       "description": "支持语音克隆（TTS），国际服版本",
       "openrouter_url": "https://api.minimax.io/v1",
-      "conversation_model": "MiniMax-M3",
-      "memory_model": "MiniMax-M3",
-      "recognition_model": "MiniMax-M3",
-      "decision_model": "MiniMax-M3",
+      "conversation_model": "MiniMax-M3.1-Flash",
+      "memory_model": "MiniMax-M3.1-Flash",
+      "recognition_model": "MiniMax-M3.1-Flash",
+      "decision_model": "MiniMax-M3.1-Flash",
       "decision_protocol": "chat_fallback",
-      "vision_model": "MiniMax-M3",
-      "agent_model": "MiniMax-M3"
+      "vision_model": "MiniMax-M3.1-Flash",
+      "agent_model": "MiniMax-M3.1-Flash"
     },
     "mimo": {
       "key": "mimo",
@@ -381,6 +381,19 @@
       "vision_model": "google/gemini-3.1-flash-lite",
       "agent_model": "google/gemini-3-flash-preview"
     },
+    "standardcompute": {
+      "key": "standardcompute",
+      "name": "Standard Compute",
+      "description": "模型路由网关，OpenAI 兼容接口，默认按偏好自动选择模型，国内版不支持",
+      "openrouter_url": "https://api.stdcmpt.com/v1",
+      "conversation_model": "StandardCompute",
+      "memory_model": "StandardCompute",
+      "recognition_model": "StandardCompute",
+      "decision_model": "StandardCompute",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "StandardCompute",
+      "agent_model": "StandardCompute"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni (TTS)",
@@ -462,6 +475,7 @@
     "requesty": "ASSIST_API_KEY_REQUESTY",
     "opper": "ASSIST_API_KEY_OPPER",
     "atlascloud": "ASSIST_API_KEY_ATLASCLOUD",
+    "standardcompute": "ASSIST_API_KEY_STANDARDCOMPUTE",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -551,6 +565,10 @@
     },
     "atlascloud": {
       "config_field": "assistApiKeyAtlascloud",
+      "restricted": true
+    },
+    "standardcompute": {
+      "config_field": "assistApiKeyStandardcompute",
       "restricted": true
     },
     "vllm_omni": {

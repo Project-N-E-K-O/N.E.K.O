@@ -403,3 +403,88 @@ def test_surface_action_permission_and_authorized_entry_resolution() -> None:
     assert _resolve_authorized_action_entry_id("restart", actions=actions, entry_ids=entry_ids) == "restart_server"
     assert _resolve_authorized_action_entry_id("connect_server", actions=actions, entry_ids=entry_ids) == "connect_server"
     assert _resolve_authorized_action_entry_id("hidden_entry", actions=actions, entry_ids=entry_ids) is None
+
+
+def test_normalize_plugin_ui_manifest_service_mode_defaults_and_warnings() -> None:
+    manifest = normalize_plugin_ui_manifest(
+        {
+            "plugin": {
+                "service": {"enabled": True, "websocket": True},
+                "ui": {
+                    "panel": [
+                        {"id": "main", "title": "Web App", "mode": "service"},
+                        {"id": "sub", "mode": "service", "entry": "/dashboard"},
+                        {"id": "bad_traversal", "mode": "service", "entry": "../escape"},
+                        {"id": "bad_encoded", "mode": "service", "entry": "/%2e%2e/escape"},
+                        {"id": "bad_del", "mode": "service", "entry": "/app\x7f"},
+                        {"id": "bad_query", "mode": "service", "entry": "/dashboard?tab=1"},
+                    ],
+                    "guide": {"mode": "service", "entry": "/guide"},
+                },
+            }
+        },
+        plugin_id="demo",
+    )
+
+    assert manifest is not None
+    main_panel, sub_panel = manifest["panel"]
+    assert main_panel["mode"] == "service"
+    assert main_panel["entry"] == "/"
+    assert main_panel["open_in"] == "iframe"
+    assert sub_panel["entry"] == "/dashboard"
+    assert "guide" not in manifest
+    warning_codes = [item["code"] for item in manifest["warnings"]]
+    assert warning_codes.count("invalid_service_entry") == 4
+    assert "service_mode_panel_only" in warning_codes
+
+
+def test_build_surfaces_sync_resolves_service_mode_urls_and_requires_service_enabled(tmp_path: Path) -> None:
+    config_path = tmp_path / "demo" / "plugin.toml"
+    config_path.parent.mkdir()
+    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
+    plugin_ui = normalize_plugin_ui_manifest(
+        {
+            "plugin": {
+                "ui": {
+                    "panel": [
+                        {"id": "main", "mode": "service"},
+                        {"id": "settings", "mode": "service", "entry": "/settings"},
+                    ]
+                }
+            }
+        },
+        plugin_id="demo",
+    )
+
+    meta_enabled = {
+        "id": "demo",
+        "config_path": str(config_path),
+        "plugin_ui": plugin_ui,
+        "service": {"enabled": True, "websocket": False},
+    }
+    surfaces_ok, warnings_ok = _build_surfaces_sync("demo", meta_enabled)
+    assert warnings_ok == []
+    assert [s["url"] for s in surfaces_ok] == ["/plugin/demo/service/", "/plugin/demo/service/settings"]
+    assert all(s["available"] is True for s in surfaces_ok)
+
+    meta_disabled = {
+        "id": "demo",
+        "config_path": str(config_path),
+        "plugin_ui": plugin_ui,
+        "service": {"enabled": False, "websocket": False},
+    }
+    surfaces_off, warnings_off = _build_surfaces_sync("demo", meta_disabled)
+    assert all(s["available"] is False for s in surfaces_off)
+    assert any(w.get("code") == "service_not_enabled" for w in warnings_off)
+
+    # Even if plugin.toml on disk were mutated to enabled=true, None in pre-parsed
+    # registry metadata means [plugin.service] was omitted and must NOT trigger sync disk I/O.
+    config_path.write_text("[plugin]\nid='demo'\n[plugin.service]\nenabled = true\n", encoding="utf-8")
+    meta_none = {
+        "id": "demo",
+        "config_path": str(config_path),
+        "plugin_ui": plugin_ui,
+        "service": None,
+    }
+    surfaces_none, _ = _build_surfaces_sync("demo", meta_none)
+    assert all(s["available"] is False for s in surfaces_none)

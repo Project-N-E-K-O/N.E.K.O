@@ -3095,76 +3095,101 @@ class ExternalChannelAdapter:
                     type(exc).__name__,
                 )
 
-        authorized_now, live_policy_row, auth_unavailable = await self._check_authorization_with_retry(
-            plugin_id=plugin_id,
-            platform=platform,
-            chat_type=chat_type,
-            external_chat_id=external_chat_id,
-            peer_sender_id=peer_sender_id,
-        )
-        if auth_unavailable:
-            # Fail closed without running the model, while keeping dispatch_pending=1 for recovery.
-            self._warn_trust_store_unavailable(channel_slug, "pre_auth")
-            await _restore_dialogue_grant("trust_store_unavailable")
-            return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
-        if not authorized_now:
-            return None
-        if live_policy_row is not None and live_policy_row.get("lanlan_name"):
-            live_lanlan = str(live_policy_row["lanlan_name"])
-            if live_lanlan != lanlan_name:
-                # Admin reassigned this channel to another character during debounce; drop the
-                # stale-character batch instead of mixing old channel_slug history with the new character.
-                return None
-        respond_mode = (
-            str(live_policy_row["respond_mode"])
-            if live_policy_row is not None
-            else ("always" if chat_type == "dm" else "mention_only")
-        )
-        live_expand_cross_group = bool(
-            chat_type == "group"
-            and live_policy_row is not None
-            and live_policy_row.get("expand_cross_group")
-        )
+        def _schedule_dialogue_grant_restore(restore_reason: str) -> None:
+            nonlocal consumed_effect_row_id
+            if self._governance is None or consumed_effect_row_id <= 0:
+                return
+            eff_id = consumed_effect_row_id
+            appr_id_saved = consumed_appr_id
+            consumed_effect_row_id = 0
+            track_bg = getattr(self._governance, "_track_bg_task", None)
+            if callable(track_bg):
+                track_bg(
+                    self._governance.restore_approved_dialogue_messages(
+                        effect_row_id=eff_id,
+                        msg_ids=batch_in_ids,
+                        approval_id=appr_id_saved,
+                        channel_slug=channel_slug,
+                        reason=restore_reason,
+                    )
+                )
 
-        if chat_type == "group":
-            any_mentioned = any(bool(item.get("mentioned")) for item in batch)
-            if not any_mentioned:
-                if respond_mode == "mention_only":
-                    return None
-                if respond_mode == "prefilter":
-                    should_reply = await self._prefilter_fn(lanlan_name, batch)
-                    if not should_reply:
-                        return None
-
-        # Rule 6: external channels unconditionally enforce CONTEXT_TIER_PRIVATE.
-        # Refresh owner trust and platform identity scope live at dispatch; on transient
-        # trust-store failures defer the batch rather than narrowing policy and rotating the session.
-        share_no = await self._share_no_set()
         try:
-            trust_tier = await self._resolve_live_trust_tier(
-                platform=platform,
-                chat_type=chat_type,
-                sender_ids=batch_speakers,
-                raise_on_unavailable=True,
-            )
-            actor_scope_global = await self._platform_has_global_actor_scope(
-                platform, peer_sender_id, raise_on_unavailable=True
-            )
-            policy = await self._build_channel_policy(
-                channel_slug=channel_slug,
+            authorized_now, live_policy_row, auth_unavailable = await self._check_authorization_with_retry(
+                plugin_id=plugin_id,
                 platform=platform,
                 chat_type=chat_type,
                 external_chat_id=external_chat_id,
-                batch_speakers=batch_speakers,
-                share_no=share_no,
-                expand_cross_group=live_expand_cross_group,
-                actor_scope_global=actor_scope_global,
-                raise_on_unavailable=True,
+                peer_sender_id=peer_sender_id,
             )
-        except _TrustStoreUnavailableError:
-            self._warn_trust_store_unavailable(channel_slug, "policy_build")
-            await _restore_dialogue_grant("trust_store_unavailable")
-            return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
+            if auth_unavailable:
+                # Fail closed without running the model, while keeping dispatch_pending=1 for recovery.
+                self._warn_trust_store_unavailable(channel_slug, "pre_auth")
+                await _restore_dialogue_grant("trust_store_unavailable")
+                return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
+            if not authorized_now:
+                return None
+            if live_policy_row is not None and live_policy_row.get("lanlan_name"):
+                live_lanlan = str(live_policy_row["lanlan_name"])
+                if live_lanlan != lanlan_name:
+                    # Admin reassigned this channel to another character during debounce; drop the
+                    # stale-character batch instead of mixing old channel_slug history with the new character.
+                    return None
+            respond_mode = (
+                str(live_policy_row["respond_mode"])
+                if live_policy_row is not None
+                else ("always" if chat_type == "dm" else "mention_only")
+            )
+            live_expand_cross_group = bool(
+                chat_type == "group"
+                and live_policy_row is not None
+                and live_policy_row.get("expand_cross_group")
+            )
+
+            if chat_type == "group":
+                any_mentioned = any(bool(item.get("mentioned")) for item in batch)
+                if not any_mentioned:
+                    if respond_mode == "mention_only":
+                        return None
+                    if respond_mode == "prefilter":
+                        should_reply = await self._prefilter_fn(lanlan_name, batch)
+                        if not should_reply:
+                            return None
+
+            # Rule 6: external channels unconditionally enforce CONTEXT_TIER_PRIVATE.
+            # Refresh owner trust and platform identity scope live at dispatch; on transient
+            # trust-store failures defer the batch rather than narrowing policy and rotating the session.
+            share_no = await self._share_no_set()
+            try:
+                trust_tier = await self._resolve_live_trust_tier(
+                    platform=platform,
+                    chat_type=chat_type,
+                    sender_ids=batch_speakers,
+                    raise_on_unavailable=True,
+                )
+                actor_scope_global = await self._platform_has_global_actor_scope(
+                    platform, peer_sender_id, raise_on_unavailable=True
+                )
+                policy = await self._build_channel_policy(
+                    channel_slug=channel_slug,
+                    platform=platform,
+                    chat_type=chat_type,
+                    external_chat_id=external_chat_id,
+                    batch_speakers=batch_speakers,
+                    share_no=share_no,
+                    expand_cross_group=live_expand_cross_group,
+                    actor_scope_global=actor_scope_global,
+                    raise_on_unavailable=True,
+                )
+            except _TrustStoreUnavailableError:
+                self._warn_trust_store_unavailable(channel_slug, "policy_build")
+                await _restore_dialogue_grant("trust_store_unavailable")
+                return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
+        except BaseException:
+            # Any unexpected error or cancellation before run_dialogue_turn starts (including
+            # during recursive session_busy retries) restores the unused dialogue_turn grant.
+            _schedule_dialogue_grant_restore("pre_execution_aborted")
+            raise
 
         batch_msg_ids = {int(it["id"]) for it in batch if isinstance(it.get("id"), int)}
         msg_lines = [
@@ -4286,7 +4311,7 @@ class ExternalChannelAdapter:
                 cur_eff = payload_obj.get("current_effective")
                 prop_eff = payload_obj.get("proposed_effective")
                 eff_s = (
-                    f" ({float(cur_eff):g} -> {float(prop_eff):g})"
+                    f" ({float(cur_eff):g} -> {float(prop_eff):g} at request time)"
                     if isinstance(cur_eff, (int, float)) and isinstance(prop_eff, (int, float))
                     else ""
                 )

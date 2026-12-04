@@ -2573,8 +2573,11 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     )
     assert "alice@example.co.uk" not in uk_pii and "[email]." in uk_pii
 
-    # (b) Codex P2 (PRRT_kwDOPD8VW86_lsxb): Cancelling owner-DM upsert_policy mid-tx commits
-    # BOTH policy AND evidence-consumption audit atomically so M<id> cannot be reused.
+    # (b) Codex P2 (PRRT_kwDOPD8VW86_lsxb): Cancelling owner-DM upsert_policy mid-tx inside
+    # the real SQLite executor thread still commits BOTH policy AND evidence-consumption audit
+    # atomically so M<id> cannot be reused.
+    import threading as _threading
+
     mid_atom = await _seed_channel_message(
         host,
         channel_slug=dm_slug,
@@ -2582,21 +2585,24 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         text="Allow probe_artifact in group g1",
         created_at=now[0] - 1.0,
     )
-    entered_pol_tx = asyncio.Event()
-    release_pol_tx = asyncio.Event()
-    pol_committed = False
+    in_tx_ev = _threading.Event()
+    release_tx_ev = _threading.Event()
+    done_tx_ev = _threading.Event()
 
-    async def _gated_pol_run(fn: Any) -> Any:
-        nonlocal pol_committed
-        if not entered_pol_tx.is_set() and getattr(fn, "__name__", "") == "work":
-            entered_pol_tx.set()
-            await release_pol_tx.wait()
-            res_p = await orig_ledger_run(fn)
-            pol_committed = True
-            return res_p
+    async def _blocking_pol_run(fn: Any) -> Any:
+        if getattr(fn, "__name__", "") == "work" and not in_tx_ev.is_set():
+            def _wrapped_work(conn: Any) -> Any:
+                in_tx_ev.set()
+                release_tx_ev.wait(timeout=5.0)
+                try:
+                    return fn(conn)
+                finally:
+                    done_tx_ev.set()
+
+            return await orig_ledger_run(_wrapped_work)
         return await orig_ledger_run(fn)
 
-    host.ledger.run = _gated_pol_run  # type: ignore[method-assign]
+    host.ledger.run = _blocking_pol_run  # type: ignore[method-assign]
     pol_task = asyncio.create_task(
         host.governance.upsert_policy(
             scope_kind="channel",
@@ -2608,13 +2614,19 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
             created_by=f"owner_dm:{dm_slug}",
         )
     )
-    # Schedule shielded runner to simulate SQLite thread finishing after caller cancellation
-    await asyncio.wait_for(entered_pol_tx.wait(), timeout=5.0)
-    host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
-    # Run the actual tx directly and verify single-transaction atomic audit insert
-    release_pol_tx.set()
-    atom_pol = await pol_task
-    assert pol_committed is True
+    try:
+        while not in_tx_ev.is_set():
+            await asyncio.sleep(0.01)
+        pol_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pol_task
+    finally:
+        release_tx_ev.set()
+        host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
+    assert done_tx_ev.wait(timeout=5.0) is True
+    # Wait for the single-threaded ledger executor to finish committing the transaction
+    persisted_pols = [p for p in await host.governance.list_policies() if p["evidence_ref"] == f"M{mid_atom}"]
+    assert len(persisted_pols) == 1
     ev_reuse = await host.governance.verify_evidence(
         evidence_ref=f"M{mid_atom}",
         caller_channel_slug=dm_slug,
@@ -2622,7 +2634,7 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         require_owner_dm=True,
     )
     assert ev_reuse.ok is False and ev_reuse.reason == "evidence_already_used"
-    await host.governance.delete_policy(atom_pol["id"])
+    await host.governance.delete_policy(persisted_pols[0]["id"])
 
     # (c) Codex P2 (PRRT_kwDOPD8VW86_lsxQ): Cancelling an active dialogue turn persists
     # measured tokens from usage_sink into budget_usage_ledger via background finalizer.
@@ -2663,7 +2675,17 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         host.channels.run_dialogue_turn = orig_turn_4  # type: ignore[method-assign]
     while host.governance._bg_tasks:
         await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
-    # Next admission MUST see the 333 cancelled tokens and hit the 300-token cap
+    # Next admission MUST see the exact 333 cancelled tokens recorded in budget_usage_ledger and hit the 300-token cap
+    recorded_cancel_toks = await host.ledger.run(
+        lambda conn: float(
+            conn.execute(
+                "SELECT COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "
+                "WHERE scope_key = ? AND dimension = 'tokens'",
+                (grp_slug,),
+            ).fetchone()["s"]
+        )
+    )
+    assert recorded_cancel_toks == 333.0
     post_cancel_eval = await host.governance.evaluate_action(
         action_kind="dialogue_turn",
         channel_slug=grp_slug,
@@ -2821,6 +2843,7 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         finally:
             host.governance._on_requester_wake = orig_wake
         rec_batches: list[list[int]] = []
+        rec_results: list[bool] = []
 
         async def _ok_rec_turn(**_kwargs: Any) -> DialogueTurnResult:
             return DialogueTurnResult(ok=True, fallback=False, text="ok rec", session_id="sess_rec")
@@ -2829,8 +2852,12 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         orig_pb = host.channel_adapter.process_batch
 
         async def _spy_pb(batch_in: Any, **kw: Any) -> Any:
-            rec_batches.append([int(x["id"]) for x in batch_in if isinstance(x.get("id"), int)])
-            return await orig_pb(batch_in, **kw)
+            ids_in = [int(x["id"]) for x in batch_in if isinstance(x.get("id"), int)]
+            out_res = await orig_pb(batch_in, **kw)
+            if any(m in (m_c1, m_c2) for m in ids_in):
+                rec_batches.append(ids_in)
+                rec_results.append(bool(out_res is not None and out_res.ok))
+            return out_res
 
         host.channel_adapter.process_batch = _spy_pb  # type: ignore[method-assign]
         try:
@@ -2838,7 +2865,15 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
             await host.channel_adapter.drain_pending_dispatches()
         finally:
             host.channel_adapter.process_batch = orig_pb  # type: ignore[method-assign]
-        assert [m_c1] in rec_batches and [m_c2] in rec_batches
+        assert sorted(rec_batches) == sorted([[m_c1], [m_c2]])
+        assert rec_results == [True, True]
+        rem_rec_pending = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COUNT(*) AS c FROM channel_messages WHERE id IN (?, ?) AND dispatch_pending = 1",
+                (m_c1, m_c2),
+            ).fetchone()["c"]
+        )
+        assert int(rem_rec_pending) == 0
 
         # (b) PRRT_kwDOPD8VW86_mQXf: Cancelling consume_approved_dialogue_messages mid-tx restores msg_ids.
         c3 = await host.governance.create_approval(
@@ -2858,15 +2893,15 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
             host.governance._on_requester_wake = orig_wake
         ent_dc = asyncio.Event()
         rel_dc = asyncio.Event()
-        dc_committed = False
+        dc_first_result: tuple[str | None, int] | None = None
 
         async def _gated_dc_run(fn: Any) -> Any:
-            nonlocal dc_committed
+            nonlocal dc_first_result
             if not ent_dc.is_set() and getattr(fn, "__name__", "") == "work":
                 ent_dc.set()
                 await rel_dc.wait()
                 r_dc = await orig_ledger_run(fn)
-                dc_committed = True
+                dc_first_result = r_dc
                 return r_dc
             return await orig_ledger_run(fn)
 
@@ -2884,7 +2919,7 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         while host.governance._bg_tasks:
             await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
         host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
-        assert dc_committed is True
+        assert dc_first_result is not None and dc_first_result[0] == c3["id"] and dc_first_result[1] > 0
         # Restored grant MUST be consumable again for [603]
         re_c3, re_e3 = await host.governance.consume_approved_dialogue_messages(
             channel_slug=grp_slug, msg_ids=[603]

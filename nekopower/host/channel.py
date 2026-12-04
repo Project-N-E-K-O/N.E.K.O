@@ -1339,13 +1339,22 @@ class ChannelService:
                 duration_seconds=max(0.0, time.monotonic() - turn_started_mono),
             )
         except asyncio.CancelledError:
-            _drain_queued_usage_sync()
+            _cancel_caps = _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on cancellation
                 pass
-            _drain_queued_usage_sync()
+            _cancel_caps.extend(_drain_queued_usage_sync())
+            if _cancel_caps:
+                try:
+                    async def _flush_cancel_caps() -> None:
+                        for cap_ev in _cancel_caps:
+                            await _record_model_cap(cap_ev)
+
+                    await asyncio.wait_for(_flush_cancel_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
+                except Exception:  # noqa: BLE001 - best-effort bounded capability flush on cancel
+                    pass
             raise
         except Exception as exc:  # noqa: BLE001 - degrade cleanly to legacy proactive fallback
             logger.warning("[Dialogue] silent turn failed for session=%s (exc_type=%s)", session.id, type(exc).__name__)
@@ -1366,6 +1375,18 @@ class ChannelService:
             except Exception:  # noqa: BLE001 - best-effort runtime session cleanup
                 pass
             finally:
+                # Fold any final usage/model_capability events emitted during runtime.close()
+                # before detaching the listener so usage_sink and capability caches stay complete.
+                _close_caps = _drain_queued_usage_sync()
+                if _close_caps:
+                    try:
+                        async def _flush_close_caps() -> None:
+                            for cap_ev in _close_caps:
+                                await _record_model_cap(cap_ev)
+
+                        await asyncio.wait_for(_flush_close_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
+                    except Exception:  # noqa: BLE001 - best-effort bounded capability flush on close
+                        pass
                 if listener_registered:
                     self._task_agents.unregister_dialogue_listener(session.id)
                 if token_issued:
