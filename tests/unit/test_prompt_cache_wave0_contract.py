@@ -1024,12 +1024,22 @@ def test_factory_anthropic_enable_cache_control_plus_explicit_cache_stays_bp1_on
 
 
 def test_openai_per_call_explicit_cache_without_system_does_not_mark_user() -> None:
-    """Per-call explicit_cache=True (BP1-only) without a leading system message leaves user unmarked."""
+    """Per-call BP1-only overrides without a leading system message leave user unmarked."""
     llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k")
+    conv_llm = create_chat_llm(
+        "qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True, cache_conversation=True
+    )
     try:
-        p = llm._params([HumanMessage(content="one-off")], explicit_cache=True)
-        assert p["messages"] == [{"role": "user", "content": "one-off"}]
+        p1 = llm._params([HumanMessage(content="one-off")], explicit_cache=True)
+        assert p1["messages"] == [{"role": "user", "content": "one-off"}]
+        p2 = llm._params(
+            [HumanMessage(content="one-off")], explicit_cache=True, cache_conversation=False
+        )
+        assert p2["messages"] == [{"role": "user", "content": "one-off"}]
+        p3 = conv_llm._params([HumanMessage(content="one-off")], cache_conversation=False)
+        assert p3["messages"] == [{"role": "user", "content": "one-off"}]
     finally:
         llm.close()
+        conv_llm.close()
 
 

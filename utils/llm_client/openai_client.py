@@ -573,8 +573,10 @@ class ChatOpenAI:
         # list-of-parts content).
         bp1_system_only = bool(
             effective_enable_cache
-            and explicit_cache_override is not _OPENAI_SENTINEL
-            and cache_conv_override is _OPENAI_SENTINEL
+            and (
+                explicit_cache_override is not _OPENAI_SENTINEL
+                or cache_conv_override is not _OPENAI_SENTINEL
+            )
             and not effective_cache_conv
             and not effective_rolling_tail
         )
