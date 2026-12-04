@@ -16,6 +16,7 @@ function createStage({ goodbye = false, fx = null } = {}) {
     const motion = {
         begin() { calls.push('begin'); return new Promise((resolve) => holds.push(resolve)); },
         end() { calls.push('end'); },
+        reset() { calls.push('reset'); },
         shot(name) { calls.push('shot:' + name); },
         enter(o) { calls.push('enter:' + o.shot); },
         exit() { calls.push('exit'); },
@@ -189,4 +190,22 @@ test('a begin whose model never became ready lets the next event try again', asy
     await flush();
     await flush();
     assert.equal(s.stage.state().visible, true);
+});
+
+test('a failed begin gives back what vn-motion took, and the retry applies the latest scene', async () => {
+    const applied = [];
+    const fx = { ready: Promise.resolve(true), filter(id) { applied.push('filter:' + id); }, particles(id) { applied.push('particles:' + id); } };
+    const s = createStage({ fx });
+    s.send({ kind: 'begin' });
+    s.send({ kind: 'scene', scene: { setting: 'classroom' } });
+    await flush();
+    s.release(0, false);
+    await flush();
+    assert.ok(s.calls.includes('reset'), 'mouse tracking and pose go back to the app');
+    assert.deepEqual(applied, [], 'the scene of the failed try was dropped');
+    s.send({ kind: 'line', type: 'dialogue', text: 'hello' });
+    await flush();
+    s.release(1, true);
+    for (let i = 0; i < 4; i += 1) await flush();
+    assert.deepEqual(applied, ['filter:none', 'particles:none'], 'the latest scene is applied after the retry');
 });

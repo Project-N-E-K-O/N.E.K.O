@@ -175,6 +175,7 @@
     if (!p) return false;   // an unknown id changes nothing, not even the layer
     // Back layer: above the curtain's backdrop (5) and below her (10); see vn-stage-fx.css.
     pcanvas.style.zIndex = layer === 'back' ? '6' : '';
+    pcanvas.classList.toggle('vnfx-back', layer === 'back');
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     parts = [];
     pconf = null;

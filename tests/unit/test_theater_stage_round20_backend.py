@@ -233,14 +233,14 @@ def test_scene_card_instruments_are_always_strings(media, monkeypatch, instrumen
 
 # ---------------------------------------------------------------- illustration key
 
-def test_illustration_key_covers_the_prompt_inputs_and_field_boundaries():
+def test_illustration_key_keeps_field_boundaries_and_ignores_the_lines_before():
     base = ('hall', ['x', 'y'], 'line', 'event', 'show', 'because', 'Yui')
     key = GSM.cg_cache_key(*base)
     assert key == GSM.cg_cache_key(*base), 'the same context reuses the picture'
-    assert key != GSM.cg_cache_key('hall', ['x', 'z'], 'line', 'event', 'show', 'because', 'Yui')
-    assert key != GSM.cg_cache_key('hall', ['x', 'y'], 'line', 'event', 'show', 'other', 'Yui')
+    # A resumed show (no earlier lines) or another branch to the same line reuses the paid picture.
+    assert key == GSM.cg_cache_key('hall', [], 'line', 'event', 'show', 'this moment', 'Yui')
+    assert key != GSM.cg_cache_key('hall', ['x', 'y'], 'other line', 'event', 'show', 'because', 'Yui')
     assert GSM.cg_cache_key('hall|A', [], 'B', 'event', 's', 'b', '') != GSM.cg_cache_key('hall', [], 'A|B', 'event', 's', 'b', '')
-
 
 def test_cache_only_must_be_literally_true(media):
     media.source_allows = lambda what: True

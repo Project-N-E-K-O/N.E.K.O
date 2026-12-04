@@ -46,16 +46,17 @@ function fakeCore() {
     };
 }
 
-function createHarness() {
+function createHarness({ bounds = { x: 0, y: 0, width: 400, height: 1000 } } = {}) {
     let clock = 1000;
     const rafs = [];
     let override = null;
     const core = fakeCore();
+    const mouse = [];
     const manager = {
-        currentModel: { internalModel: { coreModel: core }, getBounds: () => ({ x: 0, y: 0, width: 400, height: 1000 }) },
+        currentModel: { internalModel: { coreModel: core }, getBounds: () => bounds },
         pixi_app: { stage: { alpha: 1, visible: true, rotation: 0, pivot: { set() {} }, position: { set() {} }, scale: { set() {} } } },
         isMouseTrackingEnabled: () => true,
-        setMouseTrackingEnabled() {},
+        setMouseTrackingEnabled(on) { mouse.push(on); },
         setTemporaryPoseOverride(source, fn) { override = fn; },
         clearTemporaryPoseOverride() { override = null; },
     };
@@ -80,6 +81,7 @@ function createHarness() {
     return {
         window: context,
         core,
+        mouse,
         advance(ms) {
             clock += ms;
             const batch = rafs.splice(0);
@@ -131,4 +133,10 @@ test('a begin() overtaken while waiting for the model leaves the newer show alon
     const second = M.begin();   // show B starts before A's wait resolves
     assert.equal(await first, false, 'the stale begin does nothing');
     assert.equal(await second, true);
+});
+
+test('a model with no layout yet: begin() fails before taking mouse tracking or the pose', async () => {
+    const h = createHarness({ bounds: { x: 0, y: 0, width: 400, height: 0 } });
+    assert.equal(await h.window.DemoVNMotion.begin(), false);
+    assert.deepEqual(h.mouse, [], 'mouse tracking was never switched off');
 });

@@ -187,8 +187,13 @@
   // Reload bindings once the model has loaded (it is often not ready at first init)
   var lastBindingKey = null;
   var bindingRetryTimer = null;
+  // The loaded bindings only count for the model they were loaded for: after a model switch
+  // (before the new file arrives) the generic actions are used, never the previous model's.
+  function currentBindings() {
+    return lastBindingKey && lastBindingKey === safe(modelKey, null) ? bindings : {};
+  }
   function ensureBindingsLoaded() {
-    if (Object.keys(bindings).length > 0) return Promise.resolve(bindings);
+    if (Object.keys(currentBindings()).length > 0) return Promise.resolve(bindings);
     return loadBindings();
   }
   function watchForModel() {
@@ -414,7 +419,15 @@
     var cm = coreModel();
     var channels = (action.pose && action.pose.channels) || {};
     var names = Object.keys(channels);
-    if (!names.length) return { resolved: 0, total: 0, ratio: 1 };
+    if (!names.length) {
+      // No pose of its own: the action is its gestures. On a non-Yui model vn-motion does not
+      // write Yui's gesture switches, so without a binding nothing would happen: use the fallback.
+      var gestureOnly = (action.compose || []).some(function (s) { return s && s.use === 'gesture' && s.name && s.name !== 'none'; });
+      var X = window.DemoVNExprAdapt;
+      var foreign = !!(X && typeof X.active === 'function' && safe(function () { return X.active(); }, false));
+      if (gestureOnly && foreign && !currentBindings()[action.id]) return { resolved: 0, total: 1, ratio: 0 };
+      return { resolved: 0, total: 0, ratio: 1 };
+    }
     if (!ad || !cm || typeof ad.profile !== 'function') {
       return { resolved: 0, total: names.length, ratio: 0 };
     }
@@ -428,6 +441,7 @@
   // ---------------------------------------------------------------
   // Main playback
   // ---------------------------------------------------------------
+  var stagePeek = { token: -1, dir: '' };   // the peek the current action's stage move started
   function execCompose(step, token, depth) {
     if (token !== seqToken) return;
     var mm = motion();
@@ -444,7 +458,11 @@
     } else if (use === 'tilt' && typeof mm.tilt === 'function') {
       safe(function () { mm.tilt(step.deg || 15, { duration: 400 }); });
     } else if (use === 'peek' && typeof mm.peek === 'function') {
-      safe(function () { mm.peek({ dir: step.dir || 'front', duration: 600 }); });
+      // Library steps name the side either as dir or as name.
+      var peekDir = step.dir || name || 'front';
+      // The action's stage move already started this peek: a second call would restart it.
+      if (stagePeek.token === token && stagePeek.dir === peekDir) return;
+      safe(function () { mm.peek({ dir: peekDir, duration: 600 }); });
     } else if (use === 'unpeek' && typeof mm.unpeek === 'function') {
       safe(function () { mm.unpeek({ duration: 500 }); });
     } else if (use === 'shot' && typeof mm.shot === 'function') {
@@ -586,7 +604,7 @@
     // 1. Bindings first: exp3 file (mapped to a vn-motion gesture/expression name) or motion3 (idle only).
     //    But if the action's compose declares an expression explicitly, that wins; otherwise the
     //    binding distorts the meaning (expr.surprised is bound to z2, which is "flustered", not surprised).
-    var bind = bindings[id];
+    var bind = currentBindings()[id];
     if (bind && motion()) {
       var composeOwnsExpression = composeHasExpression(action);
       if (bind.gesture) {
@@ -634,6 +652,7 @@
     if (action.stage) {
       var mm2 = motion();
       if (mm2 && action.stage.peek && typeof mm2.peek === 'function') {
+        stagePeek = { token: token, dir: action.stage.peek };
         safe(function () { mm2.peek({ dir: action.stage.peek, duration: 600 }); }); stageDur = 650;
       } else if (mm2 && action.stage.shot && typeof mm2.shot === 'function') {
         safe(function () { mm2.shot(action.stage.shot, { duration: 400 }); }); stageDur = 450;

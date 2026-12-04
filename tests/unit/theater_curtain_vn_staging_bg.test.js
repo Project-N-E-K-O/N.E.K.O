@@ -47,3 +47,39 @@ test('a slow older background does not overwrite a newer one', async () => {
     assert.equal(await older, false);
     assert.equal(h.layer.style.backgroundImage, 'url("/new.jpg")', 'the newer picture stays');
 });
+
+test('an entrance stops writing the stage once its show is over', async () => {
+    const rafs = [];
+    const writes = [];
+    const st = {
+        position: { x: 100, y: 50, set(x, y) { writes.push(['pos', x, y]); } },
+        scale: { x: 1, y: 1, set() { writes.push(['scale']); } },
+        rotation: 0, alpha: 1,
+    };
+    const window = {
+        addEventListener() {}, dispatchEvent() {}, innerWidth: 800, innerHeight: 600,
+        localStorage: { getItem: () => null, setItem() {} },
+        live2dManager: { pixi_app: { stage: st } },
+        DemoVNMotion: { enter: () => Promise.resolve(true) },
+    };
+    let clock = 0;
+    const ctx = vm.createContext({
+        window,
+        document: { getElementById: () => null, createElement: () => ({ style: {}, classList: { add() {}, remove() {} } }), body: { appendChild() {} } },
+        requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
+        performance: { now: () => clock },
+        setTimeout: (fn) => { fn(); return 0; }, clearTimeout() {},
+        localStorage: window.localStorage,
+    });
+    vm.runInContext(source, ctx);
+    let live = true;
+    const done = window.DemoVNStaging.enter('slide_right', { alive: () => live });
+    await new Promise((r) => setImmediate(r));
+    clock = 100; rafs.shift()(clock);   // one frame while the show runs
+    const during = writes.length;
+    assert.ok(during > 0);
+    live = false;                      // the show ends mid-entrance
+    clock = 200; if (rafs.length) rafs.shift()(clock);
+    assert.equal(writes.length, during, 'no more writes after the show ended');
+    assert.equal(await done, false);
+});

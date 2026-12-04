@@ -359,8 +359,8 @@
 
   // ---------------------------------------------------------------- Media sources (chosen in settings)
   var sourcesP = null;
-  // Bumped when a POST /sources is sent and when it succeeds: a GET that started before
-  // then may carry the old value and must not overwrite the choice just saved.
+  // Bumped when a POST /sources succeeds: a GET that started before then may carry the old
+  // value and must not overwrite the choice just saved. A failed POST invalidates nothing.
   var srcWriteSeq = 0;
   function loadSources(retry) {
     if (sourcesP && !retry) return sourcesP;
@@ -390,7 +390,6 @@
   }
   // Store a choice server-side (sources.json); when a source just became usable, redo the scene.
   function postSources(body) {
-    srcWriteSeq += 1;
     return api('/sources', 'POST', body).then(function (b) {
         if (!b || !b.ok) return null;
         srcWriteSeq += 1;
@@ -528,7 +527,7 @@
     var hit = firstPlace(text, PLACES.concat(PLACES_MORE)), where = hit.word;
     // Without lookbehind PLACE_EN cannot skip "after school" itself: blank that word out first
     // (same length, so positions stay comparable with the CJK hit).
-    var em = PLACE_EN.exec(LOOKBEHIND ? text : text.replace(/after school(?![a-z])/gi, function (m) { return m.slice(0, 6) + '######'; }));
+    var em = PLACE_EN.exec(LOOKBEHIND ? text : text.replace(/after school(?! ?(?:gates?|yard))(?![a-z])/gi, function (m) { return m.slice(0, 6) + '######'; }));
     if (em && (hit.at < 0 || em.index < hit.at)) where = em[0].toLowerCase();
     if (!where) where = firstPlace(text, PLACES_SHARED).word;
     var time = firstOf(TIME, text) || firstOf(TIME_SHARED, text);
@@ -623,8 +622,10 @@
       (function tick(n) {
         if (alive && !alive()) { res(null); return; }   // show ended / scene moved on: stop asking
         api(path).then(function (b) {
-          // ok: false (the job is gone, e.g. pruned after a restart) ends the wait too.
-          if (b.state === 'done' || b.state === 'failed' || b.ok === false || n <= 0) { res(b.result || null); return; }
+          // A job that is gone (404 media_not_found, e.g. pruned after a restart) ends the wait;
+          // other errors (503 while the service restarts) are retried like a network error.
+          var gone = b._status === 404 || b.reason === 'media_not_found';
+          if (b.state === 'done' || b.state === 'failed' || gone || n <= 0) { res(b.result || null); return; }
           if (onPartial && b.result) { try { onPartial(b.result); } catch (e) { } }
           setTimeout(function () { tick(n - 1); }, 4000);
         }).catch(function () { if (n <= 0) res(null); else setTimeout(function () { tick(n - 1); }, 6000); });
@@ -737,12 +738,17 @@
     if (cacheOnly) body.cache_only = true;
     var mine = S.cg = { kind: kind, pending: true, cacheOnly: cacheOnly };
     S.cgLeft = kind === 'item' ? 2 : 3;
-    // Only one illustration request runs at a time (S.cg), so the cap needs no in-flight slot:
-    // a new drawing counts once the backend accepted it, a cache hit never does.
+    // A possible new drawing takes its slot when the request is sent: an earlier request may
+    // still be in flight after hideCg() let this one start, so counting on the answer could
+    // let a ninth through. The slot goes back when nothing is drawn (cache hit, refusal,
+    // network error), and only to the show that took it.
+    var show = S.showId, reserved = !cacheOnly;
+    if (reserved) S.cgCount += 1;
+    function release() { if (reserved && S.showId === show) { S.cgCount = Math.max(0, S.cgCount - 1); } reserved = false; }
     api('/cg', 'POST', body).then(function (b) {
+        if (!b.ok || b.cached) release();
         if (!b.ok) return null;
         if (b.cached) return b.result;
-        if (!cacheOnly && b.media_id) S.cgCount += 1;
         // Given up (hidden, replaced, or the show ended): stop asking.
         return poll('/media/' + b.media_id, 60, null, function () { return S.cg === mine && mine.pending; });
       }).then(function (r) {
@@ -771,7 +777,7 @@
           mine.pending = false;
           showCg(kind, url);
         });
-      }).catch(function () { if (S.cg === mine && mine.pending) hideCg(); });
+      }).catch(function () { release(); if (S.cg === mine && mine.pending) hideCg(); });
   }
 
   // ✕: ask the theater to end the show (same path as "End performance" in the chat box); when the

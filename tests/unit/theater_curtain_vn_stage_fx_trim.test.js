@@ -44,7 +44,8 @@ test('presets cover every filter / particle id sceneEnv can produce', () => {
 test('stage fx fetches the catalog with the asset version and applies presets', async () => {
     const fetches = [];
     const nodes = {};
-    const el = (id) => ({ id, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} },
+    const classes = () => { const c = new Set(); return { toggle(k, on) { if (on === undefined ? !c.has(k) : on) c.add(k); else c.delete(k); }, add(k) { c.add(k); }, remove(k) { c.delete(k); }, contains: (k) => c.has(k) }; };
+    const el = (id) => ({ id, style: { setProperty() {} }, classList: classes(),
         setAttribute() {}, removeAttribute() {}, getAttribute: () => null,
         getContext: () => ({ setTransform() {}, clearRect() {} }) });
     const window = {
@@ -75,8 +76,13 @@ test('stage fx fetches the catalog with the asset version and applies presets', 
     assert.equal(fx.state().particles, 'rain');
     // Back-layer weather sits above the curtain's opaque backdrop (5) and below her (10).
     assert.equal(nodes['vnfx-particles'].style.zIndex, '6');
+    // ...and is marked, so a full-screen illustration (inside the curtain) can hide it.
+    assert.equal(nodes['vnfx-particles'].classList.contains('vnfx-back'), true);
+    assert.match(fs.readFileSync(path.join(stageDir, 'vn-stage-fx.css'), 'utf8'),
+        /body\.neko-gal-cg-full #vnfx-particles\.vnfx-back\s*\{[^}]*opacity:\s*0/);
     assert.equal(fx.particles('rain'), true);
     assert.equal(nodes['vnfx-particles'].style.zIndex, '', 'front layer: the stylesheet decides');
+    assert.equal(nodes['vnfx-particles'].classList.contains('vnfx-back'), false);
     assert.equal(fx.particles('missing', 'back'), false);
     assert.equal(nodes['vnfx-particles'].style.zIndex, '', 'an unknown id leaves the running layer where it is');
     assert.equal(fx.filter('horror'), false);

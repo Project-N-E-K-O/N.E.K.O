@@ -131,9 +131,12 @@
   /**
    * Play an entrance. First let vn-motion place her at the final position as usual (enter with duration 0),
    * record the final stage transform, then tween back from the start pose, so every entrance lands on the same correct shot / position.
+   * opts.alive(): checked every frame; once it is false (the show ended or was replaced) the
+   * entrance stops writing the stage and clears its own filter / class.
    */
   function enter(id, opts) {
     opts = opts || {};
+    var alive = typeof opts.alive === 'function' ? opts.alive : function () { return true; };
     var E = ENTRANCES[id] || ENTRANCES.slide_right;
     var M = window.DemoVNMotion;
     var from = E.dx < 0 ? 'left' : 'right';
@@ -141,7 +144,7 @@
     if (!M || typeof M.enter !== 'function') return Promise.resolve(false);
     return Promise.resolve(M.enter({ from: from, shot: opts.shot || 'MS', duration: 0 })).then(function () {
       var s = stage();
-      if (!s) return false;
+      if (!s || !alive()) return false;
       var W = window.innerWidth || 1280, H = window.innerHeight || 720;
       var fin = { x: s.position.x, y: s.position.y, sx: s.scale.x, sy: s.scale.y, r: s.rotation || 0, a: s.alpha };
       var ease = EASE[E.ease] || EASE.outCubic;
@@ -152,6 +155,11 @@
       return new Promise(function (resolve) {
         var t0 = performance.now();
         (function step(now) {
+          if (!alive()) {
+            if (cont) { cont.style.filter = ''; cont.classList.remove('vnst-ghost'); }
+            resolve(false);
+            return;
+          }
           var p = Math.min(1, (now - t0) / Math.max(1, ms));
           var e = ease(p);
           try {

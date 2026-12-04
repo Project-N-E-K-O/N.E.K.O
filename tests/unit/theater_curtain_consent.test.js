@@ -50,6 +50,7 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
     body.appendChild = (n) => { body.children.push(n); if (n.id) byId[n.id] = n; return n; };
     const requests = [];
     const confirms = [];
+    const plays = [];   // src of every Audio.play() call
     let current = JSON.parse(JSON.stringify(sources));
     // requestJson resolves to the parsed JSON body plus _status.
     const json = (b, status = 200) => Promise.resolve(Object.assign(JSON.parse(JSON.stringify(b)), { _status: status }));
@@ -63,7 +64,7 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
         CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = init && init.detail; },
         setInterval: () => 0, clearInterval() {},
         setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 5)), clearTimeout: (id) => clearTimeout(id),
-        Audio: function Audio() { this.play = () => Promise.resolve(); this.pause = () => {}; },
+        Audio: function Audio() { const a = this; a.play = () => { plays.push(a.src); return Promise.resolve(); }; a.pause = () => {}; },
         Image: function Image() {
             const img = this;
             Object.defineProperty(img, 'src', { set(u) { setTimeout(() => (badImages.includes(u) ? img.onerror() : img.onload()), 0); } });
@@ -95,7 +96,7 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
     const stageEvents = [];
     window.addEventListener('neko:gal-stage', (ev) => stageEvents.push(ev.detail));
     return {
-        window, body, byId, requests, confirms, stageEvents,
+        window, body, byId, requests, confirms, stageEvents, plays,
         curtain: window.nekoGalCurtain,
         stage(detail) { window.dispatchEvent(new window.CustomEvent('neko:theater-stage', { detail })); },
         posts() { return requests.filter((r) => r.method === 'POST' && r.url === '/api/theater-numeric/stage/sources').map((r) => r.body); },
@@ -260,6 +261,9 @@ test('a finished background goes up while the music for the scene is still being
         && r.body.want.includes('bg') && r.body.want.includes('bgm')));
     assert.ok(polls >= 1);
     assert.equal(h.curtain.state().bg, '/bg-ready.jpg', 'shown before the job is done');
+    const root = h.byId['neko-gal-curtain'];
+    const shownLayer = root.children.find((c) => c.classList.contains('show') && /bg-ready\.jpg/.test(c.style.backgroundImage || ''));
+    assert.ok(shownLayer, 'a backdrop layer is up with the picture, not only the target URL');
     h.stage({ kind: 'end', reason: 't' });   // the show ends: the page stops polling
     await settle();
     const after = polls;
@@ -277,9 +281,10 @@ test('scene music that takes longer than 90 polls is still fetched and played', 
             : { ok: true, state: 'done', result: { bgm: { url: '/late.ogg' } } }; },
     });
     h.stage(snapshot());
-    for (let i = 0; i < 60 && h.curtain.state().bgm !== '/late.ogg'; i += 1) await settle();
+    for (let i = 0; i < 80 && !h.plays.includes('/late.ogg'); i += 1) await settle();
     assert.ok(polls >= 120, 'kept polling while the job was still running');
     assert.equal(h.curtain.state().bgm, '/late.ogg');
+    assert.ok(h.plays.includes('/late.ogg'), 'the late track really starts playing');
     h.stage({ kind: 'end', reason: 't' });
 });
 
@@ -487,5 +492,68 @@ test('a background that failed to load can be asked for again', async () => {
     h.curtain._debug.setBg('/bad.jpg');
     await settle();
     assert.notEqual(h.curtain.state().bg, '/bad.jpg', 'the failed picture is forgotten');
+    h.stage({ kind: 'end', reason: 't' });
+});
+
+test('a drawing slot is taken when the request is sent, so an in-flight one cannot let a ninth through', async () => {
+    const IMAGE_ON = { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false } };
+    const sent = [];
+    const h = createHost({ sources: IMAGE_ON });
+    const orig = h.window.nekoTheaterTransport;
+    h.window.nekoTheaterTransport = { requestJson(url, opts) {
+        if (url === '/api/theater-numeric/stage/cg') { sent.push(opts.body); return new Promise(() => {}); }   // never answers
+        return orig.requestJson(url, opts);
+    } };
+    h.stage(snapshot());
+    await settle();
+    let n = 0;
+    for (let i = 0; i < 9; i += 1) {
+        h.stage({ kind: 'line', type: 'dialogue', revision: 9, index: n++, text: i + '号：她牵起你的手。' });
+        // Seven short lines give the unanswered request up (hideCg) and free the next one.
+        for (let k = 0; k < 7; k += 1) h.stage({ kind: 'line', type: 'dialogue', revision: 9, index: n++, text: '嗯' + k });
+        await settle();
+    }
+    assert.equal(sent.length, 9);
+    assert.ok(sent.slice(0, 8).every((b) => b.cache_only === undefined));
+    assert.equal(sent[8].cache_only, true, 'the ninth only asks the cache');
+    h.stage({ kind: 'end', reason: 't' });
+});
+
+test("an answer for the previous show's illustration does not touch the next show's count", async () => {
+    const IMAGE_ON = { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false } };
+    const answers = [];
+    const h = createHost({ sources: IMAGE_ON });
+    const orig = h.window.nekoTheaterTransport;
+    h.window.nekoTheaterTransport = { requestJson(url, opts) {
+        if (url === '/api/theater-numeric/stage/cg') return new Promise((r) => answers.push(r));
+        return orig.requestJson(url, opts);
+    } };
+    h.stage(snapshot('a'));
+    await settle();
+    h.stage({ kind: 'line', type: 'dialogue', text: '她牵起你的手。' });   // show a reserves a slot
+    await settle();
+    h.stage({ kind: 'end', reason: 't', sessionId: 'a' });
+    h.stage(snapshot('b'));
+    await settle();
+    h.stage({ kind: 'line', type: 'dialogue', text: '他牵起我的手。' });   // show b reserves its own
+    await settle();
+    assert.equal(h.curtain.state().cgCount, 1);
+    answers[0]({ ok: true, cached: true, result: { cg: { url: '/a.png' } }, _status: 200 });   // a's late cache hit
+    await settle();
+    assert.equal(h.curtain.state().cgCount, 1, "a's slot is not given back out of b's count");
+    h.stage({ kind: 'end', reason: 't' });
+});
+
+test('a 503 while polling is retried; only a job that is gone ends the wait', async () => {
+    const MUSIC_ONLY = { ok: true, image: 'off', music: 'plugin', status: { image: { available: false }, music: { available: true } }, effective: { image: false, music: true } };
+    let polls = 0;
+    const h = createHost({
+        sources: MUSIC_ONLY,
+        mediaJob: () => { polls += 1; return polls < 3 ? { ok: false, reason: 'stage_unavailable', _status: 503 }
+            : { ok: true, state: 'done', result: { bgm: { url: '/after-restart.ogg' } } }; },
+    });
+    h.stage(snapshot());
+    for (let i = 0; i < 20 && h.curtain.state().bgm !== '/after-restart.ogg'; i += 1) await settle();
+    assert.equal(h.curtain.state().bgm, '/after-restart.ogg');
     h.stage({ kind: 'end', reason: 't' });
 });

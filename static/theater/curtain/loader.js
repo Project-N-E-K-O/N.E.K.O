@@ -85,9 +85,14 @@
   var CONTEXT_KINDS = { snapshot: 1, performance: 1 };
   var ctx = { snapshot: null, performance: null };
   function track(d) {
-    if (d.kind === 'end') { ctx.snapshot = null; ctx.performance = null; return; }
     var sid = d.sessionId || '';
     var cur = (ctx.snapshot && ctx.snapshot.sessionId) || (ctx.performance && ctx.performance.sessionId) || '';
+    if (d.kind === 'end') {
+      // Same rule as curtain.js: an end naming another session leaves this show's context;
+      // an end without a session id (older sender) clears it.
+      if (!sid || !cur || sid === cur) { ctx.snapshot = null; ctx.performance = null; }
+      return;
+    }
     // Any message of another session means that show is no longer the one on stage.
     if (sid && cur && sid !== cur) { ctx.snapshot = null; ctx.performance = null; }
     if (d.kind === 'snapshot') ctx.snapshot = d;
@@ -106,6 +111,7 @@
     loading = Promise.all(SCRIPTS.map(addScript)).then(function (results) {
       var all = results.every(Boolean);
       if (all) { complete = true; return true; }
+      failures += 1;
       // A script failed (network blip, server restarting): let the next show-start message
       // try again (only the scripts that failed are added again). The show's own context is
       // kept for that retry; everything else queued is dropped instead of queueing forever.
@@ -120,19 +126,23 @@
   // handled before any message that arrives after its own listeners are in place.
   function drain() { var q = pending; pending = []; return q; }
 
+  // A module that keeps failing (e.g. a 404) is not re-requested on every line: after
+  // MAX_LINE_RETRIES failed loads only a snapshot / performance starts another attempt.
+  var failures = 0, MAX_LINE_RETRIES = 3;
+  function mayRetry(d) { return START_KINDS[d.kind] && (CONTEXT_KINDS[d.kind] || failures < MAX_LINE_RETRIES) && enabled(); }
   function onMessage(d) {
     if (!d || complete) return;   // everything loaded: the curtain listens for itself
     if (global.nekoGalCurtain) {
       // The curtain is up but another module (e.g. mirror.js) failed: retry it on the next
       // show-start message; the curtain handles the message itself, so nothing is queued.
-      if (!loading && START_KINDS[d.kind] && enabled()) load();
+      if (!loading && mayRetry(d)) load();
       return;
     }
     track(d);
     if (!loading) {
       // The show ended, or another show replaced it: the kept context no longer applies.
       pending = context();
-      if (!START_KINDS[d.kind] || !enabled()) return;
+      if (!mayRetry(d)) return;
       load();
       if (CONTEXT_KINDS[d.kind]) return;   // already in the context just queued
     }

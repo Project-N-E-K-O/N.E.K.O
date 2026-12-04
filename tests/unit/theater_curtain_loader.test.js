@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const projectRoot = path.resolve(__dirname, '..', '..');
 const loaderSource = fs.readFileSync(path.join(projectRoot, 'static', 'theater', 'curtain', 'loader.js'), 'utf8');
 
-function createHarness({ curtainOff = false, pet = false, failOnce = '', role = '' } = {}) {
+function createHarness({ curtainOff = false, pet = false, failOnce = '', failAlways = '', role = '' } = {}) {
     const added = [];
     const listeners = new Map();
     const channels = [];
@@ -18,6 +18,7 @@ function createHarness({ curtainOff = false, pet = false, failOnce = '', role = 
             if (node.tag !== 'script') return;
             // failOnce: that script fails the first time; the curtain sets its global when it runs.
             if (failOnce && node.src.startsWith(failOnce + '?') && !failed) { failed = true; queueMicrotask(() => node.onerror()); return; }
+            if (failAlways && node.src.startsWith(failAlways + '?')) { queueMicrotask(() => node.onerror()); return; }
             queueMicrotask(() => {
                 if (node.src.startsWith('/static/theater/curtain/curtain.js?')) window.nekoGalCurtain = {};
                 if (node.onload) node.onload();
@@ -195,4 +196,27 @@ test('an end and a new show that arrive while loading leave only the new show fo
     await flush();
     assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind + ':' + (d.sessionId || '')),
         ['snapshot:b', 'line:']);
+});
+
+test("an end of another session does not clear this show's kept context", async () => {
+    const h = createHarness({ failOnce: '/static/theater/curtain/curtain.js' });
+    h.stage({ kind: 'snapshot', sessionId: 'a' });
+    h.stage({ kind: 'end', sessionId: 'b' });
+    await flush();
+    h.stage({ kind: 'line', sessionId: 'a', text: 'x' });
+    await flush();
+    assert.deepEqual(Array.from(h.window.nekoGalLoader.drain(), (d) => d.kind + ':' + (d.sessionId || '')),
+        ['snapshot:a', 'line:a']);
+});
+
+test('a module that keeps failing is not re-requested on every line', async () => {
+    const h = createHarness({ failAlways: '/static/theater/curtain/curtain.js' });
+    h.stage({ kind: 'snapshot', sessionId: 'a' });
+    await flush();
+    for (let i = 0; i < 6; i += 1) { h.stage({ kind: 'line', sessionId: 'a', text: 'x' + i }); await flush(); }
+    const curtainLoads = () => h.scripts().filter((s) => s.startsWith('/static/theater/curtain/curtain.js')).length;
+    assert.equal(curtainLoads(), 3, 'lines retry a limited number of times');
+    h.stage({ kind: 'performance', sessionId: 'a' });
+    await flush();
+    assert.equal(curtainLoads(), 4, 'a new act still tries again');
 });

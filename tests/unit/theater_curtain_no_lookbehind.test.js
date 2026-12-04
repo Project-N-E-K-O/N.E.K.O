@@ -83,4 +83,39 @@ test('stage and curtain load without lookbehind', () => {
     assert.ok(c, 'curtain.js loaded');
     assert.equal(c._debug.readScene('We meet on the rooftop at night').setting, 'rooftop');
     assert.equal(c._debug.readScene('after school in the library').setting, 'library');
+    // Same answers as an engine with lookbehind for the school-gate / schoolyard forms.
+    assert.equal(c._debug.readScene('they meet after school gate').setting, 'school gate');
+    assert.equal(c._debug.readScene('after schoolyard games').setting, 'schoolyard');
+});
+
+// A regex literal with lookbehind is a parse error on those engines (the whole script fails
+// before the RegExp fallback can run), so none may exist. Strings and comments are removed
+// first: patterns built from strings are guarded by the LOOKBEHIND probe above.
+function codeWithoutStringsAndComments(src) {
+    let out = '', i = 0;
+    while (i < src.length) {
+        const c = src[i], n = src[i + 1];
+        if (c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') i += 1; continue; }
+        if (c === '/' && n === '*') { i = src.indexOf('*/', i + 2); i = i < 0 ? src.length : i + 2; continue; }
+        if (c === "'" || c === '"' || c === '`') {
+            i += 1;
+            while (i < src.length && src[i] !== c) { if (src[i] === '\\') i += 1; i += 1; }
+            i += 1; out += '""'; continue;
+        }
+        out += c; i += 1;
+    }
+    return out;
+}
+
+test('the scanner finds a lookbehind regex literal and ignores strings', () => {
+    assert.match(codeWithoutStringsAndComments('var r = /(?<!a)b/;'), /\(\?<!/);
+    assert.doesNotMatch(codeWithoutStringsAndComments("var s = '(?<![a-z])'; // (?<=x)"), /\(\?<[!=]/);
+});
+
+test('no curtain script has a lookbehind regex literal', () => {
+    const files = ['curtain.js', 'stage.js', 'loader.js', 'mirror.js', 'vn/vn-director.js', 'vn/vn-actions.js',
+        'vn/vn-motion.js', 'vn/vn-staging.js', 'vn/vn-stage-fx.js', 'vn/vn-face.js', 'vn/vn-expr-adapt.js', 'vn/param-adapter.js'];
+    for (const f of files) {
+        assert.doesNotMatch(codeWithoutStringsAndComments(read(f)), /\(\?<[!=]/, f);
+    }
 });

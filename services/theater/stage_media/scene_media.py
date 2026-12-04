@@ -623,8 +623,12 @@ class SceneMediaMixin(object):
             running = [j for j in st['jobs'].values()
                        if j['key'] == key and j['state'] in ('queued', 'card', 'bg', 'bgm')]
             for j in running:
-                # A job that makes every kind asked for now is shared.
-                if set(want) <= set(j.get('want') or ()):
+                # A job that makes every kind asked for now is shared, but only when it answers
+                # the same question: same kinds asked, same kinds skipped for the same reasons.
+                # Otherwise its complete / missing would be wrong for this request, and a
+                # dependency job (below) takes the results from it instead.
+                if (set(want) <= set(j.get('want') or ()) and j.get('requested') == asked
+                        and (j.get('skipped') or {}) == skipped):
                     return 200, {'ok': True, 'cached': False, 'media_id': j['id'], 'key': key}
             # Kinds another job for this scene is already making are not made twice (two music
             # runs for one key would also share, and then delete, each other's ace_work files):
@@ -762,7 +766,13 @@ class SceneMediaMixin(object):
         No ``bg_failed_at`` is written: that is the retry cooldown for a failed request, and
         it would keep a background away for 10 minutes after the user turns images back on.
         """
-        self._job_put(job, **{kind: {'error': 'source_disabled'}})
+        with self._media_state()['lock']:
+            job['result'][kind] = {'error': 'source_disabled'}
+            # This job no longer makes the kind: a request after the user turns the source back
+            # on must not share it (or wait on it as a peer) and end up without that kind.
+            # ``requested`` keeps it, so the job still reports it as missing.
+            if kind in (job.get('want') or ()):
+                job['want'] = [w for w in job['want'] if w != kind]
         self._media_note(job, '%s skipped: its source was switched off' % kind)
 
     def _media_run(self, job):
@@ -1171,13 +1181,16 @@ CG_SYSTEM = (
 
 
 def cg_cache_key(scene, before, line, kind, show, because, heroine):
-    """Cache / job key of one illustration.
+    """Cache / job key of one illustration: scene, line, kind, shot and heroine.
 
-    Everything the illustration prompt is built from is in the key (two requests that
-    differ only in the lines before it or the reason get their own picture), encoded as
-    a JSON array so field boundaries stay distinct ('a|b' + 'c' never equals 'a' + 'b|c').
+    The lines before it (``before``) and the reason (``because``, taken from the last of
+    them) are left out on purpose (maintainer review, round 21): a show resumed from a save
+    has no earlier lines, and the same line reached by another branch has others, so with
+    them in the key an illustration that was already paid for would be drawn and billed
+    again (or, with images off, not shown at all). The fields are encoded as a JSON array,
+    so their boundaries stay distinct ('a|b' + 'c' never equals 'a' + 'b|c').
     """
-    raw = json.dumps([scene, list(before), line, kind, show, because, heroine], ensure_ascii=False)
+    raw = json.dumps([scene, line, kind, show, heroine], ensure_ascii=False)
     return 'cg_' + hashlib.sha1(raw.encode('utf-8')).hexdigest()[:12]
 
 

@@ -86,12 +86,19 @@
       if (!live()) return drop();
       if (!ok) {
         // The model never became ready: let the next event of this show try again instead of
-        // running lines against a stage that was never set up.
-        S.began = false; beginP = null;
+        // running lines against a stage that was never set up. Whatever vn-motion had already
+        // taken (mouse tracking) goes back now: end() returns early while S.began is false.
+        S.began = false; beginP = null; S.beginFailed = true;
+        safe(function () { M().reset(); });
         return false;
       }
+      var retried = S.beginFailed;
+      S.beginFailed = false;
       return Promise.resolve(safe(function () { return M().shot('W', { duration: 0 }); }, false)).then(function () {
         if (!live()) return drop();
+        // The scene of a failed first try was dropped with it: apply the latest one now (the
+        // curtain does not send the same act twice). Lines already passed are not replayed.
+        if (retried && S.lastScene) scene(S.lastScene);
         return ok;
       });
     });
@@ -106,7 +113,8 @@
     S.entrances = S.entrances.concat(est ? [est] : []).slice(-3);
     // The desktop is the whole screen: use a full shot (FS); a medium shot (MS) is already a
     // half-body close-up on a 2K display.
-    if (est) safe(function () { ST().enter(est, { shot: SHOT }); });
+    var gen = showGen;
+    if (est) safe(function () { ST().enter(est, { shot: SHOT, alive: function () { return gen === showGen && S.began; } }); });
     else safe(function () { M().enter({ from: 'right', shot: SHOT, duration: 900 }); });
   }
   function scene(sc) {
@@ -164,6 +172,7 @@
     if (!S.began) return;
     showGen += 1;
     S.began = false; S.visible = false; S.lastEmo = null; S.env = null; S.userLaunch = false; beginP = null;
+    S.lastScene = null; S.beginFailed = false;
     hideForCg(false);
     safe(function () { FX().particles('none'); FX().filter('none', 0); });
     safe(function () { A().stop(); });
@@ -211,7 +220,7 @@
       if (d.resumed) whenBegun(function () { enterIfNeeded(S.lastEmo || 'neutral'); }); else begin();
     }
     else if (S.off) { if (d.kind === 'end') S.off = false; }
-    else if (d.kind === 'scene') whenBegun(function () { scene(d.scene || {}); });
+    else if (d.kind === 'scene') { S.lastScene = d.scene || {}; whenBegun(function () { scene(d.scene || {}); }); }
     else if (d.kind === 'line') whenBegun(function () { line(d.type, d.text); });
     else if (d.kind === 'cg') hideForCg(!!d.full);
     else if (d.kind === 'end') end();

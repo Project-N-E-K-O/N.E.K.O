@@ -20,3 +20,5 @@
 #vnfx-particles { z-index: 11; width: 100%; height: 100%; opacity: 0; transition: opacity .5s ease; }
 /* A full-screen illustration replaces the backdrop: the backdrop-only tint does not apply to it */
 body.neko-gal-cg-full #vnfx-bgtint { opacity: 0 !important; }
+/* Back-layer weather (z 6) would draw over the illustration (inside the curtain, z 5) */
+body.neko-gal-cg-full #vnfx-particles.vnfx-back { opacity: 0 !important; }

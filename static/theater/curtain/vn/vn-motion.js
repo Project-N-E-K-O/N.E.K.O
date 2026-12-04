@@ -624,6 +624,9 @@
   /**
    * Fade the pose to targets. Old parameters not listed fade out too, so nothing lingers from the previous expression.
    */
+  // Bumped by every setTrail / releaseTrail: only the newest transition writes trailTargets
+  // (an older one still running would otherwise put back keys the new target dropped).
+  var trailGen = 0;
   function setTrail(targets, duration, easing) {
     var ms = (duration === undefined) ? 400 : duration;
     var from = Object.create(null);
@@ -650,7 +653,9 @@
       to[list[i]] = (targets && targets[list[i]] !== undefined) ? targets[list[i]] : neutralOf(list[i]);
     }
 
+    var myTrail = ++trailGen;
     return tween(ms, function (p) {
+      if (myTrail !== trailGen) return;   // a newer transition took over from the current values
       trailWeight = lerp(fromWeight, 1, p);
       for (i = 0; i < list.length; i++) {
         var k = list[i];
@@ -675,7 +680,9 @@
     for (var i = 0; i < list.length; i++) from[list[i]] = trailTargets[list[i]];
     var fromWeight = trailWeight;
 
+    var myTrail = ++trailGen;
     return tween(ms, function (p) {
+      if (myTrail !== trailGen) return;
       for (var j = 0; j < list.length; j++) {
         var n0 = (list[j] === 'ParamEyeLOpen' || list[j] === 'ParamEyeROpen') ? 1 : 0;
         trailTargets[list[j]] = lerp(from[list[j]], n0, p);
@@ -1022,6 +1029,7 @@
   var switchVals = Object.create(null);
   var switchTarget = Object.create(null);   // 'face' | 'hand' | 'accent' -> parameter name
   var switchTweens = Object.create(null);
+  var slotParams = Object.create(null);   // slot -> every switch it has driven (leftovers to fade)
 
   function fadeSwitch(slot, param, ms) {
     var dur = (ms === undefined) ? 320 : ms;
@@ -1031,7 +1039,13 @@
     if (switchTweens[slot]) switchTweens[slot].cancelled = true;
     var token = { cancelled: false };
     switchTweens[slot] = token;
-    var fromOld = old ? (switchVals[old] || 0) : 0;
+    var owned = slotParams[slot] || (slotParams[slot] = Object.create(null));
+    if (param) owned[param] = true;
+    // Every switch of this slot that still has weight fades out, not only the last target: an
+    // interrupted change (laugh -> sparkle -> neutral) would otherwise leave laugh's switch on.
+    var olds = Object.keys(owned).filter(function (k) { return k !== param && switchVals[k]; });
+    var fromOlds = Object.create(null);
+    olds.forEach(function (k) { fromOlds[k] = switchVals[k]; });
     var fromNew = param ? (switchVals[param] || 0) : 0;
     installPose();
     // Not in the shared tween pool: stage actions (shot/enter) call stopTweens(), and switches must not be cut off halfway
@@ -1041,10 +1055,10 @@
         if (token.cancelled) { resolve(false); return; }
         var p = dur > 0 ? clamp01((now() - t0) / dur) : 1;
         var e = easeInOutSine(p);
-        if (old) switchVals[old] = lerp(fromOld, 0, e);
+        olds.forEach(function (k) { switchVals[k] = lerp(fromOlds[k], 0, e); });
         if (param) switchVals[param] = lerp(fromNew, 1, e);
         if (p >= 1) {
-          if (old && !switchVals[old]) delete switchVals[old];
+          olds.forEach(function (k) { if (!switchVals[k]) delete switchVals[k]; });
           resolve(true);
           return;
         }
@@ -1058,6 +1072,7 @@
     for (var k in switchTweens) if (switchTweens[k]) switchTweens[k].cancelled = true;
     for (var a in switchVals) delete switchVals[a];
     for (var b in switchTarget) delete switchTarget[b];
+    for (var c in slotParams) delete slotParams[c];
   }
 
   function playExp3(file, slot, ms) {
@@ -1174,6 +1189,9 @@
       if (!getStage()) return false;
       // The previous show is still fading out: finish its cleanup now (this also cancels that fade)
       if (endPending) api.reset();
+      // Shot calibration first: a model with no layout yet (zero-height bounds) cannot be framed,
+      // so report the failure before taking mouse tracking and the pose away from the app.
+      if (!calibrate()) return false;
 
       try {
         // Capture only once, when no session holds the original value.
@@ -1199,8 +1217,7 @@
       blinkPlan.next = now() + 1200; blinkPlan.t0 = -1;
       setFaceOwn(1, 400);
 
-      // shot calibration + place directly at MS
-      calibrate();
+      // place directly at MS (calibrated above)
       placeView(shotScale('MS'), SHOTS.MS.eye, 0, 1, true);
 
       started = true;
