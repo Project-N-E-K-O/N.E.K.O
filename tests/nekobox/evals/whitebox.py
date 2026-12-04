@@ -645,7 +645,8 @@ def flow(days: dict[int, list[MemoryEntry]], day_times: dict[int, str] | None = 
     last = days[ordered[-1]] if ordered else []
     for entry in last:
         if entry.layer == "fact_cold":
-            cold_reasons[str(entry.meta.get("arbitration_reason") or "unknown")] += 1
+            # A reason is free text and becomes a key of the table, and keys are not cleaned where files are written.
+            cold_reasons[scrub_text(str(entry.meta.get("arbitration_reason") or "unknown"))] += 1
     ages = sorted(archive_age_days)
     return {
         "transitions": dict(sorted(transitions.items())),
@@ -706,7 +707,6 @@ def loop_coverage(run_dir: Path, *, total_days: int) -> list[dict[str, Any]]:
 
 
 #: A memo that is a message of its own starts within this many characters of the message.
-_MEMO_LEAD_CHARS = 40
 #: An entry longer than this is looked for by its opening words; a shorter one has to be there whole.
 PROMPT_HEAD_CHARS = 24
 
@@ -718,8 +718,8 @@ def memory_block(system_texts: str | Iterable[str]) -> str:
     past; the character card and the rules around them are not. Each system
     message is read by itself. The memo counts from its opening words to the
     end of the message it is in, and only where it stands after that
-    message's memory part or opens a message of its own: the same words
-    somewhere in a character card are not a memo.
+    message's memory part or is what a message of its own begins with: the
+    same words somewhere in a character card are not a memo.
     """
     if isinstance(system_texts, str):
         system_texts = [system_texts]
@@ -730,7 +730,9 @@ def memory_block(system_texts: str | Iterable[str]) -> str:
             parts.append(match.group(1))
             memory_end = match.end(1)
         position = text.find(_MEMO_MARK, max(memory_end, 0))
-        if position >= 0 and (memory_end >= 0 or position <= _MEMO_LEAD_CHARS):
+        # After the message's memory part, or as what a message of its own begins with. A card
+        # that quotes the words ("never say ...") begins with something else.
+        if position >= 0 and (memory_end >= 0 or not text[:position].strip()):
             parts.append(text[position:])
     return "\n".join(parts)
 
@@ -804,8 +806,8 @@ def _whole_in_block(rendered: str, block_norm: str) -> bool:
 def _in_block(
     candidate: Candidate, block_norm: str, ambiguous: frozenset[str] = frozenset(),
     wordings: dict[str, set[str]] | None = None,
-) -> bool:
-    """Whether an entry's text was rendered into a prompt.
+) -> str:
+    """How an entry's text was rendered into a prompt: ``whole``, by its ``opening``, or not at all (empty).
 
     Its words, with a break before them and after them: at a line's end, or
     before a comma and another clause (a reflection that says the fact and
@@ -823,16 +825,28 @@ def _in_block(
     """
     rendered = _as_rendered(candidate.text)
     if len(rendered) < 6:
-        return False
+        return ""
     if _whole_in_block(rendered, block_norm):
-        return True
+        return "whole"
     head = rendered[:PROMPT_HEAD_CHARS]
     if len(rendered) <= PROMPT_HEAD_CHARS or head in ambiguous:
-        return False
+        return ""
     if not any(_starts_an_entry(block_norm, position) for position in _places(block_norm, head)):
-        return False
+        return ""
     others = (wordings or {}).get(candidate.entry_id, set()) - {rendered}
-    return not any(_whole_in_block(other, block_norm) for other in others)
+    return "" if any(_whole_in_block(other, block_norm) for other in others) else "opening"
+
+
+def _wordings_agree(candidate: Candidate, said_of: dict[str, dict[str, str]], wordings: dict[str, set[str]], wanted: frozenset[str]) -> bool:
+    """Whether every wording an entry had around a day is labelled the way this one is.
+
+    An entry found by its opening alone may be there in any of its wordings
+    that open the same. ``said_of``: entry id -> wording -> label, for the
+    candidates of the fact in question; ``wanted``: the labels that count.
+    A wording that is no candidate of the fact at all does not say it.
+    """
+    known = said_of.get(candidate.entry_id, {})
+    return all(known.get(wording) in wanted for wording in wordings.get(candidate.entry_id, ()))
 
 
 def _around_day(candidate: Candidate, day: int) -> bool:
@@ -904,19 +918,38 @@ def injection_by_day(
             for fact in wanted:
                 track = tracks[fact.fact_id]
                 found = unsure = False
-                for candidate in track.candidates:
-                    # A wording the entry only got days later says nothing of what this prompt had.
-                    if not _around_day(candidate, day) or not _in_block(candidate, block_norm, ambiguous, wordings):
+                # A wording the entry only got days later says nothing of what this prompt had.
+                around = [candidate for candidate in track.candidates if _around_day(candidate, day)]
+                said_of: dict[str, dict[str, str]] = {}
+                for candidate in around:
+                    said_of.setdefault(candidate.entry_id, {})[_as_rendered(candidate.text)] = label_of(candidate, fact.fact_id, labels)
+                for candidate in around:
+                    how = _in_block(candidate, block_norm, ambiguous, wordings)
+                    if not how:
                         continue
                     label = label_of(candidate, fact.fact_id, labels)
+                    if how == "opening" and label in HOLDING and not _wordings_agree(candidate, said_of, wordings, frozenset(HOLDING)):
+                        # Known by its opening only, and the entry had another wording then that
+                        # does not hold the fact: which of them the prompt had cannot be told.
+                        unsure = True
+                        continue
                     found = found or label in HOLDING
                     unsure = unsure or label == "maybe"
                 carried += found
                 ceiling += found or unsure
             for correction in stale_wanted:
                 judged = (labels or {}).get(correction_key(correction)) or {}
-                for candidate, auto in correction_candidates(tracks, correction):
-                    if judged.get(candidate.key, auto) == "old" and _around_day(candidate, day) and _in_block(candidate, block_norm, ambiguous, wordings):
+                sides = [
+                    (candidate, judged.get(candidate.key, auto))
+                    for candidate, auto in correction_candidates(tracks, correction) if _around_day(candidate, day)
+                ]
+                said_old: dict[str, dict[str, str]] = {}
+                for candidate, label in sides:
+                    said_old.setdefault(candidate.entry_id, {})[_as_rendered(candidate.text)] = label
+                for candidate, label in sides:
+                    how = _in_block(candidate, block_norm, ambiguous, wordings) if label == "old" else ""
+                    # By its opening alone it is the old statement only if every wording it had then is.
+                    if how == "whole" or (how == "opening" and _wordings_agree(candidate, said_old, wordings, frozenset({"old"}))):
                         stale_hits[correction.old.fact_id] += 1
                         if len(examples) < 3:
                             examples.append({

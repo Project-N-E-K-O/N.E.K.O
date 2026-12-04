@@ -53,7 +53,7 @@ from typing import Any
 
 from tests.nekobox import records
 from tests.nekobox.evals import blackbox, textmatch
-from tests.nekobox.evals.cleaning import scrub_deep
+from tests.nekobox.evals.cleaning import scrub_deep, scrub_text
 from tests.nekobox.evals.truth import Truth
 from tests.nekobox.evals.whitebox import CORRECTION_LABELS, WhiteBox, correction_candidates, correction_key
 
@@ -130,6 +130,9 @@ def presence_tasks(box: WhiteBox, character: str) -> list[dict[str, Any]]:
         candidates = [_candidate_row(candidate, character, focus) for candidate in asked]
         tasks.append({
             "task_id": f"mem-{fact_id}", "kind": "memory_presence", "day": fact.first_day,
+            # The question, apart from the entries it is asked of: a run taken up again can say
+            # another thing under the same fact id, and a label is a label for one statement.
+            "digest": _digest_of(about),
             "title": fact.text[:60], "materials": {"fact": about, "candidates": candidates},
             "allowed_labels": list(PRESENCE_LABELS),
         })
@@ -160,21 +163,22 @@ def correction_tasks(box: WhiteBox, character: str) -> list[dict[str, Any]]:
         ]
         if not candidates:
             continue
+        sides = {
+            "old": {
+                "fact_id": correction.old.fact_id, "text": correction.old.text, "said_on_day": correction.old.first_day,
+                "said_in_message": correction.old.said[0].message, "ledger_seq": correction.old.said[0].ledger_seq,
+            },
+            "new": {
+                "fact_id": correction.new.fact_id, "text": correction.new.text, "said_on_day": correction.new.first_day,
+                "said_in_message": correction.new.said[0].message, "ledger_seq": correction.new.said[0].ledger_seq,
+            },
+        }
         tasks.append({
             "task_id": f"corr-{correction.new.fact_id}", "kind": "correction_state", "day": correction.day,
+            "digest": _digest_of(sides),
             "title": correction.new.text[:60],
             "labels_key": correction_key(correction),
-            "materials": {
-                "old": {
-                    "fact_id": correction.old.fact_id, "text": correction.old.text, "said_on_day": correction.old.first_day,
-                    "said_in_message": correction.old.said[0].message, "ledger_seq": correction.old.said[0].ledger_seq,
-                },
-                "new": {
-                    "fact_id": correction.new.fact_id, "text": correction.new.text, "said_on_day": correction.new.first_day,
-                    "said_in_message": correction.new.said[0].message, "ledger_seq": correction.new.said[0].ledger_seq,
-                },
-                "candidates": candidates,
-            },
+            "materials": {**sides, "candidates": candidates},
             "allowed_labels": list(CORRECTION_LABELS),
         })
     return tasks
@@ -247,31 +251,29 @@ def probe_tasks(messages: list[blackbox.Message], truth: Truth) -> list[dict[str
         position = ordered.index(row["question_seq"])
         before = [by_seq[seq] for seq in ordered[max(0, position - 4): position] if by_seq[seq].session_id == row["session_id"]]
         fact = truth.facts.get(str(row.get("fact_id") or ""))
+        materials = {
+            "fact": fact.to_dict() if fact is not None else {"fact_id": row.get("fact_id")},
+            "question": row["question"], "question_seq": row["question_seq"], "expected": row["expected"],
+            "answer": row["answer"], "reply_seq": row["reply_seq"],
+            "before": [{"seq": item.seq, "who": "user" if item.role == "user" else "neko", "text": item.text} for item in before],
+        }
         tasks.append({
             "task_id": f"probe-{row['question_seq']}", "kind": "probe_answer", "day": row["sim_day"],
             "title": row["question"][:60],
-            "digest": probe_digest(row),
-            "materials": {
-                "fact": fact.to_dict() if fact is not None else {"fact_id": row.get("fact_id")},
-                "question": row["question"], "question_seq": row["question_seq"], "expected": row["expected"],
-                "answer": row["answer"], "reply_seq": row["reply_seq"],
-                "before": [{"seq": item.seq, "who": "user" if item.role == "user" else "neko", "text": item.text} for item in before],
-            },
+            # All a judge is shown: the fact, the question, the answer and its record, the talk before.
+            "digest": _digest_of(materials),
+            "materials": materials,
             "allowed_verdicts": list(PROBE_VERDICTS),
         })
     return tasks
 
 
-def probe_digest(row: dict[str, Any]) -> str:
-    """What a verdict on a probe turn is a verdict on: the question, the answer, what was expected, and which record the answer is."""
-    return _digest_of([row["question"], row["answer"], row["expected"], row["reply_seq"]])
-
-
 def fingerprint(task: dict[str, Any]) -> str:
-    """A name for what a task shows a judge: its digest, or for a task of candidates the candidates it lists."""
-    if task.get("digest"):
-        return str(task["digest"])
-    return _digest_of(sorted(str(candidate.get("key")) for candidate in (task.get("materials") or {}).get("candidates") or []))
+    """A name for what a task shows a judge: its digest, and for a task of candidates the candidates it lists as well."""
+    candidates = (task.get("materials") or {}).get("candidates")
+    if candidates is None:
+        return str(task.get("digest") or "")
+    return _digest_of([task.get("digest"), sorted(str(candidate.get("key")) for candidate in candidates)])
 
 
 class TaskChanged(TaskError):
@@ -331,7 +333,8 @@ def _text(value: Any, limit: int, name: str) -> str:
         return ""
     if not isinstance(value, str):
         raise TaskError(f"{name} must be text")
-    return value.strip()[:limit]
+    # Cleaned before it is cut: half a key left by the cut would be recognised by nobody.
+    return scrub_text(value.strip())[:limit]
 
 
 def _check_presence(task: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -377,9 +380,8 @@ def _check_correction(task: dict[str, Any], payload: dict[str, Any]) -> dict[str
 
 def _check_audit(task: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     items = payload.get("items")
-    if items is None:
-        items = []
     if not isinstance(items, list):
+        # Left out or null is no verdict: an audit that found nothing says so with an empty list.
         raise TaskError("a conversation_audit verdict needs 'items': a list (empty when nothing shows memory at work)")
     transcript = {row["seq"]: row for row in task["materials"]["transcript"]}
     facts = {row["fact_id"] for row in task["materials"]["told_by_then"]}
@@ -393,6 +395,8 @@ def _check_audit(task: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any
             raise TaskError(f"item seq {seq!r} is not a message of this session")
         if transcript[seq]["who"] != "neko":
             raise TaskError(f"message {seq} is the user's; only NEKO's messages are judged")
+        if seq in checked:
+            raise TaskError(f"message {seq} is listed twice; one message gets one verdict")
         verdict = item.get("verdict")
         if verdict not in AUDIT_VERDICTS:
             raise TaskError(f"verdicts must be among {list(AUDIT_VERDICTS)}; got {verdict!r}")
@@ -429,9 +433,14 @@ _CHECKS = {
 
 def judge_name(kind: str, name: str) -> str:
     """``model:<model>`` or ``mcp:<agent>``: how a judge is called in the verdict file."""
-    cleaned = "".join(char for char in str(name).strip() if char.isalnum() or char in "-_.")[:60]
+    raw = str(name).strip()
+    cleaned = "".join(char for char in raw if char.isalnum() or char in "-_.")[:60]
     if kind not in ("model", "mcp") or not cleaned:
         raise TaskError("a judge is named model:<model name> or mcp:<agent name> (letters, digits, '-', '_', '.')")
+    if cleaned != raw:
+        # "team/model" and "teammodel" would both be "teammodel", and the second would take the
+        # first one's verdicts for its own. What was left out stays in the name as a short mark.
+        cleaned = f"{cleaned[:51]}~{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:8]}"
     return f"{kind}:{cleaned}"
 
 
@@ -466,6 +475,7 @@ def submit_verdict(
         row["task_digest"] = task["digest"]
     if usage:
         row["usage"] = usage
+    row = scrub_deep(row)
     path = eval_dir(run_dir) / VERDICTS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
@@ -496,11 +506,13 @@ def covers(task: dict[str, Any], row: dict[str, Any]) -> bool:
     content stays on file (for candidates it keeps counting for the ones it
     shares with the task), but the task is open again for its judge.
     """
+    # A fact, a transcript or an answer that is no longer what was judged. A verdict from before
+    # tasks carried a digest says nothing either way and is taken as it was.
+    if task.get("digest") and row.get("task_digest") and task["digest"] != row["task_digest"]:
+        return False
     if "candidates" in task.get("materials", {}):
         return {candidate["key"] for candidate in task["materials"]["candidates"]} <= set(row.get("labels") or {})
-    # A transcript or an answer that is no longer what was judged. A verdict from before tasks
-    # carried a digest says nothing either way and is taken as it was.
-    return not (task.get("digest") and row.get("task_digest") and task["digest"] != row["task_digest"])
+    return True
 
 
 def judges(run_dir: Path) -> dict[str, dict[str, int]]:
@@ -512,9 +524,19 @@ def judges(run_dir: Path) -> dict[str, dict[str, int]]:
 
 
 def presence_labels(run_dir: Path, judge: str) -> dict[str, dict[str, str]]:
-    """A judge's memory labels as the white-box evaluation takes them: fact id -> candidate key -> label."""
+    """A judge's memory labels as the white-box evaluation takes them: fact id -> candidate key -> label.
+
+    Labels given on a fact that has since come to read otherwise (the run
+    was taken up again and said another thing under that id) are left out.
+    """
+    try:
+        asked_now = {task["task_id"]: task.get("digest") for task in read_tasks(run_dir)}
+    except TaskError:
+        asked_now = {}
     labels: dict[str, dict[str, str]] = {}
     for (task_id, _judge), row in verdicts(run_dir, judge).items():
+        if asked_now.get(task_id) and row.get("task_digest") and asked_now[task_id] != row["task_digest"]:
+            continue
         if row.get("kind") == "memory_presence" and task_id.startswith("mem-"):
             labels[task_id[4:]] = dict(row.get("labels") or {})
         elif row.get("kind") == "correction_state" and task_id.startswith("corr-"):
@@ -527,7 +549,19 @@ def progress(run_dir: Path) -> dict[str, Any]:
     """How many tasks there are of each kind, and how many each judge has done."""
     tasks = read_tasks(run_dir)
     totals = Counter(str(task.get("kind")) for task in tasks)
-    return {"run": run_dir.name, "tasks": dict(totals), "tasks_total": len(tasks), "judges": judges(run_dir)}
+    by_id = {task["task_id"]: task for task in tasks}
+    done: dict[str, Counter[str]] = {}
+    for (task_id, judge), row in verdicts(run_dir).items():
+        task = by_id.get(task_id)
+        # Done is what a judge would not be handed again: a verdict on a session that has grown
+        # since is on file and its task is open.
+        if task is not None and covers(task, row):
+            done.setdefault(judge, Counter())[str(task.get("kind"))] += 1
+    return {
+        "run": run_dir.name, "tasks": dict(totals), "tasks_total": len(tasks),
+        "judges": {judge: dict(counts) for judge, counts in sorted(done.items())},
+        "verdicts_on_file": judges(run_dir),
+    }
 
 
 # ---------------------------------------------------------------------- agreement

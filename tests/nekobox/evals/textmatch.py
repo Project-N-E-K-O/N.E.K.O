@@ -153,12 +153,21 @@ def _raw_offset(text: str, normal_position: int) -> int:
     return low
 
 
+def _token_position(normal: str, token: str) -> int:
+    """Where a token stands in a normalised text, as :func:`tokens` would have found it; -1 when it does not.
+
+    A run of digits or letters is a token only as a whole: 52 is not in 1520.
+    """
+    if not token.startswith("#"):
+        return normal.find(token)
+    found = re.search(r"(?<![0-9a-z.])" + re.escape(token[1:]) + r"(?![0-9a-z])", normal)
+    return found.start() if found else -1
+
+
 def _around(sentence: str, wanted: frozenset[str], room: int) -> str:
     """``room`` characters of an overlong sentence, around the place where it first shares something with ``wanted``."""
     normal = normalize(sentence)
-    position = min(
-        (found for found in (normal.find(token.lstrip("#")) for token in wanted) if found >= 0), default=0,
-    )
+    position = min((found for found in (_token_position(normal, token) for token in wanted) if found >= 0), default=0)
     position = _raw_offset(sentence, position)
     room -= 2  # for the two marks of where it was cut
     start = max(0, min(position - room // 3, len(sentence) - room))
@@ -182,17 +191,17 @@ def excerpt(text: str, wanted: frozenset[str], *, max_chars: int = 420) -> str:
         ((len(wanted & tokens(sentence)), -index) for index, sentence in enumerate(sentences)), reverse=True,
     )
     chosen: dict[int, str] = {}
-    used = 0
+    used = 1  # the mark at the end, where sentences after the last one kept were left out
     for shared, negative_index in scored:
         index = -negative_index
-        room = max_chars - used
+        room = max_chars - used - 1  # and one mark before this piece, where it does not follow the one before
         if shared == 0 or room < 40:
             continue
         piece = sentences[index].strip() if len(sentences[index]) <= room else _around(sentences[index], wanted, room)
         chosen[index] = piece
-        used += len(piece)
+        used += len(piece) + 1
     if not chosen:
-        return text[:max_chars] + "…"
+        return text[: max_chars - 1] + "…"
     parts: list[str] = []
     last = -1
     for index in sorted(chosen):

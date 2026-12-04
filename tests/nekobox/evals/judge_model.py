@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from tests.nekobox import keys, llm, records
 from tests.nekobox.evals import tasks as tasks_module
+from tests.nekobox.evals.cleaning import scrub_deep, scrub_text
 from tests.nekobox.llm import LlmCallRecord, LlmError
 from tests.nekobox.model_config import ModelGroupConfig
 from tests.nekobox.simuser.simulated_user import parse_reply
@@ -157,7 +158,7 @@ def _log_call(run_dir: Path, row: dict[str, Any]) -> None:
     path = tasks_module.eval_dir(run_dir) / JUDGE_CALLS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("ab") as handle:
-        handle.write(json.dumps(row, ensure_ascii=False).encode("utf-8") + b"\n")
+        handle.write(json.dumps(scrub_deep(row), ensure_ascii=False).encode("utf-8") + b"\n")
 
 
 async def judge_task(
@@ -177,7 +178,8 @@ async def judge_task(
                 extra_body=extra_body or None, on_call=calls.append,
             )
         except LlmError as exc:
-            error = f"model call failed: {exc}"[:300]
+            # A provider's error can quote what it was sent, the key included.
+            error = f"model call failed: {scrub_text(str(exc))}"[:300]
             break
         payload, parse_error = parse_reply(reply.text)
         if payload is None:
@@ -304,7 +306,9 @@ def cost_so_far(run_dir: Path, judge: str | None = None) -> dict[str, Any]:
         if judge is None or row.get("judge") == judge
     ]
     return {
-        "calls": len(rows), "failed": sum(1 for row in rows if not row.get("ok")),
+        # A task whose first answer failed the check is asked a second time: tasks and calls differ.
+        "tasks": len(rows), "failed": sum(1 for row in rows if not row.get("ok")),
+        "calls": sum(int(row.get("model_calls") or 1) for row in rows),
         "cost_usd": round(sum(float(row.get("cost_usd") or 0.0) for row in rows), 4),
         "task_seconds": round(sum(float(row.get("real_seconds") or 0.0) for row in rows), 1),
         "prompt_tokens": sum(int(row.get("prompt_tokens") or 0) for row in rows),

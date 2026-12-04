@@ -272,7 +272,8 @@ def strip_vectors(value: Any, *, names: tuple[str, ...] = ("embedding",)) -> Any
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for key, item in value.items():
-            if key in names and item not in (None, "", []):
+            if key in names and isinstance(item, (str, list)) and item:
+                # Only what a vector is stored as. A number or a flag under that name is no vector and stays.
                 out[key] = f"<vector left out: {len(item)} {'chars' if isinstance(item, str) else 'numbers'}>"
             else:
                 out[key] = strip_vectors(item, names=names)

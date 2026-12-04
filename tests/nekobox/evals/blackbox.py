@@ -29,7 +29,7 @@ from typing import Any
 
 from tests.nekobox import records
 from tests.nekobox.evals import textmatch
-from tests.nekobox.evals.cleaning import scrub_deep
+from tests.nekobox.evals.cleaning import remember_keys, scrub_deep
 from tests.nekobox.evals.truth import Truth, load_truth
 
 #: Two unasked messages count as the same from here on: by shared tokens over all, or over the shorter one.
@@ -171,6 +171,14 @@ def mentions(messages: list[Message], truth: Truth) -> dict[str, Any]:
     said_in: dict[str, tuple[str, str]] = {
         fact_id: (fact.first_time, fact.said[0].session_id) for fact_id, fact in truth.facts.items()
     }
+    # Every time she said it, by session: a fact first told days ago and told again a minute ago
+    # is in front of NEKO as she speaks, and repeating it then shows no memory.
+    said_again: dict[str, dict[str, str]] = {}
+    for fact_id, fact in truth.facts.items():
+        for told in fact.said:
+            first = said_again.setdefault(fact_id, {}).get(told.session_id)
+            if first is None or told.sim_time < first:
+                said_again[fact_id][told.session_id] = told.sim_time
     earlier_rows: list[dict[str, Any]] = []
     corrected_rows: list[dict[str, Any]] = []
     by_day: Counter[int] = Counter()
@@ -184,6 +192,9 @@ def mentions(messages: list[Message], truth: Truth) -> dict[str, Any]:
             first_time, first_session = said_in[fact_id]
             if first_session == message.session_id or first_time >= session_start[message.session_id]:
                 continue  # told in this very session: an echo, not a memory
+            again = said_again[fact_id].get(message.session_id)
+            if again is not None and again <= message.sim_time:
+                continue  # told once more in this session before NEKO spoke: an echo as well
             score = corpus.containment(wanted, message_tokens[message.seq])
             if score >= MENTION_CONTAINMENT:
                 found.append((score, fact_id))
@@ -329,6 +340,8 @@ class CallIndex:
         self._by_type: dict[str, tuple[list[str], list[int]]] = {}
         rows: dict[str, list[tuple[str, int]]] = defaultdict(list)
         for row in records.iter_jsonl(records.record_dir(run_dir) / records.LLM_CALLS_INDEX_FILE):
+            if row.get("error") or row.get("status") not in (200, None):
+                continue  # a call that failed is behind no message: whoever opened it would find no reply in it
             rows[str(row.get("call_type"))].append((str(row.get("sim_time") or ""), int(row.get("seq") or 0)))
         for call_type, items in rows.items():
             items.sort()
@@ -356,6 +369,7 @@ class CallIndex:
 
 def evaluate(run_dir: Path, truth: Truth | None = None) -> dict[str, Any]:
     """The deterministic black-box numbers of a run."""
+    remember_keys()  # called by itself as well: what is read out of the run is cleaned of this machine's keys
     truth = truth or load_truth(run_dir)
     messages = load_messages(run_dir)
     kinds = Counter(f"{message.role}:{message.kind}" for message in messages)
@@ -371,7 +385,7 @@ def evaluate(run_dir: Path, truth: Truth | None = None) -> dict[str, Any]:
 
 def write(results: dict[str, Any], *, eval_dir: Path) -> None:
     eval_dir.mkdir(parents=True, exist_ok=True)
-    (eval_dir / "blackbox.json").write_bytes(json.dumps(results, ensure_ascii=False, indent=1).encode("utf-8"))
+    (eval_dir / "blackbox.json").write_bytes(json.dumps(scrub_deep(results), ensure_ascii=False, indent=1).encode("utf-8"))
 
 
 __all__ = [

@@ -60,12 +60,17 @@ def patrol_dir(scenario: str) -> Path:
     return paths.data_dir() / "patrol" / scenario
 
 
-def read_baseline(scenario: str) -> str:
-    """The name of the scenario's baseline run, or "" when it has none (or the run is gone)."""
+def named_baseline(scenario: str) -> str:
+    """The run the scenario's baseline file names, whether or not that run is still there; "" when there is no such file."""
     try:
-        name = str(json.loads((patrol_dir(scenario) / "baseline.json").read_bytes().decode("utf-8")).get("run") or "")
+        return str(json.loads((patrol_dir(scenario) / "baseline.json").read_bytes().decode("utf-8")).get("run") or "")
     except (OSError, ValueError, AttributeError):
         return ""
+
+
+def read_baseline(scenario: str) -> str:
+    """The name of the scenario's baseline run, or "" when it has none (or the run is gone)."""
+    name = named_baseline(scenario)
     return name if name and (paths.runs_dir() / name / tasks_module.EVAL_DIR_NAME / report_module.REPORT_JSON).is_file() else ""
 
 
@@ -247,7 +252,14 @@ def patrol(
         run_dir = runctl.resolve_run_dir(existing_run)
         ran = run_outcome(run_dir)
     else:
-        ran = run_scenario(scenario, stamp_dir=stamp_dir, log=log, sleep=sleep)
+        try:
+            ran = run_scenario(scenario, stamp_dir=stamp_dir, log=log, sleep=sleep)
+        except PatrolError as exc:
+            # A patrol that could not even run its scenario is a patrol that happened: it is in
+            # the history like one whose run failed later.
+            result.update(exit_code=EXIT_RUN_FAILED, evaluated=False, why=str(exc))
+            _finish(scenario, stamp_dir, result)
+            raise
         run_dir = ran["run_dir"]
     result["run"] = run_dir.name
     result["run_result"] = {key: value for key, value in ran.items() if key != "run_dir"}
@@ -303,7 +315,16 @@ def patrol(
         # nothing to measure later runs against.
         result["baseline_not_set"] = "the run did not end well; the baseline stays where it was"
         log(f"[nekobox patrol] not made the baseline: {result['baseline_not_set']}")
-    elif set_baseline or (not read_baseline(scenario.name) and not exit_code and not baseline):
+    elif set_baseline or (
+        # Not by itself after a judge that could not run: a baseline without verdicts would make
+        # every later run with them one that cannot be compared, and no fall would be reported again.
+        not read_baseline(scenario.name) and not exit_code and not baseline and not result.get("judge_problem")
+    ):
+        lost = named_baseline(scenario.name)
+        if lost and lost != run_dir.name and not read_baseline(scenario.name):
+            # The file names a run whose report is gone. It is replaced, and that is said.
+            result["baseline_lost"] = lost
+            log(f"[nekobox patrol] the baseline {lost} has no report any more; {run_dir.name} takes its place")
         write_baseline(scenario.name, run_dir.name, why="asked for" if set_baseline else "first patrol of this scenario that ended well")
         result["baseline_set"] = run_dir.name
     result["exit_code"] = exit_code
@@ -334,5 +355,5 @@ def _finish(scenario: scenarios.Scenario, stamp_dir: Path, result: dict[str, Any
 
 __all__ = [
     "EXIT_BAD_INPUT", "EXIT_REAL_DATA_TOUCHED", "EXIT_REGRESSION", "EXIT_RUN_FAILED", "PatrolError", "judge_settings",
-    "patrol", "patrol_dir", "read_baseline", "run_outcome", "run_scenario", "write_baseline",
+    "named_baseline", "patrol", "patrol_dir", "read_baseline", "run_outcome", "run_scenario", "write_baseline",
 ]

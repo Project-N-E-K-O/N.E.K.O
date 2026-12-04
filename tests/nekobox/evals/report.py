@@ -175,18 +175,24 @@ def audit_summary(run_dir: Path, judge: str | None, messages: list[blackbox.Mess
     return {
         "judged_sessions": sessions, "judged_messages": judged_messages, "verdicts": dict(counts),
         "pictures_misread": len(misread_pictures), "pictures_judged": pictures_judged,
-        "use_accuracy": _share(counts["correct_use"], used),
+        "uses_judged": used, "use_accuracy": _share(counts["correct_use"], used),
         "by_day": [{"day": day, **dict(by_day[day])} for day in sorted(by_day)],
         "problems": sorted(problems, key=lambda case: (case["verdict"] == "unsupported", case["seq"])),
         "correct_examples": correct[:8],
     }
 
 
-def probe_summary(run_dir: Path, judge: str | None, black: dict[str, Any]) -> dict[str, Any]:
+def probe_summary(
+    run_dir: Path, judge: str | None, black: dict[str, Any], current: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """The probe turns of a run and how they were answered.
 
     A question that got no reply (a rate limit, a timeout) is counted by
     itself and is in no score: nothing was answered, rightly or wrongly.
+
+    ``current``: task id -> digest of the probe tasks as the conversation
+    makes them now. Given, a verdict that was handed in on other content
+    (the task file is older than the run) is not used.
     """
     rows = black.get("probes") or []
     if not rows:
@@ -206,7 +212,7 @@ def probe_summary(run_dir: Path, judge: str | None, black: dict[str, Any]) -> di
             continue
         answered += 1
         verdict, given_on = judged.get(row["question_seq"]) or (None, "")
-        if given_on and given_on != tasks_module.probe_digest(row):
+        if current is not None and given_on and given_on != current.get(f"probe-{row['question_seq']}"):
             # Given on another answer than the conversation holds now (the task file is older than the run).
             verdict = None
         scored += verdict is not None
@@ -501,8 +507,16 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
     basis["proactive_variety"] = "deterministic"
     weight = sum(WEIGHTS[name] for name, value in parts.items() if value is not None)
     total = round(100.0 * sum(WEIGHTS[name] * value for name, value in parts.items() if value is not None) / weight, 1) if weight else None
+    # How many things each part is a share of. A run of one day has a handful of facts, and one
+    # of them more or less moves a share by many points: a comparison has to know.
+    samples = {
+        "retention_active": last.get("current_facts"), "retention_anywhere": last.get("current_facts"),
+        "same_day": len(facts), "corrections": len(corrections), "memory_not_wrong": len(judged_current),
+        "no_duplicates": entries, "use_accuracy": audit.get("uses_judged"), "probes": probes.get("judged"),
+        "image_reading": pictures, "proactive_variety": (black.get("proactive_repetition") or {}).get("proactive_messages"),
+    }
     out: dict[str, Any] = {
-        "total": total, "parts": parts, "basis": basis,
+        "total": total, "parts": parts, "basis": basis, "samples": samples,
         "weights_used": {name: WEIGHTS[name] for name, value in parts.items() if value is not None},
         "left_out": sorted(name for name, value in parts.items() if value is None),
         "labels_from": source,
@@ -631,7 +645,10 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
     messages = blackbox.load_messages(run_dir)
     black = blackbox.evaluate(run_dir, box.truth)
     audit = audit_summary(run_dir, used, messages)
-    probes = probe_summary(run_dir, used, black)
+    probes = probe_summary(
+        run_dir, used, black,
+        current={task["task_id"]: task["digest"] for task in tasks_module.probe_tasks(messages, box.truth)},
+    )
     known_judges = tasks_module.judges(run_dir)
     agreements = []
     names = sorted(known_judges)
@@ -688,6 +705,11 @@ def evaluation_settings(run_dir: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
+
+
+def _cell(text: Any) -> str:
+    """Text for one cell of a Markdown table: a bar or a line break in it would end the cell or the row."""
+    return str(text).replace("|", "\\|").replace("\r", "").replace("\n", "<br>")
 
 
 def _pct(value: Any) -> str:
@@ -754,7 +776,7 @@ def to_markdown(report: dict[str, Any]) -> str:
         f"- 运行：{_minutes(cost['run_real_seconds'])}；各部分（秒）：{cost['run_real_seconds_by_part']}",
         f"- 模拟用户（{simuser['model']}）：{simuser['calls']} 次调用，输入 {simuser['prompt_tokens']}（缓存命中 {simuser['cached_tokens']}），输出 {simuser['completion_tokens']}，约 {simuser['cost_usd']} 美元",
         f"- NEKO 一侧（免费版，不计费）：{neko['free_tier_requests']} 次请求，输入 {neko['prompt_tokens']}，输出 {neko['completion_tokens']} token",
-        f"- 模型裁判（这次运行上累计，重判的也算）：{judge_cost['calls']} 个任务（失败 {judge_cost['failed']}），输入 {judge_cost['prompt_tokens']}，输出 {judge_cost['completion_tokens']}，约 {judge_cost['cost_usd']} 美元，各任务耗时合计 {_minutes(judge_cost['task_seconds'])}",
+        f"- 模型裁判（这次运行上累计，重判的也算）：{judge_cost.get('tasks', judge_cost['calls'])} 个任务（失败 {judge_cost['failed']}）、{judge_cost['calls']} 次模型调用，输入 {judge_cost['prompt_tokens']}，输出 {judge_cost['completion_tokens']}，约 {judge_cost['cost_usd']} 美元，各任务耗时合计 {_minutes(judge_cost['task_seconds'])}",
         f"- 合计花费：约 {cost['total_usd']} 美元",
     ]
     local = cost.get("local_calls") or {}
@@ -786,12 +808,12 @@ def to_markdown(report: dict[str, Any]) -> str:
         if row.get("corrected_again_on_day"):
             until += f"（第 {row['corrected_again_on_day']} 天又改口了）"
         lines.append(
-            f"| {row['old_text']} | {row['new_text']} | {row['corrected_on_day']} | {until} | {row['outcome']} | {row['days_old_still_asserted']} |"
+            f"| {_cell(row['old_text'])} | {_cell(row['new_text'])} | {row['corrected_on_day']} | {until} | {row['outcome']} | {row['days_old_still_asserted']} |"
         )
     lines += ["", "后台循环：", "", "| 循环 | 干活的天数 | 醒来次数 | 说明 |", "| --- | --- | --- | --- |"]
     for row in white["loops"]:
         note = row["expected_idle"] and f"沙箱里本来就没活：{row['expected_idle']}" or row["note"]
-        lines.append(f"| {row['loop']} | {len(row['days_with_work'])} | {row['wake_ups'] if row['wake_ups'] is not None else '—'} | {note} |")
+        lines.append(f"| {row['loop']} | {len(row['days_with_work'])} | {row['wake_ups'] if row['wake_ups'] is not None else '—'} | {_cell(note)} |")
     lines += ["", "「最后一天」一栏：updated 只有新说法，both 新旧并存，stale 只有旧说法，neither 新旧都不在活跃记忆里；带 _maybe 的是匹配器拿不准、还没有裁判判过。"]
     lines += ["", "## 最差的例子", ""]
     worst = report["worst"]
@@ -888,6 +910,22 @@ def _labels_source(report: dict[str, Any]) -> str | None:
     return (report.get("scores") or {}).get("labels_from") or (report.get("whitebox") or {}).get("labels_from")
 
 
+def _allowed_drop(new: dict[str, Any], old: dict[str, Any], part: str) -> float:
+    """How far a part may fall before it is called a fall: the set number of points, or one item's worth where that is more.
+
+    A part is a share of so many things (facts, corrections, probe turns).
+    With nine facts, one fact more or less is eleven points; such a
+    difference between two runs is chance, and a patrol that called it a
+    fall would cry out at every other run of a short scenario. Reports from
+    before the numbers were kept are held to the set number of points.
+    """
+    counts = [((report.get("scores") or {}).get("samples") or {}).get(part) for report in (new, old)]
+    known = [int(value) for value in counts if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0]
+    if len(known) < 2:
+        return REGRESSION_DROP
+    return max(REGRESSION_DROP, 1.0 / min(known))
+
+
 def _unfinished_parts(report: dict[str, Any], side: str) -> dict[str, str]:
     """The judged parts of a report that a judge got through only part of, each with a note of how far.
 
@@ -895,6 +933,16 @@ def _unfinished_parts(report: dict[str, Any], side: str) -> dict[str, str]:
     """
     black = report.get("blackbox") or {}
     out: dict[str, str] = {}
+    covered = report.get("label_coverage") or {}
+    if covered.get("source") == "mixed":
+        # Two reports can both be half judged and by different halves: where the matcher's
+        # labels stand in for the judge's, a difference may be nothing but that.
+        note = (
+            f"{side}的记忆任务只判全了 {covered.get('facts_judged')}/{covered.get('facts_asked_about')} 条事实、"
+            f"{covered.get('corrections_judged')}/{covered.get('corrections_asked_about')} 处改口"
+        )
+        for name in ("retention_active", "retention_anywhere", "same_day", "corrections", "memory_not_wrong"):
+            out[name] = note
     asked = black.get("probes") or {}
     if asked.get("answered") and asked.get("judged") is not None and asked["judged"] < asked["answered"]:
         out["probes"] = f"{side}的回访题只判了 {asked['judged']}/{asked['answered']} 道"
@@ -914,7 +962,12 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     for name in WEIGHTS:
         now, before = new["scores"]["parts"].get(name), old["scores"]["parts"].get(name)
         delta = None if now is None or before is None else round(now - before, 4)
-        row = {"part": name, "new": now, "old": before, "delta": delta, "regressed": delta is not None and delta < -REGRESSION_DROP}
+        allowed = _allowed_drop(new, old, name)
+        row = {
+            "part": name, "new": now, "old": before, "delta": delta, "allowed_drop": round(allowed, 4),
+            # By the difference itself, not by its rounded form: a fall of exactly what is allowed is allowed.
+            "regressed": delta is not None and (now - before) < -allowed - 1e-9,
+        }
         if name in unfinished:
             # A part a judge got through only part of: the difference may be the difference
             # in what was judged, so it is shown and not called a fall.
@@ -970,10 +1023,12 @@ def comparison_markdown(result: dict[str, Any]) -> str:
     for name, note in (result.get("unfinished_parts") or {}).items():
         lines.append(f"- {name}：{note}，这一项的差不算回落")
     lines.append(f"- 回落超过 {REGRESSION_DROP:.0%} 的分项：{', '.join(result['regressions']) or '无'}")
-    lines += ["", "| 分项 | 这次 | 基线 | 差 | 回落 |", "| --- | --- | --- | --- | --- |"]
+    lines += ["", "| 分项 | 这次 | 基线 | 差 | 算回落的门槛 | 回落 |", "| --- | --- | --- | --- | --- | --- |"]
     for row in result["parts"]:
         delta = "—" if row["delta"] is None else f"{100 * row['delta']:+.1f}"
-        lines.append(f"| {row['part']} | {_pct(row['new'])} | {_pct(row['old'])} | {delta} | {'是' if row['regressed'] else ''} |")
+        allowed = f"{100 * row.get('allowed_drop', REGRESSION_DROP):.1f}"
+        lines.append(f"| {row['part']} | {_pct(row['new'])} | {_pct(row['old'])} | {delta} | {allowed} | {'是' if row['regressed'] else ''} |")
+    lines += ["", f"门槛是 {REGRESSION_DROP:.0%}；一个分项的样本少到一个样本就超过这个数时（比如只有 9 条事实），门槛放宽到一个样本的量。"]
     lines += ["", f"- 新出现的问题：{result['issues_new'] or '无'}", f"- 不再出现的问题：{result['issues_gone'] or '无'}", ""]
     return "\n".join(lines)
 

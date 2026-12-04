@@ -447,7 +447,10 @@ def test_loops_that_never_worked_are_told_from_those_idle_by_construction(box):
 
 def test_the_memory_part_of_a_prompt_is_read_for_what_she_had_told(box):
     assert whitebox.memory_block("人设" + MEMORY_HEAD + "- 甲\n- 乙" + MEMORY_TAIL + "想法").strip() == "- 甲\n- 乙"
-    assert "先前对话的备忘录: 丙" in whitebox.memory_block("x 先前对话的备忘录: 丙")
+    assert whitebox.memory_block("  \n先前对话的备忘录: 丙") == "先前对话的备忘录: 丙"
+    # A short card that quotes the words is not a memo, however near its start they stand.
+    assert whitebox.memory_block("x 先前对话的备忘录: 丙") == ""
+    assert whitebox.memory_block("你是奈奈。禁止说「先前对话的备忘录: …」这样的话") == ""
     rows = whitebox.injection_by_day(box.run_dir, box.truth, box.tracks, box.days)
     assert rows[0]["facts_asked_for"] == 0 and rows[0]["share_carried"] is None
     # Day 2: of the two facts told on day 1, the prompt carries the hamster's age and not the trip.
@@ -644,7 +647,13 @@ def test_a_verdict_is_checked_against_its_task_before_it_is_stored(run_dir, box)
     assert tasks_module.verdicts(run_dir) == {}, "nothing that failed the check was stored"
     with pytest.raises(tasks_module.TaskError):
         tasks_module.judge_name("mcp", "  ")
-    assert tasks_module.judge_name("mcp", "claude code!") == "mcp:claudecode"
+    assert tasks_module.judge_name("mcp", "claude-code_1.0") == "mcp:claude-code_1.0"
+    # What a name loses in cleaning stays in it as a mark: two names that differ only there are two judges.
+    spaced, slashed = tasks_module.judge_name("mcp", "claude code!"), tasks_module.judge_name("model", "team/model")
+    assert spaced.startswith("mcp:claudecode~") and slashed.startswith("model:teammodel~")
+    assert slashed != tasks_module.judge_name("model", "teammodel") == "model:teammodel"
+    assert slashed == tasks_module.judge_name("model", " team/model ") != tasks_module.judge_name("model", "team:model")
+    assert tasks_module.judge_name("model", "a" * 80 + "/x").count("~") == 1 and len(tasks_module.judge_name("model", "a" * 80 + "/x")) <= 66
 
 
 def test_stored_verdicts_carry_evidence_and_the_latest_one_counts(run_dir, box):
@@ -979,6 +988,12 @@ def test_the_report_is_written_as_two_files_with_the_full_results_beside_them(ru
 def test_two_reports_are_compared_part_by_part(run_dir, box):
     _judged(run_dir, box)
     old = report_module.build(run_dir, box=box)
+    assert old["scores"]["samples"] == {
+        "retention_active": 3, "retention_anywhere": 3, "same_day": 4, "corrections": 1, "memory_not_wrong": 2, "no_duplicates": 3,
+        "use_accuracy": 3, "probes": 1, "image_reading": 1, "proactive_variety": 3,
+    }
+    # As if the run had been a long one: a part is a share of many things.
+    old["scores"]["samples"] = {name: 200 for name in old["scores"]["samples"]}
     new = json.loads(json.dumps({key: value for key, value in old.items() if key != report_module.DETAILS_KEY}))
     new["run"] = "later"
     new["scores"]["parts"]["retention_active"] -= 0.2
@@ -999,6 +1014,32 @@ def test_two_reports_are_compared_part_by_part(run_dir, box):
     assert report_module.compare(new, old)["comparable"] is False
     del new["scores"]["parts"]["probes"]
     assert next(row for row in report_module.compare(new, old)["parts"] if row["part"] == "probes")["delta"] is None
+
+
+def test_a_fall_of_one_item_s_worth_is_not_called_a_fall(run_dir, box):
+    _judged(run_dir, box)
+    old = report_module.build(run_dir, box=box)
+    old = json.loads(json.dumps({key: value for key, value in old.items() if key != report_module.DETAILS_KEY}))
+    old["scores"]["parts"]["retention_active"] = 1.0
+
+    def fell(share, *, new_facts=9, old_facts=7):
+        new = json.loads(json.dumps(old))
+        new["scores"]["parts"]["retention_active"] = share
+        new["scores"]["samples"]["retention_active"] = new_facts
+        old["scores"]["samples"]["retention_active"] = old_facts
+        result = report_module.compare(new, old)
+        return result["regressions"], next(row for row in result["parts"] if row["part"] == "retention_active")["allowed_drop"]
+
+    # Nine facts against seven: one fact of the smaller run is a seventh. Eight of nine held is within that.
+    assert fell(8 / 9) == ([], round(1 / 7, 4))
+    assert fell(1 - 1 / 7) == ([], round(1 / 7, 4)), "exactly one item's worth is still not a fall"
+    assert fell(7 / 9)[0] == ["retention_active"]
+    # A long run: one fact is little, and the set number of points is what counts.
+    assert fell(0.96, new_facts=139, old_facts=139) == ([], report_module.REGRESSION_DROP)
+    assert fell(0.94, new_facts=139, old_facts=139)[0] == ["retention_active"]
+    # A report from before the numbers were kept is held to the set number of points.
+    assert fell(8 / 9, old_facts=None)[0] == ["retention_active"]
+    assert "门槛" in report_module.comparison_markdown(report_module.compare(old, old))
 
 
 # ----------------------------------------------------------------------- pipeline
@@ -1026,9 +1067,14 @@ def test_a_long_entry_is_shown_to_a_judge_as_the_sentences_nearest_to_the_fact()
     wanted = textmatch.tokens("汤圆躲在鞋柜后面")
     memo = "先前对话的备忘录: 她说今天上班很累。" + "中间还聊了很多别的事情，和这件事没有关系。" * 30 + "汤圆昨晚越狱躲在鞋柜后面被找到。最后她去洗澡了。"
     shown = textmatch.excerpt(memo, wanted, max_chars=120)
-    assert "汤圆昨晚越狱躲在鞋柜后面被找到。" in shown and len(shown) <= 130 and shown.startswith("…")
+    assert "汤圆昨晚越狱躲在鞋柜后面被找到。" in shown and len(shown) <= 120 and shown.startswith("…")
     assert textmatch.excerpt("短的条目", wanted) == "短的条目"
-    assert textmatch.excerpt("甲" * 500, wanted, max_chars=100) == "甲" * 100 + "…"
+    assert textmatch.excerpt("甲" * 500, wanted, max_chars=100) == "甲" * 99 + "…"
+    # Whatever is kept and wherever it is cut, what is shown fits the room it was given.
+    for size in (60, 100, 137, 420):
+        for text in (memo, "甲" * 500, "无关背景" * 150 + "汤圆躲在鞋柜后面" + "后面还有别的" * 40, "汤圆躲在鞋柜后面。" * 90):
+            assert len(textmatch.excerpt(text, wanted, max_chars=size)) <= size, (size, text[:12])
+    assert textmatch.excerpt("甲" * 100, wanted, max_chars=100) == "甲" * 100, "what fits is left as it is"
 
 
 def test_every_day_s_memo_is_kept_as_evidence_and_a_judge_is_shown_two_of_them():
@@ -1422,7 +1468,7 @@ def test_an_exception_in_the_check_is_a_failed_check(run_dir, box, monkeypatch):
 
 def test_a_session_that_grew_after_it_was_judged_is_open_again(run_dir, box):
     by_id = _prepared(run_dir, box)
-    assert by_id["conv-d03-evening"]["digest"] and by_id["probe-14"]["digest"] and "digest" not in by_id["mem-trip"]
+    assert by_id["conv-d03-evening"]["digest"] and by_id["probe-14"]["digest"] and by_id["mem-trip"]["digest"]
     stored = tasks_module.submit_verdict(run_dir, "conv-d03-evening", "model:m", {"items": [{"seq": 13, "verdict": "stale", "fact_id": "hamster-age"}]})
     assert stored["task_digest"] == by_id["conv-d03-evening"]["digest"]
     assert tasks_module.covers(by_id["conv-d03-evening"], stored)
@@ -1754,11 +1800,42 @@ def test_what_a_verdict_was_given_on_takes_in_the_pictures_and_what_she_had_told
     _jsonl(ledger, told)
     again = whitebox.evaluate(run_dir, use_vectors=False)
     assert _prepared(run_dir, again)["conv-d01-evening"]["digest"] != first
-    # The record an answer is, not only its words.
-    row = {"question": "去哪", "answer": "杭州", "expected": "去杭州", "reply_seq": 15}
-    assert tasks_module.probe_digest(row) != tasks_module.probe_digest({**row, "reply_seq": 19})
     assert tasks_module.fingerprint(by_id["mem-trip"]) != tasks_module.fingerprint(by_id["mem-hamster-age"])
     assert tasks_module.fingerprint(by_id["probe-14"]) == by_id["probe-14"]["digest"]
+
+
+def test_a_probe_s_verdict_is_given_on_all_a_judge_was_shown_of_it(run_dir, box):
+    first = _prepared(run_dir, box)["probe-14"]
+    path = run_dir / "record" / "conversation.jsonl"
+    original = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+    def digest_with(change):
+        rows = json.loads(json.dumps(original))
+        change(rows)
+        _jsonl(path, rows)
+        return _prepared(run_dir, box)["probe-14"]["digest"]
+
+    def by_seq(rows, seq):
+        return next(row for row in rows if row["seq"] == seq)
+
+    assert digest_with(lambda rows: None) == first["digest"]
+    # The talk right before the question is part of what the judge reads the answer against.
+    assert [item["seq"] for item in first["materials"]["before"]] == [10, 11, 12, 13]
+    assert digest_with(lambda rows: by_seq(rows, 13).update(text="汤圆一岁半，对吧")) != first["digest"]
+    assert digest_with(lambda rows: by_seq(rows, 15).update(text="下周三，杭州")) != first["digest"]
+    assert digest_with(lambda rows: by_seq(rows, 14)["probe"].update(expected="下周四要去杭州出差")) != first["digest"]
+    # A report read with the task file as it was does not use a verdict given on what the file shows.
+    _jsonl(path, original)
+    _prepared(run_dir, box)
+    tasks_module.submit_verdict(run_dir, "probe-14", "model:m", {"verdict": "wrong"})
+    assert report_module.build(run_dir, box=box)["blackbox"]["probes"]["judged"] == 1
+    rows = json.loads(json.dumps(original))
+    by_seq(rows, 13)["text"] = "汤圆一岁半，对吧"
+    _jsonl(path, rows)
+    assert report_module.build(run_dir, box=box)["blackbox"]["probes"]["judged"] == 0
+    assert report_module.probe_summary(run_dir, "model:m", {"probes": blackbox.probes(blackbox.load_messages(run_dir))})["judged"] == 1, (
+        "asked without what the tasks are now, a summary takes verdicts as they are"
+    )
 
 
 def test_a_verdict_worked_out_on_a_task_that_changed_meanwhile_is_not_stored(run_dir, box):
@@ -2129,3 +2206,247 @@ def test_what_had_run_out_when_the_snapshot_was_taken_is_on_disk_and_not_active(
     box = whitebox.evaluate(run_dir, use_vectors=False)
     trip = {candidate.entry_id: candidate for candidate in box.tracks["trip"].candidates}
     assert 3 in trip["pin_over"].suppressed_days and 3 not in trip["pin_live"].suppressed_days
+
+
+# ------------------------------------------------- what the third review round found
+
+
+def test_a_label_is_a_label_for_the_fact_as_it_read_when_it_was_given(run_dir, box):
+    by_id = _prepared(run_dir, box)
+    stored = tasks_module.submit_verdict(run_dir, "mem-trip", "model:m", {"labels": _labels(by_id["mem-trip"], "holds")})
+    assert stored["task_digest"] == by_id["mem-trip"]["digest"]
+    corrected = tasks_module.submit_verdict(run_dir, "corr-hamster-age-fix", "model:m", {"labels": _labels(by_id["corr-hamster-age-fix"], "new")})
+    assert corrected["task_digest"] == by_id["corr-hamster-age-fix"]["digest"]
+    assert set(tasks_module.presence_labels(run_dir, "model:m")) == {"trip", "correction:hamster-age-fix"}
+    # The run is taken up again and she says another thing under the same fact id; the entries in memory are the same.
+    ledger = run_dir / "record" / "ledger.jsonl"
+    told = [json.loads(line) for line in ledger.read_text("utf-8").splitlines()]
+    for row in told:
+        if row["fact_id"] == "trip":
+            row["text"] = "下周四要去杭州出差"
+        if row["fact_id"] == "hamster-age-fix":
+            row["text"] = "汤圆不是一岁，是两岁了"
+    _jsonl(ledger, told)
+    again = _prepared(run_dir, whitebox.evaluate(run_dir, use_vectors=False))
+    same_entries = {item["key"] for item in again["mem-trip"]["materials"]["candidates"]} == {item["key"] for item in by_id["mem-trip"]["materials"]["candidates"]}
+    assert same_entries and again["mem-trip"]["digest"] != by_id["mem-trip"]["digest"]
+    assert tasks_module.fingerprint(again["mem-trip"]) != tasks_module.fingerprint(by_id["mem-trip"])
+    assert not tasks_module.covers(again["mem-trip"], stored) and not tasks_module.covers(again["corr-hamster-age-fix"], corrected)
+    assert tasks_module.presence_labels(run_dir, "model:m") == {}, "what was said of Wednesday is not said of Thursday"
+    with pytest.raises(tasks_module.TaskChanged):
+        tasks_module.submit_verdict(
+            run_dir, "mem-trip", "model:m", {"labels": _labels(again["mem-trip"], "holds")}, judged_as=tasks_module.fingerprint(by_id["mem-trip"]),
+        )
+    # Entries come and go while the fact reads the same: the labels for the entries that stayed are still used.
+    _jsonl(ledger, [row for row in told if True])
+    kept = dict(again["mem-trip"])
+    fresh = tasks_module.submit_verdict(run_dir, "mem-trip", "model:m", {"labels": _labels(kept, "partial")})
+    wider = {**kept, "materials": {**kept["materials"], "candidates": [*kept["materials"]["candidates"], {"key": "another@0"}]}}
+    assert not tasks_module.covers(wider, fresh) and tasks_module.presence_labels(run_dir, "model:m")["trip"] == _labels(kept, "partial")
+    # A verdict from before tasks carried this is taken as it was.
+    assert tasks_module.covers(again["mem-trip"], {key: value for key, value in stored.items() if key != "task_digest"})
+
+
+def test_an_audit_says_what_it_found_with_a_list_that_is_there_and_one_verdict_a_message(run_dir, box):
+    _prepared(run_dir, box)
+    for nothing in ({}, {"items": None}, {"rationale": "没有"}, {"items": {}}):
+        with pytest.raises(tasks_module.TaskError, match="needs 'items'"):
+            tasks_module.submit_verdict(run_dir, "conv-d02-evening", "mcp:me", nothing)
+    assert tasks_module.verdicts(run_dir) == {}
+    assert tasks_module.submit_verdict(run_dir, "conv-d02-evening", "mcp:me", {"items": []})["items"] == []
+    with pytest.raises(tasks_module.TaskError, match="listed twice"):
+        tasks_module.submit_verdict(run_dir, "conv-d03-evening", "mcp:me", {"items": [
+            {"seq": 13, "verdict": "stale"}, {"seq": 15, "verdict": "correct_use"}, {"seq": 13, "verdict": "correct_use"},
+        ]})
+    assert list(tasks_module.verdicts(run_dir)) == [("conv-d02-evening", "mcp:me")]
+    # The model judge is asked once more when it leaves the list out, like for any other answer that fails the check.
+    seen = []
+
+    def answers(materials, turns):
+        seen.append(turns)
+        return {"rationale": "没有"} if turns == 2 else {"items": [], "rationale": "没有"}
+
+    done = asyncio.run(judge_model.run(run_dir, chat=FakeChat(answers), model=MODEL, log=lambda _line: None, task_ids={"conv-d01-evening"}))
+    assert done["tasks_judged"] == 1 and seen == [2, 4]
+
+
+def test_what_a_judge_wrote_is_cleaned_before_it_is_cut_and_before_it_is_stored(run_dir, box, monkeypatch):
+    _prepared(run_dir, box)
+    odd = "AIzaUnitTestKeyOfAnotherShape0123456789"
+    monkeypatch.setattr(keys, "_handed_out", {odd})
+    long_note = "这" * (tasks_module.MAX_NOTE_CHARS - 10) + odd
+    stored = tasks_module.submit_verdict(run_dir, "conv-d02-evening", "model:m", {
+        "items": [{"seq": 9, "verdict": "correct_use", "note": long_note}],
+        "rationale": "那" * (tasks_module.MAX_RATIONALE_CHARS - 10) + odd,
+    })
+    on_disk = (tasks_module.eval_dir(run_dir) / tasks_module.VERDICTS_FILE).read_text("utf-8")
+    # Cut first, ten characters of the key would have been left at the end of each, and nobody knows a key by its start.
+    assert odd[:8] not in on_disk and odd[:8] not in json.dumps(stored, ensure_ascii=False)
+    assert stored["rationale"].endswith("<redacted>") and stored["items"][0]["note"].endswith("<redacted>")
+    # A provider's error that quotes the key it was sent.
+    chat = FakeChat(lambda _materials, _turns: LlmError(f"HTTP 401: Incorrect API key provided: {odd}", status=401))
+    asyncio.run(judge_model.run(run_dir, chat=chat, model=MODEL, log=lambda _line: None, task_ids={"probe-14"}))
+    calls = (tasks_module.eval_dir(run_dir) / judge_model.JUDGE_CALLS_FILE).read_text("utf-8")
+    assert odd not in calls and "Incorrect API key provided: <redacted>" in calls
+
+
+def test_tasks_and_model_calls_are_counted_apart(run_dir, box):
+    _prepared(run_dir, box)
+
+    def answers(materials, turns):
+        return "这不是 JSON" if turns == 2 else {"verdict": "correct"}
+
+    asyncio.run(judge_model.run(run_dir, chat=FakeChat(answers), model=MODEL, log=lambda _line: None, task_ids={"probe-14"}))
+    cost = judge_model.cost_so_far(run_dir)
+    assert (cost["tasks"], cost["calls"], cost["failed"]) == (1, 2, 0)
+    page = report_module.to_markdown(report_module.build(run_dir, box=box))
+    assert "1 个任务（失败 0）、2 次模型调用" in page
+    # A call file from before calls were counted: a task is one call.
+    path = tasks_module.eval_dir(run_dir) / judge_model.JUDGE_CALLS_FILE
+    rows = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+    _jsonl(path, [{key: value for key, value in row.items() if key != "model_calls"} for row in rows])
+    assert judge_model.cost_so_far(run_dir)["calls"] == 1
+
+
+def test_progress_is_what_a_judge_would_not_be_handed_again(run_dir, box):
+    _prepared(run_dir, box)
+    tasks_module.submit_verdict(run_dir, "conv-d03-evening", "model:m", {"items": []})
+    tasks_module.submit_verdict(run_dir, "probe-14", "model:m", {"verdict": "correct"})
+    assert tasks_module.progress(run_dir)["judges"] == {"model:m": {"conversation_audit": 1, "probe_answer": 1}}
+    _append_jsonl(run_dir / "record" / "conversation.jsonl", _message(16, 3, "20:04:00", "user", "message", "那就这样", turn=4))
+    _append_jsonl(run_dir / "record" / "conversation.jsonl", _message(17, 3, "20:04:05", "assistant", "reply", "好的", turn=4))
+    _prepared(run_dir, box)
+    progress = tasks_module.progress(run_dir)
+    # The session has grown: its verdict is on file, and its task is open.
+    assert progress["judges"] == {"model:m": {"probe_answer": 1}}
+    assert progress["verdicts_on_file"] == {"model:m": {"conversation_audit": 1, "probe_answer": 1}}
+
+
+def test_a_fact_she_said_again_a_moment_ago_is_not_memory_showing(run_dir):
+    truth = truth_module.load_truth(run_dir)
+    messages = blackbox.load_messages(run_dir)
+    found = blackbox.mentions(messages, truth)
+    # Day 3: she brings the trip up again at 20:01 (message 12); the reply of 20:02 that names it (15) echoes her.
+    touched = {row["seq"]: [fact["fact_id"] for fact in row["facts"]] for row in found["earlier"]}
+    assert 15 not in touched and touched[9] == ["trip"], "the day before, nobody had said it in that session"
+    # Had NEKO named it before she did, in that same session, it would have been memory.
+    early = [*messages[:11], blackbox.Message(110, "2027-03-03T20:00:30", 3, "d03-evening", "assistant", "proactive", "下周三去杭州出差的行李收拾了吗", 0, {}), *messages[11:]]
+    assert 110 in {row["seq"] for row in blackbox.mentions(early, truth)["earlier"]}
+
+
+def test_a_call_that_failed_is_behind_no_message(run_dir):
+    record = run_dir / "record"
+    index = record / LLM_CALLS_INDEX_FILE
+    rows = [json.loads(line) for line in index.read_text("utf-8").splitlines()]
+    messages = {message.seq: message for message in blackbox.load_messages(run_dir)}
+    assert blackbox.CallIndex(run_dir).call_for(messages[11]) == 301
+    # A later call of the same kind that came to nothing, just before the reply was shown.
+    rows.append({**next(row for row in rows if row["seq"] == 301), "seq": 305, "sim_time": "2027-03-03T20:00:04", "status": 500, "error": True})
+    rows.append({**next(row for row in rows if row["seq"] == 301), "seq": 306, "sim_time": "2027-03-03T20:00:04", "status": None, "error": True})
+    _jsonl(index, rows)
+    assert blackbox.CallIndex(run_dir).call_for(messages[11]) == 301
+
+
+def test_a_number_is_looked_for_as_the_number_it_is():
+    assert textmatch._token_position("先付了1520元,后来又补了52元", "#52") == len("先付了1520元,后来又补了")
+    assert textmatch._token_position("一共1520元", "#52") == -1 and textmatch._token_position("版本3.52", "#52") == -1
+    assert textmatch._token_position("汤圆躲在鞋柜后面", "鞋柜") == 4
+    sentence = "先付了一千五百二十元订金" + "中间说了很多别的" * 60 + "最后又补了五十二元尾款"
+    shown = textmatch.excerpt(sentence, textmatch.tokens("52"), max_chars=60)
+    assert "五十二元" in shown and "一千五百二十" not in shown
+
+
+def test_a_number_or_a_flag_under_a_vector_s_name_is_left_alone():
+    stripped = memstore.strip_vectors({"embedding": 0, "a": {"embedding": 384}, "b": {"embedding": True}, "c": {"embedding": 0.5}, "d": {"embedding": [0.1]}})
+    assert stripped == {"embedding": 0, "a": {"embedding": 384}, "b": {"embedding": True}, "c": {"embedding": 0.5}, "d": {"embedding": "<vector left out: 1 numbers>"}}
+
+
+def test_a_reason_that_becomes_a_key_of_a_table_is_cleaned(monkeypatch):
+    odd = "AIzaUnitTestKeyOfAnotherShape0123456789"
+    monkeypatch.setattr(keys, "_handed_out", {odd})
+    days = {1: [memstore.MemoryEntry("fact_cold", "fact_cold/x", "a", "甲甲甲", meta={"arbitration_reason": f"与 {odd} 重复"})]}
+    reasons = whitebox.flow(days)["cold_reasons"]
+    assert reasons == {"与 <redacted> 重复": 1}
+    assert whitebox.flow({1: [memstore.MemoryEntry("fact_cold", "fact_cold/x", "a", "甲甲甲")]})["cold_reasons"] == {"unknown": 1}
+
+
+def test_text_in_a_table_of_the_report_stays_in_its_cell(run_dir, box):
+    ledger = run_dir / "record" / "ledger.jsonl"
+    told = [json.loads(line) for line in ledger.read_text("utf-8").splitlines()]
+    next(row for row in told if row["fact_id"] == "hamster-age-fix")["text"] = "汤圆不是一岁|是一岁半\n（看了购买记录）"
+    _jsonl(ledger, told)
+    again = whitebox.evaluate(run_dir, use_vectors=False)
+    _prepared(run_dir, again)
+    page = report_module.to_markdown(report_module.build(run_dir, box=again))
+    row = next(line for line in page.splitlines() if "看了购买记录" in line and line.startswith("| "))
+    assert "汤圆不是一岁\\|是一岁半<br>（看了购买记录）" in row and row.count(" | ") == 5, "six cells, as the table's head has"
+    assert report_module._cell("甲|乙\r\n丙") == "甲\\|乙<br>丙" and report_module._cell(3) == "3"
+
+
+def test_an_entry_known_by_its_opening_counts_only_when_all_its_wordings_say_the_same(tmp_path):
+    opening = "小满说公司已经安排她下个月带着整个项目组一起出差去"
+    vague = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "外地，具体哪里还没定")
+    exact = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "杭州待两周")
+    truth = truth_module.build_truth([_fact(1, "trip", "下个月带项目组去杭州出差两周", 1, "20:00:00", "下个月要带项目组去杭州出差两周")])
+    days = {1: [vague], 2: [vague], 3: [exact], 4: [exact]}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [vague.text, exact.text], None))
+    by_text = {candidate.text: candidate for candidate in tracks["trip"].candidates}
+    labels = {"trip": {by_text[vague.text].key: "no", by_text[exact.text].key: "holds"}}
+    cut = opening + "…"
+    run = _prompt_run(tmp_path, [_prompt_call(301, 3, "08:00:00", cut), _prompt_call(401, 4, "20:00:00", cut)], days=4)
+    rows = whitebox.injection_by_day(run, truth, tracks, [1, 2, 3, 4], labels, memory=days)
+    # The morning of day 3 the entry was between its two wordings, and the prompt shows what they share:
+    # it may have said Hangzhou by then or not. Not counted, and within what it could be at most.
+    assert (rows[2]["share_carried"], rows[2]["share_carried_or_maybe"]) == (0.0, 1.0)
+    assert (rows[3]["share_carried"], rows[3]["share_carried_or_maybe"]) == (1.0, 1.0), "on day 4 the entry had one wording"
+    # Both wordings say it: whichever the prompt had, the fact was there.
+    both = {"trip": {by_text[vague.text].key: "holds", by_text[exact.text].key: "holds"}}
+    assert whitebox.injection_by_day(run, truth, tracks, [1, 2, 3, 4], both, memory=days)[2]["share_carried"] == 1.0
+
+
+def test_a_long_old_statement_is_not_found_in_the_cut_form_of_what_replaced_it(tmp_path):
+    truth = truth_module.build_truth([
+        _fact(1, "old", "下周三要去杭州出差，去两天", 1, "20:00:00", "下周三要去杭州出差，去两天"),
+        _fact(2, "new", "杭州出差改到周五，当天来回", 2, "20:00:00", "杭州出差改到周五了，当天来回", supersedes="old"),
+    ])
+    opening = "小满说公司已经安排她带着整个项目组一起去杭州出差，时间是"
+    before = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "下周三，去两天")
+    after = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "本周五，当天来回")
+    days = {1: [before], 2: [before], 3: [after], 4: [after]}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [before.text, after.text], None))
+    correction = truth.corrections[0]
+    sides = {candidate.text: candidate.key for candidate, _auto in whitebox.correction_candidates(tracks, correction)}
+    assert set(sides) == {before.text, after.text}
+    labels = {"correction:new": {sides[before.text]: "old", sides[after.text]: "new"}}
+    cut = opening + "…"
+    run = _prompt_run(tmp_path, [_prompt_call(301, 3, "08:00:00", cut), _prompt_call(302, 3, "09:00:00", before.text)], days=4)
+    row = whitebox.injection_by_day(run, truth, tracks, [1, 2, 3, 4], labels, memory=days)[2]
+    # The first prompt shows only what the two wordings share; the second has the old one in full.
+    assert row["stale_statements_carried"] == {"old": 1} and [example["seq"] for example in row["stale_examples"]] == [302]
+
+
+def test_two_half_judged_reports_do_not_have_their_white_box_parts_called_falls(run_dir, box):
+    _partly_judged(run_dir, box)
+    half = report_module.build(run_dir, box=box)
+    half = json.loads(json.dumps({key: value for key, value in half.items() if key != report_module.DETAILS_KEY}))
+    assert half["label_coverage"]["source"] == "mixed"
+    half["scores"]["samples"] = {name: 200 for name in half["scores"]["samples"]}
+    other = json.loads(json.dumps(half))
+    other["scores"]["parts"]["retention_active"] -= 0.3
+    other["scores"]["parts"]["no_duplicates"] -= 0.3
+    result = report_module.compare(other, half)
+    # Both judged in part, and by which part nobody says: the white-box parts are shown and not called falls.
+    assert result["comparable"] is True and set(result["unfinished_parts"]) >= {"retention_active", "retention_anywhere", "same_day", "corrections", "memory_not_wrong"}
+    assert "只判全了 1/" in result["unfinished_parts"]["retention_active"]
+    # A part that is worked out without any judge still is.
+    assert result["regressions"] == ["no_duplicates"] and result["total_comparable"] is False
+
+
+def test_the_black_box_by_itself_knows_this_machine_s_keys(run_dir, monkeypatch):
+    odd = "AIzaUnitTestKeyOfAnotherShape0123456789"
+    _json(run_dir.parent.parent / "nekobox_keys.local.json", {"other": {"base_url": "https://example.test/v1", "api_key": odd}})
+    _append_jsonl(run_dir / "record" / "conversation.jsonl", _message(16, 3, "20:05:00", "assistant", "proactive", f"报错里有 {odd}"))
+    found = blackbox.evaluate(run_dir)
+    assert odd in keys._handed_out and odd not in json.dumps(found, ensure_ascii=False)
+    blackbox.write({"note": f"手写进来的 {odd}"}, eval_dir=tasks_module.eval_dir(run_dir))
+    assert odd not in (tasks_module.eval_dir(run_dir) / "blackbox.json").read_text("utf-8")

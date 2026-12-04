@@ -406,6 +406,36 @@ def test_the_stand_in_for_ending_a_process_leaves_the_system_s_own_alone():
     assert patrol.os is os
 
 
+def test_a_first_patrol_whose_judge_could_not_run_is_no_baseline(patrolled):
+    patrolled["judge_breaks"] = True
+    first = _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert first["exit_code"] == 0 and "no key" in first["judge_problem"] and "baseline_set" not in first
+    assert patrol.read_baseline("smoke") == "", "a baseline without verdicts would make every later run one that cannot be compared"
+    asked = _go(patrolled, 80.0, {"retention_active": 0.8}, set_baseline=True)
+    assert asked["baseline_set"] == "smoke-run2", "whoever asks for it decides"
+    patrolled["judge_breaks"] = False
+    patrol.write_baseline("smoke", "no-such-run", why="made up")
+    assert patrol.named_baseline("smoke") == "no-such-run" and patrol.read_baseline("smoke") == ""
+    later = _go(patrolled, 81.0, {"retention_active": 0.81})
+    # The run the file named has no report any more: it is replaced, and the result says which one was lost.
+    assert later["baseline_set"] == "smoke-run3" and later["baseline_lost"] == "no-such-run"
+    assert "baseline_lost" not in _go(patrolled, 81.0, {"retention_active": 0.81})
+    assert patrol.named_baseline("nothing-here") == ""
+
+
+def test_a_patrol_that_could_not_run_its_scenario_is_in_the_history_all_the_same(patrolled, monkeypatch):
+    def run_scenario(scenario, *, stamp_dir, log, sleep):
+        raise patrol.PatrolError("the run made no run directory; see x.log")
+
+    monkeypatch.setattr(patrol, "run_scenario", run_scenario)
+    with pytest.raises(patrol.PatrolError, match="made no run directory"):
+        patrol.patrol("smoke", log=lambda _line: None, sleep=lambda _seconds: None)
+    history = [json.loads(line) for line in (patrol.patrol_dir("smoke") / "history.jsonl").read_text("utf-8").splitlines()]
+    assert [(row["run"], row["exit_code"]) for row in history] == [(None, patrol.EXIT_RUN_FAILED)]
+    latest = json.loads((patrol.patrol_dir("smoke") / "latest.json").read_bytes())
+    assert latest["evaluated"] is False and "made no run directory" in latest["why"]
+
+
 def test_two_patrols_started_in_one_second_keep_a_directory_each(patrolled, monkeypatch):
     class Frozen(dt.datetime):
         @classmethod
