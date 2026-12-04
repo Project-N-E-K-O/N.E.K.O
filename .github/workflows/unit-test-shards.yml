@@ -296,7 +296,7 @@ jobs:
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
         # Hard cap for the whole action: cache key, cache restore (its own
-        # 2-minute segment limit), the install script (480 s deadline) and
+        # 2-minute segment limit), the install script (360 s deadline) and
         # cache save.
         timeout-minutes: 9
         with:
@@ -334,7 +334,7 @@ jobs:
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
         # Hard cap for the whole action: cache key, cache restore (its own
-        # 2-minute segment limit), the install script (480 s deadline) and
+        # 2-minute segment limit), the install script (360 s deadline) and
         # cache save.
         timeout-minutes: 9
         with:
@@ -365,7 +365,7 @@ jobs:
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
         # Hard cap for the whole action: cache key, cache restore (its own
-        # 2-minute segment limit), the install script (480 s deadline) and
+        # 2-minute segment limit), the install script (360 s deadline) and
         # cache save.
         timeout-minutes: 9
         with:
@@ -420,7 +420,7 @@ jobs:
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
         # Hard cap for the whole action: cache key, cache restore (its own
-        # 2-minute segment limit), the install script (480 s deadline) and
+        # 2-minute segment limit), the install script (360 s deadline) and
         # cache save.
         timeout-minutes: 9
         with:

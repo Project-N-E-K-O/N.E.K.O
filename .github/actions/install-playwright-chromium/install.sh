@@ -5,18 +5,20 @@
 #   PW              shell command that runs the Playwright CLI
 #   PW_DEB_DIR      directory holding cached .deb files (restored by the caller)
 #   PW_DEBS_CACHED  "true" when PW_DEB_DIR was restored from the cache
-#   PW_BROWSER_TIMEOUT / PW_DEPS_TIMEOUT / PW_ATTEMPTS / PW_TOTAL_BUDGET
-#                   optional overrides
+#   PW_BROWSER_TIMEOUT / PW_DEPS_TIMEOUT / PW_ATTEMPTS / PW_RETRY_PAUSE /
+#   PW_TOTAL_BUDGET optional overrides
 #
 # Every attempt runs under `timeout`, so a download that trickles instead of
 # failing ends after the limit and the next attempt gets its turn. The limits
 # are several times the normal duration measured on ubuntu-latest: about 8 s
 # for the browser and about 20 s for the system packages.
 #
-# On top of that the whole script shares one deadline (PW_TOTAL_BUDGET, 8
-# minutes): every attempt, repair and cached install is cut to the time that
-# is left, so the step ends within the budget plus one kill grace period
-# (KILL_GRACE) and callers can size their job timeout from that.
+# On top of that the whole script shares one deadline (PW_TOTAL_BUDGET, 6
+# minutes): every attempt, repair, pause and cached install is cut to the
+# time that is left, so this script ends within the budget plus one kill
+# grace period (KILL_GRACE). That covers the script only; the action's cache
+# key, restore (up to 2 minutes) and save steps come on top, and the workflow
+# step's timeout-minutes covers all of it.
 set -uo pipefail
 
 : "${PW:?PW must name the Playwright CLI command}"
@@ -25,7 +27,7 @@ BROWSER_TIMEOUT="${PW_BROWSER_TIMEOUT:-90}"
 DEPS_TIMEOUT="${PW_DEPS_TIMEOUT:-150}"
 ATTEMPTS="${PW_ATTEMPTS:-3}"
 RETRY_PAUSE="${PW_RETRY_PAUSE:-10}"
-TOTAL_BUDGET="${PW_TOTAL_BUDGET:-480}"
+TOTAL_BUDGET="${PW_TOTAL_BUDGET:-360}"
 KILL_GRACE=15
 MIN_ATTEMPT=20
 DEADLINE=$((SECONDS + TOTAL_BUDGET))
@@ -46,7 +48,8 @@ capped() {
 repair_dpkg() {
   local limit
   limit="$(capped 60)" || return 0
-  if ! sudo timeout --kill-after="$KILL_GRACE" "$limit"       bash -c 'dpkg --configure -a; apt-get -y -f install' >/dev/null 2>&1; then
+  if ! sudo timeout --kill-after="$KILL_GRACE" "$limit" \
+      bash -c 'dpkg --configure -a; apt-get -y -f install' >/dev/null 2>&1; then
     echo "::warning::repairing the package database did not finish cleanly within ${limit}s"
   fi
 }
@@ -100,22 +103,45 @@ run_bounded "Chromium download" "$BROWSER_TIMEOUT" 0 "$PW install chromium" || e
 #    the set holds upgrades that must be unpacked together (libasound2-data
 #    Breaks the installed libasound2t64), which dpkg -i does not order and
 #    leaves half-installed. apt-get orders them, and refuses before changing
-#    anything if the set cannot be installed; --no-download keeps it offline.
+#    anything if the set cannot be installed.
+#    The files are first copied into apt's own archive directory (they were
+#    saved from there, so their names are the ones apt expects): with
+#    --no-download apt only uses .debs that are already in that directory,
+#    and without --no-download it fetches the same version from the mirror
+#    instead of using a local file.
+archives=/var/cache/apt/archives
 if [ "${PW_DEBS_CACHED:-}" = "true" ] && compgen -G "$PW_DEB_DIR/*.deb" >/dev/null; then
   echo "Installing $(ls "$PW_DEB_DIR"/*.deb | wc -l) cached system packages"
   limit="$(capped 120)" || { echo "::error::the ${TOTAL_BUDGET}s install budget is used up"; exit 1; }
-  if sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after="$KILL_GRACE" "$limit"       apt-get install -y --no-install-recommends --no-download "$PW_DEB_DIR"/*.deb >/dev/null; then
-    echo "Cached system packages installed"
-    exit 0
+  staged=() copied=()
+  for deb in "$PW_DEB_DIR"/*.deb; do
+    target="$archives/$(basename "$deb")"
+    staged+=("$target")
+    [ -e "$target" ] || { sudo cp "$deb" "$target"; copied+=("$target"); }
+  done
+  if sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after="$KILL_GRACE" "$limit" \
+      apt-get install -y --no-install-recommends --no-download "${staged[@]}" >/dev/null; then
+    # The cache holds only what apt downloaded last time; make sure nothing
+    # Playwright needs is still missing before skipping apt.
+    if bash -c "$PW install-deps --dry-run chromium" 2>&1 | grep -q "Missing system dependencies"; then
+      echo "::warning::system packages are still missing after the cached install; falling back to apt"
+    else
+      echo "Cached system packages installed"
+      exit 0
+    fi
+  else
+    echo "::warning::installing the cached system packages failed; falling back to apt"
+    repair_dpkg
   fi
-  echo "::warning::installing the cached system packages failed; falling back to apt"
-  repair_dpkg
+  # Fall back to a clean apt run: drop the copies made above so they are not
+  # mistaken for fresh downloads, and let the caller save a new set.
+  [ "${#copied[@]}" -gt 0 ] && sudo rm -f "${copied[@]}"
+  rm -f "$PW_DEB_DIR"/*.deb
 fi
 
 # Keep what apt downloads, both so the caller can cache it and so a retry after
 # a timeout reuses the files the killed attempt had already finished. Only
 # files that were not in the archive directory before this step are saved.
-archives=/var/cache/apt/archives
 echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99-playwright-keep-debs >/dev/null
 before="$(mktemp)"
 ls "$archives"/*.deb 2>/dev/null | sort >"$before"
