@@ -721,7 +721,10 @@ class _StreamingMixin:
         try:
             llm = await create_chat_llm_async(
                 recognition_model, emotion_base_url, emotion_api_key,
-                max_completion_tokens=120,
+                # Room for models that always think (the cap covers reasoning + answer):
+                # MiniMax-M3.1-Flash spent up to 103 reasoning tokens here and hit a
+                # 120 cap (2026-12-04). The visible length is bounded below, not here.
+                max_completion_tokens=400,
                 timeout=30,
                 provider_type=emotion_provider_type,
             )

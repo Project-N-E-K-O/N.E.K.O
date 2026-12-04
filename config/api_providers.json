@@ -245,26 +245,26 @@
       "name": "MiniMax（国服）",
       "description": "支持语音克隆（TTS），国服版本",
       "openrouter_url": "https://api.minimaxi.com/v1",
-      "conversation_model": "MiniMax-M3",
-      "memory_model": "MiniMax-M3",
-      "recognition_model": "MiniMax-M3",
-      "decision_model": "MiniMax-M3",
+      "conversation_model": "MiniMax-M3.1-Flash",
+      "memory_model": "MiniMax-M3.1-Flash",
+      "recognition_model": "MiniMax-M3.1-Flash",
+      "decision_model": "MiniMax-M3.1-Flash",
       "decision_protocol": "chat_fallback",
-      "vision_model": "MiniMax-M3",
-      "agent_model": "MiniMax-M3"
+      "vision_model": "MiniMax-M3.1-Flash",
+      "agent_model": "MiniMax-M3.1-Flash"
     },
     "minimax_intl": {
       "key": "minimax_intl",
       "name": "MiniMax（国际服）",
       "description": "支持语音克隆（TTS），国际服版本",
       "openrouter_url": "https://api.minimax.io/v1",
-      "conversation_model": "MiniMax-M3",
-      "memory_model": "MiniMax-M3",
-      "recognition_model": "MiniMax-M3",
-      "decision_model": "MiniMax-M3",
+      "conversation_model": "MiniMax-M3.1-Flash",
+      "memory_model": "MiniMax-M3.1-Flash",
+      "recognition_model": "MiniMax-M3.1-Flash",
+      "decision_model": "MiniMax-M3.1-Flash",
       "decision_protocol": "chat_fallback",
-      "vision_model": "MiniMax-M3",
-      "agent_model": "MiniMax-M3"
+      "vision_model": "MiniMax-M3.1-Flash",
+      "agent_model": "MiniMax-M3.1-Flash"
     },
     "mimo": {
       "key": "mimo",
