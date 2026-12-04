@@ -206,6 +206,8 @@ def _expr_embeds_tracked_name(expr: ast.AST | None, tracked: set[str]) -> bool:
         )
     if isinstance(expr, ast.NamedExpr):
         return _expr_embeds_tracked_name(expr.value, tracked)
+    if isinstance(expr, (ast.Subscript, ast.Starred)):
+        return _expr_embeds_tracked_name(expr.value, tracked)
     if isinstance(expr, ast.BoolOp):
         return any(_expr_embeds_tracked_name(v, tracked) for v in expr.values)
     if isinstance(expr, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
@@ -383,8 +385,36 @@ def _scan_pre_box_node(
     if not forbidden:
         return
 
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
         _scan_node_for_forbidden(node, forbidden, allow_rebind=True, violations=violations)
+        return
+
+    if isinstance(node, ast.GeneratorExp):
+        # Outermost generator iter evaluates eagerly before boxing (e.g.
+        # ``any(p for p in user_message.content)``), while its filters, inner
+        # generators, and element expression execute lazily when consumed.
+        inner_forbidden = set(forbidden)
+        for idx, gen in enumerate(node.generators):
+            if idx == 0:
+                _scan_pre_box_node(gen.iter, forbidden, violations)
+                iter_forbidden = forbidden
+            else:
+                _scan_node_for_forbidden(
+                    gen.iter, inner_forbidden, allow_rebind=True, violations=violations
+                )
+                iter_forbidden = inner_forbidden
+            target_names = _extract_target_names(gen.target)
+            if _expr_embeds_tracked_name(gen.iter, iter_forbidden):
+                inner_forbidden |= target_names
+            else:
+                inner_forbidden -= target_names
+            for cond in gen.ifs:
+                _scan_node_for_forbidden(
+                    cond, inner_forbidden, allow_rebind=True, violations=violations
+                )
+        _scan_node_for_forbidden(
+            node.elt, inner_forbidden, allow_rebind=True, violations=violations
+        )
         return
 
     if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)):
@@ -506,9 +536,11 @@ def _check_source(source: str) -> list[str]:
             "    user_message = HumanMessage(content='hi')\n"
             "    callbacks = [lambda: user_message.content for user_message in self._history]\n"
             "    gen = (user_message.content for user_message in self._history)\n"
+            "    lines = (line for line in user_message.content.splitlines())\n"
+            "    meta_val = user_message.metadata['k']\n"
             "    user_message_ref = [user_message]\n"
             "    del user_message\n"
-            "    return callbacks, list(gen), user_message_ref[0]\n",
+            "    return callbacks, list(gen), list(lines), meta_val, user_message_ref[0]\n",
             id="pre_box_comp_and_genexp_shadowing",
         ),
     ],
@@ -632,6 +664,27 @@ def test_guard_accepts_safe_patterns(source: str):
             "    self._settle(saved[0])\n",
             "forbidden reference to 'saved'",
             id="pre_box_listcomp_alias_read_after_boxing",
+        ),
+        pytest.param(
+            "async def stream_text(self):\n"
+            "    user_message = HumanMessage(content='hi')\n"
+            "    saved = [box[0] for box in [(user_message,)]]\n"
+            "    user_message_ref = [user_message]\n"
+            "    del user_message\n"
+            "    self._settle(saved[0])\n",
+            "forbidden reference to 'saved'",
+            id="pre_box_listcomp_subscript_alias_read_after_boxing",
+        ),
+        pytest.param(
+            "async def stream_text(self):\n"
+            "    user_message = HumanMessage(content='hi')\n"
+            "    box = [user_message]\n"
+            "    saved = [*box]\n"
+            "    user_message_ref = [user_message]\n"
+            "    del user_message\n"
+            "    self._settle(saved[0])\n",
+            "forbidden reference to 'saved'",
+            id="pre_box_starred_alias_read_after_boxing",
         ),
         pytest.param(
             "async def stream_text(self):\n"
