@@ -158,7 +158,10 @@ def run_dir(tmp_path, monkeypatch):
         "name": "evals", "failure": "", "days": 3, "real_seconds": 600.0, "real_seconds_by_part": {"fast_forward": 300.0},
         "simuser": {"calls": 6, "prompt_tokens": 1_000_000, "cached_tokens": 500_000, "completion_tokens": 10_000, "model": "gpt-6.2-sol"},
         "neko_tokens": {"prompt_tokens": 9000, "completion_tokens": 400},
-        "loops": [{"loop": "reflection_synthesis", "wake_ups": 40}, {"loop": "auto_promote", "wake_ups": 12}, {"loop": "organizer", "wake_ups": 3}],
+        "loops": [
+            {"loop": "reflection_synthesis", "wake_ups": 40}, {"loop": "auto_promote", "wake_ups": 12}, {"loop": "organizer", "wake_ups": 3},
+            {"loop": "review", "wake_ups": 0},
+        ],
         "child_totals": {"loopback_calls": 50, "loopback_failed": 40},
         "local_calls_by_port": [{"port": 47913, "service": "monitor", "calls": 40, "failed": 40, "started_by_sandbox": False}],
     })
@@ -768,17 +771,15 @@ def test_the_judge_stops_handing_out_tasks_when_the_budget_is_spent(run_dir, box
 
 
 def test_a_task_whose_candidates_changed_is_judged_again(run_dir, box):
-    by_id = _prepared(run_dir, box)
-    task = by_id["mem-trip"]
-    tasks_module.submit_verdict(run_dir, "mem-trip", "model:judge-1", {"labels": dict(list(_labels(task, "holds").items())[:1]) | {
-        candidate["key"]: "holds" for candidate in task["materials"]["candidates"][:1]
-    }}) if len(task["materials"]["candidates"]) == 1 else None
-    path = tasks_module.eval_dir(run_dir) / tasks_module.VERDICTS_FILE
+    task = _prepared(run_dir, box)["mem-trip"]
+    assert len(task["materials"]["candidates"]) > 1
+    # A verdict from before the task got its second candidate.
     stale = {"task_id": "mem-trip", "kind": "memory_presence", "judge": "model:judge-1", "labels": {task["materials"]["candidates"][0]["key"]: "holds"}}
-    path.write_bytes((json.dumps(stale) + "\n").encode("utf-8"))
+    (tasks_module.eval_dir(run_dir) / tasks_module.VERDICTS_FILE).write_bytes((json.dumps(stale) + chr(10)).encode("utf-8"))
     chat = FakeChat(_answer)
     done = asyncio.run(judge_model.run(run_dir, chat=chat, model=MODEL, log=lambda _line: None, task_ids={"mem-trip"}))
-    assert done["tasks_asked"] == (1 if len(task["materials"]["candidates"]) > 1 else 0)
+    assert done["tasks_asked"] == 1 and done["tasks_judged"] == 1
+    assert tasks_module.covers(task, tasks_module.verdicts(run_dir)[("mem-trip", "model:judge-1")])
 
 
 def test_the_judge_s_model_comes_from_the_key_file_or_the_default(tmp_path, monkeypatch):

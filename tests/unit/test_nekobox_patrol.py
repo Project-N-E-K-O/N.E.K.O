@@ -114,7 +114,7 @@ def test_another_calendar_for_the_same_persona_is_named_in_the_run_configuration
     assert config.calendar == "xiaoman_corrections" and config.to_record()["calendar"] == "xiaoman_corrections"
     assert load_persona("xiaoman", calendar="xiaoman_corrections").id == "xiaoman"
     assert load_persona("xiaoman").length_in_days == 18
-    with pytest.raises(PersonaError):
+    with pytest.raises(PersonaError, match="named with letters"):
         load_persona("xiaoman", calendar="../persona_xiaoman")
     with pytest.raises(PersonaError, match="missing data file"):
         load_persona("xiaoman", calendar="nobody")
