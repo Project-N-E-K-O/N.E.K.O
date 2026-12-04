@@ -359,9 +359,16 @@ def test_a_progress_file_that_is_not_a_progress_document_is_unknown_not_a_crash(
     (run / "record" / runctl.PROGRESS_FILE).write_bytes(b'{"state": "running", "pid": 1e999}')
     died = runctl.read_progress(run)
     # It died before its first day ended: said so, and not offered a resume that would be refused.
-    assert died["state"] == "died" and "cannot be resumed" in died["note"]
-    snapshots.take(run, run / "root", day=1, sim_time="t", character_name="x", stack_running=True, checkpoint={"version": 1})
-    assert "can be resumed from the end of day 1" in runctl.read_progress(run)["note"]
+    assert died["state"] == "died" and "no snapshot it can be resumed from" in died["note"]
+    # A day copied while the stack was still at work is a snapshot, and not one to resume from.
+    snapshots.take(run, run / "root", day=1, sim_time="t", character_name="x", stack_running=True, quiet=False)
+    assert "no snapshot it can be resumed from" in runctl.read_progress(run)["note"]
+    snapshots.take(run, run / "root", day=2, sim_time="t", character_name="x", stack_running=True, checkpoint={"version": 1})
+    assert "can be resumed from the end of day 2" in runctl.read_progress(run)["note"]
+    # A checkpoint that cannot be read does not stop the question of how the run is.
+    (snapshots.day_dir(run, 2) / "checkpoint.json").write_bytes(b"{half a checkpo")
+    unreadable = runctl.read_progress(run)
+    assert unreadable["state"] == "died" and "could not be read" in unreadable["note"]
 
 
 def test_a_run_is_named_by_its_name_or_the_start_of_it_and_by_nothing_else(tmp_path, monkeypatch):

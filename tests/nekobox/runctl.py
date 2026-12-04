@@ -168,6 +168,23 @@ def hold_run(run_dir: Path) -> filelock.HeldLock | None:
     )
 
 
+def resumable_note(run_dir: Path) -> str:
+    """In words: whether a run that is not going can be taken up again, and from where.
+
+    A day's snapshot is not always one to resume from (one taken while the
+    stack was still at work is kept for its figures only), so "has a
+    snapshot" is not the question. A snapshot that cannot be read does not
+    stop whoever asks: the state of a run is still its state.
+    """
+    try:
+        found = snapshots.latest_resumable(run_dir)
+    except snapshots.SnapshotError as exc:
+        return f"whether it can be resumed could not be read ({exc})"
+    if found is None:
+        return "it has no snapshot it can be resumed from"
+    return f"it can be resumed from the end of day {found[0]}"
+
+
 def read_progress(run_dir: Path) -> dict[str, Any]:
     """The run's own account of where it is, corrected when its process is gone."""
     path = run_dir / "record" / PROGRESS_FILE
@@ -187,11 +204,7 @@ def read_progress(run_dir: Path) -> dict[str, Any]:
         pid, started = 0, None  # not a number, or one no process can have
     if progress.get("state") in LIVE_STATES and not _pid_alive(pid, started=started):
         progress["state"] = "died"
-        found = snapshots.latest_resumable(run_dir)
-        progress["note"] = "the orchestrator process is gone and left no summary; " + (
-            f"the run can be resumed from the end of day {found[0]}" if found is not None
-            else "it has no end-of-day snapshot yet, so it cannot be resumed"
-        )
+        progress["note"] = "the orchestrator process is gone and left no summary; " + resumable_note(run_dir)
     # After the question above, which goes by the same handles: a run that
     # ended in the ordinary way is never asked about, and its handle would stay.
     _collect_ended_children()
@@ -296,6 +309,7 @@ __all__ = [
     "process_started",
     "read_progress",
     "resolve_run_dir",
+    "resumable_note",
     "set_flag",
     "spawn",
     "write_progress",

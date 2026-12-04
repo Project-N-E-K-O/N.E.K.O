@@ -1681,10 +1681,7 @@ class Engine:
             self._write_progress("finishing")
         except StopRequested as exc:
             failure = f"stopped on request ({exc})"
-            self.log(f"[nekobox] {failure}; " + (
-                "the run can be resumed" if snapshots.latest_resumable(self.run_dir) is not None
-                else "no day has ended yet, so there is nothing to resume it from"
-            ))
+            self.log(f"[nekobox] {failure}; {runctl.resumable_note(self.run_dir)}")
             self._event("run_stopped", where=str(exc))
         except Exception as exc:  # noqa: BLE001 - whatever stopped the run, the record and summary are still written
             import traceback
