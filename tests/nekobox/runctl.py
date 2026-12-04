@@ -105,6 +105,23 @@ def process_started(pid: int) -> float | None:
         return None
 
 
+def _is_python(process: Any) -> bool:
+    """Whether a process is a Python interpreter, as far as can be told; True when it cannot be told.
+
+    Its executable is asked first: started through a launcher script, a
+    process can carry the script's name while it is the interpreter that
+    runs. The process name is the second choice.
+    """
+    for read in (process.exe, process.name):
+        try:
+            value = os.path.basename(str(read() or "")).lower()
+        except Exception:  # noqa: BLE001 - no permission, gone meanwhile: cannot tell from this one
+            continue
+        if value:
+            return value.startswith("python")
+    return True
+
+
 def _pid_alive(pid: int, *, started: float | None = None) -> bool:
     """Whether the orchestrator that wrote ``pid`` (and, if it did, ``started``) is still there."""
     if pid <= 0:
@@ -133,7 +150,7 @@ def _pid_alive(pid: int, *, started: float | None = None) -> bool:
         # anything else now is not one. (A number that went to another Python
         # process cannot be told apart this way and still counts as alive:
         # calling a live orchestrator dead would be the worse mistake.)
-        return str(process.name()).lower().startswith("python")
+        return _is_python(process)
     except psutil.NoSuchProcess:
         return False
     except psutil.Error:

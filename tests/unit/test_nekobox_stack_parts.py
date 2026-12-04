@@ -596,8 +596,11 @@ def test_an_orchestrator_this_process_started_is_seen_to_have_ended(tmp_path, mo
         def status(self) -> str:
             return states.get(self.pid, psutil.STATUS_RUNNING)
 
+        def exe(self) -> str:
+            return "/usr/bin/python3.11"
+
         def name(self) -> str:
-            return "python.exe"
+            return "python3.11"
 
     states: dict[int, str] = {}
     monkeypatch.setattr(psutil, "Process", Looks)

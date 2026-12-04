@@ -247,25 +247,47 @@ def test_a_process_id_given_to_another_program_is_not_the_orchestrator(tmp_path,
     # The same number, a process created at another time: the orchestrator is gone.
     runctl.write_progress(run, {"state": "running", "pid": os.getpid(), "pid_started": mine - 3600.0})
     assert runctl.read_progress(run)["state"] == "died"
-    # A progress file of before this was noted has only the number. A Python process with that
-    # number may be the orchestrator; anything else is not.
-    runctl.write_progress(run, {"state": "running", "pid": os.getpid()})
-    assert runctl.read_progress(run)["state"] == "running"
     assert runctl.process_started(2 ** 22 + 31337) is None
+    # A progress file of before this was noted has only the number. A Python process with that
+    # number may be the orchestrator; anything else is not. Stand-ins, so that the answer does
+    # not depend on what this test run itself was started through.
     import psutil
 
-    class SomethingElse:
-        def __init__(self, pid: int) -> None:
-            self.pid = pid
+    runctl.write_progress(run, {"state": "running", "pid": os.getpid()})
 
-        def status(self) -> str:
-            return psutil.STATUS_RUNNING
+    def process_like(executable, name):
+        class Process:
+            def __init__(self, pid: int) -> None:
+                self.pid = pid
 
-        def name(self) -> str:
-            return "notepad.exe"
+            def status(self) -> str:
+                return psutil.STATUS_RUNNING
 
-    monkeypatch.setattr(psutil, "Process", SomethingElse)
-    assert runctl.read_progress(run)["state"] == "died"
+            def exe(self) -> str:
+                if executable is None:
+                    raise psutil.AccessDenied(self.pid)
+                return executable
+
+            def name(self) -> str:
+                if name is None:
+                    raise psutil.AccessDenied(self.pid)
+                return name
+
+        return Process
+
+    expected = [
+        (("/usr/bin/python3.11", "python3.11"), "running"),
+        # Started through a launcher script: the process carries the script's name, the interpreter runs.
+        (("/venv/bin/python3", "pytest"), "running"),
+        (("C:/Windows/notepad.exe", "notepad.exe"), "died"),
+        ((None, "python.exe"), "running"),
+        ((None, "notepad.exe"), "died"),
+        # Nothing can be read of it: not called dead on a guess.
+        ((None, None), "running"),
+    ]
+    for (executable, name), state in expected:
+        monkeypatch.setattr(psutil, "Process", process_like(executable, name))
+        assert runctl.read_progress(run)["state"] == state, (executable, name)
 
 
 def test_whether_a_run_can_be_resumed_is_asked_of_its_lock_when_it_has_one(tmp_path):
