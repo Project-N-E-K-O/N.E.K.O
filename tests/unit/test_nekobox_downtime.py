@@ -143,7 +143,8 @@ async def test_a_night_with_the_computer_off_stops_the_stack_and_starts_it_at_th
     order = [event["event"] for event in _events(engine, "app_stopped", "day_end", "app_started", "session_start")]
     assert order == ["session_start", "app_stopped", "day_end", "app_started", "session_start"]
     day_end = _events(engine, "day_end")[0]
-    assert day_end["sim_time"] == "2027-03-02T04:00:00" and day_end["snapshot"]["stack_running"] is False
+    assert day_end["sim_time"] == "2027-03-02T04:00:00" and day_end["application_running"] is False
+    assert _events(engine, "day_snapshot")[0]["snapshot"]["stack_running"] is False
     assert snapshots.list_days(engine.run_dir) == [1]
     started = _events(engine, "app_started")[0]
     assert started["boot"] == 2 and "overnight" in started["why"]
@@ -386,7 +387,8 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
     assert (second.layout.record / "discarded" / "01" / "conversation.jsonl").is_file()
     # The orchestrator is where it was: same day, same place in the plan, same dice, same counts.
     assert second._day_done == 1 and second._next_session == 1
-    assert second.sim_now() == first.day_end(1) and not second.stack_up
+    # The stand-in stack's clock ticks on in real time between the boundary and the checkpoint.
+    assert abs((second.sim_now() - first.day_end(1)).total_seconds()) < 2.0 and not second.stack_up
     assert second.rng.getstate() == rng_then
     assert {
         key: value for key, value in second._counts.items() if key != "resumes" and not key.endswith("_real_ms")
@@ -400,6 +402,10 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
     assert entry.fact_id == "improvised-2"
     resumed = [event for event in second.recorder.read_stream("events") if event["event"] == "run_resumed"][0]
     assert resumed["from_day"] == 1 and resumed["cut_back"]["conversation.jsonl"] > 0
+    # The record still says that day 1 ended, and what its snapshot held.
+    kept = [event for event in second.recorder.read_stream("events") if event["event"] in ("day_end", "day_snapshot")]
+    assert [(event["event"], event["day"]) for event in kept] == [("day_end", 1), ("day_snapshot", 1)]
+    assert kept[1]["read_back"] is True and kept[1]["snapshot"]["counts"]["facts"] == 1
 
     # A plan that is no longer the one the run was stopped in is refused, not silently walked.
     third = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)

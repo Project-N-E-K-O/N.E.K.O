@@ -602,6 +602,8 @@ class Engine:
             "run_resumed", from_day=day, checkpoint_sim_time=checkpoint["sim_time"], next_session=self._next_session,
             restored_files=restored["files"], cut_back=cut,
         )
+        # The snapshot's own event was written after its checkpoint and went with the cut.
+        self._event("day_snapshot", day=day, snapshot=snapshots.read_meta(self.run_dir, day), read_back=True)
         self.log(
             f"[nekobox] resuming after day {day} ({checkpoint['sim_time']}); "
             f"{len(self.plan) - self._next_session} of {len(self.plan)} sessions to go"
@@ -703,6 +705,9 @@ class Engine:
             except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
                 self._event("collect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
         self._day_done = day
+        # Written before the checkpoint takes the streams' sizes, so that a run
+        # resumed from this day still has the event that says the day ended.
+        self._event("day_end", day=day, application_running=self.stack_up)
         if self.config.snapshots.enabled:
             started = time.monotonic()
             meta = snapshots.take(
@@ -715,15 +720,13 @@ class Engine:
                 checkpoint=self._checkpoint(day),
             )
             self._counts["snapshot_real_ms"] += int((time.monotonic() - started) * 1000)
-            self._event("day_end", day=day, snapshot=meta)
+            self._event("day_snapshot", day=day, snapshot=meta)
             self.log(
                 f"[nekobox] end of day {day}: " + ", ".join(
                     f"{name} {meta['counts'].get(name, 0)} (+{change['added']} -{change['removed']} ~{change['changed']})"
                     for name, change in meta["changes"].items()
                 )
             )
-        else:
-            self._event("day_end", day=day, snapshot=None)
         self._write_progress()
 
     async def _reach(self, target: dt.datetime, *, why: str) -> None:
