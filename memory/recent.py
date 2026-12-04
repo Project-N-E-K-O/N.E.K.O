@@ -64,7 +64,11 @@ from config.prompts.prompts_memory import (
     get_summary_stale_hint, render_summary_experience_addendum,
     get_playing_game_context_tag, get_recent_compress_playing_game_addendum,
 )
-from memory.message_sources import has_playing_game_context, message_playing_game
+from memory.message_sources import (
+    PLAYING_GAME_KEY,
+    has_playing_game_context,
+    message_playing_game,
+)
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.language_utils import (
     detect_prompt_language_with_ascii_fallback,
@@ -3545,10 +3549,27 @@ class CompressedRecentHistoryManager:
                     diary_key = diary_keys.pop(source_slot, None)
                     if diary_key is not None:
                         sync_metadata[recent_file.RECENT_IDEMPOTENCY_META_KEY] = diary_key
-                    if sync_metadata:
+                    rep_meta = dict(message_metadata(replacement))
+                    stripped_untrusted_game = False
+                    if (
+                        getattr(replacement, 'type', '') in ('human', 'user')
+                        and isinstance(source.get(PLAYING_GAME_KEY), dict)
+                    ):
+                        sync_metadata[PLAYING_GAME_KEY] = dict(source[PLAYING_GAME_KEY])
+                    elif PLAYING_GAME_KEY in rep_meta and source_index not in truncated_set:
+                        rep_meta.pop(PLAYING_GAME_KEY, None)
+                        stripped_untrusted_game = True
+                    if sync_metadata or stripped_untrusted_game:
                         replacement = _copy_message_metadata(
-                            replacement, {**message_metadata(replacement), **sync_metadata},
+                            replacement, {**rep_meta, **sync_metadata},
                         )
+                else:
+                    rep_meta = message_metadata(replacement)
+                    if PLAYING_GAME_KEY in rep_meta:
+                        cleaned_meta = {
+                            k: v for k, v in rep_meta.items() if k != PLAYING_GAME_KEY
+                        }
+                        replacement = _copy_message_metadata(replacement, cleaned_meta)
                 retained.append(replacement)
                 retained_sources.append(source_index)
             take_count = min(capacity, len(retained))

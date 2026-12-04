@@ -2939,6 +2939,7 @@ class TurnMixin:
             # Said while the screen or camera was shared: memory notes it on
             # the stored line (cross_server), nothing else reads it.
             user_message["live_vision"] = True
+        text_request_id = None if is_voice_source else getattr(self, "_active_text_request_id", None)
         tracker = getattr(self, "_activity_tracker", None)
         if record_transcript_text and tracker is not None:
             playing_game = None
@@ -2957,8 +2958,8 @@ class TurnMixin:
                 logger.debug("[turn] active catalog game peek failed: %s", exc)
             if isinstance(playing_game, dict) and playing_game.get("canonical"):
                 user_message["playing_game"] = playing_game
-        if not is_voice_source and self._active_text_request_id:
-            user_message["request_id"] = self._active_text_request_id
+        if text_request_id:
+            user_message["request_id"] = text_request_id
         raw_source = chat_input_source if chat_input_source is not None else source_value
         original_id = (uuid4().hex if record_transcript_text and is_chat_input_source(raw_source)
                        and getattr(self, '_config_manager', None) is not None else None)

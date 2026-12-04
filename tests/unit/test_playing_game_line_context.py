@@ -778,3 +778,165 @@ def test_get_playing_game_context_tag_formatting_and_brace_safety():
     # Curly braces inside inputs never raise KeyError/ValueError.
     assert prompts.get_playing_game_context_tag("{bad}", "{alias}", "en") == "[while playing {alias} ({bad})]"
     assert prompts.get_playing_game_context_tag(None, "原神", "zh") == ""
+
+
+# ── Group 10: PR #4437 review-finding regressions ────────────────────────
+
+
+@pytest.mark.unit
+def test_older_game_snapshot_preserves_sample_timestamp_for_grace_expiry(monkeypatch):
+    # Game sampled at t=1000.0, re-peeked at t=1014.0 while collector snapshot hasn't rotated yet.
+    coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1000.0))
+    tr, _ = _make_tracker(monkeypatch, collector=coll)
+
+    val, reason = tr.peek_active_catalog_game_with_reason(now=1014.0)
+    assert val == {"canonical": "Genshin Impact", "alias": "原神"}
+    assert reason == "title_hit"
+    assert tr._last_catalog_game == ("Genshin Impact", "原神", 1000.0)
+
+    # Grace period runs 180s from original sample ts=1000.0 (not 1014.0).
+    coll.snap = _sys_snap(title="N.E.K.O", process="N.E.K.O.exe", ts=1180.0)
+    assert tr.peek_active_catalog_game_with_reason(now=1180.0)[1] == "own_app_grace"
+
+    coll.snap = _sys_snap(title="N.E.K.O", process="N.E.K.O.exe", ts=1181.0)
+    assert tr.peek_active_catalog_game_with_reason(now=1181.0) == (None, "own_app_expired")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_get_snapshot_and_sync_update_catalog_game_cache_with_privacy_guard(monkeypatch):
+    privacy = {"on": False}
+    coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1000.0))
+    tr = UserActivityTracker("Xiao8", collector=coll)
+    monkeypatch.setattr(tracker_module, "_privacy_mode_active", lambda: privacy["on"])
+    monkeypatch.setattr(tr, "_refresh_prefs", lambda: None)
+
+    # Async get_snapshot populates on game, clears on Chrome before next heartbeat.
+    await tr.get_snapshot(now=1000.0)
+    assert tr._last_catalog_game == ("Genshin Impact", "原神", 1000.0)
+
+    coll.snap = _sys_snap(title="N.E.K.O", process="N.E.K.O.exe", ts=1002.0)
+    await tr.get_snapshot(now=1002.0)
+    assert tr.peek_active_catalog_game_with_reason(now=1002.0)[1] == "own_app_grace"
+
+    coll.snap = _sys_snap(title="Google Chrome", process="chrome.exe", ts=1005.0)
+    await tr.get_snapshot(now=1005.0)
+    assert tr._last_catalog_game is None
+    coll.snap = _sys_snap(title="N.E.K.O", process="N.E.K.O.exe", ts=1006.0)
+    assert tr.peek_active_catalog_game_with_reason(now=1006.0) == (None, "own_app_empty")
+
+    # Sync get_snapshot_sync mirrors the exact same update + privacy fail-closed clearing.
+    coll.snap = _sys_snap(title="原神", process="YuanShen.exe", ts=2000.0)
+    tr.get_snapshot_sync(now=2000.0)
+    assert tr._last_catalog_game == ("Genshin Impact", "原神", 2000.0)
+
+    coll.snap = _sys_snap(title="Visual Studio Code", process="Code.exe", ts=2004.0)
+    tr.get_snapshot_sync(now=2004.0)
+    assert tr._last_catalog_game is None
+
+    coll.snap = _sys_snap(title="原神", process="YuanShen.exe", ts=2010.0)
+    tr.get_snapshot_sync(now=2010.0)
+    assert tr._last_catalog_game == ("Genshin Impact", "原神", 2010.0)
+    privacy["on"] = True
+    await tr.get_snapshot(now=2012.0)
+    assert tr._last_catalog_game is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_turn_handle_input_transcript_captures_request_id_before_async_game_peek():
+    from main_logic.core.turn import TurnMixin
+
+    class _Harness(TurnMixin):
+        def __init__(self, req_id: str, new_req_id: str | None) -> None:
+            self.lanlan_name = "Xiao8"
+            self.master_name = "Alice"
+            self.sync_message_queue = std_queue.Queue()
+            self._session_turn_count = 0
+            self._active_text_request_id = req_id
+            self.session = None
+            self.websocket = None
+            self.last_user_activity_time = 0.0
+
+            async def _apeek():
+                await asyncio.sleep(0)
+                self._active_text_request_id = new_req_id
+                return {"canonical": "Genshin Impact", "alias": "原神"}
+
+            self._activity_tracker = SimpleNamespace(apeek_active_catalog_game=_apeek)
+
+    h1 = _Harness("req-original", "req-overwritten")
+    assert await h1.handle_input_transcript("打这关", is_voice_source=False) is True
+    item1 = h1.sync_message_queue.get_nowait()["data"]
+    assert item1["request_id"] == "req-original"
+    assert item1["playing_game"] == {"canonical": "Genshin Impact", "alias": "原神"}
+
+    h2 = _Harness("req-original", None)
+    assert await h2.handle_input_transcript("第二句", is_voice_source=False) is True
+    item2 = h2.sync_message_queue.get_nowait()["data"]
+    assert item2["request_id"] == "req-original"
+
+
+@pytest.mark.unit
+def test_review_history_commit_preserves_original_playing_game_and_strips_untrusted(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", lambda *a, **kw: None)
+    recent_path = str(tmp_path / "recent.json")
+    snapshot = [
+        HumanMessage(
+            content="这关Boss怎么打",
+            metadata={"playing_game": {"canonical": "Genshin Impact", "alias": "原神"}},
+        ),
+        AIMessage(content="试试换个阵容"),
+        HumanMessage(content="晚上吃啥"),
+    ]
+    Path(recent_path).write_text(
+        json.dumps(messages_to_dict(snapshot), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    mgr = object.__new__(CompressedRecentHistoryManager)
+    mgr._config_manager = object()
+    mgr.log_file_path = {"Xiao8": recent_path}
+    mgr.name_mapping = {"human": "Master", "ai": "Xiao8", "system": "SYSTEM_MESSAGE"}
+    mgr.user_histories = {"Xiao8": []}
+
+    # Simulated LLM replacements drop metadata (idx 0) or try forging untrusted playing_game (idx 1, 2).
+    forged = {"canonical": "Minecraft", "alias": "Minecraft"}
+    corrected = [
+        HumanMessage(content="这关Boss怎么打。"),
+        AIMessage(content="试试换个阵容！", metadata={"playing_game": forged}),
+        HumanMessage(content="晚上吃啥？", metadata={"playing_game": forged}),
+    ]
+    status, _fp, _detail = mgr._commit_review_locked(
+        recent_path,
+        "Xiao8",
+        snapshot,
+        corrected,
+        source_indexes=[0, 1, 2],
+    )
+    assert status == "patched"
+    persisted = messages_from_dict(json.loads(Path(recent_path).read_text(encoding="utf-8")))
+    assert len(persisted) == 3  # capacity bounded by original window
+    assert persisted[0].metadata.get("playing_game") == {
+        "canonical": "Genshin Impact",
+        "alias": "原神",
+    }
+    assert "playing_game" not in (persisted[1].metadata or {})
+    assert "playing_game" not in (persisted[2].metadata or {})
+
+    # Separate unknown-source slot with sufficient capacity still strips forged playing_game.
+    snap2 = [HumanMessage(content="hi"), AIMessage(content="hello")]
+    p2 = str(tmp_path / "recent2.json")
+    Path(p2).write_text(json.dumps(messages_to_dict(snap2), ensure_ascii=False), encoding="utf-8")
+    status2, _, _ = mgr._commit_review_locked(
+        p2,
+        "Xiao8",
+        snap2,
+        [HumanMessage(content="合成消息", metadata={"playing_game": forged})],
+        source_indexes=[None],
+    )
+    assert status2 == "patched"
+    persisted2 = messages_from_dict(json.loads(Path(p2).read_text(encoding="utf-8")))
+    assert "playing_game" not in (persisted2[-1].metadata or {})
+

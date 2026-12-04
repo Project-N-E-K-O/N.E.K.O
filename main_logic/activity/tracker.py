@@ -582,7 +582,10 @@ class UserActivityTracker:
         kind, pair, reason = _classify_static_catalog_game(sys_snap)
         if kind == 'game' and pair is not None:
             canonical, alias = pair
-            self._last_catalog_game = (canonical, alias, now)
+            sample_ts = sys_snap.timestamp if sys_snap.timestamp > 0.0 else now
+            if sample_ts > now:
+                sample_ts = now
+            self._last_catalog_game = (canonical, alias, sample_ts)
             return {'canonical': canonical, 'alias': alias}, reason
         if kind == 'own_app':
             cached = self._last_catalog_game
@@ -648,10 +651,15 @@ class UserActivityTracker:
         """
         await self._ensure_collector_started()
         self._refresh_prefs()
+        privacy_active = await asyncio.to_thread(_privacy_mode_active)
 
         ts = now if now is not None else time.time()
 
         sys_snap = self._select_system_snapshot(ts)
+        if privacy_active:
+            self._last_catalog_game = None
+        else:
+            self._update_catalog_game_cache(sys_snap, now=ts)
         self._sm.update_system(sys_snap)
         self._sm.update_window(
             observation_from_system(sys_snap, self._sm._prefs),
@@ -717,6 +725,10 @@ class UserActivityTracker:
         # would silently fall back to the local (server-side) collector
         # in sync callers.
         sys_snap = self._select_system_snapshot(ts)
+        if _privacy_mode_active():
+            self._last_catalog_game = None
+        else:
+            self._update_catalog_game_cache(sys_snap, now=ts)
         self._sm.update_system(sys_snap)
         self._sm.update_window(
             observation_from_system(sys_snap, self._sm._prefs),
