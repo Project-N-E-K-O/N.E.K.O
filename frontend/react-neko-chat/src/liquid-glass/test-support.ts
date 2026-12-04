@@ -58,8 +58,16 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
   let lensDrawCount = 0;
   let currentKind = '';
   let contextLost = false;
+  let dispatchingLoss = false;
+  let restoreRequested = false;
   const loseContext = vi.fn(() => { contextLost = true; });
-  const restoreContext = vi.fn(() => { contextLost = false; });
+  const restoreContext = vi.fn(() => {
+    // The browser rejects restoration while it is still dispatching the loss
+    // event. Keep "requested" separate from the eventual restored event.
+    if (dispatchingLoss || !contextLost) return false;
+    restoreRequested = true;
+    return true;
+  });
   const contextExtension = { loseContext, restoreContext };
   const record = (name: string | WebGLUniformLocation | null, ...args: number[]) => {
     if (typeof name !== 'string') return;
@@ -144,10 +152,17 @@ export function createMockGL(frameClock: { frameIndex: number }): MockGL {
     restoreContext,
     dispatchContextLost: canvas => {
       contextLost = true;
-      canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      dispatchingLoss = true;
+      try {
+        canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      } finally {
+        dispatchingLoss = false;
+      }
     },
     dispatchContextRestored: canvas => {
+      if (!restoreRequested) return;
       contextLost = false;
+      restoreRequested = false;
       canvas.dispatchEvent(new Event('webglcontextrestored'));
     },
   };
@@ -263,8 +278,11 @@ export class RafDriver {
     this.time += dtMs;
     this.frameIndex += 1;
     const entries = [...this.map.entries()].sort((a, b) => a[0] - b[0]);
-    this.map.clear();
-    for (const [, cb] of entries) cb(this.time);
+    for (const [id, cb] of entries) {
+      if (this.map.get(id) !== cb) continue;
+      this.map.delete(id);
+      cb(this.time);
+    }
   }
   steps(n: number, dtMs = FRAME_MS): void {
     for (let i = 0; i < n; i++) this.step(dtMs);

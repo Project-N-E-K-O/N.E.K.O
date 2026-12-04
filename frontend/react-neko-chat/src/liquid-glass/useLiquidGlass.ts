@@ -313,7 +313,15 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
             const state = await response.json();
             if (typeof state.webgl_enabled !== 'boolean') throw Error('failed');
             if (disposed || optimisticPreference.current !== requested || optimisticUntil.current !== deadline) return;
-            applyRemote(state.webgl_enabled, true, false);
+            if (state.webgl_enabled === requested) {
+              applyRemote(requested, true, false);
+            } else {
+              // The settings write may have failed while the backend still
+              // reports the old value. Keep the user's explicit same-partition
+              // choice for this session instead of reviving the stale state.
+              remotePreference.current = state.webgl_enabled;
+              syncMount();
+            }
             return;
           } catch {
             // If confirmation is unavailable, keep the latest same-partition

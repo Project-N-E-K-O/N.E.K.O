@@ -32,6 +32,8 @@
         let storedLiquidGlassPreference = null;
         let liquidGlassOverride = null;
         let liquidGlassWrite = 0;
+        let liquidGlassSaving = false;
+        let pendingLiquidGlassWrite = null;
         let remoteWebglSeen = false;
         let remoteLiquidGlassPreference = null;
 
@@ -51,12 +53,47 @@
         }
 
         function applyLiquidGlassRemote(enabled) {
+            // Always remember the confirmed backend value, even while an
+            // optimistic local toggle is pending. Otherwise a failed write can
+            // roll the UI back to null and then revive a stale enabled state.
+            remoteLiquidGlassPreference = enabled;
             // Ignore an older snapshot while a same-partition toggle is waiting
             // for its PUT/SSE round trip; the matching event clears the override.
             if (liquidGlassOverride !== null && liquidGlassOverride !== enabled) return;
             liquidGlassOverride = null;
-            remoteLiquidGlassPreference = enabled;
             storeLiquidGlass(enabled);
+        }
+
+        async function flushLiquidGlassWrites() {
+            if (liquidGlassSaving) return;
+            liquidGlassSaving = true;
+            try {
+                while (pendingLiquidGlassWrite !== null) {
+                    const { enabled, write } = pendingLiquidGlassWrite;
+                    pendingLiquidGlassWrite = null;
+                    try {
+                        await request('/webgl', {
+                            method: 'PUT', type: 'application/json',
+                            body: JSON.stringify({ webgl_enabled: enabled }),
+                            keepalive: true,
+                        });
+                        remoteLiquidGlassPreference = enabled;
+                        if (write === liquidGlassWrite) liquidGlassOverride = null;
+                    } catch {
+                        // Only the newest failed write controls rollback. An
+                        // older request finishing late must not undo a newer
+                        // selection that is already queued or confirmed.
+                        if (write === liquidGlassWrite) {
+                            liquidGlassOverride = null;
+                            if (remoteLiquidGlassPreference === null) await refreshLiquidGlass();
+                            else applyLiquidGlassRemote(remoteLiquidGlassPreference);
+                            updateStatus(status, 'failed');
+                        }
+                    }
+                }
+            } finally {
+                liquidGlassSaving = false;
+            }
         }
 
         async function refreshLiquidGlass() {
@@ -100,21 +137,10 @@
             const write = ++liquidGlassWrite;
             applyLiquidGlassLocal(enabled);
             if (liquidGlassChannel) liquidGlassChannel.postMessage(enabled ? 'on' : 'off');
-            try {
-                await request('/webgl', {
-                    method: 'PUT', type: 'application/json',
-                    body: JSON.stringify({ webgl_enabled: enabled }),
-                    keepalive: true,
-                });
-                if (write === liquidGlassWrite) liquidGlassOverride = null;
-            } catch {
-                if (write === liquidGlassWrite) {
-                    liquidGlassOverride = null;
-                    if (remoteLiquidGlassPreference === null) await refreshLiquidGlass();
-                    else applyLiquidGlassRemote(remoteLiquidGlassPreference);
-                    updateStatus(status, 'failed');
-                }
-            }
+            // Serialize writes and keep only the newest pending intent. This
+            // prevents a slow earlier PUT from overwriting a rapid off→on→off.
+            pendingLiquidGlassWrite = { enabled, write };
+            void flushLiquidGlassWrites();
         });
         liquidGlassChannel?.addEventListener('message', event => {
             if (event.data === 'on') applyLiquidGlassLocal(true);

@@ -283,6 +283,23 @@ describe('useLiquidGlass mount gating', () => {
     unmount();
   });
 
+  it('keeps an optimistic off after the five-second confirmation window expires', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    setGlassTheme(true);
+    const { stage } = setup();
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    act(() => channels[0].emit('off'));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5100));
+    });
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    unmount();
+  }, 10000);
+
   it('ignores a stale initial GET after an optimistic same-partition off', async () => {
     let resolveFetch!: (value: unknown) => void;
     fetchMock.mockReturnValue(new Promise(resolve => { resolveFetch = resolve; }));

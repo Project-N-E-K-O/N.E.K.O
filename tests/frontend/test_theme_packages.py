@@ -436,6 +436,49 @@ def test_liquid_glass_settings_sync_windows_and_persist(
             page.close()
 
 
+def test_liquid_glass_serializes_rapid_toggles_and_persists_latest(
+    page: Page, theme_settings_app,
+):
+    app, store = theme_settings_app
+    _install_visible_test_theme(store)
+    held = []
+    put_count = 0
+
+    def hold_first_put(route):
+        nonlocal put_count
+        if route.request.method == "PUT":
+            put_count += 1
+            if put_count == 1:
+                held.append(route)
+                return
+        route.continue_()
+
+    page.route("**/api/theme-packages/webgl", hold_first_put)
+    with _serve_app(app) as origin:
+        try:
+            page.goto(origin + "/settings/theme-packages")
+            toggle = page.locator("#theme-liquid-glass")
+            expect(toggle).to_be_checked()
+            with page.expect_request(
+                lambda request: request.url.endswith('/api/theme-packages/webgl')
+                and request.method == 'PUT',
+            ):
+                page.locator("#theme-liquid-glass-label").click()
+            page.wait_for_timeout(100)
+            assert held
+            page.locator("#theme-liquid-glass-label").click()
+            page.locator("#theme-liquid-glass-label").click()
+            expect(toggle).not_to_be_checked()
+            held[0].continue_()
+            page.wait_for_timeout(500)
+            assert put_count == 2
+            assert page.request.get(origin + "/api/theme-packages/webgl").json() == {
+                "webgl_enabled": False, "webgl_configured": True,
+            }
+        finally:
+            page.close()
+
+
 def test_liquid_glass_migrates_existing_local_opt_out(page: Page, context: BrowserContext, theme_settings_app):
     app, store = theme_settings_app
     _install_visible_test_theme(store)

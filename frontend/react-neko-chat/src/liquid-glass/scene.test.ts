@@ -82,6 +82,11 @@ describe('parseGradient', () => {
     });
   });
 
+  it('distributes omitted positions between their nearest fixed stops', () => {
+    const parsed = parseGradient('linear-gradient(red, green 20%, blue, white 80%, black)');
+    expect(parsed!.stops.map(stop => stop.position)).toEqual([0, 0.2, 0.5, 0.8, 1]);
+  });
+
   it('rejects non-linear, empty and out-of-range stop counts', () => {
     expect(parseGradient('none')).toBeNull();
     expect(parseGradient('radial-gradient(circle, red, blue)')).toBeNull();

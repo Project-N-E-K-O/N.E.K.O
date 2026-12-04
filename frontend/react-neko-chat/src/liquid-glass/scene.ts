@@ -135,18 +135,33 @@ export function parseGradient(value: string): { angle: number; stops: Array<{ co
   if (!Number.isFinite(angle)) return null;
   if (angleMatch) parts.shift();
   if (parts.length < 2 || parts.length > 8) return null;
-  const stops = parts.map((part, index) => {
+  const parsed = parts.map(part => {
     const positionMatch = /^(.*?)\s+([\d.]+)%$/.exec(part);
-    const color = positionMatch ? positionMatch[1] : part;
-    // The backend permits omitted stop positions. Distribute them evenly so
-    // valid packages do not silently fall back to the built-in palette.
-    const position = positionMatch ? Number(positionMatch[2]) : index * 100 / (parts.length - 1);
     return {
-      color,
-      position: Number.isFinite(position) ? position / 100 : Number.NaN,
+      color: positionMatch ? positionMatch[1] : part,
+      position: positionMatch ? Number(positionMatch[2]) / 100 : null,
     };
   });
-  if (stops.some(stop => Number.isNaN(stop.position))) return null;
+  if (parsed.some(stop => stop.position !== null && !Number.isFinite(stop.position))) return null;
+  if (parsed[0].position === null) parsed[0].position = 0;
+  if (parsed[parsed.length - 1].position === null) parsed[parsed.length - 1].position = 1;
+  // CSS fixes the first/last omitted stops at 0%/100%, then distributes each
+  // consecutive run of omitted positions between its nearest fixed stops.
+  for (let start = 1; start < parsed.length;) {
+    if (parsed[start].position !== null) {
+      start++;
+      continue;
+    }
+    let end = start;
+    while (end < parsed.length && parsed[end].position === null) end++;
+    const from = parsed[start - 1].position as number;
+    const to = parsed[end].position as number;
+    for (let index = start; index < end; index++) {
+      parsed[index].position = from + (to - from) * (index - start + 1) / (end - start + 1);
+    }
+    start = end + 1;
+  }
+  const stops = parsed.map(stop => ({ color: stop.color, position: stop.position as number }));
   return { angle, stops };
 }
 

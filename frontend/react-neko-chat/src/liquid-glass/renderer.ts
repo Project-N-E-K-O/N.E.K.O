@@ -38,6 +38,7 @@ export interface GlassSettings {
 type RGB = [number, number, number];
 
 const DEFAULT_TINT: RGB = [0.97, 0.985, 1];
+const DEFAULT_DARK_TINT: RGB = [0.16, 0.24, 0.34];
 const DEFAULT_HIGHLIGHT: RGB = [1, 1, 1];
 const DEFAULT_EMISSION: RGB = [0.32, 0.73, 0.51];
 
@@ -240,7 +241,7 @@ void main(){
   // Very slight saturation lift, matching the Lens material shader.
   float luma = dot(c,vec3(.2126,.7152,.0722));
   c = mix(vec3(luma),c,1.035);
-  vec3 tint = mix(uTintColor,vec3(.16,.24,.34),uDark);
+  vec3 tint = uTintColor;
   c = mix(c,tint,clamp(uTint+uBlur*.12+uCompare*.11+uDark*.10,0.,.95));
   c = mix(c,uAccent.rgb,uAccent.a);
   if(fieldGlass){
@@ -473,6 +474,7 @@ export class GlassRenderer {
   frame = 0;
   dirty = true;
   rectDirty = true;
+  fullGeometryDirty = true;
   geometry: Geometry[] = [];
   visible = true;
   destroyed = false;
@@ -533,8 +535,7 @@ export class GlassRenderer {
       this.geometryAnimationUntil,
       performance.now() + Math.min(duration + 50, 2000),
     );
-    this.rectDirty = true;
-    this.invalidate(0, false);
+    this.invalidate(0, true);
   };
   private styleSignatures = new WeakMap<Element, string>();
   /** Jelly-only transform updates refresh those elements instead of rescanning
@@ -601,6 +602,20 @@ export class GlassRenderer {
             if (target instanceof Element) {
               const bubble = target.matches('.message-bubble') ? target : target.querySelector('.message-bubble');
               if (bubble) this.completions.set(bubble, now);
+            }
+          }
+          if (record.attributeName === 'data-message-status') {
+            const target = record.target;
+            const streaming = target instanceof Element && (
+              (target as HTMLElement).dataset?.messageStatus === 'streaming'
+              || target.closest('[data-message-status="streaming"]') !== null
+            );
+            if (streaming && target instanceof Element) {
+              const bubble = target.matches('.message-bubble') ? target : target.querySelector('.message-bubble');
+              if (bubble) {
+                this.completions.delete(bubble);
+                this.pulses.delete(bubble);
+              }
             }
           }
           continue;
@@ -689,7 +704,12 @@ export class GlassRenderer {
         // A visibility flip can request re-entry while the intentional
         // loseContext event is still queued. The lost handler completes that
         // request instead of leaving the canvas stranded offscreen.
-        this.resumeGPU();
+        // Do not call back into resumeGPU while the browser is dispatching the
+        // loss: isContextLost() may already be true before restoration is
+        // allowed, which used to strand the context in a lost/fallback state.
+        queueMicrotask(() => {
+          if (!this.destroyed && this.resumePending) this.resumeGPU();
+        });
       } else if (!this.suspended) {
         options.onState?.('lost');
         if (this.gpuLease?.active && this.lossTimes.length < 3) this.resumeGPU();
@@ -914,6 +934,7 @@ export class GlassRenderer {
     this.dirty = true;
     if (geometry) {
       this.rectDirty = true;
+      this.fullGeometryDirty = true;
       this.rectTargets.clear();
     }
     this.animatingUntil = Math.max(this.animatingUntil, performance.now() + duration);
@@ -923,7 +944,7 @@ export class GlassRenderer {
   private readGeometry(): void {
     const stage = this.stage.getBoundingClientRect();
     const s = this.dpr;
-    const targeted = this.rectTargets.size > 0;
+    const targeted = !this.fullGeometryDirty && this.rectTargets.size > 0;
     const retained = targeted ? this.geometry.filter(item => !this.rectTargets.has(item.el)) : [];
     const candidates = targeted
       ? [...this.rectTargets]
@@ -1032,9 +1053,19 @@ export class GlassRenderer {
           clip: clipFor(el),
         };
       });
-    this.geometry = [...retained, ...updated]
-      .sort((a, b) => depth(a.el) - depth(b.el) || (rank[a.kind] ?? 0) - (rank[b.kind] ?? 0));
+    const merged = [...retained, ...updated];
+    if (targeted) {
+      // A jelly update changes geometry, not stacking order. Keep the existing
+      // order so two lenses with the same depth/kind cannot swap places.
+      const order = new Map(this.geometry.map((item, index) => [item.el, index]));
+      merged.sort((a, b) => (order.get(a.el) ?? Number.MAX_SAFE_INTEGER)
+        - (order.get(b.el) ?? Number.MAX_SAFE_INTEGER));
+    } else {
+      merged.sort((a, b) => depth(a.el) - depth(b.el) || (rank[a.kind] ?? 0) - (rank[b.kind] ?? 0));
+    }
+    this.geometry = merged;
     this.rectDirty = false;
+    this.fullGeometryDirty = false;
   }
 
   private use(p: ProgramBundle, quad: number[] = [0, 0, this.width, this.height]): void {
@@ -1120,7 +1151,8 @@ export class GlassRenderer {
         gl.uniform1f(u.uRefraction, this.settings.refraction);
         gl.uniform1f(u.uBlur, this.settings.blur);
         gl.uniform1f(u.uDispersion, this.settings.dispersion);
-        gl.uniform3fv(u.uTintColor, this.settings.tint ?? DEFAULT_TINT);
+        const dark = (this.settings.dark || this.settings.scene === 'ocean') && g.kind !== 'thumb';
+        gl.uniform3fv(u.uTintColor, this.settings.tint ?? (dark ? DEFAULT_DARK_TINT : DEFAULT_TINT));
         gl.uniform3fv(u.uHighlightColor, this.settings.highlight ?? DEFAULT_HIGHLIGHT);
         const tint: Record<string, number> = {
           panel: 0.14, dock: 0.095, small: 0.12, selected: 0.19, free: 0.012, menu: 0.60,
@@ -1128,7 +1160,7 @@ export class GlassRenderer {
         gl.uniform1f(u.uTint, tint[g.kind] ?? 0.13);
         gl.uniform1f(
           u.uDark,
-          (this.settings.dark || this.settings.scene === 'ocean') && g.kind !== 'thumb' ? 1 : 0,
+          dark ? 1 : 0,
         );
         gl.uniform4f(u.uAccent, 0.25, 0.51, 0.87, g.selected * 0.17);
         gl.uniform1f(u.uOpacity, g.opacity);
@@ -1161,6 +1193,11 @@ export class GlassRenderer {
           optic = [slosh, 0.3 + 0.18 * Math.sin(this.waveTime * 1.35 + 0.6), 0, 0];
           this.opticsActive = true;
           this.wasStreaming.add(el);
+          // A reopened stream starts a new fill cycle. Otherwise a completion
+          // left over from the previous run immediately overrides the live
+          // liquid level until its 900 ms flash expires.
+          this.completions.delete(el);
+          this.pulses.delete(el);
         } else if (this.wasStreaming.has(el)) {
           // Fallback completion path: the status flipped without a mutation
           // record (element rebuilt, observer raced) — still fill and flash.

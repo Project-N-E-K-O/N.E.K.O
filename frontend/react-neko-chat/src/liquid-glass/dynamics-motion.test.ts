@@ -856,7 +856,7 @@ describe('GlassRenderer regression gates', () => {
     expect(b * original.c + d * original.d).toBeCloseTo(1, 10);
   });
 
-  it('completes an immediate suspend→resume while loseContext is still queued', () => {
+  it('completes an immediate suspend→resume while loseContext is still queued', async () => {
     const h = createHarness();
     glassChild(h.stage);
     const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
@@ -871,6 +871,8 @@ describe('GlassRenderer regression gates', () => {
     expect(h.mock.restoreContext).not.toHaveBeenCalled();
 
     h.mock.dispatchContextLost(h.canvas);
+    expect(h.mock.restoreContext).not.toHaveBeenCalled();
+    await Promise.resolve();
     expect(h.mock.restoreContext).toHaveBeenCalledTimes(1);
     h.mock.dispatchContextRestored(h.canvas);
     h.driver.steps(1);
@@ -952,6 +954,57 @@ describe('GlassRenderer regression gates', () => {
     expect(series(h, 'lens', 'uEmission')[0]).toEqual([0.2, 0.3, 0.4]);
   });
 
+  it('uses the Lens dark tint when the theme does not provide an explicit tint', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, {
+      artwork: () => {},
+      settings: { dark: true, scene: 'theme' },
+    });
+    renderer.startGPU();
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uTintColor')[0]).toEqual([0.16, 0.24, 0.34]);
+  });
+
+  it('keeps same-depth lens order when only one jelly lens is refreshed', async () => {
+    const h = createHarness();
+    const first = glassChild(h.stage);
+    const second = glassChild(h.stage);
+    mockRect(second, 420, 80, 200, 60);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+    expect(series(h, 'lens', 'uBox').map(args => args[0])).toEqual([100, 420]);
+
+    first.dataset.nekoJelly = 'press';
+    first.style.setProperty('--jelly-matrix', 'matrix(1.02,0,0,0.98,0,0)');
+    await flushMutations();
+    const mark = h.mock.events.lens.length;
+    h.driver.steps(1);
+    const boxes = h.mock.events.lens.slice(mark).filter(event => event.name === 'uBox').map(event => event.args[0]);
+    expect(boxes).toEqual([100, 420]);
+  });
+
+  it('does not let a pending jelly target downgrade a full geometry refresh', async () => {
+    const h = createHarness();
+    const moving = glassChild(h.stage);
+    const stationary = glassChild(h.stage);
+    mockRect(stationary, 420, 80, 200, 60);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+
+    mockRect(stationary, 440, 90, 200, 60);
+    renderer.invalidate();
+    moving.dataset.nekoJelly = 'press';
+    moving.style.setProperty('--jelly-matrix', 'matrix(1.02,0,0,0.98,0,0)');
+    await flushMutations();
+    const mark = h.mock.events.lens.length;
+    h.driver.steps(1);
+    const boxes = h.mock.events.lens.slice(mark).filter(event => event.name === 'uBox').map(event => event.args[0]);
+    expect(boxes).toEqual([100, 440]);
+  });
+
   it('resolves percentage border radii against both box dimensions', () => {
     const h = createHarness();
     const el = glassChild(h.stage); // 200×60
@@ -980,6 +1033,26 @@ describe('GlassRenderer regression gates', () => {
     const fills = h.mock.events.lens.slice(mark).filter(e => e.name === 'uOptic').map(e => e.args[0]);
     expect(fills.length).toBeGreaterThan(0);
     expect(fills.every(v => Math.abs(v - 0.42) < 1e-9)).toBe(true);
+  });
+
+  it('clears a stale completion when the same bubble starts streaming again', async () => {
+    const h = createHarness();
+    const bubble = glassChild(h.stage);
+    bubble.className = 'message-bubble';
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    renderer.setScene('theme');
+    bubble.dataset.messageStatus = 'streaming';
+    await flushMutations();
+    h.driver.steps(1);
+    bubble.dataset.messageStatus = 'sent';
+    await flushMutations();
+    const completions = Reflect.get(renderer, 'completions') as WeakMap<Element, number>;
+    expect(completions.has(bubble)).toBe(true);
+
+    bubble.dataset.messageStatus = 'streaming';
+    await flushMutations();
+    expect(completions.has(bubble)).toBe(false);
   });
 
   it('reduced-motion skips fresh-bubble pulses and completion transients', async () => {
