@@ -185,8 +185,8 @@ Plugins with a `uv.lock`:
 - `neko-plugin sync` installs exactly what the lock pins, with the same uv arguments N.E.K.O uses on users' machines: hashes required, wheels only, no resolution (`--no-deps`), the plugin's own uv configuration ignored, for the target Python (`--python`). It installs into a staging directory and swaps it in, so `vendor/` ends up holding only what the lock pins, and stays as it was when the install fails. A lock out of date with `pyproject.toml` is refused (`uv lock --check`). The index is `UV_DEFAULT_INDEX` / `UV_INDEX_URL` from the environment (pip's `PIP_INDEX_URL` is not read), else PyPI. uv is required.
 - `neko-plugin build` packs `pyproject.toml` and `uv.lock` (whatever the build rules say) and leaves `vendor/` out, unless `--include-vendor` is given; a package with `vendor/` is used as it is.
 - `build` refuses to pack the lock when it is out of date with `pyproject.toml` (`uv lock --check`), when a package has no wheel (only a source archive), comes from git, a local path or a URL, or from an index other than PyPI or one of its mirrors (Tsinghua, Aliyun, USTC, Tencent).
-- It also refuses when `requires-python` (the project's or the lock's) excludes N.E.K.O's Python version, and only warns when a package has no wheel for that version on Windows, macOS or Linux for each x64 and ARM64 machine of those where the lock needs it.
-- A plugin whose lock has nothing for users' machines to install (no dependencies beyond what N.E.K.O provides) is packed as before: no uv needed, nothing checked.
+- It also refuses when `requires-python` (the project's or the lock's) excludes N.E.K.O's Python version, and only warns when a package has no wheel for that version on Windows, macOS or Linux for each x64 and ARM64 machine of those where the lock needs it (on Linux a `manylinux` wheel: N.E.K.O's release builds run on glibc, so a `musllinux` one does not count).
+- A plugin whose lock has nothing for users' machines to install (no dependencies beyond what N.E.K.O provides) is packed and synced as before: no uv needed, nothing checked, and `sync` treats it like a plugin without a lock.
 
 Must not include:
 

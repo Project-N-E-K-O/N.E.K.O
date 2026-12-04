@@ -63,9 +63,33 @@ def test_a_current_lock_of_pypi_wheels_passes(tmp_path):
                   "native-1.0-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"),
         _registry("stable", "stable-1.0-cp39-abi3-win_amd64.whl", "stable-1.0-cp39-abi3-win_arm64.whl",
                   "stable-1.0-cp39-abi3-macosx_10_9_universal2.whl",
-                  "stable-1.0-cp39-abi3-musllinux_1_2_x86_64.whl", "stable-1.0-cp39-abi3-musllinux_1_2_aarch64.whl"),
+                  "stable-1.0-cp39-abi3-manylinux_2_28_x86_64.whl", "stable-1.0-cp39-abi3-manylinux_2_28_aarch64.whl"),
     ))
     assert report.errors == [] and report.warnings == []
+
+
+def test_musllinux_wheels_do_not_serve_linux(tmp_path):
+    # N.E.K.O runs on glibc, where a musllinux wheel does not install.
+    report = _check(tmp_path, _lock(_registry(
+        "musl", "musl-1.0-cp311-cp311-win_amd64.whl", "musl-1.0-cp311-cp311-win_arm64.whl",
+        "musl-1.0-cp311-cp311-macosx_10_9_universal2.whl",
+        "musl-1.0-cp311-cp311-musllinux_1_2_x86_64.whl", "musl-1.0-cp311-cp311-musllinux_1_2_aarch64.whl")))
+    assert report.errors == []
+    assert report.warnings == ["musl 1.0 has no wheel for Python 3.11 on Linux x86_64, Linux aarch64: "
+                               "the plugin's dependencies will not install there."]
+
+
+def test_the_lock_is_checked_in_the_given_environment_without_its_index(tmp_path, monkeypatch):
+    monkeypatch.setenv("UV_FROZEN", "1")
+    seen: list[dict] = []
+
+    def run(command, **kwargs):
+        seen.append(kwargs["env"])
+        return subprocess.CompletedProcess(command, 0, "", None)
+
+    tools_env = {"PATH": "/tools", "UV_DEFAULT_INDEX": "https://dev-mirror.example/simple"}
+    _check(tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl")), run=run, env=tools_env)
+    assert seen == [{"PATH": "/tools"}]
 
 
 def test_the_lock_is_checked_offline_with_uv_against_pyproject(tmp_path, monkeypatch):
@@ -210,6 +234,7 @@ def test_dependencies_reached_through_extras_are_checked(tmp_path):
 
 
 def test_a_lock_that_excludes_the_hosts_python_blocks_with_that_reason(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
     commands: list[list[str]] = []
     report = _check(
         tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl"), requires_python=">=3.12"),
@@ -217,9 +242,30 @@ def test_a_lock_that_excludes_the_hosts_python_blocks_with_that_reason(tmp_path)
     )
     assert len(report.errors) == 1
     assert "requires Python >=3.12" in report.errors[0] and "3.11.9" in report.errors[0]
-    # Not "out of date": uv lock --check would only fail on the interpreter.
-    assert "out of date" not in report.errors[0]
+    # The lock's own, pyproject.toml has none: redo the lock.
+    assert "requires-python in uv.lock" in report.errors[0] and "run `uv lock`" in report.errors[0]
+    assert "Widen" not in report.errors[0]
+    # pyproject.toml has none, so locking again gives the same range: add one.
+    assert "Add a requires-python to pyproject.toml that includes Python 3.11" in report.errors[0]
     assert commands == []
+
+
+@pytest.mark.parametrize(("project", "fix"), [
+    ('requires-python = ">=3.10"', "is out of date: run `uv lock`"),
+    # Written but wrong: point at it, adding another would duplicate the key.
+    ('requires-python = ">=three"', "requires-python in pyproject.toml is not a valid version specifier"),
+    ("requires-python = 310", "requires-python in pyproject.toml is not a valid version specifier"),
+    (None, "Fix pyproject.toml so it can be read"),
+])
+def test_a_lock_narrower_than_its_project_says_what_to_fix(tmp_path, project, fix):
+    if project is not None:
+        (tmp_path / "pyproject.toml").write_text(
+            f'[project]\nname = "demo"\nversion = "0.1.0"\n{project}\n', encoding="utf-8",
+        )
+    report = _check(tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl"), requires_python=">=3.12"))
+    (error,) = report.errors
+    assert "requires-python in uv.lock" in error and fix in error
+    assert "Add a requires-python" not in error
 
 
 def test_a_project_excluding_the_hosts_python_blocks_before_its_lock_is_redone(tmp_path):
@@ -231,6 +277,9 @@ def test_a_project_excluding_the_hosts_python_blocks_before_its_lock_is_redone(t
     commands: list[list[str]] = []
     report = _check(tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl")), run=_passing_uv(commands))
     assert len(report.errors) == 1 and "requires Python >=3.14" in report.errors[0]
+    assert "requires-python in pyproject.toml" in report.errors[0] and "Widen" in report.errors[0]
+    # Not "out of date": uv lock --check would only fail on the interpreter.
+    assert "out of date" not in report.errors[0]
     assert commands == []
 
 
@@ -301,8 +350,9 @@ def lock_check(monkeypatch):
     """The builder's lock check with uv standing in: passing unless told otherwise."""
     state = {"run": _passing_uv(), "calls": []}
 
-    def check(plugin_dir, *, uv, python):
+    def check(plugin_dir, *, uv, python, env=None):
         state["calls"].append((plugin_dir, uv, python))
+        state["env"] = env
         return checks.check_lock_for_pack(plugin_dir, uv=uv or "uv", python=python, run=state["run"])
 
     monkeypatch.setattr(build_module, "check_lock_for_pack", check)
@@ -326,6 +376,12 @@ def test_a_locked_plugin_is_packed_with_its_lock_and_without_vendor(tmp_path, lo
     assert "vendor_present = false" in manifest
     assert result.warnings == []
     assert len(lock_check["calls"]) == 1
+
+
+def test_the_builder_checks_the_lock_in_the_callers_environment(tmp_path, lock_check):
+    builder = build_module.PluginBuilder(lock_env={"PATH": "/tools"})
+    builder.build_plugin(_plugin(tmp_path), tmp_path / "demo.neko-plugin")
+    assert lock_check["env"] == {"PATH": "/tools"}
 
 
 def test_include_vendor_packs_vendor_too_with_the_vendor_rules(tmp_path, lock_check):

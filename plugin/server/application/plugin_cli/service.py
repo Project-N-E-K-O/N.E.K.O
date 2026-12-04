@@ -207,7 +207,7 @@ def _replacement_error_details(
     return details
 
 
-def _lock_check_tools(plugin_dirs: list[Path], cancelled: threading.Event) -> dict[str, str]:
+def _lock_check_tools(plugin_dirs: list[Path], cancelled: threading.Event) -> dict[str, object]:
     """uv and the plugin Python for checking uv.lock files, when a plugin to pack needs them.
 
     From the shared tool layer, as dependency installs get them (a packaged
@@ -232,7 +232,8 @@ def _lock_check_tools(plugin_dirs: list[Path], cancelled: threading.Event) -> di
         if not read_tool_runtime_status().packaged:
             return {}
         return {"lock_tools_error": f"the plugin tools (uv and Python) could not be prepared ({exc.code}); retry"}
-    return {"uv_executable": runtime.uv, "python": runtime.python}
+    # With the layer's environment, as every other child of it runs.
+    return {"uv_executable": runtime.uv, "python": runtime.python, "lock_env": runtime.env}
 
 
 def _log_build_warnings(result) -> None:

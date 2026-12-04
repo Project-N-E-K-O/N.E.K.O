@@ -211,36 +211,31 @@ def test_a_lock_excluding_the_target_python_is_refused_with_that_reason(uv, plug
     (plugin_dir / "uv.lock").write_text(_LOCK.replace(">=3.10", ">=3.14"), encoding="utf-8")
     assert _sync(plugin_dir) == 1
     err = capsys.readouterr().err
-    assert "requires Python >=3.14" in err and "out of date" not in err
+    assert "requires Python >=3.14 (requires-python in uv.lock)" in err and "run `uv lock`" in err
     assert uv.commands == []
 
 
-@pytest.mark.parametrize("clear_empty_vendor", [True, False])
-def test_an_emptied_declaration_still_checks_the_lock(uv, plugin_dir, clear_empty_vendor):
-    # dependencies emptied but uv.lock not updated: refused, vendor/ kept.
+@pytest.mark.parametrize("external", ['[]', '["n-e-k-o"]'])
+def test_a_lock_with_nothing_to_install_syncs_as_without_one(uv, plugin_dir, monkeypatch, capsys, external):
+    # As pack decides: the host installs nothing from such a lock, so no uv,
+    # no lock check, and a hand-made vendor/ is kept.
     (plugin_dir / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n', encoding="utf-8",
+        f'[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = {external}\n', encoding="utf-8",
     )
     uv.stale = True
-    assert _sync(plugin_dir, clear_empty_vendor=clear_empty_vendor) == 1
-    assert [command[1] for command in uv.commands] == ["lock"]
+    monkeypatch.setattr(vendor_sync, "_find_uv", lambda: None)
+    assert sync_vendor(plugin_dir, python="/host/python", use_lock=True, clean=False) == 0
+    assert uv.commands == []
     assert (plugin_dir / "vendor" / "dropped_pkg").is_dir()
+    # What is left there would be packed: say so, and how to empty it.
+    assert "[WARN] demo: vendor/ still holds files and will be packed" in capsys.readouterr().err
 
+    # Not for a plugin synced from requirements.txt, which never used the lock.
+    (plugin_dir / "requirements.txt").write_text("", encoding="utf-8")
+    assert sync_vendor(plugin_dir, python="/host/python", use_lock=True, clean=False) == 0
+    assert "--clean" not in capsys.readouterr().err
+    (plugin_dir / "requirements.txt").unlink()
 
-def test_a_current_lock_pinning_nothing_empties_vendor(uv, plugin_dir, monkeypatch):
-    (plugin_dir / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n', encoding="utf-8",
-    )
-    real = uv.__call__
-
-    def export_nothing(command, **kwargs):
-        if command[1] == "export":
-            uv.commands.append(command)
-            Path(command[command.index("--output-file") + 1]).write_text("", encoding="utf-8")
-            return subprocess.CompletedProcess(command, 0, "", None)
-        return real(command, **kwargs)
-
-    monkeypatch.setattr(vendor_sync.subprocess, "run", export_nothing)
-    assert _sync(plugin_dir) == 0
-    assert [command[1] for command in uv.commands] == ["lock", "export"]
-    assert list((plugin_dir / "vendor").iterdir()) == []
+    (plugin_dir / "vendor" / "dropped_pkg" / "__init__.py").unlink()
+    assert sync_vendor(plugin_dir, python="/host/python", use_lock=True, clean=False) == 0
+    assert "--clean" not in capsys.readouterr().err

@@ -30,8 +30,8 @@ from ..git_env import git_env
 from .fs_links import is_link
 from .uv_lock_install import (
     DEFAULT_PYPI_INDEX_URL,
-    LOCK_FILE_NAME,
     has_lock,
+    LOCK_FILE_NAME,
     lock_install_env,
     read_lock,
     unpinned_lock_sources,
@@ -42,7 +42,12 @@ from .uv_lock_install import (
 )
 from plugin.core.python_dependencies import load_pyproject_toml
 
-from .lock_pack_checks import interpreter_version, python_excluded, uv_lock_check_command
+from .lock_pack_checks import (
+    interpreter_version,
+    lock_installs_dependencies,
+    python_excluded,
+    uv_lock_check_command,
+)
 
 try:
     import tomllib
@@ -194,9 +199,15 @@ def sync_vendor(
                 emit("[FAIL] pyproject.toml changed; refresh before synchronizing dependencies", file=sys.stderr)
                 return 1
             args = replace(args, expected_revision=initial_revision)
-            declared_deps = _dependencies_from_project(tomllib.loads(raw.decode("utf-8"))) if raw is not None else None
+            project_toml = tomllib.loads(raw.decode("utf-8")) if raw is not None else None
+            declared_deps = _dependencies_from_project(project_toml) if project_toml is not None else None
             external_deps = _filter_external(declared_deps or [])
-            if use_lock and has_lock(plugin_dir) and not (plugin_dir / "requirements.txt").exists():
+            # Only a lock the host installs from (one pinning dependencies it
+            # does not provide), as `neko-plugin pack` decides.
+            lock_mode_possible = (
+                use_lock and has_lock(plugin_dir) and not (plugin_dir / "requirements.txt").exists()
+            )
+            if lock_mode_possible and lock_installs_dependencies(plugin_dir, project_toml or {}):
                 # What the lock pins replaces vendor/ entirely: never on top of it.
                 args = replace(args, clean=True, lock_project=plugin_dir, index_url=index_url)
                 emit(f"  {plugin_dir.name}: installing from {LOCK_FILE_NAME}")
@@ -236,16 +247,21 @@ def sync_vendor(
             if not external_deps and (
                 not args.clean or not args.clear_empty_vendor or declared_deps is None
             ):
-                if args.lock_project is not None and _verify_lock(plugin_dir, args) is None:
-                    # Nothing to install, but a lock that is stale or that the
-                    # host would refuse is still reported, not passed over.
-                    return 1
                 # Missing declarations do not authorize replacing a manually
                 # maintained vendor/; an explicitly empty list does, but only
                 # for a sync the user asked to clean (not publish's default).
                 # Leftovers of finished swaps would otherwise never go away.
                 _remove_retained_backups(plugin_dir)
                 emit(f"[OK] {plugin_dir.name}: no external dependencies to sync")
+                if lock_mode_possible and declared_deps is not None and _has_files(vendor_dir):
+                    # Maybe what an earlier sync installed from the lock, maybe
+                    # kept by hand: either way it is packed with the plugin.
+                    emit(
+                        f"[WARN] {plugin_dir.name}: vendor/ still holds files and will be packed with the "
+                        "plugin; if they are left over from an earlier lock install, run "
+                        "`neko-plugin sync --clean`.",
+                        file=sys.stderr,
+                    )
                 return 0
 
             if is_link(vendor_dir) and not vendor_dir.is_dir():
@@ -853,6 +869,13 @@ def _dependencies_from_project(data: dict) -> list[str] | None:
     for requirement in deps:
         Requirement(requirement)
     return [requirement.strip() for requirement in deps]
+
+
+def _has_files(directory: Path) -> bool:
+    try:
+        return directory.is_dir() and any(path.is_file() for path in directory.rglob("*"))
+    except OSError:
+        return False
 
 
 def _filter_external(deps: list[str]) -> list[str]:

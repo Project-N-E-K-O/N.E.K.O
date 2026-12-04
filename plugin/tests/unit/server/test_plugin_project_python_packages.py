@@ -572,19 +572,22 @@ def test_a_canceled_preparation_changes_no_installer_shown(record, monkeypatch, 
     assert packages.read_packages(record.project_id)["environment"]["installer"] == "uv"
 
 
-def test_a_failed_download_without_pip_shows_no_installer(record, monkeypatch):
+def test_a_failed_download_without_pip_stays_retryable(record, monkeypatch):
     # Straight from a fresh start: no earlier pip fallback set anything.
     monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: tool_runtime.RuntimeStatus(
         "source", False, "0.13.6", python=sys.executable, uv=None))
     monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: None)
     monkeypatch.setattr(packages, "prepare_tool_runtime", _failing_prepare("download_failed"))
-    assert packages.read_packages(record.project_id)["environment"]["installer"] == "uv"
     task = packages._Task("offline", record.project_id, "sync", record.source_dir, "package_demo", {})
     with pytest.raises(tool_runtime.ToolRuntimeError):
         packages._installer_options(task)
+    # The next sync downloads uv again: once back online it succeeds.
     environment = packages.read_packages(record.project_id)["environment"]
-    assert environment["installer"] is None and environment["reason"] == "installer_missing"
-    assert environment["can_sync"] is False
+    assert environment["installer"] == "uv" and environment["can_sync"] is True
+    assert environment["reason"] is None
+    monkeypatch.setattr(packages, "prepare_tool_runtime", lambda **_kwargs: tool_runtime.ToolRuntime(
+        sys.executable, "/cache/uv", {}, None, False))
+    assert packages._installer_options(task)["uv_executable"] == "/cache/uv"
 
 
 def test_the_installer_shown_follows_the_offline_pip_fallback(record, monkeypatch):
@@ -596,11 +599,10 @@ def test_the_installer_shown_follows_the_offline_pip_fallback(record, monkeypatc
     assert packages._installer_options(task)["uv_executable"] is None
     assert packages.read_packages(record.project_id)["environment"]["installer"] == "pip"
 
-    # Without pip either, a sync can only fail: say so.
+    # Without pip either, a sync can only try the download again.
     monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: None)
     environment = packages.read_packages(record.project_id)["environment"]
-    assert environment["installer"] is None and environment["reason"] == "installer_missing"
-    assert environment["can_sync"] is False
+    assert environment["installer"] == "uv" and environment["can_sync"] is True
     monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: object() if name == "pip" else None)
 
     # A uv on PATH too old for the layer is what the fallback installs with.
