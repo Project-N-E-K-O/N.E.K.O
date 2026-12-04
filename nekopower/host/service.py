@@ -368,6 +368,7 @@ class NekoPowerHost:
             memory_bridge=self.memory_bridge,
             governance=self.governance,
             enabled=enabled,
+            ui_notice_fallback=self._deliver_consolidation_ui_notice,
         )
         # Reviews of finished commissions and the tidying of the space, in
         # the background; started by a commission ending, never at startup.
@@ -615,8 +616,34 @@ class NekoPowerHost:
                     break
                 except Exception:  # noqa: BLE001 - periodic cleanup must never kill host loop
                     logger.warning("periodic shared-artifacts reap failed", exc_info=True)
+                if self._shut_down:
+                    break
+                try:
+                    await self.channel_consolidator.run_due_channels()
+                except asyncio.CancelledError:
+                    break
+                except Exception:  # noqa: BLE001 - periodic consolidation must never kill host loop
+                    logger.warning("periodic channel consolidation failed", exc_info=True)
 
         self._governance_reap_task: asyncio.Task[None] | None = asyncio.ensure_future(_reap_loop())
+
+    async def _deliver_consolidation_ui_notice(
+        self, lanlan_name: str, body: str, source_label: str
+    ) -> None:
+        """Deliver a consolidation ``for_owner`` item as a silent HUD notice when NekoPower is OFF."""
+        text = f"[{source_label}] {body}" if source_label else body
+        await self.ledger.outbox_add(
+            None,
+            "notice",
+            {
+                "lanlan_name": lanlan_name,
+                "text": text,
+                "delivery_mode": "silent",
+                "visibility": ["hud"],
+                "reason": "channel_consolidation_for_owner",
+            },
+        )
+        self.outbox.kick()
 
     async def _stop_governance_reaper(self) -> None:
         """Stop the periodic governance/shared-artifacts reaper task with a bounded wait before closing the ledger."""

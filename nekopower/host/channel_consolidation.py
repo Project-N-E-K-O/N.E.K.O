@@ -43,7 +43,6 @@ import hashlib
 import json
 import logging
 import sqlite3
-import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -110,7 +109,12 @@ def _parse_consolidation_json(raw: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-async def default_consolidation_llm(system_prompt: str, user_prompt: str) -> str:
+async def default_consolidation_llm(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    max_input_tokens: int | None = None,
+) -> str:
     """Call the configured ``memory`` tier LLM without touching task-agent free daily quota."""
     from utils.config_manager import get_config_manager
     from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
@@ -123,10 +127,12 @@ async def default_consolidation_llm(system_prompt: str, user_prompt: str) -> str
 
     timeout_s = float(settings.MESSENGER_CONSOLIDATION_TIMEOUT_SECONDS)
     output_cap = int(settings.MESSENGER_CONSOLIDATION_OUTPUT_MAX_TOKENS)
+    default_cap = int(settings.MESSENGER_CONSOLIDATION_INPUT_MAX_TOKENS) + 512
+    input_cap = max(256, int(max_input_tokens)) if max_input_tokens is not None else default_cap
     bounded_user = await asyncio.to_thread(
         truncate_to_tokens,
         str(user_prompt or ""),
-        int(settings.MESSENGER_CONSOLIDATION_INPUT_MAX_TOKENS) + 512,
+        input_cap,
     )
     llm = None
     try:
@@ -205,8 +211,8 @@ class ChannelConsolidator:
         except Exception:  # noqa: BLE001 - fallback to static default
             return float(default)
 
-    async def _list_candidate_channels(self) -> list[dict[str, Any]]:
-        """Return distinct channels in ``channel_messages`` that have unconsolidated rows."""
+    async def _list_candidate_channels(self, *, offset: int = 0, limit: int = 64) -> list[dict[str, Any]]:
+        """Return distinct channels in ``channel_messages`` that have unconsolidated rows, ordered by due anchor."""
 
         def work(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             rows = conn.execute(
@@ -221,16 +227,24 @@ class ChannelConsolidator:
                     MAX(m.chat_type) AS chat_type,
                     MAX(m.lanlan_name) AS lanlan_name,
                     COALESCE(c.last_message_id, 0) AS cursor_msg_id,
-                    COALESCE(c.last_consolidated_at, 0.0) AS last_consolidated_at
+                    COALESCE(c.last_consolidated_at, 0.0) AS last_consolidated_at,
+                    COALESCE(c.last_attempt_at, 0.0) AS last_attempt_at,
+                    COALESCE(c.consecutive_failures, 0) AS consecutive_failures
                 FROM channel_messages m
                 LEFT JOIN channel_consolidation_cursors c
                     ON c.channel_slug = m.channel_slug
                 WHERE m.id > COALESCE(c.last_message_id, 0)
+                  AND m.direction IN ('in', 'out')
                 GROUP BY m.channel_slug
-                ORDER BY COALESCE(c.last_consolidated_at, 0.0) ASC, MIN(m.created_at) ASC
-                LIMIT ?
+                ORDER BY
+                    CASE
+                        WHEN COALESCE(c.last_consolidated_at, 0.0) > 0.0 THEN c.last_consolidated_at
+                        ELSE MIN(m.created_at)
+                    END ASC,
+                    m.channel_slug ASC
+                LIMIT ? OFFSET ?
                 """,
-                (_MAX_CHANNELS_PER_TICK * 2,),
+                (max(1, int(limit)), max(0, int(offset))),
             ).fetchall()
             out: list[dict[str, Any]] = []
             for r in rows:
@@ -246,6 +260,8 @@ class ChannelConsolidator:
                         "lanlan_name": str(r["lanlan_name"] or ""),
                         "cursor_msg_id": int(r["cursor_msg_id"]),
                         "last_consolidated_at": float(r["last_consolidated_at"]),
+                        "last_attempt_at": float(r["last_attempt_at"]),
+                        "consecutive_failures": int(r["consecutive_failures"]),
                     }
                 )
             return out
@@ -253,7 +269,13 @@ class ChannelConsolidator:
         return await self._ledger.run(work)
 
     async def _is_channel_due(self, info: dict[str, Any], now: float) -> bool:
-        """Apply per-channel 8h interval + 10m quiet tail / 1h max wait (no night quiet window)."""
+        """Apply per-channel 8h interval + 10m quiet tail / 1h max wait + failure backoff."""
+        failures = int(info.get("consecutive_failures") or 0)
+        last_attempt = float(info.get("last_attempt_at") or 0.0)
+        if failures > 0 and last_attempt > 0.0:
+            backoff_s = min(3_600.0, 300.0 * (2 ** min(failures - 1, 4)))
+            if now < last_attempt + backoff_s:
+                return False
         slug = info["channel_slug"]
         interval = await self._effective_limit(
             "channel_consolidation_interval_seconds",
@@ -279,25 +301,38 @@ class ChannelConsolidator:
     async def run_due_channels(self, *, force: bool = False) -> dict[str, Any]:
         """Consolidate all due external channels (up to ``_MAX_CHANNELS_PER_TICK`` per pass)."""
         now = float(self._clock())
-        candidates = await self._list_candidate_channels()
         processed = 0
         skipped = 0
         failed = 0
         details: list[dict[str, Any]] = []
-        for info in candidates:
-            if processed >= _MAX_CHANNELS_PER_TICK:
+        seen_slugs: set[str] = set()
+        page_size = 64
+        offset = 0
+        while processed < _MAX_CHANNELS_PER_TICK:
+            candidates = await self._list_candidate_channels(offset=offset, limit=page_size)
+            if not candidates:
                 break
-            if not force and not await self._is_channel_due(info, now):
-                skipped += 1
-                continue
-            outcome = await self.consolidate_channel(info["channel_slug"], now=now)
-            details.append(outcome)
-            if outcome.get("status") == "consolidated":
-                processed += 1
-            elif outcome.get("status") in ("empty", "not_due", "busy"):
-                skipped += 1
-            else:
-                failed += 1
+            for info in candidates:
+                if processed >= _MAX_CHANNELS_PER_TICK:
+                    break
+                slug = info["channel_slug"]
+                if slug in seen_slugs:
+                    continue
+                seen_slugs.add(slug)
+                if not force and not await self._is_channel_due(info, now):
+                    skipped += 1
+                    continue
+                outcome = await self.consolidate_channel(slug, now=now)
+                details.append(outcome)
+                if outcome.get("status") == "consolidated":
+                    processed += 1
+                elif outcome.get("status") in ("empty", "not_due", "busy"):
+                    skipped += 1
+                else:
+                    failed += 1
+            if len(candidates) < page_size:
+                break
+            offset += page_size
         return {
             "processed": processed,
             "skipped": skipped,
@@ -322,22 +357,26 @@ class ChannelConsolidator:
         from utils.prompt_fence import fence_safe
         from utils.tokenize import count_tokens, truncate_to_tokens
 
-        def load_batch(conn: sqlite3.Connection) -> tuple[int, list[dict[str, Any]], str]:
+        def load_batch(conn: sqlite3.Connection) -> tuple[int, int, int, list[dict[str, Any]], str, str]:
             cur_row = conn.execute(
-                "SELECT last_message_id FROM channel_consolidation_cursors WHERE channel_slug = ?",
+                "SELECT last_message_id, memo_message_id, extracted_message_id "
+                "FROM channel_consolidation_cursors WHERE channel_slug = ?",
                 (channel_slug,),
             ).fetchone()
             cursor_id = int(cur_row["last_message_id"]) if cur_row is not None else 0
+            memo_done_id = int(cur_row["memo_message_id"]) if cur_row is not None else 0
+            extracted_done_id = int(cur_row["extracted_message_id"]) if cur_row is not None else 0
             rows = conn.execute(
                 "SELECT id, platform, external_chat_id, chat_type, lanlan_name, direction, "
                 "sender_id, sender_name, text, created_at "
                 "FROM channel_messages "
-                "WHERE channel_slug = ? AND id > ? "
+                "WHERE channel_slug = ? AND id > ? AND direction IN ('in', 'out') "
                 "ORDER BY id ASC LIMIT 500",
                 (channel_slug, cursor_id),
             ).fetchall()
             items = [dict(r) for r in rows]
             display_name = ""
+            peer_sender_id = ""
             if items:
                 pol = conn.execute(
                     "SELECT display_name, lanlan_name FROM channel_policies "
@@ -349,9 +388,23 @@ class ChannelConsolidator:
                     if not items[0].get("lanlan_name") and pol["lanlan_name"]:
                         for it in items:
                             it["lanlan_name"] = str(pol["lanlan_name"])
-            return cursor_id, items, display_name
+                if str(items[0].get("chat_type") or "").strip().lower() == "dm":
+                    for it in items:
+                        if str(it.get("direction") or "") == "in" and str(it.get("sender_id") or "").strip():
+                            peer_sender_id = str(it["sender_id"]).strip()
+                            break
+                    if not peer_sender_id:
+                        prev_in = conn.execute(
+                            "SELECT sender_id FROM channel_messages "
+                            "WHERE channel_slug = ? AND direction = 'in' AND sender_id != '' "
+                            "ORDER BY id DESC LIMIT 1",
+                            (channel_slug,),
+                        ).fetchone()
+                        if prev_in is not None:
+                            peer_sender_id = str(prev_in["sender_id"] or "").strip()
+            return cursor_id, memo_done_id, extracted_done_id, items, display_name, peer_sender_id
 
-        cursor_id, raw_rows, display_name = await self._ledger.run(load_batch)
+        cursor_id, memo_done_id, extracted_done_id, raw_rows, display_name, peer_sender_id = await self._ledger.run(load_batch)
         if not raw_rows:
             return {"channel_slug": channel_slug, "status": "empty"}
 
@@ -362,17 +415,35 @@ class ChannelConsolidator:
         if not platform or not external_chat_id or not lanlan_name:
             return {"channel_slug": channel_slug, "status": "missing_metadata"}
 
+        dm_peer_id = (peer_sender_id or external_chat_id) if chat_type == "dm" else ""
+
         # Fail-closed live owner verification via trust_store (Decision 1C).
+        # Distinguish explicit non-owner (profile dict with boolean is_owner) from
+        # transient trust lookup failure (None / malformed / exception): when
+        # unavailable, keep the cursor untouched so the batch retries once trust recovers.
         is_verified_owner_dm = False
         if chat_type == "dm":
-            account_id = f"{platform}:{external_chat_id}"
+            account_id = f"{platform}:{dm_peer_id}"
             try:
                 profile = await self._memory_bridge.get_trust_profile(account_id)
-                is_verified_owner_dm = isinstance(profile, dict) and profile.get("is_owner") is True
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - fail closed
-                is_verified_owner_dm = False
+            except Exception as exc:  # noqa: BLE001 - fail closed and preserve cursor
+                logger.warning("[ChannelConsolidation] trust lookup failed for %s: %s", channel_slug, type(exc).__name__)
+                profile = None
+            if not isinstance(profile, dict) or not isinstance(profile.get("is_owner"), bool):
+                await self._save_cursor(
+                    channel_slug=channel_slug,
+                    lanlan_name=lanlan_name,
+                    platform=platform,
+                    external_chat_id=external_chat_id,
+                    chat_type=chat_type,
+                    last_message_id=cursor_id,
+                    now=now,
+                    succeeded=False,
+                )
+                return {"channel_slug": channel_slug, "status": "trust_unavailable"}
+            is_verified_owner_dm = bool(profile["is_owner"])
 
         input_budget = int(
             await self._effective_limit(
@@ -393,29 +464,29 @@ class ChannelConsolidator:
         )
         max_owner_msgs = max_extract_batches * _OWNER_EXTRACT_BATCH_SIZE
 
-        def _pack_window() -> tuple[list[dict[str, Any]], list[str], list[str], int]:
+        def _pack_window() -> tuple[list[dict[str, Any]], list[str], list[tuple[int, str]], int]:
             selected_rows: list[dict[str, Any]] = []
             formatted_lines: list[str] = []
-            owner_msgs: list[str] = []
+            owner_msgs: list[tuple[int, str]] = []
             used_tokens = 0
             for row in raw_rows:
                 row_text = str(row.get("text") or "").strip()
                 if not row_text:
                     selected_rows.append(row)
                     continue
+                direction = str(row.get("direction") or "in")
                 is_owner_inbound = (
                     is_verified_owner_dm
-                    and str(row.get("direction") or "") == "inbound"
-                    and str(row.get("sender_id") or "").strip() == external_chat_id
+                    and direction == "in"
+                    and str(row.get("sender_id") or "").strip() == dm_peer_id
                 )
                 if is_owner_inbound and len(owner_msgs) >= max_owner_msgs and selected_rows:
                     # Stop at the owner-extraction batch boundary so remaining owner messages
                     # stay ahead of the cursor for the next consolidation cycle.
                     break
-                direction = str(row.get("direction") or "inbound")
                 who = (
                     lanlan_name
-                    if direction == "outbound"
+                    if direction == "out"
                     else (str(row.get("sender_name") or row.get("sender_id") or "user").strip())
                 )
                 ts_val = float(row.get("created_at") or now)
@@ -431,7 +502,7 @@ class ChannelConsolidator:
                 formatted_lines.append(line)
                 used_tokens += tok
                 if is_owner_inbound:
-                    owner_msgs.append(row_text)
+                    owner_msgs.append((int(row["id"]), row_text))
             last_id = int(selected_rows[-1]["id"]) if selected_rows else cursor_id
             return selected_rows, formatted_lines, owner_msgs, last_id
 
@@ -453,14 +524,24 @@ class ChannelConsolidator:
             return {"channel_slug": channel_slug, "status": "consolidated", "llm_called": False, "last_message_id": batch_last_msg_id}
 
         channel_label = display_name or f"{platform}:{external_chat_id}"
-        user_payload = (
+        user_header = (
             f"Channel: {fence_safe(channel_label)} (platform={platform}, chat_type={chat_type}, "
             f"is_owner_dm={'true' if is_verified_owner_dm else 'false'})\n"
-            f"Messages:\n" + "\n".join(formatted_lines)
+            f"Messages:\n"
         )
+        user_payload = user_header + "\n".join(formatted_lines)
+        header_tokens = await asyncio.to_thread(count_tokens, user_header)
+        prompt_input_cap = input_budget + header_tokens + 64
 
         try:
-            raw_reply = await self._llm_fn(CHANNEL_CONSOLIDATION_SYSTEM_PROMPT, user_payload)
+            if self._llm_fn is default_consolidation_llm:
+                raw_reply = await default_consolidation_llm(
+                    CHANNEL_CONSOLIDATION_SYSTEM_PROMPT,
+                    user_payload,
+                    max_input_tokens=prompt_input_cap,
+                )
+            else:
+                raw_reply = await self._llm_fn(CHANNEL_CONSOLIDATION_SYSTEM_PROMPT, user_payload)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - keep cursor untouched for retry
@@ -492,18 +573,33 @@ class ChannelConsolidator:
             )
             return {"channel_slug": channel_slug, "status": "parse_error"}
 
-        title = _sanitize_for_memory(str(parsed.get("title") or "")) or f"{channel_label} chat"
+        safe_channel_label = _sanitize_for_memory(channel_label)
+        fallback_title = f"{safe_channel_label} chat" if safe_channel_label else "Channel summary"
+        safe_source_label = safe_channel_label or "channel"
+        title = _sanitize_for_memory(str(parsed.get("title") or "")) or fallback_title
         summary = _sanitize_for_memory(str(parsed.get("summary") or ""))
         outcome = _sanitize_for_memory(str(parsed.get("outcome") or ""))
         if not summary:
             summary = title
 
-        # 1. Write shared experience card (ALL channels), tagged with forget_keys=[subject_key].
-        subject_key = channel_subject_key(platform, external_chat_id, chat_type)
+        # 1. Write shared experience card (ALL channels), tagged with forget_keys so
+        # both default-scope participant/group forget and conversation-scoped dm:<chat_id>
+        # forget cleanly erase the digest card. Window-scoped key prevents same-day
+        # 8h passes from overwriting earlier summaries while staying idempotent on retry.
+        subject_key = channel_subject_key(
+            platform,
+            dm_peer_id if chat_type == "dm" else external_chat_id,
+            chat_type,
+        )
+        forget_keys = [subject_key]
+        if chat_type == "dm":
+            dm_scope_key = f"{subject_key}|scope=dm:{_encode_scope_component(external_chat_id)}"
+            forget_keys.append(dm_scope_key)
         start_ts = float(selected_rows[0].get("created_at") or now)
         end_ts = float(selected_rows[-1].get("created_at") or now)
         day_iso = datetime.fromtimestamp(end_ts, tz=timezone.utc).strftime("%Y-%m-%d")
-        exp_key = f"channel:{subject_key}:{day_iso}"
+        first_msg_id = int(selected_rows[0]["id"])
+        exp_key = f"channel:{subject_key}:{day_iso}:m{first_msg_id}"
         exp_res = await self._memory_bridge.write_channel_experience(
             lanlan_name,
             key=exp_key,
@@ -513,7 +609,7 @@ class ChannelConsolidator:
             status="completed",
             event_start_at=datetime.fromtimestamp(start_ts, tz=timezone.utc).isoformat(),
             event_end_at=datetime.fromtimestamp(end_ts, tz=timezone.utc).isoformat(),
-            forget_keys=[subject_key],
+            forget_keys=forget_keys,
         )
         if not isinstance(exp_res, dict) or (not exp_res.get("ok") and exp_res.get("result") != "fenced"):
             logger.warning("[ChannelConsolidation] experience upsert failed for %s: %r", channel_slug, exp_res)
@@ -533,22 +629,40 @@ class ChannelConsolidator:
         memo_written = False
         extracted_count = 0
         if is_verified_owner_dm:
-            raw_memo = _sanitize_for_memory(str(parsed.get("owner_dm_memo") or "")) or summary
-            bounded_memo = await asyncio.to_thread(
-                truncate_to_tokens,
-                raw_memo,
-                int(settings.MESSENGER_OWNER_DM_MEMO_MAX_TOKENS),
-            )
-            slug_hash = hashlib.sha256(channel_slug.encode("utf-8")).hexdigest()[:12]
-            idem_key = f"owner-dm-memo:{slug_hash}-{batch_last_msg_id}"
-            memo_res = await self._memory_bridge.write_owner_dm_memo(
-                lanlan_name,
-                idempotency_key=idem_key,
-                memo_text=bounded_memo,
-            )
-            if not isinstance(memo_res, dict) or not memo_res.get("ok"):
-                logger.warning("[ChannelConsolidation] owner_dm_memo write failed for %s: %r", channel_slug, memo_res)
-                await self._save_cursor(
+            if memo_done_id >= batch_last_msg_id:
+                # Memo for this exact window was already persisted on an earlier attempt
+                # before a downstream stage failed; skip re-writing to avoid HTTP 422
+                # idempotency-key content mismatch on retry.
+                memo_written = True
+            else:
+                raw_memo = _sanitize_for_memory(str(parsed.get("owner_dm_memo") or "")) or summary
+                bounded_memo = await asyncio.to_thread(
+                    truncate_to_tokens,
+                    raw_memo,
+                    int(settings.MESSENGER_OWNER_DM_MEMO_MAX_TOKENS),
+                )
+                slug_hash = hashlib.sha256(channel_slug.encode("utf-8")).hexdigest()[:12]
+                idem_key = f"owner-dm-memo:{slug_hash}-{batch_last_msg_id}"
+                memo_res = await self._memory_bridge.write_owner_dm_memo(
+                    lanlan_name,
+                    idempotency_key=idem_key,
+                    memo_text=bounded_memo,
+                )
+                if not isinstance(memo_res, dict) or not memo_res.get("ok"):
+                    logger.warning("[ChannelConsolidation] owner_dm_memo write failed for %s: %r", channel_slug, memo_res)
+                    await self._save_cursor(
+                        channel_slug=channel_slug,
+                        lanlan_name=lanlan_name,
+                        platform=platform,
+                        external_chat_id=external_chat_id,
+                        chat_type=chat_type,
+                        last_message_id=cursor_id,
+                        now=now,
+                        succeeded=False,
+                    )
+                    return {"channel_slug": channel_slug, "status": "memo_write_failed"}
+                memo_written = True
+                await self._record_stage_checkpoint(
                     channel_slug=channel_slug,
                     lanlan_name=lanlan_name,
                     platform=platform,
@@ -556,19 +670,21 @@ class ChannelConsolidator:
                     chat_type=chat_type,
                     last_message_id=cursor_id,
                     now=now,
-                    succeeded=False,
+                    memo_message_id=batch_last_msg_id,
                 )
-                return {"channel_slug": channel_slug, "status": "memo_write_failed"}
-            memo_written = True
 
-            # Stage-1 owner-only HumanMessage extraction in <=40 batches, capped at max_extract_batches.
-            for idx in range(0, len(owner_inbound_msgs), _OWNER_EXTRACT_BATCH_SIZE):
-                chunk = owner_inbound_msgs[idx : idx + _OWNER_EXTRACT_BATCH_SIZE]
+            # Stage-1 owner-only HumanMessage extraction in <=40 batches, resuming after
+            # ``extracted_done_id`` so partial failures never duplicate already-extracted facts.
+            pending_owner_msgs = [(mid, txt) for mid, txt in owner_inbound_msgs if mid > extracted_done_id]
+            for idx in range(0, len(pending_owner_msgs), _OWNER_EXTRACT_BATCH_SIZE):
+                chunk_pairs = pending_owner_msgs[idx : idx + _OWNER_EXTRACT_BATCH_SIZE]
+                chunk_texts = [txt for _, txt in chunk_pairs]
+                chunk_last_id = chunk_pairs[-1][0]
                 ext_res = await self._memory_bridge.extract_owner_dm_facts(
                     lanlan_name,
                     platform=platform,
-                    sender_id=external_chat_id,
-                    messages=chunk,
+                    sender_id=dm_peer_id,
+                    messages=chunk_texts,
                 )
                 if not isinstance(ext_res, dict) or not ext_res.get("ok"):
                     logger.warning("[ChannelConsolidation] owner_dm_extract failed for %s: %r", channel_slug, ext_res)
@@ -583,32 +699,79 @@ class ChannelConsolidator:
                         succeeded=False,
                     )
                     return {"channel_slug": channel_slug, "status": "owner_extract_failed"}
-                extracted_count += int(ext_res.get("processed") or len(chunk))
+                extracted_count += int(ext_res.get("processed") or len(chunk_texts))
+                await self._record_stage_checkpoint(
+                    channel_slug=channel_slug,
+                    lanlan_name=lanlan_name,
+                    platform=platform,
+                    external_chat_id=external_chat_id,
+                    chat_type=chat_type,
+                    last_message_id=cursor_id,
+                    now=now,
+                    extracted_message_id=chunk_last_id,
+                )
 
         # 3. Enqueue for_owner[] items (or UI notice fallback when NekoPower is disabled).
         raw_for_owner = parsed.get("for_owner")
         for_owner_enqueued = 0
         if isinstance(raw_for_owner, list):
-            nekopower_active = self._is_nekopower_enabled()
-            for item in raw_for_owner[:2]:
-                clean_item = _sanitize_for_memory(str(item or ""))
-                if not clean_item:
-                    continue
+            clean_for_owner = [
+                cleaned
+                for item in raw_for_owner[:2]
+                if (cleaned := _sanitize_for_memory(str(item or "")))
+            ]
+            if clean_for_owner:
+                nekopower_active = self._is_nekopower_enabled()
                 if nekopower_active:
-                    await self._ledger.enqueue_owner_inbox(
-                        lanlan_name,
-                        clean_item,
-                        source_kind="channel_consolidation",
-                        source_channel=channel_slug,
-                        source_label=channel_label,
-                    )
-                    for_owner_enqueued += 1
-                elif self._ui_notice_fallback is not None:
-                    try:
-                        await self._ui_notice_fallback(lanlan_name, clean_item, channel_label)
+                    for clean_item in clean_for_owner:
+                        await self._ledger.enqueue_owner_inbox(
+                            lanlan_name,
+                            clean_item,
+                            source_kind="channel_consolidation",
+                            source_channel=channel_slug,
+                            source_label=safe_source_label,
+                        )
                         for_owner_enqueued += 1
-                    except Exception:  # noqa: BLE001 - best-effort UI fallback
-                        logger.debug("[ChannelConsolidation] UI fallback notice failed for %s", channel_slug)
+                else:
+                    if self._ui_notice_fallback is None:
+                        logger.warning(
+                            "[ChannelConsolidation] NekoPower disabled and no UI fallback configured for %s; retaining cursor",
+                            channel_slug,
+                        )
+                        await self._save_cursor(
+                            channel_slug=channel_slug,
+                            lanlan_name=lanlan_name,
+                            platform=platform,
+                            external_chat_id=external_chat_id,
+                            chat_type=chat_type,
+                            last_message_id=cursor_id,
+                            now=now,
+                            succeeded=False,
+                        )
+                        return {"channel_slug": channel_slug, "status": "ui_notice_unavailable"}
+                    for clean_item in clean_for_owner:
+                        try:
+                            await self._ui_notice_fallback(lanlan_name, clean_item, safe_source_label)
+                            for_owner_enqueued += 1
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001 - preserve cursor for retry
+                            logger.warning(
+                                "[ChannelConsolidation] UI fallback notice failed for %s: %s",
+                                channel_slug,
+                                type(exc).__name__,
+                            )
+                            await self._save_cursor(
+                                channel_slug=channel_slug,
+                                lanlan_name=lanlan_name,
+                                platform=platform,
+                                external_chat_id=external_chat_id,
+                                chat_type=chat_type,
+                                last_message_id=cursor_id,
+                                now=now,
+                                succeeded=False,
+                            )
+                            return {"channel_slug": channel_slug, "status": "ui_notice_failed"}
 
         # 4. Advance cursor ONLY after all required writes succeeded.
         await self._save_cursor(
@@ -633,6 +796,52 @@ class ChannelConsolidator:
             "for_owner_enqueued": for_owner_enqueued,
         }
 
+    async def _record_stage_checkpoint(
+        self,
+        *,
+        channel_slug: str,
+        lanlan_name: str,
+        platform: str,
+        external_chat_id: str,
+        chat_type: str,
+        last_message_id: int,
+        now: float,
+        memo_message_id: int | None = None,
+        extracted_message_id: int | None = None,
+    ) -> None:
+        """Persist sub-stage progress so retries skip already-committed memo/extraction batches."""
+        memo_val = int(memo_message_id or 0)
+        ext_val = int(extracted_message_id or 0)
+
+        def work(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """
+                INSERT INTO channel_consolidation_cursors
+                    (channel_slug, lanlan_name, platform, external_chat_id, chat_type,
+                     last_message_id, memo_message_id, extracted_message_id,
+                     last_consolidated_at, last_attempt_at, consecutive_failures, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, 0, ?)
+                ON CONFLICT(channel_slug) DO UPDATE SET
+                    memo_message_id = MAX(channel_consolidation_cursors.memo_message_id, excluded.memo_message_id),
+                    extracted_message_id = MAX(channel_consolidation_cursors.extracted_message_id, excluded.extracted_message_id),
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    channel_slug,
+                    lanlan_name,
+                    platform,
+                    external_chat_id,
+                    chat_type,
+                    last_message_id,
+                    memo_val,
+                    ext_val,
+                    now,
+                    now,
+                ),
+            )
+
+        await self._ledger.run(work)
+
     async def _save_cursor(
         self,
         *,
@@ -651,20 +860,35 @@ class ChannelConsolidator:
                     """
                     INSERT INTO channel_consolidation_cursors
                         (channel_slug, lanlan_name, platform, external_chat_id, chat_type,
-                         last_message_id, last_consolidated_at, last_attempt_at, consecutive_failures, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                         last_message_id, memo_message_id, extracted_message_id,
+                         last_consolidated_at, last_attempt_at, consecutive_failures, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                     ON CONFLICT(channel_slug) DO UPDATE SET
                         lanlan_name = excluded.lanlan_name,
                         platform = excluded.platform,
                         external_chat_id = excluded.external_chat_id,
                         chat_type = excluded.chat_type,
                         last_message_id = MAX(channel_consolidation_cursors.last_message_id, excluded.last_message_id),
+                        memo_message_id = MAX(channel_consolidation_cursors.memo_message_id, excluded.memo_message_id),
+                        extracted_message_id = MAX(channel_consolidation_cursors.extracted_message_id, excluded.extracted_message_id),
                         last_consolidated_at = excluded.last_consolidated_at,
                         last_attempt_at = excluded.last_attempt_at,
                         consecutive_failures = 0,
                         updated_at = excluded.updated_at
                     """,
-                    (channel_slug, lanlan_name, platform, external_chat_id, chat_type, last_message_id, now, now, now),
+                    (
+                        channel_slug,
+                        lanlan_name,
+                        platform,
+                        external_chat_id,
+                        chat_type,
+                        last_message_id,
+                        last_message_id,
+                        last_message_id,
+                        now,
+                        now,
+                        now,
+                    ),
                 )
             else:
                 conn.execute(

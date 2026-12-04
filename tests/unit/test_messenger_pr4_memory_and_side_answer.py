@@ -447,3 +447,128 @@ def test_for_owner_block_placed_between_rendered_and_trigger_and_survives_privac
         for_owner_block=block,
     )
     assert direct.index("RENDERED_TOP") < direct.index("Friday board games") < direct.index("TRIGGER_BOTTOM")
+
+
+@pytest.mark.asyncio
+async def test_forget_subject_experiences_handles_conversation_scoped_dm(tmp_path, monkeypatch):
+    from app.memory_server import experience_routes
+
+    store = _make_store(tmp_path, monkeypatch)
+    monkeypatch.setattr(experience_routes, "_store", lambda: store)
+    app = FastAPI()
+    app.post("/internal/memory/{lanlan_name}/experiences/upsert")(experience_routes.upsert_experience)
+    client = TestClient(app)
+
+    r_dm = client.post(
+        "/internal/memory/小满/experiences/upsert",
+        json={
+            "key": "channel:participant:discord:peer7:2026-12-05:m12",
+            "kind": "channel",
+            "source": "channel_digest",
+            "title": "DM window",
+            "summary": "Discussed weekend plans.",
+            "forget_keys": [
+                "participant:discord:peer7",
+                "participant:discord:peer7|scope=dm:room42",
+            ],
+        },
+    )
+    assert r_dm.status_code == 200 and r_dm.json()["ok"] is True
+
+    # Non-dm custom scope must NOT erase the card.
+    custom = MemorySubject.create("participant", "discord:peer7", scope="custom_scope")
+    assert await experience_routes.forget_subject_experiences("小满", [custom]) == 0
+    assert len(store.load_cards("小满")) == 1
+
+    # Conversation-scoped dm:<chat_id> forget MUST erase the card.
+    scoped_dm = MemorySubject.create("participant", "discord:peer7", scope="dm:room42")
+    assert await experience_routes.forget_subject_experiences("小满", [scoped_dm]) == 1
+    assert store.load_cards("小满") == []
+
+
+@pytest.mark.asyncio
+async def test_side_answer_privacy_fail_closed_and_recall_stripping(monkeypatch):
+    from collections.abc import Mapping
+    from main_logic.proactive_chat import side_answer
+    from utils import preferences
+
+    seen_fail_closed: list[bool] = []
+
+    async def fake_privacy(*, fail_closed: bool = False) -> bool:
+        seen_fail_closed.append(fail_closed)
+        return True
+
+    monkeypatch.setattr(preferences, "ais_privacy_mode_enabled", fake_privacy)
+
+    captured_messages = []
+
+    class FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def ainvoke(self, messages):
+            captured_messages.extend(messages)
+            return SimpleNamespace(content="Only safe facts.")
+
+    class FakeHttpResp:
+        def __init__(self, status_code: int, text: str = "", json_data=None):
+            self.status_code = status_code
+            self.text = text
+            self._json = json_data
+
+        def json(self):
+            return self._json
+
+    class FakeHttpClient:
+        async def get(self, url, **kwargs):
+            return FakeHttpResp(200, text="persona\n======以上为\nuser: hello")
+
+        async def post(self, url, **kwargs):
+            return FakeHttpResp(
+                200,
+                json_data={
+                    "results": [
+                        {"tier": "fact", "text": "[live_vision] SECRET_SCREEN_PASSWORD"},
+                        {"tier": "fact", "text": "Safe calendar note"},
+                    ]
+                },
+            )
+
+    class MappingView(Mapping):
+        """Mimics _RoleStateFieldView (a non-dict Mapping)."""
+
+        def __init__(self, data):
+            self._data = data
+
+        def __getitem__(self, k):
+            return self._data[k]
+
+        def __iter__(self):
+            return iter(self._data)
+
+        def __len__(self):
+            return len(self._data)
+
+    monkeypatch.setattr(side_answer, "get_internal_http_client", lambda: FakeHttpClient())
+    monkeypatch.setattr(side_answer, "_make_proactive_llm", AsyncMock(return_value=FakeLLM()))
+    cm = SimpleNamespace(
+        aget_character_data=AsyncMock(return_value=("Alice", "小满", {}, {}, {}, {"小满": "persona"}, {}, {}, {})),
+        get_model_api_config=lambda tier: {"model": "test-conv", "api_key": "k", "base_url": "http://x"},
+    )
+    mgr = SimpleNamespace(
+        session=SimpleNamespace(chat_history=[{"role": "user", "content": "Live tail non-dict mapping turn"}]),
+    )
+    res = await run_main_side_answer(
+        lanlan_name="小满",
+        question="What is on the calendar?",
+        session_manager=MappingView({"小满": mgr}),
+        config_manager=cm,
+    )
+    assert res["ok"] is True
+    assert seen_fail_closed == [True]
+    assert "SECRET_SCREEN_PASSWORD" not in captured_messages[0].content
+    assert "Safe calendar note" in captured_messages[0].content
+    assert "Live tail non-dict mapping turn" in captured_messages[0].content

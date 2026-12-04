@@ -1547,6 +1547,7 @@ class _HostLoopMessengerBridge:
                     status_code=503,
                 )
             host = await ready_host()
+            host._first_use()
             method = getattr(host.channel_adapter, method_name)
             return await method(from_plugin, payload)
 

@@ -1566,21 +1566,23 @@ class ChannelService:
         target_session: Any,
         framed_body: str,
         notes: Sequence[Any] = (),
-    ) -> bool:
+    ) -> str:
         """Deliver a ``SESSION_NOTE_FRAME`` cross-session note to a ``dialogue`` session via one bounded silent turn.
 
-        Creates zero commissions and zero task HUD cards. Returns True when the
-        dialogue session accepted and completed the turn, False when busy or unavailable.
+        Creates zero commissions and zero task HUD cards. Returns ``"delivered"`` on success,
+        ``"permanent:<reason>"`` when the target session cannot accept notes (e.g. rotated/missing
+        binding or empty payload, so the caller drops/voids the wake), or ``"transient:<reason>"``
+        when delivery should be retried with backoff.
         """
         del notes
         if self._closing or self._closed:
-            return False
+            return "transient:host_closing"
         sid = str(getattr(target_session, "id", "") or "").strip()
         if not sid or not str(framed_body or "").strip():
-            return False
+            return "permanent:invalid_note_target"
         binding = await self._ledger.get_channel_binding_by_session(sid)
         if binding is None:
-            return False
+            return "permanent:channel_binding_missing"
         policy = MemoryAccessPolicy.from_dict(binding.memory_policy())
         result = await self.run_dialogue_turn(
             lanlan_name=binding.lanlan_name,
@@ -1590,11 +1592,18 @@ class ChannelService:
             memory_scope=policy.scope,
             subjects=list(policy.subjects),
             context_tier=policy.context_tier,
+            boundary_subjects=policy.boundary_subjects,
+            expand_cross_group=policy.expand_cross_group,
             max_output_tokens=300,
             max_requests=2,
             timeout_seconds=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
         )
-        return bool(result.ok)
+        if result.ok:
+            return "delivered"
+        reason = str(result.reason or "dialogue_turn_failed").strip() or "dialogue_turn_failed"
+        if reason in ("session_cleared", "invalid_request", "channel_binding_missing"):
+            return f"permanent:{reason}"
+        return f"transient:{reason}"
 
     async def ask_dialogue_via_fork(
         self,

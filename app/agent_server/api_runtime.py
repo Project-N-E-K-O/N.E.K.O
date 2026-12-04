@@ -1431,7 +1431,7 @@ async def internal_messenger_owner_inbox_peek(request: Request, payload: Dict[st
     if host is None:
         if not nekopower_on():
             return {"ok": True, "items": []}
-        if not await asyncio.to_thread(ledger_exists):
+        if not await ledger_exists():
             return {"ok": True, "items": []}
         host = await ready_host()
     items = await host.ledger.peek_owner_inbox(lanlan_name, limit=limit)
@@ -1450,6 +1450,8 @@ async def internal_messenger_owner_inbox_ack(request: Request, payload: Dict[str
     host = peek_host()
     if host is None:
         if not nekopower_on():
+            return {"ok": True, "acked": 0}
+        if not await ledger_exists():
             return {"ok": True, "acked": 0}
         host = await ready_host()
     acked = await host.ledger.ack_owner_inbox(lanlan_name, raw_ids)

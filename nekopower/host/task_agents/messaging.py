@@ -45,6 +45,7 @@ from .types import (
     _ASK_NOT_ASKED_REASON,
     _CLOSING_RETRY_SECONDS,
     _ADDRESSED_KINDS,
+    _NOTE_TARGET_KINDS,
     _SESSION_ENDED_REASON,
     _NO_PLACE_REASON,
     _STILL_WORKING,
@@ -836,9 +837,9 @@ class MessagingMixin:
             # Only a note has a commission filed for it.
             await self._ledger.wakes_void(ids, COMMISSION_OVER_REASON)
             return Handover("dropped")
-        if target.kind not in _ADDRESSED_KINDS or target.status == "cleared":
+        if target.kind not in _NOTE_TARGET_KINDS or target.status == "cleared":
             reason = (
-                "its session's record was removed" if target.kind in _ADDRESSED_KINDS else "its session is a helper's"
+                "its session's record was removed" if target.kind in _NOTE_TARGET_KINDS else "its session is a helper's"
             )
             await self._ledger.wakes_void(ids, reason)
             return Handover("dropped")
@@ -858,16 +859,20 @@ class MessagingMixin:
                 framed_parts.append(await self._framed_note(note, target.lanlan_name, answerable=False))
             framed_body = "\n\n".join(part for part in framed_parts if part)
             try:
-                ok = await deliver(target, framed_body, notes)
+                outcome = await deliver(target, framed_body, notes)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - hold and retry on transient dialogue delivery error
+            except Exception:  # noqa: BLE001 - hold and retry with backoff on transient dialogue delivery error
                 logger.warning("delivering cross-session note to dialogue session %s failed", target.id, exc_info=True)
-                ok = False
-            if not ok:
-                return Handover("held", _CLOSING_RETRY_SECONDS)
-            await self._ledger.wakes_taken(ids)
-            return Handover("handed")
+                outcome = "transient:exception"
+            if outcome is True or outcome == "delivered":
+                await self._ledger.wakes_complete_dialogue(ids, session_id=target.id)
+                return Handover("handed")
+            if isinstance(outcome, str) and outcome.startswith("permanent:"):
+                reason = outcome.partition(":")[2] or "dialogue_target_unavailable"
+                await self._ledger.wakes_void(ids, reason)
+                return Handover("dropped")
+            return Handover("held", WAKE_HELD_RETRY_SECONDS)
 
         def stopped() -> bool:
             return still_wanted is not None and not still_wanted()
@@ -1320,8 +1325,15 @@ class MessagingMixin:
             raise RuntimeError(refusals["self"])
         if target.kind == "fork":
             raise RuntimeError(refusals["fork"].format(name=target.name))
-        if target.kind not in _ADDRESSED_KINDS:
+        if target.kind not in _NOTE_TARGET_KINDS:
             raise RuntimeError(refusals["child"].format(name=target.name))
+        if target.kind == "dialogue":
+            origin_tier = str(getattr(caller, "origin_trust_tier", "T0") or "T0")
+            tainted_dlg = self._is_externally_tainted(caller) or await self._ledger.commission_is_space_tainted(caller.id)
+            if origin_tier not in ("T0", "T1") or tainted_dlg:
+                raise RuntimeError("message_session to dialogue is forbidden for T2 or externally tainted sessions")
+            if str(target.lanlan_name or "").strip() != str(caller.lanlan_name or "").strip():
+                raise RuntimeError("message_session to dialogue requires matching character")
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
@@ -1731,6 +1743,16 @@ class MessagingMixin:
             if not isinstance(res, dict) or not res.get("ok") or not str(res.get("answer") or "").strip():
                 reason = str((res or {}).get("reason") or "unavailable") if isinstance(res, dict) else "unavailable"
                 raise RuntimeError(f"main session side-answer unavailable ({reason})")
+            # Re-verify live taint and grant authorization right before releasing the main
+            # session's answer: concurrent external tool returns or permission revocations
+            # during the side-answer await must block delivery.
+            tainted_now = self._is_externally_tainted(caller) or await self._ledger.commission_is_space_tainted(caller.id)
+            if tainted_now:
+                if action is not None:
+                    action.record.status, action.record.reason = "denied", "tainted_before_delivery"
+                raise RuntimeError("ask_session to main is forbidden for T2 or externally tainted sessions")
+            if action is not None:
+                action.require()
             import secrets
 
             nonce = secrets.token_hex(8)
@@ -1752,8 +1774,20 @@ class MessagingMixin:
             action.record.scope_ref = target.id
         if target.id == caller.session_id:
             raise RuntimeError(refusals["self"])
-        if target.kind not in _ADDRESSED_KINDS:
+        if target.kind not in _NOTE_TARGET_KINDS:
             raise RuntimeError(refusals["child"].format(name=target.name))
+        if target.kind == "dialogue":
+            origin_tier = str(getattr(caller, "origin_trust_tier", "T0") or "T0")
+            tainted_dlg = self._is_externally_tainted(caller) or await self._ledger.commission_is_space_tainted(caller.id)
+            if origin_tier not in ("T0", "T1") or tainted_dlg:
+                raise RuntimeError("ask_session to dialogue is forbidden for T2 or externally tainted sessions")
+            if str(target.lanlan_name or "").strip() != str(caller.lanlan_name or "").strip():
+                raise RuntimeError("ask_session to dialogue requires matching character")
+            binding = await self._ledger.get_channel_binding_by_session(target.id)
+            if binding is not None and binding.channel_kind.startswith("ext_") and binding.channel_kind.endswith("_dm"):
+                raise RuntimeError(
+                    "ask_session cannot target external DM sessions directly; use ask_participant_dm with consent"
+                )
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):

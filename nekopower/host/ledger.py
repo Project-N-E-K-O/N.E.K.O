@@ -551,6 +551,8 @@ CREATE TABLE IF NOT EXISTS channel_consolidation_cursors (
     external_chat_id TEXT NOT NULL DEFAULT '',
     chat_type TEXT NOT NULL DEFAULT 'group',
     last_message_id INTEGER NOT NULL DEFAULT 0,
+    memo_message_id INTEGER NOT NULL DEFAULT 0,
+    extracted_message_id INTEGER NOT NULL DEFAULT 0,
     last_consolidated_at REAL NOT NULL DEFAULT 0.0,
     last_attempt_at REAL NOT NULL DEFAULT 0.0,
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
@@ -6305,6 +6307,57 @@ class Ledger:
             return []
         return await self.run(lambda conn: self._fire(conn, ids, into))
 
+    async def wakes_complete_dialogue(self, wake_ids: Iterable[int], *, session_id: str) -> list[int]:
+        """Atomically mark pending note wakes as fired and taken for a direct dialogue delivery.
+
+        Unlike ``wakes_fire`` + ``wakes_taken``, dialogue note delivery does not create a
+        commission (so no commission ``events`` row is emitted), yet it still transitions
+        ``wake_requests`` out of ``pending`` (with ``taken_at`` set) and marks queued
+        ``messages`` as ``delivered`` so ``wakes_due`` never re-delivers the same note.
+        """
+        ids = [int(item) for item in wake_ids]
+        sid = str(session_id or "").strip()
+        if not ids or not sid:
+            return []
+
+        def work(conn: sqlite3.Connection) -> list[int]:
+            now = self._clock()
+            order = self._fired_high = self._fired_high + 1
+            marks = ", ".join("?" for _ in ids)
+            rows = conn.execute(
+                f"SELECT * FROM wake_requests WHERE id IN ({marks}) AND status = 'pending' ORDER BY id",
+                ids,
+            ).fetchall()
+            completed: list[int] = []
+            for row in rows:
+                if row["reason"] == "message" and row["message_id"] is not None:
+                    note = conn.execute(
+                        "SELECT status, status_reason FROM messages WHERE id = ?",
+                        (row["message_id"],),
+                    ).fetchone()
+                    if note is None or note["status"] == "void":
+                        conn.execute(
+                            "UPDATE wake_requests SET status = 'void', status_reason = ? WHERE id = ?",
+                            (note["status_reason"] if note is not None else "its note is gone", row["id"]),
+                        )
+                        continue
+                conn.execute(
+                    "UPDATE wake_requests "
+                    "SET status = 'fired', fired_at = ?, fired_order = ?, fired_into = ?, taken_at = ? "
+                    "WHERE id = ?",
+                    (now, order, sid, now, row["id"]),
+                )
+                completed.append(int(row["id"]))
+                if row["message_id"] is not None and row["reason"] == "message":
+                    conn.execute(
+                        "UPDATE messages SET status = 'delivered', delivered_at = ?, delivered_to = ? "
+                        "WHERE id = ? AND status = 'queued'",
+                        (now, sid, row["message_id"]),
+                    )
+            return completed
+
+        return await self.run(work)
+
     async def create_for_wakes(
         self, wake_ids: Iterable[int], *, wanted: Callable[[], bool] | None = None, **values: Any
     ) -> Commission | None:
@@ -8365,7 +8418,11 @@ class Ledger:
         return await self.run(work)
 
     async def peek_owner_inbox(self, lanlan_name: str, *, limit: int = 5) -> list[dict[str, Any]]:
-        """Peek pending ``for_owner`` notes (increments ``view_count`` for view-decay; does NOT dequeue)."""
+        """Peek pending ``for_owner`` notes without consuming delivery attempts.
+
+        Uncommitted / ``[PASS]`` proactive turns never exhaust queued notes; items stay
+        queued until ``ack_owner_inbox`` confirms a delivered turn or ``expires_at`` passes.
+        """
         clean_name = str(lanlan_name or "").strip()
         if not clean_name:
             return []
@@ -8377,18 +8434,12 @@ class Ledger:
                 "SELECT id, lanlan_name, source_kind, source_channel, source_label, body, "
                 "created_at, expires_at, view_count, max_views "
                 "FROM owner_inbox_messages "
-                "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? AND view_count < max_views "
+                "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? "
                 "ORDER BY id ASC LIMIT ?",
                 (clean_name, now, capped),
             ).fetchall()
             if not rows:
                 return []
-            ids = [int(r["id"]) for r in rows]
-            marks = ", ".join("?" for _ in ids)
-            conn.execute(
-                f"UPDATE owner_inbox_messages SET view_count = view_count + 1 WHERE id IN ({marks})",
-                ids,
-            )
             return [
                 {
                     "id": int(r["id"]),
@@ -8399,7 +8450,7 @@ class Ledger:
                     "body": str(r["body"]),
                     "created_at": float(r["created_at"]),
                     "expires_at": float(r["expires_at"]),
-                    "view_count": int(r["view_count"]) + 1,
+                    "view_count": int(r["view_count"]),
                     "max_views": int(r["max_views"]),
                 }
                 for r in rows

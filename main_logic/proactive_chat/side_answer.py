@@ -125,7 +125,6 @@ def _take_tail_lines_within_budget(lines: list[str], max_tokens: int) -> str:
             break
         if not selected and tok > max_tokens:
             selected.append(truncate_to_tokens(line, max_tokens))
-            used = max_tokens
             break
         selected.append(line)
         used += tok
@@ -279,25 +278,37 @@ def collect_unflushed_live_tail(
     return _take_tail_lines_within_budget(lines, max_tokens)
 
 
-def _format_recall_results(payload: Any, *, max_tokens: int = SIDE_ANSWER_MEMORY_RECALL_MAX_TOKENS) -> str:
+def _format_recall_results(
+    payload: Any,
+    *,
+    max_tokens: int = SIDE_ANSWER_MEMORY_RECALL_MAX_TOKENS,
+    language: str | None = None,
+) -> str:
+    """Format memory recall JSON payload via the shared ``recall_render`` entry point."""
+    from memory.recall_render import render_recall_block
+
     if not isinstance(payload, dict):
         return ""
     results = payload.get("results")
     if not isinstance(results, list) or not results:
         return ""
-    lines: list[str] = []
+    normalized: list[dict[str, Any]] = []
     for item in results[:10]:
         if not isinstance(item, dict):
             continue
         text = str(item.get("text") or item.get("content") or "").strip()
         if not text:
             continue
-        label = str(item.get("label") or item.get("tier") or "").strip()
-        entry = f"- [{label}] {text}" if label else f"- {text}"
-        lines.append(" ".join(entry.split()))
-    if not lines:
+        entry = dict(item)
+        entry["text"] = text
+        normalized.append(entry)
+    if not normalized:
         return ""
-    return truncate_to_tokens("\n".join(lines), max_tokens)
+    lang = str(language or "zh").strip() or "zh"
+    rendered = render_recall_block(normalized, lang=lang).text
+    if not rendered:
+        return ""
+    return truncate_to_tokens(rendered, max_tokens)
 
 
 def _strip_think_tags(text: str) -> str:
@@ -309,7 +320,7 @@ async def _privacy_mode_active() -> bool:
     from utils.preferences import ais_privacy_mode_enabled
 
     try:
-        return bool(await ais_privacy_mode_enabled())
+        return bool(await ais_privacy_mode_enabled(fail_closed=True))
     except Exception:  # noqa: BLE001 - fail-closed on unreadable privacy setting
         return True
 
@@ -393,7 +404,12 @@ async def run_main_side_answer(
                 timeout=max(2.5, (SIDE_ANSWER_RECALL_BUDGET_MS / 1000.0) + 1.5),
             )
             if resp.status_code == 200:
-                return _format_recall_results(resp.json(), max_tokens=SIDE_ANSWER_MEMORY_RECALL_MAX_TOKENS)
+                return await asyncio.to_thread(
+                    _format_recall_results,
+                    resp.json(),
+                    max_tokens=SIDE_ANSWER_MEMORY_RECALL_MAX_TOKENS,
+                    language=language,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - degrade cleanly
@@ -407,7 +423,9 @@ async def run_main_side_answer(
         raw_dialog,
         privacy_mode=privacy_active,
     )
-    mgr = session_manager.get(clean_name) if isinstance(session_manager, dict) else None
+    from collections.abc import Mapping
+
+    mgr = session_manager.get(clean_name) if isinstance(session_manager, Mapping) else None
     live_tail = await asyncio.to_thread(
         collect_unflushed_live_tail,
         mgr,
@@ -425,6 +443,8 @@ async def run_main_side_answer(
         context_sections.append(bounded_dialog)
     if live_tail:
         context_sections.append(f"[Live unflushed turns]\n{live_tail}")
+    if recall_block and privacy_active:
+        recall_block = _strip_privacy_lines(recall_block)
     if recall_block:
         context_sections.append(f"[Recalled memories]\n{recall_block}")
     assembled_context = "\n\n".join(context_sections)

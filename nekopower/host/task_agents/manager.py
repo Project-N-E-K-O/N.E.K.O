@@ -933,19 +933,34 @@ class TaskAgentManager(
                     if exc.args == (DENIED_BY_SETTINGS,):
                         record.status = "denied"
                     raise
-                if reads and (not live() or not self._permissions.grant_active(grant)):
+                delivers_sync = reads or (tool == "ask_session" and record.scope_ref == "main")
+                if delivers_sync and (not live() or not self._permissions.grant_active(grant)):
                     record.status, record.reason = "denied", "delivery_revoked"
                     raise RuntimeError("session records could not be delivered")
-            if reads:
+            delivers_sync = reads or (tool == "ask_session" and record.scope_ref == "main")
+            if delivers_sync:
                 if not record.closed:
                     raise RuntimeError("session records could not be audited")
                 # Closing the row also awaited SQLite. Check again before releasing the result.
-                if not live() or not self._permissions.grant_active(grant):
-                    await self._correct_undelivered_read(record, "denied", "delivery_revoked")
+                tainted_main = (
+                    tool == "ask_session"
+                    and record.scope_ref == "main"
+                    and (
+                        commission_id in self._tainted_commissions
+                        or (self._session_of.get(commission_id) or "") in self._tainted_sessions
+                    )
+                )
+                if not live() or not self._permissions.grant_active(grant) or tainted_main:
+                    await self._correct_undelivered_read(
+                        record,
+                        "denied",
+                        "tainted_before_delivery" if tainted_main else "delivery_revoked",
+                    )
                     raise RuntimeError("session records could not be delivered")
             return result
         except asyncio.CancelledError:
-            if reads and record is not None and record.closed and record.status == "completed":
+            delivers_sync = reads or (tool == "ask_session" and record is not None and record.scope_ref == "main")
+            if delivers_sync and record is not None and record.closed and record.status == "completed":
                 await self._correct_undelivered_read(record, "cancelled")
             raise
         finally:

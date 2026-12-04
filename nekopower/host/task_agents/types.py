@@ -111,11 +111,15 @@ _PRESET_ON_RECORD_WITHIN = 8
 # How long what is to be handed to a session waits for that session's
 # runtime to have closed it, when it is closing this moment.
 _CLOSING_RETRY_SECONDS = 1.0
-# The kinds of session another session finds and writes to: the leader and
-# the members of a project, the session of a commission of no project, and
-# 1:1 Messenger dialogue sessions. A session of any other kind is somebody's
-# helper (a task agent another one started) or a fork copy.
-_ADDRESSED_KINDS = ("project", "line", "single", "dialogue")
+# The kinds of session another session discovers and reads: the leader and
+# the members of a project, and the session of a commission of no project.
+# Private ``dialogue`` sessions are deliberately excluded so generic
+# ``list_sessions`` / ``read_session`` cannot discover or leak DM/channel
+# transcripts. A session of any other kind is somebody's helper or a fork copy.
+_ADDRESSED_KINDS = ("project", "line", "single")
+# The kinds of session that may receive cross-session notes (write-only) or
+# undergo explicitly gated ``ask_session`` routing.
+_NOTE_TARGET_KINDS = (*_ADDRESSED_KINDS, "dialogue")
 # How many sessions' last requests are kept before those too old to matter
 # are let go of (``TaskAgentManager._last_request_at``).
 _LAST_REQUESTS_KEPT = 64

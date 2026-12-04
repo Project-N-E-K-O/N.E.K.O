@@ -205,7 +205,7 @@ SIDE_ANSWER_LIVE_TAIL_MAX_TOKENS = 800
 """Token budget for deduplicated unflushed live turns read from the main-process session manager."""
 
 SIDE_ANSWER_MEMORY_RECALL_MAX_TOKENS = 800
-"""Token budget for the single programmatic ``/query_memory`` recall block in ``side_answer``."""
+"""Token budget for the single programmatic memory recall block in ``side_answer``."""
 
 SIDE_ANSWER_QUESTION_MAX_TOKENS = 400
 """Token budget for the incoming cross-session question passed to ``side_answer``."""

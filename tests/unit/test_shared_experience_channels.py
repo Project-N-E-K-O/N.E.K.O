@@ -341,10 +341,15 @@ async def test_forgetting_other_subjects_never_touches_the_card_file(visit):
     from app.memory_server import experience_routes
     from memory.scopes import MemorySubject
 
+    # Non-card subjects (group_participant, neko_visit participant, and non-default
+    # narrower group_chat scopes) must never touch shared_experiences.json. Default-scope
+    # external group_chat/participant subjects now carry channel digest cards and fence
+    # on forget.
     subjects = [
-        MemorySubject.group_chat("qq", "123"),
+        MemorySubject.create("group_chat", "qq:123", scope="group_chat:qq:123:narrow"),
         MemorySubject.participant("neko_visit", "person-1"),
         MemorySubject.group_participant("neko_visit", "pair-1", "cat-1"),
+        MemorySubject.group_participant("qq", "123", "u1"),
     ]
     assert await experience_routes.forget_subject_experiences(NAME, subjects) == 0
     assert not Path(visit.store.path(NAME)).exists()

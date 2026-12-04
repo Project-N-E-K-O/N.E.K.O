@@ -3510,7 +3510,10 @@ class ExternalChannelAdapter:
                     return f"Main session side-answer unavailable ({reason})."
                 return str(res["answer"]).strip()
 
-            tools["ask_main_session"] = (_ASK_MAIN_SESSION_TOOL_DEF, _ask_main_session)
+            tools["ask_main_session"] = (
+                _ASK_MAIN_SESSION_TOOL_DEF,
+                _wrap_governed_tool("ask_main_session", _ask_main_session),
+            )
 
         async def _note_for_owner(args: dict[str, Any]) -> str:
             raw_msg = str(args.get("message") or "").strip()
@@ -3551,7 +3554,7 @@ class ExternalChannelAdapter:
                     ).fetchone()
                     if row is None:
                         return False, "consent_message_not_found_in_channel"
-                    if str(row["direction"] or "") != "inbound":
+                    if str(row["direction"] or "") != "in":
                         return False, "consent_message_not_inbound"
                     if str(row["sender_id"] or "").strip() != pid:
                         return False, "consent_sender_mismatch"

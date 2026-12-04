@@ -42,6 +42,7 @@ from config.prompts.prompts_memory import (
     EXPERIENCE_VISIT_TITLE,
     get_experience_wording,
 )
+from config.visit_settings import VISIT_MEMORY_PLATFORM
 from memory.experiences import ExperienceStoreUnreadable
 from memory.message_sources import is_theater_episode_summary, theater_memory_episode_key
 from memory.scopes import SUBJECT_GROUP_CHAT, SUBJECT_PARTICIPANT
@@ -280,11 +281,20 @@ async def forget_subject_experiences(lanlan_name: str, subjects) -> int:
     store = _store()
     if store is None:
         return 0
-    keys = sorted({
-        subject.key for subject in subjects
-        if subject.kind in (SUBJECT_GROUP_CHAT, SUBJECT_PARTICIPANT)
-        and subject.scope == subject.key
-    })
+    visit_prefix = f"{VISIT_MEMORY_PLATFORM}:"
+    keys_set: set[str] = set()
+    for subject in subjects:
+        if subject.kind == SUBJECT_PARTICIPANT and str(subject.subject_id or "").startswith(visit_prefix):
+            continue
+        if subject.kind in (SUBJECT_GROUP_CHAT, SUBJECT_PARTICIPANT) and subject.scope == subject.key:
+            keys_set.add(subject.key)
+        elif (
+            subject.kind == SUBJECT_PARTICIPANT
+            and subject.scope != subject.key
+            and str(subject.scope or "").startswith("dm:")
+        ):
+            keys_set.add(f"{subject.key}|scope={subject.scope}")
+    keys = sorted(keys_set)
     if not keys:
         return 0
     return await store.aremove(lanlan_name, forget_keys=keys)
