@@ -127,7 +127,8 @@
             "message": "看你在专注工作，我可以关掉主动搭话里的屏幕分享来源，免得打扰你、也避避窥屏的嫌。要关吗？",
             "accept": "好，关掉屏幕分享",
             "decline": "不用，继续"
-        }
+        },
+        "never": "不再提醒"
     },
     "characterProfile": {
         "gender": "性别",
@@ -4455,6 +4456,8 @@
             "proactiveChat": "主动搭话",
             "proactiveVision": "隐私模式",
             "proactiveVisionTooltip": "关闭时：猫娘会根据活跃窗口的标题改变活跃度与搭话模式；同时开启「主动搭话」和其中的「屏幕分享」后，猫娘在搭话和语音通话时会看你的屏幕。\n开启时：猫娘无法主动观看屏幕，也无法了解你正在做什么。你仍然可以主动发送截图或手动分享屏幕。",
+            "activityContextPrompt": "屏幕分享情境提示",
+            "activityContextPromptTooltip": "进入工作或娱乐状态时，询问是否调整屏幕分享。关闭后不再询问，保留当前屏幕分享和主动搭话设置。",
             "proactiveVisionChat": "屏幕分享",
             "proactiveVisionChatTooltip": "开启后，猫娘会在主动搭话和语音通话时看你的屏幕。需开启主动搭话且关闭隐私模式。",
             "proactiveNewsChat": "新闻网站",

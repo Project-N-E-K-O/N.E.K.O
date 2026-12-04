@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Add the Cheaper Inference assist provider names (8 locales) on top of main.
-    const LOCALE_VERSION = '2026-12-04-cheaperinference-assist-provider-main-merge';
+    // Refresh caches after merging the screen-sharing suggestion toggle with main's Cheaper Inference provider names.
+    const LOCALE_VERSION = '2026-12-04-activity-context-prompt-cheaper-inference-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

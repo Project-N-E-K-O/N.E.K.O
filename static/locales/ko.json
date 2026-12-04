@@ -127,7 +127,8 @@
             "message": "집중해서 일하는 것 같네. 자발적 말걸기의 화면 공유 소스를 끌 수 있어. 방해도 안 되고 훔쳐보는 것처럼 보이지도 않게. 끌까?",
             "accept": "응, 화면 공유 꺼줘",
             "decline": "아니, 그대로 둬"
-        }
+        },
+        "never": "다시 묻지 않기"
     },
     "characterProfile": {
         "gender": "성별",
@@ -4455,6 +4456,8 @@
             "proactiveChat": "사전 예방적 채팅",
             "proactiveVision": "프라이버시 모드",
             "proactiveVisionTooltip": "꺼짐: 네코는 활성 창 제목에 따라 활발함과 대화 모드를 조정합니다. 사전 예방적 채팅과 그 안의 '화면 공유'를 모두 켜면 말을 걸 때와 음성 통화 중에 화면을 봅니다.\n켜짐: 네코는 스스로 화면을 볼 수 없고 당신이 무엇을 하고 있는지 알 수 없습니다. 스크린샷 전송이나 수동 화면 공유는 계속 할 수 있습니다.",
+            "activityContextPrompt": "화면 공유 제안",
+            "activityContextPromptTooltip": "업무나 여가 활동을 시작하면 화면 공유를 변경할지 묻습니다. 꺼도 화면 공유와 먼저 말 걸기 설정은 유지됩니다.",
             "proactiveVisionChat": "화면 공유",
             "proactiveVisionChatTooltip": "켜면 네코가 말을 걸 때와 음성 통화 중에 화면을 봅니다. 사전 예방적 채팅을 활성화하고 프라이버시 모드를 비활성화해야 합니다.",
             "proactiveNewsChat": "뉴스 웹사이트",
