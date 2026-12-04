@@ -571,12 +571,20 @@ class ChatOpenAI:
         # resolved (while prefix_splits was computed before substitution so raw
         # string offsets stay exact), and before the leak check (which scans
         # list-of-parts content).
+        bp1_system_only = bool(
+            effective_enable_cache
+            and explicit_cache_override is not _OPENAI_SENTINEL
+            and cache_conv_override is _OPENAI_SENTINEL
+            and not effective_cache_conv
+            and not effective_rolling_tail
+        )
         if effective_enable_cache:
             p["messages"] = _inject_cache_control(
                 p["messages"],
                 cache_conversation=effective_cache_conv,
                 rolling_tail=effective_rolling_tail,
                 skip_cache_write=skip_cache_write,
+                system_only=bp1_system_only,
                 split_system_indices=split_system_indices,
                 static_system_indices=static_system_indices,
                 ephemeral_indices=ephemeral_indices,

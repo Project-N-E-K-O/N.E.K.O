@@ -1233,6 +1233,12 @@ class ChatAnthropic:
             if payload.get("system") is not pre_extra_system:
                 system_bp_indices = None
                 mark_system_tail = True
+                if active is not None and (active[0] or active[1]) and payload.get("system"):
+                    payload["system"] = _substitute_character_placeholders(
+                        [{"role": "system", "content": payload["system"]}],
+                        active[0],
+                        active[1],
+                    )[0]["content"]
         anthropic_tools = _convert_openai_tools_to_anthropic(self.tools)
         if anthropic_tools:
             payload["tools"] = anthropic_tools
@@ -1372,6 +1378,13 @@ class ChatAnthropic:
         if payload.get("system") is not orig_system:
             system_bp_indices = None
             mark_system_tail = True
+            active = _active_character.get()
+            if active is not None and (active[0] or active[1]) and payload.get("system"):
+                payload["system"] = _substitute_character_placeholders(
+                    [{"role": "system", "content": payload["system"]}],
+                    active[0],
+                    active[1],
+                )[0]["content"]
         payload_messages = payload.get("messages")
         ephem_msg_before = (
             payload_messages[first_ephemeral_boundary[0]]

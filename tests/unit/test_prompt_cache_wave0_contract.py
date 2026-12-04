@@ -954,3 +954,82 @@ async def test_openai_astream_empty_chunk_before_error_does_not_latch_downgrade(
     finally:
         llm.close()
 
+
+# ---------------------------------------------------------------------------
+# 8. Codex & CodeRabbit round-2 regression coverage
+# ---------------------------------------------------------------------------
+
+
+def test_anthropic_extra_body_and_override_system_prompts_substitute_placeholders() -> None:
+    """Instance extra_body.system and per-call overrides.system still substitute character placeholders."""
+    llm = create_chat_llm(
+        "claude-sonnet-4-6",
+        ANTHROPIC_URL,
+        "k",
+        provider_type="anthropic",
+        extra_body={"system": "You are {LANLAN_NAME}, talking to {MASTER_NAME}."},
+    )
+    try:
+        tok = set_active_character("Alice", "Neko")
+        try:
+            p_default = llm._build_payload_for_call([HumanMessage(content="hi")], {})
+            p_override = llm._build_payload_for_call(
+                [HumanMessage(content="hi")],
+                {"system": "Override for {LANLAN_NAME} & {MASTER_NAME}."},
+            )
+        finally:
+            reset_active_character(tok)
+
+        assert p_default["system"] == [
+            {
+                "type": "text",
+                "text": "You are Neko, talking to Alice.",
+                "cache_control": EPH,
+            }
+        ]
+        assert p_override["system"] == [
+            {
+                "type": "text",
+                "text": "Override for Neko & Alice.",
+                "cache_control": EPH,
+            }
+        ]
+    finally:
+        llm.close()
+
+
+def test_factory_anthropic_enable_cache_control_plus_explicit_cache_stays_bp1_only() -> None:
+    """Passing both enable_cache_control=True and explicit_cache=True without cache_conversation stays BP1-only."""
+    bp1 = create_chat_llm(
+        "claude-sonnet-4-6",
+        ANTHROPIC_URL,
+        "k",
+        provider_type="anthropic",
+        enable_cache_control=True,
+        explicit_cache=True,
+    )
+    legacy = create_chat_llm(
+        "claude-sonnet-4-6",
+        ANTHROPIC_URL,
+        "k",
+        provider_type="anthropic",
+        enable_cache_control=True,
+    )
+    try:
+        assert bp1.enable_cache_control is True and bp1.cache_conversation is False
+        assert legacy.enable_cache_control is True and legacy.cache_conversation is True
+    finally:
+        bp1.close()
+        legacy.close()
+
+
+def test_openai_per_call_explicit_cache_without_system_does_not_mark_user() -> None:
+    """Per-call explicit_cache=True (BP1-only) without a leading system message leaves user unmarked."""
+    llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k")
+    try:
+        p = llm._params([HumanMessage(content="one-off")], explicit_cache=True)
+        assert p["messages"] == [{"role": "user", "content": "one-off"}]
+    finally:
+        llm.close()
+
+

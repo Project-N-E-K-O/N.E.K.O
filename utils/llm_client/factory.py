@@ -123,9 +123,12 @@ def create_chat_llm(
             cache_kw.pop("enable_cache_control", None)
             if "enable_cache_control" in kw:
                 resolved_enable = bool(kw.pop("enable_cache_control"))
-                resolved_conv = (
-                    True if cache_conversation is _SENTINEL else bool(cache_conversation)
-                ) and resolved_enable
+                if cache_conversation is not _SENTINEL:
+                    resolved_conv = bool(cache_conversation) and resolved_enable
+                elif explicit_cache is not _SENTINEL:
+                    resolved_conv = False
+                else:
+                    resolved_conv = resolved_enable
             elif explicit_cache is _SENTINEL and cache_conversation is _SENTINEL:
                 resolved_enable = True
                 resolved_conv = True

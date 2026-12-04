@@ -350,6 +350,7 @@ def _inject_cache_control(
     cache_conversation: bool = False,
     rolling_tail: bool = False,
     skip_cache_write: bool = False,
+    system_only: bool = False,
     split_system_indices: set[int] | None = None,
     static_system_indices: set[int] | None = None,
     ephemeral_indices: set[int] | None = None,
@@ -451,6 +452,9 @@ def _inject_cache_control(
                 ):
                     break
         return messages if out is None else out
+
+    if system_only:
+        return messages
 
     leading_ephemeral = [i for i in ephemeral if 0 <= i < conv_end]
     bp2_end = min(leading_ephemeral) if leading_ephemeral else conv_end
