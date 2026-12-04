@@ -88,7 +88,8 @@ def parse_requirements(text: str) -> Counter[tuple[str, str]]:
         if not line or line.startswith("#"):
             continue
         requirement = line.split(";", 1)[0].strip()
-        if requirement.startswith("-e "):
+        if requirement == "-e .":
+            # The project itself; any other editable entry is unrecognized.
             continue
         match = _PIN_RE.match(requirement)
         if match is None:

@@ -198,8 +198,9 @@ def test_duplicate_line_is_reported(tmp_path):
 
 
 @pytest.mark.unit
-def test_unrecognized_line_is_a_parse_error(tmp_path):
-    requirements = _REQUIREMENTS + "httpx>=0.28\n"
+@pytest.mark.parametrize("line", ["httpx>=0.28", "-e ./unexpected-project"])
+def test_unrecognized_line_is_a_parse_error(tmp_path, line):
+    requirements = _REQUIREMENTS + line + "\n"
     with pytest.raises(MOD.ParseError):
         MOD.check(_write(tmp_path, requirements))
 
