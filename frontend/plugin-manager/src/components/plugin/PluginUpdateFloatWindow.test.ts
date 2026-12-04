@@ -4,6 +4,7 @@ import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 
 import PluginUpdateFloatWindow from './PluginUpdateFloatWindow.vue'
 import type { MarketUpdateCandidate, usePluginUpdatesStore } from '@/stores/pluginUpdates'
+import type { MarketUpgradePreview } from '@/stores/marketInstallTask'
 
 type UpdatesStore = ReturnType<typeof usePluginUpdatesStore>
 
@@ -22,7 +23,20 @@ vi.mock('@/stores/pluginUpdates', () => ({
 // The shared install-task store is exercised by its own spec; here it only has
 // to look idle so the progress panel stays hidden.
 // Reactive so the popup's close watcher sees slot / task changes like production.
-const installTask = reactive({ task: null as unknown, owner: null as string | null, reservation: null as string | null, context: null as { pluginId: string } | null, running: false, done: false, dismiss: vi.fn(), percent: 0, warnings: [] as string[] })
+const installTask = reactive({
+  task: null as unknown,
+  owner: null as string | null,
+  reservation: null as string | null,
+  context: null as { pluginId: string } | null,
+  running: false,
+  done: false,
+  dismiss: vi.fn(),
+  percent: 0,
+  warnings: [] as string[],
+  upgradePreview: null as MarketUpgradePreview | null,
+  upgradeConfirmation: 'idle',
+  confirmUpgrade: vi.fn(async () => 'ok'),
+})
 vi.mock('@/stores/marketInstallTask', () => ({
   useMarketInstallTaskStore: () => installTask,
 }))
@@ -233,7 +247,7 @@ describe('plugin update float window', () => {
     expect(text(mount())).toContain('pluginUpdates.checking')
   })
 
-  it('upgrades a single plugin and confirms it', async () => {
+  it('requests a preview for a single upgrade and reports completion', async () => {
     const store = makeStore({ candidates: [candidate()] })
     store.updateOne.mockImplementation(async () => {
       store.candidates = []
@@ -244,8 +258,44 @@ describe('plugin update float window', () => {
     ;(root.querySelector('.update-item__button') as HTMLButtonElement).click()
     await nextTick()
 
-    expect(store.updateOne).toHaveBeenCalledWith('alpha')
+    expect(store.updateOne).toHaveBeenCalledWith('alpha', { preview: true })
     expect(mocks.messages.success).toHaveBeenCalledWith('pluginUpdates.updateSucceeded')
+  })
+
+  it('shows the permission, lock and Python changes before confirmation', async () => {
+    makeStore({ candidates: [candidate({ status: 'updating' })] })
+    installTask.owner = 'float'
+    installTask.task = { status: 'awaiting_confirmation' }
+    installTask.upgradePreview = {
+      current_version: '1.0.0',
+      target_version: '1.1.0',
+      permission_changes: [{ id: 'system.network:connect', change: 'added' }],
+      lock_changed: true,
+      python_version: '3.11.18',
+      excluding_python_requirement: '>=3.12',
+    }
+    try {
+      const root = mount()
+      const preview = root.querySelector('.upgrade-preview')!
+      expect(text(preview)).toContain('pluginUpdates.previewLockChanged')
+      expect(mocks.t).toHaveBeenCalledWith('pluginUpdates.previewPermission.added', {
+        permission: 'system.network:connect',
+      })
+      expect(mocks.t).toHaveBeenCalledWith('pluginUpdates.previewPythonMismatch', {
+        current: '3.11.18', required: '>=3.12',
+      })
+      expect(installTask.confirmUpgrade).not.toHaveBeenCalled()
+      const confirm = [...preview.querySelectorAll('button')]
+        .find(button => button.textContent === 'pluginUpdates.previewConfirm')
+      expect(confirm).toBeDefined()
+      confirm!.click()
+      await nextTick()
+      expect(installTask.confirmUpgrade).toHaveBeenCalledOnce()
+    } finally {
+      installTask.task = null
+      installTask.owner = null
+      installTask.upgradePreview = null
+    }
   })
 
   it('reports a warned upgrade as a warning, not a clean success', async () => {

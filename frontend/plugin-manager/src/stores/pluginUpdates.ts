@@ -389,7 +389,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
     completedUpgrades.value += 1
   }
 
-  async function updateOne(pluginId: string): Promise<boolean> {
+  async function updateOne(pluginId: string, { preview = false } = {}): Promise<boolean> {
     const candidate = candidates.value.find((entry) => entry.pluginId === pluginId)
     if (!candidate || candidate.needsManualUpgrade) return false
     if (candidate.status === 'updating') return false
@@ -488,7 +488,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         return failCandidate(candidate, 'mirrorSource.saveFailed', 'download preferences unavailable')
       }
 
-      const res = await fetchBridge('/market/install', {
+      const res = await fetchBridge(preview ? '/market/upgrade-preview' : '/market/install', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -503,6 +503,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
           // Matches the active lock entry: the backend looks up by plugin.toml
           // id first and only falls back to the Market id.
           expected_plugin_toml_id: candidate.pluginId,
+          ...(preview ? { expected_current_version: installedNow } : {}),
           mode: 'upgrade',
           on_conflict: 'fail',
         }),
@@ -517,6 +518,9 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       }
 
       if (!res.ok) {
+        if (preview && res.status === 404) {
+          return failCandidate(candidate, 'pluginUpdates.previewUnavailable', 'upgrade preview endpoint unavailable')
+        }
         const body = await res.json().catch(() => null)
         const code = readErrorCode(body)
         if (MANUAL_UPGRADE_CODES.has(code.toLowerCase())) {
@@ -540,6 +544,9 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
 
       const body = await res.json().catch(() => null) as { task_id?: string } | null
       if (!body?.task_id) {
+        if (preview) {
+          return failCandidate(candidate, 'pluginUpdates.previewUnavailable', 'upgrade preview task missing')
+        }
         await finishCandidate(candidate)
         return true
       }
@@ -575,6 +582,11 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
     } catch (err) {
       return failCandidate(candidate, 'market.installFailed', err)
     } finally {
+      if (preview && candidate.errorKey === 'market.confirmationChanged') {
+        await usePluginStore().fetchPluginSummaries().catch((err: unknown) => {
+          updateLog.warn('could not refresh plugins after a stale preview', err)
+        })
+      }
       installTask.release('float')
     }
   }

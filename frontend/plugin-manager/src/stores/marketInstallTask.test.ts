@@ -53,6 +53,38 @@ afterEach(async () => {
 })
 
 describe('market install task store — tracking', () => {
+  it('confirms only on request and does not reopen the preview on a late poll', async () => {
+    const preview = {
+      current_version: '0.1.6', target_version: '0.1.9', permission_changes: [],
+      lock_changed: false, python_version: '3.11.18', excluding_python_requirement: null,
+    }
+    const awaiting = {
+      task_id: 't', status: 'awaiting_confirmation', stage: 'verify', upgrade_preview: preview,
+    }
+    const request = vi.mocked(fetchBridge)
+    request.mockResolvedValueOnce(task(awaiting) as never)
+    const store = useMarketInstallTaskStore()
+    const pending = store.track('t', context(), 'float')
+    await tick()
+
+    expect(store.running).toBe(true)
+    expect(store.upgradePreview).toEqual(preview)
+    expect(request.mock.calls.map(([path]) => path)).toEqual(['/market/tasks/t'])
+    request.mockResolvedValueOnce(task({ status: 'verifying' }) as never)
+    await expect(store.confirmUpgrade()).resolves.toBe('ok')
+    expect(request).toHaveBeenLastCalledWith(
+      '/market/tasks/t/confirm-upgrade', { method: 'POST' }, { throwOnTransportError: true },
+    )
+
+    request.mockResolvedValueOnce(task(awaiting) as never)
+    await tick()
+    expect(store.upgradePreview).toBeNull()
+    await expect(store.confirmUpgrade()).resolves.toBe('unavailable')
+    request.mockResolvedValueOnce(task({ task_id: 't', status: 'completed', stage: 'completed' }) as never)
+    await tick()
+    await expect(pending).resolves.toEqual({ ok: true })
+  })
+
   it('preserves structured size failure metadata and known total without reporting a completed download', async () => {
     const details = { actual_bytes: 629145600, maximum_bytes: 524288000, size_source: 'content_length' }
     vi.mocked(fetchBridge).mockResolvedValueOnce(task({

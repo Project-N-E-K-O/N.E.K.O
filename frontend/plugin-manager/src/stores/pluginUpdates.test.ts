@@ -447,6 +447,23 @@ describe('plugin updates store — upgrade', () => {
     expect(fetchMarketPluginVersions).not.toHaveBeenCalled()
   })
 
+  it.each([404, 200])('never falls back to direct installation when preview returns %s without a task', async (status) => {
+    vi.mocked(fetchMarketPluginVersions).mockResolvedValue([release('1.1.0')])
+    const fetchMock = mockFetch((url) => {
+      if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
+      if (url === '/market/upgrade-preview') return { status, body: {} }
+      return undefined
+    })
+    const store = await seedOneCandidate()
+    await expect(store.updateOne('alpha', { preview: true })).resolves.toBe(false)
+    const previewRequest = fetchMock.mock.calls.find(([url]) => String(url) === '/market/upgrade-preview')
+    expect(JSON.parse(String(previewRequest?.[1]?.body))).toMatchObject({
+      mode: 'upgrade', expected_current_version: '1.0.0', version: '1.1.0',
+    })
+    expect(installBodies(fetchMock)).toEqual([])
+    expect(store.candidates[0]?.errorKey).toBe('pluginUpdates.previewUnavailable')
+  })
+
   it('installs the newest usable release, not a withdrawn or superseded one', async () => {
     vi.mocked(fetchMarketPluginVersions).mockResolvedValue([
       { ...release('1.1.0'), yanked_at: '2026-01-03T00:00:00Z' },

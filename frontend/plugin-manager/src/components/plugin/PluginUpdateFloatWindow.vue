@@ -92,8 +92,57 @@
       </ul>
     </div>
 
-    <div v-if="showProgress" class="update-float__progress-panel">
+    <div
+      v-if="showProgress"
+      class="update-float__progress-panel"
+      :class="{ 'update-float__progress-panel--preview': installTask.upgradePreview }"
+    >
+      <section
+        v-if="installTask.upgradePreview"
+        class="upgrade-preview"
+        aria-labelledby="plugin-upgrade-preview-title"
+      >
+        <h3 id="plugin-upgrade-preview-title">{{ t('pluginUpdates.previewTitle') }}</h3>
+        <p>{{ t('pluginUpdates.previewVersions', {
+          from: installTask.upgradePreview.current_version || '—',
+          to: installTask.upgradePreview.target_version,
+        }) }}</p>
+        <ul v-if="installTask.upgradePreview.permission_changes?.length">
+          <li
+            v-for="permission in installTask.upgradePreview.permission_changes"
+            :key="permission.id"
+          >
+            {{ t(`pluginUpdates.previewPermission.${permission.change}`, { permission: permission.id }) }}
+          </li>
+        </ul>
+        <p v-else>{{ t(installTask.upgradePreview.permission_changes === null
+          ? 'pluginUpdates.previewPermissionsUnknown'
+          : 'pluginUpdates.previewPermissionsUnchanged') }}</p>
+        <p v-if="installTask.upgradePreview.lock_changed">{{ t('pluginUpdates.previewLockChanged') }}</p>
+        <p v-if="installTask.upgradePreview.excluding_python_requirement" class="upgrade-preview__warning">
+          {{ t('pluginUpdates.previewPythonMismatch', {
+            current: installTask.upgradePreview.python_version,
+            required: installTask.upgradePreview.excluding_python_requirement,
+          }) }}
+        </p>
+        <div class="upgrade-preview__actions">
+          <el-button
+            size="small"
+            :loading="installTask.cancelling"
+            :disabled="installTask.upgradeConfirmation === 'sending' || installTask.task?.cancel_requested"
+            @click="handleCancelUpdate"
+          >{{ t('common.cancel') }}</el-button>
+          <el-button
+            type="primary"
+            size="small"
+            :loading="installTask.upgradeConfirmation === 'sending'"
+            :disabled="installTask.cancelling || installTask.task?.cancel_requested"
+            @click="handleConfirmUpgrade"
+          >{{ t('pluginUpdates.previewConfirm') }}</el-button>
+        </div>
+      </section>
       <MarketInstallProgress
+        v-else
         compact
         show-cancel
         :show-version-transition="false"
@@ -351,8 +400,14 @@ function announceOutcome(pluginId: string, name: string, succeeded: boolean): vo
 
 async function handleUpdate(pluginId: string): Promise<void> {
   const name = updates.candidates.find((entry) => entry.pluginId === pluginId)?.name || pluginId
-  const succeeded = await updates.updateOne(pluginId)
+  const succeeded = await updates.updateOne(pluginId, { preview: true })
   announceOutcome(pluginId, name, succeeded)
+}
+
+async function handleConfirmUpgrade(): Promise<void> {
+  const result = await installTask.confirmUpgrade()
+  if (result === 'unpaired') ElMessage.warning(t('market.pairRequired'))
+  else if (result !== 'ok') ElMessage.warning(t('pluginUpdates.previewConfirmFailed'))
 }
 
 async function handleCancelUpdate(): Promise<void> {
@@ -536,6 +591,44 @@ async function handleUpdateAll(): Promise<void> {
 .update-float__progress-panel {
   padding: 10px 16px;
   border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.update-float__progress-panel--preview {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.upgrade-preview {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--el-text-color-regular);
+  overflow-wrap: anywhere;
+}
+
+.upgrade-preview h3,
+.upgrade-preview p,
+.upgrade-preview ul {
+  margin: 0;
+}
+
+.upgrade-preview h3 {
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+}
+
+.upgrade-preview ul {
+  padding-inline-start: 18px;
+}
+
+.upgrade-preview__warning {
+  color: var(--el-color-warning-dark-2);
+}
+
+.upgrade-preview__actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .update-float__footer {

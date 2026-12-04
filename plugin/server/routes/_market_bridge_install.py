@@ -34,8 +34,12 @@ from plugin.server.application.plugins.installation_transactions import (
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
 
+from ._market_upgrade_preview import InstalledUpgradeInputs, MarketUpgradePreview, build_upgrade_preview
+
 if TYPE_CHECKING:
     from .market_bridge import MarketInstallRequest
+
+_UPGRADE_CONFIRMATION_TIMEOUT = 300.0
 
 def _market_numeric_plugin_id(plugin_id: str | None) -> str | None:
     text = str(plugin_id or "").strip()
@@ -734,6 +738,7 @@ async def _replace_market_plugin_transaction(
     on_rollback_start: Callable[[], None] | None = None,
     manual_snapshot_sha256: str = "",
     rollback_install_source: Callable[[], Awaitable[bool]] | None = None,
+    preview_inputs: InstalledUpgradeInputs | None = None,
 ) -> ReplacePluginResult:
     """Revalidate and replace under the shared plugin filesystem lock."""
     from . import market_bridge as _mb
@@ -757,6 +762,17 @@ async def _replace_market_plugin_transaction(
             message="plugin installation changed while the package was downloading",
             http_status=409,
         )
+    if preview_inputs is not None:
+        try:
+            live_inputs = await _mb.asyncio.to_thread(InstalledUpgradeInputs.read, plugin_dir)
+        except (OSError, ValueError):
+            live_inputs = None
+        if live_inputs != preview_inputs:
+            raise _mb._TaskError(
+                code="plugin_upgrade_plan_changed",
+                message="Installed plugin metadata changed after the upgrade preview",
+                http_status=409,
+            )
     if original_is_manual:
         live_snapshot = await _mb.asyncio.to_thread(
             _mb.manual_takeover_snapshot_sha256,
@@ -849,6 +865,55 @@ def _market_entry_fingerprint(entry: object) -> tuple[object, ...]:
     )
 
 
+async def _wait_for_upgrade_confirmation(
+    task: dict[str, Any], preview: MarketUpgradePreview,
+) -> None:
+    from . import market_bridge as _mb
+
+    _mb._raise_if_task_cancel_requested(task)
+    decision = asyncio.Event()
+    task["_upgrade_decision"] = decision
+    task["upgrade_preview"] = preview
+    _mb._set_task_stage(
+        task, status="awaiting_confirmation", stage="verify", progress=0.7,
+        message="Upgrade preview ready for confirmation",
+    )
+    try:
+        async with asyncio.timeout(_UPGRADE_CONFIRMATION_TIMEOUT):
+            await decision.wait()
+    except TimeoutError as exc:
+        _mb._raise_if_task_cancel_requested(task)
+        raise _mb._TaskError(
+            code="plugin_upgrade_preview_expired", message="The upgrade preview expired",
+        ) from exc
+    finally:
+        task.pop("_upgrade_decision", None)
+        task.pop("upgrade_preview", None)
+    _mb._raise_if_task_cancel_requested(task)
+
+
+async def _recheck_confirmed_upgrade(
+    task: dict[str, Any], payload: MarketInstallRequest, package_path: Path,
+) -> None:
+    from . import market_bridge as _mb
+
+    # A release can be withdrawn while the user reviews the downloaded package.
+    await _mb._bind_market_package_hash(payload)
+    _mb._raise_if_task_cancel_requested(task)
+    verification = asyncio.create_task(
+        asyncio.to_thread(_mb._verify_sha256_file, package_path, payload.package_sha256)
+    )
+    try:
+        await asyncio.shield(verification)
+    except asyncio.CancelledError:
+        await _mb._wait_for_verification_task(verification)
+        raise
+    except (OSError, ValueError) as exc:
+        raise _mb._TaskError(
+            code="package_hash_mismatch", message="The verified upgrade archive changed",
+        ) from exc
+
+
 async def _do_upgrade(
     task: dict[str, Any],
     payload: MarketInstallRequest,
@@ -910,6 +975,11 @@ async def _do_upgrade(
         )
     installed_plugin_id = entry.plugin_id
     entry_fingerprint = _mb._market_entry_fingerprint(entry)
+    preview_fingerprint = task.get("_upgrade_base_fingerprint")
+    if preview_fingerprint is not None and preview_fingerprint != entry_fingerprint:
+        raise _mb._TaskError(
+            code="plugin_upgrade_plan_changed", message="The installed plugin changed before preview",
+        )
 
     path_policy = _mb.PluginCliPathPolicy.from_settings()
     plugin_dir = (path_policy.user_plugins_root / entry.directory_name).resolve()
@@ -1001,6 +1071,36 @@ async def _do_upgrade(
                     f"installed={installed_package_id!r} incoming={package_id!r}"
                 ),
             )
+
+        preview_inputs = None
+        if preview_fingerprint is not None:
+            plugins = inspected.plugins
+            user_plugins_root = await asyncio.to_thread(path_policy.user_plugins_root.resolve)
+            if (
+                len(plugins) != 1
+                or plugins[0].plugin_id != installed_plugin_id
+                or plugin_dir.parent != user_plugins_root
+                or plugin_dir != user_plugins_root / entry.directory_name
+            ):
+                raise _mb._TaskError(
+                    code="plugin_upgrade_preview_unavailable",
+                    message="The package or installed directory cannot be previewed as a single plugin",
+                )
+            try:
+                preview_inputs = await asyncio.to_thread(InstalledUpgradeInputs.read, plugin_dir)
+                preview = await asyncio.to_thread(
+                    build_upgrade_preview,
+                    preview_inputs, package_path, plugins[0].archive_path,
+                    current_version=getattr(entry.source_detail, "version", ""),
+                    target_version=payload.version or inspected.version,
+                )
+            except (OSError, ValueError) as exc:
+                raise _mb._TaskError(
+                    code="plugin_upgrade_preview_unavailable", message="Could not read upgrade metadata",
+                ) from exc
+            await _wait_for_upgrade_confirmation(task, preview)
+            await _recheck_confirmed_upgrade(task, payload, package_path)
+
         market_override = _mb._build_market_override(
             payload,
             mode="reinstall" if record_as_reinstall else "upgrade",
@@ -1095,6 +1195,7 @@ async def _do_upgrade(
                 on_rollback_start=mark_rollback_running,
                 manual_snapshot_sha256=manual_snapshot_sha256,
                 rollback_install_source=rollback_install_source,
+                preview_inputs=preview_inputs,
             )
         except ReplacePluginError as exc:
             rollback_ok = exc.rollback_status == "completed" and source_restored
