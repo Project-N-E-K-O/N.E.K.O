@@ -1,11 +1,18 @@
-测试生态，即testbench环境的一键启动方法：
-在与当前这个文本文件同一个目录下找到run_testbench.cmd，启动它
-启动之后会提示服务运行在 http://127.0.0.1:48920 位置（这是默认位置）
-去浏览器打开这个位置
-打开之后在上面栏选择“设置”
-然后在侧栏选择“关于”
-相关文档中有“测试用户使用手册 (中文)”
-打开它，阅读全文即可获得全套入门使用方法介绍
-关闭服务的时候直接关闭cmd窗口即可
-如果还有更多需要或者有疑问，或者需要上报问题
-请联系天凌喵  谢谢喵~~
+测试生态现在是 nekobox（长程记忆沙箱），原来的 testbench 网页已经下线：
+它的测试部分早已拆成单独插件，记忆检查部分并进了本体的记忆浏览器。
+
+nekobox 做什么：
+一个模型扮演真实用户，逐轮和 NEKO 聊若干个模拟日；被测的是原样的线上代码
+（真实主服务加记忆服务，后台记忆整理循环全开），时间是模拟的、可以快进，语音关掉。
+
+怎么用（在与当前这个文本文件同一个目录下）：
+1. 先看本机环境是否就绪：      run_nekobox.cmd check
+2. 只看日程，不联网：           run_nekobox.cmd plan --config one_day
+3. 跑一个模拟日：               run_nekobox.cmd run --config one_day
+4. 跑完整的 18 个模拟日：       run_nekobox.cmd run --config eighteen_days
+
+跑之前要在 tests/nekobox_data/nekobox_keys.local.json 里填模拟用户用的 key
+（这个目录不进 git，格式见 tests/nekobox/README.md）。
+运行结果在 tests/nekobox_data/runs/<运行名>/record/ 下，summary.json 是汇总。
+
+更多说明见 tests/nekobox/README.md。

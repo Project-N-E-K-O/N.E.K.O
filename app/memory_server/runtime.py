@@ -117,6 +117,8 @@ _CHARACTER_SCOPED_WRITE_OPS = frozenset({
     "habitual_phrases/recompute",
     # Restoring what the one-time duplicate cleanup folded away rewrites facts.json.
     "legacy_dedup/restore",
+    # Undoing legacy in-game fact consolidation deletes legacy:* cards and restores cold facts.
+    "legacy_ingame_cleanup/restore",
     # Shared-experience cards written by Main (a finished mini game, a
     # watch-together video) rewrite shared_experiences.json.
     "experiences/upsert",

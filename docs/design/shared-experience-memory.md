@@ -54,8 +54,8 @@
 ```
 
 - `kind`：`video`、`game`、`media`、`activity` 四种可以由对话产生；`theater`、`visit` 只由各自的通道写。
-- `source`：`recent_compress`（近期压缩）、`game_archive`、`theater`、`visit`、`watch_together`。
-- `upsert_key`：结构化通道的键，同一个键写多少次都是同一张卡。对话产生的卡片没有键。
+- `source`：`recent_compress`（近期压缩）、`game_archive`、`theater`、`visit`、`watch_together`、`legacy_cleanup`（离线存量游戏记忆归并）。
+- `upsert_key`：结构化通道或存量清理的键，同一个键写多少次都是同一张卡。对话产生的卡片没有键；存量清理卡片固定以 `legacy:` 为前缀（例如 `legacy:<normalized_title>`）。
 - `text`：召回检索、算向量、展示都用它。由代码拼：标题、括号里的进度、冒号、再依次是 `summary`、`notes`、`outcome`、`user_reaction`，每段补上句号。代码只加标点，不加任何语言的字；「这是一条共同经历、是哪一类」由召回渲染时的标签说明（`[共同经历/剧或视频]`，8 种语言）。
 - `event_start_at` / `event_end_at`：事件时间，见 3.3。
 - `applied_spans`：已经处理过的压缩片段指纹，最多 64 个，用来防重放。
@@ -165,6 +165,13 @@
 主服务用的接口只有一个，只能写、不能删也不能读：`POST /internal/memory/{name}/experiences/upsert`，只接受 `game:`、`watch:` 开头的键。主服务给自己的每次写入编号（`writer` 是这次进程的标识，`sequence` 递增），记忆服务把编号记在卡片上，同一个 `writer` 里编号更小的写入如果后到，就不动卡片：主服务这边等了 6 秒超时的请求，可能还在记忆服务那边排着，不能让它盖掉后面发出的那次。它只允许本机服务之间调用（带 `Origin`、`Referer`、`Sec-Fetch-Site` 的请求一律 403），并且在角色改名、删除期间和其它写接口一样被拦。
 
 一起看的写卡是无条件的：只要这次观看真的播放过就写，不看游戏记忆开关（那个开关只管内置小游戏的归档）。
+
+### 4.1 第五类进程内带键写入方：存量游戏过程记忆归并（`legacy_cleanup`）
+
+除了上述四条不调模型的实时结构化通道，`app/memory_server/legacy_ingame_cleanup.py` 在空闲维护阶段作为记忆服务进程内后台写入方，将升级前累积的局内游玩事实按游戏作品归并写卡后再冷存原事实，遵守两条隔离边界：
+
+- **键名与时间戳**：使用 `upsert_key = "legacy:<normalized_title>"`、`kind = "game"`、`source = "legacy_cleanup"`、`status = "completed"`，并固定置 `event_time_approximate = true`（时间窗来自源事实的最早/最晚记录时间，不改写为精确实时开播时间），可直接写入结构化 `user_reaction`。
+- **与 `recent_compress` 双向隔离**：(1) `upsert_keyed` 在 `source == "legacy_cleanup"` 时跳过按标题接管已有无主卡的逻辑，不干扰用户当前正在玩的同名进行中对话卡；(2) `active_catalog` 与 `apply_compression` 的按 `id` / 按标题查重均排除 `source == "legacy_cleanup"`，新对话聊同一游戏时照常新建独立卡片；(3) 回滚入口 `POST /internal/memory/{lanlan_name}/legacy_ingame_cleanup/restore` 会调用 `aremove(..., key_prefixes=("legacy:",))` 一并删除活跃和 `experience_cold/` 中的存量卡片。
 
 ## 5. 谁读卡片
 

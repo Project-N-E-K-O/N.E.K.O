@@ -2008,13 +2008,16 @@ state = GlobalState()
 # ``state.add_user_context_event`` directly — a layering inversion (L2 → L4)
 # now banned by ``scripts/check_module_layering.py``. After the inversion was
 # removed, ``main_logic.core`` calls ``dispatch_user_utterance`` instead, which
-# fans out to whatever the higher layers subscribed. Registering ourselves here
-# (rather than only in ``app/runtime_bindings.py``) keeps the dispatcher path
-# alive for any context that imports ``plugin.core.state`` directly — testbench
-# / ad-hoc scripts that previously relied on the chained-import side effect.
-# ``register_user_utterance_sink`` dedupes on identity, so the explicit
-# wiring in ``app/runtime_bindings.py`` ends up as a no-op when this self-
-# registration has already fired.
+# fans out to whatever the higher layers subscribed. This import-time call is
+# the only place the store is subscribed; ``app/runtime_bindings.py`` does not
+# register it. It takes effect in any process that loads both this module and
+# ``main_logic``: in merged mode the chat and the plugin runtime share one
+# process, and unit tests such as ``tests/test_user_utterance_bus_publish.py``
+# import this module directly. The agent server also writes the same
+# utterances from session events (the only path in separate-process mode);
+# ``add_user_context_event`` skips an ``event_id`` already in the bucket, so
+# merged mode does not store an utterance twice. ``register_user_utterance_sink`` dedupes
+# on identity, so a repeated import is harmless.
 #
 # Wrapped in try/except: plugin subprocess workers can be loaded in
 # environments where ``main_logic`` isn't on sys.path; in that case the bus

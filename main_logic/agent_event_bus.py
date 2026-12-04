@@ -559,14 +559,17 @@ def notify_voice_bridge_result(event_id: str, result: Dict[str, Any]) -> None:
 #  ``scripts/check_module_layering.py``.
 #
 #  Now main_logic emits via ``dispatch_*`` and the higher layers attach via
-#  ``register_*``. The CONSUMERS self-register at module-import time
-#  (plugin/core/state.py and main_routers/system_router.py), so any context
-#  that loads those modules — even directly, without going through the
-#  ``app`` entrypoint — gets its sink wired automatically. This preserves
-#  the side-effect that direct ``main_logic.core`` consumers (testbench /
-#  ad-hoc scripts) used to enjoy via the previous chained import. The
-#  registries dedupe on identity, so ``app/runtime_bindings.py`` calling
-#  ``register_*`` again after the consumer module is loaded is a no-op.
+#  ``register_*``. These two consumers register at module-import time
+#  (``plugin/core/state.py`` for the user-context store, and
+#  ``main_routers/system_router/mini_game_invite.py`` for the mini-game
+#  invite keyword hook); ``app/runtime_bindings.py`` does not register them.
+#  So any process that loads those modules gets its sink wired, with or
+#  without the ``app`` entrypoint: in merged mode the chat and the plugin
+#  runtime share one process, and unit tests such as
+#  ``tests/test_user_utterance_bus_publish.py`` import
+#  ``plugin.core.state`` directly. Other sinks (memory directives, music
+#  refusal, quota) are wired in ``app/runtime_bindings.py``. The registries
+#  dedupe on identity, so registering the same callable twice is a no-op.
 #
 #  If nothing is registered (e.g. memory_server entrypoint doesn't ship
 #  plugin runtime), the dispatchers silently no-op.

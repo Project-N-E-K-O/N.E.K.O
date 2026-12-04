@@ -273,9 +273,19 @@ it is due, so having mentioned a promise never keeps it from being kept."""
 # can be marked ``needs_confirm`` instead of silently overwritten. They ride
 # along naturally as an optional cue in proactive chat under strict pacing so
 # the character never feels interrogative.
-PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS = 24
-"""Minimum hours between any two clarification cues offered to proactive chat
-for the same character (character-wide pacing cap, at most once per 24h)."""
+PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS = 6
+"""Minimum hours between two actual delivered clarification asks
+(``count_ask=True``) for the same character (character-wide pacing cap)."""
+
+PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS = 24
+"""Minimum hours before the same ``needs_confirm`` conflict may be asked again
+(prevents exhausting ``PERSONA_CLARIFICATION_MAX_ASKS`` in a single day)."""
+
+PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS = 2
+"""Short character-wide cooldown in hours after proactive chat was offered a
+clarification cue and replied ``[PASS]`` (``count_ask=False``), avoiding
+immediate retry churn without locking the character out for the full ask
+cooldown."""
 
 PERSONA_CLARIFICATION_MAX_ASKS = 2
 """Maximum number of times a single ``needs_confirm`` conflict may be offered
@@ -1499,4 +1509,20 @@ DEEP_CONFLICT_CHECK_INPUT_MAX_TOKENS = 2800
 DEEP_CONFLICT_CHECK_MAX_TOKENS = 900
 """开发者模式手动深度矛盾裁决 LLM 输出 max_completion_tokens 上限。"""
 DEEP_CONFLICT_CHECK_TIMEOUT_SECONDS = 60
-"""开发者模式手动深度矛盾裁决 LLM 单次请求超时（秒）。"""
+"""Developer-mode manual deep conflict arbitration timeout (seconds)."""
+
+# ---- Memory: Legacy in-game process fact cleanup ----
+LEGACY_INGAME_BATCH_SIZE = 30
+"""Number of candidate legacy facts sent per two-gate judge LLM request."""
+LEGACY_INGAME_FACT_INPUT_MAX_TOKENS = 512
+"""Per-fact token cap when formatting facts for judge or card-merge prompts."""
+LEGACY_INGAME_JUDGE_PROMPT_MAX_TOKENS = 8000
+"""Prompt token ceiling before recursive batch halving in the judge step."""
+LEGACY_INGAME_ALIAS_INPUT_MAX_TOKENS = 2000
+"""Total token cap on deduplicated game titles sent for Stage 1.5 alias unification."""
+LEGACY_INGAME_MERGE_INPUT_MAX_TOKENS = 3000
+"""Token budget per summary-merge call when consolidating one game's legacy facts."""
+LEGACY_INGAME_LLM_TIMEOUT_SECONDS = 90.0
+"""Per-request timeout (seconds) for legacy in-game cleanup LLM calls."""
+LEGACY_INGAME_BACKUP_RETENTION_DAYS = 30
+"""Days after cleanup completion before expired cleanup backup copies are pruned."""
