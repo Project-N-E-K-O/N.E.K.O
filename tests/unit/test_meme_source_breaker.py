@@ -135,8 +135,12 @@ async def _until(condition: Callable[[], bool]) -> None:
 
 
 async def _search(fetcher_cls, keyword: str = 'cat'):
-    async with fetcher_cls() as fetcher:
-        return await fetcher.search(keyword, limit=5)
+    async def run():
+        async with fetcher_cls() as fetcher:
+            return await fetcher.search(keyword, limit=5)
+
+    # Bounded so a broken breaker fails the test instead of hanging it.
+    return await asyncio.wait_for(run(), timeout=10)
 
 
 # ---------------------------------------------------------------------------
@@ -335,12 +339,15 @@ async def test_only_one_probe_at_a_time(net):
         return httpx.Response(200, text=DOUTUPK_HTML)
 
     net.respond = slow_ok
+    sent_before = net.count()
     probe = asyncio.create_task(_search(DoutupkFetcher))
-    await _until(lambda: net.count() > MEME_SOURCE_FAILURE_THRESHOLD)
-    assert await _search(DoutupkFetcher) == []  # skipped while the probe runs
-    gate.set()
+    await _until(lambda: net.count() > sent_before)
+    try:
+        assert await _search(DoutupkFetcher) == []  # skipped while the probe runs
+    finally:
+        gate.set()
     assert len(await probe) == 1
-    assert net.count() == MEME_SOURCE_FAILURE_THRESHOLD + 1
+    assert net.count() == sent_before + 1
 
 
 async def test_sources_have_separate_breakers(net):
