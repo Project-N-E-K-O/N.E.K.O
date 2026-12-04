@@ -486,15 +486,10 @@ jobs:
 
       - name: Install Chromium for Playwright
         # 版本跟着 package-lock 里的 @playwright/test 走，不写死。
-        working-directory: frontend/plugin-manager
-        run: |
-          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
-          for attempt in 1 2 3; do
-            if npx playwright install --with-deps chromium; then break; fi
-            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
-            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
-            sleep 30
-          done
+        uses: ./.github/actions/install-playwright-chromium
+        with:
+          playwright: npx --no-install playwright
+          working-directory: frontend/plugin-manager
 
       - name: Run plugin-manager boot e2e suite
         # 25 条：布局几何 14 + 适配器 surface 2 + 启动壳/主题/Element Plus 等 9。

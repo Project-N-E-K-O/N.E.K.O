@@ -270,7 +270,9 @@ jobs:
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step can take up to ~8 minutes before it gives up
+    # (three time-limited apt attempts), so this budget leaves room for it.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -290,13 +292,11 @@ jobs:
           assert len(pinned) == len(names), 'Browser test dependencies must be locked'
           subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
           PY
-          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
-          for attempt in 1 2 3; do
-            if python -m playwright install --with-deps chromium; then break; fi
-            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
-            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
-            sleep 30
-          done
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        with:
+          playwright: python -m playwright
 
       - name: Run shared cat interactions on the actual page
         run: >-
@@ -312,7 +312,9 @@ jobs:
   social-hub-presence-browser:
     name: social hub presence (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step can take up to ~8 minutes before it gives up
+    # (three time-limited apt attempts), so this budget leaves room for it.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -322,16 +324,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install Playwright and Chromium
-        run: |
-          python -m pip install playwright==1.63.0
-          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
-          for attempt in 1 2 3; do
-            if python -m playwright install --with-deps chromium; then break; fi
-            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
-            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
-            sleep 30
-          done
+      - name: Install Playwright
+        run: python -m pip install playwright==1.63.0
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        with:
+          playwright: python -m playwright
 
       - name: Run social hub presence menu browser regressions
         run: python tests/frontend/test_social_hub_presence_browser.py -v
@@ -339,7 +338,9 @@ jobs:
   remote-voice-chromium:
     name: remote voice manager (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The Chromium install step can take up to ~8 minutes before it gives up
+    # (three time-limited apt attempts), so this budget leaves room for it.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -347,19 +348,17 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install Playwright and its Chromium
+      - name: Install Playwright
         # 版本跟着 package-lock 里的 @playwright/test 走，不写死：npm ci 与
         # npx --no-install 读的是同一份 node_modules，不会对不上。
         working-directory: frontend/plugin-manager
-        run: |
-          npm ci --no-audit --no-fund
-          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
-          for attempt in 1 2 3; do
-            if npx --no-install playwright install --with-deps chromium; then break; fi
-            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
-            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
-            sleep 30
-          done
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        with:
+          playwright: npx --no-install playwright
+          working-directory: frontend/plugin-manager
 
       - name: Run actual remote voice manager page
         env:
@@ -393,7 +392,9 @@ jobs:
   voice-enrollment-browser:
     name: voice enrollment duration (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step can take up to ~8 minutes before it gives up
+    # (three time-limited apt attempts), so this budget leaves room for it.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -401,16 +402,13 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install fixed Playwright test runtime and Chromium
-        run: |
-          npm install --prefix "$RUNNER_TEMP/voice-enrollment-browser" --no-audit --no-fund --save-exact playwright@1.62.1
-          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
-          for attempt in 1 2 3; do
-            if "$RUNNER_TEMP/voice-enrollment-browser/node_modules/.bin/playwright" install --with-deps chromium; then break; fi
-            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
-            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
-            sleep 30
-          done
+      - name: Install fixed Playwright test runtime
+        run: npm install --prefix "$RUNNER_TEMP/voice-enrollment-browser" --no-audit --no-fund --save-exact playwright@1.62.1
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        with:
+          playwright: ${{ runner.temp }}/voice-enrollment-browser/node_modules/.bin/playwright
 
       - name: Run actual enrollment page and AudioWorklet with fixed quiet speech
         env:

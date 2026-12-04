@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Install Chromium and its system packages for an installed Playwright CLI.
+#
+# Inputs (environment):
+#   PW              shell command that runs the Playwright CLI
+#   PW_DEB_DIR      directory holding cached .deb files (restored by the caller)
+#   PW_DEBS_CACHED  "true" when PW_DEB_DIR was restored from the cache
+#   PW_BROWSER_TIMEOUT / PW_DEPS_TIMEOUT / PW_ATTEMPTS  optional overrides
+#
+# Every attempt runs under `timeout`, so a download that trickles instead of
+# failing ends after the limit and the next attempt gets its turn. The limits
+# are several times the normal duration measured on ubuntu-latest: about 8 s
+# for the browser and about 20 s for the system packages.
+set -uo pipefail
+
+: "${PW:?PW must name the Playwright CLI command}"
+: "${PW_DEB_DIR:?PW_DEB_DIR must be set}"
+BROWSER_TIMEOUT="${PW_BROWSER_TIMEOUT:-90}"
+DEPS_TIMEOUT="${PW_DEPS_TIMEOUT:-150}"
+ATTEMPTS="${PW_ATTEMPTS:-3}"
+RETRY_PAUSE="${PW_RETRY_PAUSE:-10}"
+
+# run_bounded LABEL LIMIT AS_ROOT COMMAND
+# Runs COMMAND (a shell string) up to ATTEMPTS times, each under LIMIT seconds.
+# AS_ROOT=1 runs timeout itself as root, so it can also stop the apt/dpkg
+# processes that Playwright starts under sudo.
+run_bounded() {
+  local label="$1" limit="$2" as_root="$3" cmd="$4" attempt rc started
+  for attempt in $(seq 1 "$ATTEMPTS"); do
+    started=$SECONDS
+    echo "::group::$label (attempt $attempt/$ATTEMPTS, limit ${limit}s)"
+    if [ "$as_root" = 1 ]; then
+      sudo env "PATH=$PATH" timeout --kill-after=15 "$limit" bash -c "$cmd"
+    else
+      timeout --kill-after=15 "$limit" bash -c "$cmd"
+    fi
+    rc=$?
+    echo "::endgroup::"
+    if [ "$rc" -eq 0 ]; then
+      echo "$label finished in $((SECONDS - started))s on attempt $attempt"
+      return 0
+    fi
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+      echo "::warning::$label exceeded ${limit}s (attempt $attempt/$ATTEMPTS)"
+    else
+      echo "::warning::$label failed with exit code $rc (attempt $attempt/$ATTEMPTS)"
+    fi
+    if [ "$attempt" -lt "$ATTEMPTS" ]; then
+      # A killed dpkg leaves the package database half-configured; the next
+      # apt-get refuses to run until this is done.
+      [ "$as_root" = 1 ] && sudo dpkg --configure -a >/dev/null 2>&1
+      sleep "$RETRY_PAUSE"
+    fi
+  done
+  echo "::error::$label did not finish after $ATTEMPTS attempts"
+  return 1
+}
+
+# 1. Browser, from cdn.playwright.dev.
+run_bounded "Chromium download" "$BROWSER_TIMEOUT" 0 "$PW install chromium" || exit 1
+
+# 2. System packages. A cache hit installs the exact .deb files an earlier run
+#    downloaded for this runner image and this package list, without touching
+#    the apt mirror at all (not even apt-get update).
+if [ "${PW_DEBS_CACHED:-}" = "true" ] && compgen -G "$PW_DEB_DIR/*.deb" >/dev/null; then
+  echo "Installing $(ls "$PW_DEB_DIR"/*.deb | wc -l) cached system packages"
+  if sudo timeout --kill-after=15 120 dpkg -i "$PW_DEB_DIR"/*.deb >/dev/null; then
+    echo "Cached system packages installed"
+    exit 0
+  fi
+  echo "::warning::installing the cached system packages failed; falling back to apt"
+  sudo dpkg --configure -a >/dev/null 2>&1
+fi
+
+# Keep what apt downloads, both so the caller can cache it and so a retry after
+# a timeout reuses the files the killed attempt had already finished. Only
+# files that were not in the archive directory before this step are saved.
+archives=/var/cache/apt/archives
+echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99-playwright-keep-debs >/dev/null
+before="$(mktemp)"
+ls "$archives"/*.deb 2>/dev/null | sort >"$before"
+
+run_bounded "Chromium system packages" "$DEPS_TIMEOUT" 1 "$PW install-deps chromium" || exit 1
+
+mkdir -p "$PW_DEB_DIR"
+comm -13 "$before" <(ls "$archives"/*.deb 2>/dev/null | sort) | while read -r deb; do
+  cp "$deb" "$PW_DEB_DIR/"
+done
+saved=$(ls "$PW_DEB_DIR"/*.deb 2>/dev/null | wc -l)
+echo "Kept $saved downloaded system packages for the cache"
+if [ "$saved" -gt 0 ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+  echo "debs-saved=true" >>"$GITHUB_OUTPUT"
+fi
+exit 0
