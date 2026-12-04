@@ -46,8 +46,11 @@ facade re-export would only be a stale snapshot of process-wide state.
 """
 
 from ._shared import (  # noqa: F401
+    CLOUDSAVE_DELETE_GRACE_SECONDS,
     CLOUDSAVE_DISABLED_ENV,
     CLOUDSAVE_DISABLED_LOCAL_STATE_UNAVAILABLE,
+    CLOUDSAVE_MAX_CHARACTER_DELETE_RATIO,
+    CLOUDSAVE_MAX_DELETES_PER_SYNC,
     CloudsaveDeadlineExceeded,
     CloudsaveOperationError,
     GLOBAL_CONVERSATION_KEY,

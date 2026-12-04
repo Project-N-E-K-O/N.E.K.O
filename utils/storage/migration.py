@@ -132,6 +132,11 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "plugin_shared",
     # Installed code and its source records live outside the plugin state tree.
     *_PLUGIN_INSTALLATION_ENTRIES,
+    # Screenshots saved by the web UI (utils/screenshot_store.py). They live
+    # beside the Live2D tree, so a storage move carries them into the new root
+    # where the seven-day cleanup watches them; any retained copy in the old
+    # root is deleted wholesale by the storage page cleanup flow.
+    "Pictures",
     "live2d",
     "vrm",
     "mmd",
@@ -155,6 +160,11 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     # so they keep working at the new root without downloading them again.
     "runtimes",
     "embedding_models",
+    # Self-settings audit and rollback ledger (WAL-mode SQLite). Its write-ahead
+    # log is paired via ``_COMPANION_ENTRIES`` so a log is never copied onto a
+    # target's own ledger or left behind while its database moves.
+    "self_settings_ledger.db",
+    "self_settings_ledger.db-wal",
     # Mini-game scores. ``state`` itself never moves: at the anchor root it
     # holds the storage policy and this checkpoint. An entry below a top-level
     # directory is written with forward slashes and handled as one unit; the
@@ -186,7 +196,10 @@ V1_MIGRATED_RUNTIME_ENTRY_NAMES = (
 # beside a database from the other root it would corrupt that database. So
 # the log is copied only together with its database; where the target keeps
 # its own database, its own log (or none) stays with it.
-_COMPANION_ENTRIES = {"nekopower/ledger.db-wal": "nekopower/ledger.db"}
+_COMPANION_ENTRIES = {
+    "nekopower/ledger.db-wal": "nekopower/ledger.db",
+    "self_settings_ledger.db-wal": "self_settings_ledger.db",
+}
 
 # Completed migrations may already have different plugin approvals and code
 # at the target. Only move installed code as part of a full storage migration.
@@ -221,7 +234,7 @@ def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
         scoped_locks = []
     return (*MIGRATED_RUNTIME_ENTRY_NAMES, *scoped_locks)
 
-# Top-level runtime directories the app recreates by itself. They are not
+# Top-level runtime entries the app recreates by itself. They are not
 # migrated (logs follow the new root from the first start), and cleaning a
 # non-anchor retained root removes them so the old root can go entirely.
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
@@ -231,6 +244,8 @@ REGENERABLE_RUNTIME_ENTRY_NAMES = (
     # migration; its ledger names paths under this root's memory only.
     ".rollback_tmp",
     ".mig-staging",
+    # SQLite WAL shared-memory index for self_settings_ledger.db; recreated on open.
+    "self_settings_ledger.db-shm",
 )
 
 _WINDOWS_IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
@@ -348,6 +363,45 @@ def _has_private_cleanup_leftover(root: Path) -> bool:
         # Not listable right now: a leftover may still hide there, and the
         # cleanup is what reports that and stays pending.
         return True
+
+
+def is_companion_runtime_entry(entry_name: str) -> bool:
+    """Whether ``entry_name`` is a companion file (such as a WAL) paired with an owner entry."""
+    return entry_name in _COMPANION_ENTRIES
+
+
+def owner_has_nonempty_companion(root: Path, entry_name: str) -> bool:
+    """Whether ``entry_name`` owns a companion entry that is present and non-empty under ``root``.
+
+    Fails closed (returns ``True``) if a companion's parent is a link/junction,
+    an unrecovered private-cleanup leftover for the companion sits in ``root``,
+    or the companion's state cannot be read, so retained-root cleanup never
+    deletes an owner while its companion may still hold uncheckpointed data.
+    """
+    companions = [
+        companion_entry
+        for companion_entry, owner_entry in _COMPANION_ENTRIES.items()
+        if owner_entry == entry_name
+    ]
+    if not companions:
+        return False
+    companion_set = set(companions)
+    try:
+        for child in root.iterdir():
+            if private_cleanup_entry_name(child.name) in companion_set and not _is_empty_file(child):
+                return True
+    except OSError:
+        return True
+    for companion_entry in companions:
+        try:
+            if _has_linked_parent(root, companion_entry):
+                return True
+            companion_path = root / companion_entry
+            if _entry_exists(companion_path) and not _is_empty_file(companion_path):
+                return True
+        except (StorageMigrationError, OSError):
+            return True
+    return False
 
 
 def is_retained_root_cleanup_available(
@@ -3134,7 +3188,7 @@ def run_pending_storage_migration(
         def _companion_conflict(companion_entry: str) -> StorageMigrationError:
             return StorageMigrationError(
                 "companion_entry_conflict",
-                "目标路径里留有任务账本上次没写完的日志，和要搬过去的账本不是一套，放在一起会损坏账本。"
+                "目标路径里留有账本上次没写完的日志，和要搬过去的账本不是一套，放在一起会损坏账本。"
                 f"请选择空目录后重试: {companion_entry}",
             )
 
@@ -3330,14 +3384,27 @@ def run_pending_storage_migration(
 
         def _require_no_companion_left_by_the_target() -> None:
             # The look before staging was at what the target held then. While
-            # the entries were copied a companion may have come to be there
-            # (a sync client putting a log back), or one of no bytes may have
-            # been written into: the owner that is published would stand next
-            # to it all the same.
+            # the entries were copied:
+            # 1) a reused target may have gained its own owner so the owner
+            #    stayed reused while the source companion was still staged;
+            # 2) a reused target may have lost its owner so the source owner
+            #    was staged even though the source companion had been excluded;
+            # 3) a companion may have come to be in the target (or one of no
+            #    bytes been written into) next to an owner being published.
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items():
+                if companion_entry in entries_to_publish and owner_entry not in entries_to_publish:
+                    raise _companion_conflict(companion_entry)
                 if owner_entry not in entries_to_publish or companion_entry in entries_to_publish:
                     # The target keeps its own pair, or gets the whole of the source's.
                     continue
+                if _has_linked_parent(source_root, companion_entry) or (
+                    _entry_exists(source_root / companion_entry)
+                    and not _is_empty_file(source_root / companion_entry)
+                ):
+                    raise StorageMigrationError(
+                        "verification_failed",
+                        f"迁移期间源端配对日志未能随账本一起暂存，已停止迁移，原始数据未受影响：{companion_entry}。",
+                    )
                 if not _entry_exists(target_root / companion_entry):
                     continue
                 if companion_entry not in source_entries_before_staging and _is_empty_file(target_root / companion_entry):
@@ -3490,8 +3557,10 @@ def run_pending_storage_migration(
             owner_entry
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items()
             if companion_entry in excluded_source_entries
-            and companion_entry in source_entries_before_staging
-            and not _is_empty_file(source_root / companion_entry)
+            and (
+                _has_linked_parent(source_root, companion_entry)
+                or (_entry_exists(source_root / companion_entry) and not _is_empty_file(source_root / companion_entry))
+            )
         }
         for entry_name, proof in identical_entries.items():
             if entry_name not in referenced_by_kept_config and entry_name not in owners_of_companions_left_behind:

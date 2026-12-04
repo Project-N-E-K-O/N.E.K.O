@@ -52,7 +52,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -125,7 +125,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -157,7 +157,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -210,7 +210,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -240,7 +240,6 @@ jobs:
           node --test tests/frontend/vrm_shadow_bounds.test.cjs
           node --test tests/frontend/three_host_model_drag_ownership.test.cjs
           node --test tests/frontend/live2d_lipsync_ownership.test.cjs tests/frontend/live2d_expression_lipsync.test.cjs tests/frontend/live2d_audio_ownership.test.cjs tests/frontend/live2d_guide_lipsync.test.cjs
-          node --test tests/frontend/theme_studio_panel_state.test.cjs
           # tests/unit/*.test.js 是 pytest 永不收集的 node:test 文件；用 glob
           # 而非手列清单，新增文件无法再静默绕过 CI。
           node --test tests/unit/*.test.js
@@ -253,6 +252,7 @@ jobs:
           tests/frontend/cat_happy_independent_action.test.cjs
           tests/frontend/cat_drag_interruption_semantics.test.cjs
           tests/frontend/cat_playground_drag_semantics.test.cjs
+          tests/frontend/cat_playground_drag_collision.test.cjs
           tests/frontend/cat_playground_legacy_consumers.test.cjs
           tests/frontend/cat_playground_basic_interactions.test.cjs
           tests/frontend/cat_playground_stationary_actions.test.cjs
@@ -343,7 +343,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -397,7 +397,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -426,7 +426,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 

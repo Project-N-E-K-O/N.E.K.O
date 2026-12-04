@@ -83,6 +83,7 @@ class Wiring:
         nekopower_mount._asked.clear()
         nekopower_mount._familiar_unread.clear()
         api_runtime._turn_checks_seen.clear()
+        api_runtime._turn_check_fallbacks_seen.clear()
         mount.reset_for_tests()
         mount.configure(
             root=tmp_path / "nekopower",
@@ -1499,6 +1500,7 @@ def test_hud_task_of_a_task_agent_and_of_a_task_not_yet_decided():
         "params": {"description": "sort the photos", "instruction": "sort the photos by month"},
         "lanlan_name": "Lan",
         "question": None,
+        "commission_ref": {"page": "commission", "commission": "c1", "tab": "overview"},
     }
     assert (undecided["type"], undecided["start_time"]) == ("task", "2023-11-14T22:13:20Z")
 
@@ -1517,8 +1519,11 @@ def test_a_task_that_waits_for_the_user_carries_what_it_asks_and_no_other_does()
     # As a card shows it: the question, and what is to be allowed in one line.
     assert {key: waiting["question"][key] for key in PERMISSION} == PERMISSION
     assert "npm run build" in waiting["question"]["line"] and waiting["question"]["line_cut"] is False
-    # In each language of the interface too: every page it is sent to shows the one of its own.
-    assert waiting["question"]["lines"]["ja"] == {"line": "コマンド npm run build の実行", "line_cut": False}
+    # Structured wording + subject for frontend locale packs (no backend 8-locale pre-translation).
+    assert waiting["question"]["wording"] == "run_command"
+    assert waiting["question"]["subject"] == "npm run build"
+    assert waiting["question"]["subject_cut"] is False
+    assert "lines" not in waiting["question"]
     # Said as None once it does not wait: the page merges what it is sent into what it has.
     for status in ("queued", "working", "done", "blocked", "failed", "cancelled"):
         task = hud_task(_commission(status=status, asked=dict(PERMISSION), ended_at=1_700_000_050.0))
@@ -1925,6 +1930,44 @@ async def test_session_events_route_a_turn_check_and_ignore_the_old_analyze_requ
 
     await wait_until(lambda: wiring.llm.count("turn_check") == 1, what="the check")
     assert [ack["event_id"] for ack in wiring.of("turn_check_ack")] == ["via-event"]
+
+
+async def test_settings_turn_check_handoff_and_external_fallback_wiring(wiring, server):
+    _weather(server)
+    wiring.llm.turn = [{"verdict": "promised", "scope": "settings", "task": "查一下上海天气设置"}]
+
+    await wiring.runtime._handle_turn_check_request(_turn("ev-handoff", user_text="帮我查一下上海天气"))
+    await wait_until(lambda: wiring.of("self_settings_turn_check"), what="settings handoff event")
+    (handoff,) = wiring.of("self_settings_turn_check")
+    assert handoff["event_id"] == "ev-handoff"
+    assert handoff["allow_external_fallback"] is True
+
+    # Simulate main_server bouncing back turn_check_external_fallback with duplicate retry.
+    fb_event = {
+        "event_type": "turn_check_external_fallback",
+        "event_id": "fb-1",
+        "original_event_id": "ev-handoff",
+        "lanlan_name": "Lan",
+        "verdict": "promised",
+        "task": "查上海明天的天气",
+        "user_text": "帮我查一下上海明天的天气",
+        "reply_text": "好的我去查",
+        "conversation_id": "conv-1",
+        "language": "zh-CN",
+        "dispatch_generation": handoff["dispatch_generation"],
+        "looked_up_status": False,
+        "created_at": handoff["created_at"],
+    }
+    await wiring.runtime._on_session_event(fb_event)
+    await wiring.runtime._on_session_event(fb_event)  # duplicate retry acked, executed once
+
+    await wait_until(
+        lambda: [ack["event_id"] for ack in wiring.of("turn_check_ack")].count("fb-1") == 2,
+        what="both fallback acks",
+    )
+    await wait_until(lambda: wiring.of("task_result"), what="external fallback completion")
+    assert len(wiring.of("task_result")) == 1
+    assert wiring.llm.tiers() == ["turn_check", "fine"]
 
 
 @pytest.mark.parametrize(

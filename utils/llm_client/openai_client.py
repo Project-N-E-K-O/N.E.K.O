@@ -127,6 +127,16 @@ def _merge_extra_content(old: dict | None, new: dict) -> dict:
     return merged
 
 
+def _empty_sync_api_key() -> str:
+    """Return an empty API key so openai >= 2.54 allows keyless local endpoints."""
+    return ""
+
+
+async def _empty_async_api_key() -> str:
+    """Return an empty API key so openai >= 2.54 allows keyless local endpoints."""
+    return ""
+
+
 class ChatOpenAI:
     """OpenAI-compatible chat client with streaming, invoke, and resource management."""
 
@@ -209,7 +219,13 @@ class ChatOpenAI:
         # avoiding custom endpoints' Cloudflare "Manage AI bots" blocking.
         from utils.http_client import ensure_user_agent
         client_kw["default_headers"] = ensure_user_agent(default_headers)
-        from openai import AsyncOpenAI, DefaultAsyncHttpxClient, DefaultHttpxClient, OpenAI
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient, DefaultHttpxClient, Omit, OpenAI
+
+        has_default_auth = any(
+            str(k).lower() == "authorization" and not isinstance(v, Omit)
+            for k, v in client_kw["default_headers"].items()
+        )
+        self._omit_authorization = _api_key == "" and not has_default_auth
 
         ssl_context = _get_default_ssl_context()
         http_kw: dict[str, Any] = {"verify": ssl_context}
@@ -284,10 +300,24 @@ class ChatOpenAI:
             if keepalive_expiry is not None:
                 sync_http = install_stale_connection_retry(sync_http, label="LLM HTTP")
 
-            client_kw["http_client"] = async_http
-            created_aclient = AsyncOpenAI(**client_kw)
-            client_kw["http_client"] = sync_http
-            created_client = OpenAI(**client_kw)
+            # openai >= 2.54 rejects a literal empty string api_key with
+            # OpenAIError unless credentials come from a provider callable.
+            # Using a callable that returns "" keeps auth_headers empty (no
+            # Bearer header for keyless local endpoints) and ignores
+            # OPENAI_API_KEY across openai 2.x while keeping the string key
+            # above for HTTP pool keying.
+            async_client_kw = {
+                **client_kw,
+                "api_key": _empty_async_api_key if _api_key == "" else _api_key,
+                "http_client": async_http,
+            }
+            created_aclient = AsyncOpenAI(**async_client_kw)
+            sync_client_kw = {
+                **client_kw,
+                "api_key": _empty_sync_api_key if _api_key == "" else _api_key,
+                "http_client": sync_http,
+            }
+            created_client = OpenAI(**sync_client_kw)
         except BaseException:
             if release_borrowed is not None:
                 release_borrowed()
@@ -330,6 +360,26 @@ class ChatOpenAI:
                 field = get_token_limit_field(self.base_url)
             self._resolved_token_limit_field = field
         return field
+
+    def _apply_keyless_extra_headers(self, extra_headers: Any) -> Any:
+        """Add request-level Authorization omission for explicit empty api_key.
+
+        openai >= 2.54 validates in ``_validate_headers()`` that every request
+        either carries an ``Authorization`` header or explicitly omits it in
+        per-request ``custom_headers`` (``extra_headers``).
+        """
+        if not getattr(self, "_omit_authorization", False):
+            return extra_headers
+        if isinstance(extra_headers, dict) or hasattr(extra_headers, "items"):
+            if any(str(k).lower() == "authorization" for k in extra_headers):
+                return extra_headers
+            merged = dict(extra_headers)
+        else:
+            merged = {}
+        from openai import Omit
+
+        merged["Authorization"] = Omit()
+        return merged
 
     def _params(self, messages: Any, *, stream: bool = False, **overrides: Any) -> dict:
         """Build the request body. ``overrides`` lets per-call invokers
@@ -413,6 +463,8 @@ class ChatOpenAI:
         # Anything else the caller passed (e.g. logit_bias) goes
         # straight through to the SDK call.
         p.update(overrides)
+        if getattr(self, "_omit_authorization", False):
+            p["extra_headers"] = self._apply_keyless_extra_headers(p.get("extra_headers"))
 
         # Resolve {MASTER_NAME}/{LANLAN_NAME} placeholders that arrived
         # from plugin-supplied prompt fragments (cue text / nudge prompt /
@@ -720,7 +772,9 @@ class ChatOpenAI:
         """
         self._ensure_not_closed()
         models: list[dict[str, str]] = []
-        async for item in self._aclient.models.list():
+        extra_headers = self._apply_keyless_extra_headers(None)
+        list_kwargs = {"extra_headers": extra_headers} if extra_headers else {}
+        async for item in self._aclient.models.list(**list_kwargs):
             extra = getattr(item, "model_extra", None) or {}
             models.append({
                 "id": str(getattr(item, "id", "") or ""),

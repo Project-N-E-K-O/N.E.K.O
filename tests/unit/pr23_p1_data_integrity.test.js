@@ -911,6 +911,7 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
         location: { pathname: '/' },
         fetch: fakeFetch,
         WebSocket: { OPEN: 1, CLOSED: 3, CLOSING: 2 },
+        Event,
         CustomEvent: class { constructor(type, o = {}) { this.type = type; this.detail = o.detail; } },
         console,
         setTimeout(fn, ms) {
@@ -1258,6 +1259,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         navigator: win.navigator,
         fetch: fakeFetch,
         WebSocket: { OPEN: 1, CLOSED: 3, CLOSING: 2 },
+        Event,
         CustomEvent: class { constructor(type, o = {}) { this.type = type; this.detail = o.detail; } },
         Element: class {},
         console,

@@ -357,7 +357,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     reclamp_block = _source_slice_between(
         source,
         "function _reclampNekoIdleCat1PlaygroundBodyAfterBoundsChange(body)",
-        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null)",
+        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null, options = {})",
         "cat1 playground resize reclamp",
     )
     assert "const wasGrounded = !!body.grounded;" in reclamp_block
@@ -400,8 +400,8 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
         "function _startNekoIdleCat1PlaygroundPhysics(button)",
         "cat1 playground physics tick",
     )
-    assert "function _resolveNekoIdleCat1PlaygroundBodyCollisions(state)" in source
-    assert "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null)" in source
+    assert "function _resolveNekoIdleCat1PlaygroundBodyCollisions(state, options = {})" in source
+    assert "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null, options = {})" in source
     assert "_resolveNekoIdleCat1PlaygroundBodyCollisions(state)" in physics_block
     assert "body.vy += state.gravityPxPerSecond2 * dt;" in physics_block
     assert "_NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_RESTITUTION" in physics_block
@@ -432,7 +432,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "_dispatchNekoIdleDesktopChatPairMoveBounds" in source
     collision_block = _source_slice_between(
         source,
-        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null)",
+        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null, options = {})",
         "function _stepNekoIdleCat1PlaygroundPhysics(button, now)",
         "cat1 playground generic body collision",
     )

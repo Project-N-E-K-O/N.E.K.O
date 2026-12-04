@@ -47,9 +47,30 @@ test('the first screen carries no consent words', async ({ page }) => {
   await expect(
     page.getByRole('heading', { level: 1, name: allPluginConsentMessages['en-US'].privacy.title })
   ).toBeVisible()
-  const later = await Promise.all(scripts.slice(before).map((response) => response.text()))
-  for (const locale of ['en-US', 'zh-CN'] as const)
-    expect(later.filter((body) => body.includes(probe(locale))), locale).toHaveLength(1)
+  // ensurePluginConsentMessages awaits only the active locale (en-US) before
+  // rendering and loads the fallback locale (zh-CN) in the background, so poll
+  // until both deferred script responses have landed.
+  const bodyCache = new Map<Response, Promise<string>>()
+  const readBody = (response: Response) => {
+    let pending = bodyCache.get(response)
+    if (!pending) {
+      pending = response.text()
+      bodyCache.set(response, pending)
+    }
+    return pending
+  }
+  for (const locale of ['en-US', 'zh-CN'] as const) {
+    const sentence = probe(locale)
+    await expect
+      .poll(
+        async () => {
+          const later = await Promise.all(scripts.slice(before).map(readBody))
+          return later.filter((body) => body.includes(sentence)).length
+        },
+        { message: locale }
+      )
+      .toBe(1)
+  }
 })
 
 async function openPrivacyPage(page: Page, locale: string) {

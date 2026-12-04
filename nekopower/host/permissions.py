@@ -103,6 +103,8 @@ AUTO_POLICY: dict[str, str] = {
     # Another member opened in a project without a leader, for work that waits
     # for a busy one and is about something else (``OPEN_BESIDE``).
     "open_beside": "first_ask",
+    # Starting or reloading a plugin a task agent writes in the plugin workbench (``PLUGIN_RUN``).
+    "plugin_run": "first_ask",
 }
 DEFAULT_MODES = dict.fromkeys(AUTO_POLICY, "auto")
 
@@ -155,6 +157,23 @@ OPEN_SESSION = "open_session"
 # of its own (``TaskAgentManager._beside``). A category of its own (the owner,
 # 2026-11-25): allowed for good, it allows that alone, and not what a leader opens.
 OPEN_BESIDE = "open_beside"
+
+# Starting or reloading a plugin of the plugin workbench that a task agent
+# writes, from the group ``plugins`` of ``more_tools``. Only a plugin bound to
+# the task agent's own project is started (``nekopower.host.plugin_dev``).
+# Asked first by default, as a new member is.
+PLUGIN_RUN = "plugin_run"
+
+# Not a category of the settings, and no answer is kept as a rule: the
+# Python packages a plugin of the workbench locks (``uv.lock``) are listed to
+# the user before they are installed for a start, and the packages it
+# declares before a check installs them into ``vendor/``
+# (``nekopower.host.plugin_dev``). A start asks each time it installs; a
+# check does not ask again, within one commission, about a list of one plugin
+# the user already agreed to, until the commission's session leaves the
+# runtime (``PluginDesk.forget``: then asked again). The plugin server
+# installs them as for any plugin it is asked to start.
+PLUGIN_DEPENDENCIES = "plugin_dependencies"
 
 # Not a category of the settings: asked each time it comes up, whatever the
 # settings say of the browser (``PermissionGate.ask_each_time``).

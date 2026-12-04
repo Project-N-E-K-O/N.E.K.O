@@ -95,7 +95,7 @@ from typing import Any
 
 from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
 
-PRESETS: tuple[str, ...] = ("boss", "worker", "scout", "inspector", "planner", "general")
+PRESETS: tuple[str, ...] = ("boss", "worker", "scout", "inspector", "planner", "general", "messenger")
 # The preset of a copy of a session; no template.
 SHADOW = "shadow"
 # The pictures a template may be drawn with: those of the built-in presets.
@@ -110,6 +110,7 @@ WRITES: tuple[str, ...] = ("inherit", "none")
 WRITES_LATER = "tree"
 MEMORIES: tuple[str, ...] = ("project", "none")
 MODELS: tuple[str, ...] = ("agent", "inherit", "advanced")
+PROMPT_PROFILES: tuple[str, ...] = ("task", "dialogue")
 
 # What a session that reads only is opened without: what writes files, runs
 # commands, calls capabilities (which can write as well), files notes for
@@ -127,23 +128,53 @@ MODELS: tuple[str, ...] = ("agent", "inherit", "advanced")
 # say what it saw (an inspector in a team, a scout that watches something
 # and wakes itself to look again). A copy is without them for another
 # reason: it answers once and is done with.
+# (And the plugins a project writes in the plugin workbench, ``plugins``: making one writes
+# files, and starting, checking or trying one runs its code.)
 READ_ONLY_WITHHELD: tuple[str, ...] = (
-    "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent",
+    "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent", "plugins",
 )
-_WRITES_NONE_WITHHELD: tuple[str, ...] = ("write", "edit")
+# What writes files: making a plugin writes its scaffold (``plugin_create`` of ``plugins``).
+_WRITES_NONE_WITHHELD: tuple[str, ...] = ("write", "edit", "plugin_create")
 _MEMORY_NONE_WITHHELD: tuple[str, ...] = ("note_lesson",)
 # A session reports through it: one without it could not end a commission.
 _NEVER_WITHHELD: frozenset[str] = frozenset({"report"})
 # The tools of the gateway, which the runtime's own list of tools does not hold.
 _GATEWAY_TOOLS: tuple[str, ...] = ("capability_search", "capability_call")
 # Presets no task agent is started with by another: the first is the lead of
-# a project, the second a session of its own.
-NOT_FOR_CHILDREN: frozenset[str] = frozenset({"boss", "general"})
+# a project, the second a session of its own, the third a 1:1 dialogue messenger.
+NOT_FOR_CHILDREN: frozenset[str] = frozenset({"boss", "general", "messenger"})
 # What the leader of a project is without, itself only: what writes or edits
 # a file and what runs a command. It keeps what reads and searches (it has
 # to understand the work to hand it out), what reaches other sessions, and
 # what starts task agents and hands a commission over.
 LEADER_WITHHELD: tuple[str, ...] = ("write", "edit", "bash", "pwsh", "monitor")
+# Non-dialogue tools withheld from the 1:1 dialogue messenger preset (in addition
+# to ``READ_ONLY_WITHHELD`` and ``_WRITES_NONE_WITHHELD``), keeping it strictly
+# read-only, non-interactive, and privacy-safe.
+MESSENGER_WITHHELD: tuple[str, ...] = (
+    "ask_user_question",
+    "capability_search",
+    "enter_plan_mode",
+    "exit_plan_mode",
+    "glob",
+    "grep",
+    "hand_over",
+    "job_kill",
+    "job_list",
+    "job_output",
+    "more_tools",
+    "read",
+    "read_image",
+    "start_team",
+    "todo_write",
+    "web_fetch",
+    "web_search",
+    "sessions",
+    "agents",
+    "goal",
+    "staff",
+    "tasks",
+)
 
 _FIELDS: frozenset[str] = frozenset(
     {
@@ -194,6 +225,8 @@ class Template:
     # which the interface names in the user's language.
     label: str = ""
     source: str = SOURCE_BUILTIN
+    # Runtime prompt profile ("task" for coding/work sessions, "dialogue" for messenger sessions).
+    prompt_profile: str = "task"
 
     def handed_down(self) -> frozenset[str]:
         """Return the tools a session of this preset is opened without that its task agents are without as well."""
@@ -368,6 +401,8 @@ def _builtin(name: str, **values: Any) -> Template:
 
 def builtin_templates() -> dict[str, Template]:
     """Return the presets that come with the program, by name, in the order they are listed in."""
+    from config.nekopower_settings import DIALOGUE_TURN_MAX_REQUESTS
+
     made = {
         "boss": _builtin("boss", model="agent", withhold_own=LEADER_WITHHELD),
         "worker": _builtin("worker"),
@@ -380,6 +415,16 @@ def builtin_templates() -> dict[str, Template]:
         ),
         "planner": _builtin("planner", read_only=True, writes="none", model="advanced"),
         "general": _builtin("general", model="agent"),
+        "messenger": _builtin(
+            "messenger",
+            read_only=True,
+            writes="none",
+            memory="none",
+            model="agent",
+            prompt_profile="dialogue",
+            max_requests=DIALOGUE_TURN_MAX_REQUESTS,
+            withhold=MESSENGER_WITHHELD,
+        ),
     }
     return {name: made[name] for name in PRESETS}
 

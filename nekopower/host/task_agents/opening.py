@@ -469,12 +469,20 @@ class OpeningMixin:
                     continue
                 seen.add(found.id)
                 last = await self._ledger.past_of(found.id, limit=1, skip=commission.id)
+                raw_wd = str(found.workdir or "")
+                wd_clean = (
+                    raw_wd.replace("\r", "\\r").replace("\n", "\\n")
+                    if raw_wd.strip()
+                    else ""
+                )
+                wd_suffix = f", workdir: {wd_clean}" if wd_clean else ""
                 if last:
                     lines.append(
                         words.RELATED_SESSION_LINE.format(name=one_line(found.name), id=found.id, title=one_line(last[0].title))
+                        + wd_suffix
                     )
                 else:
-                    lines.append(words.RELATED_SESSION_LINE_BARE.format(name=one_line(found.name), id=found.id))
+                    lines.append(words.RELATED_SESSION_LINE_BARE.format(name=one_line(found.name), id=found.id) + wd_suffix)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - it starts without it
@@ -746,6 +754,66 @@ class OpeningMixin:
         lines = [json.dumps(definition, ensure_ascii=False) for definition in definitions]
         return "\n".join([texts.TASK_AGENT_COMMISSION_CANDIDATES_HEADER, *lines])
 
+    def _remember_session_topic(self, session_id: str | None, topic: str | None) -> None:
+        """Record a session's stray topic slug in a bounded LRU map."""
+        if not session_id or not topic:
+            return
+        from .types import _LAST_REQUESTS_KEPT
+
+        self._session_topics.pop(session_id, None)
+        self._session_topics[session_id] = topic
+        while len(self._session_topics) > _LAST_REQUESTS_KEPT:
+            oldest_sid = next(iter(self._session_topics))
+            if oldest_sid == session_id:
+                break
+            self._session_topics.pop(oldest_sid, None)
+
+    def _get_session_topic(self, session_id: str | None) -> str | None:
+        """Return a session's remembered stray topic slug and refresh its LRU position."""
+        if not session_id:
+            return None
+        topic = self._session_topics.get(session_id)
+        if topic is not None:
+            self._remember_session_topic(session_id, topic)
+        return topic
+
+    async def _resolve_stray_topic_for_commission(self, commission: Commission) -> str | None:
+        """Return the stray topic slug for an unprojected commission via session carry-over or literal match (0 LLM)."""
+        from nekopower.host.paths import is_stray_scope
+
+        if commission.project and not is_stray_scope(commission.project):
+            if commission.session_id:
+                self._session_topics.pop(commission.session_id, None)
+            return None
+        sid = commission.session_id
+        remembered = self._get_session_topic(sid)
+        if remembered is not None:
+            return remembered
+        if commission.continues:
+            try:
+                earlier = await self._ledger.get(commission.continues)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - best-effort carry-over; fall through to the matcher
+                logger.warning("reading the continued commission's ledger record failed", exc_info=True)
+                earlier = None
+            carried = self._get_session_topic(earlier.session_id) if earlier is not None else None
+            if carried is not None:
+                self._remember_session_topic(sid, carried)
+                return carried
+        matcher = getattr(self._space, "match_stray_topic", None)
+        if callable(matcher):
+            try:
+                matched = await matcher((commission.dispatch_text, commission.user_text))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - best-effort topic match
+                matched = None
+            if matched and sid:
+                self._remember_session_topic(sid, matched)
+            return matched
+        return None
+
     async def _space_brief_with_fingerprint(
         self, commission: Commission, receiving: Callable[[], bool] = lambda: True, *, rules_only: bool = False
     ) -> tuple[str | None, dict[str, Any] | None]:
@@ -753,11 +821,22 @@ class OpeningMixin:
         if self._space is None:
             return "", None
         brief_with_fp = getattr(self._space, "brief_with_fingerprint", None)
+        matched_topic = await self._resolve_stray_topic_for_commission(commission)
 
         async def read(action: _SessionAction) -> tuple[str, dict[str, Any] | None]:
             action.record.scope_ref = commission.session_id
             if brief_with_fp is not None:
+                if matched_topic is not None:
+                    try:
+                        return await brief_with_fp(commission.project, topic=matched_topic, rules_only=rules_only)
+                    except TypeError:
+                        pass
                 return await brief_with_fp(commission.project, rules_only=rules_only)
+            if matched_topic is not None:
+                try:
+                    return await self._space.brief(commission.project, topic=matched_topic, rules_only=rules_only), None
+                except TypeError:
+                    pass
             return await self._space.brief(commission.project, rules_only=rules_only), None
 
         for attempt in range(2):
@@ -818,8 +897,24 @@ class OpeningMixin:
         """
         if self._space is None:
             return "", None
+        from nekopower.host.paths import is_stray_scope, stray_scope
+
+        is_stray = commission.project is None or is_stray_scope(commission.project)
+        matched_topic = (
+            (self._get_session_topic(kept.id) or await self._resolve_stray_topic_for_commission(commission))
+            if is_stray
+            else None
+        )
         try:
-            curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
+            if matched_topic is not None:
+                try:
+                    curr = await self._space.brief_fingerprint(
+                        commission.project, topic=matched_topic, rules_only=rules_only
+                    )
+                except TypeError:
+                    curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
+            else:
+                curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - start without update notice on read failure
@@ -828,13 +923,16 @@ class OpeningMixin:
             return "", curr
         from config.nekopower_settings import SPACE_UPDATES_NOTICE_MAX_TOKENS
         from config.prompts import prompts_nekopower_space as space_texts
-        from utils.tokenize import truncate_to_tokens
+        from nekopower.host.space_notice import notice_text_only, render_notice
+        from utils.tokenize import count_tokens
 
         rules_mark = str(curr.get("rules_mark") or "")
         raw_index_mark = curr.get("index_mark")
         index_mark = str(raw_index_mark) if raw_index_mark is not None else None
         space_paths = self._paths.space()
-        project_scope = commission.project or DEFAULT_PROJECT
+        project_scope = (
+            stray_scope(matched_topic) if (is_stray and matched_topic) else (commission.project or DEFAULT_PROJECT)
+        )
 
         def changed_paths(old_mark: str, new_mark: str, global_path: Path, project_path: Path) -> str:
             def split_scopes(mark: str) -> tuple[str, str] | None:
@@ -860,8 +958,12 @@ class OpeningMixin:
 
         old_rules_mark = kept.space_rules_mark or ""
         old_index_mark = kept.space_index_mark or ""
-        rules_notice = ""
-        index_notice = ""
+        # Each pending notice is kept as (template, paths): the token budget
+        # covers only the template text, and the data paths are spliced in
+        # whole afterwards, so a long data directory can neither crowd out
+        # the index notice nor be cut in the middle.
+        rules_parts: tuple[str, str] | None = None
+        index_parts: tuple[str, str] | None = None
         if rules_mark != old_rules_mark:
             path_list = changed_paths(
                 old_rules_mark,
@@ -869,7 +971,7 @@ class OpeningMixin:
                 space_paths.rules(None),
                 space_paths.rules(project_scope),
             )
-            rules_notice = space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list)
+            rules_parts = (space_texts.SPACE_RULES_UPDATED_NOTICE, path_list)
         if not rules_only and index_mark is not None and index_mark != old_index_mark:
             path_list = changed_paths(
                 old_index_mark,
@@ -877,22 +979,26 @@ class OpeningMixin:
                 space_paths.index(None),
                 space_paths.index(project_scope),
             )
-            index_notice = space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list)
-        if not rules_notice and not index_notice:
+            index_parts = (space_texts.SPACE_UPDATES_NOTICE, path_list)
+        if rules_parts is None and index_parts is None:
             return "", curr
         delivered_fp = dict(curr)
-        if rules_notice and index_notice:
-            combined = f"{rules_notice}\n\n{index_notice}"
-            rendered = truncate_to_tokens(combined, SPACE_UPDATES_NOTICE_MAX_TOKENS)
-            if rendered != combined:
-                # Combined notice exceeded the token budget: deliver the rules
-                # notice intact and defer advancing index_mark until a later turn
-                # can deliver the index update whole.
+        if rules_parts is not None and index_parts is not None:
+            combined_text = f"{notice_text_only(rules_parts[0])}\n\n{notice_text_only(index_parts[0])}"
+            if count_tokens(combined_text) > SPACE_UPDATES_NOTICE_MAX_TOKENS:
+                # Combined notice text exceeded the token budget: deliver the
+                # rules notice and defer advancing index_mark until a later
+                # turn can deliver the index update whole.
                 delivered_fp.pop("index_mark", None)
-                rendered = truncate_to_tokens(rules_notice, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+                return render_notice(*rules_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
+            # Both texts fit together, so each fits alone and renders uncut.
+            rendered = (
+                f"{render_notice(*rules_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS)}\n\n"
+                f"{render_notice(*index_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS)}"
+            )
             return rendered, delivered_fp
-        single = rules_notice or index_notice
-        return truncate_to_tokens(single, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
+        template, paths = rules_parts or index_parts  # type: ignore[misc]
+        return render_notice(template, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
 
     async def _space_prefetch(
         self,
@@ -914,7 +1020,25 @@ class OpeningMixin:
         if not query:
             return "", []
         exclude = self._prefetched_by_session.get(session_id, set())
+        from nekopower.host.paths import is_stray_scope
+
+        matched_topic = (
+            (self._get_session_topic(session_id) or await self._resolve_stray_topic_for_commission(commission))
+            if (commission.project is None or is_stray_scope(commission.project))
+            else None
+        )
         try:
+            if matched_topic is not None:
+                try:
+                    return await self._space.prefetch_overflow(
+                        commission.project,
+                        query,
+                        topic=matched_topic,
+                        exclude_ids=exclude,
+                        overflowed_by_scope=overflowed_by_scope,
+                    )
+                except TypeError:
+                    pass
             return await self._space.prefetch_overflow(
                 commission.project,
                 query,

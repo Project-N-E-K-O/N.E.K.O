@@ -747,7 +747,10 @@ async def test_game_archive_writer_omits_global_fallback_locale(monkeypatch):
 
     class Client:
         async def post(self, url, **kwargs):
-            calls.append((url, kwargs))
+            # A written archive also posts its shared-experience card; this
+            # test is about the language fields of the archive write.
+            if "/cache/" in url:
+                calls.append((url, kwargs))
             return Response()
 
     async def highlights(_archive):

@@ -230,7 +230,6 @@ from ._drawing_guess_words import (
     _resolve_round_locale,
     _session_cleanup_loop,
     _word_label,
-    _word_hint,
     _word_public,
     _word_aliases,
     _TEXT_NORMALIZER_RE,

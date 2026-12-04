@@ -50,7 +50,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Install ruff
         # ruff is the only dev dep we need; a full uv sync pulls heavy native
@@ -149,16 +149,21 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Enforce prompt-i18n conventions (inline-EN-only + multilang-in-config)
-        # Two rules in one walker:
+      - name: Enforce prompt-i18n & frontend/backend copy boundaries
+        # Three rules in one tool:
         #   - INLINE_PROMPT_NON_EN: any string at an LLM call site or in a
         #     module-level *PROMPT/*INSTRUCTION/*SYSTEM constant must be
         #     English-bodied (CJK ratio <30%). Embedded short examples in
         #     CJK are allowed under the threshold.
-        #   - I18N_NOT_IN_CONFIG: multi-language dicts (≥2 lang keys, must
-        #     include 'en') belong in config/prompts_*.py, not regular code.
-        # Per-line `# noqa: <CODE>` suppression supported. See PR #974 for
-        # the reference incident that motivated this lint.
+        #   - I18N_NOT_IN_CONFIG: flat and nested multi-language dicts (>=2 lang
+        #     keys, must include 'en') must not live in regular backend code
+        #     (frontend UI copy -> frontend locale bundles + stable keys; only
+        #     LLM prompts / character lines / persisted backend text ->
+        #     config/prompts/prompts_*.py). Legacy nested dicts are ratcheted.
+        #   - PROMPT_UI_COPY: blocks explicit frontend UI symbol names and HTML
+        #     UI snippets inside config/prompts/, and blocks HTTPException detail
+        #     or UI payload keys referencing config.prompts symbols.
+        # Per-node `# noqa: <CODE>` suppression supported. See PR #974 / #4305 / #4395.
         run: python scripts/check_prompt_hygiene.py
 
       - name: Enforce LLM budget/timeout discipline (output budget + timeout + input budget)

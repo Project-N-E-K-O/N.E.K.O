@@ -46,6 +46,7 @@ KIND_TASK_RESULT = "task_result"
 KIND_QUESTION = "question"
 KIND_CORRECTION = "correction"
 KIND_RECEIPT = "receipt"
+KIND_SELF_SETTINGS_TURN_CHECK = "self_settings_turn_check"
 
 CHANNEL_PLUGIN = "user_plugin"
 CHANNEL_TASK_AGENT = "task_agent"
@@ -239,36 +240,93 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
     return action, cut
 
 
-def page_question(question: dict[str, Any] | None, lang: str) -> dict[str, Any] | None:
+def _cut_permission_piece(raw: str, max_tokens: int, mark: str) -> tuple[str, bool, tuple[str, str] | None]:
+    """Truncate one permission subject piece around its middle, returning ``(rendered, cut, parts)``."""
+    from utils.tokenize import count_tokens, truncate_tail_tokens, truncate_to_tokens
+
+    if not raw:
+        return "", False, None
+    mark_tokens = count_tokens(mark)
+    kept = max(max_tokens - mark_tokens, 0)
+    total = kept + mark_tokens
+    if count_tokens(raw) <= total:
+        return raw, False, None
+    head_alloc = kept - kept // 2
+    tail_alloc = kept // 2
+    head = truncate_to_tokens(raw, head_alloc) if head_alloc > 0 else ""
+    tail = truncate_tail_tokens(raw, tail_alloc) if tail_alloc > 0 else ""
+    return f"{head}{mark}{tail}", True, (head, tail)
+
+
+def page_question(question: dict[str, Any] | None, lang: str = "en") -> dict[str, Any] | None:
     """Return a pending question as a page shows it on a card with the ways to answer; None for none.
 
-    The question as the ledger has it, and for a request for approval
-    what is to be allowed in one line of the commission's language
-    (``line``: the words ``render_question`` has for her, without the
-    answers on offer, which the card shows as buttons). ``line_cut`` says
-    the command or path in it is not whole: the card then shows it whole
-    (``detail``) before an approval that holds for more than this once is
-    offered.
-
-    ``lines`` has the same line in each language of the interface, by the
-    code a page names its language with (``zh-CN``, ``en``, ...), each with
-    its own ``line_cut``: a page shows the one of its language, the words
-    of its buttons, and ``line`` where it has none. The two go together, so
-    that what a page says of the line being cut is said of the line it
-    shows (the mark that says so in the line is in its language too).
+    For a request for approval (``kind == "permission"``), adds structured
+    fields (``wording``, ``subject``, ``subject_cut``, and ``subject_parts``
+    when truncated; plus ``content_to`` / ``content_to_cut`` / ``content_to_parts``
+    when present) together with a single-language English fallback (``line`` /
+    ``line_cut``) so frontends render the prompt in the active UI language from
+    their own locale packs without backend 8-locale pre-translation.
     """
+    del lang
     if not isinstance(question, dict):
         return None
     if question.get("kind") != "permission":
         return dict(question)
     from config.nekopower_settings import PERMISSION_SUBJECT_MAX_TOKENS
-    from config.prompts._locale import NEKO_CORE_LOCALES, normalize_prompt_locale
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_CATEGORY_TEXTS,
+        PERMISSION_DETAIL_CUT_MARK,
+        ROLE_NAMES,
+    )
 
-    def said(language: str) -> dict[str, Any]:
-        line, cut = _permission_subject_cut(question, normalize_prompt_locale(language), PERMISSION_SUBJECT_MAX_TOKENS)
-        return {"line": line, "line_cut": cut}
-
-    return {**question, **said(lang), "lines": {code: said(code) for code in NEKO_CORE_LOCALES}}
+    categories = PERMISSION_CATEGORY_TEXTS["en"]
+    mark_en = PERMISSION_DETAIL_CUT_MARK["en"]
+    detail = question.get("detail") if isinstance(question.get("detail"), dict) else {}
+    wording = _wording(question)
+    specific = str(
+        detail.get("command")
+        or detail.get("path")
+        or question.get("key")
+        or detail.get("title")
+        or detail.get("tool")
+        or ""
+    )
+    subject_en, subject_cut, subject_parts = _cut_permission_piece(
+        specific, PERMISSION_SUBJECT_MAX_TOKENS, mark_en
+    )
+    amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
+    preset = str(detail.get("preset") or "")
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names["role"] = ROLE_NAMES["en"].get(preset, preset)
+    line_en = categories.get(wording, categories["other"]).format(detail=subject_en, **amounts, **names).strip()
+    content_to_raw = str(detail.get("content_to") or "")
+    content_to_en = ""
+    content_to_cut = False
+    content_to_parts: tuple[str, str] | None = None
+    if content_to_raw:
+        content_to_en, content_to_cut, content_to_parts = _cut_permission_piece(
+            content_to_raw, PERMISSION_SUBJECT_MAX_TOKENS // 2, mark_en
+        )
+        destination = categories["managed_delivery_content"].format(detail=content_to_en)
+        line_en = f"{line_en} · {destination}"
+    line_cut = subject_cut or content_to_cut
+    card: dict[str, Any] = {
+        **question,
+        "wording": wording,
+        "line": line_en,
+        "line_cut": line_cut,
+        "subject": subject_en,
+        "subject_cut": subject_cut,
+    }
+    if subject_parts is not None:
+        card["subject_parts"] = list(subject_parts)
+    if content_to_raw:
+        card["content_to"] = content_to_en
+        card["content_to_cut"] = content_to_cut
+        if content_to_parts is not None:
+            card["content_to_parts"] = list(content_to_parts)
+    return card
 
 
 def tokens_text(tokens: int) -> str:
@@ -293,7 +351,19 @@ def render_question(title: str, question: dict[str, Any], lang: str) -> str:
     lang = normalize_prompt_locale(lang)
     words = _loc(QUESTION_TEXTS, lang)
     kind = question.get("kind")
-    if kind == "permission":
+    if question.get("plan_approval"):
+        plan_title = str(question.get("plan_title") or title or question.get("plan_path") or "").strip()
+        raw_steps = question.get("plan_steps")
+        steps = (
+            int(raw_steps)
+            if isinstance(raw_steps, int) and not isinstance(raw_steps, bool) and raw_steps > 0
+            else 0
+        )
+        if steps > 0:
+            text = words["plan_approval_steps"].format(title=plan_title, steps=steps)
+        else:
+            text = words["plan_approval"].format(title=plan_title)
+    elif kind == "permission":
         names = _loc(PERMISSION_OPTION_NAMES, lang)
         # Bounded here, on its own: the cut at the end of this function would
         # otherwise take the answers on offer and the instruction to hand the
@@ -380,12 +450,19 @@ def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -
     if kind != KIND_TASK_RESULT or int(reached["level"]) < TOLD_FROM:
         return payload
     from config import TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+    from config.nekopower_settings import TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
     from utils.tokenize import count_tokens, truncate_to_tokens
 
     line = level_up_line(reached, str(reached.get("lang") or "en"))
     room = count_tokens(line) + 1
     told = dict(payload)
-    for name, limit in (("summary", TASK_SUMMARY_MAX_TOKENS), ("detail", TASK_LARGE_DETAIL_MAX_TOKENS)):
+    for name, limit in (
+        ("summary", TASK_SUMMARY_MAX_TOKENS),
+        ("detail", TASK_LARGE_DETAIL_MAX_TOKENS),
+        ("spoken_brief", TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS),
+    ):
+        if name not in told:
+            continue
         said = str(told.get(name) or "")
         if said:
             told[name] = truncate_to_tokens(said, max(limit - room, 0)) + "\n" + line
@@ -473,6 +550,13 @@ class Reporter:
         visibility: list[str] | None = None,
         media_artifacts: list[dict[str, Any]] | None = None,
         output_hint: str = "",
+        spoken_brief: str | None = None,
+        outcome_brief: str | None = None,
+        commission_ref: dict[str, Any] | None = None,
+        highlights: list[str] | None = None,
+        has_diff: bool = False,
+        has_plan: bool = False,
+        landed_files_count: int = 0,
     ) -> tuple[str, dict[str, Any]] | None:
         """Build the ``(kind, payload)`` row that reports how a commission ended.
 
@@ -484,14 +568,58 @@ class Reporter:
         as fallback.
         ``visibility``, when given, says where it is shown as it is written
         (``[]``: nowhere); without it the main server shows it on the HUD.
+        ``spoken_brief``, ``outcome_brief``, and ``commission_ref`` populate the
+        quad-surface presentation contract (250-token spoken brief, 48-char
+        HUD summary, and deep-link reference) alongside legacy fields.
         """
         if commission.parent_id is not None or delivery_mode == "silent":
             return None
         from config import TASK_ERROR_MAX_TOKENS, TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+        from config.nekopower_settings import (
+            TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
+            TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+        )
+        from nekopower.host.commission_archive import (
+            build_commission_ref,
+            build_spoken_brief,
+            extract_outcome_brief,
+        )
         from utils.tokenize import truncate_to_tokens
 
-        summary = truncate_to_tokens(summary, TASK_SUMMARY_MAX_TOKENS)
-        payload = {
+        raw_summary = str(summary or "")
+        raw_shown = str(shown) if shown is not None else ""
+        raw_error = str(error_message or "")
+        # Auto-generate the 250-token spoken_brief only for task_agent commissions
+        # (which persist full_result and render companion cards). Direct plugin
+        # completions keep their full summary/detail budget unless explicitly given.
+        resolved_spoken_brief: str | None = None
+        if spoken_brief is not None:
+            resolved_spoken_brief = build_spoken_brief(
+                spoken_brief,
+                max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+            )
+        elif channel == "task_agent":
+            resolved_spoken_brief = build_spoken_brief(
+                raw_summary,
+                max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+            )
+        resolved_outcome_brief = extract_outcome_brief(
+            outcome_brief if outcome_brief is not None else (raw_shown or raw_summary or raw_error),
+            max_chars=TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
+        )
+        resolved_ref = (
+            dict(commission_ref)
+            if isinstance(commission_ref, dict) and commission_ref
+            else build_commission_ref(
+                commission.id,
+                familiar=getattr(commission, "session_id", None),
+                project=getattr(commission, "project", None),
+                tab="overview",
+            )
+        )
+
+        summary = truncate_to_tokens(raw_summary, TASK_SUMMARY_MAX_TOKENS)
+        payload: dict[str, Any] = {
             "lanlan_name": commission.lanlan_name,
             "task_id": commission.id,
             "channel": channel,
@@ -499,10 +627,12 @@ class Reporter:
             "success": success,
             # Never empty where the summary is not: the main server hands her
             # nothing of a report without text.
-            "text": truncate_to_tokens(shown, TASK_SUMMARY_MAX_TOKENS) if shown else summary,
+            "text": truncate_to_tokens(raw_shown, TASK_SUMMARY_MAX_TOKENS) if raw_shown else summary,
             "summary": summary,
             "detail": truncate_to_tokens(detail, TASK_LARGE_DETAIL_MAX_TOKENS) if detail else "",
-            "error_message": truncate_to_tokens(error_message, TASK_ERROR_MAX_TOKENS) if error_message else "",
+            "outcome_brief": resolved_outcome_brief,
+            "commission_ref": resolved_ref,
+            "error_message": truncate_to_tokens(raw_error, TASK_ERROR_MAX_TOKENS) if raw_error else "",
             "direct_reply": False,
             "source_kind": source_kind,
             "source_name": source_name,
@@ -511,6 +641,8 @@ class Reporter:
             "expires_in_s": expires_in_s,
             "title": commission.title,
         }
+        if resolved_spoken_brief is not None:
+            payload["spoken_brief"] = resolved_spoken_brief
         if isinstance(ui_notice, dict) and ui_notice:
             payload["ui_notice"] = _truncate_ui_notice(
                 ui_notice,
@@ -519,11 +651,21 @@ class Reporter:
             )
         if visibility is not None:
             payload["visibility"] = list(visibility)
+        if highlights:
+            clean_highlights = [str(item).strip() for item in highlights if str(item).strip()][:3]
+            if clean_highlights:
+                payload["highlights"] = clean_highlights
+        if has_diff:
+            payload["has_diff"] = True
+        if has_plan:
+            payload["has_plan"] = True
+        if landed_files_count > 0:
+            payload["landed_files_count"] = int(landed_files_count)
         if media_artifacts:
             payload["media_artifacts"] = list(media_artifacts)
             payload["report_id"] = uuid.uuid4().hex
-            if output_hint:
-                payload["output_hint"] = str(output_hint)
+        if output_hint:
+            payload["output_hint"] = str(output_hint)
         return KIND_TASK_RESULT, payload
 
     async def task_result(
@@ -546,6 +688,13 @@ class Reporter:
         visibility: list[str] | None = None,
         media_artifacts: list[dict[str, Any]] | None = None,
         output_hint: str = "",
+        spoken_brief: str | None = None,
+        outcome_brief: str | None = None,
+        commission_ref: dict[str, Any] | None = None,
+        highlights: list[str] | None = None,
+        has_diff: bool = False,
+        has_plan: bool = False,
+        landed_files_count: int = 0,
     ) -> int | None:
         """Report how a commission ended. Nothing is stored for a silent one.
 
@@ -570,6 +719,13 @@ class Reporter:
             visibility=visibility,
             media_artifacts=media_artifacts,
             output_hint=output_hint,
+            spoken_brief=spoken_brief,
+            outcome_brief=outcome_brief,
+            commission_ref=commission_ref,
+            highlights=highlights,
+            has_diff=has_diff,
+            has_plan=has_plan,
+            landed_files_count=landed_files_count,
         )
         if report is None:
             return None
@@ -583,6 +739,9 @@ class Reporter:
         *,
         reason: str = "",
         report: tuple[str, dict[str, Any]] | None = None,
+        archive_full_result: str | None = None,
+        archive_artifacts: list[dict[str, Any]] | None = None,
+        preserve_archive_full_result: bool = False,
         **values: Any,
     ) -> Transition:
         """Change a commission's status and store ``report`` in the same transaction.
@@ -592,10 +751,19 @@ class Reporter:
         change is refused nothing is stored, and the sender is nudged only
         when a row was stored. Where the change brought the commission's
         task agent to a level, the report says so (``with_level_up``).
+        ``archive_full_result`` and ``archive_artifacts`` are written into
+        ``commission_archives`` inside the same transaction.
         """
         moved = await self._ledger.transition(
-            commission_id, status, reason=reason, outbox=[report] if report is not None else (),
-            leveled=with_level_up, **values
+            commission_id,
+            status,
+            reason=reason,
+            outbox=[report] if report is not None else (),
+            leveled=with_level_up,
+            archive_full_result=archive_full_result,
+            archive_artifacts=archive_artifacts,
+            preserve_archive_full_result=preserve_archive_full_result,
+            **values,
         )
         if moved.outbox_ids and self._sender is not None:
             self._sender.kick()
@@ -608,6 +776,8 @@ class Reporter:
         commission's language; ``question`` keeps its parts, and ``card``
         is those as an interface shows them with buttons.
         """
+        from nekopower.host.commission_archive import build_commission_ref
+
         root = commission
         payload = {
             "lanlan_name": root.lanlan_name,
@@ -618,6 +788,12 @@ class Reporter:
             "card": page_question(question, commission.lang or "en"),
             "route": commission.route,
             "text": render_question(commission.title, question, commission.lang or "en"),
+            "commission_ref": build_commission_ref(
+                commission.id,
+                familiar=getattr(commission, "session_id", None),
+                project=getattr(commission, "project", None),
+                tab="plan" if question.get("plan_approval") else "overview",
+            ),
             "delivery_mode": "proactive",
         }
         return await self._add(commission, KIND_QUESTION, payload)
@@ -731,3 +907,47 @@ class Reporter:
             "delivery_mode": delivery_mode,
         }
         return await self._add(commission, KIND_CORRECTION, payload)
+
+    async def self_settings_turn_check(
+        self,
+        lanlan_name: str,
+        *,
+        event_id: str,
+        verdict: str,
+        task: str,
+        user_text: str,
+        reply_text: str,
+        conversation_id: str | None = None,
+        source_message_ref: str | None = None,
+        lang: str = "en",
+        dispatch_generation: int = 0,
+        looked_up_status: bool = False,
+        allow_external_fallback: bool = True,
+        raw_scope: str = "",
+        effective_scope: str = "settings",
+        promoted_by_guard: bool = False,
+        created_at: float | None = None,
+        settings_write_generation: int | None = None,
+    ) -> int:
+        """Queue a self-settings turn-check handoff for ``main_server`` via the durable outbox."""
+        payload = {
+            "event_id": event_id,
+            "lanlan_name": lanlan_name,
+            "verdict": verdict,
+            "task": task,
+            "user_text": user_text,
+            "reply_text": reply_text,
+            "conversation_id": conversation_id,
+            "source_message_ref": source_message_ref,
+            "lang": lang,
+            "dispatch_generation": int(dispatch_generation),
+            "looked_up_status": bool(looked_up_status),
+            "allow_external_fallback": bool(allow_external_fallback),
+            "raw_scope": raw_scope,
+            "effective_scope": effective_scope,
+            "promoted_by_guard": bool(promoted_by_guard),
+            "created_at": float(created_at if created_at is not None else self._ledger._clock()),
+        }
+        if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
+            payload["settings_write_generation"] = settings_write_generation
+        return await self._add(None, KIND_SELF_SETTINGS_TURN_CHECK, payload)

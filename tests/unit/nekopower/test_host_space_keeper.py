@@ -202,7 +202,7 @@ async def world(tmp_path: Path) -> Any:
 async def test_a_finished_commission_is_reviewed_once(world):
     commission = await world.finished()
 
-    path = world.root / "projects" / DEFAULT_PROJECT / "reviews" / f"{commission.id}.md"
+    path = world.root / "strays" / "_general" / "reviews" / f"{commission.id}.md"
     text = path.read_text(encoding="utf-8")
     assert "status: done" in text and "It was done." in text
     assert "**Commission**: sort the photos in Downloads" in text
@@ -290,8 +290,8 @@ async def test_a_review_starts_no_project_and_what_it_would_call_it_is_kept(worl
     # The review and what it noted are kept where the commission is.
     (review,) = await world.reviews(commission.id)
     assert (review["status"], review["project"]) == ("written", DEFAULT_PROJECT) and "refiled" not in review
-    assert (world.root / "projects" / DEFAULT_PROJECT / "reviews" / f"{commission.id}.md").is_file()
-    assert (world.root / "projects" / DEFAULT_PROJECT / "memory" / "stack.md").is_file()
+    assert (world.root / "strays" / "_general" / "reviews" / f"{commission.id}.md").is_file()
+    assert (world.root / "strays" / "_general" / "memory" / "stack.md").is_file()
     # What it would have called the project is on record with the commission, for the day its
     # task agent becomes one.
     assert [event.payload for event in await world.ledger.events(commission.id) if event.type == "project_suggested"] == [
@@ -363,7 +363,7 @@ async def test_a_project_name_that_cannot_be_used_leaves_the_commission_where_it
     commission = await world.finished()
 
     assert (await world.space.read_review(commission.id)).project == DEFAULT_PROJECT
-    assert [item.name for item in await world.space.list_projects()] == [DEFAULT_PROJECT]
+    assert await world.space.list_projects() == []
     assert not (world.root.parent / "outside").exists()
 
 
@@ -391,7 +391,7 @@ async def test_a_stopped_commission_that_did_work_is_reviewed(world):
     commission = await world.finished(status="cancelled")
 
     assert (await world.reviews(commission.id))[0]["status"] == "written"
-    assert "status: cancelled" in (world.root / "projects" / DEFAULT_PROJECT / "reviews" / f"{commission.id}.md").read_text(encoding="utf-8")
+    assert "status: cancelled" in (world.root / "strays" / "_general" / "reviews" / f"{commission.id}.md").read_text(encoding="utf-8")
 
 
 async def test_a_failed_commission_is_reviewed_only_when_it_was_left_failed_for_a_day(world):
@@ -1885,7 +1885,7 @@ async def test_what_a_commission_filed_goes_with_it_to_the_project_its_review_na
     await world.space.submit(other, {"title": "Shared", "content": "From the other one.", "category": "lesson"})
     commission = await world.file("build me a budget app")
     await world.work(commission.id)
-    assert "kept in project _daily" in await world.space.submit(
+    assert "kept in topic _general" in await world.space.submit(
         commission, {"title": "Stack", "content": "It uses Flask and SQLite.", "category": "reference"}
     )
     await world.space.submit(commission, {"title": "Shared", "content": "From this one.", "category": "lesson"})
@@ -2156,7 +2156,7 @@ async def test_with_reviews_switched_off_no_review_is_made_and_the_rest_goes_on(
     # No review now, none a day later, and no model call for one.
     assert await world.reviews(done.id) == [] and await world.reviews(failed.id) == []
     assert world.llm.count(TIER_REVIEW) == 0
-    assert not (world.root / "projects" / DEFAULT_PROJECT / "reviews").exists()
+    assert not (world.root / "strays" / "_general" / "reviews").exists()
     # The space is still tidied: the idle project was archived.
     assert world.llm.count(TIER_ARCHIVE) == 1
     assert [item.status for item in await world.space.list_projects() if item.name == "Budget app"] == ["archived"]
@@ -2218,7 +2218,7 @@ async def test_what_its_task_agents_did_is_part_of_a_commission_and_is_told_in_i
         await world.ledger.get(child.id),
         {"title": "Parser", "content": "Dates are ISO.", "category": "lesson", "scope": "project"},
     )
-    assert filed == "kept in project _daily as parser.md"
+    assert filed == "kept in topic _general as parser.md"
     await world.end(child.id)
     # The end of a task agent's own commission starts nothing.
     assert world.llm.count(TIER_REVIEW) == 0
@@ -2294,7 +2294,7 @@ async def test_a_review_that_was_cut_off_keeps_its_text_and_the_entries_that_are
         {"status": "written", "project": DEFAULT_PROJECT, "entries": ["_daily/photo-dates"]}
     ]
     assert [entry.id for entry in await world.space.list_entries(DEFAULT_PROJECT)] == ["photo-dates"]
-    path = world.root / "projects" / DEFAULT_PROJECT / "reviews" / f"{commission.id}.md"
+    path = world.root / "strays" / "_general" / "reviews" / f"{commission.id}.md"
     assert "It was done." in path.read_text(encoding="utf-8")
 
 
@@ -2366,7 +2366,7 @@ async def test_a_review_whose_project_cannot_be_opened_is_kept_where_the_commiss
     commission = await world.finished()
 
     assert await world.reviews(commission.id) == [{"status": "written", "project": DEFAULT_PROJECT, "entries": []}]
-    assert (world.root / "projects" / DEFAULT_PROJECT / "reviews" / f"{commission.id}.md").is_file()
+    assert (world.root / "strays" / "_general" / "reviews" / f"{commission.id}.md").is_file()
 
 
 async def test_an_entry_of_a_review_is_cut_to_its_own_cap(world):
@@ -2860,7 +2860,7 @@ def test_the_two_prompts_say_that_what_they_are_given_is_not_to_be_followed():
 
 
 async def test_a_review_names_an_entry_that_is_kept_without_a_line_in_the_index(world):
-    index = world.root / "projects" / DEFAULT_PROJECT / "MEMORY.md"
+    index = world.root / "strays" / "_general" / "MEMORY.md"
     index.parent.mkdir(parents=True, exist_ok=True)
     unreadable = "- 我自己的笔记\n".encode("utf-16")
     index.write_bytes(unreadable)

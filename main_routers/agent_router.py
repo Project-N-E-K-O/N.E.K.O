@@ -30,10 +30,12 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 
 import json
 import os
+import re
 import time
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 from utils.logger_config import get_module_logger
 from fastapi import APIRouter, Body, Request
@@ -56,12 +58,19 @@ class _AgentMutationRoute(APIRoute):
 
         async def guarded(request: Request):
             if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-                blocked = _remote_backend_block()
-                if blocked is not None:
-                    return blocked
+                commission_id = request.path_params.get("commission_id")
+                is_self_settings_answer = (
+                    self.path.endswith("/commissions/{commission_id}/answer")
+                    and isinstance(commission_id, str)
+                    and _is_self_settings_task_id(commission_id)
+                )
+                if not is_self_settings_answer:
+                    blocked = _remote_backend_block()
+                    if blocked is not None:
+                        return blocked
 
                 path = request.url.path
-                requires_json = any(
+                requires_json = is_self_settings_answer or any(
                     path.endswith(suffix)
                     for suffix in (
                         "/flags",
@@ -585,6 +594,23 @@ async def proxy_cu_availability():
 
 
 
+_DASHBOARD_ID_RE = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,128}$")
+_DASHBOARD_COMMISSION_TABS = frozenset({"overview", "trace", "diff", "plan", "artifacts"})
+_DASHBOARD_FAMILIAR_TABS = frozenset({"familiars", "activity", "rules", "notes", "reviews", "preferences"})
+
+
+def _valid_dashboard_project(raw: str) -> str:
+    """Validate optional dashboard ``project`` query value (<=128 chars, no traversal or control chars)."""
+    value = raw.strip()
+    if not value or len(value) > 128:
+        return ""
+    if ".." in value or "/" in value or "\\" in value:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return ""
+    return value
+
+
 @router.get('/user_plugin/dashboard')
 async def redirect_plugin_dashboard(request: Request):
     # Docker deployment behind an Nginx reverse proxy: use relative path /ui,
@@ -595,12 +621,29 @@ async def redirect_plugin_dashboard(request: Request):
     else:
         user_plugin_base = await _resolve_user_plugin_base()
         target_url = f"{user_plugin_base}/ui"
-    # Only named built-in manager pages may influence this redirect. Reuse the
-    # same runtime endpoint for desktop knowledge entry without a fixed port.
-    page = {"model-api": "/model-api", "knowledge": "/knowledge"}.get(request.query_params.get("page"))
-    if page:
-        target_url += page
     query_params: dict[str, str] = {}
+    # Only named built-in manager pages may influence this redirect. Reuse the
+    # same runtime endpoint for desktop knowledge and commission/familiar deep links
+    # without a fixed port.
+    raw_page = (request.query_params.get("page") or "").strip()
+    if raw_page in ("model-api", "knowledge"):
+        target_url += f"/{raw_page}"
+    elif raw_page == "commission":
+        commission_id = (request.query_params.get("commission") or "").strip()
+        if _DASHBOARD_ID_RE.match(commission_id):
+            target_url += f"/familiars/commissions/{quote(commission_id, safe='')}"
+            raw_tab = (request.query_params.get("tab") or "").strip()
+            query_params["tab"] = raw_tab if raw_tab in _DASHBOARD_COMMISSION_TABS else "overview"
+    elif raw_page == "familiar":
+        target_url += "/familiars/space"
+        project = _valid_dashboard_project(request.query_params.get("project") or "")
+        if project:
+            query_params["project"] = project
+        familiar = (request.query_params.get("familiar") or "").strip()
+        if _DASHBOARD_ID_RE.match(familiar):
+            query_params["familiar"] = familiar
+        raw_tab = (request.query_params.get("tab") or "").strip()
+        query_params["tab"] = raw_tab if raw_tab in _DASHBOARD_FAMILIAR_TABS else "familiars"
     if "v" in request.query_params:
         v = request.query_params["v"].strip()
         if v:
@@ -704,17 +747,82 @@ async def proxy_task_cancel(task_id: str):
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
 
 
+_SELF_SETTINGS_TASK_ID_PREFIX = "self-settings:"
+
+
+def _is_self_settings_task_id(task_id: object) -> bool:
+    """Return whether ``task_id`` belongs to an in-process self_settings card."""
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+        return bool(self_settings_cards.is_task_id(task_id))
+    except ImportError:
+        return isinstance(task_id, str) and task_id.startswith(_SELF_SETTINGS_TASK_ID_PREFIX)
+
+
+def _waiting_self_settings_rows() -> list[dict]:
+    """Return waiting self_settings card rows, or an empty list when unavailable."""
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+    except ImportError:
+        return []
+    try:
+        rows = self_settings_cards.waiting_rows()
+        return list(rows) if rows else []
+    except Exception as exc:
+        logger.warning("[self_settings] failed to list waiting cards: %s", type(exc).__name__)
+        return []
+
+
+def _is_any_agent_enabled() -> bool:
+    """Return True if any live session manager has NekoPower (agent_enabled) enabled.
+
+    Fails closed (returns True) when session state is empty or unreadable so
+    ``/api/agent/questions`` preserves HTTP 502 on agent_server failure instead
+    of returning a partial snapshot that could dismiss pending task questions.
+    """
+    try:
+        sm = get_session_manager()
+    except Exception:
+        return True
+    if not isinstance(sm, Mapping):
+        return True
+    try:
+        managers = list(sm.values())
+    except Exception:
+        return True
+    if not managers:
+        return True
+    for mgr in managers:
+        flags = getattr(mgr, "agent_flags", None)
+        if isinstance(flags, Mapping) and bool(flags.get("agent_enabled")):
+            return True
+        checker = getattr(mgr, "_is_agent_enabled", None)
+        if callable(checker):
+            try:
+                if bool(checker()):
+                    return True
+            except Exception:
+                return True
+    return False
+
+
 @router.get('/questions')
-async def proxy_questions():
+async def proxy_questions(local_only: bool = False):
     """Return what NekoPower commissions ask the user right now, for the chat window to show.
 
     A page that opens, or comes back after its connection was away, missed
     the questions put meanwhile; and a task agent's own task agent is not
     among the tasks of the HUD. Read from the agent process's
-    ``/console/questions``; the cards of ``enable_nekopower`` that wait
-    (``main_logic/nekopower_enable.py``) are added, or a page that comes back
-    would take them down.
+    ``/console/questions``; the in-process cards of ``enable_nekopower`` and
+    ``self_settings`` that wait are added, or a page that comes back would
+    take them down. When ``local_only`` is true, return only those in-process
+    cards without querying the agent process.
     """
+    local_rows = nekopower_enable.waiting_rows() + _waiting_self_settings_rows()
+    if local_only:
+        return {"questions": local_rows}
+
+    agent_active = _is_any_agent_enabled()
     from config import AUTOSTART_CSRF_TOKEN
 
     try:
@@ -725,9 +833,13 @@ async def proxy_questions():
             timeout=httpx.Timeout(5.0, connect=1.0),
         )
         if not r.is_success:
+            if local_rows and not agent_active:
+                return {"questions": local_rows, "agent_unreadable": True}
             return JSONResponse({"questions": [], "error": f"tool_server responded {r.status_code}"}, status_code=502)
-        return {"questions": (r.json().get("questions") or []) + nekopower_enable.waiting_rows()}
+        return {"questions": (r.json().get("questions") or []) + local_rows}
     except Exception as e:
+        if local_rows and not agent_active:
+            return {"questions": local_rows, "agent_unreadable": True}
         return JSONResponse({"questions": [], "error": f"proxy error: {e}"}, status_code=502)
 
 
@@ -788,6 +900,51 @@ async def _answer_enable_nekopower_card(task_id: str, payload: dict):
     return {"success": True, "outcome": outcome}
 
 
+async def _answer_self_settings_card(task_id: str, payload: dict):
+    """Handle an answer to an in-process self_settings confirmation card."""
+    not_taken = JSONResponse({"success": False, "detail": {"code": "not_taken"}}, status_code=409)
+    if not isinstance(payload, dict):
+        return not_taken
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+    except ImportError:
+        return JSONResponse({"success": False, "detail": {"code": "not_found"}}, status_code=404)
+    text = str(payload.get("text") or payload.get("note") or "")
+    result = await self_settings_cards.answer_card(
+        task_id,
+        question_id=str(payload.get("question_id") or ""),
+        choice=str(payload.get("choice") or ""),
+        text=text,
+        session_manager=get_session_manager(),
+    )
+    if not isinstance(result, dict):
+        return not_taken
+    status_code = result.get("status_code")
+    if isinstance(status_code, int) and status_code >= 400:
+        body = {k: v for k, v in result.items() if k != "status_code"}
+        return JSONResponse(body, status_code=status_code)
+    outcome = str(result.get("outcome") or "").strip().lower()
+    detail = result.get("detail")
+    code = str(
+        result.get("code")
+        or (detail.get("code") if isinstance(detail, dict) else "")
+        or ""
+    ).strip().lower()
+    if result.get("success") is False:
+        if code in {"not_found", "unknown_card"}:
+            body = dict(result)
+            body.setdefault("detail", {"code": code})
+            return JSONResponse(body, status_code=404)
+        body = dict(result)
+        body.setdefault("detail", {"code": code or "not_taken"})
+        return JSONResponse(body, status_code=409)
+    if outcome == "stale":
+        return not_taken
+    body = {k: v for k, v in result.items() if k != "status_code"}
+    body.setdefault("success", True)
+    return body
+
+
 @router.post('/commissions/{commission_id}/answer')
 async def proxy_commission_answer(commission_id: str, payload: dict = Body(...)):
     """Give the user's answer to a NekoPower commission that waits for one, as the console pages do.
@@ -800,12 +957,13 @@ async def proxy_commission_answer(commission_id: str, payload: dict = Body(...))
     or replaced by another meanwhile. 502 says the answer never got there;
     504 that it was sent and nothing is known of what came of it.
 
-    The card of ``enable_nekopower`` (its id starts with
-    ``nekopower_enable.TASK_ID_PREFIX``) is no commission: it is answered
-    here, in this process.
+    In-process cards (``enable_nekopower`` and ``self_settings``) are no
+    commissions: they are answered here, in this process.
     """
     if nekopower_enable.is_task_id(commission_id):
         return await _answer_enable_nekopower_card(commission_id, payload)
+    if _is_self_settings_task_id(commission_id):
+        return await _answer_self_settings_card(commission_id, payload)
 
     from urllib.parse import quote
 
@@ -899,6 +1057,50 @@ async def proxy_commission_redirect(commission_id: str, payload: dict = Body(...
 async def proxy_commission_ask_ephemeral(commission_id: str, payload: dict = Body(...)):
     """Ask a zero-tool, non-persisted one-shot side question on an active commission."""
     return await _proxy_console_commission_post(commission_id, "ask_ephemeral", payload, timeout_seconds=65.0)
+
+
+@router.post('/sessions/{session_id}/side_ask')
+async def proxy_session_side_ask(session_id: str, payload: dict = Body(...)):
+    """Ask a read-only side question against any active, idle, or archived session."""
+    from urllib.parse import quote
+
+    from config import AUTOSTART_CSRF_TOKEN
+    from utils.internal_http_client import InternalServiceSigningError
+
+    blocked = _remote_backend_block()
+    if blocked is not None:
+        return blocked
+    try:
+        client = _get_http_client()
+        r = await client.post(
+            f"{TOOL_SERVER_BASE}/console/sessions/{quote(session_id, safe='')}/side_ask",
+            json=payload or {},
+            headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+            timeout=httpx.Timeout(95.0, connect=1.0),
+        )
+        try:
+            body = r.json()
+        except ValueError:
+            unknown = not 400 <= r.status_code < 500
+            return JSONResponse(
+                {"success": False, "error": f"tool_server responded {r.status_code}"},
+                status_code=504 if unknown else 502,
+            )
+        return JSONResponse(body, status_code=r.status_code)
+    except (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.WriteError,
+        httpx.WriteTimeout,
+        httpx.LocalProtocolError,
+        InternalServiceSigningError,
+    ) as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+    except httpx.ReadTimeout as e:
+        return JSONResponse({"success": False, "error": f"proxy timeout: {e}"}, status_code=504)
+    except Exception as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=504)
 
 
 @router.get('/builtin/activity')

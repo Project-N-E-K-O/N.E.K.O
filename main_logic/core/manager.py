@@ -425,6 +425,10 @@ class LLMSessionManager(
         # Monotonic time of the last frontend ``screen_share_stopped``; live share
         # frames that reached the router before it are stale.
         self._live_share_stopped_at = 0.0
+        # Monotonic time of the last live screen / camera frame the session
+        # accepted; a user line said shortly after is marked as said while
+        # sharing (see StreamingMixin._live_vision_recent).
+        self._last_live_vision_frame_at = 0.0
         self.pending_context_appends: list[dict] = []
         self._context_append_sequence = 0
         self._context_append_request_ids: OrderedDict[tuple[Any, ...], float] = OrderedDict()

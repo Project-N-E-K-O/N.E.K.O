@@ -67,7 +67,7 @@ def _put(space: SpacePaths, text: str, *, name: str = "doc-writer", project: str
 def test_the_six_built_in_presets_are_there_under_the_keys_the_interface_draws_them_by():
     builtin = builtin_templates()
 
-    assert tuple(builtin) == PRESETS == ("boss", "worker", "scout", "inspector", "planner", "general")
+    assert tuple(builtin) == PRESETS == ("boss", "worker", "scout", "inspector", "planner", "general", "messenger")
     assert all(item.source == "builtin" and item.avatar == name and item.label == "" for name, item in builtin.items())
     # A copy has a preset of its own, which is no template.
     assert SHADOW == "shadow" and SHADOW not in builtin
@@ -85,7 +85,7 @@ def test_a_session_of_its_own_and_a_worker_are_opened_with_everything():
     assert builtin["general"].body == ""
     # Whose model each uses by default: the task agents', the advanced one (the planner's), or that of
     # whoever started it.
-    assert [builtin[name].model for name in PRESETS] == ["agent", "inherit", "inherit", "inherit", "advanced", "agent"]
+    assert [builtin[name].model for name in PRESETS] == ["agent", "inherit", "inherit", "inherit", "advanced", "agent", "agent"]
 
 
 def test_the_lead_has_no_tool_to_do_the_work_with_and_whoever_it_starts_has():
@@ -145,8 +145,8 @@ def test_a_scout_and_a_planner_read_only(name):
 
     assert item.read_only and item.writes == "none" and item.memory == "project"
     assert item.withheld() == frozenset(
-        {"write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent"}
-    ) == frozenset(READ_ONLY_WITHHELD)
+        {"write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent", "plugins", "plugin_create"}
+    ) == frozenset(READ_ONLY_WITHHELD) | {"plugin_create"}
     # The gateway calls nothing for it, and it starts no task agents.
     assert item.calls_nothing and not item.delegates
     # Word to another session is not a way to write: where it has those tools, it keeps them.
@@ -156,7 +156,7 @@ def test_a_scout_and_a_planner_read_only(name):
 def test_an_inspector_runs_commands_and_writes_nothing_and_has_no_memory():
     item = builtin_templates()["inspector"]
 
-    assert item.withheld() == frozenset({"write", "edit", "capability_call", "note_lesson", "subagent"})
+    assert item.withheld() == frozenset({"write", "edit", "capability_call", "note_lesson", "subagent", "plugin_create"})
     # It has checks to run.
     assert not {"bash", "pwsh"} & item.withheld()
     assert (item.read_only, item.writes, item.memory) == (False, "none", "none")
@@ -169,6 +169,7 @@ def test_a_preset_that_takes_anything_away_is_held_to_in_the_built_in_runtime_on
     # dsh has file and command tools of its own, and makes its requests by itself.
     assert {name: item.needs_builtin for name, item in builtin.items()} == {
         "boss": True, "worker": False, "general": False, "scout": True, "inspector": True, "planner": True,
+        "messenger": True,
     }
     assert _parse("withhold: [web_fetch]\n").needs_builtin
     assert _parse("memory: none\n").needs_builtin
@@ -229,7 +230,7 @@ def test_each_role_says_what_it_is_for_what_it_hands_back_and_what_it_does_not_d
 
 def test_a_model_reads_the_lead_and_a_copy_by_english_names():
     assert [model_name(name) for name in (*PRESETS, SHADOW)] == [
-        "lead", "worker", "scout", "inspector", "planner", "general", "copy",
+        "lead", "worker", "scout", "inspector", "planner", "general", "messenger", "copy",
     ]
 
 
@@ -259,7 +260,7 @@ def test_a_template_file_is_read_with_all_its_fields():
         label="文档猫",
         source="global",
     )
-    assert made.withheld() == frozenset({"bash", "web_fetch", "write", "edit", "note_lesson"})
+    assert made.withheld() == frozenset({"bash", "web_fetch", "write", "edit", "note_lesson", "plugin_create"})
 
 
 @pytest.mark.parametrize("model", ["agent", "inherit", "advanced"])
@@ -283,7 +284,7 @@ def test_read_only_alone_means_it_writes_nowhere():
     made = _parse("read_only: true\n")
 
     assert (made.read_only, made.writes) == (True, "none")
-    assert made.withheld() == frozenset(READ_ONLY_WITHHELD)
+    assert made.withheld() == frozenset(READ_ONLY_WITHHELD) | {"plugin_create"}
 
 
 @pytest.mark.parametrize(
@@ -324,7 +325,7 @@ def test_a_file_that_is_no_template_says_so(text, said):
         ("max_requests: 501\n", "max_requests is a whole number"),
         ("max_requests: true\n", "max_requests is a whole number"),
         ("max_requests: many\n", "max_requests is a whole number"),
-        ("avatar: dragon\n", "avatar is one of boss, worker, scout, inspector, planner, general"),
+        ("avatar: dragon\n", "avatar is one of boss, worker, scout, inspector, planner, general, messenger"),
         ("avatar: shadow\n", "avatar is one of"),
         ("label: [a, b]\n", "label is a text"),
         ("label: " + "很长的名字 " * 20 + "\n", "label is longer than 20 tokens"),
@@ -347,8 +348,8 @@ def test_a_template_needs_a_name_that_is_its_files_and_a_description():
         parse_template("---\ndescription: x\n---\n", name="doc-writer", source="global")
     # Nor by what a model reads another preset called: "lead" is the lead of a project to a model,
     # and a template of that name would be taken for it wherever a model names a preset.
-    for wrong in ("Doc", "1doc", "doc_writer", "d" * 33, SHADOW, "lead", "copy"):
-        with pytest.raises(TemplateError, match="a template is named in lower-case letters.*not copy, lead, shadow"):
+    for wrong in ("Doc", "1doc", "doc_writer", "d" * 33, SHADOW, "lead", "copy", "messenger"):
+        with pytest.raises(TemplateError, match="a template is named in lower-case letters.*not copy, lead, messenger, shadow"):
             _parse(name=wrong)
     with pytest.raises(TemplateError, match="description is missing"):
         parse_template("---\nname: doc-writer\n---\n", name="doc-writer", source="global")
@@ -629,7 +630,7 @@ def test_a_task_agent_is_started_with_any_template_but_the_lead_and_a_session_of
     _put(space, _text())
     _put(space, _text(name="broken", more="nope: 1\n"), name="broken")
 
-    assert NOT_FOR_CHILDREN == {"boss", "general"}
+    assert NOT_FOR_CHILDREN == {"boss", "general", "messenger"}
     assert [item.name for item in store.roster()] == ["worker", "scout", "inspector", "planner", "doc-writer"]
 
 

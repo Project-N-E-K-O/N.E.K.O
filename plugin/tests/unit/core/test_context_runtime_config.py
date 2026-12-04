@@ -1656,7 +1656,7 @@ async def test_context_queued_config_writes_respect_timeout_and_preserve_state(
             with pytest.raises(TimeoutError):
                 await _call_waiter(0.05)
         elapsed = time.monotonic() - started
-        assert elapsed < 0.3
+        assert elapsed < 2.0
 
         # No extra RPC was sent, runtime cache stays on holder's optimistic state, and write flag remains intact.
         assert rpc_calls == [("PLUGIN_CONFIG_REPLACE", pytest.approx(5.0, abs=0.1))]

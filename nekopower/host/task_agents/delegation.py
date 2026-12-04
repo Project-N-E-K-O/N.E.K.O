@@ -238,6 +238,57 @@ class DelegationMixin:
             raise RuntimeError(f"no tool {tool!r} in the group staff")
         return await carry_out(commission, caller, arguments, ahead)
 
+    # -- the plugins a project writes in the plugin workbench ---------------
+
+    async def _cb_plugins(self, session_id: str, payload: dict[str, Any], *, ahead: bool = False) -> dict[str, Any]:
+        """Carry out a tool of the group ``plugins`` (``more_tools``) for a task agent of a project (``PluginDesk``).
+
+        ``payload`` is ``{"tool", "arguments"}``. Only for a commission
+        filed under a project (not ``_daily``) and not for a copy that
+        answers a question: the plugins it may touch are the ones the
+        workbench binds to that project. ``ahead`` of the call
+        (``_rule_on_host_tool``, dsh) only what the call would ask the
+        user is asked.
+        """
+        tool = str(payload.get("tool") or "")
+        arguments = payload.get("arguments")
+        arguments = dict(arguments) if isinstance(arguments, dict) else {}
+        commission_id = self._at_work_in(session_id)
+        commission = await self._ledger.get(commission_id)
+        caller = await self._ledger.get_session(session_id)
+        if (
+            commission is None
+            or commission.source == "ask"
+            or commission.parent_id is not None
+            or self._sessions.get(commission_id) is None
+            or caller is None
+            or commission.session_id != caller.id
+        ):
+            # (Withheld from a copy and from a task agent another one started: ``_CHILD_DISABLED_TOOLS``.)
+            raise RuntimeError("the plugin tools are not for this session")
+        # Nor for a preset without them (one that reads only; one that writes no file makes none):
+        # refused here as well, whatever the session was opened with.
+        withheld = (await self._template_of(caller)).withheld()
+        if "plugins" in withheld or tool in withheld:
+            raise RuntimeError(f"{tool or 'the plugin tools'} is not for this session's preset")
+        project = commission.project
+        if not project or project == DEFAULT_PROJECT:
+            raise RuntimeError(
+                'the plugin tools are for a task agent of a project: make one first with the staff tool project '
+                'and plugin "new" (or the id of a workbench plugin to take)'
+            )
+        found = await self._space.get_project(project) if self._space is not None else None
+        message = await self.plugin_desk.carry_out(
+            commission,
+            tool,
+            arguments,
+            project=project,
+            workdir=getattr(found, "workdir", None) or None,
+            ahead=ahead,
+            own_workdir=commission.workdir or caller.workdir or None,
+        )
+        return {"message": message}
+
     async def _staff_open(
         self, commission: Commission, caller: Session, arguments: dict[str, Any], ahead: bool
     ) -> dict[str, Any]:
@@ -629,7 +680,9 @@ class DelegationMixin:
         wanted = " ".join(str(arguments.get("preset") or "").split())
         listed = await asyncio.to_thread(self.templates.listing, target.project)
         usable = [
-            item.name for item in listed if item.valid and item.name not in (PRESET_OF_KIND["project"], SHADOW)
+            item.name
+            for item in listed
+            if item.valid and item.name not in (PRESET_OF_KIND["project"], PRESET_OF_KIND["dialogue"], SHADOW)
         ]
         preset = next((name for name in usable if wanted in (name, model_name(name))), None)
         if preset is None:
@@ -704,24 +757,86 @@ class DelegationMixin:
         except ValueError:
             raise RuntimeError(texts.STAFF_BAD_NAME.format(name=name)) from None
         description = self._staff_reason(arguments, "description")
+        # For a plugin of the workbench: a folder under plugin_dev for new ones, or the folder of
+        # one that is there, which becomes the project's (``nekopower.host.plugin_dev``).
+        plugin = str(arguments.get("plugin") or "").strip()
+        adopted: dict[str, Any] | None = None
+        workdir: Callable[[str], Any] | None = None
+        if plugin == "new":
+            from nekopower.host.plugin_dev import plugin_dev_root
+
+            def workdir(made: str) -> Any:
+                return plugin_dev_root() / safe_segment(made, "project")
+        elif plugin:
+            from nekopower.host.plugin_dev import WorkbenchError
+
+            try:
+                adopted = await self.plugin_desk._find(plugin)
+            except WorkbenchError as exc:
+                raise RuntimeError(f"the plugin workbench did not answer: {exc}") from None
+            if adopted is None:
+                raise RuntimeError(f"the workbench has no plugin {plugin!r}; plugin is `new` or the id of one it has")
+            if adopted.get("familiar_project"):
+                raise RuntimeError(f"the plugin {plugin!r} belongs to another project already")
+            from pathlib import Path
+
+            folder = Path(str(adopted.get("source_dir") or ""))
+            if not folder.is_absolute():
+                raise RuntimeError(f"the workbench does not say where the plugin {plugin!r} is")
+
+            def workdir(made: str) -> Any:
+                del made
+                return folder
         detail = {
             "tool": "staff", "action": "project", "title": description, "by": caller.name, "member": name,
             "project": None, "member_id": name,
         }
+        if plugin:
+            # What the user is asked names the plugin and the folder that becomes the project's.
+            detail["title"] = (
+                f"{description} (plugin_dev)" if plugin == "new"
+                else f"{description} (plugin {plugin}; folder {adopted.get('source_dir') if adopted else ''})"
+            )
         if not await self._staff_allowed(commission, detail, ahead):
             return {}
+        if adopted is not None:
+            # Looked at again once the user answered: another project may have taken it meanwhile.
+            from nekopower.host.plugin_dev import WorkbenchError
+
+            try:
+                again = await self.plugin_desk._find(plugin)
+            except WorkbenchError as exc:
+                raise RuntimeError(f"the plugin workbench did not answer: {exc}") from None
+            if again is None or again.get("familiar_project"):
+                raise RuntimeError(f"the plugin {plugin!r} is not there any more, or another project took it meanwhile")
         # The name and what it is for, as whoever makes a project of loose task agents reads them
         # (``Families._family_name``): what was suggested last for one of its sessions.
         await self._ledger.append_event(commission.id, "project_suggested", {"name": name, "description": description})
         async with self.families.placing:
-            formed = await self.families._form_family((caller.id,))
+            formed = await self.families._form_family((caller.id,), workdir=workdir)
         if formed is None:
             raise RuntimeError(texts.STAFF_PROJECT_NOT_MADE)
-        made, adopted = formed
-        await self._ledger.append_event(commission.id, "family_formed", {"project": made.name, "members": adopted, "by": "session"})
+        made, members = formed
+        await self._ledger.append_event(commission.id, "family_formed", {"project": made.name, "members": members, "by": "session"})
         # It is one of a project's members from here on, at work: looked at as one that may change files there.
         await self._note_writer(caller.id)
-        return {"message": texts.STAFF_PROJECT_MADE.format(project=made.name)}
+        message = texts.STAFF_PROJECT_MADE.format(project=made.name)
+        if workdir is not None:
+            # You stay in your own folder (nothing you are at is moved); the plugin is written by a
+            # member, who starts in the project's folder and has the plugin tools as well.
+            message = texts.STAFF_PROJECT_MADE_FOR_PLUGINS.format(project=made.name, folder=made.workdir)
+        if adopted is not None:
+            from nekopower.host.plugin_dev import WorkbenchError
+
+            try:
+                await self.plugin_desk.workbench.set_familiar_project(
+                    str(adopted.get("project_id")), made.name, str(made.workdir or "")
+                )
+            except WorkbenchError as exc:
+                message += f" The plugin {plugin} could not be bound to it ({exc}): plugin_adopt binds it."
+            else:
+                message += f" The plugin {plugin} is the project's; its folder is the project's folder."
+        return {"message": message}
 
     async def _ask_for_leader(
         self, commission_id: str, wanted: Any, still_wanted: Callable[[], bool] | None = None,
@@ -1434,7 +1549,13 @@ class DelegationMixin:
 
     def _in_use_excluding_clearing(self, session_id: str) -> bool:
         """Whether anything other than a ``hold_files`` clearing lock currently uses ``session_id``."""
-        if session_id in self._held_by or session_id in self._compacting or session_id in self._copying_from:
+        if (
+            session_id in self._held_by
+            or session_id in self._compacting
+            or session_id in self._copying_from
+            or session_id in self._dialogue_listeners
+            or session_id in self._dialogue_active
+        ):
             return True
         in_hand = (*self._sessions, *self._queue, *self._taking_up, *self._requeueing)
         return any(self._session_of.get(commission_id) == session_id for commission_id in in_hand)
@@ -1451,7 +1572,14 @@ class DelegationMixin:
 
     def _in_use_session_ids(self) -> set[str]:
         """Return every session id currently considered in use in memory."""
-        ids: set[str] = set(self._held_by) | set(self._clearing) | set(self._compacting) | set(self._copying_from)
+        ids: set[str] = (
+            set(self._held_by)
+            | set(self._clearing)
+            | set(self._compacting)
+            | set(self._copying_from)
+            | set(self._dialogue_listeners)
+            | set(self._dialogue_active)
+        )
         for commission_id in (*self._sessions, *self._queue, *self._taking_up, *self._requeueing):
             sid = self._session_of.get(commission_id)
             if sid:
@@ -1642,8 +1770,10 @@ class DelegationMixin:
         application at it. The sessions came along then; the place on record
         is where they used to be, and would be made anew, empty.
         """
-        current = self._paths.session_dir(commission.id, commission.project)
         recorded = self._recorded_session_dir(commission)
+        if getattr(commission, "kind", None) == "dialogue" and recorded is not None:
+            return recorded
+        current = self._paths.session_dir(commission.id, commission.project)
         if recorded is None:
             return current
         if not _has_transcript(recorded) and _has_transcript(current):
@@ -1695,6 +1825,24 @@ class DelegationMixin:
         try:
             among = workdir.relative_to(recorded.parent)
         except ValueError:
+            # Relocate ad-hoc stray workdirs under ``workspaces/_default/tasks/``
+            # only when the resolved session_dir actually moved with a relocated
+            # data root (not when storage settings changed and the session stayed
+            # at its old path).
+            resolved_session = Path(session_dir)
+            if os.path.normcase(os.path.normpath(str(resolved_session))) != os.path.normcase(
+                os.path.normpath(str(recorded))
+            ):
+                try:
+                    if recorded.parents[3].name == "task_agents" and resolved_session.parents[3].name == "task_agents":
+                        old_root = recorded.parents[4]
+                        new_root = resolved_session.parents[4]
+                        rel_ad_hoc = workdir.relative_to(old_root)
+                        if rel_ad_hoc.parts[:3] == ("workspaces", "_default", "tasks"):
+                            return new_root / rel_ad_hoc
+                except (IndexError, ValueError):
+                    # Recorded path layout does not match host root; keep original workdir as-is.
+                    pass
             return workdir
         # (The directory it was, when the session is where the record has it.)
         return session_dir.parent / among

@@ -307,6 +307,36 @@ async def _synthesize_gemini_native_voice_preview(voice_id: str, preview_line: s
     raise RuntimeError("Gemini TTS 未返回音频")
 
 
+async def _synthesize_openai_native_voice_preview(
+    voice_id: str,
+    preview_line: str,
+    audio_api_key: str,
+    base_url: str | None = None,
+) -> bytes:
+    """Generate a preview WAV using OpenAI Realtime TTS."""
+    from main_logic.tts_client.workers.openai_realtime import (
+        synthesize_openai_realtime_tts_pcm,
+    )
+    from utils.tts.providers.openai import (
+        OPENAI_REALTIME_TTS_SAMPLE_RATE,
+        normalize_openai_tts_voice,
+    )
+
+    normalized_voice_id, recognized = normalize_openai_tts_voice(voice_id)
+    if not recognized:
+        raise ValueError(f"不支持的 OpenAI 原生音色: {voice_id}")
+
+    pcm = await synthesize_openai_realtime_tts_pcm(
+        preview_line,
+        api_key=audio_api_key,
+        voice_id=normalized_voice_id,
+        base_url=base_url,
+    )
+    if pcm:
+        return _build_wav_payload([pcm], 1, 2, OPENAI_REALTIME_TTS_SAMPLE_RATE)
+    raise RuntimeError("OpenAI Realtime TTS 未返回音频")
+
+
 def _build_free_intl_voice_pins(native_catalog: dict, voice_id_exists=None) -> list[dict]:
     """The two pinned voices at the top of the overseas free (free_intl) list.
 
@@ -983,6 +1013,24 @@ async def get_voice_preview(
                         voice_id=native_voice_id,
                         preview_line=text,
                         audio_api_key=native_audio_api_key,
+                    )
+                elif native_preview_provider == 'openai':
+                    core_config = await _config_manager.aget_core_config()
+                    native_audio_api_key = (core_config or {}).get('CORE_API_KEY', '')
+                    if not native_audio_api_key:
+                        return JSONResponse({
+                            'success': False,
+                            'error': 'TTS_AUDIO_API_KEY_MISSING',
+                            'code': 'TTS_AUDIO_API_KEY_MISSING'
+                        }, status_code=400)
+                    native_base_url = None
+                    if str((core_config or {}).get('CORE_API_TYPE') or '').strip().lower() == 'openai':
+                        native_base_url = (core_config or {}).get('CORE_URL') or None
+                    audio_data = await _synthesize_openai_native_voice_preview(
+                        voice_id=native_voice_id,
+                        preview_line=text,
+                        audio_api_key=native_audio_api_key,
+                        base_url=native_base_url,
                     )
                 else:
                     return JSONResponse({

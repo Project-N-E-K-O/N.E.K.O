@@ -15,6 +15,7 @@
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import inspect
 import time
@@ -40,6 +41,19 @@ from utils.llm_client import (
 from utils.slop_filter import resolve_dialog_slop_lang
 
 from ._media import _FRAME_SOURCE_PROACTIVE
+
+# Callers that already record anti-repeat themselves using published-chunk text
+# (currently ``trigger_greeting``) set this task-local flag around
+# ``prompt_ephemeral`` so proactive ephemeral replies do not double-record.
+_ephemeral_anti_repeat_handled_by_caller: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("_ephemeral_anti_repeat_handled_by_caller", default=False)
+)
+# Task-local list populated by ``handle_text_data`` with chunks that actually
+# crossed the publish boundary, so proactive ephemeral replies only stage text
+# the user actually received into the anti-repeat corpus.
+_ephemeral_published_text_chunks: contextvars.ContextVar[list[str] | None] = (
+    contextvars.ContextVar("_ephemeral_published_text_chunks", default=None)
+)
 from ._shared import (
     _chat_route_config,
     _note_legacy_vision,
@@ -652,10 +666,14 @@ class _LifecycleMixin:
         if self._declines_over_another_reply(completion_mode):
             return False
 
-        # A regular visible response stages anti-repeat memory immediately
-        # before terminal callbacks. That commit boundary cannot gain an await,
-        # so perform the first disk-backed load before generation starts.
-        if completion_mode == "response" and persist_response:
+        # Visible replies (regular responses and proactive ephemeral turns not
+        # handled by the caller) stage anti-repeat memory synchronously before
+        # terminal callbacks. That commit boundary cannot gain an await, so
+        # perform the first disk-backed load before generation starts.
+        if persist_response and (
+            completion_mode == "response"
+            or not _ephemeral_anti_repeat_handled_by_caller.get()
+        ):
             try:
                 from memory.anti_repeat import get_anti_repeat_corpus
                 await get_anti_repeat_corpus().apreload(self.lanlan_name)
@@ -997,6 +1015,7 @@ class _LifecycleMixin:
                 assistant_message_total += flush_text
                 if self.on_text_delta:
                     await _emit_observed_text(flush_text, is_first_chunk)
+                    delivered_delta_chunks.append(flush_text)
                 is_first_chunk = False
                 emitted_any = True
                 # Replies shorter than prefix-buffer thresholds entirely use this path without entering chunk handling;
@@ -1011,6 +1030,7 @@ class _LifecycleMixin:
         prefix_checked = True
         is_first_chunk = True
         emitted_any = False
+        delivered_delta_chunks: list[str] = []
 
         try:
             await self._run_displaced_followup()
@@ -1024,6 +1044,7 @@ class _LifecycleMixin:
                 prefix_buffer = ""
                 prefix_checked = not bool(self._prefix_buffer_size)
                 emitted_any = False  # Whether this attempt already emitted frontend text.
+                delivered_delta_chunks = []
 
                 # close() alone sets self.llm to None. If it occurs during retry sleep after
                 # APIConnectionError (mode switch / disconnection / session circuit breaking),
@@ -1141,6 +1162,7 @@ class _LifecycleMixin:
                             assistant_message_total += emit_content
                             if self.on_text_delta:
                                 await _emit_observed_text(emit_content, is_first_chunk)
+                                delivered_delta_chunks.append(emit_content)
                             is_first_chunk = False
                             emitted_any = True
                             # This turn actually spoke; show suspended image-reduction notices now.
@@ -1342,14 +1364,45 @@ class _LifecycleMixin:
             # on_response_done's TTS finalization / turn end / request-ID cleanup.
             # Opposing requirements can coexist only after splitting.
             staged_anti_repeat = None
-            if completion_mode == "response" and content_committed and persist_response:
+            anti_repeat_text = ""
+            if persist_response:
+                if completion_mode == "response":
+                    if content_committed:
+                        anti_repeat_text = committed_text
+                elif not _ephemeral_anti_repeat_handled_by_caller.get():
+                    published_chunks = _ephemeral_published_text_chunks.get()
+                    if published_chunks is not None:
+                        anti_repeat_text = _strip_nonverbal_directives(
+                            "".join(published_chunks)
+                        ).strip()
+                    elif self.on_text_delta:
+                        anti_repeat_text = _strip_nonverbal_directives(
+                            "".join(delivered_delta_chunks)
+                        ).strip()
+                    elif content_committed and not response_cancelled and not interrupter_owned:
+                        anti_repeat_text = committed_text
+            if anti_repeat_text:
                 try:
                     from memory.anti_repeat import get_anti_repeat_corpus
                     staged_anti_repeat = get_anti_repeat_corpus().stage_output(
-                        self.lanlan_name, committed_text, is_proactive=False,
+                        self.lanlan_name,
+                        anti_repeat_text,
+                        is_proactive=(completion_mode != "response"),
                     )
                 except Exception as _exc:  # pragma: no cover
                     logger.debug("[AntiRepeat] stage reply skipped: %s", _exc)
+
+            def _flush_staged_anti_repeat() -> None:
+                if staged_anti_repeat is None:
+                    return
+                try:
+                    from memory.anti_repeat import get_anti_repeat_corpus
+                    get_anti_repeat_corpus().flush_staged_detached(staged_anti_repeat)
+                except Exception as _exc:  # pragma: no cover
+                    logger.debug(
+                        "[AntiRepeat] flush reply skipped: %s", _exc,
+                    )
+
             # Everything above is synchronous commit-point bookkeeping.  Keep it
             # before the first cleanup await so cancellation cannot make visible
             # text disappear from callbacks/history while still reaching the user.
@@ -1361,67 +1414,60 @@ class _LifecycleMixin:
             # completion: mark it only for that window and always take the
             # mark back, even if the await raises. A turn taken over mid-reply
             # never marks, so its take reports it as taken over too.
-            if not interrupter_owned:
-                self._mark_completion_pending(
-                    response_generation,
-                    _completion_kind,
-                    finished=not response_cancelled,
-                    owner=reply_owner,
-                )
             try:
-                await self._notify_reasoning_done(_reasoning_owner_seq)
+                if not interrupter_owned:
+                    self._mark_completion_pending(
+                        response_generation,
+                        _completion_kind,
+                        finished=not response_cancelled,
+                        owner=reply_owner,
+                    )
+                try:
+                    await self._notify_reasoning_done(_reasoning_owner_seq)
+                finally:
+                    completion_taken_over = not self._take_completion(response_generation)
+                # The callback below is skipped exactly when someone else took the
+                # close over: an interrupter (cancel_response mid-reply, or a claim
+                # during the cleanup await) or a user reply that displaced this
+                # one; that owner closes the turn. A close() cancels without
+                # taking anything over, so the callback still runs, as on main.
+                #
+                # The return value says what happened to the reply, not whether the
+                # callback ran: a reply that was fully delivered stays True even if
+                # its completion was skipped. Only a cancellation mid-reply makes a
+                # response-mode turn report False. Callers that hand state to the
+                # completion (the avatar path's turn meta) check it themselves.
+                # Error paths fall through to here too, their text dropped: a tool
+                # round that already ran still makes the turn count as delivered.
+                reported_committed = (content_committed or tool_round_kept) and not (
+                    completion_mode == "response" and response_cancelled
+                )
+                if task_cancelled or response_cancelled:
+                    observation_reason = "unknown"
+                elif observation_failed:
+                    observation_reason = "failed"
+                elif observation_completed:
+                    observation_reason = "completed"
+                else:
+                    observation_reason = "unknown"
+                if reply_owner is not None and hasattr(reply_owner, "observation_close_reason"):
+                    if reply_owner.observation_close_reason == "unknown":
+                        reply_owner.observation_close_reason = observation_reason
+                if completion_mode == "response":
+                    done_callback = response_done_callback or self.on_response_done
+                    if not completion_taken_over and done_callback:
+                        await done_callback()
+                else:
+                    proactive_done_cb = getattr(self, "on_proactive_done", None)
+                    if not completion_taken_over and proactive_done_cb:
+                        await proactive_done_cb(content_committed)
+                    elif not completion_taken_over and self.on_response_done:
+                        await self.on_response_done()
             finally:
-                completion_taken_over = not self._take_completion(response_generation)
-            # The callback below is skipped exactly when someone else took the
-            # close over: an interrupter (cancel_response mid-reply, or a claim
-            # during the cleanup await) or a user reply that displaced this
-            # one; that owner closes the turn. A close() cancels without
-            # taking anything over, so the callback still runs, as on main.
-            #
-            # The return value says what happened to the reply, not whether the
-            # callback ran: a reply that was fully delivered stays True even if
-            # its completion was skipped. Only a cancellation mid-reply makes a
-            # response-mode turn report False. Callers that hand state to the
-            # completion (the avatar path's turn meta) check it themselves.
-            # Error paths fall through to here too, their text dropped: a tool
-            # round that already ran still makes the turn count as delivered.
-            reported_committed = (content_committed or tool_round_kept) and not (
-                completion_mode == "response" and response_cancelled
-            )
-            if task_cancelled or response_cancelled:
-                observation_reason = "unknown"
-            elif observation_failed:
-                observation_reason = "failed"
-            elif observation_completed:
-                observation_reason = "completed"
-            else:
-                observation_reason = "unknown"
-            if reply_owner is not None and hasattr(reply_owner, "observation_close_reason"):
-                if reply_owner.observation_close_reason == "unknown":
-                    reply_owner.observation_close_reason = observation_reason
-            if completion_mode == "response":
-                done_callback = response_done_callback or self.on_response_done
-                if not completion_taken_over and done_callback:
-                    await done_callback()
-                # Record normal replies only (completion_mode == "response"). Proactive paths already
-                # record through core.finish_proactive_delivery; doing so again duplicates writes.
-                # Same reason/fix as core.finish_proactive_delivery: detach without awaiting. Callers use
-                # return reported_committed below to determine whether this turn committed;
-                # a cancellation point before it would classify sent replies as unsent.
-                if staged_anti_repeat is not None:
-                    try:
-                        from memory.anti_repeat import get_anti_repeat_corpus
-                        get_anti_repeat_corpus().flush_staged_detached(staged_anti_repeat)
-                    except Exception as _exc:  # pragma: no cover
-                        logger.debug(
-                            "[AntiRepeat] flush reply skipped: %s", _exc,
-                        )
-            else:
-                proactive_done_cb = getattr(self, "on_proactive_done", None)
-                if not completion_taken_over and proactive_done_cb:
-                    await proactive_done_cb(content_committed)
-                elif not completion_taken_over and self.on_response_done:
-                    await self.on_response_done()
+                # Always schedule the detached flush when in-memory staging
+                # already succeeded, even if the cleanup await or completion
+                # callback raises or is cancelled (never awaits, preserves original exception).
+                _flush_staged_anti_repeat()
             # Conversation bus's second record: actual spoken text. Unlike instructions, which ask whether
             # providers received it at first chunk, this asks whether she **spoke**
             # through commitment. Streaming alone is insufficient: non-language-only or discarded

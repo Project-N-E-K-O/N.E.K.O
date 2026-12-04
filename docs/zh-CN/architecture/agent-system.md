@@ -4,6 +4,8 @@
 
 下文有两个固定叫法：**委托**（代码名 `commission`）是她交办的一件事；**task agent** 是分多步去办一件委托的执行会话。界面上把 task agent 叫作「使魔」，代码、路由和字段值里一律是 `task_agent`。
 
+**状态：** 现行契约，2026-12-03 对照 `main` 核对过。上次整体同步没有覆盖到的改动列在本页末尾的「2026-12-03 状态」一节。
+
 ## 运行时组件
 
 ```text
@@ -23,14 +25,16 @@
 
 ## 两个任务工具
 
-总开关打开时，`main_logic/core/tool_calling.py` 会给主对话模型注册两个内置工具（即使键鼠、日常浏览器、静默无头浏览器、插件四个子开关全关，使魔也照常启用，需要某项已关能力时经网关的 `enable_capability` 请用户打开）。参数都只有一句自然语言，不带编号；这句话说的是哪一件委托，由宿主判断。工具定义在 `config/prompts/prompts_task_tools.py`。
+总开关打开时，`main_logic/core/tool_calling.py` 会给主对话模型注册两个内置工具（即使键鼠、日常浏览器、静默无头浏览器、插件四个子开关全关，使魔也照常启用，需要某项已关能力时经网关的 `enable_capability` 请用户打开）。参数都是一句自然语言；这句话说的是哪一件委托，由宿主判断。`query_tasks` 另有一个可选的短 `id`：列表里不止一件委托、或者列表被截断时，每行开头是委托 id 的最短无歧义前缀（至少 6 个字符），把这个前缀传回去就能拿到那一件委托的详情（上限 1200 token）。`dispatch_task` 不带 id。工具定义在 `config/prompts/prompts_task_tools.py`。
 
 | 工具 | 参数 | 用途 |
 |---|---|---|
 | `dispatch_task` | `task` | 派发：交办一件事。补充、改主意、叫停、转达用户对提问的回答也走它 |
-| `query_tasks` | `question` | 查询：在办什么、某件委托办得怎样、某件事能不能办。留空就列出在办的事 |
+| `query_tasks` | `question`，可选 `id` | 查询：在办什么、某件委托办得怎样、某件事能不能办。留空就列出在办的事 |
 
 处理函数调用智能体服务器的 `POST /nekopower/dispatch` 和 `POST /nekopower/query`，整个请求最多等 2.5 秒；连不上智能体服务器、或者请求没被处理就被拒掉（4xx）时，工具结果会写明这件事没有交出去；请求发出去了却没等到回应、或者智能体服务器自己出错（5xx）时，写明不确定有没有交出去（智能体服务器可能照样在办），并让模型稍后用查询确认，不要重新派发。主动搭话的请求不带这两个工具。
+
+总开关关着时，这两个工具会被撤下，主对话模型改为拿到 `enable_nekopower`（无参数；`main_logic/nekopower_enable.py`）。设置了 `NEKO_DISABLE_BUILTIN_TOOLS` 关掉内置工具、或同名的非内置工具已经存在时，这个工具不会注册（`main_logic/core/tool_calling.py` 的 `_register_enable_nekopower_tool`），这时无法从聊天里打开喵能力。调用后聊天里出现一张喵能力提问卡片，工具立刻返回（远程部署的后端、或会话没有聊天连接时，工具直接失败，不出卡片）；用户的回答之后以汇报的形式送到角色那里。用户点「同意」时，主服务器像面板开关那样尝试打开喵能力；打开失败时，角色会收到失败及原因。打开后主服务器尝试重建会话（最多等 90 秒），好让新会话带着任务工具开场；重建失败或没按时完成时，角色会被提醒先确认再行动：工具照样会送进正在进行的会话，只有 Gemini Live 例外，它只在连接时接收工具。只有点「不同意」才算拒绝：连续两次拒绝后 5 分钟内工具直接失败；没人回答的卡片 2 分钟后撤下；卡片还在等的时候再调用会直接失败。这些状态按角色存在内存里，重启后清空。
 
 ## 宿主内部
 
@@ -77,7 +81,7 @@ task agent 用 `subagent` 起的 task agent 是一件干完就散的活：它只
 
 **等级和成长。** 每只长期存在的使魔有等级，只看一个数：它办成了几件「她的」委托（它所有的会话和副本里的；别的会话写信立的不算），升到 n 级要累计办成 n×(n−1)/2 件。等级不存，每次从台账数（`nekopower/host/growth.py`）；升级那一刻记一条它自己的事件（`level_up`）。履历（`resume`）多一项 `growth`：等级；四项各带分子分母的比例（靠谱：办成的占办完的；利落：办成的事里没重办过、没被监工猫打回的；独立：没停下来问用户的，权限问话不算；合群：和别的使魔配合过的），不满 3 件的不给数；办成一件通常多久；连续办成几件；按「办这件事时的职能」分开数的专精（委托的 `preset` 列，台账版本 14，转成 `working` 时写）；和从这些数算出来的成就。看板卡片和使魔库各带 `level`；悬浮窗的任务卡带 `familiar`（职能、名片标题、等级、这件事是不是让它升了级）。升到 3 级及以上时，办完的那一条汇报末尾多一句告诉猫娘；每次请求都带的提示词和工具定义不变，不调模型，等级不影响权限、编排和安置，使魔自己也不知道自己几级。
 
-**编制：谁在项目里干活，由用户点头。** 用户新能做的三件：解职和调回老大（被解职的老大进使魔库，项目按没有老大办、宿主也不再提议配老大；调回只能回原项目的老大位，那里已有别的老大时拒绝）；把一只成员并进同项目的另一只（`NekoPowerHost.merge`，`POST /console/familiars/{id}/merge`：接手的那只得到它的会话、办过的委托、事件和排着还没开工的委托，摘要后面接上对方的；被并掉的那只不再是单独的 task agent，不进使魔库；它手上有开过工的委托、或有没合回的工作副本时拒绝；接手那只下一次开工时在开头被告知一次，说明 99 token 加对方的名片）；给单只使魔设模型（`set_model`，`POST /console/familiars/{id}/model`，值是模型面板里一个支持工具调用的槽位，`null` 取消：从它下一次开工起生效，换预设不动它，槽位用不了时退回预设的默认并记下原因；在 dsh 里开过的会话照旧用 dsh 那边的使魔模型，给它设的不起作用，界面上有一句说明）。task agent 自己能提的编制动作，和别的少用的工具一起放在按需读取的工具组里：这些工具不按名字出现在请求开头，会话常驻一个 `more_tools`，只带 `group` 调用时返回那一组的说明和各工具的参数，带 `tool` 和 `arguments` 时执行。一共四组：`sessions`（`list_sessions`、`read_session`、`message_session`、`ask_session`、`schedule_wake`，见下文「会话之间的消息和唤醒」）；`agents`（`list_agents`、`send_message`、`interrupt_agent`，只给能起 task agent 的会话：有 `subagent` 的，或者收起了 `subagent` 但能用 `start_team` 组队的老大）；`goal`（`create_goal`、`get_goal`、`update_goal`，内置 runtime 的顶层会话才有，dsh 里的会话用 dsh 自己的目标工具）；`staff`（原有的六个加 `open`，见下）。每一组在 `more_tools` 的说明里占一行，行里写明组里有哪些工具，所以不必先读整组就能按名字调用；整组（这一组的说明加每个工具的参数）在带 `group` 调用时才返回。组里的工具还是原来那个工具：定义、参数校验、宿主回调都没变，也照旧按它自己的名字收起；写组名则整组收起。四组都在时 `more_tools` 的定义是 293 token（task agent 起的 task agent 拿到的是 181 token：它只有 `sessions` 一组，里面只有找和读）；读整组时进对话的是 `sessions` 1098、`agents` 396、`goal` 438、`staff` 1350 token。task agent 起的 task agent 和副本也有 `more_tools`，但没有 `staff` 组。这些工具不再常驻以后，顶层会话每次请求的开头（系统提示加工具定义，不含宿主讲项目和使魔空间的那几段）少带约 2,200 token：`boss` 12387 → 10184，`general` 12529 → 10311，`worker` 12622 → 10404，`scout` 9471 → 7244，`planner` 9485 → 7258，`inspector` 10712 → 8485；task agent 起的少带约 1,410 token：`worker` 10741 → 9332，`scout` 8513 → 7104。`staff` 组有 `hand`（把手上这件委托整件交给另一只成员或一只新成员，老大和成员都能用）、`open`（在项目里新开一只成员去办一件独立的事，自己照旧办手上的委托：和新开任何成员一样先问用户（`open_session`）；那份交代作为一条消息写给新成员，宿主为它立一件它自己的委托（来源 `session`），那一轮结束时开它的那只被叫醒一次（`notify_when_done`，12 小时等不到也叫醒）；用于一件独立的事，或者要一只预设和自己不同的，同一件委托里同预设的一部分仍然用 `subagent`）、`merge`、`retire`（让一只成员进使魔库）、`duty`（改自己或另一只的预设）、`leader`（给项目配老大）、`project`（把不归项目的活立成项目）。除 `hand` 和 `open` 以外都算编制调整（权限类别 `staffing`，不在权限页里）：每次都问用户，只有「这次可以」和「不行」两个选项，没有以后都允许；同一件事被拒后 24 小时内不再问，一件委托里同一种只提一次，一个项目一天最多问 6 次。宿主的规则觉得项目该有老大时（要开第三个成员、接活的那只手上已有三件）也先问同一句，在这件委托开工之前问：同意就派生老大并把委托交给它，不同意照没有老大办。新开一只长期成员（老大的 `hand_over`、成员的 `hand`、`staff` 组的 `open`）和组队（`start_team`）问的是 `open_session`：问话只说谁召唤、哪种预设、办什么，不分它会不会改文件；这一类可以在权限页改成始终允许。task agent 临时起的 task agent（`subagent`）不问。时间线多 `staffing`（用户对一次提议的答复）和 `merged` 两种，履历的事件多 `model_set` 和 `merged`。
+**编制：谁在项目里干活，由用户点头。** 用户新能做的三件：解职和调回老大（被解职的老大进使魔库，项目按没有老大办、宿主也不再提议配老大；调回只能回原项目的老大位，那里已有别的老大时拒绝）；把一只成员并进同项目的另一只（`NekoPowerHost.merge`，`POST /console/familiars/{id}/merge`：接手的那只得到它的会话、办过的委托、事件和排着还没开工的委托，摘要后面接上对方的；被并掉的那只不再是单独的 task agent，不进使魔库；它手上有开过工的委托、或有没合回的工作副本时拒绝；接手那只下一次开工时在开头被告知一次，说明 99 token 加对方的名片）；给单只使魔设模型（`set_model`，`POST /console/familiars/{id}/model`，值是模型面板里一个支持工具调用的槽位，`null` 取消：从它下一次开工起生效，换预设不动它，槽位用不了时退回预设的默认并记下原因；在 dsh 里开过的会话照旧用 dsh 那边的使魔模型，给它设的不起作用，界面上有一句说明）。task agent 自己能提的编制动作，和别的少用的工具一起放在按需读取的工具组里：这些工具不按名字出现在请求开头，会话常驻一个 `more_tools`，只带 `group` 调用时返回那一组的说明和各工具的参数，带 `tool` 和 `arguments` 时执行。一共五组：`sessions`（`list_sessions`、`read_session`、`message_session`、`ask_session`、`schedule_wake`，见下文「会话之间的消息和唤醒」）；`agents`（`list_agents`、`send_message`、`interrupt_agent`，只给能起 task agent 的会话：有 `subagent` 的，或者收起了 `subagent` 但能用 `start_team` 组队的老大）；`goal`（`create_goal`、`get_goal`、`update_goal`，内置 runtime 的顶层会话才有，dsh 里的会话用 dsh 自己的目标工具）；`staff`（原有的六个加 `open`，见下）；`plugins`（`plugin_list`、`plugin_create`、`plugin_adopt`、`plugin_check`、`plugin_run`、`plugin_try`、`plugin_dev_mode`，项目在插件制作工作台里写的插件，见下文「项目写的插件」）。每一组在 `more_tools` 的说明里占一行，行里写明组里有哪些工具，所以不必先读整组就能按名字调用；整组（这一组的说明加每个工具的参数）在带 `group` 调用时才返回。组里的工具还是原来那个工具：定义、参数校验、宿主回调都没变，也照旧按它自己的名字收起；写组名则整组收起。五组都在时 `more_tools` 的定义是 369 token（加 `plugins` 之前 293）（task agent 起的 task agent 拿到的是 181 token：它只有 `sessions` 一组，里面只有找和读）；读整组时进对话的是 `sessions` 1098、`agents` 396、`goal` 438、`staff` 1409、`plugins` 790 token。task agent 起的 task agent 和副本也有 `more_tools`，但没有 `staff` 和 `plugins` 组。（`plugins` 让能写的顶层会话每次请求多 76 token：`boss` 10260、`general` 10387、`worker` 10480、`inspector` 8569（它不写文件，没有 `plugin_create`）；只读的 `scout`、`planner` 没有这一组，task agent 起的也没有，都不变。）这些工具不再常驻以后，顶层会话每次请求的开头（系统提示加工具定义，不含宿主讲项目和使魔空间的那几段）少带约 2,200 token：`boss` 12387 → 10184，`general` 12529 → 10311，`worker` 12622 → 10404，`scout` 9471 → 7244，`planner` 9485 → 7258，`inspector` 10712 → 8485；task agent 起的少带约 1,410 token：`worker` 10741 → 9332，`scout` 8513 → 7104。`staff` 组有 `hand`（把手上这件委托整件交给另一只成员或一只新成员，老大和成员都能用）、`open`（在项目里新开一只成员去办一件独立的事，自己照旧办手上的委托：和新开任何成员一样先问用户（`open_session`）；那份交代作为一条消息写给新成员，宿主为它立一件它自己的委托（来源 `session`），那一轮结束时开它的那只被叫醒一次（`notify_when_done`，12 小时等不到也叫醒）；用于一件独立的事，或者要一只预设和自己不同的，同一件委托里同预设的一部分仍然用 `subagent`）、`merge`、`retire`（让一只成员进使魔库）、`duty`（改自己或另一只的预设）、`leader`（给项目配老大）、`project`（把不归项目的活立成项目）。除 `hand` 和 `open` 以外都算编制调整（权限类别 `staffing`，不在权限页里）：每次都问用户，只有「这次可以」和「不行」两个选项，没有以后都允许；同一件事被拒后 24 小时内不再问，一件委托里同一种只提一次，一个项目一天最多问 6 次。宿主的规则觉得项目该有老大时（要开第三个成员、接活的那只手上已有三件）也先问同一句，在这件委托开工之前问：同意就派生老大并把委托交给它，不同意照没有老大办。新开一只长期成员（老大的 `hand_over`、成员的 `hand`、`staff` 组的 `open`）和组队（`start_team`）问的是 `open_session`：问话只说谁召唤、哪种预设、办什么，不分它会不会改文件；这一类可以在权限页改成始终允许。task agent 临时起的 task agent（`subagent`）不问。时间线多 `staffing`（用户对一次提议的答复）和 `merged` 两种，履历的事件多 `model_set` 和 `merged`。
 
 ### 家族和老大
 
@@ -114,6 +118,10 @@ task agent 可以找到别的会话、读它留下的东西、给它发消息、
 
 宿主还内置了纯 Python 的**周期 Cron 调度器**（`nekopower/host/cron.py`），任务持久化在台账的 `cron_jobs` 表（上限 50 个，支持标准 5 字段本地时区 Cron 表达式或一次性时间戳，按 `job_id` 施加不超过 30 秒的确定性抖动，周期任务默认 7 天过期、默认 `delivery="passive"`，经 `/console/cron/jobs` 读写）。`SessionWakes` 与 `CronScheduler` 均仅在进程内存调度、不设硬件休眠唤醒定时器；系统从休眠/锁屏恢复时，桌面壳调用 `POST /api/agent/system_resume`（转发到 `POST /nekopower/system_resume`，绝不懒构造宿主），施加 60 秒恢复稳定缓冲、休眠积压同任务只补跑最近 1 次，并重置陈旧的外部 HTTP 连接池。
 
+### 项目写的插件
+
+task agent 发现这件事需要一个还没有的插件时，在用户的插件制作工作台里把它写出来，写出来的就是普通的工作台项目。不归项目的 task agent 先用 `staff` 组的 `project` 加 `plugin` 把手上的事立成项目：`new` 让项目的目录是 `<数据根>/plugin_dev/<项目名>/`（`Families._form_family` 收这个目录；它自己的工作目录不变，所以不会因为忙被拒），写一个没有项目的工作台插件的 id，则那个插件的目录就是项目的目录。代码由项目成员写，成员在项目目录里开工（`hand`），用它们原有的文件工具，先读每个脚手架都带的 `AGENTS.md` 和 `neko-plugin` 技能（`plugin/neko_plugin_cli/templates/agent_kit.py`）。`more_tools` 的 `plugins` 组调的是工作台自己的路由（`nekopower/host/plugin_dev.py`），发法和 `/runs` 一样（本机客户端、带内部服务签名、不带 `Origin`），插件服务的守卫一条也没放宽：`plugin_create`（建在项目目录里，绑到这个项目，开发中默认开）、`plugin_adopt`、`plugin_check`（预检）、`plugin_run`（重载，没在跑的就启动；先按权限类 `plugin_run` 问，五档，默认先问一次；锁定的 Python 依赖先列给用户，同意后由插件服务自己的安装接口装，每次都问）、`plugin_try`（经 `/runs` 调一个入口）、`plugin_dev_mode`。一个项目有哪些插件，每次都从工作台的记录读，使魔空间不记。只能改、跑、试绑在调用者自己项目上且绑定有效的插件。`plugin_check`（会跑插件的测试）和切换运行中插件的开发中（插件服务会重载它）同样运行它的代码，也按 `plugin_run` 问；检查超过 40 秒就让它接着跑，下次调用接着取结果。在 dsh 里这些工具要问的（包括 `plugin_try` 的）都和 `staff` 一样在调用之前问，提前给的「运行插件代码」（`plugin_run`）和「调用入口」（`plugin_entry`）的答复，只在当时的设置没变时有效；「安装锁定的 Python 依赖」的答复每次都问、不看设置，按插件和锁文件摘要保存，改设置不会让它失效。工作台移除某个项目的最后一个插件时，工作台经控制台的归档接口把这个项目归档（经验保留；有事在办的照旧留着，移除的返回里写明）；归档项目时插件不动。
+
 ### task agent 空间
 
 task agent 留给以后委托用的东西（界面上叫使魔空间）放在 `<数据根>/nekopower/task_agent_space/`（`nekopower/host/space/`）：全是明文，只有宿主写，按用户一份，所有 task agent 共用。里面有用户自己写的守则（`AGENTS.md`）、一行一条的索引（`MEMORY.md`）和一条一个文件的条目（`memory/*.md`）：可复用的经验、对出错之处的反思、东西在哪的参考、项目进度。全局一套，每个项目一套（`projects/<项目>/`）；不属于任何项目的委托归在 `_daily` 下。
@@ -140,7 +148,7 @@ dsh（DeepSeek Harness）是用户可以另外下载的第二个 agent runtime�
 - **装在哪**（`install.py`）。`<数据根>/nekopower/dsh/`：程序、dsh 自己的配置和对话记录都在这里，不随存储位置迁移。下载的版本固定，文件按 sha256 和大小校验。
 - **装 dsh 插件**（`plugin_command.py`）。`dsh plugin add` 只是把参数转给电脑上的 `pnpm`，dsh 自己不带。宿主每次启动 dsh 时在 `<数据根>/nekopower/dsh/bin/` 写一条 `neko-dsh-plugin` 命令（Windows 上 PATH 里只有 `.cmd`，它调用的 PowerShell 脚本在 `bin/lib/`），并把这个目录放进 dsh 进程的 PATH，task agent 在 dsh 里跑 `neko-dsh-plugin add <包名>` 就能装。第一次用时下载不依赖 Node.js 的 pnpm：先 npm 官方源，不通换 npmmirror，按大小和 sha256 校验。插件从实际送达 pnpm 的那个源装；装不成时，再依次换后面的源。`list`、`remove` 这类本地命令在 pnpm 已就位时不探测任何源。pnpm 的仓库和缓存也放在 `nekopower/dsh/pnpm/` 下，卸载 dsh 时一起删。插件和 dsh 同进程、全权限、没有沙箱，所以装之前要说清并得到同意：提示词里有这条规矩；需要问用户时，这条命令的权限问话和界面上的回答框也会写明。但如果用户之前对「运行命令」答过「这次会话都允许」或「总是允许」，装插件时就不会再弹问话，只靠提示词。装好以后，插件带来的工具归「其它」这一类，是否要问看「其它」的权限设置，默认放行。插件在 dsh 进程启动时加载，下一个 dsh 进程起才有。macOS Intel 上没有对应的 pnpm，装不了。
 
-在 dsh 上有几处和内置 runtime 不同：途中插话要等当前一段结束才送达；回复整条到达，不是逐字；经能力网关的一次调用最长 60 秒；没有「提问并原地等回答」的工具，改用汇报里的等回话；宿主的工具和内置 runtime 是同一套，所以 dsh 里的会话也有 `more_tools`，带宿主执行的那几组（`sessions`、`agents`、`staff`），没有 `goal` 组（dsh 有自己的目标工具）；这里同样没有等子 task agent 的工具：dsh 一轮中途不收话，子 task agent 交回的结果等这一轮结束，成为会话的下一轮；dsh 自己压缩对话，所以压缩之后不会重新告诉会话开头说过的那些话；仅在标准配置且首轮挂载了设备工具时，守卫会在压缩后通知宿主刷新设备清单并清空已交付的内置工具组记录，未首轮挂载设备的纯按需路径仍不上报、不会重新交内置工具组。
+在 dsh 上有几处和内置 runtime 不同：途中插话要等当前一段结束才送达；回复整条到达，不是逐字；经能力网关的一次调用最长 60 秒；没有「提问并原地等回答」的工具，改用汇报里的等回话；宿主的工具和内置 runtime 是同一套，所以 dsh 里的会话也有 `more_tools`，带宿主执行的那几组（`sessions`、`agents`、`staff`、`plugins`），没有 `goal` 组（dsh 有自己的目标工具）；这里同样没有等子 task agent 的工具：dsh 一轮中途不收话，子 task agent 交回的结果等这一轮结束，成为会话的下一轮；dsh 自己压缩对话，所以压缩之后不会重新告诉会话开头说过的那些话；仅在标准配置且首轮挂载了设备工具时，守卫会在压缩后通知宿主刷新设备清单并清空已交付的内置工具组记录，未首轮挂载设备的纯按需路径仍不上报、不会重新交内置工具组。
 
 ### 能力网关与权限
 
@@ -204,7 +212,7 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 | 没事，或她有意不办 | 什么都不做 |
 | 她说做不到，但本地匹配找得到办法 | 提醒她，由她自己更正 |
 | 她答应了，却没派发 | 替她派发，并告诉她 |
-| 她说办完了，台账里没有这件委托 | 提醒她，由她自己更正 |
+| 她说办完了，但她名下没有一件对得上的委托是 `done` | 提醒她，由她自己更正：还在办（对得上的委托是 `queued`、`working` 或 `waiting_user`）、没办成（以 `failed`、`blocked` 或 `cancelled` 结束），或者没有这件事的记录。只对顶层委托，不看任务代理派出的子委托；`done`、`failed`、`cancelled` 只看最近 24 小时内更新过的，`blocked` 不论多久都算没办成。如果她刚用 `query_tasks` 查过、而且查到的结果里有一件是 `done`，就改成随她下一轮问她一句 |
 
 检查本身没有执行权：只有她派发了，或口头答应了，才会立案。
 
@@ -269,3 +277,15 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 | 结果投递与口播简化 | `main_logic/core/proactive.py`、`callback_render.py` |
 
 公共控制端点见[智能体 REST API](/zh-CN/api/rest/agent)，内部路由见 [Agent Server API](/zh-CN/api/agent-server)。
+
+## 2026-12-03 状态
+
+本页上次整体同步（#4288）没有覆盖到、并已对照代码核对的改动（#4155 在那次同步之前合并，其余在之后）：
+
+- **汇报里带图片**（#4291）。顶层 `report` 工具多了可选的 `artifacts`。位于委托的 `outputs/` 或工作目录内的本地 PNG、JPEG、WebP、GIF，先在 `nekopower/host/media_artifacts.py` 校验（路径、文件类型、大小、哈希），主服务器再核一次，经只读的 `GET /api/agent/media/{artifact_id}`（`main_routers/agent_media_router.py`）提供，并在使魔的 `task_result` 汇报里以图片块显示在聊天中。
+- **运行时**（#4293）。可选的备用模型槽（`TASK_AGENT_FALLBACK_MODEL_SLOT`，默认空）：主模型在还没有任何输出前的重试因 429（不含账单或额度耗尽）、529 或 500/502/503/504 用尽时，换备用槽试一次。`read`、`glob`、`grep`、`read_image` 可以在回复还在流式输出时就开始执行。`more_tools` 新增 `tasks` 分组（`task_create`、`task_update`、`task_list`、`task_get`；`nekopower/runtime/tools/tasks.py`），任务图存在会话或团队目录里。命令、Monitor 和 dsh 的子进程拿到的环境变量会去掉 N.E.K.O. 内部令牌（`nekopower/runtime/tools/procs.py` 的 `env_for_task_agent_subprocess`；可用 `NEKO_TASK_AGENT_ENV_SCRUB_EXTRA` 追加名字）；Windows 上用 job object 把活跃进程数限制在 `TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES`（256，设 0 关闭）。
+- **控制台与 Cron**（#4296）。控制台新增 Cron 页签。使魔在 `more_tools` 的 `sessions` 分组里有按需加载的 `cron` 工具（`list`、`create`、`update`、`delete`），权限类别单独是 `cron_schedule`。计划审批提问改用八语模板，并带上计划全文和路径。日常浏览器轨可以使用 Electron 桌面壳按需拉起的隔离兜底浏览器，前提是壳提供了回环控制地址（`NEKO_ELECTRON_FALLBACK_BROWSER_URL`、`NEKO_ELECTRON_FALLBACK_BROWSER_TOKEN`；`nekopower/builtin/browser/fallback.py`）。
+- **上限与任务大脑**（#4303）。使魔一次回复最多执行 100 个工具调用（`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`），超出的调用不执行、直接返回错误结果。`query_tasks` 多了可选 `id`，事后检查区分「还在办」和「没办成」（见上文）。用户回答一个等待中的提问、同一句里又交代了无关的新事时，新事作为另一件委托派发（`also_new`）；但如果新事和一件在办的委托重复、回答没送达，或者新事没法从回答里干净地分出来，就不会另立新委托；没有能接手的能力时也不会立（`no_capability`）：没有合适的插件、也起不了使魔（这时给出的原因是插件被禁止、没装、没开，或者没有匹配的；只要有使魔能接，插件不可用本身不会让请求被拒），或者 NekoPower 已关闭，或者派发进行中用户停掉了全部事情。
+- **在对话里打开喵能力**（#4155）：`enable_nekopower`，见「两个任务工具」一节。
+
+主会话的 `self_settings` 工具（#4390）不属于智能体系统，本页不展开。

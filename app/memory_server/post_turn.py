@@ -290,6 +290,7 @@ async def _run_post_turn_signals_after_locale_reservation(
     admission_order: int | None,
     locale_only: bool = False,
     conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
 ):
     locale_order = await _wait_for_character_prompt_locale_order(
         lanlan_name,
@@ -302,6 +303,7 @@ async def _run_post_turn_signals_after_locale_reservation(
         locale_order=locale_order,
         locale_only=locale_only,
         conversation_at=conversation_at,
+        activity_op_id=activity_op_id,
     )
 
 
@@ -336,12 +338,45 @@ async def _resolve_corrections_with_subject_locale(lanlan_name: str) -> int:
     )
 
 
-async def _record_pinned_mentions(lanlan_name: str, ai_response: str) -> None:
+async def _record_pinned_mentions(
+    lanlan_name: str,
+    ai_response: str,
+    *,
+    conversation_at: datetime | None = None,
+) -> None:
     """Start the mention cooldown of the pinned entries a reply of hers brought up."""
     store = runtime.pinned_fact_store
     if store is None or not ai_response:
         return
-    await store.arecord_mentions(lanlan_name, ai_response)
+    now = None
+    if conversation_at is not None:
+        try:
+            now = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            now = None
+    await store.arecord_mentions(lanlan_name, ai_response, now=now)
+
+
+async def _record_user_profile_activity(
+    lanlan_name: str,
+    *,
+    conversation_at: datetime | None = None,
+    op_id: str | None = None,
+) -> None:
+    """Record one private-chat user utterance timestamp into the 0-LLM rhythm buckets."""
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    at_ts = None
+    if conversation_at is not None:
+        try:
+            at_ts = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            at_ts = None
+    try:
+        await store.arecord_user_activity(lanlan_name, at=at_ts, op_id=op_id)
+    except Exception as exc:
+        logger.debug(f"[MemoryServer] user_profile 活跃节律更新失败: {type(exc).__name__}")
 
 
 @_with_language_context
@@ -353,6 +388,7 @@ async def _run_post_turn_signals(
     locale_order: int | None = None,
     locale_only: bool = False,
     conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
 ):
     """Background async: per-turn signals at every turn end. Failures are skipped silently.
 
@@ -401,6 +437,11 @@ async def _run_post_turn_signals(
             # Best-effort counter bump; a failure here only delays the next
             # signal-extraction cycle — not worth interrupting conversation flow.
             logger.debug(f"[MemoryServer] signal-check turn counter 更新失败: {e}")
+        await _record_user_profile_activity(
+            lanlan_name,
+            conversation_at=conversation_at,
+            op_id=activity_op_id,
+        )
 
     # Strong-memory switch gates this turn's evidence-related paths (promote/negative-keyword/
     # corrections). check_feedback still runs; proactive-chat responses are a core channel.
@@ -434,6 +475,7 @@ async def _run_post_turn_signals(
         except Exception as e:
             logger.warning(f"[MemoryServer] OFF-mode 事实提取失败: {e}")
 
+    ai_response = ""
     try:
         # 2. Global repetition sniffing: scan AI responses for repeated persona entries +
         #    confirmed reflections (§2.6 five-hour suppression window, orthogonal mechanisms).
@@ -450,7 +492,11 @@ async def _run_post_turn_signals(
         # 2b. The same sniffing for the pinned section (private chat only, like
         #     this whole flow): what she just brought up enters its mention
         #     cooldown, so a resident fact or promise is not raised every turn.
-        await _record_pinned_mentions(lanlan_name, _extract_ai_response(ordinary_messages))
+        await _record_pinned_mentions(
+            lanlan_name,
+            ai_response or _extract_ai_response(ordinary_messages),
+            conversation_at=conversation_at,
+        )
     except Exception as e:
         logger.warning(f"[MemoryServer] 常驻区复读嗅探失败: {type(e).__name__}")
 
@@ -614,6 +660,9 @@ async def _outbox_post_turn_signals_handler(lanlan_name: str, payload: dict) -> 
     # carry no such information and are extracted as "now", as before.
     turn_time = _payload_turn_time(payload)
     dated = {'conversation_at': turn_time} if turn_time is not None else {}
+    op_id = outbox_infra.get_current_outbox_op_id()
+    if op_id:
+        dated['activity_op_id'] = op_id
     if payload.get('locale_order_deferred'):
         kwargs = {
             'language': language,

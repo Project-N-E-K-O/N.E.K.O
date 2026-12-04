@@ -48,6 +48,8 @@ _EXPORTS = {
     "TaskAgentSpec": "nekopower.runtime.protocol",
     "GoalSpec": "nekopower.runtime.protocol",
     "ModelConfig": "nekopower.runtime.protocol",
+    "PromptImage": "nekopower.runtime.protocol",
+    "PromptProfile": "nekopower.runtime.protocol",
     "RuntimeLimits": "nekopower.runtime.protocol",
     "HostBridge": "nekopower.runtime.host",
     "HostCallbacks": "nekopower.runtime.host",

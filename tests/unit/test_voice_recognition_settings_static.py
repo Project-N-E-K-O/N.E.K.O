@@ -413,14 +413,15 @@ def test_settings_hydrated_event_fires_after_the_server_merge() -> None:
     source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js").read_text(
         encoding="utf-8"
     )
-    dispatch_at = source.index("new CustomEvent('neko:conversation-settings-hydrated')")
+    assert source.count("neko:conversation-settings-hydrated") == 1
+    assert "new CustomEvent('neko:conversation-settings-hydrated')" in source
     # Both anchors live in the same GET-merge callback: the merge log line comes
     # after every server value is copied into S, and the telemetry broadcast is
     # the callback's documented "all settings merged" point.
     merged_log_at = source.index("已从服务器合并对话设置")
     telemetry_at = source.index("new CustomEvent('neko:telemetry-branch-resolved'")
-    assert source.count("neko:conversation-settings-hydrated") == 1
-    assert merged_log_at < dispatch_at < telemetry_at
+    boot_merge_block = source[merged_log_at:telemetry_at]
+    assert "_dispatchConversationSettingsHydrated();" in boot_merge_block
 
 
 def test_server_authoritative_provider_preference_is_not_filtered_as_stale() -> None:

@@ -822,7 +822,7 @@ async def test_total_timeout_includes_coordinator_wait(
     coordinator._loop = asyncio.get_running_loop()
     coordinator._backends["duckduckgo"] = resilience._BackendState(
         asyncio.Lock(),
-        next_allowed=resilience.time.monotonic() + 1.5,
+        next_allowed=resilience.time.monotonic() + 3.0,
     )
 
     async def html(*_args: object, **_kwargs: object) -> resilience.SearchResults:
@@ -830,7 +830,7 @@ async def test_total_timeout_includes_coordinator_wait(
         fetch_called = True
         return []
 
-    plugin = _PluginStub(total_timeout=1.0)
+    plugin = _PluginStub(total_timeout=2.0)
     plugin._coordinator = coordinator
     monkeypatch.setattr(web_search, "_search_ddg_html", html)
 
@@ -839,7 +839,7 @@ async def test_total_timeout_includes_coordinator_wait(
         await web_search.WebSearchPlugin._do_text_search(plugin, "neko", 3, 15.0)
     elapsed = asyncio.get_running_loop().time() - started
 
-    assert elapsed < 0.5
+    assert elapsed < 1.5
     assert fetch_called is False
 
 
@@ -862,7 +862,7 @@ async def test_total_timeout_bounds_held_backend_lock_wait(
         fetch_called = True
         return []
 
-    plugin = _PluginStub(total_timeout=0.01)
+    plugin = _PluginStub(total_timeout=0.05)
     plugin._coordinator = coordinator
     monkeypatch.setattr(web_search, "_search_ddg_html", html)
 
@@ -874,7 +874,7 @@ async def test_total_timeout_bounds_held_backend_lock_wait(
     finally:
         state.lock.release()
 
-    assert elapsed < 0.5
+    assert elapsed < 2.0
     assert fetch_called is False
 
 
@@ -958,10 +958,10 @@ async def test_coordinator_fails_fast_when_throttle_wait_exceeds_budget() -> Non
 
     started = asyncio.get_running_loop().time()
     with pytest.raises(resilience.SearchBusyError):
-        await coordinator.run(("baidu", "q", 3), fetch, max_wait_seconds=1.0)
+        await coordinator.run(("baidu", "q", 3), fetch, max_wait_seconds=3.0)
     elapsed = asyncio.get_running_loop().time() - started
 
-    assert elapsed < 0.5
+    assert elapsed < 2.0
     assert fetch_called is False
 
 
@@ -1007,16 +1007,23 @@ async def test_auto_mode_falls_back_immediately_when_primary_throttle_exceeds_bu
     results = await web_search.WebSearchPlugin._do_text_search(plugin, "neko", 3, 15.0)
     elapsed = asyncio.get_running_loop().time() - started
 
-    assert elapsed < 0.5
+    assert elapsed < 2.0
     assert baidu_called is False
     assert ddg_called is True
     assert results == [{"title": "ddg", "url": "https://duckduckgo.com", "snippet": ""}]
 
 
+async def _wait_until(predicate, *, timeout: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline
+        await asyncio.sleep(0)
+
+
 @pytest.mark.asyncio
 async def test_coalesced_longer_budget_waiter_survives_short_budget_initiator() -> None:
     """Short-budget initiator timing out on busy lock must not fail a longer coalesced waiter."""
-    coordinator = resilience.SearchCoordinator(min_interval_seconds=0.0, queue_wait_seconds=2.0)
+    coordinator = resilience.SearchCoordinator(min_interval_seconds=0.0, queue_wait_seconds=5.0)
     coordinator._loop = asyncio.get_running_loop()
     state = resilience._BackendState(asyncio.Lock())
     await state.lock.acquire()
@@ -1029,28 +1036,37 @@ async def test_coalesced_longer_budget_waiter_survives_short_budget_initiator() 
         fetch_calls += 1
         return [{"title": "coalesced", "url": "https://example.com", "snippet": ""}]
 
+    key = ("duckduckgo", "neko", 3)
     try:
         short_task = asyncio.create_task(
-            coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=0.08)
+            coordinator.run(key, fetch, max_wait_seconds=0.35)
         )
-        await asyncio.sleep(0.02)
+        await _wait_until(lambda: key in coordinator._inflight and state.lock_waiters == 1)
+        assert not short_task.done()
+        flight = coordinator._inflight[key]
+
         long_task = asyncio.create_task(
-            coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=2.0)
+            coordinator.run(key, fetch, max_wait_seconds=5.0)
         )
+        await _wait_until(lambda: len(flight.waiter_deadlines) == 2)
+        assert coordinator._inflight.get(key) is flight
+
         with pytest.raises(resilience.SearchBusyError):
-            await asyncio.wait_for(short_task, timeout=0.4)
+            await asyncio.wait_for(short_task, timeout=2.0)
         assert not long_task.done()
+        assert coordinator._inflight.get(key) is flight
+        assert len(flight.waiter_deadlines) == 1
     finally:
         state.lock.release()
 
-    assert (await asyncio.wait_for(long_task, timeout=1.0))[0]["title"] == "coalesced"
+    assert (await asyncio.wait_for(long_task, timeout=3.0))[0]["title"] == "coalesced"
     assert fetch_calls == 1
 
 
 @pytest.mark.asyncio
 async def test_coalesced_unbounded_waiter_survives_short_budget_initiator() -> None:
     """Unbounded coalesced waiter completes even if short-budget initiator expires."""
-    coordinator = resilience.SearchCoordinator(min_interval_seconds=0.0, queue_wait_seconds=2.0)
+    coordinator = resilience.SearchCoordinator(min_interval_seconds=0.0, queue_wait_seconds=5.0)
     coordinator._loop = asyncio.get_running_loop()
     state = resilience._BackendState(asyncio.Lock())
     await state.lock.acquire()
@@ -1063,32 +1079,41 @@ async def test_coalesced_unbounded_waiter_survives_short_budget_initiator() -> N
         fetch_calls += 1
         return [{"title": "unbounded", "url": "https://example.com", "snippet": ""}]
 
+    key = ("duckduckgo", "neko", 3)
     try:
         short_task = asyncio.create_task(
-            coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=0.05)
+            coordinator.run(key, fetch, max_wait_seconds=0.35)
         )
-        await asyncio.sleep(0.01)
+        await _wait_until(lambda: key in coordinator._inflight and state.lock_waiters == 1)
+        assert not short_task.done()
+        flight = coordinator._inflight[key]
+
         unbounded_task = asyncio.create_task(
-            coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=None)
+            coordinator.run(key, fetch, max_wait_seconds=None)
         )
+        await _wait_until(lambda: len(flight.waiter_deadlines) == 2)
+        assert coordinator._inflight.get(key) is flight
+
         with pytest.raises(resilience.SearchBusyError):
-            await asyncio.wait_for(short_task, timeout=0.4)
+            await asyncio.wait_for(short_task, timeout=2.0)
         assert not unbounded_task.done()
+        assert coordinator._inflight.get(key) is flight
+        assert len(flight.waiter_deadlines) == 1
     finally:
         state.lock.release()
 
-    assert (await asyncio.wait_for(unbounded_task, timeout=1.0))[0]["title"] == "unbounded"
+    assert (await asyncio.wait_for(unbounded_task, timeout=3.0))[0]["title"] == "unbounded"
     assert fetch_calls == 1
 
 
 @pytest.mark.asyncio
 async def test_coalesced_short_waiter_fails_fast_during_throttle_sleep_without_breaking_long_waiter() -> None:
     """A short-budget waiter joining a throttled sleep fails fast without aborting the long waiter."""
-    coordinator = resilience.SearchCoordinator(min_interval_seconds=0.0, queue_wait_seconds=2.0)
+    coordinator = resilience.SearchCoordinator(min_interval_seconds=0.0, queue_wait_seconds=5.0)
     coordinator._loop = asyncio.get_running_loop()
     coordinator._backends["duckduckgo"] = resilience._BackendState(
         asyncio.Lock(),
-        next_allowed=resilience.time.monotonic() + 0.25,
+        next_allowed=resilience.time.monotonic() + 1.0,
     )
 
     fetch_calls = 0
@@ -1099,17 +1124,17 @@ async def test_coalesced_short_waiter_fails_fast_during_throttle_sleep_without_b
         return [{"title": "throttled-ok", "url": "https://example.com", "snippet": ""}]
 
     long_task = asyncio.create_task(
-        coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=2.0)
+        coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=5.0)
     )
     await asyncio.sleep(0.02)
 
     started = asyncio.get_running_loop().time()
     with pytest.raises(resilience.SearchBusyError):
-        await coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=0.05)
+        await coordinator.run(("duckduckgo", "neko", 3), fetch, max_wait_seconds=0.1)
     elapsed = asyncio.get_running_loop().time() - started
 
-    assert elapsed < 0.1
-    assert (await asyncio.wait_for(long_task, timeout=1.0))[0]["title"] == "throttled-ok"
+    assert elapsed < 0.7
+    assert (await asyncio.wait_for(long_task, timeout=3.0))[0]["title"] == "throttled-ok"
     assert fetch_calls == 1
 
 

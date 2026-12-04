@@ -244,6 +244,7 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     # Free service (lanlan.tech / lanlan.app, fixed free-model name) uses thinking.type style,
     # normally sending disabled; focus_extra_body flips it to enabled for focused cognition.
     "free-model": EXTRA_BODY_CLAUDE,
+    "free-memory-model": EXTRA_BODY_CLAUDE,
     # Claude family (native Anthropic: enabling requires adaptive; no switch in this PR, see EXTRA_BODY_ANTHROPIC).
     "claude-sonnet-5-5": EXTRA_BODY_ANTHROPIC_BETWEEN_TOOLS,
     "claude-haiku-5-5": EXTRA_BODY_ANTHROPIC,
@@ -517,6 +518,9 @@ ATLASCLOUD_REASONING_EFFORT: dict[str, tuple[str, str]] = {
     "google/gemini-3-flash-preview": ("minimal", "low"),
     "google/gemini-3.1-flash-lite": ("minimal", "low"),
     "google/gemini-3.5-flash": ("minimal", "low"),
+    # Atlas Cloud recognition default; not measured on Atlas, placed with 3.1-flash-lite /
+    # 3.5-flash (0 reasoning tokens at minimal there) and on the Gemini 3.x minimal floor.
+    "google/gemini-3.5-flash-lite": ("minimal", "low"),
     "google/gemini-3.8-flash": ("low", "low"),
 }
 _ATLASCLOUD_REASONING = RouterReasoningConfig(

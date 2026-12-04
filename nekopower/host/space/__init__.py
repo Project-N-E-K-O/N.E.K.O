@@ -103,6 +103,12 @@ from .models import (
     ENTRY_PENDING,
     ENTRY_EXPIRED,
     ENTRY_RETIRED_KEY,
+    ENTRY_EVIDENCE_KIND_KEY,
+    EVIDENCE_KIND_CALL_AUDIT,
+    CALL_VERIFIED_AT_KEY,
+    CALL_VERIFIED_TS_KEY,
+    CALL_EVIDENCE_KEY,
+    CALL_AUDIT_TTL_OUTDATED,
     _OUTDATED,
     _SUPERSEDED_BY,
     _RULE_CONFLICT,
@@ -254,6 +260,11 @@ from .evidence import (
     _may_be_a_file,
     _speaks_no_more,
     _keep_known,
+    ELIGIBLE_CALL_AUDIT_KINDS,
+    is_eligible_call_audit,
+    format_call_evidence,
+    format_call_verified_ts,
+    parse_call_verified_ts,
 )  # noqa: F401
 from .fs import (
     _is_project,
@@ -264,6 +275,18 @@ from .fs import (
     _files_of,
     _copy_across,
     _move,
+)  # noqa: F401
+
+from .external_import import (
+    EXTERNAL_GUIDE_MAX_BYTES,
+    EXTERNAL_GUIDE_MAX_DISCOVERED,
+    EXTERNAL_GUIDE_MAX_REFERENCES,
+    EXTERNAL_GUIDE_SOURCE,
+    ParsedExternalGuide,
+    discover_external_guide_files,
+    import_external_guides_into_space,
+    parse_external_markdown_guide,
+    repair_frontmatter_scalar_fields,
 )  # noqa: F401
 
 # Keep this import at the very bottom: it imports ``manager`` and the mixin

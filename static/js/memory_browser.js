@@ -332,7 +332,7 @@
     function visitPeerLabel(peer) {
         const rawName = peer && typeof peer.display_name === 'string' ? peer.display_name.trim() : '';
         const code = peer && typeof peer.short_id === 'string' ? peer.short_id : '';
-        return { name: rawName || visitText('unnamed', '未命名'), code: code };
+        return { name: rawName || visitText('speakerPeerCat', '对方猫娘'), code: code };
     }
 
     function visitPeerCatGroups(peer) {
@@ -568,12 +568,12 @@
         if (action.kind === 'forget') {
             const label = visitPeerLabel(action.peer);
             message.textContent = visitText('forgetPersonConfirm',
-                '只清她（当前角色「{{catgirl}}」）对「{{name}} · {{code}}」的串门记忆，并连带清掉本机这边与这个人的串门史（名册条目、上次串门摘要）；其他角色对这个人的串门记忆不受影响。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。',
+                '只清她（当前角色「{{catgirl}}」）对「{{name}} · {{code}}」的串门记忆，并连带清掉本机这边与这个人的串门史（名册条目、上次串门摘要、记成日记时留下的共同经历）；其他角色对这个人的串门记忆不受影响。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。',
                 { catgirl: action.catgirl, name: label.name, code: label.code });
             ok.textContent = visitText('confirmForget', '确认清除');
         } else if (action.kind === 'forget_all') {
             message.textContent = visitText('forgetAllConfirm',
-                '将清除本机的串门记忆（串门记忆区、名册、上次串门摘要），并连带清掉本机这边的串门史。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。');
+                '将清除本机的串门记忆（串门记忆区、名册、上次串门摘要、记成日记时留下的共同经历），并连带清掉本机这边的串门史。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。');
             scope.hidden = !action.catgirl;
             scopeLabel.textContent = visitText('forgetAllOnlyCurrent', '只清当前角色「{{name}}」（不勾选则清除这台电脑上所有角色的串门记忆）',
                 { name: action.catgirl });
@@ -806,12 +806,15 @@
         const li = createVisitElement('li', 'memory-visit-item');
         const row = createVisitElement('div', 'memory-visit-row');
         const label = createVisitElement('span', 'memory-visit-row-label');
-        const name = typeof item.peer_display_name === 'string' && item.peer_display_name.trim()
-            ? item.peer_display_name.trim()
-            : visitText('unnamed', '未命名');
+        const rawName = typeof item.peer_display_name === 'string' ? item.peer_display_name.trim() : '';
+        const shortCode = typeof item.peer_short_code === 'string' ? item.peer_short_code : '';
+        const name = rawName
+            || (shortCode
+                ? visitText('speakerPeerCat', '对方猫娘') + ' ' + shortCode
+                : visitText('unnamed', '未命名'));
         label.appendChild(createVisitElement('span', 'memory-visit-name', name));
         const metaParts = [
-            typeof item.peer_short_code === 'string' ? item.peer_short_code : '',
+            rawName ? shortCode : '',
             visitRoleLabel(item.role),
             formatVisitDateTime(item.started_at)
         ];

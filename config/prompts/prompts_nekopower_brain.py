@@ -478,6 +478,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "（几条问话在等，说的话分不清是哪一条：请用户点对应问话上的按钮。）",
         "left_running": "（同一项目、同一只使魔或同一个插件下还有在办的，这次没停：{titles}。请告诉用户；要一起停，请用户再说一声。）",
         "left_running_more": "{titles} 等 {count} 件",
+        "also_new": "；另外，{receipt}",
+        "also_new_not_dispatched": "（顺带提到的另一件事尚未派发，请先确认后再说一次。）",
     },
     'zh-TW': {
         "accepted": "已受理：{title}",
@@ -498,6 +500,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "（幾條問話在等，說的話分不清是哪一條：請使用者點對應問話上的按鈕。）",
         "left_running": "（同一專案、同一隻使魔或同一個外掛下還有在辦的，這次沒停：{titles}。請告訴使用者；要一起停，請使用者再說一聲。）",
         "left_running_more": "{titles} 等 {count} 件",
+        "also_new": "；另外，{receipt}",
+        "also_new_not_dispatched": "（順帶提到的另一件事尚未派發，請先確認後再說一次。）",
     },
     'en': {
         "accepted": "Accepted: {title}",
@@ -518,6 +522,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Several questions are waiting, and words cannot tell which this is for: ask the user to use the buttons on the question they mean.)",
         "left_running": "(Still under way and not stopped, of the same project, familiar or plugin: {titles}. Tell the user; if those were meant too, the user can say so.)",
         "left_running_more": "{titles} and {more} more",
+        "also_new": "; also, {receipt}",
+        "also_new_not_dispatched": "(The separate new task mentioned alongside this has not been dispatched yet; please confirm and say it again.)",
     },
     'ja': {
         "accepted": "受け付けました：{title}",
@@ -538,6 +544,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "（確認が複数待っていて、言葉ではどれのことか分かりません。ユーザーに、該当する確認のボタンを押してもらってください。）",
         "left_running": "（同じプロジェクト・同じ使い魔・同じプラグインで、まだ進めていて今回は止めていない用件があります：{titles}。ユーザーに伝えてください。一緒に止めるなら、ユーザーにもう一度言ってもらってください。）",
         "left_running_more": "{titles} など {count} 件",
+        "also_new": "。あわせて、{receipt}",
+        "also_new_not_dispatched": "（あわせて伝えられた別の用件はまだ依頼していません。先に確認してから、もう一度伝えてください。）",
     },
     'ko': {
         "accepted": "접수했습니다: {title}",
@@ -558,6 +566,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(질문이 여러 개 기다리고 있어 말로는 어느 것인지 알 수 없습니다. 사용자에게 해당 질문의 버튼을 눌러 달라고 하세요.)",
         "left_running": "(같은 프로젝트·사역마·플러그인에서 아직 진행 중이고 이번에 중지하지 않은 일이 있습니다: {titles}. 사용자에게 알려 주세요. 함께 중지하려면 사용자에게 다시 말해 달라고 하세요.)",
         "left_running_more": "{titles} 등 {count}건",
+        "also_new": "; 그리고 {receipt}",
+        "also_new_not_dispatched": "(함께 언급한 다른 일은 아직 맡기지 않았습니다. 먼저 확인한 뒤 다시 말씀해 주세요.)",
     },
     'ru': {
         "accepted": "Принято: {title}",
@@ -578,6 +588,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Ждут несколько вопросов, и по словам не понять, к какому это относится: попросите пользователя нажать кнопку в нужном вопросе.)",
         "left_running": "(Ещё выполняется и не остановлено — из того же проекта, фамильяра или плагина: {titles}. Скажите об этом пользователю; если он имел в виду и это, пусть скажет ещё раз.)",
         "left_running_more": "{titles} и ещё {more}",
+        "also_new": "; кроме того, {receipt}",
+        "also_new_not_dispatched": "(Другая задача, упомянутая заодно, ещё не отправлена в работу; сначала уточните это и повторите её.)",
     },
     'es': {
         "accepted": "Aceptado: {title}",
@@ -598,6 +610,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Hay varias preguntas esperando y por las palabras no se sabe a cuál se refiere: pide al usuario que use los botones de la pregunta que quiere responder.)",
         "left_running": "(Sigue en marcha y no se detuvo, del mismo proyecto, familiar o plugin: {titles}. Díselo al usuario; si también se refería a eso, que lo diga.)",
         "left_running_more": "{titles} y {more} más",
+        "also_new": "; además, {receipt}",
+        "also_new_not_dispatched": "(La otra tarea mencionada de paso aún no se ha enviado; confirma esto primero y vuelve a pedirla.)",
     },
     'pt': {
         "accepted": "Aceito: {title}",
@@ -618,6 +632,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Há várias perguntas aguardando e pelas palavras não dá para saber a qual se refere: peça ao usuário para usar os botões da pergunta certa.)",
         "left_running": "(Ainda em andamento e não interrompido, do mesmo projeto, familiar ou plugin: {titles}. Avise o usuário; se ele também queria isso, ele pode dizer.)",
         "left_running_more": "{titles} e mais {more}",
+        "also_new": "; além disso, {receipt}",
+        "also_new_not_dispatched": "(A outra tarefa mencionada junto ainda não foi encaminhada; confirme isto primeiro e peça novamente.)",
     },
 }
 
@@ -652,35 +668,43 @@ QUERY_TEXTS = {
     'zh': {"active": "在办的事：", "recent": "最近办完的：", "empty": "没有任务记录。", "empty_asked": "没有任务记录。查询只看已经交办的任务；要查资料、查状态或办事，请用派发。",
            "can_plugin": "能办：有对得上的插件（{names}）。", "can_task_agent": "能办：可以交给使魔去做。",
            "cannot": "办不了：{reason}", "asked": "在等用户回答：{question}", "result": "结果：{summary}",
-           "unsure": "没找到现成的能力，真要办可以派发试试。", "more": "还有 {count} 件没列出。", "used": "已用 {tokens} token"},
+           "unsure": "没找到现成的能力，真要办可以派发试试。", "more": "还有 {count} 件没列出。", "used": "已用 {tokens} token",
+           "id_not_found": "没有找到编号为「{id}」的任务。", "id_ambiguous": "编号前缀「{id}」匹配到多条任务，请指定更长的前缀：", "detail_request": "内容：{text}"},
     'zh-TW': {"active": "在辦的事：", "recent": "最近辦完的：", "empty": "沒有任務記錄。", "empty_asked": "沒有任務記錄。查詢只看已經交辦的任務；要查資料、查狀態或辦事，請用派發。",
               "can_plugin": "能辦：有對得上的外掛（{names}）。", "can_task_agent": "能辦：可以交給使魔去做。",
               "cannot": "辦不了：{reason}", "asked": "在等使用者回答：{question}", "result": "結果：{summary}",
-              "unsure": "沒找到現成的能力，真要辦可以派發試試。", "more": "還有 {count} 件沒列出。", "used": "已用 {tokens} token"},
+              "unsure": "沒找到現成的能力，真要辦可以派發試試。", "more": "還有 {count} 件沒列出。", "used": "已用 {tokens} token",
+              "id_not_found": "沒有找到編號為「{id}」的任務。", "id_ambiguous": "編號前綴「{id}」比對到多筆任務，請指定更長的前綴：", "detail_request": "內容：{text}"},
     'en': {"active": "Under way:", "recent": "Recently finished:", "empty": "There is no task on record.", "empty_asked": "There is no task on record. A query only looks at tasks already handed over; to look something up, check a status or get something done, dispatch it.",
            "can_plugin": "Can be done: matching plugins exist ({names}).", "can_task_agent": "Can be done: a familiar can take it.",
            "cannot": "Cannot be done: {reason}", "asked": "waiting for the user to answer: {question}", "result": "result: {summary}",
-           "unsure": "No ready capability was found; to really get it done, dispatch it and see.", "more": "{count} more not listed.", "used": "{tokens} tokens used"},
+           "unsure": "No ready capability was found; to really get it done, dispatch it and see.", "more": "{count} more not listed.", "used": "{tokens} tokens used",
+           "id_not_found": "No task found matching ID \"{id}\".", "id_ambiguous": "ID prefix \"{id}\" matches multiple tasks; specify a longer prefix:", "detail_request": "Request: {text}"},
     'ja': {"active": "進めている用件：", "recent": "最近終わった用件：", "empty": "用件の記録はありません。", "empty_asked": "用件の記録はありません。照会が見るのは、すでに任せた用件だけです。調べもの、状態の確認、用件の実行は、タスクとして任せてください。",
            "can_plugin": "対応できます：合うプラグインがあります（{names}）。", "can_task_agent": "対応できます：使い魔に任せられます。",
            "cannot": "対応できません：{reason}", "asked": "ユーザーの回答待ち：{question}", "result": "結果：{summary}",
-           "unsure": "すぐ使える能力は見つかりませんでした。本当に片付けたいなら任せてみてください。", "more": "ほかに {count} 件あります（ここには出していません）。", "used": "{tokens} token 使用"},
+           "unsure": "すぐ使える能力は見つかりませんでした。本当に片付けたいなら任せてみてください。", "more": "ほかに {count} 件あります（ここには出していません）。", "used": "{tokens} token 使用",
+           "id_not_found": "ID「{id}」に一致する用件は見つかりませんでした。", "id_ambiguous": "ID の先頭「{id}」が複数の用件に一致しました。より長い先頭を指定してください：", "detail_request": "依頼内容：{text}"},
     'ko': {"active": "진행 중인 일:", "recent": "최근 끝난 일:", "empty": "작업 기록이 없습니다.", "empty_asked": "작업 기록이 없습니다. 조회는 이미 맡긴 작업만 봅니다. 자료 찾기, 상태 확인, 일 처리는 작업으로 맡기세요.",
            "can_plugin": "처리할 수 있습니다: 맞는 플러그인이 있습니다({names}).", "can_task_agent": "처리할 수 있습니다: 사역마에게 맡길 수 있습니다.",
            "cannot": "처리할 수 없습니다: {reason}", "asked": "사용자 답변 대기: {question}", "result": "결과: {summary}",
-           "unsure": "바로 쓸 수 있는 능력은 찾지 못했습니다. 정말 처리하려면 맡겨 보세요.", "more": "{count}건이 더 있습니다(여기에는 나오지 않음).", "used": "{tokens} token 사용"},
+           "unsure": "바로 쓸 수 있는 능력은 찾지 못했습니다. 정말 처리하려면 맡겨 보세요.", "more": "{count}건이 더 있습니다(여기에는 나오지 않음).", "used": "{tokens} token 사용",
+           "id_not_found": "ID \"{id}\"와 일치하는 작업을 찾지 못했습니다.", "id_ambiguous": "ID 접두사 \"{id}\"이(가) 여러 작업과 일치합니다. 더 긴 접두사를 지정하세요:", "detail_request": "요청 내용: {text}"},
     'ru': {"active": "Выполняется:", "recent": "Недавно завершено:", "empty": "Записей о задачах нет.", "empty_asked": "Записей о задачах нет. Запрос показывает только уже порученные задачи; чтобы что-то найти, проверить состояние или сделать, поручите задачу.",
            "can_plugin": "Сделать можно: есть подходящие плагины ({names}).", "can_task_agent": "Сделать можно: это можно поручить фамильяру.",
            "cannot": "Сделать нельзя: {reason}", "asked": "ждёт ответа пользователя: {question}", "result": "результат: {summary}",
-           "unsure": "Готовой возможности не нашлось; чтобы действительно сделать это, попробуйте поручить.", "more": "Ещё {count} не показано.", "used": "израсходовано {tokens} токенов"},
+           "unsure": "Готовой возможности не нашлось; чтобы действительно сделать это, попробуйте поручить.", "more": "Ещё {count} не показано.", "used": "израсходовано {tokens} токенов",
+           "id_not_found": "Задача с ID «{id}» не найдена.", "id_ambiguous": "Префикс ID «{id}» подходит к нескольким задачам; укажите более длинный префикс:", "detail_request": "Запрос: {text}"},
     'es': {"active": "En marcha:", "recent": "Terminadas hace poco:", "empty": "No hay tareas registradas.", "empty_asked": "No hay tareas registradas. La consulta solo mira las tareas ya encargadas; para buscar algo, comprobar un estado o hacer algo, encárgalo.",
            "can_plugin": "Se puede hacer: hay plugins que encajan ({names}).", "can_task_agent": "Se puede hacer: un familiar puede encargarse.",
            "cannot": "No se puede hacer: {reason}", "asked": "esperando la respuesta del usuario: {question}", "result": "resultado: {summary}",
-           "unsure": "No se encontró una capacidad lista; para hacerlo de verdad, prueba a encargarlo.", "more": "Hay {count} más sin listar.", "used": "{tokens} tokens usados"},
+           "unsure": "No se encontró una capacidad lista; para hacerlo de verdad, prueba a encargarlo.", "more": "Hay {count} más sin listar.", "used": "{tokens} tokens usados",
+           "id_not_found": "No se encontró ninguna tarea con el ID «{id}».", "id_ambiguous": "El prefijo de ID «{id}» coincide con varias tareas; indica un prefijo más largo:", "detail_request": "Encargo: {text}"},
     'pt': {"active": "Em andamento:", "recent": "Concluídas há pouco:", "empty": "Não há tarefas registradas.", "empty_asked": "Não há tarefas registradas. A consulta só olha as tarefas já encarregadas; para pesquisar algo, verificar um estado ou fazer algo, encarregue.",
            "can_plugin": "Dá para fazer: há plugins que servem ({names}).", "can_task_agent": "Dá para fazer: um familiar pode cuidar disso.",
            "cannot": "Não dá para fazer: {reason}", "asked": "aguardando a resposta do usuário: {question}", "result": "resultado: {summary}",
-           "unsure": "Nenhuma capacidade pronta foi encontrada; para fazer de verdade, tente encarregar.", "more": "Há mais {count} não listados.", "used": "{tokens} tokens usados"},
+           "unsure": "Nenhuma capacidade pronta foi encontrada; para fazer de verdade, tente encarregar.", "more": "Há mais {count} não listados.", "used": "{tokens} tokens usados",
+           "id_not_found": "Nenhuma tarefa encontrada com o ID «{id}».", "id_ambiguous": "O prefixo de ID «{id}» corresponde a várias tarefas; informe um prefixo mais longo:", "detail_request": "Pedido: {text}"},
 }
 
 # How the answers to a permission prompt are named when the question is put to
@@ -713,8 +737,810 @@ PERMISSION_BUTTONS_ONLY_TEXT = {
     'pt': " ({options}: com os botões da pergunta)",
 }
 
+# Pure approval words and phrases across the 8 supported languages, stripped
+# when checking whether a chat/voice approval carries an extra constraint or
+# instruction to pass on to the waiting task agent (``extract_permission_note``).
+PERMISSION_APPROVAL_PHRASES = {
+    'zh': (
+        "仅本会话允许", "本会话允许", "允许这一次", "允许一次", "本次允许", "总是允许", "始终允许",
+        "允许这次", "同意这次", "用户同意了", "用户说可以", "用户允许了", "用户批准了", "用户放行了",
+        "用户说行", "用户说好", "用户同意", "用户允许", "可以继续", "继续执行", "继续吧", "执行吧",
+        "没问题", "好的呀", "好的呢", "可以的", "可以啊", "可以呀", "好的", "好吧", "好呀",
+        "好啊", "好哒", "行吧", "行啊", "行呀", "允许", "同意", "准了", "批准",
+        "放行", "通过", "可以", "是的", "嗯嗯", "嗯", "哦", "好", "行", "中", "成", "对", "是",
+    ),
+    'zh-TW': (
+        "僅本會話允許", "本會話允許", "允許這一次", "允許一次", "本次允許", "總是允許", "始終允許",
+        "允許這次", "同意這次", "使用者同意了", "使用者說可以", "使用者允許了", "使用者批准了", "使用者放行了",
+        "使用者同意", "使用者允許", "用戶同意了", "用戶說可以", "用戶允許了", "可以繼續", "繼續執行", "繼續吧", "執行吧",
+        "沒問題", "好的呀", "好的呢", "可以的", "可以啊", "可以呀", "好的", "好吧", "好呀",
+        "好啊", "好噠", "行吧", "行啊", "行呀", "允許", "同意", "准了", "批准",
+        "放行", "通過", "可以", "是的", "嗯嗯", "嗯", "哦", "好", "行", "對", "是",
+    ),
+    'en': (
+        "allow for this session", "allow this session", "allow this once", "allow once", "always allow",
+        "the user agrees", "the user agreed", "the user allows", "the user allowed", "the user approves",
+        "the user approved", "the user said yes", "the user said ok", "user agrees", "user agreed",
+        "user allows", "user allowed", "user approves", "user approved", "user said yes",
+        "please proceed", "go for it", "go ahead", "carry on", "yes please",
+        "sounds good", "sure thing", "of course", "all right", "go on", "proceed",
+        "approved", "approve", "allowed", "allow", "alright", "agreed", "agree",
+        "okay", "ok", "yes", "yep", "yeah", "yup", "sure", "fine", "please",
+    ),
+    'ja': (
+        "このセッションだけ許可", "今回だけ許可", "一度だけ許可", "常に許可", "いつも許可",
+        "ユーザーが同意しました", "ユーザーが許可しました", "ユーザーが承認しました",
+        "進めてください", "続けてください", "お願いします", "進めて", "いいですよ",
+        "大丈夫です", "分かりました", "わかりました", "了解です", "許可します", "許可する",
+        "オッケー", "オーケー", "いいよ", "許可", "承認", "了解", "はい", "うん", "ええ", "いい",
+    ),
+    'ko': (
+        "이번 세션만 허용", "이번만 허용", "한 번만 허용", "항상 허용", "늘 허용",
+        "사용자가 동의했습니다", "사용자가 허용했습니다", "사용자가 승인했습니다",
+        "진행하세요", "진행해 주세요", "계속하세요", "알겠습니다", "알겠어요",
+        "괜찮아요", "좋습니다", "좋아요", "허용합니다", "허용해요", "허용", "승인",
+        "동의", "그래요", "그래", "좋아", "응", "네", "예",
+    ),
+    'ru': (
+        "разрешить только в этот раз", "разрешить на эту сессию", "разрешить один раз", "разрешать всегда",
+        "пользователь согласен", "пользователь разрешил", "пользователь одобрил",
+        "продолжайте", "продолжай", "действуй", "разрешаю", "разрешить", "одобряю",
+        "согласен", "согласна", "пожалуйста", "хорошо", "ладно", "конечно", "давай",
+        "можно", "окей", "ок", "ага", "угу", "да",
+    ),
+    'es': (
+        "permitir solo esta vez", "permitir una vez", "permitir en esta sesión", "permitir siempre",
+        "el usuario está de acuerdo", "el usuario acepta", "el usuario permite", "el usuario aprobó",
+        "por favor continúa", "adelante", "continúa", "continua", "de acuerdo", "por supuesto",
+        "está bien", "esta bien", "permitir", "permiso", "aprobar", "aprobado",
+        "claro", "vale", "bueno", "bien", "sí", "si", "ok",
+    ),
+    'pt': (
+        "permitir só desta vez", "permitir uma vez", "permitir nesta sessão", "permitir sempre",
+        "o usuário concorda", "o usuário concordou", "o usuário permite", "o usuário aprovou",
+        "por favor continue", "pode continuar", "pode seguir", "com certeza", "de acordo",
+        "tudo bem", "pode ir", "pode ser", "continue", "permitir", "aprovar", "aprovado",
+        "beleza", "claro", "certo", "pode", "sim", "ok",
+    ),
+}
+
+# Bare permission-scope words and UI choice labels across the 8 supported
+# languages (e.g. "always", "once", "session", "yes, always"). Matched
+# whole-clause only so substantive clauses starting with these words (e.g.
+# "always back up first", "session logs only") keep their full text.
+PERMISSION_SCOPE_ONLY_PHRASES = {
+    'zh': ("仅这一次", "只这一次", "仅本次", "仅此次", "只这次", "这一次", "这次", "本次", "仅本会话", "本会话", "始终", "总是", "一直", "永远"),
+    'zh-TW': ("僅這一次", "只這一次", "僅本次", "僅此次", "只這次", "這一次", "這次", "本次", "僅本會話", "本會話", "始終", "總是", "一直", "永遠"),
+    'en': (
+        "just this once", "only this once", "this once", "just once", "only once",
+        "only for this session", "for this session", "this session", "always", "once", "session",
+        "go ahead and run it", "go ahead and do it", "please do it", "please run it",
+        "do it", "run it", "y",
+    ),
+    'ja': ("このセッションだけ", "今回だけ", "一度だけ", "今回のみ", "常に", "いつも"),
+    'ko': ("이번 세션만", "이번만", "한 번만", "항상", "늘"),
+    'ru': ("только в этот раз", "на эту сессию", "один раз", "всегда"),
+    'es': ("solo esta vez", "en esta sesión", "esta sesión", "una vez", "siempre"),
+    'pt': ("só desta vez", "nesta sessão", "esta sessão", "uma vez", "sempre"),
+}
+
+# Pure denial words, button labels, and bare third-person refusal paraphrases
+# across the 8 supported languages. Matched whole-clause only when extracting
+# substantive steering notes from a ``deny`` permission reply so negation words
+# in substantive clauses ("don't delete tmp") are never stripped.
+PERMISSION_DENIAL_PHRASES = {
+    'zh': (
+        "本次拒绝", "拒绝这次", "拒绝执行", "用户拒绝了", "用户不同意", "用户不允许",
+        "用户说不行", "用户说不要", "用户说不", "用户拒绝", "不同意", "不允许",
+        "不批准", "不放行", "不通过", "不可以", "拒绝", "不行", "不要", "算了",
+        "取消", "不用了", "不用", "别了", "不", "否",
+    ),
+    'zh-TW': (
+        "本次拒絕", "拒絕這次", "拒絕執行", "使用者拒絕了", "使用者不同意", "使用者不允許",
+        "使用者說不行", "使用者說不要", "使用者說不", "使用者拒絕", "用戶拒絕了", "用戶不同意",
+        "用戶不允許", "用戶說不行", "不同意", "不允許", "不批准", "不放行", "不通過",
+        "不可以", "拒絕", "不行", "不要", "算了", "取消", "不用了", "不用", "別了", "不", "否",
+    ),
+    'en': (
+        "the user does not allow", "the user doesn't allow", "the user denies", "the user denied",
+        "the user denied it", "the user refuses", "the user refused", "the user refused it",
+        "the user rejects", "the user rejected", "the user rejected it", "the user said no",
+        "user denies", "user denied", "user refuses", "user refused", "user said no",
+        "no thank you", "no thanks", "never mind", "nevermind", "deny this", "deny once",
+        "no way", "do not", "don't", "dont", "denied", "deny", "rejected", "reject",
+        "refused", "refuse", "cancel", "nope", "nah", "no",
+    ),
+    'ja': (
+        "ユーザーが拒否しました", "ユーザーが断りました", "許可しません", "許可しない",
+        "拒否します", "拒否する", "キャンセル", "だめです", "ダメです", "やめて",
+        "いいえ", "いや", "だめ", "ダメ", "拒否", "却下", "中止",
+    ),
+    'ko': (
+        "사용자가 거부했습니다", "사용자가 거절했습니다", "사용자가 안 된다고 했습니다",
+        "허용하지 않음", "허용 안 함", "거부합니다", "거절합니다", "안 됩니다", "안 돼요",
+        "아니요", "아니오", "아니", "거부", "거절", "취소", "싫어요", "싫어", "안 돼",
+    ),
+    'ru': (
+        "пользователь отказал", "пользователь против", "пользователь не разрешил",
+        "не разрешаю", "отказать", "отклонить", "отмена", "не надо", "нельзя", "нет", "неа",
+    ),
+    'es': (
+        "el usuario rechazó", "el usuario denegó", "el usuario dijo que no", "el usuario no permite",
+        "no gracias", "mejor no", "denegar", "rechazar", "cancelar", "no",
+    ),
+    'pt': (
+        "o usuário recusou", "o usuário negou", "o usuário disse não", "o usuário não permite",
+        "não obrigado", "melhor não", "negar", "recusar", "cancelar", "não", "nao",
+    ),
+}
+
+# Multi-language transition/conjunction prefixes that introduce an unrelated
+# tacked-on ``also_new`` task after an answer ("yes, and also check the weather").
+PERMISSION_BRIDGE_PREFIXES = {
+    'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "顺便也", "顺带也", "另外也", "请帮我", "麻烦帮我", "顺便", "顺带", "另外", "还有", "以及", "并且", "然后", "帮我", "麻烦", "请"),
+    'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "順便也", "順帶也", "另外也", "請幫我", "麻煩幫我", "順便", "順帶", "另外", "還有", "以及", "並且", "然後", "幫我", "麻煩", "請"),
+    'en': ("and by the way", "and also", "by the way", "could you please", "can you please", "could you", "can you", "help me", "please", "also", "plus", "btw", "and"),
+    'ja': ("それからついでに", "ついでに", "あと", "それから", "また", "ちなみに", "どうか"),
+    'ko': ("그리고 겸사겸사", "겸사겸사", "그리고", "또", "아참", "참", "제발"),
+    'ru': ("а заодно", "и заодно", "а ещё", "а еще", "и ещё", "и еще", "пожалуйста", "заодно", "кстати", "ещё", "еще", "и"),
+    'es': ("y por cierto", "y además", "y ademas", "por cierto", "por favor", "además", "ademas", "también", "tambien", "y"),
+    'pt': ("e aliás", "e alias", "e além disso", "e alem disso", "e também", "e tambem", "além disso", "alem disso", "por favor", "aliás", "também", "tambem", "e"),
+}
+
+# Unambiguous transition phrases that can split an inline ``also_new`` task from
+# a preceding answer/constraint when no punctuation separates them. Excludes
+# plain coordinators ("and", "y", "e") so phrases like "tmp and cache" stay whole.
+PERMISSION_EMBEDDED_BRIDGE_PHRASES = {
+    'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "顺便也", "顺带也", "另外也", "顺便", "顺带", "另外"),
+    'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "順便也", "順帶也", "另外也", "順便", "順帶", "另外"),
+    'en': ("and by the way", "and also", "by the way", "btw"),
+    'ja': ("それからついでに", "ついでに", "ちなみに"),
+    'ko': ("그리고 겸사겸사", "겸사겸사", "아참"),
+    'ru': ("а заодно", "и заодно", "заодно", "кстати"),
+    'es': ("y por cierto", "y además", "por cierto"),
+    'pt': ("e aliás", "e além disso", "e também", "além disso", "aliás"),
+}
+
+# Explicit additive transition phrases across all 8 languages that mark a
+# separate tacked-on ``also_new`` clause even when it starts with a negative or
+# restrictive word (e.g. "yes; also don't forget to check the weather").
+PERMISSION_ADDITIVE_BRIDGE_PHRASES = {
+    'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "顺便也", "顺带也", "另外也", "顺便", "顺带", "另外", "还有"),
+    'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "順便也", "順帶也", "另外也", "順便", "順帶", "另外", "還有"),
+    'en': ("and by the way", "and also", "by the way", "btw", "also", "plus"),
+    'ja': ("それからついでに", "ついでに", "ちなみに", "あと", "また"),
+    'ko': ("그리고 겸사겸사", "겸사겸사", "아참", "또"),
+    'ru': ("а заодно", "и заодно", "а ещё", "а еще", "и ещё", "и еще", "заодно", "кстати", "ещё", "еще"),
+    'es': ("y por cierto", "y además", "y ademas", "por cierto", "además", "ademas", "también", "tambien"),
+    'pt': ("e aliás", "e alias", "e além disso", "e alem disso", "e também", "e tambem", "além disso", "alem disso", "aliás", "também", "tambem"),
+}
+
+# Negation or restrictive constraint starters across all 8 languages. A clause
+# beginning with one of these without an explicit additive bridge is treated as
+# a same-task constraint/prohibition (e.g. "yes, do not delete backups",
+# "yes, only delete tmp files") and rejected as ``also_new``.
+PERMISSION_NEGATION_OR_LIMIT_PREFIXES = {
+    'zh': ("不要再", "千万别", "不过只", "但是只", "不要", "不能", "不用", "切勿", "但只", "只能", "只要", "仅仅", "除了", "但是", "不过", "只是", "别", "勿", "只", "仅", "但"),
+    'zh-TW': ("不要再", "千萬別", "不過只", "但是只", "不要", "不能", "不用", "切勿", "但只", "只能", "只要", "僅僅", "除了", "但是", "不過", "只是", "別", "勿", "只", "僅", "但"),
+    'en': ("but do not", "but don't", "but only", "do not", "don't", "dont", "never", "without", "avoid", "except", "only", "just", "not", "no", "but"),
+    'ja': ("しないで", "しない", "やめて", "ただし", "禁止", "のみ", "だけ", "でも"),
+    'ko': ("하지 마", "하지마", "하지만", "말고", "금지", "오직", "다만", "안", "만"),
+    'ru': ("но только", "но не", "никогда", "только", "лишь", "без", "не", "но"),
+    'es': ("pero solo", "pero no", "solamente", "nunca", "solo", "sólo", "sin", "no", "pero"),
+    'pt': ("mas só", "mas não", "somente", "apenas", "nunca", "sem", "não", "nao", "só", "mas"),
+}
+
+# Explicit 8-language "don't forget / remember to" reminder starters that may
+# introduce a separate ``also_new`` task even though they begin with a negation
+# word (e.g. "yes; also don't forget to check the weather"). Used as the narrow
+# whitelist exception to ``PERMISSION_NEGATION_OR_LIMIT_PREFIXES`` (only with an
+# explicit additive bridge) so negative constraints like "yes, also don't delete
+# the backups" stay rejected.
+PERMISSION_REMINDER_ALLOW_PREFIXES = {
+    'zh': ("千万别忘了", "千万别忘记", "别忘了", "别忘记", "不要忘了", "不要忘记", "别忘", "不要忘"),
+    'zh-TW': ("千萬別忘了", "千萬別忘記", "別忘了", "別忘記", "不要忘了", "不要忘記", "別忘", "不要忘"),
+    'en': ("don't forget", "do not forget", "dont forget", "never forget"),
+    'ja': ("忘れないで", "忘れずに", "忘れないように"),
+    'ko': ("잊지 말고", "잊지 마", "잊지마"),
+    'ru': ("не забудьте", "не забудь", "не забывай"),
+    'es': ("no te olvides", "no olvides", "no olvide"),
+    'pt': ("não se esqueça", "nao se esqueca", "não esqueça", "nao esqueca", "não esquece"),
+}
+
+# Retraction and self-correction starters across all 8 languages. When the
+# first top-level clause immediately following a candidate ``also_new`` span
+# begins with one of these (or with a denial / negation / limit starter), the
+# candidate was retracted or narrowed in the same utterance (e.g. "yes, and
+# also clear all reminders, wait, no", "好的，顺便清理全部提醒，算了不用了")
+# and must be rejected.
+PERMISSION_RETRACTION_PREFIXES = {
+    'zh': ("算了不用了", "还是算了", "还是不要", "还是别", "先别", "先不要", "等等", "等一下", "等会儿", "不对", "不是", "算了", "不用了", "别管了", "忘了吧", "撤回", "取消吧", "其实", "更正一下", "说错了", "打错了"),
+    'zh-TW': ("算了不用了", "還是算了", "還是不要", "還是別", "先別", "先不要", "等等", "等一下", "等會兒", "不對", "不是", "算了", "不用了", "別管了", "忘了吧", "撤回", "取消吧", "其實", "更正一下", "說錯了", "打錯了"),
+    'en': ("on second thought", "never mind", "nevermind", "cancel that", "scratch that", "forget it", "forget that", "ignore that", "disregard that", "wait a second", "wait a sec", "hold on", "oh wait", "oh no", "actually", "wait", "sorry", "oops", "correction", "instead"),
+    'ja': ("ちょっと待って", "待って", "やっぱり", "やっぱ", "やめといて", "やめて", "取り消して", "キャンセルして", "忘れて", "違う", "ちがう", "いや", "いいや", "実は", "じゃなくて"),
+    'ko': ("잠깐만", "잠깐", "아니야", "아니요", "아니", "역시", "됐어요", "됐어", "그만둬줘", "그만둬", "취소해줘", "취소해", "잊어줘", "잊어", "사실", "말고"),
+    'ru': ("на самом деле", "не надо", "не нужно", "постой", "подожди", "отмени", "забудь", "неважно", "нет", "стоп", "вообще-то", "точнее", "вернее"),
+    'es': ("en realidad", "en vez de", "mejor no", "olvídalo", "olvidalo", "no importa", "cancela eso", "espera", "perdón", "perdon"),
+    'pt': ("deixa pra lá", "deixa pra la", "na verdade", "melhor não", "melhor nao", "cancela isso", "esquece", "esqueça", "esqueca", "espera", "desculpa"),
+}
+
+# Common trailing polite words and sentence-final modal particles across all 8
+# languages that may immediately follow an ``also_new`` span before a clause
+# separator or end of sentence (e.g. "check the weather please", "查一下天气吧").
+# Consumed at the right boundary during grounding validation and span splicing.
+PERMISSION_ALSO_NEW_TRAILING_FILLERS = {
+    'zh': ("谢谢你", "谢谢", "拜托", "好吗", "好不好", "一下", "吧", "呢", "哦", "呀", "啊", "啦", "哈", "嘛"),
+    'zh-TW': ("謝謝你", "謝謝", "拜託", "好嗎", "好不好", "一下", "吧", "呢", "哦", "呀", "啊", "啦", "哈", "嘛"),
+    'en': ("thank you very much", "thank you", "thanks", "please", "plz", "thx"),
+    'ja': ("お願いします", "おねがいします", "ください", "ありがとう", "ね", "よ"),
+    'ko': ("부탁해요", "부탁합니다", "부탁해", "고마워요", "감사합니다", "주세요", "줘요", "줘", "요"),
+    'ru': ("пожалуйста", "спасибо"),
+    'es': ("muchas gracias", "por favor", "gracias"),
+    'pt': ("muito obrigado", "muito obrigada", "por favor", "obrigado", "obrigada"),
+}
+
+# Japanese u-row hiragana preceding sentence-final prohibitive ``な``
+# (e.g. ``全部消すな``, ``するな``, ``触るな``) without false-matching nouns such
+# as ``ひらがな``, ``みんな``, or ``はな``.
+PERMISSION_JA_PROHIBITIVE_U_ROW = "うくぐすつぬぶむる"
+PERMISSION_JA_PROHIBITIVE_PARTICLE = "な"
+PERMISSION_JA_PROHIBITIVE_TAIL_EMPHASIS = "よ"
+
+# Japanese sentence-final hesitation suffix ``かな`` (e.g. ``全部消すかな``,
+# ``消したかな``, ``消そうかな``, ``いいかな``) and common nouns ending in
+# ``かな`` that must never be rejected as hesitation.
+PERMISSION_JA_HESITATION_SUFFIX = "かな"
+PERMISSION_JA_HESITATION_EXCEPTIONS = ("さかな", "おさかな", "かたかな")
+
+# Sentence-final negation/prohibition suffixes for SOV languages (Japanese and
+# Korean) where negation appears at the end of a clause rather than the start.
+PERMISSION_SOV_NEGATION_SUFFIXES = (
+    # Japanese
+    "ないでください", "ないでね", "ないでよ", "やめてください", "ないで", "やめて", "ません", "ない", "禁止",
+    # Korean
+    "지 마세요", "지 말아요", "지 말아", "지 말고", "지 마", "지마", "안 돼요", "안돼요", "안 돼", "안돼", "금지",
+)
+
+# Leading additive adverbs in Chinese that may precede a same-task constraint
+# (e.g. "也别删备份", "也只删 tmp", "也別刪備份") after a bare transition clause.
+# Stripped only when testing whether a deferred clause carries a safety constraint.
+PERMISSION_CONSTRAINT_LEADING_ADVERBS = ("也", "还", "還")
+
+# SOV restrictive "only" postpositions (Japanese "だけ"/"のみ", Korean "만")
+# attached immediately after a scoped target noun (e.g. "tmpだけ消して",
+# "tmpのみ削除", "tmp만 삭제해"). Used to keep deferred permission constraints
+# from being stripped as unrelated side tasks.
+PERMISSION_SOV_RESTRICTIVE_PARTICLES = ("だけ", "のみ", "만")
+
+# Explicit Japanese/Korean reminder sentence-final suffixes ("don't forget ...")
+# whitelisted only when an explicit additive bridge introduces the clause.
+PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES = (
+    # Japanese
+    "忘れないでください", "忘れないでね", "忘れないでよ", "忘れないで", "忘れずに", "忘れないように",
+    "わすれないでください", "わすれないでね", "わすれないでよ", "わすれないで", "わすれずに", "わすれないように",
+    # Korean
+    "잊지 마세요", "잊지 말아요", "잊지 말고", "잊지 마", "잊지마",
+)
+
+# Conditional and temporal gating starters across all 8 languages. A single
+# unbridged clause preceding ``also_new`` that begins with one of these (e.g.
+# "if the build fails, clear all reminders", "unless work-related, clear all
+# reminders", "如果测试挂了，清理全部提醒") gates the following clause and must
+# not be stripped off to execute the trailing clause unconditionally.
+PERMISSION_CONDITIONAL_PREFIXES = {
+    'zh': (
+        "只有等到", "只有等", "只有当", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
+        "万一", "除非", "只要", "假设", "假定", "一旦", "一经", "每当", "等到", "直到", "免得", "以免",
+    ),
+    'zh-TW': (
+        "只有等到", "只有等", "只有當", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
+        "萬一", "除非", "只要", "假設", "假定", "一旦", "一經", "每當", "等到", "直到", "免得", "以免",
+    ),
+    'en': (
+        "on condition that", "provided that", "providing that", "assuming that", "supposing that",
+        "as long as", "as soon as", "only after", "only when", "only once", "not until",
+        "in case", "only if", "even if", "unless", "provided", "providing",
+        "assuming", "supposing", "whenever", "before", "after", "until", "till", "while",
+        "when", "once", "if",
+    ),
+    'ja': (
+        "場合によっては", "もし仮に", "万が一", "でない限り", "ない限り", "もしも", "もし",
+        "万一", "仮に", "かりに", "ただし", "但し", "前に", "後に", "まで",
+    ),
+    'ko': (
+        "경우에 따라", "혹시라도", "만약에", "만일에", "만약", "만일", "혹시", "가령",
+        "설령", "아니면", "않으면", "다만", "단", "전에", "후에", "까지",
+    ),
+    'ru': (
+        "в случае если", "до того как", "после того как", "не раньше чем", "не ранее чем",
+        "при условии", "только после", "только когда", "только если", "лишь после", "лишь когда",
+        "даже если", "прежде чем", "как только", "в случае", "пока не", "лишь бы", "предположим",
+        "допустим", "покуда", "когда", "если", "пока", "раз",
+    ),
+    'es': (
+        "siempre y cuando", "con tal de que", "en caso de que", "después de que", "tan pronto como",
+        "a no ser que", "antes de que", "a menos que", "solo después", "solo despues", "sólo después",
+        "sólo despues", "solo cuando", "sólo cuando", "después del", "despues del", "después de",
+        "despues de", "siempre que", "en caso de", "incluso si", "antes del", "en cuanto", "salvo que",
+        "hasta que", "antes de", "no hasta", "solo si", "sólo si", "suponiendo que", "mientras",
+        "cuando", "tras", "si",
+    ),
+    'pt': (
+        "a não ser que", "a nao ser que", "a menos que", "caso contrário", "somente depois",
+        "somente quando", "somente após", "somente apos", "apenas depois", "apenas quando",
+        "apenas após", "apenas apos", "contanto que", "em caso de", "depois que", "depois das",
+        "depois dos", "depois de", "depois da", "depois do", "antes que", "antes das", "antes dos",
+        "antes de", "antes da", "antes do", "desde que", "assim que", "apenas se", "mesmo se",
+        "só depois", "so depois", "só quando", "so quando", "só após", "so apos", "não antes",
+        "nao antes", "logo que", "salvo se", "supondo que", "enquanto", "até que", "ate que",
+        "só se", "so se", "quando", "caso", "após", "apos", "se",
+    ),
+}
+
+# Unconditional in-clause conditional, exception, and uncertain-modal markers
+# across all 8 languages. Appearing anywhere unquoted inside an ``also_new``
+# candidate (e.g. "clear all reminders unless they are work-related",
+# "clear all reminders except work ones", "maybe clear all reminders") means
+# the clause is conditional, narrowed, or tentative rather than an unconditional
+# standalone task and must never be dispatched via ``also_new``.
+# Note: bare English "after" is deliberately excluded from this in-body table
+# because everyday standalone tasks use it as an ordinary time preposition
+# (e.g. "remind me after lunch", "check meetings after 3pm"); strict gating
+# forms ("only after", "as soon as") stay here and clause-leading "after"
+# stays in ``PERMISSION_CONDITIONAL_PREFIXES``.
+PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS = {
+    'zh': (
+        "不包括", "不包含", "不含", "除外", "以外", "除非", "除了", "只要", "只有", "如果", "假如",
+        "要是", "倘若", "万一", "一旦", "一经", "等到", "否则", "也许", "可能", "大概",
+        "或许", "尽量",
+    ),
+    'zh-TW': (
+        "不包括", "不包含", "不含", "除外", "以外", "除非", "除了", "只要", "只有", "如果", "假如",
+        "要是", "倘若", "萬一", "一旦", "一經", "等到", "否則", "也許", "可能", "大概",
+        "或許", "盡量",
+    ),
+    'en': (
+        "with the exception of", "if and only if", "on condition", "if possible", "other than",
+        "apart from", "aside from", "except for", "as long as", "as soon as", "only after",
+        "only when", "only once", "only if", "save for", "in case", "excluding", "providing",
+        "provided", "assuming", "whenever", "possibly", "probably", "perhaps", "unless",
+        "except", "until", "maybe", "till",
+    ),
+    'ja': (
+        "もしかしたら", "でない限り", "ない限り", "たらすぐに", "だらすぐに", "おそらく",
+        "たらすぐ", "だらすぐ", "た途端に", "だ途端に", "完了したら", "失敗したら",
+        "成功したら", "終わったら", "済んだら", "閉じたら", "開いたら", "届いたら",
+        "書いたら", "動いたら", "着いたら", "過ぎたら", "消えたら", "増えたら",
+        "減ったら", "落ちたら", "できたら", "かったら", "ないなら", "それなら",
+        "を除いて", "た途端", "だ途端", "以外は", "除いて", "を除き", "ただし",
+        "たぶん", "ならば", "したら", "ったら", "んだら", "いたら", "見たら",
+        "来たら", "出たら", "のなら", "たなら", "るなら", "抜きで", "但し",
+        "以外", "もし", "場合", "限り", "多分",
+    ),
+    'ko': (
+        "제외하고는", "경우에는", "경우에만", "혹시라도", "않는 한", "제외하고", "제외한",
+        "아니면", "만약에", "경우에", "경우엔", "말고는", "빼고는", "아마도", "말고",
+        "빼고", "만약", "경우", "다만", "아마", "혹시",
+    ),
+    'ru': (
+        "за исключением", "если только не", "при условии", "за вычетом", "может быть",
+        "как только", "не считая", "исключая", "наверное", "возможно", "если не",
+        "пока не", "однако", "кроме", "если",
+    ),
+    'es': (
+        "tan pronto como", "a no ser que", "con excepción", "con excepcion", "a excepción",
+        "a excepcion", "a menos que", "posiblemente", "siempre que", "con tal de", "excluyendo",
+        "en caso de", "sin contar", "aparte del", "aparte de", "en cuanto", "hasta que",
+        "tal vez", "excepto", "quizás", "quizas", "salvo",
+    ),
+    'pt': (
+        "a não ser que", "a nao ser que", "possivelmente", "contanto que", "a menos que",
+        "com exceção", "com excecao", "excluindo", "exceto por", "sem contar", "à exceção",
+        "a excecao", "assim que", "desde que", "logo que", "até que", "ate que", "talvez",
+        "exceto", "salvo",
+    ),
+}
+
+# Korean verb-stem-attached temporal-conditional suffixes (e.g. "끝나자마자",
+# "완료되면 바로", "완료되는 즉시") matched only when directly preceded by a
+# Hangul syllable and followed by a word boundary so unrelated nouns such as
+# "화면", "설명", and "라면" never false-match.
+PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS = (
+    "자마자", "면 바로", "는 즉시",
+)
+
+# Japanese conditional "as soon as" suffix ``次第`` (e.g. ``届き次第``,
+# ``完了次第``, ``確認次第``) paired with noun-compound prefixes (``式次第``,
+# ``議事次第``), noun-case particles/suffixes (``を``/``の``/``が``/``表``), and
+# the standalone noun ``次第書`` (accepted only when ``書`` is followed by
+# end-of-string, whitespace, punctuation, or a Japanese grammatical particle/
+# copula, never another kanji like ``書類``/``書面`` or verb okurigana like
+# ``書き直して``, and not preceded by conditional verb stems like ``届き``).
+PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER = "次第"
+PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES = ("式", "議事", "お", "ご")
+PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS = ("を", "の", "が", "表")
+PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX = "書"
+PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_BOUNDARIES = (
+    "を", "が", "は", "の", "に", "で", "と", "へ", "も", "や", "か", "だ",
+    "、", "。", "，", "．", "！", "？", "」", "』", "）", "】", "〉", "》",
+)
+PERMISSION_ALSO_NEW_JA_SHIDAI_CONDITIONAL_STEMS = (
+    "届き", "終わり", "でき", "分かり", "わかり", "決まり", "整い", "揃い", "そろい",
+    "済み", "すみ", "着き", "つき", "空き", "あき", "戻り", "もどり", "治り", "なおり",
+)
+
+# Unambiguous subordinate / concomitant retention or exclusion phrases across
+# all 8 languages (e.g. "without deleting ...", "while not ...", "同时保留...",
+# "...を残しつつ", "...유지하면서", "сохраняя ...", "manteniendo ...",
+# "mantendo ..."). Matched anywhere unquoted inside an ``also_new`` clause so
+# destructive actions paired with a subordinate retention qualifier are never
+# dispatched unconditionally.
+PERMISSION_ALSO_NEW_SUBORDINATE_RETENTION_PHRASES = {
+    'zh': (
+        "同时保留", "并保留", "且保留", "并且保留", "同时留着", "并留着",
+        "同时留下", "并留下", "同时留住", "并留住", "同时跳过", "并跳过",
+        "同时排除", "并排除", "留着不删", "留下不删",
+    ),
+    'zh-TW': (
+        "同時保留", "並保留", "且保留", "並且保留", "同時留著", "並留著",
+        "同時留下", "並留下", "同時留住", "並留住", "同時跳過", "並跳過",
+        "同時排除", "並排除", "留著不刪", "留下不刪",
+    ),
+    'en': (
+        "without deleting", "without removing", "without clearing", "without touching",
+        "without dropping", "without wiping", "without purging", "without affecting",
+        "without changing", "without modifying",
+        "while not", "whilst not",
+    ),
+    'ja': (
+        "を残しつつ", "を残しながら", "は残しつつ", "は残しながら",
+        "を残したまま", "は残したまま",
+        "を保持しつつ", "を保持しながら", "を保持したまま", "は保持しつつ", "は保持しながら",
+        "を維持しつつ", "を維持しながら", "を維持したまま", "は維持しつつ", "は維持しながら",
+        "を除きつつ", "を除きながら", "を省きつつ", "を省きながら",
+        "に触れずに", "は触れずに", "を消さずに", "は消さずに", "を削除せずに", "は削除せずに",
+    ),
+    'ko': (
+        "유지하면서", "남겨두면서", "남겨 두면서", "남기면서", "보존하면서",
+        "보관하면서", "제외하면서", "건너뛰면서", "건드리지 않고", "지우지 않고",
+        "삭제하지 않고", "빼고서", "남긴 채", "유지한 채", "보존한 채",
+    ),
+    'ru': (
+        "сохраняя", "оставляя", "удерживая", "бережа", "пропуская",
+        "не затрагивая", "не удаляя", "не трогая", "не стирая", "не очищая",
+    ),
+    'es': (
+        "manteniendo", "conservando", "preservando", "omitiendo",
+        "sin borrar", "sin eliminar", "sin tocar", "sin quitar", "sin limpiar",
+        "mientras mantienes", "mientras mantiene", "mientras conservas", "mientras conserva",
+        "mientras preservas", "mientras preserva", "mientras guardas", "mientras guarda",
+        "mientras dejas", "mientras deja",
+    ),
+    'pt': (
+        "mantendo", "conservando", "preservando", "poupando", "omitindo",
+        "sem apagar", "sem excluir", "sem deletar", "sem remover", "sem tocar", "sem limpar",
+        "enquanto mantém", "enquanto mantem", "enquanto conserva", "enquanto preserva",
+        "enquanto guarda", "enquanto deixa",
+    ),
+}
+
+# Subordinate clause introducers (e.g. "while" / "whilst") that reject
+# ``also_new`` when followed by a retention/exclusion participle from
+# ``PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES``.
+PERMISSION_ALSO_NEW_SUBORDINATE_INTRODUCERS = {
+    'zh': (),
+    'zh-TW': (),
+    'en': ("while", "whilst"),
+    'ja': (),
+    'ko': (),
+    'ru': (),
+    'es': ("mientras",),
+    'pt': ("enquanto",),
+}
+
+# Optional short filler adverbs allowed between a subordinate introducer or
+# clause delimiter and a retention/exclusion participle (e.g. "while still keeping",
+# ", also preserving").
+PERMISSION_ALSO_NEW_SUBORDINATE_FILLERS = {
+    'zh': ("同时", "仍然", "还是", "也", "并"),
+    'zh-TW': ("同時", "仍然", "還是", "也", "並"),
+    'en': ("still", "also", "only", "just"),
+    'ja': (),
+    'ko': (),
+    'ru': ("при этом", "всё ещё", "все еще", "также"),
+    'es': ("aún", "aun", "todavía", "todavia", "también", "tambien"),
+    'pt': ("ainda", "também", "tambem"),
+}
+
+# Retention / exclusion participles or clause-medial verbs that reject
+# ``also_new`` when immediately preceded by a subordinate introducer
+# ("while preserving") or a clause-internal punctuation boundary (", keeping",
+# "— sparing", "(preserving ...)", "，保留..."). Requiring the introducer or
+# medial boundary avoids false positives on standalone tasks like "check logs
+# and save a summary" or "check status while I grab coffee".
+PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES = {
+    'zh': ("保留着", "保留", "留着", "留下", "留住", "跳过", "排除", "别删", "不删除", "不删掉", "不删", "不清理", "别清", "不要动", "别动"),
+    'zh-TW': ("保留著", "保留", "留著", "留下", "留住", "跳過", "排除", "別刪", "不刪除", "不刪掉", "不刪", "不清理", "別清", "不要動", "別動"),
+    'en': (
+        "preserving", "keeping", "retaining", "sparing", "leaving",
+        "excluding", "omitting", "skipping", "holding", "saving",
+    ),
+    'ja': ("残して", "保持して", "維持して", "除いて", "省いて"),
+    'ko': ("유지하고", "남겨두고", "남겨 두고", "남기고", "보존하고", "제외하고"),
+    'ru': ("сохраняя", "оставляя", "удерживая", "пропуская", "исключая"),
+    'es': ("manteniendo", "conservando", "preservando", "guardando", "dejando", "omitiendo", "saltando", "excluyendo"),
+    'pt': ("mantendo", "conservando", "preservando", "guardando", "deixando", "poupando", "omitindo", "pulando", "excluindo"),
+}
+
+# In-clause conditional words that reject ``also_new`` unless immediately
+# preceded by an inquiry/inspection verb introducing an indirect question
+# (e.g. "check if the server is up", "check when the train arrives").
+PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS = {
+    'zh': (),
+    'zh-TW': (),
+    'en': ("when", "if"),
+    'ja': (),
+    'ko': (),
+    'ru': (),
+    'es': ("cuando", "si"),
+    'pt': ("quando", "se"),
+}
+
+# Read-only inquiry/inspection verbs that legitimately introduce an indirect
+# question with a gated conditional word (never mutating/conditional actions).
+PERMISSION_ALSO_NEW_INQUIRY_VERBS = {
+    'zh': (),
+    'zh-TW': (),
+    'en': (
+        "let me know", "figure out", "investigate", "determine", "find out", "tell me",
+        "show me", "look up", "confirm", "inspect", "verify", "check", "know", "test",
+        "see", "ask",
+    ),
+    'ja': (),
+    'ko': (),
+    'ru': (),
+    'es': (
+        "averiguar", "comprobar", "verificar", "confirmar", "consultar", "preguntar",
+        "comprueba", "compruebe", "verifique", "averigüe", "averigua", "verifica",
+        "confirma", "confirme", "consulta", "consulte", "pregunta", "pregunte",
+        "revisar", "revisa", "revise", "probar", "prueba", "pruebe", "saber",
+        "dime", "díme", "mira", "mire", "ver", "vea",
+    ),
+    'pt': (
+        "descobrir", "verificar", "confirmar", "consultar", "perguntar", "verifique",
+        "descubra", "verifica", "confirma", "confirme", "consulta", "consulte",
+        "pergunta", "pergunte", "conferir", "confira", "me diga", "diga-me",
+        "checar", "cheque", "testar", "checa", "testa", "teste", "olhar",
+        "saber", "olha", "olhe", "veja", "ver",
+    ),
+}
+
+# Unambiguous clause-final conditional suffixes in CJK/Japanese/Korean where a
+# conditional clause may omit its leading conjunction (e.g. "测试挂了的话，...",
+# "ビルドが失敗したら、...", "빌드가 실패하면, ...").
+PERMISSION_CONDITIONAL_SUFFIXES = (
+    # Chinese (Simplified & Traditional)
+    "的话", "的話",
+    # Japanese
+    "てからでないと", "てからでなければ", "た後でなければ", "たらすぐに", "たらすぐ", "だらすぐに", "だらすぐ",
+    "た途端に", "た途端", "だ途端に", "だ途端", "た後だけ", "た後のみ", "場合だけ", "場合のみ",
+    "ときだけ", "ときのみ", "なければ", "したら", "場合は", "のときは", "のとき", "次第",
+    # Korean
+    "경우에만", "경우에는", "고 나서야", "다음에만", "후에만", "뒤에만", "자마자", "는 즉시",
+    "면 바로", "때만", "않으면", "하면",
+)
+
+# Stop / cancel / pause / abort directive starters across all 8 languages.
+# Clauses beginning with one of these (after stripping bridges/polite leads)
+# are stop/cancel requests rather than unrelated new tasks and must never be
+# grounded as ``also_new`` (which would bypass stop triage and dispatch a new
+# task). Deliberately omits bare Spanish/Portuguese ``para`` so prepositional
+# phrases like "para el informe prepara un resumen" never false-match.
+PERMISSION_STOP_OR_CANCEL_PREFIXES = {
+    'zh': (
+        "不要再", "不用再", "别再", "停止", "叫停", "取消", "中止", "终止", "中断", "暂停",
+        "停下", "停掉", "关掉", "结束", "撤掉", "撤销", "放弃", "作废", "干掉", "杀掉", "算了",
+    ),
+    'zh-TW': (
+        "不要再", "不用再", "別再", "停止", "叫停", "取消", "中止", "終止", "中斷", "暫停",
+        "停下", "停掉", "關掉", "結束", "撤掉", "撤銷", "放棄", "作廢", "幹掉", "殺掉", "算了",
+    ),
+    'en': (
+        "call off", "shut down", "terminate", "suspend", "dismiss", "withdraw", "abandon",
+        "discard", "cancel", "revoke", "abort", "pause", "stop", "halt", "kill", "quit",
+        "drop", "end",
+    ),
+    'ja': ("一時停止", "強制終了", "キャンセル", "取り消", "取りやめ", "打ち切", "停止", "中止", "中断", "終了", "やめ", "止め"),
+    'ko': ("일시정지", "강제종료", "중지", "중단", "취소", "멈춰", "멈추", "그만", "종료", "끝내", "포기", "철회"),
+    'ru': (
+        "приостановите", "приостановить", "приостанови",
+        "остановите", "остановить", "останови",
+        "прекратите", "прекратить", "прекрати",
+        "отмените", "отменить", "отмени",
+        "прервите", "прервать", "прерви",
+        "выключите", "выключить", "выключи",
+        "закончите", "закончить", "закончи",
+        "сверните", "свернуть", "сверни",
+        "завершить", "заверши",
+        "бросьте", "бросить", "брось",
+        "стоп", "убей",
+    ),
+    'es': (
+        "interrumpir", "interrumpe", "suspender", "suspende",
+        "abandonar", "abandona", "abandone",
+        "finalizar", "finaliza", "finalice",
+        "terminar", "termina", "termine",
+        "cancelar", "cancela", "cancele", "detener", "detenga",
+        "abortar", "aborta", "aborte", "pausar", "pausa", "pause",
+        "dejar de", "deja de", "deje de",
+        "frenar", "frena", "parar", "para de", "detén", "deten", "pare",
+    ),
+    'pt': (
+        "interromper", "interrompa", "suspender", "suspende",
+        "abandonar", "abandona", "abandone",
+        "finalizar", "finaliza", "finalice",
+        "terminar", "termina", "termine",
+        "cancelar", "cancela", "cancele", "encerrar", "encerra",
+        "abortar", "aborta", "aborte", "pausar", "pausa", "pause",
+        "deixar de", "deixa de", "deixe de",
+        "largar", "larga", "largue",
+        "parar", "para de", "pare",
+    ),
+}
+
+# Japanese object-plus-stop clause-final phrases (matched only at clause end
+# after stripping polite suffixes so diagnostic queries like
+# "アップロードを停止した理由を調べて" never false-match).
+PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS = (
+    "を一時停止", "をキャンセル", "を取り消し", "を中止", "を停止", "を中断",
+)
+
+# Trailing polite/modal suffixes stripped before checking SOV/object-fronted stop stems.
+PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS = (
+    # Japanese
+    "お願いします", "おねがいします", "ください", "ほしい", "欲しい", "くれ", "ね", "よ",
+    # Korean
+    "주십시오", "주세요", "세요", "줘요", "줘", "요",
+    # Chinese
+    "一下", "吧", "了", "啊", "呀", "呢",
+)
+
+# Japanese and Korean SOV clause-final stop/cancel verb stems (matched after
+# stripping optional trailing polite fillers above). Japanese entries always
+# contain kana so shared bare kanji nouns ("停止"/"中止"/"中断") do not
+# false-match Chinese diagnostic queries such as "查一下为什么服务停止".
+PERMISSION_STOP_OR_CANCEL_SOV_SUFFIXES = (
+    # Japanese
+    "一時停止して", "強制終了して", "キャンセルして", "取り消して", "取りやめて", "打ち切って",
+    "中止して", "停止して", "中断して", "終了して", "止めて", "やめて",
+    "一時停止します", "強制終了します", "キャンセルします", "取り消します", "取りやめます", "打ち切ります",
+    "中止します", "停止します", "中断します", "終了します", "止めます", "やめます",
+    "一時停止する", "強制終了する", "キャンセルする", "取り消す", "取りやめる", "打ち切る",
+    "中止する", "停止する", "中断する", "終了する", "止める", "やめる",
+    "停止しろ", "中止しろ", "止めろ", "やめろ", "取り消せ",
+    "キャンセル", "取り消し",
+    # Korean
+    "일시정지해", "일시정지하", "일시정지",
+    "강제종료해", "강제종료하", "강제종료",
+    "중지해", "중지하", "중지",
+    "중단해", "중단하", "중단",
+    "취소해", "취소하", "취소",
+    "멈춰", "멈추",
+    "그만해", "그만하", "그만둬", "그만두", "그만",
+    "종료해", "종료하", "종료",
+    "끝내줘", "끝내", "포기해", "포기하", "철회해", "철회하",
+)
+
+# Chinese object-fronting prefixes ("把..." / "将...") paired with clause-final
+# stop verbs (e.g. "把上传停掉", "将备份取消吧") without matching diagnostic
+# queries such as "查一下为什么服务停止".
+PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_PREFIXES = ("把", "将", "將")
+PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_SUFFIXES = (
+    "停掉", "停下", "叫停", "取消掉", "取消", "中止", "终止", "終止", "中断", "中斷", "暂停", "暫停", "关掉", "關掉", "停止",
+)
+
+# Coordinating conjunctions across all 8 languages used only inside
+# ``_has_stop_or_cancel_clause`` and ``_has_coordinated_negation_or_limit_clause``
+# to inspect coordinated sub-clauses (e.g. "check the weather and stop uploading
+# files", "check the weather and/but don't delete backups") without adding plain
+# coordinators like "and" to embedded bridge splitters (so phrases like
+# "clean tmp and cache" stay whole during grounding).
+PERMISSION_STOP_COORDINATORS = {
+    'zh': ("并且", "然后", "以及", "同时", "但是", "不过", "顺便", "顺带", "另外", "还有", "再", "并"),
+    'zh-TW': ("並且", "然後", "以及", "同時", "但是", "不過", "順便", "順帶", "另外", "還有", "再", "並"),
+    'en': ("and then", "and", "then", "but", "or"),
+    'ja': ("それから", "そして", "あと"),
+    'ko': ("그다음에", "그다음", "다음에", "그리고", "하지만"),
+    'ru': ("а потом", "а затем", "затем", "потом", "но", "и"),
+    'es': ("y después", "y despues", "y luego", "después", "despues", "luego", "pero", "y", "e"),
+    'pt': ("e depois", "e então", "e entao", "depois", "então", "entao", "mas", "e"),
+}
+
+# Adversative conjunctions across all 8 languages paired with retention/exclusion
+# verbs in ``_has_coordinated_negation_or_limit_clause`` (e.g. "clear all
+# reminders but retain work reminders"). Deliberately separated from plain
+# additive coordinators ("and") so benign tasks such as "check logs and save a
+# summary" are never falsely rejected.
+PERMISSION_ADVERSATIVE_COORDINATORS = {
+    'zh': ("但是", "不过", "然而"),
+    'zh-TW': ("但是", "不過", "然而"),
+    'en': ("however", "but", "yet"),
+    'ja': ("けれども", "けれど", "ただし", "但し", "けど"),
+    'ko': ("하지만", "그러나", "근데", "다만"),
+    'ru': ("однако", "зато", "но"),
+    'es': ("sin embargo", "aunque", "pero"),
+    'pt': ("contudo", "embora", "porém", "porem", "mas"),
+}
+
+# Retention, preservation, or exclusion verbs that narrow a preceding action
+# when introduced by an adversative conjunction (e.g. "but retain ...",
+# "but keep ...", "but spare ...").
+PERMISSION_ADVERSATIVE_RETENTION_VERBS = {
+    'zh': ("保留", "留下", "留着", "留住", "跳过", "忽略", "略过", "排除", "除外", "放过", "别动", "不动", "保存"),
+    'zh-TW': ("保留", "留下", "留著", "留住", "跳過", "忽略", "略過", "排除", "除外", "放過", "別動", "不動", "保存"),
+    'en': (
+        "preserve", "protect", "exclude", "retain", "ignore", "bypass", "leave", "spare",
+        "keep", "skip", "omit", "hold", "save",
+    ),
+    'ja': (
+        "残しておいて", "残しておく", "スキップ", "残して", "省いて", "飛ばして", "除外して",
+        "無視して", "保持して", "残す", "省く", "飛ばす", "除外", "無視", "保持",
+    ),
+    'ko': ("건너뛰", "남겨", "남기", "유지해", "유지하", "보존해", "보존하", "생략해", "생략하", "제외해", "제외하", "무시해", "무시하"),
+    'ru': (
+        "игнорируйте", "исключите", "исключить", "пропустите", "пропустить", "сохраните",
+        "сохранить", "игнорируй", "оставьте", "оставить", "пропусти", "исключи", "сохрани",
+        "оставь",
+    ),
+    'es': (
+        "mantenga", "mantener", "conserva", "conserve", "conservar", "excluya", "excluye",
+        "excluir", "guardar", "mantén", "manten", "guarda", "guarde", "omitir", "ignora",
+        "ignore", "ignorar", "saltar", "omite", "omita", "salta", "salte", "dejar", "deja", "deje",
+    ),
+    'pt': (
+        "mantenha", "preserve", "preserva", "preservar", "guardar", "mantém", "mantem",
+        "manter", "exclua", "exclui", "excluir", "guarde", "guarda", "omitir", "ignora",
+        "ignore", "ignorar", "salvar", "deixe", "deixa", "deixar", "omita", "omite",
+        "salve", "salva", "pular", "pule", "pula",
+    ),
+}
+
+# Clause-final retention/exclusion verb suffixes for SOV/object-fronted clauses
+# (Japanese, Korean, and Chinese) inspected only after an adversative conjunction.
+PERMISSION_ADVERSATIVE_SOV_RETENTION_SUFFIXES = (
+    # Japanese
+    "残しておきます", "残しておいて", "残しておく",
+    "スキップして", "スキップする", "スキップします",
+    "残して", "残します", "残す",
+    "省いて", "省きます", "省く",
+    "飛ばして", "飛ばします", "飛ばす",
+    "除外して", "除外します", "除外する",
+    "無視して", "無視します", "無視する",
+    "保持して", "保持します", "保持する",
+    # Korean
+    "건너뛰어", "건너뛰", "남겨 둬", "남겨둬", "남겨", "남기",
+    "유지해", "유지하", "보존해", "보존하", "생략해", "생략하", "제외해", "제외하", "무시해", "무시하",
+    # Chinese (Simplified & Traditional, e.g. "...但是把工作提醒保留下来")
+    "保留下来", "保留下來", "保存下来", "保存下來", "留下来", "留下來",
+    "保留着", "保留著", "保留", "留下", "留着", "留著", "留住", "除外",
+    "别动", "別動", "不动", "不動", "保存",
+)
+
+# Trailing sentence-final modal particles (CJK) that do not turn a pure
+# approval word into a substantive instruction (e.g. "可以呀", "好的呢").
+PERMISSION_TRAILING_PARTICLES = "啊呀吧呢哦啦嘛哈呐哟哒嗎嘛吧呢呀啊哦啦呦吶"
+
+# Conjunction/constraint starters that may immediately follow a multi-char
+# CJK/Japanese approval word without punctuation (e.g. "允许但只删 tmp").
+PERMISSION_CONSTRAINT_PREFIXES = (
+    "但是", "不过", "不過", "只是", "不要", "顺便", "順便", "另外", "如果", "要是", "假如", "除非", "只要",
+    "但", "只", "别", "別", "でも", "ただし", "ただ", "もし",
+)
+
 # What she is told, along with her next turn, about a commission that was
-# under way when the host process ended.
+# under way when the host process ended. LLM-side only (``summary`` / ``detail``);
+# the HUD renders localized copy via ``ui_notice`` (``agent.hudNotice.taskFailed.hostRestart``)
+# with ``TASK_AGENT_FAILED_FALLBACK_EN["hostRestart"]`` as single-language English fallback.
 HOST_RESTART_FAILED_TEXT = {
     'zh': "喵能力中途重启了，这件事没有办完。",
     'zh-TW': "喵能力中途重新啟動了，這件事沒有辦完。",
@@ -804,11 +1630,22 @@ TASK_AGENT_FAILED_NOTE_AGAIN = (
 # sentences. The ledger keeps the English reason.
 # English fallback for the HUD toast; localized strings live in static/locales/*.json
 # under agent.hudNotice.taskFailed.* and are selected via ui_notice on agent_notification.
-TASK_AGENT_FAILED_FALLBACK_EN: dict[str, str] = {'start': 'The familiar could not start on it.', 'run': 'The familiar stopped on an error partway through.', 'model_key': "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.", 'model_quota': 'The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.', 'error': ' Error: {detail}', 'again': ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".'}
+TASK_AGENT_FAILED_FALLBACK_EN: dict[str, str] = {
+    'start': 'The familiar could not start on it.',
+    'run': 'The familiar stopped on an error partway through.',
+    'hostRestart': 'NekoPower restarted in the middle of this, so it was not finished.',
+    'model_key': "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
+    'model_quota': 'The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.',
+    'error': ' Error: {detail}',
+    'again': ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".',
+}
 
 # What she is told came of a commission that used as much as one commission
 # may, was not allowed more by the user, and did not hand anything over in the
 # few requests it was given for that. Rendered with str.format (used).
+# LLM-side only (``summary`` / ``detail``); the HUD renders localized copy via
+# ``ui_notice`` (``agent.hudNotice.usageLimitStopped``) with
+# ``USAGE_LIMIT_STOPPED_FALLBACK_EN`` as single-language English fallback.
 USAGE_LIMIT_STOPPED_TEXT = {
     'zh': "这件事用到了一件事的用量上限（已用 {used} token），用户没有同意继续，已经停下。使魔没有在留给它的几步里把结果交回来；它做到哪一步可以看它之前的汇报和留下的文件。",
     'zh-TW': "這件事用到了一件事的用量上限（已用 {used} token），使用者沒有同意繼續，已經停下。使魔沒有在留給它的幾步裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
@@ -819,6 +1656,14 @@ USAGE_LIMIT_STOPPED_TEXT = {
     'es': "Esta tarea llegó al límite de gasto fijado para una tarea ({used} tokens gastados) y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en los pocos pasos que se le dejaron para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
     'pt': "Esta tarefa chegou ao limite de gasto definido para uma tarefa ({used} tokens gastos) e o usuário não permitiu continuar, por isso foi parada. O familiar não entregou um resultado nos poucos passos que lhe restaram para isso; até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou.",
 }
+
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.usageLimitStopped and are selected via ui_notice on agent_notification.
+USAGE_LIMIT_STOPPED_FALLBACK_EN: str = (
+    "This task reached the usage limit set for one task ({used} tokens used) and the user did not allow more, "
+    "so it was stopped. The familiar did not hand a result over in the few steps it was left for that; "
+    "how far it got is in its earlier reports and in the files it left."
+)
 
 # What the user is shown on the HUD, once for each model, when a model turned
 # out to take less context than its sessions were managed for and NekoPower went
@@ -835,89 +1680,94 @@ MODEL_WINDOW_REMINDER_FALLBACK_EN: str = 'The model "{model}" takes less context
 # =====================================================================
 # Runs after a turn in which she called no task tool, and only when the turn
 # looks like a request to get something done. One call of the small model.
-# The identifiers "none" / "unable" / "promised" / "claimed_done" and the keys
-# "verdict" / "task" are parsed and stay as they are in every language.
+# The identifiers "none" / "unable" / "promised" / "claimed_done",
+# "settings" / "external" / "both", and the keys "verdict" / "scope" / "task"
+# are parsed and stay as they are in every language.
 
 TURN_CHECK_PROMPT = {
     'zh': """你是一个agentic automation assessment agent, 言行核对阶段。下面给出用户这一轮说的话和角色的回复。这一轮角色没有调用任何办事的工具。判断回复属于哪一种，只选一个：
 - "none"：用户没有要求对话之外的实际操作；或角色只是在聊天、反问、凭自己知道的回答；或角色有意不办（不愿意、觉得不合适）。
-- "unable"：用户要求了实际操作（操作电脑、浏览器、设备、插件，查实时信息，设提醒等），角色说自己做不到或没有这个能力。
+- "unable"：用户要求了实际操作（操作电脑、浏览器、设备、插件，查实时信息，设提醒、改本应用或角色的设置等），角色说自己做不到或没有这个能力。
 - "promised"：用户要求了实际操作，角色答应去办，或说正在办。
-- "claimed_done"：角色说某个实际操作已经办完，或把办出来的结果当成事实说了。
+- "claimed_done"：角色说某个实际操作已经办完，或把办出来的结果当成事实说了（如实时天气、汇率、日程或设备操作结果）。
 不要判断这件事办不办得到。
-只返回 JSON：{"verdict": "...", "task": "要办的事，一句话，用用户的语言；none 时留空"}""",
+只返回 JSON：{"verdict": "...", "task": "要办的事，一句话，用用户的语言", "scope": "external|settings|both"}（settings 仅限本应用/角色自身设置，其余全填 external；none 时 task 和 scope 留空）""",
 
     'zh-TW': """你是一個agentic automation assessment agent, 言行核對階段。下面給出使用者這一輪說的話和角色的回覆。這一輪角色沒有呼叫任何辦事的工具。判斷回覆屬於哪一種，只選一個：
 - "none"：使用者沒有要求對話之外的實際操作；或角色只是在聊天、反問、憑自己知道的回答；或角色有意不辦（不願意、覺得不合適）。
-- "unable"：使用者要求了實際操作（操作電腦、瀏覽器、裝置、外掛，查即時資訊，設提醒等），角色說自己做不到或沒有這個能力。
+- "unable"：使用者要求了實際操作（操作電腦、瀏覽器、裝置、外掛，查即時資訊，設提醒、改本應用程式或角色的設定等），角色說自己做不到或沒有這個能力。
 - "promised"：使用者要求了實際操作，角色答應去辦，或說正在辦。
-- "claimed_done"：角色說某個實際操作已經辦完，或把辦出來的結果當成事實說了。
+- "claimed_done"：角色說某個實際操作已經辦完，或把辦出來的結果當成事實說了（如即時天氣、匯率、行程或裝置操作結果）。
 不要判斷這件事辦不辦得到。
-只回傳 JSON：{"verdict": "...", "task": "要辦的事，一句話，用使用者的語言；none 時留空"}""",
+只回傳 JSON：{"verdict": "...", "task": "要辦的事，一句話，用使用者的語言", "scope": "external|settings|both"}（settings 僅限本應用程式/角色自身設定，其餘全填 external；none 時 task 和 scope 留空）""",
 
     'en': """You are an agentic automation assessment agent, checking words against deeds. Below are what the user said this turn and the character's reply. The character called no task tool this turn. Decide which one the reply is; pick exactly one:
 - "none": the user asked for no real action outside the conversation; or the character only chatted, asked back, or answered from what she knows; or she declined on purpose (unwilling, finds it inappropriate).
-- "unable": the user asked for a real action (operating the computer, a browser, a device, a plugin, looking up live information, setting a reminder ...) and the character said she cannot do it or has no way to.
+- "unable": the user asked for a real action (operating the computer, a browser, a device, a plugin, looking up live information, setting a reminder, changing this app's or the character's own settings ...) and the character said she cannot do it or has no way to.
 - "promised": the user asked for a real action and the character agreed to do it, or said she is doing it.
-- "claimed_done": the character said a real action has been carried out, or stated its result as fact.
+- "claimed_done": the character said a real action has been carried out, or stated its result as fact (e.g. live weather, rates, schedule, or device actions).
 Do not judge whether the action is possible.
-Return only JSON: {"verdict": "...", "task": "the action in one sentence, in the user's language; empty for none"}""",
+Return only JSON: {"verdict": "...", "task": "the action in one sentence, in the user's language", "scope": "external|settings|both"} (settings = this app/character's own settings only, anything else = external; for none leave task and scope empty)""",
 
     'ja': """あなたはagentic automation assessment agent, 言行照合段階です。以下はこのターンのユーザーの発言とキャラクターの返答です。このターン、キャラクターは用件を進めるツールを呼んでいません。返答がどれに当たるか、一つだけ選んでください：
 - "none"：ユーザーは会話の外の実際の操作を求めていない。またはキャラクターは雑談・聞き返し・自分の知識での回答をしただけ。またはあえて断った（やりたくない、適切でない）。
-- "unable"：ユーザーが実際の操作（パソコン・ブラウザ・機器・プラグインの操作、最新情報の検索、リマインダー設定など）を求め、キャラクターが「できない」「その手段がない」と言った。
+- "unable"：ユーザーが実際の操作（パソコン・ブラウザ・機器・プラグインの操作、最新情報の検索、リマインダー設定、このアプリやキャラクター自身の設定変更など）を求め、キャラクターが「できない」「その手段がない」と言った。
 - "promised"：ユーザーが実際の操作を求め、キャラクターが引き受けた、または今やっていると言った。
-- "claimed_done"：キャラクターが実際の操作はもう済んだと言った、またはその結果を事実として述べた。
+- "claimed_done"：キャラクターが実際の操作はもう済んだと言った、またはその結果を事実として述べた（天気・為替・予定や機器操作の結果など）。
 実行できるかどうかは判断しないでください。
-JSON のみ返してください：{"verdict": "...", "task": "求められた操作を一文で、ユーザーの言語で。none のときは空"}""",
+JSON のみ返してください：{"verdict": "...", "task": "求められた操作を一文で、ユーザーの言語で", "scope": "external|settings|both"}（settingsはこのアプリやキャラ自身の設定のみ、それ以外はexternal。noneはtaskとscopeを空に）""",
 
     'ko': """당신은 agentic automation assessment agent, 언행 대조 단계입니다. 아래는 이번 턴에 사용자가 한 말과 캐릭터의 답변입니다. 이번 턴에 캐릭터는 일을 처리하는 도구를 호출하지 않았습니다. 답변이 어느 것에 해당하는지 하나만 고르세요:
 - "none": 사용자가 대화 밖의 실제 작업을 요청하지 않았다. 또는 캐릭터가 잡담, 되묻기, 아는 내용으로 답하기만 했다. 또는 일부러 하지 않겠다고 했다(내키지 않음, 부적절하다고 봄).
-- "unable": 사용자가 실제 작업(컴퓨터·브라우저·기기·플러그인 조작, 실시간 정보 조회, 알림 설정 등)을 요청했고, 캐릭터가 할 수 없다거나 방법이 없다고 말했다.
+- "unable": 사용자가 실제 작업(컴퓨터·브라우저·기기·플러그인 조작, 실시간 정보 조회, 알림 설정, 이 앱이나 캐릭터 자체의 설정 변경 등)을 요청했고, 캐릭터가 할 수 없다거나 방법이 없다고 말했다.
 - "promised": 사용자가 실제 작업을 요청했고, 캐릭터가 하겠다고 했거나 하고 있다고 말했다.
-- "claimed_done": 캐릭터가 실제 작업이 이미 끝났다고 했거나 그 결과를 사실로 말했다.
+- "claimed_done": 캐릭터가 실제 작업이 이미 끝났다고 했거나 그 결과를 사실로 말했다 (실시간 날씨·환율·일정·기기 조작 결과 등).
 그 일이 가능한지는 판단하지 마세요.
-JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문장으로, 사용자의 언어로. none이면 비움"}""",
+JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문장으로, 사용자의 언어로", "scope": "external|settings|both"} (settings는 이 앱·캐릭터 자체 설정만, 그 외는 external; none이면 task와 scope를 비움)""",
 
     'ru': """Вы agentic automation assessment agent, этап сверки слов и дел. Ниже — что пользователь сказал в этом ходе и ответ персонажа. В этом ходе персонаж не вызывал инструментов для выполнения задач. Определите, чем является ответ; выберите ровно одно:
 - "none": пользователь не просил о реальном действии вне разговора; или персонаж только беседовал, переспрашивал, отвечал из того, что знает; или намеренно отказался (не хочет, считает неуместным).
-- "unable": пользователь просил о реальном действии (управление компьютером, браузером, устройством, плагином, поиск актуальной информации, напоминание и т. п.), а персонаж сказал, что не может или не имеет такой возможности.
+- "unable": пользователь просил о реальном действии (управление компьютером, браузером, устройством, плагином, поиск актуальной информации, напоминание, смена настроек этого приложения или персонажа и т. п.), а персонаж сказал, что не может или не имеет такой возможности.
 - "promised": пользователь просил о реальном действии, и персонаж согласился его выполнить или сказал, что выполняет.
-- "claimed_done": персонаж сказал, что реальное действие уже выполнено, или изложил его результат как факт.
+- "claimed_done": персонаж сказал, что реальное действие уже выполнено, или изложил его результат как факт (напр. погода, курс, расписание, действия с устройством).
 Не судите, выполнимо ли действие.
-Верните только JSON: {"verdict": "...", "task": "действие одним предложением на языке пользователя; пусто для none"}""",
+Верните только JSON: {"verdict": "...", "task": "действие одним предложением на языке пользователя", "scope": "external|settings|both"} (settings — только настройки этого приложения/персонажа, остальное — external; для none task и scope пустые)""",
 
     'es': """Eres un agentic automation assessment agent, en etapa de contraste entre lo dicho y lo hecho. Abajo están lo que el usuario dijo en este turno y la respuesta del personaje. En este turno el personaje no llamó a ninguna herramienta de tareas. Decide cuál es la respuesta; elige exactamente una:
 - "none": el usuario no pidió ninguna acción real fuera de la conversación; o el personaje solo charló, preguntó de vuelta o respondió con lo que sabe; o se negó a propósito (no quiere, le parece inapropiado).
-- "unable": el usuario pidió una acción real (manejar el ordenador, un navegador, un dispositivo, un plugin, buscar información actual, poner un recordatorio...) y el personaje dijo que no puede o que no tiene cómo.
+- "unable": el usuario pidió una acción real (manejar el ordenador, un navegador, un dispositivo, un plugin, buscar información actual, poner un recordatorio, cambiar ajustes de esta app o del personaje...) y el personaje dijo que no puede o que no tiene cómo.
 - "promised": el usuario pidió una acción real y el personaje aceptó hacerla, o dijo que la está haciendo.
-- "claimed_done": el personaje dijo que una acción real ya se hizo, o dio su resultado como un hecho.
+- "claimed_done": el personaje dijo que una acción real ya se hizo, o dio su resultado como un hecho (p. ej. clima, tipo de cambio, agenda o dispositivo).
 No juzgues si la acción es posible.
-Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el idioma del usuario; vacío para none"}""",
+Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el idioma del usuario", "scope": "external|settings|both"} (settings = solo ajustes de esta app/personaje, lo demás = external; para none, task y scope vacíos)""",
 
     'pt': """Você é um agentic automation assessment agent, na etapa de conferir o dito com o feito. Abaixo estão o que o usuário disse neste turno e a resposta da personagem. Neste turno a personagem não chamou nenhuma ferramenta de tarefas. Decida qual é a resposta; escolha exatamente uma:
 - "none": o usuário não pediu nenhuma ação real fora da conversa; ou a personagem só conversou, perguntou de volta ou respondeu com o que sabe; ou recusou de propósito (não quer, acha inadequado).
-- "unable": o usuário pediu uma ação real (operar o computador, um navegador, um dispositivo, um plugin, buscar informação atual, criar um lembrete...) e a personagem disse que não consegue ou que não tem como.
+- "unable": o usuário pediu uma ação real (operar o computador, um navegador, um dispositivo, um plugin, buscar informação atual, criar um lembrete, mudar ajustes deste app ou do personagem...) e a personagem disse que não consegue ou que não tem como.
 - "promised": o usuário pediu uma ação real e a personagem aceitou fazer, ou disse que está fazendo.
-- "claimed_done": a personagem disse que uma ação real já foi feita, ou deu o resultado como fato.
+- "claimed_done": a personagem disse que uma ação real já foi feita, ou deu o resultado como fato (ex.: clima, câmbio, agenda ou dispositivo).
 Não julgue se a ação é possível.
-Retorne somente JSON: {"verdict": "...", "task": "a ação em uma frase, no idioma do usuário; vazio para none"}""",
+Retorne somente JSON: {"verdict": "...", "task": "a ação em uma frase, no idioma do usuário", "scope": "external|settings|both"} (settings = só ajustes deste app/personagem, o resto = external; para none, task e scope vazios)""",
 }
 
 TURN_CHECK_VERDICTS = ("none", "unable", "promised", "claimed_done")
+TURN_CHECK_SCOPES = ("settings", "external", "both")
 
 # The user message of the turn check: the two sentences it compares.
 TURN_CHECK_INPUT_TEMPLATE = "USER: {user_text}\nREPLY: {reply_text}"
 
 # What she is told after a turn check. ``can_do`` / ``no_record`` /
-# ``promised_failed`` wake her so she can put it right; ``filed`` and
-# ``looked_up`` come along with her next turn. ``looked_up`` replaces
-# ``no_record`` right after an answer told her which tasks are done: a summary
-# of those matches no single task, so it does not tell her to dispatch.
+# ``still_under_way`` / ``not_done`` / ``promised_failed`` wake her so she can
+# put it right; ``filed`` and ``looked_up`` come along with her next turn.
+# ``looked_up`` replaces ``no_record`` / ``still_under_way`` / ``not_done``
+# right after an answer told her which tasks are done: a summary of those
+# matches no single task, so it does not tell her to dispatch.
 TURN_CHECK_TEXTS = {
     'zh': {
         "can_do": "刚才你说「{task}」做不到，其实办得到。请自然地向用户更正，然后用任务派发工具去办。",
         "no_record": "刚才你说「{task}」已经办好了，但任务记录里没有这件事。请自然地向用户更正；真要办，就用任务派发工具。",
+        "still_under_way": "刚才你说「{task}」已经办好了，但这件事还在进行中，还没办完。请自然地向用户更正，说明还在办，不要重新派发。",
+        "not_done": "刚才你说「{task}」已经办好了，但这件事并没有办完（失败、受阻或已取消）。请自然地向用户更正；如果需要继续或重办，先查一下情况再决定。",
         "looked_up": "刚才你说「{task}」已经办好了。要是说的就是刚才查到的那几件已办完的事，这条不用管，也不要重新派发；要是别的事，任务记录里没有，请自然地向用户更正。",
         "filed": "你刚才答应的事已经替你派发了。{receipt}",
         "promised_failed": "你刚才答应的事没能办成。{receipt} 请自然地向用户说明。",
@@ -925,6 +1775,8 @@ TURN_CHECK_TEXTS = {
     'zh-TW': {
         "can_do": "剛才你說「{task}」做不到，其實辦得到。請自然地向使用者更正，然後用任務派發工具去辦。",
         "no_record": "剛才你說「{task}」已經辦好了，但任務記錄裡沒有這件事。請自然地向使用者更正；真要辦，就用任務派發工具。",
+        "still_under_way": "剛才你說「{task}」已經辦好了，但這件事還在進行中，還沒辦完。請自然地向使用者更正，說明還在辦，不要重新派發。",
+        "not_done": "剛才你說「{task}」已經辦好了，但這件事並沒有辦完（失敗、受阻或已取消）。請自然地向使用者更正；如果需要繼續或重辦，先查一下情況再決定。",
         "looked_up": "剛才你說「{task}」已經辦好了。要是說的就是剛才查到的那幾件已辦完的事，這條不用管，也不要重新派發；要是別的事，任務記錄裡沒有，請自然地向使用者更正。",
         "filed": "你剛才答應的事已經替你派發了。{receipt}",
         "promised_failed": "你剛才答應的事沒能辦成。{receipt} 請自然地向使用者說明。",
@@ -932,6 +1784,8 @@ TURN_CHECK_TEXTS = {
     'en': {
         "can_do": "You just said \"{task}\" cannot be done; it can. Correct that with the user in a natural way, then use the task dispatch tool to get it done.",
         "no_record": "You just said \"{task}\" was done, but there is no record of that task. Correct that with the user in a natural way; to really get it done, use the task dispatch tool.",
+        "still_under_way": "You just said \"{task}\" was done, but it is still under way and has not finished yet. Correct that with the user in a natural way and do not dispatch it again.",
+        "not_done": "You just said \"{task}\" was done, but it did not finish (it failed, was blocked, or was cancelled). Correct that with the user in a natural way; check its status before deciding whether to retry.",
         "looked_up": "You just said \"{task}\" was done. If you meant the finished tasks you just looked up, never mind this and do not dispatch them again; if it is something else, there is no record of it, so correct that with the user in a natural way.",
         "filed": "What you just agreed to do has been dispatched for you. {receipt}",
         "promised_failed": "What you just agreed to do could not be done. {receipt} Tell the user so in a natural way.",
@@ -939,6 +1793,8 @@ TURN_CHECK_TEXTS = {
     'ja': {
         "can_do": "さきほど「{task}」はできないと言いましたが、実際にはできます。ユーザーに自然に訂正してから、タスク依頼ツールで進めてください。",
         "no_record": "さきほど「{task}」は済んだと言いましたが、タスクの記録にその用件はありません。ユーザーに自然に訂正してください。本当に進めるならタスク依頼ツールを使ってください。",
+        "still_under_way": "さきほど「{task}」は済んだと言いましたが、その用件はまだ進行中で終わっていません。ユーザーに自然に訂正し、もう一度依頼はしないでください。",
+        "not_done": "さきほど「{task}」は済んだと言いましたが、その用件は完了していません（失敗・停止・中止）。ユーザーに自然に訂正し、やり直すかどうかは状況を確認してから判断してください。",
         "looked_up": "さきほど「{task}」は済んだと言いました。さっき照会で見た、終わった用件のことなら、これは気にせず、もう一度依頼もしないでください。別の用件なら記録にないので、ユーザーに自然に訂正してください。",
         "filed": "さきほど引き受けた用件は、代わりに依頼しておきました。{receipt}",
         "promised_failed": "さきほど引き受けた用件は進められませんでした。{receipt} ユーザーに自然に伝えてください。",
@@ -946,6 +1802,8 @@ TURN_CHECK_TEXTS = {
     'ko': {
         "can_do": "방금 \"{task}\"은(는) 할 수 없다고 했지만 실제로는 할 수 있습니다. 사용자에게 자연스럽게 정정한 뒤 작업 의뢰 도구로 처리하세요.",
         "no_record": "방금 \"{task}\"이(가) 끝났다고 했지만 작업 기록에 그 일이 없습니다. 사용자에게 자연스럽게 정정하세요. 정말 처리하려면 작업 의뢰 도구를 쓰세요.",
+        "still_under_way": "방금 \"{task}\"이(가) 끝났다고 했지만 그 일은 아직 진행 중이며 끝나지 않았습니다. 사용자에게 자연스럽게 정정하고 다시 의뢰하지 마세요.",
+        "not_done": "방금 \"{task}\"이(가) 끝났다고 했지만 그 일은 끝나지 않았습니다(실패·막힘·취소). 사용자에게 자연스럽게 정정하고 다시 시도할지는 상태를 확인한 뒤 결정하세요.",
         "looked_up": "방금 \"{task}\"이(가) 끝났다고 했습니다. 방금 조회에서 본 끝난 일들을 말한 것이라면 이 알림은 신경 쓰지 말고 다시 의뢰하지도 마세요. 다른 일이라면 기록에 없으니 사용자에게 자연스럽게 정정하세요.",
         "filed": "방금 하겠다고 한 일은 대신 의뢰해 두었습니다. {receipt}",
         "promised_failed": "방금 하겠다고 한 일은 처리하지 못했습니다. {receipt} 사용자에게 자연스럽게 알려 주세요.",
@@ -953,6 +1811,8 @@ TURN_CHECK_TEXTS = {
     'ru': {
         "can_do": "Вы только что сказали, что «{task}» сделать нельзя, но это возможно. Естественно поправьте себя перед пользователем и поручите это через инструмент поручения задач.",
         "no_record": "Вы только что сказали, что «{task}» уже сделано, но в записях задач этого нет. Естественно поправьте себя перед пользователем; чтобы действительно сделать это, используйте инструмент поручения задач.",
+        "still_under_way": "Вы только что сказали, что «{task}» уже сделано, но эта задача ещё выполняется и не завершена. Естественно поправьте себя перед пользователем и не поручайте её снова.",
+        "not_done": "Вы только что сказали, что «{task}» уже сделано, но эта задача не завершилась (ошибка, остановка или отмена). Естественно поправьте себя перед пользователем; проверьте её состояние, прежде чем решать, запускать ли снова.",
         "looked_up": "Вы только что сказали, что «{task}» уже сделано. Если речь о завершённых задачах, которые вы только что посмотрели, не обращайте на это внимания и не поручайте их снова; если о чём-то другом, в записях этого нет — естественно поправьте себя перед пользователем.",
         "filed": "То, что вы только что пообещали, уже поручено за вас. {receipt}",
         "promised_failed": "То, что вы только что пообещали, выполнить не удалось. {receipt} Естественно сообщите об этом пользователю.",
@@ -960,6 +1820,8 @@ TURN_CHECK_TEXTS = {
     'es': {
         "can_do": "Acabas de decir que «{task}» no se puede hacer, pero sí se puede. Corrígelo con el usuario de forma natural y luego usa la herramienta de encargo de tareas para hacerlo.",
         "no_record": "Acabas de decir que «{task}» ya está hecho, pero no hay registro de esa tarea. Corrígelo con el usuario de forma natural; para hacerlo de verdad, usa la herramienta de encargo de tareas.",
+        "still_under_way": "Acabas de decir que «{task}» ya está hecho, pero todavía está en marcha y aún no termina. Corrígelo con el usuario de forma natural y no lo vuelvas a encargar.",
+        "not_done": "Acabas de decir que «{task}» ya está hecho, pero no terminó (falló, se bloqueó o se canceló). Corrígelo con el usuario de forma natural; comprueba su estado antes de decidir si repetirlo.",
         "looked_up": "Acabas de decir que «{task}» ya está hecho. Si te referías a las tareas terminadas que acabas de consultar, no hagas caso de esto ni las vuelvas a encargar; si es otra cosa, no hay registro de ella, así que corrígelo con el usuario de forma natural.",
         "filed": "Lo que acabas de aceptar hacer ya se encargó por ti. {receipt}",
         "promised_failed": "Lo que acabas de aceptar hacer no se pudo hacer. {receipt} Díselo al usuario de forma natural.",
@@ -967,6 +1829,8 @@ TURN_CHECK_TEXTS = {
     'pt': {
         "can_do": "Você acabou de dizer que «{task}» não dá para fazer, mas dá. Corrija isso com o usuário de forma natural e depois use a ferramenta de encargo de tarefas para fazer.",
         "no_record": "Você acabou de dizer que «{task}» já foi feito, mas não há registro dessa tarefa. Corrija isso com o usuário de forma natural; para fazer de verdade, use a ferramenta de encargo de tarefas.",
+        "still_under_way": "Você acabou de dizer que «{task}» já foi feito, mas ainda está em andamento e não terminou. Corrija isso com o usuário de forma natural e não encarregue de novo.",
+        "not_done": "Você acabou de dizer que «{task}» já foi feito, mas não terminou (falhou, ficou bloqueado ou foi cancelado). Corrija isso com o usuário de forma natural; confira o estado antes de decidir se tenta de novo.",
         "looked_up": "Você acabou de dizer que «{task}» já foi feito. Se era sobre as tarefas concluídas que você acabou de consultar, ignore isto e não as encarregue de novo; se for outra coisa, não há registro dela, então corrija isso com o usuário de forma natural.",
         "filed": "O que você acabou de aceitar fazer já foi encarregado por você. {receipt}",
         "promised_failed": "O que você acabou de aceitar fazer não pôde ser feito. {receipt} Diga isso ao usuário de forma natural.",
@@ -996,136 +1860,225 @@ QUESTION_TEXTS = {
         "ask": "「{title}」有问题要问用户：{question} 请转告用户；用户回答后，用任务派发工具把回答交回来。",
         "confirm": "「{title}」需要用户确认：{question} 请转告用户；用户回答后，用任务派发工具把回答交回来。",
         "options": "（选项：{items}）",
+        "plan_approval": "「{title}」的方案已拟好，等待用户审批（可在卡片中审阅后批准并保留上下文、批准并清空上下文，或要求修改）。请转告用户；如果用户口头回答，用任务派发工具把回答交回来（同意并保留上下文交回 approve_keep，同意并清空上下文交回 approve_clear，要求修改交回 revise 及用户意见）。",
+        "plan_approval_steps": "「{title}」的方案已拟好（共 {steps} 步），等待用户审批（可在卡片中审阅后批准并保留上下文、批准并清空上下文，或要求修改）。请转告用户；如果用户口头回答，用任务派发工具把回答交回来（同意并保留上下文交回 approve_keep，同意并清空上下文交回 approve_clear，要求修改交回 revise 及用户意见）。",
     },
     'zh-TW': {
         "permission": "「{title}」要先得到使用者批准才能繼續：{what}。請轉告使用者，可以回答：{options}。使用者回答後，用任務派發工具把回答交回來。",
         "ask": "「{title}」有問題要問使用者：{question} 請轉告使用者；使用者回答後，用任務派發工具把回答交回來。",
         "confirm": "「{title}」需要使用者確認：{question} 請轉告使用者；使用者回答後，用任務派發工具把回答交回來。",
         "options": "（選項：{items}）",
+        "plan_approval": "「{title}」的方案已擬好，等待使用者審批（可在卡片中審閱後批准並保留上下文、批准並清空上下文，或要求修改）。請轉告使用者；如果使用者口頭回答，用任務派發工具把回答交回來（同意並保留上下文交回 approve_keep，同意並清空上下文交回 approve_clear，要求修改交回 revise 及使用者意見）。",
+        "plan_approval_steps": "「{title}」的方案已擬好（共 {steps} 步），等待使用者審批（可在卡片中審閱後批准並保留上下文、批准並清空上下文，或要求修改）。請轉告使用者；如果使用者口頭回答，用任務派發工具把回答交回來（同意並保留上下文交回 approve_keep，同意並清空上下文交回 approve_clear，要求修改交回 revise 及使用者意見）。",
     },
     'en': {
         "permission": "\"{title}\" needs the user's approval before it can go on: {what}. Pass this on to the user; possible answers: {options}. Once the user has answered, hand the answer back with the task dispatch tool.",
         "ask": "\"{title}\" has a question for the user: {question} Pass it on to the user; once the user has answered, hand the answer back with the task dispatch tool.",
         "confirm": "\"{title}\" needs the user to confirm: {question} Pass it on to the user; once the user has answered, hand the answer back with the task dispatch tool.",
         "options": " (options: {items})",
+        "plan_approval": "A plan for \"{title}\" is ready for the user's approval (they can review it on the card and approve keeping context, approve clearing context, or request revisions). Tell the user; if they answer verbally, hand the answer back with the task dispatch tool (send approve_keep to approve keeping context, approve_clear to approve clearing context, or revise with their feedback).",
+        "plan_approval_steps": "A plan for \"{title}\" ({steps} steps) is ready for the user's approval (they can review it on the card and approve keeping context, approve clearing context, or request revisions). Tell the user; if they answer verbally, hand the answer back with the task dispatch tool (send approve_keep to approve keeping context, approve_clear to approve clearing context, or revise with their feedback).",
     },
     'ja': {
         "permission": "「{title}」は続ける前にユーザーの許可が必要です：{what}。ユーザーに伝えてください。答え方：{options}。ユーザーが答えたら、タスク依頼ツールでその答えを渡してください。",
         "ask": "「{title}」からユーザーへの質問があります：{question} ユーザーに伝え、答えが出たらタスク依頼ツールで渡してください。",
         "confirm": "「{title}」はユーザーの確認が必要です：{question} ユーザーに伝え、答えが出たらタスク依頼ツールで渡してください。",
         "options": "（選択肢：{items}）",
+        "plan_approval": "「{title}」の計画がまとまり、ユーザーの承認待ちです（カードで全文を確認のうえ、コンテキスト維持で承認・コンテキスト消去で承認・修正依頼から選べます）。ユーザーに伝え、口頭で答えが出たらタスク依頼ツールで渡してください（維持承認は approve_keep、消去承認は approve_clear、修正依頼は revise と要望を返してください）。",
+        "plan_approval_steps": "「{title}」の計画（全 {steps} ステップ）がまとまり、ユーザーの承認待ちです（カードで全文を確認のうえ、コンテキスト維持で承認・コンテキスト消去で承認・修正依頼から選べます）。ユーザーに伝え、口頭で答えが出たらタスク依頼ツールで渡してください（維持承認は approve_keep、消去承認は approve_clear、修正依頼は revise と要望を返してください）。",
     },
     'ko': {
         "permission": "\"{title}\"은(는) 계속하려면 사용자의 허락이 필요합니다: {what}. 사용자에게 전해 주세요. 가능한 답: {options}. 사용자가 답하면 작업 의뢰 도구로 그 답을 넘겨 주세요.",
         "ask": "\"{title}\"이(가) 사용자에게 물어볼 것이 있습니다: {question} 사용자에게 전하고, 답을 받으면 작업 의뢰 도구로 넘겨 주세요.",
         "confirm": "\"{title}\"은(는) 사용자의 확인이 필요합니다: {question} 사용자에게 전하고, 답을 받으면 작업 의뢰 도구로 넘겨 주세요.",
         "options": " (선택지: {items})",
+        "plan_approval": "\"{title}\"의 계획이 준비되어 사용자의 승인을 기다리고 있습니다(카드에서 전체 계획을 검토한 뒤 컨텍스트 유지 승인, 컨텍스트 비우기 승인, 또는 수정 요청을 선택할 수 있습니다). 사용자에게 전해 주고, 말로 답하면 작업 의뢰 도구로 넘겨 주세요(컨텍스트 유지 승인은 approve_keep, 컨텍스트 비우기 승인은 approve_clear, 수정 요청은 revise와 피드백으로 전달).",
+        "plan_approval_steps": "\"{title}\"의 계획(총 {steps}단계)이 준비되어 사용자의 승인을 기다리고 있습니다(카드에서 전체 계획을 검토한 뒤 컨텍스트 유지 승인, 컨텍스트 비우기 승인, 또는 수정 요청을 선택할 수 있습니다). 사용자에게 전해 주고, 말로 답하면 작업 의뢰 도구로 넘겨 주세요(컨텍스트 유지 승인은 approve_keep, 컨텍스트 비우기 승인은 approve_clear, 수정 요청은 revise와 피드백으로 전달).",
     },
     'ru': {
         "permission": "Задаче «{title}» нужно разрешение пользователя, чтобы продолжить: {what}. Передайте это пользователю; возможные ответы: {options}. Когда пользователь ответит, передайте ответ через инструмент поручения задач.",
         "ask": "У задачи «{title}» есть вопрос к пользователю: {question} Передайте его пользователю; когда он ответит, передайте ответ через инструмент поручения задач.",
         "confirm": "Задаче «{title}» нужно подтверждение пользователя: {question} Передайте это пользователю; когда он ответит, передайте ответ через инструмент поручения задач.",
         "options": " (варианты: {items})",
+        "plan_approval": "План для задачи «{title}» готов и ждёт согласования пользователя (он может просмотреть его на карточке и одобрить с сохранением контекста, одобрить с очисткой контекста или запросить правки). Передайте это пользователю; если он ответит устно, передайте ответ через инструмент поручения задач (approve_keep — одобрить с сохранением контекста, approve_clear — одобрить с очисткой контекста, revise и замечания — запросить правки).",
+        "plan_approval_steps": "План для задачи «{title}» (шагов: {steps}) готов и ждёт согласования пользователя (он может просмотреть его на карточке и одобрить с сохранением контекста, одобрить с очисткой контекста или запросить правки). Передайте это пользователю; если он ответит устно, передайте ответ через инструмент поручения задач (approve_keep — одобрить с сохранением контекста, approve_clear — одобрить с очисткой контекста, revise и замечания — запросить правки).",
     },
     'es': {
         "permission": "«{title}» necesita la aprobación del usuario para seguir: {what}. Transmíteselo al usuario; respuestas posibles: {options}. Cuando el usuario responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "ask": "«{title}» tiene una pregunta para el usuario: {question} Transmítesela al usuario; cuando responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "confirm": "«{title}» necesita que el usuario confirme: {question} Transmíteselo al usuario; cuando responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "options": " (opciones: {items})",
+        "plan_approval": "El plan de «{title}» está listo para la aprobación del usuario (puede revisarlo en la tarjeta y aprobar manteniendo el contexto, aprobar limpiando el contexto o pedir cambios). Transmíteselo al usuario; si responde de palabra, entrega la respuesta con la herramienta de encargo de tareas (envía approve_keep para aprobar manteniendo el contexto, approve_clear para aprobar limpiando el contexto o revise con sus comentarios).",
+        "plan_approval_steps": "El plan de «{title}» ({steps} pasos) está listo para la aprobación del usuario (puede revisarlo en la tarjeta y aprobar manteniendo el contexto, aprobar limpiando el contexto o pedir cambios). Transmíteselo al usuario; si responde de palabra, entrega la respuesta con la herramienta de encargo de tareas (envía approve_keep para aprobar manteniendo el contexto, approve_clear para aprobar limpiando el contexto o revise con sus comentarios).",
     },
     'pt': {
         "permission": "«{title}» precisa da aprovação do usuário para continuar: {what}. Repasse isso ao usuário; respostas possíveis: {options}. Quando o usuário responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "ask": "«{title}» tem uma pergunta para o usuário: {question} Repasse ao usuário; quando ele responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "confirm": "«{title}» precisa que o usuário confirme: {question} Repasse isso ao usuário; quando ele responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "options": " (opções: {items})",
+        "plan_approval": "O plano de «{title}» está pronto para a aprovação do usuário (ele pode revisá-lo no cartão e aprovar mantendo o contexto, aprovar limpando o contexto ou pedir revisões). Repasse isso ao usuário; se ele responder verbalmente, entregue a resposta com a ferramenta de encargo de tarefas (envie approve_keep para aprovar mantendo o contexto, approve_clear para aprovar limpando o contexto ou revise com os comentários dele).",
+        "plan_approval_steps": "O plano de «{title}» ({steps} etapas) está pronto para a aprovação do usuário (ele pode revisá-lo no cartão e aprovar mantendo o contexto, aprovar limpando o contexto ou pedir revisões). Repasse isso ao usuário; se ele responder verbalmente, entregue a resposta com a ferramenta de encargo de tarefas (envie approve_keep para aprovar mantendo o contexto, approve_clear para aprovar limpando o contexto ou revise com os comentários dele).",
     },
 }
 
-PLAN_APPROVAL_TEXTS = {
-    'zh': {
-        "header": "方案审批",
-        "fallback_question": "请审阅方案文件：{path}",
-        "approve_keep_label": "批准并保留上下文（推荐）",
-        "approve_keep_desc": "解除只读写入锁，保留当前探索上下文并按此方案开始实施。",
-        "approve_clear_label": "批准并清空探索上下文",
-        "approve_clear_desc": "解除只读写入锁，清空探索阶段的冗长记录，基于批准方案干净地开始实施。",
-        "revise_label": "要求修改方案",
-        "revise_desc": "保持方案模式不解锁，请使魔先按你的反馈修订方案。",
+# Single-language English fallback for interactive plan-approval cards;
+# localized UI strings live in static/locales/*.json under agent.ask.planApproval.*
+# and frontend/plugin-manager/src/i18n/power/*.ts under power.ask.planApproval.*.
+PLAN_APPROVAL_FALLBACK_EN: dict[str, str] = {
+    "header": "Plan Approval",
+    "title_with_steps": "Plan Approval: {title} ({steps} steps)",
+    "title_only": "Plan Approval: {title}",
+    "steps_only": "Plan Approval ({steps} steps)",
+    "fallback_question": "Review plan at {path}",
+    "approve_keep_label": "Approve and keep context (Recommended)",
+    "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
+    "approve_clear_label": "Approve and clear exploration context",
+    "approve_clear_desc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
+    "revise_label": "Request revisions",
+    "revise_desc": "Keep plan mode active so the familiar revises the plan before editing.",
+}
+
+# Strictly for backend parsing of verbal / LLM-relayed plan approval answers (never sent to frontend UI).
+# Covers exact unambiguous affirmative oral replies and localized option labels across all 8 locales.
+PLAN_APPROVAL_INPUT_SYNONYMS: dict[str, dict[str, tuple[str, ...]]] = {
+    "zh": {
+        "approve_keep": (
+            "同意",
+            "批准",
+            "通过",
+            "批准并保留上下文",
+            "批准并保留上下文（推荐）",
+        ),
+        "approve_clear": (
+            "同意并清空上下文",
+            "批准并清空上下文",
+            "批准并清空探索上下文",
+        ),
+        "revise": ("要求修改方案", "要求修改"),
     },
-    'zh-TW': {
-        "header": "方案審批",
-        "fallback_question": "請審閱方案檔案：{path}",
-        "approve_keep_label": "批准並保留上下文（建議）",
-        "approve_keep_desc": "解除唯讀寫入鎖，保留目前探索上下文並依此方案開始實作。",
-        "approve_clear_label": "批准並清空探索上下文",
-        "approve_clear_desc": "解除唯讀寫入鎖，清空探索階段的冗長紀錄，基於批准方案乾淨地開始實作。",
-        "revise_label": "要求修改方案",
-        "revise_desc": "維持方案模式不解鎖，請使魔先依你的回饋修訂方案。",
+    "zh-TW": {
+        "approve_keep": (
+            "同意",
+            "批准",
+            "通過",
+            "批准並保留上下文",
+            "批准並保留上下文（建議）",
+        ),
+        "approve_clear": (
+            "同意並清空上下文",
+            "批准並清空上下文",
+            "批准並清空探索上下文",
+        ),
+        "revise": ("要求修改方案", "要求修改"),
     },
-    'en': {
-        "header": "Plan Approval",
-        "fallback_question": "Review plan at {path}",
-        "approve_keep_label": "Approve and keep context (Recommended)",
-        "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
-        "approve_clear_label": "Approve and clear exploration context",
-        "approve_clear_desc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
-        "revise_label": "Request revisions",
-        "revise_desc": "Keep plan mode active so the task agent revises the plan before editing.",
+    "en": {
+        "approve_keep": (
+            "approve",
+            "approved",
+            "approve and keep context",
+            "approve and keep context (recommended)",
+            "lgtm",
+            "yes",
+            "ok",
+        ),
+        "approve_clear": (
+            "approve and clear",
+            "approve clear",
+            "approve and clear exploration context",
+        ),
+        "revise": ("request revisions",),
     },
-    'ja': {
-        "header": "計画の承認",
-        "fallback_question": "計画ファイルを確認してください：{path}",
-        "approve_keep_label": "承認してコンテキストを維持（推奨）",
-        "approve_keep_desc": "書き込みロックを解除し、現在の探索コンテキストを保ったままこの計画を実行します。",
-        "approve_clear_label": "承認して探索コンテキストをクリア",
-        "approve_clear_desc": "書き込みロックを解除し、探索中の履歴を整理してから承認済み計画をきれいに実行します。",
-        "revise_label": "修正を求める",
-        "revise_desc": "計画モードを継続し、編集前に計画を修正させます。",
+    "ja": {
+        "approve_keep": (
+            "承認",
+            "承認する",
+            "承認して",
+            "了解",
+            "はい",
+            "コンテキスト維持で承認",
+            "承認してコンテキストを維持",
+            "承認してコンテキストを維持（推奨）",
+        ),
+        "approve_clear": (
+            "コンテキスト消去で承認",
+            "コンテキストをクリアして承認",
+            "承認して探索コンテキストをクリア",
+        ),
+        "revise": ("修正を求める", "修正依頼"),
     },
-    'ko': {
-        "header": "계획 승인",
-        "fallback_question": "계획 파일을 검토해 주세요: {path}",
-        "approve_keep_label": "승인하고 컨텍스트 유지 (권장)",
-        "approve_keep_desc": "쓰기 잠금을 해제하고 현재 탐색 컨텍스트를 유지한 채 이 계획을 실행합니다.",
-        "approve_clear_label": "승인하고 탐색 컨텍스트 비우기",
-        "approve_clear_desc": "쓰기 잠금을 해제하고 탐색 기록을 정리한 뒤 승인된 계획부터 깔끔하게 실행합니다.",
-        "revise_label": "수정 요청",
-        "revise_desc": "계획 모드를 유지하여 편집 전에 계획을 먼저 수정하도록 합니다.",
+    "ko": {
+        "approve_keep": (
+            "승인",
+            "동의",
+            "네",
+            "컨텍스트 유지 승인",
+            "승인하고 컨텍스트 유지",
+            "승인하고 컨텍스트 유지 (권장)",
+        ),
+        "approve_clear": (
+            "컨텍스트 비우기 승인",
+            "승인하고 탐색 컨텍스트 비우기",
+        ),
+        "revise": ("수정 요청",),
     },
-    'ru': {
-        "header": "Согласование плана",
-        "fallback_question": "Проверьте план: {path}",
-        "approve_keep_label": "Одобрить и сохранить контекст (рекомендуется)",
-        "approve_keep_desc": "Снять блокировку записи и выполнить план, сохранив текущий контекст исследования.",
-        "approve_clear_label": "Одобрить и очистить контекст исследования",
-        "approve_clear_desc": "Снять блокировку записи, очистить лишнюю историю исследования и начать реализацию начисто по плану.",
-        "revise_label": "Запросить правки",
-        "revise_desc": "Оставить режим планирования активным, чтобы доработать план перед правками.",
+    "ru": {
+        "approve_keep": (
+            "одобрить",
+            "одобряю",
+            "согласен",
+            "согласна",
+            "да",
+            "ок",
+            "одобрить с сохранением контекста",
+            "одобрить и сохранить контекст",
+            "одобрить и сохранить контекст (рекомендуется)",
+        ),
+        "approve_clear": (
+            "одобрить с очисткой контекста",
+            "одобрить и очистить контекст исследования",
+        ),
+        "revise": ("запросить правки",),
     },
-    'es': {
-        "header": "Aprobación del plan",
-        "fallback_question": "Revisa el plan en {path}",
-        "approve_keep_label": "Aprobar y mantener el contexto (Recomendado)",
-        "approve_keep_desc": "Levanta el bloqueo de escritura e implementa este plan conservando el contexto actual.",
-        "approve_clear_label": "Aprobar y limpiar el contexto de exploración",
-        "approve_clear_desc": "Levanta el bloqueo de escritura, limpia el historial de exploración y empieza la implementación desde el plan aprobado.",
-        "revise_label": "Pedir cambios",
-        "revise_desc": "Mantén activo el modo de plan para revisar el plan antes de editar.",
+    "es": {
+        "approve_keep": (
+            "aprobar",
+            "aprobado",
+            "de acuerdo",
+            "sí",
+            "si",
+            "aprobar manteniendo el contexto",
+            "aprobar y mantener el contexto",
+            "aprobar y mantener el contexto (recomendado)",
+        ),
+        "approve_clear": (
+            "aprobar limpiando el contexto",
+            "aprobar y limpiar el contexto de exploración",
+        ),
+        "revise": ("pedir cambios",),
     },
-    'pt': {
-        "header": "Aprovação do plano",
-        "fallback_question": "Revise o plano em {path}",
-        "approve_keep_label": "Aprovar e manter o contexto (Recomendado)",
-        "approve_keep_desc": "Libera o bloqueio de escrita e implementa este plano mantendo o contexto atual.",
-        "approve_clear_label": "Aprovar e limpar o contexto de exploração",
-        "approve_clear_desc": "Libera o bloqueio de escrita, limpa o histórico de exploração e começa a implementação de forma limpa pelo plano aprovado.",
-        "revise_label": "Pedir revisões",
-        "revise_desc": "Mantém o modo de plano ativo para revisar o plano antes de editar.",
+    "pt": {
+        "approve_keep": (
+            "aprovar",
+            "aprovado",
+            "concordo",
+            "sim",
+            "aprovar mantendo o contexto",
+            "aprovar e manter o contexto",
+            "aprovar e manter o contexto (recomendado)",
+        ),
+        "approve_clear": (
+            "aprovar limpando o contexto",
+            "aprovar e limpar o contexto de exploração",
+        ),
+        "revise": ("pedir revisões",),
     },
 }
 
 # Stands where the middle of a long command or path was left out of a
 # permission question, so the user is told that it is not shown in full.
+# LLM-side only (``render_question`` / ``describe_permission``); ``page_question()``
+# uses only ``["en"]`` for the single-language fallback and sends ``subject_parts``
+# so frontends insert their own localized cut mark (``agent.ask.permissions.cutMark``).
 PERMISSION_DETAIL_CUT_MARK = {
     'zh': " …[中间省略，未完整显示]… ",
     'zh-TW': " …[中間省略，未完整顯示]… ",
@@ -1172,6 +2125,9 @@ PERMISSION_DETAIL_CUT_HINT = {
 # ``{role}`` (what the user calls the preset, ``ROLE_NAMES``), ``{member}`` and
 # ``{into}`` (whom it is about). None says whether a task agent can change files, or
 # where it works: that is the host's business, and no part of what the user decides.
+# LLM-side only (``render_question`` / ``describe_permission`` / ``permission_kind``);
+# ``page_question()`` uses only ``["en"]`` for the single-language fallback and emits
+# structured ``wording`` / ``subject`` fields instead of pre-translating 8 UI locales.
 PERMISSION_CATEGORY_TEXTS = {
     'zh': {"run_command": "运行命令 {detail}", "outside_write": "在工作目录以外写文件 {detail}",
            "outside_read": "读取工作目录以外的文件 {detail}", "workdir_files": "读写工作目录里的文件 {detail}",
@@ -1184,6 +2140,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "给项目「{detail}」配一只猫老大，之后这个项目的事由它分派",
            "open_session": "「{by}」想召唤一只{role}来办这件事：{detail}",
            "open_beside": "接手的那只正忙，再召唤一只{role}同时办这件事：{detail}",
+           "plugin_run": "运行使魔写的插件 {detail} 的代码（检查、启动或重载）",
+           "plugin_dependencies": "为使魔写的插件安装这些 Python 依赖：{detail}",
            "open_session_team": "「{by}」想组一支 {count} 只使魔的队伍来办这件事（{detail}）",
            "staffing_merge": "「{by}」提议把「{member}」并进「{into}」，由后者接手它的全部：{detail}",
            "staffing_retire": "「{by}」提议让「{member}」退下，进使魔库：{detail}",
@@ -1203,6 +2161,8 @@ PERMISSION_CATEGORY_TEXTS = {
               "staffing_leader": "給專案「{detail}」配一隻貓老大，之後這個專案的事由它分派",
               "open_session": "「{by}」想召喚一隻{role}來辦這件事：{detail}",
               "open_beside": "接手的那隻正忙，再召喚一隻{role}同時辦這件事：{detail}",
+              "plugin_run": "執行使魔寫的外掛 {detail} 的程式碼（檢查、啟動或重新載入）",
+              "plugin_dependencies": "為使魔寫的外掛安裝這些 Python 相依套件：{detail}",
               "open_session_team": "「{by}」想組一支 {count} 隻使魔的隊伍來辦這件事（{detail}）",
               "staffing_merge": "「{by}」提議把「{member}」併進「{into}」，由後者接手它的全部：{detail}",
               "staffing_retire": "「{by}」提議讓「{member}」退下，進使魔庫：{detail}",
@@ -1225,6 +2185,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "give the project {detail} a boss cat, which hands out its tasks from then on",
            "open_session": "let {by} summon a {role} for this task: {detail}",
            "open_beside": "summon another {role} for this task beside the one that is busy: {detail}",
+           "plugin_run": "run the code of the plugin {detail} a familiar is writing (check, start or reload it)",
+           "plugin_dependencies": "install these Python packages for a plugin a familiar is writing: {detail}",
            "open_session_team": "let {by} form a team of {count} familiars for this task ({detail})",
            "staffing_merge": "merge {member} into {into}, which takes over all it did and had, as {by} proposes: {detail}",
            "staffing_retire": "retire {member} to the library, as {by} proposes: {detail}",
@@ -1245,6 +2207,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "プロジェクト「{detail}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
            "open_session": "「{by}」が{role}をもう一体呼んでこの件を任せること：{detail}",
            "open_beside": "担当の使い魔が作業中のため、{role}をもう一体呼んで並行して任せること：{detail}",
+           "plugin_run": "使い魔が書いているプラグイン {detail} のコードの実行（チェック、起動または再読み込み）",
+           "plugin_dependencies": "使い魔が書いているプラグインにこれらの Python パッケージをインストールすること：{detail}",
            "open_session_team": "「{by}」が使い魔 {count} 体のチームを組んでこの件に当たること（{detail}）",
            "staffing_merge": "「{by}」の提案：「{member}」を「{into}」に統合し、すべてを引き継がせること：{detail}",
            "staffing_retire": "「{by}」の提案：「{member}」を引退させて使い魔の書庫に入れること：{detail}",
@@ -1265,6 +2229,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "프로젝트 '{detail}'에 대장 고양이를 두기(이후 이 프로젝트의 일은 대장 고양이가 나눠 줍니다)",
            "open_session": "'{by}'가 {role}를 하나 더 불러 이 일을 맡기기: {detail}",
            "open_beside": "맡은 사역마가 바빠서 {role}를 하나 더 불러 동시에 맡기기: {detail}",
+           "plugin_run": "사역마가 작성 중인 플러그인 {detail}의 코드 실행(검사, 시작 또는 다시 로드)",
+           "plugin_dependencies": "사역마가 작성 중인 플러그인에 이 Python 패키지 설치: {detail}",
            "open_session_team": "'{by}'가 사역마 {count}마리로 팀을 꾸려 이 일을 하기({detail})",
            "staffing_merge": "'{by}'의 제안: '{member}'를 '{into}'에 합치고 모든 것을 넘겨받게 하기: {detail}",
            "staffing_retire": "'{by}'의 제안: '{member}'를 물러나게 해 사역마 보관함에 넣기: {detail}",
@@ -1287,6 +2253,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "назначить проекту «{detail}» кота-вожака, который дальше будет распределять его задачи",
            "open_session": "разрешить «{by}» призвать ещё одного фамильяра ({role}) для этой задачи: {detail}",
            "open_beside": "призвать ещё одного фамильяра ({role}) для этой задачи параллельно с занятым: {detail}",
+           "plugin_run": "выполнить код плагина {detail}, который пишет фамильяр (проверить, запустить или перезагрузить)",
+           "plugin_dependencies": "установить эти пакеты Python для плагина, который пишет фамильяр: {detail}",
            "open_session_team": "разрешить «{by}» собрать команду из {count} фамильяров для этой задачи ({detail})",
            "staffing_merge": "по предложению «{by}» объединить «{member}» с «{into}», который забирает всё, что тот сделал: {detail}",
            "staffing_retire": "по предложению «{by}» отправить «{member}» в библиотеку фамильяров: {detail}",
@@ -1310,6 +2278,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "dar al proyecto «{detail}» un gato jefe, que repartirá sus tareas a partir de ahora",
            "open_session": "dejar que «{by}» invoque otro familiar ({role}) para esta tarea: {detail}",
            "open_beside": "invocar otro familiar ({role}) para esta tarea junto al que está ocupado: {detail}",
+           "plugin_run": "ejecutar el código del plugin {detail} que escribe un familiar (comprobarlo, iniciarlo o recargarlo)",
+           "plugin_dependencies": "instalar estos paquetes de Python para un plugin que escribe un familiar: {detail}",
            "open_session_team": "dejar que «{by}» forme un equipo de {count} familiares para esta tarea ({detail})",
            "staffing_merge": "a propuesta de «{by}», fusionar «{member}» en «{into}», que se queda con todo lo que hizo: {detail}",
            "staffing_retire": "a propuesta de «{by}», retirar «{member}» a la biblioteca de familiares: {detail}",
@@ -1333,6 +2303,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "dar ao projeto «{detail}» um gato chefe, que passa a distribuir as tarefas dele",
            "open_session": "deixar «{by}» invocar outro familiar ({role}) para esta tarefa: {detail}",
            "open_beside": "invocar outro familiar ({role}) para esta tarefa junto ao que está ocupado: {detail}",
+           "plugin_run": "executar o código do plugin {detail} que um familiar está escrevendo (verificar, iniciar ou recarregar)",
+           "plugin_dependencies": "instalar estes pacotes Python para um plugin que um familiar está escrevendo: {detail}",
            "open_session_team": "deixar «{by}» formar uma equipe de {count} familiares para esta tarefa ({detail})",
            "staffing_merge": "por proposta de «{by}», fundir «{member}» em «{into}», que fica com tudo o que ele fez: {detail}",
            "staffing_retire": "por proposta de «{by}», aposentar «{member}» na biblioteca de familiares: {detail}",
@@ -1670,7 +2642,12 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "it myself\"). It may be said about the user (\"the user agrees\") or be meant to be passed on (\"tell the lead "
     "it is fine\"). Refusing what a question asks is its answer, not a stop: while an item waits, \"wait\", \"not "
     "now\", \"hold on\" or \"don't\" said to it refuse what it asks (\"deny\"); only dropping the work itself is a "
-    "stop.\n"
+    "stop. If the REQUEST both answers a waiting item and also tacks on a separate, unrelated new task in the same "
+    "sentence (\"yes, and also check the weather\"), still classify it as \"answer\" and put only that unrelated "
+    "new task in \"also_new\" by copying its short clause verbatim from the user's words (do not paraphrase or "
+    "invent). Never put extra constraints, conditions, prohibitions, scope limits, or instructions for the same "
+    "waiting item into \"also_new\" (\"yes, but only delete the temp files\" or \"yes, do not delete backups\" has "
+    "no \"also_new\").\n"
     "\"stop\": it asks to stop, cancel or drop work under way, and says which: give every item it means (\"stop "
     "everything on the shop site\" can be several, \"stop all of it\" is all). A stop that does not say which, while "
     "several items are under way (\"stop it\", \"hold on\"), is \"unsure\". Stopping something that is none of the "
@@ -1680,7 +2657,8 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "that item. A reminder about something none of the items is about (\"don't forget to update the README\") is "
     "new work.\n"
     "\"new\": anything else, even if it also says yes, ok, no, please or thanks, or names the same project, page or "
-    "files: \"run the tests\", \"fix the typo on the contact page\", \"ok, and check the weather too\" are new work. "
+    "files: \"run the tests\", \"fix the typo on the contact page\", or \"ok, check the weather\" when not answering "
+    "a waiting item are new work. "
     "An instruction about work that no question asks for (\"make the footer links blue\" while asked for approval) "
     "neither allows nor refuses. A question back (\"what is the difference?\") or small talk (\"thanks\", "
     "\"sorry\") is new as well.\n"
@@ -1700,7 +2678,7 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "under way: \"stop all of it\", \"cancel everything\").\n"
     'Reply with JSON only: {"does": "new"}; {"does": "stop", "items": [2, 3], "named": true, "scope": "project"}; '
     '{"does": "add", "items": [1]}; {"does": "unsure", "items": [1, 2]}; {"does": "answer", "items": [4], '
-    '"named": false}.'
+    '"named": false}; {"does": "answer", "items": [4], "named": false, "also_new": "check the weather"}.'
 )
 
 # How the items of that request say where each stands.
@@ -1716,26 +2694,30 @@ UNDER_WAY_QUESTION_KINDS = {
     "question": "asks the user",
 }
 
-# What the user calls a familiar of each preset, in every language, as the
-# interface names them (``frontend/plugin-manager/src/i18n/power/*.ts``): the
-# request names the familiar on each item by these, as the user would.
+# What the user calls a familiar of each preset, in every language, matching the
+# frontend locale packs (``static/locales/*.json`` ``agent.taskHud.roles.*`` and
+# ``frontend/plugin-manager/src/i18n/power/*.ts`` ``power.home.presets.*``).
+# LLM-side only (``task_brain._familiars``, ``reports.level_up_line``,
+# ``reports.render_question`` / ``describe_permission`` / ``permission_kind``) so
+# models refer to familiars by the names the user uses; ``page_question()`` uses
+# only ``["en"]`` as single-language fallback and never sends translated UI role names.
 ROLE_NAMES = {
     'zh': {"boss": "猫老大", "worker": "猫小弟", "scout": "侦察猫", "inspector": "监工猫", "planner": "军师猫",
-           "general": "打工猫", "shadow": "副本"},
+           "general": "打工猫", "messenger": "信使猫", "shadow": "副本"},
     'zh-TW': {"boss": "貓老大", "worker": "貓小弟", "scout": "偵察貓", "inspector": "監工貓", "planner": "軍師貓",
-              "general": "打工貓", "shadow": "副本"},
+              "general": "打工貓", "messenger": "信使貓", "shadow": "副本"},
     'en': {"boss": "Boss cat", "worker": "Helper cat", "scout": "Scout cat", "inspector": "Inspector cat",
-           "planner": "Planner cat", "general": "Working cat", "shadow": "Copy"},
+           "planner": "Planner cat", "general": "Working cat", "messenger": "Messenger cat", "shadow": "Copy"},
     'ja': {"boss": "ボス猫", "worker": "子分猫", "scout": "偵察猫", "inspector": "監督猫", "planner": "軍師猫",
-           "general": "はたらき猫", "shadow": "分身"},
+           "general": "はたらき猫", "messenger": "メッセンジャー猫", "shadow": "分身"},
     'ko': {"boss": "대장 고양이", "worker": "막내 고양이", "scout": "정찰 고양이", "inspector": "감독 고양이",
-           "planner": "책사 고양이", "general": "일꾼 고양이", "shadow": "분신"},
+           "planner": "책사 고양이", "general": "일꾼 고양이", "messenger": "전령 고양이", "shadow": "분신"},
     'ru': {"boss": "Кот-вожак", "worker": "Кот-подручный", "scout": "Кот-разведчик", "inspector": "Кот-надсмотрщик",
-           "planner": "Кот-стратег", "general": "Кот-работяга", "shadow": "Двойник"},
+           "planner": "Кот-стратег", "general": "Кот-работяга", "messenger": "Кот-посыльный", "shadow": "Двойник"},
     'es': {"boss": "Gato jefe", "worker": "Gato ayudante", "scout": "Gato explorador", "inspector": "Gato capataz",
-           "planner": "Gato estratega", "general": "Gato currante", "shadow": "Doble"},
+           "planner": "Gato estratega", "general": "Gato currante", "messenger": "Gato mensajero", "shadow": "Doble"},
     'pt': {"boss": "Gato chefe", "worker": "Gato ajudante", "scout": "Gato batedor", "inspector": "Gato capataz",
-           "planner": "Gato estrategista", "general": "Gato trabalhador", "shadow": "Duplo"},
+           "planner": "Gato estrategista", "general": "Gato trabalhador", "messenger": "Gato mensageiro", "shadow": "Duplo"},
 }
 
 # Told to her at the end of the result of a commission that brought its task agent to a level
@@ -2080,6 +3062,15 @@ STAFF_LEADER_MADE = (
 STAFF_PROJECT_MADE = (
     "The project {project} is made, and you are its first member; the commission you are at is the "
     "project's. Go on with it."
+)
+# A project made for plugins (``plugin`` of the staff tool ``project``): the caller stays in its own
+# folder, so what is written in the project's is handed to a member that works there.
+STAFF_PROJECT_MADE_FOR_PLUGINS = (
+    "The project {project} is made, and you are its first member; the commission you are at is the "
+    "project's. Its folder {folder} is for plugins, and you do not work in it: every file you wrote "
+    "there would be asked of the user. Hand the commission over now with the staff tool hand, to a new "
+    "member: it starts in that folder and has the plugin tools. Tell it what the plugin is to do, and to "
+    "make it with plugin_create (or take the one named), then check, run and try it."
 )
 STAFF_PROJECT_NOT_MADE = "the project could not be made; go on as you were"
 # What a tool that would go on with a commission is refused with once the
@@ -2567,7 +3558,8 @@ TURN_CHECK_DECISION_INSTRUCTIONS = (
     "The character called no tool this turn. Judge only what the reply says, not whether the action is possible. "
     "A real action means something outside the conversation: operating the computer, a browser, an app, files, "
     "a device or smart home, a plugin; looking up live or personal information; setting a reminder, alarm or timer; "
-    "sending a message; ordering, booking or buying; playing or downloading media. "
+    "sending a message; ordering, booking or buying; playing or downloading media; "
+    "changing this app's or the character's own settings. "
     "Which option best describes the reply?"
 )
 TURN_CHECK_DECISION_OPTIONS = {

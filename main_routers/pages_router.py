@@ -42,7 +42,6 @@ from .visit_router.local_guard import require_visit_enabled
 router = APIRouter(tags=["pages"])
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
-_THEME_STUDIO_LOADER_DIR = _PROJECT_ROOT / "static" / "theme-studio" / "loader"
 _TUTORIAL_RUNTIME_ASSET_PATHS = tuple(sorted(
     path
     for pattern in ("**/*.js", "**/*.json")
@@ -95,13 +94,8 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/css/index.css",
     _PROJECT_ROOT / "static/css/window_controls.css",
     _PROJECT_ROOT / "static/js/window_controls.js",
-    # 主题工坊外壳样式：模板扫描表在进程启动时就固定了，新加的样式表必须显式登记，
-    # 否则改完 CSS 浏览器还按旧的 ?v= 拿缓存副本。
-    _PROJECT_ROOT / "static/css/theme_studio_shell.css",
-    _PROJECT_ROOT / "static/theme-studio/style.css",
-    _PROJECT_ROOT / "static/theme-studio/materials.css",
-    _PROJECT_ROOT / "static/theme-studio/app.js",
-    _PROJECT_ROOT / "static/theme-studio/materials.js",
+    _PROJECT_ROOT / "static/js/theme-packages.js",
+    _PROJECT_ROOT / "static/js/theme-packages-settings.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day1-home-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day2-screen-voice-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day3-interaction-guide.js",
@@ -194,13 +188,13 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
 )
 _STATIC_ASSET_CACHE_TTL = 30.0
 _static_asset_version_cache: tuple[float, str] = (0.0, "0")
-# (computed_at, static_asset_version it was built for, template ctx)
-_theme_loader_ctx_cache: tuple[float, str, dict] = (0.0, "", {})
 _REACT_CHAT_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/react/neko-chat/neko-chat-window.css",
     _PROJECT_ROOT / "static/react/neko-chat/neko-chat-window.iife.js",
+    _PROJECT_ROOT / "static/css/minimized-chat-message.css",
     *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
     _PROJECT_ROOT / "static/app/app-chat-adapter.js",
+    _PROJECT_ROOT / "static/app/app-reply-tail.js",
     _PROJECT_ROOT / "static/app/app-buttons.js",
     _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/assets/neko-idle/thought-items/cat1-chat-angry.gif",
@@ -238,19 +232,7 @@ def _static_assets_ctx() -> dict:
         cached_version = f"{APP_VERSION}-{latest_mtime or 0}"
         _static_asset_version_cache = (now, cached_version)
 
-    ctx = {"static_asset_version": cached_version}
-    # 主题工坊加载器两件套：URL 里要带磁盘指纹，否则浏览器侧加载器每 15 秒就得把
-    # 158KB 的样式表整份下载回来，才判断得出「页面里的是不是旧的」（见 assets.py）。
-    # 与上面的版本号共用同一个 TTL，避免每次渲染页面都 stat 磁盘。
-    global _theme_loader_ctx_cache
-    loader_at, loader_base, loader_ctx = _theme_loader_ctx_cache
-    if loader_base != cached_version or now - loader_at >= _STATIC_ASSET_CACHE_TTL:
-        from theme_studio.assets import loader_versions
-
-        loader_ctx = loader_versions(_THEME_STUDIO_LOADER_DIR, cached_version)
-        _theme_loader_ctx_cache = (now, cached_version, loader_ctx)
-    ctx.update(loader_ctx)
-    return ctx
+    return {"static_asset_version": cached_version}
 
 
 def _latest_asset_mtime(paths) -> int:
@@ -659,20 +641,6 @@ async def get_toast_page(request: Request):
         **_static_assets_ctx(),
     })
 
-
-
-@router.get("/theme_studio", response_class=HTMLResponse)
-async def get_theme_studio_page(request: Request):
-    """Theme Studio panel (built-in feature page).
-
-    In the plugin era this page ran on the plugin server port 48916 inside a
-    cross-origin iframe; it is now an ordinary same-origin host page.
-    """
-    templates = get_templates()
-    return templates.TemplateResponse(request, "templates/theme_studio.html", {
-        "request": request,
-        **_static_assets_ctx(),
-    })
 
 
 @router.get("/{lanlan_name}", response_class=HTMLResponse)

@@ -43,7 +43,7 @@ from memory.introspection import (
     is_permanently_suppressed,
     retirement_blocks_restatement,
 )
-from memory.temporal import _parse_iso_safe, to_naive_local
+from memory.temporal import _parse_iso_safe, is_past_for_render, to_naive_local
 
 from ._shared import logger
 
@@ -110,6 +110,7 @@ class _RenderPrep(NamedTuple):
     suppressed_text_set: set
     subject_slots: tuple
     marker_aliases: dict = {}
+    pending_reflection_ids: frozenset[int] = frozenset()
 
 class RenderingMixin:
     @staticmethod
@@ -122,6 +123,7 @@ class RenderingMixin:
         """Return a shallow, scope-authorized persona view for rendering."""
         from memory.scopes import (
             SCOPED_PERSONA_PREFIX,
+            is_legacy_private_entry,
             normalize_subjects,
             persona_subject_from_section,
             subject_from_entry,
@@ -141,7 +143,22 @@ class RenderingMixin:
                     # legacy-private; fail closed so corrupt metadata cannot leak.
                     continue
                 if include_legacy_private:
-                    view[section_key] = section
+                    facts = section.get('facts')
+                    if isinstance(facts, list):
+                        legacy_facts = [
+                            entry for entry in facts
+                            if isinstance(entry, str)
+                            or (isinstance(entry, dict) and is_legacy_private_entry(entry))
+                        ]
+                        filtered = dict(section)
+                        filtered['facts'] = legacy_facts
+                        view[section_key] = filtered
+                    elif 'facts' not in section:
+                        view[section_key] = section
+                    else:
+                        filtered = dict(section)
+                        filtered['facts'] = []
+                        view[section_key] = filtered
                 continue
             # Authorize entries individually, not whole sections by metadata: section keys contain
             # kind:subject_id without scope. Same kind/ID under distinct custom scopes
@@ -178,7 +195,12 @@ class RenderingMixin:
                     filtered.pop('display_name', None)
                 view[section_key] = filtered
             elif (scoped_subject.key, scoped_subject.scope) in allowed_keys:
-                view[section_key] = section
+                if 'facts' not in section:
+                    view[section_key] = section
+                else:
+                    filtered = dict(section)
+                    filtered['facts'] = []
+                    view[section_key] = filtered
         return view
 
     @staticmethod
@@ -363,14 +385,68 @@ class RenderingMixin:
         entry['embedding_text_sha256'] = None
         entry['embedding_model_id'] = None
 
+    _RECENCY_FIELDS = (
+        'rein_last_signal_at',
+        'updated_at',
+        'confirmed_at',
+        'created_at',
+        'added_at',
+    )
+
+    @classmethod
+    def _entry_recency_key(cls, entry: dict) -> datetime:
+        """Latest parseable activity timestamp for deterministic score tie-breaking."""
+        if not isinstance(entry, dict):
+            return datetime.min
+        latest = datetime.min
+        for field in cls._RECENCY_FIELDS:
+            parsed = to_naive_local(_parse_iso_safe(entry.get(field)))
+            if parsed is not None and parsed > latest:
+                latest = parsed
+        return latest
+
     @staticmethod
-    def _score_trim_sort(entries: list, now: datetime) -> list:
-        """The (evidence_score, importance) DESC ordering both twins use."""
+    def _is_past_reflection(
+        entry: dict,
+        now: datetime,
+        pending_ids: frozenset[int] | set[int] | None = None,
+    ) -> bool:
+        """Return whether a reflection renders into the stale past block."""
+        if not isinstance(entry, dict):
+            return False
+        if entry.get('status') == 'pending':
+            return False
+        if pending_ids and id(entry) in pending_ids:
+            return False
+        return is_past_for_render(entry, now=now)
+
+    @classmethod
+    def _score_trim_sort(
+        cls,
+        entries: list,
+        now: datetime,
+        *,
+        prioritize_fresh_reflections: bool = False,
+        pending_reflection_ids: frozenset[int] | set[int] | None = None,
+    ) -> list:
+        """Sort entries by (fresh-first if enabled, evidence_score, importance, recency) DESC."""
+        if prioritize_fresh_reflections:
+            return sorted(
+                entries,
+                key=lambda e: (
+                    0 if cls._is_past_reflection(e, now, pending_reflection_ids) else 1,
+                    evidence_score(e, now),
+                    float(e.get('importance', 0) or 0),
+                    cls._entry_recency_key(e),
+                ),
+                reverse=True,
+            )
         return sorted(
             entries,
             key=lambda e: (
                 evidence_score(e, now),
                 float(e.get('importance', 0) or 0),
+                cls._entry_recency_key(e),
             ),
             reverse=True,
         )
@@ -380,6 +456,8 @@ class RenderingMixin:
         cls, entries: list, budget: int, now: datetime,
         *, cache_writeback: bool = True, per_entry_overhead: int = 0,
         gate_budget: int | None = None,
+        prioritize_fresh_reflections: bool = False,
+        pending_reflection_ids: frozenset[int] | set[int] | None = None,
     ) -> tuple[list, int]:
         """Sync score-trim: sort by (evidence_score, importance) DESC, keep
         entries whose accumulated cost stays within `budget`.
@@ -429,7 +507,12 @@ class RenderingMixin:
         kept = []
         text_total = 0
         rendered_total = 0
-        for e in cls._score_trim_sort(entries, now):
+        for e in cls._score_trim_sort(
+            entries,
+            now,
+            prioritize_fresh_reflections=prioritize_fresh_reflections,
+            pending_reflection_ids=pending_reflection_ids,
+        ):
             text_cost = cls._get_cached_token_count(
                 e, writeback=cache_writeback,
             )
@@ -448,6 +531,8 @@ class RenderingMixin:
         cls, entries: list, budget: int, now: datetime,
         *, cache_writeback: bool = True, per_entry_overhead: int = 0,
         gate_budget: int | None = None,
+        prioritize_fresh_reflections: bool = False,
+        pending_reflection_ids: frozenset[int] | set[int] | None = None,
     ) -> tuple[list, int]:
         """Async twin of `_score_trim_entries`. Identical math; the only
         difference is `acount_tokens` (worker-thread tiktoken). See the
@@ -456,7 +541,12 @@ class RenderingMixin:
         kept = []
         text_total = 0
         rendered_total = 0
-        for e in cls._score_trim_sort(entries, now):
+        for e in cls._score_trim_sort(
+            entries,
+            now,
+            prioritize_fresh_reflections=prioritize_fresh_reflections,
+            pending_reflection_ids=pending_reflection_ids,
+        ):
             text_cost = await cls._aget_cached_token_count(
                 e, writeback=cache_writeback,
             )
@@ -494,7 +584,10 @@ class RenderingMixin:
         for entity_key, section in persona.items():
             if not isinstance(section, dict):
                 continue
-            for entry in section.get('facts', []):
+            facts = section.get('facts')
+            if not isinstance(facts, list):
+                continue
+            for entry in facts:
                 if not isinstance(entry, dict):
                     # Pre-PR-1 schema sometimes stored facts as bare
                     # strings; the legacy render path used to emit them.
@@ -670,16 +763,40 @@ class RenderingMixin:
         (``_suppressed_text_set``). The render, the pre-synthesis dedup pool
         and promotion all ask this one predicate.
         """
-        from memory.scopes import subject_from_entry
+        from memory.scopes import (
+            SCOPED_PERSONA_PREFIX,
+            is_legacy_private_entry,
+            subject_from_entry,
+        )
 
-        def _subject(entry: dict):
+        _LEGACY_PRIVATE = object()
+
+        def _subject(entry: dict, *, allow_legacy: bool = True):
+            if not isinstance(entry, dict):
+                return None
             subject = subject_from_entry(entry)
-            return None if subject is None else (subject.scope, subject.key)
+            if subject is not None:
+                return (subject.scope, subject.key)
+            if allow_legacy and is_legacy_private_entry(entry):
+                return _LEGACY_PRIVATE
+            return None
 
         retired_by_subject: dict = {}
-        for entry in self._collect_all_entries(persona):
-            if isinstance(entry, dict) and is_permanently_suppressed(entry):
-                retired_by_subject.setdefault(_subject(entry), []).append(entry)
+        for section_key, section in (persona or {}).items():
+            if not isinstance(section, dict):
+                continue
+            facts = section.get('facts')
+            if not isinstance(facts, list):
+                continue
+            in_scoped_section = (
+                isinstance(section_key, str)
+                and section_key.startswith(SCOPED_PERSONA_PREFIX)
+            )
+            for entry in facts:
+                if isinstance(entry, dict) and is_permanently_suppressed(entry):
+                    bucket = _subject(entry, allow_legacy=not in_scoped_section)
+                    if bucket is not None:
+                        retired_by_subject.setdefault(bucket, []).append(entry)
         rules = {
             subject: (
                 {e.get('text', '') for e in entries if retirement_blocks_restatement(e)},
@@ -689,7 +806,10 @@ class RenderingMixin:
         }
 
         def hides(reflection: dict) -> bool:
-            rule = rules.get(_subject(reflection))
+            bucket = _subject(reflection)
+            if bucket is None:
+                return False
+            rule = rules.get(bucket)
             if rule is None:
                 return False
             wording, cutoffs = rule
@@ -727,6 +847,7 @@ class RenderingMixin:
         skipped: set | None = None,
         marker_aliases: dict | None = None,
         annotator=None,
+        now: datetime | None = None,
     ) -> str:
         """Phase 3 (RFC §3.6.2): emit markdown sections in stable order.
 
@@ -746,11 +867,17 @@ class RenderingMixin:
         def _tag(kind: str, entry: dict) -> str:
             return annotator.tag(kind, entry) if annotator is not None else ""
 
-        master_name = name_mapping.get('human', '主人')
         ai_name = name
-        from config.prompts.prompts_memory import get_persona_section_header
+        from config.prompts.prompts_memory import (
+            get_neutral_human_label,
+            get_persona_section_header,
+        )
         from utils.language_utils import get_global_language_full
         render_lang = get_global_language_full()
+        master_name = (
+            str((name_mapping or {}).get('human') or '').strip()
+            or get_neutral_human_label(render_lang)
+        )
         _headers = {
             section: get_persona_section_header(
                 section,
@@ -824,7 +951,7 @@ class RenderingMixin:
             is_past_for_render as _is_past,
             time_since_label as _time_label,
         )
-        now_for_past = datetime.now()
+        now_for_past = now if now is not None else datetime.now()
         active_confirmed: list[dict] = []
         past_confirmed: list[dict] = []
         for r in trimmed_confirmed_reflections:
@@ -1263,8 +1390,14 @@ class RenderingMixin:
                     )
 
     @classmethod
-    def _sort_kept_reflections(cls, kept: list, now: datetime) -> list:
-        """Restore the global `(evidence_score, importance)` DESC order the
+    def _sort_kept_reflections(
+        cls,
+        kept: list,
+        now: datetime,
+        *,
+        pending_reflection_ids: frozenset[int] | set[int] | None = None,
+    ) -> list:
+        """Restore the global fresh-first `(evidence_score, importance, recency)` DESC order the
         reflection sections are read in.
 
         Per-subject allocation hands back one trimmed list per slot and the
@@ -1283,7 +1416,12 @@ class RenderingMixin:
         The legacy path never needed this — it trims one global pool and
         comes out sorted already.
         """
-        return cls._score_trim_sort(kept, now)
+        return cls._score_trim_sort(
+            kept,
+            now,
+            prioritize_fresh_reflections=True,
+            pending_reflection_ids=pending_reflection_ids,
+        )
 
     @classmethod
     def _trim_scoped_by_subject(
@@ -1349,6 +1487,8 @@ class RenderingMixin:
                 cache_writeback=False,
                 per_entry_overhead=SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
                 gate_budget=available,
+                prioritize_fresh_reflections=True,
+                pending_reflection_ids=prep.pending_reflection_ids,
             )
             remaining -= reflection_used
             kept_persona.extend(persona_kept)
@@ -1357,7 +1497,15 @@ class RenderingMixin:
             prep.subject_slots, persona_buckets, reflection_buckets,
             aliases=aliases,
         )
-        return kept_persona, cls._sort_kept_reflections(kept_reflections, now), skipped
+        return (
+            kept_persona,
+            cls._sort_kept_reflections(
+                kept_reflections,
+                now,
+                pending_reflection_ids=prep.pending_reflection_ids,
+            ),
+            skipped,
+        )
 
     @classmethod
     async def _atrim_scoped_by_subject(
@@ -1416,6 +1564,8 @@ class RenderingMixin:
                 cache_writeback=False,
                 per_entry_overhead=SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
                 gate_budget=available,
+                prioritize_fresh_reflections=True,
+                pending_reflection_ids=prep.pending_reflection_ids,
             )
             remaining -= reflection_used
             kept_persona.extend(persona_kept)
@@ -1424,7 +1574,15 @@ class RenderingMixin:
             prep.subject_slots, persona_buckets, reflection_buckets,
             aliases=aliases,
         )
-        return kept_persona, cls._sort_kept_reflections(kept_reflections, now), skipped
+        return (
+            kept_persona,
+            cls._sort_kept_reflections(
+                kept_reflections,
+                now,
+                pending_reflection_ids=prep.pending_reflection_ids,
+            ),
+            skipped,
+        )
 
     def _prepare_render(
         self, persona: dict,
@@ -1456,7 +1614,7 @@ class RenderingMixin:
             persona_view, suppressed_text_set,
             subjects,
             include_legacy_private,
-            retired_hides=self.retired_persona_hides(persona_view),
+            retired_hides=self.retired_persona_hides(persona),
         )
         return _RenderPrep(
             persona_view=persona_view,
@@ -1469,6 +1627,9 @@ class RenderingMixin:
                 subjects, include_legacy_private, participant_groups,
             ),
             marker_aliases=self._subject_marker_aliases(participant_groups),
+            pending_reflection_ids=frozenset(
+                id(r) for r in (pending_reflections or ())
+            ),
         )
 
     def _compose_from_prep(
@@ -1480,6 +1641,7 @@ class RenderingMixin:
         include_legacy_private: bool | None = None,
         skipped: set | None = None,
         annotator=None,
+        now: datetime | None = None,
     ) -> str:
         """Phase 3 shared by both render paths.
 
@@ -1511,6 +1673,7 @@ class RenderingMixin:
             skipped=skipped,
             marker_aliases=prep.marker_aliases,
             annotator=annotator,
+            now=now,
         )
 
     @classmethod
@@ -1558,12 +1721,15 @@ class RenderingMixin:
                 # render exit and could only pollute reflection.json on
                 # the next save.
                 cache_writeback=False,
+                prioritize_fresh_reflections=True,
+                pending_reflection_ids=prep.pending_reflection_ids,
             )
         return self._compose_from_prep(
             name, prep, name_mapping,
             trimmed_non_protected, trimmed_reflections,
             pending_reflections, subjects, include_legacy_private,
             skipped=skipped,
+            now=now,
         )
 
     @staticmethod
@@ -1658,6 +1824,8 @@ class RenderingMixin:
                 # in-memory view, so we compute fresh every render without
                 # writing cache fields back onto the transient dicts.
                 cache_writeback=False,
+                prioritize_fresh_reflections=True,
+                pending_reflection_ids=prep.pending_reflection_ids,
             )
         return self._compose_from_prep(
             name, prep, name_mapping,
@@ -1665,7 +1833,26 @@ class RenderingMixin:
             pending_reflections, subjects, include_legacy_private,
             skipped=skipped,
             annotator=annotator,
+            now=now,
         )
+
+    def _persona_with_expired_suppressions_lifted(self, persona: dict) -> dict:
+        """Shallow-copy persona sections and lift elapsed temporary cooldowns
+        in memory without mutating cached dicts or writing to disk."""
+        copied: dict = {}
+        for key, section in persona.items():
+            if isinstance(section, dict) and isinstance(section.get('facts'), list):
+                copied[key] = {
+                    **section,
+                    'facts': [
+                        dict(entry) if isinstance(entry, dict) else entry
+                        for entry in section['facts']
+                    ],
+                }
+            else:
+                copied[key] = section
+        self._apply_update_suppressions(copied)
+        return copied
 
     async def arecall_residency(
         self, name: str,
@@ -1675,15 +1862,34 @@ class RenderingMixin:
         """What the private persona render keeps in the system prompt, for recall.
 
         Runs the same selection as the legacy (private) path of
-        ``arender_persona_markdown`` without composing any text. Returns the
-        non-protected persona entries that selection leaves out, each copied
-        with its ``entity`` section key, and the ids of the reflections it
-        keeps. Left-out entries are not in the prompt, so recall may bring
-        them back; kept reflections already are. Suppressed entries never
-        reach either list (they render in their own section, and recall's
-        hard filter drops them anyway); protected entries always render.
+        ``arender_persona_markdown`` without composing any text. Refreshes
+        expired temporary mention cooldowns first (matching
+        ``arender_persona_markdown``) so entries whose cooldown elapsed during
+        a long session are no longer treated as suppressed. Because residency
+        is recomputed against the refreshed view rather than freezing the
+        session-start prompt snapshot, an un-suppressed entry enters
+        ``left_out`` only when persona exceeds its render budget; when under
+        budget it is treated as resident here (and surfaces in the system
+        prompt on the next session). Returns the non-protected persona
+        entries that selection leaves out, each copied with its ``entity``
+        section key, and the ids of the reflections it keeps. Left-out entries
+        are not in the prompt, so recall may bring them back; kept reflections
+        already are. Suppressed entries never reach either list (they render in
+        their own section, and recall's hard filter drops them anyway);
+        protected entries always render.
         """
+        refreshed = False
+        try:
+            await self.aupdate_suppressions(name)
+            refreshed = True
+        except Exception as exc:  # noqa: BLE001 - recall stays available in maintenance/read-only mode
+            logger.debug(
+                "[Persona] %s: arecall_residency suppression refresh skipped (%s)",
+                name, type(exc).__name__,
+            )
         persona = await self.aensure_persona(name)
+        if not refreshed or persona is not self._personas.get(name):
+            persona = self._persona_with_expired_suppressions_lifted(persona)
         now = datetime.now()
         prep = self._prepare_render(persona, pending_reflections, confirmed_reflections)
         kept_persona, _ = await self._ascore_trim_entries(
@@ -1692,6 +1898,8 @@ class RenderingMixin:
         kept_reflections, _ = await self._ascore_trim_entries(
             prep.reflections, REFLECTION_RENDER_MAX_TOKENS, now,
             cache_writeback=False,
+            prioritize_fresh_reflections=True,
+            pending_reflection_ids=prep.pending_reflection_ids,
         )
         kept = {id(entry) for entry in kept_persona}
         left_out = [

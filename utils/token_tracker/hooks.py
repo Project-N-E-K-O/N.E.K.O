@@ -22,8 +22,8 @@ import weakref
 from urllib.parse import urlsplit
 
 from utils.token_tracker import TokenTracker
-from ._shared import logger
-from .call_context import _current_call_type
+from ._shared import _compute_cache_hit_rate, logger
+from .call_context import _current_call_type, _suppress_token_tracking
 
 _stream_options_blocklist: set = set()
 
@@ -117,37 +117,12 @@ _CACHED_TOKEN_FIELDS = (
     'cache_tokens',                 # Other variants.
 )
 
-_CACHE_CREATION_TOKEN_FIELDS = (
-    'cache_creation_input_tokens',  # DashScope prompt_tokens_details & Anthropic Messages API.
-)
-
 _NESTED_DETAIL_FIELDS = (
     'prompt_tokens_details',        # Official OpenAI.
     'details',                      # Generic.
     'token_details',                # Generic.
     'prompt_details',               # Generic.
 )
-
-
-def _extract_cache_creation_tokens(usage_dict: dict) -> int:
-    """Extract cache-creation tokens from an OpenAI or Anthropic usage dict."""
-    for nested_key in _NESTED_DETAIL_FIELDS:
-        nested = usage_dict.get(nested_key)
-        if not nested:
-            continue
-        if not isinstance(nested, dict):
-            nested = _usage_to_dict(nested)
-        for field in _CACHE_CREATION_TOKEN_FIELDS:
-            val = nested.get(field)
-            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
-                return int(val)
-
-    for field in _CACHE_CREATION_TOKEN_FIELDS:
-        val = usage_dict.get(field)
-        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
-            return int(val)
-
-    return 0
 
 def _extract_cached_tokens(usage_dict: dict) -> int:
     """Extract cached_tokens from the usage dict, compatible with multiple provider formats.
@@ -178,6 +153,34 @@ def _extract_cached_tokens(usage_dict: dict) -> int:
 
     return 0
 
+_CACHE_WRITE_TOKEN_FIELDS = (
+    'cache_creation_input_tokens',      # DashScope prompt_tokens_details & Anthropic Claude
+    'cache_write_tokens',               # Generic cache write tokens
+    'cache_write_input_tokens',         # Alternate proxy spelling
+)
+
+
+def _extract_cache_write_tokens(usage_dict: dict) -> int:
+    """Extract cache-write token count from a provider usage dict."""
+    for nested_key in _NESTED_DETAIL_FIELDS:
+        nested = usage_dict.get(nested_key)
+        if not nested:
+            continue
+        if not isinstance(nested, dict):
+            nested = _usage_to_dict(nested)
+        for field in _CACHE_WRITE_TOKEN_FIELDS:
+            val = nested.get(field)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                return int(val)
+
+    for field in _CACHE_WRITE_TOKEN_FIELDS:
+        val = usage_dict.get(field)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            return int(val)
+
+    return 0
+
+
 def calculate_cache_hit_rate(prompt_tokens: int, cached_tokens: int) -> float:
     """Compute the cache hit rate.
 
@@ -193,10 +196,7 @@ def calculate_cache_hit_rate(prompt_tokens: int, cached_tokens: int) -> float:
         >>> calculate_cache_hit_rate(2911, 2888)
         0.9920989350738585
     """
-    if prompt_tokens <= 0:
-        return 0.0
-    cached_tokens = max(0, min(cached_tokens, prompt_tokens))
-    return cached_tokens / prompt_tokens
+    return _compute_cache_hit_rate(prompt_tokens, cached_tokens)
 
 def _dispatch_tracker_record(tracker, *, defer_if_locked: bool, **kwargs) -> None:
     """Call ``_record_deferrable`` during generator-exit teardown when supported."""
@@ -224,6 +224,8 @@ def _record_usage_from_response(
     - usage.prompt_tokens_details.cached_tokens: the cache-hit part of the prompt
     """
     try:
+        if _suppress_token_tracking.get(False):
+            return
         if not hasattr(response, 'usage') or response.usage is None:
             return
         usage = response.usage
@@ -237,12 +239,8 @@ def _record_usage_from_response(
             logger.debug(f"Token tracker: usage for model={model}: {usage_dict}")
 
         cached_tokens = _extract_cached_tokens(usage_dict)
-        cache_creation_tokens = _extract_cache_creation_tokens(usage_dict)
-        extra_kwargs = (
-            {"cache_creation_tokens": cache_creation_tokens}
-            if cache_creation_tokens > 0
-            else {}
-        )
+        cache_write_tokens = _extract_cache_write_tokens(usage_dict)
+        extra_kwargs = {"cache_write_tokens": cache_write_tokens} if cache_write_tokens > 0 else {}
 
         _dispatch_tracker_record(
             TokenTracker.get_instance(),
@@ -268,6 +266,8 @@ def record_anthropic_usage(model: str, usage, call_type: str | None = None):
     be observed by the OpenAI monkey-patch above.
     """
     try:
+        if _suppress_token_tracking.get(False):
+            return
         usage_dict = _usage_to_dict(usage)
         if not usage_dict:
             return
@@ -285,12 +285,8 @@ def record_anthropic_usage(model: str, usage, call_type: str | None = None):
         completion_tokens = int(usage_dict.get('output_tokens') or usage_dict.get('completion_tokens') or 0)
         total_tokens = int(usage_dict.get('total_tokens') or (prompt_tokens + completion_tokens))
         cached_tokens = _extract_cached_tokens(usage_dict)
-        cache_creation_tokens = _extract_cache_creation_tokens(usage_dict)
-        extra_kwargs = (
-            {"cache_creation_tokens": cache_creation_tokens}
-            if cache_creation_tokens > 0
-            else {}
-        )
+        cache_write_tokens = _extract_cache_write_tokens(usage_dict)
+        extra_kwargs = {"cache_write_tokens": cache_write_tokens} if cache_write_tokens > 0 else {}
         TokenTracker.get_instance().record(
             model=model or "unknown",
             prompt_tokens=prompt_tokens,
@@ -402,7 +398,7 @@ def install_hooks():
 
     @functools.wraps(_original_create)
     def patched_create(self, *args, **kwargs):
-        if _is_plugin_model_gateway(_get_base_url(self)):
+        if _suppress_token_tracking.get(False) or _is_plugin_model_gateway(_get_base_url(self)):
             return _original_create(self, *args, **kwargs)
         call_type = _current_call_type.get('unknown')
         is_stream = kwargs.get('stream', False)
@@ -424,7 +420,7 @@ def install_hooks():
 
     @functools.wraps(_original_async_create)
     async def patched_async_create(self, *args, **kwargs):
-        if _is_plugin_model_gateway(_get_base_url(self)):
+        if _suppress_token_tracking.get(False) or _is_plugin_model_gateway(_get_base_url(self)):
             return await _original_async_create(self, *args, **kwargs)
         call_type = _current_call_type.get('unknown')
         is_stream = kwargs.get('stream', False)

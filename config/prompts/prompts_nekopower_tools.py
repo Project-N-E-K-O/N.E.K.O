@@ -864,6 +864,8 @@ _STAFF_REASON = {
 }
 _STAFF_MEMBER = 'A member of your project, by its name or id as list_sessions shows it.'
 
+_PLUGIN_OF_PROJECT = 'The id of a plugin of your project (plugin_list).'
+
 ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
     'sessions': {
         'line': (
@@ -1407,6 +1409,15 @@ ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
                                 'commission names for the user.'
                             ),
                         },
+                        'plugin': {
+                            'type': 'string',
+                            'description': (
+                                'For work that needs a plugin of the plugin workbench: `new` gives the '
+                                'project a folder under plugin_dev to make plugins in; the id of a '
+                                'workbench plugin no project has makes its folder the project\'s, and '
+                                'the plugin the project\'s.'
+                            ),
+                        },
                     },
                     'required': ['name', 'description'],
                 },
@@ -1567,6 +1578,111 @@ ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
                         },
                     },
                     'required': ['task_id'],
+                },
+            },
+        },
+    },
+    'plugins': {
+        'line': (
+            'plugins of the user\'s plugin workbench that your project writes: list them '
+            '(plugin_list), make or take one (plugin_create, plugin_adopt), check it (plugin_check), '
+            'start or reload it (plugin_run), try an entry (plugin_try), switch its development mode '
+            '(plugin_dev_mode). For work that needs a plugin that is not there yet.'
+        ),
+        'guidance': (
+            'A plugin of a project is an ordinary workbench project whose folder is in the project\'s '
+            'folder. Only the plugins of your own project are changed, run or tried from here. Write '
+            'its code with your file tools, after reading the AGENTS.md and the neko-plugin skill in '
+            'its folder; then plugin_check, plugin_run (asked as the settings say; the Python packages '
+            'it locks are asked each time), plugin_try. While its '
+            'development mode is on, the task brain and the main conversation do not use it. Declare the '
+            'permissions it uses in its plugin.toml, each with its reason. A task agent of no project '
+            'makes one first: the staff tool project, with plugin.'
+        ),
+        'tools': {
+            'plugin_list': {
+                'description': 'List the workbench plugins of your project: id, name, running or not, development mode, folder.',
+                'parameters': {'type': 'object', 'properties': {}},
+            },
+            'plugin_create': {
+                'description': (
+                    'Make a new plugin in your project\'s folder, from the workbench\'s template: '
+                    '<folder>/<plugin_id>/. It is your project\'s, with development mode on.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'plugin_id': {
+                            'type': 'string',
+                            'description': 'Its id: lower-case letters, digits and underscores, starting with a letter. It cannot be changed later.',
+                        },
+                        'name': {'type': 'string', 'description': 'Its name as the user sees it.'},
+                        'description': {'type': 'string', 'description': 'One line on what it does.'},
+                    },
+                    'required': ['plugin_id', 'name', 'description'],
+                },
+            },
+            'plugin_adopt': {
+                'description': (
+                    'Make a workbench plugin that no project has your project\'s. Its folder must be your '
+                    'project\'s folder or one directly in it; its id stays as it is.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {'plugin_id': {'type': 'string', 'description': 'Its id in the workbench.'}},
+                    'required': ['plugin_id'],
+                },
+            },
+            'plugin_check': {
+                'description': (
+                    'Run the workbench\'s precheck (the Market CI gates, its own tests included) on one of '
+                    'your plugins; returns its report. It runs the plugin\'s code: the user is asked as for '
+                    'plugin_run. When it says to call again, call again.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {'plugin_id': {'type': 'string', 'description': _PLUGIN_OF_PROJECT}},
+                    'required': ['plugin_id'],
+                },
+            },
+            'plugin_run': {
+                'description': (
+                    'Start one of your plugins, or reload it with its current code when it runs. The user '
+                    'is asked as the settings say; Python packages it locks are listed to the user and '
+                    'installed once they agree. When it says to call again, call again.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {'plugin_id': {'type': 'string', 'description': _PLUGIN_OF_PROJECT}},
+                    'required': ['plugin_id'],
+                },
+            },
+            'plugin_try': {
+                'description': 'Call one entry of one of your running plugins, as a task agent calls any plugin entry; returns its result.',
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'plugin_id': {'type': 'string', 'description': _PLUGIN_OF_PROJECT},
+                        'entry': {'type': 'string', 'description': 'The id of the entry.'},
+                        'arguments': {'type': 'object', 'description': 'What the entry takes.'},
+                    },
+                    'required': ['plugin_id', 'entry'],
+                },
+            },
+            'plugin_dev_mode': {
+                'description': (
+                    'Switch the development mode of one of your plugins. On: the task brain and the main '
+                    'conversation do not use it and it is not reloaded by itself. Turn it off when it is '
+                    'done and the user is to use it. A running one is reloaded by the switch: the user is '
+                    'asked as for plugin_run.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'plugin_id': {'type': 'string', 'description': _PLUGIN_OF_PROJECT},
+                        'on': {'type': 'boolean', 'description': 'true for on, false for off.'},
+                    },
+                    'required': ['plugin_id', 'on'],
                 },
             },
         },

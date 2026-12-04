@@ -699,7 +699,7 @@ async def test_the_settings_are_read_whole_and_written_one_preset_at_a_time(host
 
     view = await host.role_models()
     by = {item["preset"]: item for item in view["presets"]}
-    assert list(by) == ["boss", "worker", "scout", "inspector", "planner", "general"]
+    assert list(by) == ["boss", "worker", "scout", "inspector", "planner", "general", "messenger"]
     assert {name: (item["setting"], item["default"], item["can_inherit"]) for name, item in by.items()} == {
         "boss": (None, "agent", False),
         "worker": (None, "inherit", True),
@@ -707,6 +707,7 @@ async def test_the_settings_are_read_whole_and_written_one_preset_at_a_time(host
         "inspector": (None, "inherit", True),
         "planner": (None, "advanced", True),
         "general": (None, "agent", False),
+        "messenger": (None, "agent", False),
     }
     assert by["boss"]["in_effect"] == {
         "follows": None, "slot": AGENT_SLOT, "model": "agent-model", "agent": True, "free": False, "fallback": None,
@@ -2349,9 +2350,9 @@ async def test_the_other_presets_keep_their_defaults_beside_an_advanced_planner(
 
     assert {name: item["default"] for name, item in by.items()} == {
         "boss": "agent", "worker": "inherit", "scout": "inherit", "inspector": "inherit", "planner": "advanced",
-        "general": "agent",
+        "general": "agent", "messenger": "agent",
     }
-    for name in ("boss", "general"):
+    for name in ("boss", "general", "messenger"):
         assert (by[name]["in_effect"]["slot"], by[name]["in_effect"]["model"]) == (AGENT_SLOT, "agent-model")
     for name in ("worker", "scout", "inspector"):
         assert by[name]["in_effect"] == {"follows": "starter", "fallback": None}

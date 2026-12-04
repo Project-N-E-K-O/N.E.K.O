@@ -338,7 +338,7 @@ async def test_a_task_agent_another_one_started_only_finds_and_reads_other_sessi
     mine = _tools_told(parent)
     assert "subagent" in mine
     assert [line.split(":")[0] for line in mine["more_tools"]["description"].split("\n")[1:]] == [
-        "- sessions", "- agents", "- goal", "- staff", "- tasks",
+        "- sessions", "- agents", "- goal", "- staff", "- tasks", "- plugins",
     ]
     # The one it started: no task agents of its own to look after, no goal, no say in who works
     # on a project; and it writes to nobody, the one that started it included. It hands back once.
@@ -433,7 +433,10 @@ async def test_a_commission_taken_as_new_work_names_the_sessions_that_may_bear_o
     assert marker.startswith("========")
     first_title = (await host.ledger.get(first.commission_id)).title
     # One line, for the one session that is neither this one nor gone, between the two marker lines.
-    assert body.strip() == words.RELATED_SESSION_LINE.format(name=earlier.name, id=earlier.id, title=first_title)
+    expected_line = words.RELATED_SESSION_LINE.format(name=earlier.name, id=earlier.id, title=first_title)
+    if earlier.workdir:
+        expected_line += f", workdir: {earlier.workdir}"
+    assert body.strip() == expected_line
     assert closing == marker and own.id not in note
     # Not where it goes on in a session that did the work, or to a leader that knows the project.
     assert await said("continue", best) == ""
@@ -820,9 +823,15 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
         heads[f"child {name}"] = _head(child_disabled, under.body, top_level=False)
         team_disabled = child_disabled | ({"task_create", "task_update"} if name == "scout" else set())
         heads[f"team {name}"] = _head(team_disabled, under.body, top_level=False, task_board_path=shared_board)
+    # With the group plugins (one line of more_tools, 75 tokens, for a session no other started
+    # that may write): lead 10403, general 10530, worker 10623, inspector 8712 (83: without
+    # plugin_create, said in the line); scout and planner (they read only) and started by
+    # another (none of them has the group): as above.
+    # With the optional ``topic`` parameter on ``note_lesson`` (+44 tokens for roles offered
+    # ``note_lesson``): lead 10447, general 10574, worker 10667, child worker 9442, team worker 9463.
     most = {
-        "lead": 10355, "general": 10485, "worker": 10575, "scout": 7415, "planner": 7430, "inspector": 8655,
-        "child worker": 9425, "child scout": 7195, "team worker": 9445, "team scout": 7225,
+        "lead": 10475, "general": 10605, "worker": 10695, "scout": 7415, "planner": 7430, "inspector": 8738,
+        "child worker": 9470, "child scout": 7195, "team worker": 9490, "team scout": 7225,
     }
     assert {name: total for name, (total, _each) in heads.items() if total > most[name]} == {}
 
@@ -830,9 +839,10 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     # waited used to be for, that the result is brought and the turn ends).
     _total, each = heads["general"]
     assert each["subagent"] <= 715
-    # more_tools, with a line for each of the five groups. Measured: 319 (314 before cron, 293 with four groups);
-    # standalone child: 188 (181 before cron); team worker with shared tasks group: 209; read-only team scout: 219.
-    assert each["more_tools"] <= 324
+    # more_tools, with a line for each of the six groups. Measured: 394 (319 before the group
+    # plugins, 314 before cron, 293 with four groups); standalone child: 188 (181 before cron);
+    # team worker with shared tasks group: 209; read-only team scout: 219.
+    assert each["more_tools"] <= 400
     assert heads["child worker"][1]["more_tools"] <= 192
     assert heads["team worker"][1]["more_tools"] <= 214
     assert heads["team scout"][1]["more_tools"] <= 224
@@ -858,11 +868,12 @@ def test_a_group_is_read_whole_within_what_was_measured_and_the_hosts_notes_are_
         return count_tokens(group_text(name, group["guidance"], tools))
 
     # What comes into the conversation once, when a group is asked for. Measured: sessions
-    # 1398 (1098 before on-demand cron tool), agents 396, goal 438, staff 1350, tasks 738.
-    most = {"sessions": 1410, "agents": 402, "goal": 445, "staff": 1360, "tasks": 750}
+    # 1398 (1098 before on-demand cron tool), agents 396, goal 438, staff 1409 (1350 before
+    # `plugin` of its tool project), tasks 738, plugins 790.
+    most = {"sessions": 1410, "agents": 402, "goal": 445, "staff": 1420, "tasks": 750, "plugins": 800}
     assert {name: read(name) for name in ON_DEMAND_GROUPS if read(name) > most[name]} == {}
     # What the host says with a commission, each once. Measured: a report refused 76; the
-    # sessions that may bear on it 94 and at most two lines of 120 together; what a member
+    # sessions that may bear on it 94 and at most two lines of 280 together (with workdir); what a member
     # that changes no files is told 80; what opens a commission that was handed over 111.
     assert count_tokens(texts.AGENTS_STILL_AT_WORK.format(count=2, names="agent-1, agent-2")) <= 80
     assert count_tokens(words.RELATED_SESSIONS_NOTICE.format(nonce="0" * 16)) <= 98
@@ -874,7 +885,7 @@ def test_a_group_is_read_whole_within_what_was_measured_and_the_hosts_notes_are_
     # What is added to what an opener is told where the member it opened starts after its
     # turn (only then). Measured: 28.
     assert count_tokens(texts.STAFF_OPENED_AFTER_YOUR_TURN) <= 30
-    assert settings.RELATED_SESSIONS_SHOWN == 2 and settings.RELATED_SESSIONS_MAX_TOKENS <= 120
+    assert settings.RELATED_SESSIONS_SHOWN == 2 and settings.RELATED_SESSIONS_MAX_TOKENS <= 280
 
 
 async def test_where_the_runtime_asks_first_only_a_change_to_who_works_on_a_project_is_put_to_the_user(hosts, tmp_path, monkeypatch):

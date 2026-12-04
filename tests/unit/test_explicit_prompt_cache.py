@@ -1455,6 +1455,7 @@ async def test_evicting_active_live_frame_turn_transfers_history_replacement_cle
                 turn_source_count=1,
                 turn_image_user_flags=(False,),
                 input_transcript_callback=_pause_turn_a,
+                turn_context=SimpleNamespace(ephemeral=None, resident=None, memory_ids=("mem-evicted-a",)),
             )
         )
         paused_waiter = asyncio.create_task(paused.wait())
@@ -1502,6 +1503,7 @@ async def test_evicting_active_live_frame_turn_transfers_history_replacement_cle
         assert _CACHE_EPHEMERAL_HISTORY_REPLACE_KEY not in final_a.metadata
         assert _CACHE_EPHEMERAL_LIVE_FRAMES_KEY not in final_a.metadata
         assert client._active_user_message_refs == {}
+        assert "mem-evicted-a" in client.excluded_turn_context_memory_ids()
 
         assert await client.prompt_ephemeral("ephemeral check") is True
         wire_after = recorded_requests[-1]
@@ -1897,11 +1899,11 @@ async def test_theater_prompt_cache_marks_transient_message_and_actor_opts_in(mo
 
 
 # ---------------------------------------------------------------------------
-# 8. TokenTracker cache_creation_tokens observability & backward compatibility
+# 8. TokenTracker cache_write_tokens observability & backward compatibility
 # ---------------------------------------------------------------------------
 
 
-def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_path, monkeypatch) -> None:
+def test_token_tracker_records_merges_and_validates_cache_write_tokens(tmp_path, monkeypatch) -> None:
     """TokenTracker extracts, accumulates, and stays backward-compatible with legacy stats."""
     from utils import token_tracker as tt
     from utils.token_tracker import recording as recording_mod
@@ -1909,14 +1911,15 @@ def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_pa
     from utils.token_tracker.reporting import _is_valid_day_stats
 
     # Extraction checks nested OpenAI/DashScope details and Anthropic top-level fields.
-    assert tt._extract_cache_creation_tokens({
+    assert tt._extract_cache_write_tokens({
         "prompt_tokens_details": {"cached_tokens": 500, "cache_creation_input_tokens": 250}
     }) == 250
-    assert tt._extract_cache_creation_tokens({"cache_creation_input_tokens": 120}) == 120
-    assert tt._extract_cache_creation_tokens({"cache_creation_input_tokens": True}) == 0
-    assert tt._extract_cache_creation_tokens({}) == 0
+    assert tt._extract_cache_write_tokens({"cache_creation_input_tokens": 120}) == 120
+    assert tt._extract_cache_write_tokens({"cache_creation_input_tokens": True}) == 0
+    assert tt._extract_cache_write_tokens({"cache_creation_input_tokens": -5}) == 0
+    assert tt._extract_cache_write_tokens({}) == 0
 
-    # Hook dispatch forwards cache_creation_tokens only when > 0.
+    # Hook dispatch forwards cache_write_tokens only when > 0.
     rec_mock = MagicMock()
     with patch.object(tt.TokenTracker, "get_instance", return_value=SimpleNamespace(record=rec_mock)):
         tt._record_usage_from_response(
@@ -1942,7 +1945,7 @@ def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_pa
         cached_tokens=1000,
         call_type="conversation",
         success=True,
-        cache_creation_tokens=400,
+        cache_write_tokens=400,
     )
 
     # Pin date and monotonically increasing timestamps before any record() call so
@@ -1967,7 +1970,7 @@ def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_pa
         1550,
         1000,
         "conversation",
-        cache_creation_tokens=400,
+        cache_write_tokens=400,
     )
     tracker.record(
         "qwen3.8-flash",
@@ -1976,31 +1979,31 @@ def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_pa
         1550,
         1400,
         "conversation",
-        cache_creation_tokens=100,
+        cache_write_tokens=100,
     )
 
     today_key = "2026-11-29"
     today_stats = tracker.get_today_stats()["stats"]
     assert today_stats["cached_tokens"] == 2400
-    assert today_stats["cache_creation_tokens"] == 500
-    assert today_stats["by_model"]["qwen3.8-flash"]["cache_creation_tokens"] == 500
-    assert today_stats["by_call_type"]["conversation"]["cache_creation_tokens"] == 500
+    assert today_stats["cache_write_tokens"] == 500
+    assert today_stats["by_model"]["qwen3.8-flash"]["cache_write_tokens"] == 500
+    assert today_stats["by_call_type"]["conversation"]["cache_write_tokens"] == 500
 
     all_stats = tracker.get_stats(days=1)
-    assert all_stats["daily_stats"][today_key]["cache_creation_tokens"] == 500
-    assert [r["ccr"] for r in all_stats["recent_records"]] == [400, 100]
+    assert all_stats["daily_stats"][today_key]["cache_write_tokens"] == 500
+    assert [r["cwr"] for r in all_stats["recent_records"]] == [400, 100]
     assert _is_valid_day_stats(today_stats) is True
 
-    # Reload from disk into a fresh TokenTracker instance to verify persistence of ccr and daily sum.
+    # Reload from disk into a fresh TokenTracker instance to verify persistence of cwr and daily sum.
     monkeypatch.setattr(tracker, "_report_to_server", lambda *_a, **_kw: None)
     tracker.save()
     reloaded = tt.TokenTracker()
     atexit.unregister(reloaded._atexit_save)
     reloaded_stats = reloaded.get_stats(days=1)
-    assert reloaded_stats["daily_stats"][today_key]["cache_creation_tokens"] == 500
-    assert [r["ccr"] for r in reloaded_stats["recent_records"]] == [400, 100]
+    assert reloaded_stats["daily_stats"][today_key]["cache_write_tokens"] == 500
+    assert [r["cwr"] for r in reloaded_stats["recent_records"]] == [400, 100]
 
-    # Backward compatibility with legacy on-disk day/bucket dicts lacking cache_creation_tokens.
+    # Backward compatibility with legacy on-disk day/bucket dicts lacking cache_write_tokens.
     legacy_day = {
         "total_prompt_tokens": 100,
         "total_completion_tokens": 10,
@@ -2031,9 +2034,9 @@ def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_pa
         },
     }
     _merge_day_stats(legacy_day, today_stats)
-    assert legacy_day["cache_creation_tokens"] == 500
-    assert legacy_day["by_model"]["qwen3.8-flash"]["cache_creation_tokens"] == 500
+    assert legacy_day["cache_write_tokens"] == 500
+    assert legacy_day["by_model"]["qwen3.8-flash"]["cache_write_tokens"] == 500
     assert _is_valid_day_stats(legacy_day) is True
 
-    bad_day = dict(today_stats, cache_creation_tokens=True)
+    bad_day = dict(today_stats, cache_write_tokens=True)
     assert _is_valid_day_stats(bad_day) is False

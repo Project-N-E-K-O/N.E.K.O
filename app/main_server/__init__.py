@@ -34,6 +34,10 @@ _repo_root = os.path.dirname(
 if sys.path[0:1] != [_repo_root]:
     sys.path.insert(0, _repo_root)
 
+# Takes the tool registration credential out of the environment before this
+# process starts any child process.
+from utils import tool_registration_credential as _tool_registration_credential  # noqa: F401,E402
+
 # Wire DI bindings (config._runtime resolvers ← utils.language_utils /
 # utils.tokenize). Under launcher this is also done by app/__init__.py's
 # side effect when ``from app import main_server`` runs. The explicit call is
@@ -213,11 +217,13 @@ from main_routers.workshop_router import (
     sync_workshop_character_cards,
     warmup_ugc_cache,
 )  # noqa
+from main_routers.local_access import is_direct_loopback_request  # noqa
 
 # Resolve templates through _get_app_root.
 template_dir = _get_app_root()
 
 templates = Jinja2Templates(directory=template_dir)
+templates.env.globals["theme_packages_available"] = is_direct_loopback_request
 
 
 def initialize_steamworks(*, quiet: bool = False):
@@ -679,12 +685,14 @@ from main_routers.emote_template_router import MAX_MULTIPART_BODY_BYTES as EMOTE
 from main_routers.workshop_router.preview_cards import (  # noqa: E402
     WORKSHOP_PREVIEW_MAX_MULTIPART_BODY_BYTES,
 )
+from utils.screenshot_store import MAX_REQUEST_BODY_BYTES as SCREENSHOT_MAX_REQUEST_BODY_BYTES
 
 _non_multipart_body_limits = {
     "/api/public-knowledge/packs/import": PACK_BODY_MAX_BYTES,
     "/market/knowledge/packs/import": PACK_BODY_MAX_BYTES,
     "/api/memory/external_import/preview": EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
     "/api/memory/external_import/commit": EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
+    "/api/screenshot/save": SCREENSHOT_MAX_REQUEST_BODY_BYTES,
 }
 app.add_middleware(
     InboundBodySizeLimitMiddleware,
@@ -1205,6 +1213,15 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             _runtime_startup_init_completed = True
             _disable_main_storage_limited_mode()
 
+            # Shared success point for both the direct startup and the deferred
+            # storage barrier: only here is the final storage root known.
+            try:
+                from utils.screenshot_store import start_screenshot_janitor
+
+                start_screenshot_janitor(_config_manager)
+            except Exception as _e:
+                logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
+
             # Start heavyweight lazy-module background warmup after runtime init, preimporting the
             # SDKs the current config can reach (genai/mcp, router dependencies) before
             # first use. Avoid early on_startup placement, which competes for GIL with critical
@@ -1490,22 +1507,6 @@ async def on_shutdown():
             cancellation_budget=cancellation_budget,
         )
 
-        # Theme Studio starts lazily, so there may be nothing to stop. When it
-        # did start: stop the schedule thread and let a write in progress finish
-        # (bounded; every write is atomic, so a timeout leaves no partial file).
-        try:
-            from theme_studio import shutdown_service_async as _theme_studio_shutdown
-
-            shutdown_cancellation = await _run_shutdown_step(
-                lambda: _theme_studio_shutdown(3.0),
-                what="theme studio shutdown",
-                deadline_monotonic=time.monotonic() + 3.5,
-                pending_cancellation=shutdown_cancellation,
-                cancellation_budget=cancellation_budget,
-            )
-        except Exception as e:
-            logger.debug(f"theme studio shutdown failed: {e}")
-
         # Wait for preload tasks if still running.
         if _preload_task:
             preload_task = _preload_task
@@ -1763,6 +1764,20 @@ async def on_shutdown():
                 cancellation_budget=cancellation_budget,
             )
 
+        # Drain tracked self-settings turn-check tasks before closing HTTP/LLM pools.
+        try:
+            from .character_runtime import aclose_self_settings_turn_check_tasks
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_self_settings_turn_check_tasks,
+                what="self_settings_turn_check_tasks 清理",
+                deadline_monotonic=time.monotonic() + 2.5,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"self_settings_turn_check_tasks 清理失败: {e}", exc_info=True)
+
         # Close shared internal httpx pools after dependent release/upload.
         try:
             from utils.internal_http_client import aclose_internal_http_client
@@ -1790,6 +1805,21 @@ async def on_shutdown():
             )
         except Exception as e:
             logger.debug(f"external_http_client 清理失败: {e}", exc_info=True)
+
+        # ConfiguredTurnCheckLLM is exclusively owned by main_server, so close it even when
+        # merged-mode defers shared cross-server pool cleanup.
+        try:
+            from utils.turn_check import aclose_turn_check_llm
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_turn_check_llm,
+                what="turn_check_llm 清理",
+                deadline_monotonic=time.monotonic() + 2.0,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"turn_check_llm 清理失败: {e}", exc_info=True)
 
         # Close pooled LLM and decision httpx clients owned by this loop
         # unless a merged-mode host owns the shared loop and closes them after

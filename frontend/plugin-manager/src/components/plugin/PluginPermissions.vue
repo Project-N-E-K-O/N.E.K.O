@@ -960,7 +960,7 @@ const RowFacts = defineComponent({
 }
 .perm-summary__count {
   margin-left: 4px;
-  color: #c2410c;
+  color: var(--perm-summary-count);
 }
 .perm-summary__decide,
 .perm-summary__stop {

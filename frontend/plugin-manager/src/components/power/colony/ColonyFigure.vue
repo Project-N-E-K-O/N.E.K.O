@@ -61,6 +61,13 @@
         <circle cx="47.5" cy="48" r="6" fill="#e0f2fe" stroke="#0369a1" stroke-width="2" />
         <path d="M52 52.5 L57 57.5" stroke="#0369a1" stroke-width="2.6" stroke-linecap="round" />
       </g>
+      <!-- messenger: warm postal satchel strap and sealed envelope badge -->
+      <g v-else-if="kind === 'messenger'">
+        <path d="M16 49 L41 56" stroke="#c2410c" stroke-width="2.2" stroke-linecap="round" />
+        <rect x="39" y="45" width="16" height="11.5" rx="2.2" fill="#fff7ed" stroke="#c2410c" stroke-width="1.8" />
+        <path d="M40 46.5 L47 51.5 L54 46.5" stroke="#ea580c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        <circle cx="47" cy="51.2" r="1.4" fill="#ef4444" />
+      </g>
       <!-- shadow: crescent moon collar charm for shadow/copy sessions -->
       <g v-else-if="kind === 'shadow'">
         <path d="M34 51 A4.5 4.5 0 1 0 34 59 A3.4 3.4 0 1 1 34 51 Z" fill="#fde047" stroke="#ca8a04" stroke-width="1.2" />
@@ -78,7 +85,7 @@
 import { computed } from 'vue'
 import type { CatLook } from './activity'
 
-type KnownKind = 'boss' | 'general' | 'worker' | 'scout' | 'planner' | 'inspector' | 'shadow'
+type KnownKind = 'boss' | 'general' | 'worker' | 'scout' | 'planner' | 'inspector' | 'messenger' | 'shadow'
 
 interface Palette {
   coat: string
@@ -96,6 +103,7 @@ const PALETTES: Record<KnownKind, Palette> = {
   scout: { coat: '#d1fae5', ear: '#fda4af', muzzle: '#f0fdf4', stripe: '#0f766e', stroke: '#134e4a', eye: '#134e4a' },
   planner: { coat: '#e0e7ff', ear: '#f5b7c8', muzzle: '#f8fafc', stripe: '#4338ca', stroke: '#1e1b4b', eye: '#1e1b4b' },
   inspector: { coat: '#e2e8f0', ear: '#f4b6c2', muzzle: '#ffffff', stripe: '#475569', stroke: '#1e293b', eye: '#1e293b' },
+  messenger: { coat: '#fed7aa', ear: '#fda4af', muzzle: '#fff7ed', stripe: '#c2410c', stroke: '#6b3410', eye: '#5a2d0c' },
   shadow: { coat: '#2b3345', ear: '#64748b', muzzle: '#475569', stripe: '#0f172a', stroke: '#0f172a', eye: '#fde047' },
 }
 

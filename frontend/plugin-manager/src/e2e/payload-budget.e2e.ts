@@ -58,10 +58,10 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   const scriptBytes = scripts.reduce((total, body) => total + body.byteLength, 0)
   const stylesheetBytes = stylesheets.reduce((total, body) => total + body.byteLength, 0)
 
-  // Raised from 820_000 (~763 KB + 7.5% after per-language splits in #4048) to
-  // 885_000 (~820.4 KB measured, +7.9%): the zh-CN fallback and active en-US
-  // packs each grew ~30 KB with the knowledge, disk-storage (#4192), and
-  // privacy-overview (#4214) copy while non-i18n initial code stayed flat.
-  expect(scriptBytes).toBeLessThan(885_000)
+  // Raised from 885_000 (~820.4 KB measured in #4226 after #4192/#4214) to
+  // 905_000 (~891.9 KB measured, +1.5%): the zh-CN fallback and active en-US
+  // packs each grew ~7 KB with the self-settings copy (#4391) plus ~3 KB of
+  // ask metadata helpers, while SettingChangesTab and AskBox stay lazy-loaded.
+  expect(scriptBytes).toBeLessThan(905_000)
   expect(stylesheetBytes).toBeLessThan(120_000)
 })

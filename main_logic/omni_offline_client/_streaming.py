@@ -133,6 +133,46 @@ def _strip_route_bound_tool_call_extras(history) -> int:
 
 
 class _StreamingMixin:
+    async def _emit_text_delta(
+        self,
+        text: str,
+        is_first: bool,
+        *,
+        ui_enabled: bool = True,
+        tts_enabled: bool = True,
+        tts_cutover: bool = False,
+    ) -> None:
+        """Invoke ``on_text_delta`` with optional UI/TTS split and cutover flags.
+
+        Normal chunks omit keyword flags to preserve compatibility with
+        two-argument callback stubs; ``tts_cutover=True`` degrades cleanly when
+        a test double only accepts ``ui_enabled`` / ``tts_enabled``.
+        """
+        if not self.on_text_delta:
+            return
+        if ui_enabled and tts_enabled and not tts_cutover:
+            await self.on_text_delta(text, is_first)
+            return
+        if tts_cutover:
+            try:
+                await self.on_text_delta(
+                    text,
+                    is_first,
+                    ui_enabled=ui_enabled,
+                    tts_enabled=tts_enabled,
+                    tts_cutover=True,
+                )
+                return
+            except TypeError as exc:
+                if "tts_cutover" not in str(exc):
+                    raise
+        await self.on_text_delta(
+            text,
+            is_first,
+            ui_enabled=ui_enabled,
+            tts_enabled=tts_enabled,
+        )
+
     def update_max_response_length(self, max_length: int) -> None:
         """Update the response token cap (the user may change settings mid-conversation).
         Same unit as ``self.max_response_length``: tiktoken token count.
@@ -564,8 +604,9 @@ class _StreamingMixin:
             else:
                 self._conversation_history = []
 
-            # Clear repetition-detection cache.
+            # Clear repetition-detection cache and session memory exclusions.
             self._recent_responses.clear()
+            self._clear_turn_context_memory_state()
 
             # Trigger callback.
             if self.on_repetition_detected:
@@ -1515,6 +1556,8 @@ class _StreamingMixin:
             # This turn's resident blocks initially belong only to it, surviving for later turns after provider response;
             # bind before try so finally can access them.
             _resident_entry = None
+            _turn_context_memory_ids = tuple(getattr(turn_context, "memory_ids", ()) or ())
+            _memory_turn_delivered = False
             _ephemeral_context = getattr(turn_context, "ephemeral", None)
             if _ephemeral_context is not None:
                 # Internal marker (not sent to provider): request views must not treat this as the user's turn.
@@ -2251,6 +2294,8 @@ class _StreamingMixin:
                                 user_message_ref[0], AIMessage(content=assistant_message),
                                 response_generation, turn_history=turn_history,
                             )
+                            if assistant_message_total.strip():
+                                _memory_turn_delivered = True
                             break
 
                         # After stream ends, flush thinking-stripper residue first. Only thinking_on turns
@@ -2284,6 +2329,8 @@ class _StreamingMixin:
                                 user_message_ref[0], AIMessage(content=assistant_message),
                                 response_generation, turn_history=turn_history,
                             )
+                            if assistant_message_total.strip():
+                                _memory_turn_delivered = True
                             break
 
                         if guard_triggered:
@@ -2331,6 +2378,7 @@ class _StreamingMixin:
                                 )
                                 observation_committed = bool(_live_at_commit)
                                 observation_failed = False
+                                _memory_turn_delivered = True
                                 if _live_at_commit:
                                     await self._check_repetition(recovery_text)
                                 assistant_message = history_recovery_text
@@ -2418,6 +2466,7 @@ class _StreamingMixin:
                                 # _conversation_history list). Maintain only the internal
                                 # repetition-detection list here.
                                 await self._check_repetition(recovery_text)
+                                _memory_turn_delivered = True
                                 assistant_message = recovery_text
                                 guard_exhausted = True
                                 break
@@ -2486,6 +2535,7 @@ class _StreamingMixin:
                             )
                             observation_committed = bool(_live_at_commit)
                             observation_failed = False
+                            _memory_turn_delivered = True
                             if _live_at_commit and summary_prefix_for_history:
                                 await self._check_repetition(summary_prefix_for_history)
                             assistant_message = ""
@@ -2522,6 +2572,8 @@ class _StreamingMixin:
                                         user_message_ref[0], AIMessage(content=assistant_message),
                                         response_generation, turn_history=turn_history,
                                     )
+                                    if assistant_message_total.strip():
+                                        _memory_turn_delivered = True
                                     break
                                 if summary_text:
                                     logger.info(
@@ -2530,9 +2582,10 @@ class _StreamingMixin:
                                         len(summary_tail_buffer), len(summary_text),
                                     )
                                     if self.on_text_delta:
-                                        await self.on_text_delta(
+                                        await self._emit_text_delta(
                                             summary_text, False,
                                             ui_enabled=False, tts_enabled=True,
+                                            tts_cutover=True,
                                         )
                                     # history = prefix + summary, matching TTS output.
                                     # Only once the send has returned: a cut while
@@ -2568,6 +2621,8 @@ class _StreamingMixin:
                         )
                         observation_committed = bool(_live_at_commit)
                         observation_failed = False
+                        if assistant_message_total.strip():
+                            _memory_turn_delivered = True
                         # Repetition detection checks all turn text (including pre-tool), matching
                         # the human user's perception of what the AI said this turn.
                         if assistant_message_total and _live_at_commit:
@@ -2804,6 +2859,8 @@ class _StreamingMixin:
                     response_generation, _turn_tool_rounds,
                     turn_history=turn_history,
                 )
+                if assistant_message_total.strip():
+                    _memory_turn_delivered = True
             task_cancelled = True
             raise
         finally:
@@ -2818,6 +2875,15 @@ class _StreamingMixin:
             if _resident_entry is not None and not _resident_entry.delivered:
                 self._settle_resident_context(
                     _resident_entry, delivered=bool(_turn_tool_rounds),
+                )
+            # Settle passive memory cooldowns only when this turn actually
+            # delivered a reply into the same conversation history: empty-chunk
+            # failures (LLM_NO_RESPONSE), mid-stream errors (TEXT_GEN_ERROR),
+            # discarded guard failures, and repetition-reset wipes must not
+            # advance the cooldown clock or lock out ephemeral memories.
+            if _memory_turn_delivered and self._conversation_history is turn_history:
+                self._settle_memory_turn_context(
+                    user_message_ref[0], _turn_context_memory_ids, delivered=True,
                 )
 
             _active_user_message_refs.pop(id(user_message_ref), None)

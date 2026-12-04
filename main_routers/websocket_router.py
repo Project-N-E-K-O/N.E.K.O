@@ -770,8 +770,44 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     
     # Set session_manager websocket immediately for proactive chat.
     # Even if cleanup() runs after this, start_session sets websocket again.
-    mgr = session_manager[lanlan_name]
-    mgr.websocket = websocket
+    # Serialize against character_runtime reload swaps (which hold rs.websocket_lock
+    # while replacing rs.session_manager) so a reconnecting socket cannot bind to an
+    # expiring manager and be discarded when the replacement manager is installed.
+    mgr = None
+    while True:
+        candidate = session_manager.get(lanlan_name)
+        if candidate is None:
+            async with _lock:
+                if session_id.get(lanlan_name) == this_session_id:
+                    session_id.pop(lanlan_name, None)
+            await websocket.close()
+            return
+        ws_lock = getattr(candidate, "websocket_lock", None)
+        if ws_lock is None:
+            if session_id.get(lanlan_name) == this_session_id:
+                if getattr(candidate, "_reload_pending", False):
+                    candidate._reload_pending = False
+                candidate.websocket = websocket
+            mgr = candidate
+            break
+        async with ws_lock:
+            current = session_manager.get(lanlan_name)
+            if current is None:
+                async with _lock:
+                    if session_id.get(lanlan_name) == this_session_id:
+                        session_id.pop(lanlan_name, None)
+                await websocket.close()
+                return
+            current_lock = getattr(current, "websocket_lock", None)
+            if current_lock is not None and current_lock is not ws_lock:
+                # Character slot was replaced with a fresh lock; release old lock and retry.
+                continue
+            if session_id.get(lanlan_name) == this_session_id:
+                if getattr(current, "_reload_pending", False):
+                    current._reload_pending = False
+                current.websocket = websocket
+            mgr = current
+            break
     logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
     await _show_waiting_enable_card(websocket, lanlan_name)
 
@@ -1195,8 +1231,19 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
 
             if action == "start_session":
-                session_manager[lanlan_name].active_session_is_idle = False
-                session_manager[lanlan_name].set_goodbye_silent(False, "start_session")
+                current_mgr = session_manager[lanlan_name]
+                if getattr(current_mgr, "_reload_pending", False):
+                    # A reload_page notice was sent and the manager is waiting for the
+                    # reloaded page to reconnect (which clears _reload_pending under
+                    # websocket_lock before entering this receive loop). Drop start_session
+                    # from the dying socket so it cannot rebind mgr.websocket before unload.
+                    logger.info(
+                        "[%s] start_session dropped: reload_page pending on dying connection",
+                        lanlan_name,
+                    )
+                    continue
+                current_mgr.active_session_is_idle = False
+                current_mgr.set_goodbye_silent(False, "start_session")
                 raw_handshake_override = message.get("independent_asr_enabled")
                 request_handshake_override = (
                     raw_handshake_override
@@ -1274,6 +1321,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # decided; this socket must not start one. Its next
                         # message hits the ownership check above and closes.
                         logger.info("[%s] start_session dropped: connection superseded during route claim", lanlan_name)
+                        continue
+                    if (
+                        lanlan_name not in session_manager
+                        or getattr(session_manager[lanlan_name], "_reload_pending", False)
+                    ):
+                        logger.info("[%s] start_session dropped: reload_page pending after route claim", lanlan_name)
                         continue
                     if claim is RouteClaim.UNSETTLED:
                         # The owner kept changing while deciding: give up and
@@ -1378,6 +1431,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                                     )
                                 )
                                 continue
+                        if (
+                            lanlan_name not in session_manager
+                            or session_id.get(lanlan_name) != this_session_id
+                            or getattr(session_manager[lanlan_name], "_reload_pending", False)
+                        ):
+                            logger.info("[%s] start_session dropped: reload_page pending after voice authorization", lanlan_name)
+                            continue
                     # Explicit user start_session (refresh/retry) clears circuit breakers.
                     # Internal recovery bypasses this; breakers clear only on this path.
                     # Avoid clearing while a prior start_session still runs: resetting then makes
