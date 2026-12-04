@@ -41,14 +41,23 @@ describe('liquid glass channel contract', () => {
 describe('glassThemeActive', () => {
   afterEach(() => {
     document.documentElement.style.removeProperty('--nts-glass-lens');
+    document.documentElement.style.removeProperty('--nts-theme-effects');
   });
 
   it('is false without a glass theme package (the stock look is untouched)', () => {
+    document.documentElement.style.setProperty('--nts-theme-effects', '1');
     expect(glassThemeActive()).toBe(false);
   });
 
-  it('is true while a glass theme package emits --nts-glass-lens on :root', () => {
+  it('is false while the effects toggle is off, even with a glass theme', () => {
     document.documentElement.style.setProperty('--nts-glass-lens', '0.5');
+    document.documentElement.style.setProperty('--nts-theme-effects', '0');
+    expect(glassThemeActive()).toBe(false);
+  });
+
+  it('is true with a glass theme and the effects toggle on', () => {
+    document.documentElement.style.setProperty('--nts-glass-lens', '0.5');
+    document.documentElement.style.setProperty('--nts-theme-effects', '1');
     expect(glassThemeActive()).toBe(true);
   });
 });
@@ -89,8 +98,14 @@ describe('useLiquidGlass mount gating', () => {
   }
 
   const setGlassTheme = (on: boolean) => {
-    if (on) document.documentElement.style.setProperty('--nts-glass-lens', '0.5');
-    else document.documentElement.style.removeProperty('--nts-glass-lens');
+    // Emulates the theme package stylesheet: lens knob + backend effects marker.
+    if (on) {
+      document.documentElement.style.setProperty('--nts-glass-lens', '0.5');
+      document.documentElement.style.setProperty('--nts-theme-effects', '1');
+    } else {
+      document.documentElement.style.removeProperty('--nts-glass-lens');
+      document.documentElement.style.removeProperty('--nts-theme-effects');
+    }
   };
 
   it('never mounts without a glass theme — the stock look stays CSS', () => {
@@ -160,6 +175,33 @@ describe('useLiquidGlass mount gating', () => {
     document.documentElement.setAttribute('data-theme', 'light');
     await tick();
     expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull(); // torn down again
+    unmount();
+  });
+
+  it('turning the effects toggle off unmounts the WebGL tier (link reload path)', async () => {
+    // Simulate the theme stylesheet <link>: the settings page flips
+    // effects_enabled → the backend re-renders active.css with
+    // --nts-theme-effects: 0 → the link reloads → its 'load' event makes the
+    // hook re-evaluate the gate.
+    const sheet = document.createElement('link');
+    sheet.id = 'neko-theme-package';
+    document.head.append(sheet);
+    cleanups.push(() => sheet.remove());
+    const reloadSheet = () => sheet.dispatchEvent(new Event('load'));
+    const { stage } = setup();
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    setGlassTheme(true);
+    reloadSheet();
+    await act(async () => {});
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    document.documentElement.style.setProperty('--nts-theme-effects', '0');
+    reloadSheet();
+    await act(async () => {});
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    document.documentElement.style.setProperty('--nts-theme-effects', '1');
+    reloadSheet();
+    await act(async () => {});
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
     unmount();
   });
 });

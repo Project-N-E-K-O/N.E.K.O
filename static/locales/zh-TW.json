@@ -4,6 +4,8 @@
         "active": "使用中",
         "chooseFile": "選擇檔案",
         "effectsHint": "主題支援時，啟用額外的模糊和動態效果。",
+        "liquidGlass": "液態玻璃（WebGL 實折射）",
+        "liquidGlassHint": "在完整聊天視窗以 WebGL2 即時折射渲染玻璃；需要 WebGL2 支援。",
         "effects": "啟用額外的玻璃與動態效果",
         "title": "主題包",
         "current": "已安裝的主題",

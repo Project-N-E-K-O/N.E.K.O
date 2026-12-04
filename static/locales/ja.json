@@ -4,6 +4,8 @@
         "active": "使用中",
         "chooseFile": "ファイルを選択",
         "effectsHint": "対応テーマでガラスのぼかしとアニメーションを追加します。",
+        "liquidGlass": "リキッドグラス（WebGL屈折）",
+        "liquidGlassHint": "WebGL2 が利用可能な場合、フルチャットウィンドウで本物の屈折を描画します。",
         "effects": "追加のガラス効果とアニメーションを有効にする",
         "title": "テーマパック",
         "current": "インストール済みのテーマ",

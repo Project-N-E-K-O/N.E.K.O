@@ -4,6 +4,8 @@
         "active": "사용 중",
         "chooseFile": "파일 선택",
         "effectsHint": "테마에서 지원하는 경우 유리 흐림과 움직임 효과를 추가합니다.",
+        "liquidGlass": "액체 유리(WebGL 굴절)",
+        "liquidGlassHint": "WebGL2를 사용할 수 있으면 전체 채팅 창에서 실제 굴절을 렌더링합니다.",
         "effects": "추가 유리 및 애니메이션 효과 사용",
         "title": "테마 팩",
         "current": "설치된 테마",

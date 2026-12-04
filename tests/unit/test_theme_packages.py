@@ -47,7 +47,23 @@ def test_package_is_data_only_and_falls_back_per_mode():
     assert "--nts-new-key" not in theme.stylesheet()
     assert "--chat-theme-workshop-compact-input-text" not in theme.stylesheet()
     assert theme.dark == {"--nts-ai-bubble-text": "#fff"}
-    assert theme.stylesheet().endswith(':root[data-theme="dark"]{--nts-ai-bubble-text:#fff}')
+    assert theme.stylesheet().endswith(
+        ':root[data-theme="dark"]{--nts-ai-bubble-text:#fff;--nts-theme-effects:0}'
+    )
+
+
+def test_stylesheet_emits_theme_effects_marker_per_toggle_state():
+    theme = parse_package(pack(light={"--nts-accent": "#123abc"}, dark={}))
+    light_on, dark_on = theme.stylesheet(True).splitlines()
+    assert light_on.endswith("--nts-theme-effects:1}")
+    assert dark_on.endswith("--nts-theme-effects:1}")
+    light_off, dark_off = theme.stylesheet(False).splitlines()
+    assert light_off.endswith("--nts-theme-effects:0}")
+    assert dark_off.endswith("--nts-theme-effects:0}")
+    # The marker rides the always-emitted rules: no active package means no
+    # stylesheet at all, so the frontend gate fails closed on its own.
+    assert theme.light is not None and "--nts-theme-effects" in "".join(theme.stylesheet().splitlines())
+
 
 
 def test_resource_pack_overrides_only_named_fields_and_modes():

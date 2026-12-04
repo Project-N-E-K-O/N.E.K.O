@@ -4,6 +4,8 @@
         "active": "In use",
         "chooseFile": "Choose file",
         "effectsHint": "Adds glass blur and motion when the theme supports them.",
+        "liquidGlass": "Liquid glass (WebGL refraction)",
+        "liquidGlassHint": "Renders real refraction in the full chat window when WebGL2 is available.",
         "effects": "Enable additional glass and animation effects",
         "title": "Theme packages",
         "current": "Installed themes",

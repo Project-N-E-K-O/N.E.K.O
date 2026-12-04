@@ -29,14 +29,22 @@ export function readLiquidGlassEnabled(): boolean {
 }
 
 /**
- * True while a glass theme package is active. Theme packages emit their
- * glass knobs on :root (theme_packages.py maps glass.lens to
- * --nts-glass-lens); no default stylesheet defines that variable, so a
- * non-empty resolved value means "a glass theme opted in".
+ * True while a glass theme package is active AND its extra glass effects are
+ * switched on. Theme packages emit their glass knobs on :root
+ * (theme_packages.py maps glass.lens to --nts-glass-lens) together with the
+ * backend-generated --nts-theme-effects marker, which mirrors the
+ * "additional glass and animation effects" toggle. No default stylesheet
+ * defines either variable, so the gate needs both: a non-empty lens value
+ * means "a glass theme opted in", a resolved --nts-theme-effects of 1 means
+ * "the user asked for the advanced layer" (effects off keeps the WebGL tier
+ * and the CSS advanced layer off together).
  */
 export function glassThemeActive(root: Element = document.documentElement): boolean {
   try {
-    return getComputedStyle(root).getPropertyValue('--nts-glass-lens').trim() !== '';
+    const styles = getComputedStyle(root);
+    const effects = styles.getPropertyValue('--nts-theme-effects').trim();
+    if (effects !== '1') return false;
+    return styles.getPropertyValue('--nts-glass-lens').trim() !== '';
   } catch {
     return false;
   }

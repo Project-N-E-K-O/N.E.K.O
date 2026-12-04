@@ -4,6 +4,8 @@
         "active": "En uso",
         "chooseFile": "Elegir archivo",
         "effectsHint": "Añade desenfoque de cristal y animación si el tema los admite.",
+        "liquidGlass": "Cristal líquido (refracción WebGL)",
+        "liquidGlassHint": "Renderiza refracción real en la ventana de chat completa cuando WebGL2 está disponible.",
         "effects": "Activar efectos adicionales de cristal y animación",
         "title": "Paquetes de temas",
         "current": "Temas instalados",

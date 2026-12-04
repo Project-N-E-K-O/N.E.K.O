@@ -21,6 +21,31 @@
     const t = key => window.t?.('themePackages.' + key) ?? key;
     const channelName = 'neko:theme-package';
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(channelName) : null;
+    // Liquid Glass (WebGL) switch: independent of Apply — takes effect in the
+    // open chat windows immediately via the 'neko:liquid-glass' channel.
+    const liquidGlassInput = byId('liquid-glass');
+    const liquidGlassStorageKey = 'neko.liquidGlass.webgl';
+    const liquidGlassChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('neko:liquid-glass') : null;
+    if (liquidGlassInput) {
+        // A sandboxed/cookie-blocked host can make localStorage throw on read;
+        // default to "on" instead of breaking the whole settings page.
+        let storedLiquidGlass = '1';
+        try {
+            storedLiquidGlass = localStorage.getItem(liquidGlassStorageKey) ?? '1';
+        } catch {
+            // localStorage unavailable; keep the default.
+        }
+        liquidGlassInput.checked = storedLiquidGlass !== '0';
+        liquidGlassInput.addEventListener('change', () => {
+            const enabled = liquidGlassInput.checked;
+            try {
+                localStorage.setItem(liquidGlassStorageKey, enabled ? '1' : '0');
+            } catch {
+                // localStorage unavailable in restricted hosts; the channel still notifies.
+            }
+            if (liquidGlassChannel) liquidGlassChannel.postMessage(enabled ? 'on' : 'off');
+        });
+    }
     let candidate = null;
     let busy = false;
     let ready = false;
