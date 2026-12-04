@@ -28,15 +28,19 @@ window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosit
     const niriVirtualViewport = typeof getLive2DNiriPetVirtualViewportSize === 'function'
         ? getLive2DNiriPetVirtualViewportSize()
         : null;
+    // The return-ball window is a tiny physical window while the renderer
+    // stays full-screen; do not shrink the viewport to the ball size.
+    const windowIsReturnBall = typeof isLive2DReturnBallViewportSize === 'function'
+        && isLive2DReturnBallViewportSize(window.innerWidth, window.innerHeight);
     const viewportW = Math.max(1, niriVirtualViewport
         ? niriVirtualViewport.width
         : (Number.isFinite(rendererW) && rendererW > 0
-            ? Math.min(rendererW, Number(window.innerWidth) || rendererW)
+            ? (windowIsReturnBall ? rendererW : Math.min(rendererW, Number(window.innerWidth) || rendererW))
             : Number(window.innerWidth) || Number(window.screen.width) || 1));
     const viewportH = Math.max(1, niriVirtualViewport
         ? niriVirtualViewport.height
         : (Number.isFinite(rendererH) && rendererH > 0
-            ? Math.min(rendererH, Number(window.innerHeight) || rendererH)
+            ? (windowIsReturnBall ? rendererH : Math.min(rendererH, Number(window.innerHeight) || rendererH))
             : Number(window.innerHeight) || Number(window.screen.height) || 1));
     const anchorX = 0.65;
     const anchorY = 0.75;

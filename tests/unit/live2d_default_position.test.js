@@ -31,6 +31,7 @@ function loadDefaultPosition() {
     const context = vm.createContext({
         window,
         getLive2DNiriPetVirtualViewportSize: () => null,
+        isLive2DReturnBallViewportSize: () => false,
     });
     vm.runInContext(helperSource, context);
     return { window, context };
@@ -76,6 +77,23 @@ test('a missing renderer falls back to the window size', () => {
 
     assert.equal(result.x, 1130);
     assert.equal(result.y, 725);
+});
+
+test('a return-ball window keeps the full renderer viewport', () => {
+    const { window, context } = loadDefaultPosition();
+    context.isLive2DReturnBallViewportSize = (w, h) => w <= 200 && h <= 200;
+    window.innerWidth = 120;
+    window.innerHeight = 120;
+
+    const result = position(
+        window,
+        context,
+        { width: 600, height: 900 },
+        { screen: { width: 1920, height: 1080 } }
+    );
+
+    assert.equal(result.x, 1710);
+    assert.equal(result.y, 855);
 });
 
 test('a fixed-size canvas keeps the model inside its own renderer', () => {

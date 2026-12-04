@@ -30,7 +30,7 @@ def test_desktop_default_and_reset_positions_clamp_model_to_viewport():
     assert "Math.max(anchorY * modelH, viewportH - (1 - anchorY) * modelH)" in core_source
 
     helper_start = core_source.index("window.nekoDesktopLive2dDefaultPosition = function")
-    helper_end = core_source.index("};", helper_start)
+    helper_end = core_source.index("\n};", helper_start)
     helper = core_source[helper_start:helper_end]
     assert "getLive2DNiriPetVirtualViewportSize()" in helper
 

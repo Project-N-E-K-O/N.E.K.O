@@ -3695,8 +3695,6 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
             const posY = Number(preferences.position.y);
 
             // 当前渲染器尺寸
-            const rendererWidth = this.pixi_app.renderer.screen.width;
-            const rendererHeight = this.pixi_app.renderer.screen.height;
 
             // 使用渲染器逻辑尺寸做归一化（renderer 不再自动 resize，尺寸等价于稳定的屏幕分辨率）
             const currentScreenW = this.pixi_app.renderer.screen.width;
