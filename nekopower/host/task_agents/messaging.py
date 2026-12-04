@@ -34,7 +34,7 @@ from nekopower.host.ledger import (
     SessionRow,
     WakeRequest,
 )
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
 from nekopower.host.runtimes import RUNTIME_DSH
 from .types import (
@@ -1890,6 +1890,19 @@ class MessagingMixin:
 
         own = self._session_of.get(commission_id)
         places = [item for item in await self._ledger.session_places() if item[0] != own]
+        caller_workdir: Path | None = None
+        if writes:
+            caller_comm = await self._ledger.get(commission_id)
+            if caller_comm is not None and caller_comm.workdir:
+                caller_workdir = Path(caller_comm.workdir)
+            else:
+                sess_key = own or (
+                    caller_comm.session_id if caller_comm is not None and caller_comm.session_id else commission_id
+                )
+                caller_sess = await self._ledger.get_session(sess_key)
+                if caller_sess is not None and caller_sess.workdir:
+                    caller_workdir = Path(caller_sess.workdir)
+        ad_hoc_root = self._paths.ad_hoc_tasks_root() if getattr(self, "_paths", None) is not None else None
         if not writes:
             # What another task agent changed in its git worktree is read as
             # what it left in any working directory. (Writes there are ruled
@@ -1897,10 +1910,11 @@ class MessagingMixin:
             places.extend(await self._tree_places(but=own))
         if not places:
             return None
-        kept_files = (TRANSCRIPT_NAME, SYSTEM_FILE, DSH_SESSION_NAME)
+        kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
 
-        def look() -> tuple[bool, bool, bool, bool, bool]:
+        def look() -> tuple[bool, bool, bool, bool, bool, bool]:
             # Whether the path is in another session's own directory,
+            # whether it is in another session's host-allocated ad-hoc task directory,
             # whether it is in another session's working directory,
             # whether it is one of the files a session keeps of itself,
             # whether it is a directory with such files somewhere in it,
@@ -1908,6 +1922,21 @@ class MessagingMixin:
             # file somewhere in it.
             target = Path(path)
             in_own = any(session_dir and is_inside(target, Path(session_dir)) for _id, _workdir, session_dir in places)
+            in_own_work = False
+            if writes and ad_hoc_root is not None:
+                ad_hoc_root_real = os.path.normcase(os.path.realpath(ad_hoc_root))
+                for _id, workdir, _session_dir in places:
+                    if not workdir:
+                        continue
+                    work_path = Path(workdir)
+                    if (
+                        is_inside(work_path, ad_hoc_root)
+                        and os.path.normcase(os.path.realpath(work_path)) != ad_hoc_root_real
+                        and is_inside(target, work_path)
+                        and (caller_workdir is None or not is_inside(caller_workdir, work_path))
+                    ):
+                        in_own_work = True
+                        break
             in_work = any(workdir and is_inside(target, Path(workdir)) for _id, workdir, _session_dir in places)
             record = False
             # A file with a second name (a hard link) may be a record under
@@ -1977,11 +2006,11 @@ class MessagingMixin:
                         name = os.path.normcase(os.path.basename(real))
                         apart.setdefault(name, set()).add((kept.st_dev, kept.st_ino))
                     aliased = _task_agents_facade._lies_in(target, twice, apart, SESSION_RECORD_ALIAS_SCAN_ENTRIES)
-            return in_own, in_work, record, holds, aliased
+            return in_own, in_own_work, in_work, record, holds, aliased
 
-        in_own, in_work, record, holds, aliased = await asyncio.to_thread(look)
+        in_own, in_own_work, in_work, record, holds, aliased = await asyncio.to_thread(look)
         if writes:
-            if in_own:
+            if in_own or in_own_work:
                 return {"allow": False, "reason": SESSION_WRITE_REFUSED}
             return {"allow": False, "reason": SESSION_RECORD_WRITE_REFUSED} if record else None
         if inside or (not in_own and not in_work):

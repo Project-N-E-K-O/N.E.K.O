@@ -1,5 +1,7 @@
 # TTS Pipeline
 
+> **Status: current contract.** Describes the external TTS runtime as implemented on `main`; checked against the code on 2026-12-03, including TTS preconnect and HTTP connection reuse (#3985, #3989, #4002).
+
 N.E.K.O. has two speech-output paths: provider-native audio from an `OmniRealtimeClient`, and the project's external TTS runtime. The queue-and-worker pipeline described here is the second path; it is not used for every voice session.
 
 ## Path selection
@@ -75,8 +77,23 @@ Control items have distinct meanings:
 | `(None, None)` | Finish and flush the current utterance; keep the worker alive |
 | `("__interrupt__", None)` | Stop the current synthesis and mute late provider callbacks |
 | `("__shutdown__", None)` | Exit the worker thread |
+| `("__preconnect__", None)` | Open the next speech's socket now; sent only to workers that support it (see below) |
 
 The done marker is deferred until both worker readiness and pending-text flush are satisfied. A speech-ID check prevents an old turn's delayed done marker from terminating a newer turn.
+
+## Preconnect and connection reuse
+
+Text sessions open the TTS connection while the model is still thinking, instead of after the first text arrives (#3985, #3989):
+
+1. `OmniOfflineClient` calls its synchronous `on_response_start` callback in `stream_text` and `prompt_ephemeral` just before the model request is sent. A declined proactive reply does not fire it, and callback errors are ignored.
+2. Core binds the callback to `request_tts_preconnect()` in `main_logic/core/tts_runtime.py`. It queues `TTS_PRECONNECT_SENTINEL` (`"__preconnect__"`) only when the worker supports it, `use_tts` is on, the TTS quota is not blocked, and the worker thread is ready and alive.
+3. A worker declares support with `supports_preconnect = True` on its callable; core reads it through `worker_supports_preconnect()`, which also unwraps `functools.partial`. Workers that declare it: free, Step, Qwen, Grok, and ElevenLabs. An unaware worker would read the sentinel as a speech ID, so core never broadcasts it.
+
+The shared `SpareSocket` in `main_logic/tts_client/_preconnect.py` opens a spare socket that is not bound to any speech; the next new speech adopts it. An unadopted spare is closed after 15 seconds, at most one connection is open at a time, and a failed or server-closed spare falls back silently to the normal connect path. For Qwen, Grok, and ElevenLabs, a finished previous round's socket is closed in the background before the spare opens. Qwen and ElevenLabs pre-open only the transport (TCP, TLS, WebSocket upgrade); Qwen's `session.update` still waits for the first text. CosyVoice has no preconnect because its SDK manages the connection.
+
+Qwen sockets use a 0.3-second `close_timeout` (`_QWEN_CLOSE_TIMEOUT_SECONDS`, #4002), because DashScope answers a close frame only after about 2 seconds. Speech-path closes run in the background; the next connect still waits for them to finish.
+
+HTTP sentence workers (Gemini, MiniMax, CogTTS/GLM, Doubao, MiMo, and the Qwen token-plan worker) build their clients with `make_tts_http_client()` in `main_logic/tts_client/_http_pool.py`; the OpenAI-compatible worker passes its own httpx client with the same keep-alive and retry. Idle pooled connections are kept for 55 seconds (`DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS`) instead of httpx's default 5, and a replayable request is resent once when a reused connection turns out to be dead before any response headers arrive (#3989).
 
 ## Interruption
 
@@ -128,6 +145,7 @@ The clone endpoint is not DashScope-only. It has explicit, symmetric branches fo
 | Path selection, queues, interruption, delivery | `main_logic/core/tts_runtime.py` |
 | Provider dispatch and registration | `main_logic/tts_client/__init__.py` |
 | Provider workers | `main_logic/tts_client/workers/` |
+| Preconnect spare socket, HTTP keep-alive pool | `main_logic/tts_client/_preconnect.py`, `main_logic/tts_client/_http_pool.py` |
 | Dispatch metadata | `utils/tts/provider_registry.py` |
 | Native voice routing | `utils/tts/native_voice_registry.py` |
 | Voice source storage | `utils/voice_config.py` |

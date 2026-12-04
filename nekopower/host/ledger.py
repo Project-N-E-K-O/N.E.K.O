@@ -135,24 +135,28 @@ LIVE_SESSION_STATUSES: frozenset[str] = frozenset({"idle", "running", "waiting",
 # commission that belongs to no project, and of what follows it up.
 # "child": of a task agent that another task agent started. "fork": made
 # from another session by copying what was said in it (``forked_from``).
-SESSION_KINDS: tuple[str, ...] = ("project", "line", "single", "child", "fork")
+# "dialogue": a 1-per-session messenger task agent bound to a conversation
+# channel (main dialogue, future messaging channels) via ``channel_bindings``.
+SESSION_KIND_DIALOGUE = "dialogue"
+SESSION_KINDS: tuple[str, ...] = ("project", "line", "single", "child", "fork", SESSION_KIND_DIALOGUE)
 # The kinds of session whose preset can be changed after they are made
 # (``Ledger.change_preset``): the ones that last and do work of their own.
 # Not a project's leader (whether a session leads or works is not a matter
 # of its preset), not a task agent another one started (it is over with its
 # part, and what it may do was settled with whoever started it), not a copy
-# (it is opened as the session it was copied from).
+# (it is opened as the session it was copied from), and not a dialogue session.
 PRESET_CHANGED_KINDS: frozenset[str] = frozenset({"line", "single"})
 # Who changes a preset: the user, a task agent (its own, or as a project's
 # leader), or a rule of the host.
 PRESET_CHANGERS: tuple[str, ...] = ("user", "session", "host")
 # The kinds of session that are a task agent's own, one that lasts (``Agent``): a
 # project's leader, a member of a project, one of a commission that belongs to no
-# project. Not a task agent another one started (it is over with its part), not a
-# copy (it is the session it was copied from, once more).
-AGENT_KINDS: tuple[str, ...] = ("project", "line", "single")
+# project, or a dialogue session bound to a channel. Not a task agent another one
+# started (it is over with its part), not a copy (it is the session it was copied
+# from, once more).
+AGENT_KINDS: tuple[str, ...] = ("project", "line", "single", SESSION_KIND_DIALOGUE)
 # Those of them that are shelved for having been out of use for long: a leader
-# is not (an old one is cleaned up, and the next commission starts over in it).
+# and a dialogue session are not.
 # Any of ``AGENT_KINDS`` is dismissed and recalled, a leader as well: its
 # project is then without one until the user recalls it or has another made.
 SHELVED_KINDS: frozenset[str] = frozenset({"line", "single"})
@@ -178,6 +182,7 @@ PRESET_OF_KIND: dict[str, str] = {
     "single": "general",
     "child": "worker",
     "fork": "shadow",
+    SESSION_KIND_DIALOGUE: "messenger",
 }
 # Who wrote a line of a session's card: whoever made the session, the review
 # of a commission worked on in it, the session itself (in a report), or the
@@ -232,8 +237,13 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # and built-in periodic cron jobs are persisted in ``cron_jobs``. 13: the user
 # may set which model one task agent is sent to; nothing of an earlier ledger
 # is rewritten for it. 14: a commission has on record which preset its session
-# had as it was worked on; one of an earlier ledger has none.)
-_SCHEMA_VERSION = 14
+# had as it was worked on; one of an earlier ledger has none. 15: detail
+# archives (full report text, persisted plan copy, diff snapshot relpath,
+# media artifact metadata) live in the ``commission_archives`` side table
+# without changing ``commissions`` columns. 16: channel bindings map
+# (lanlan_name, channel_kind, session_key) 1:1 to a dialogue task agent
+# session.)
+_SCHEMA_VERSION = 16
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -504,6 +514,30 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
 );
 CREATE INDEX IF NOT EXISTS cron_jobs_due ON cron_jobs (enabled, next_run_at);
 CREATE INDEX IF NOT EXISTS cron_jobs_by_owner ON cron_jobs (lanlan_name, enabled);
+CREATE TABLE IF NOT EXISTS commission_archives (
+    commission_id TEXT PRIMARY KEY,
+    full_result TEXT,
+    full_result_truncated INTEGER NOT NULL DEFAULT 0,
+    plan_copy TEXT,
+    plan_truncated INTEGER NOT NULL DEFAULT 0,
+    plan_approved_at REAL,
+    diff_relpath TEXT,
+    artifacts_json TEXT,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS channel_bindings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lanlan_name TEXT NOT NULL,
+    channel_kind TEXT NOT NULL,
+    session_key TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    runtime_set TEXT NOT NULL DEFAULT 'builtin',
+    memory_policy_json TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE (lanlan_name, channel_kind, session_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS channel_bindings_by_session ON channel_bindings (session_id);
 """
 
 
@@ -989,6 +1023,21 @@ class LedgerEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class CommissionArchive:
+    """One row of ``commission_archives``: unbounded-summary detail kept apart from ``commissions``."""
+
+    commission_id: str
+    full_result: str | None = None
+    full_result_truncated: bool = False
+    plan_copy: str | None = None
+    plan_truncated: bool = False
+    plan_approved_at: float | None = None
+    diff_relpath: str | None = None
+    artifacts: tuple[dict[str, Any], ...] = ()
+    updated_at: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
 class OutboxItem:
     id: int
     commission_id: str | None
@@ -1095,6 +1144,29 @@ class SessionRow:
 
 
 @dataclass(frozen=True, slots=True)
+class ChannelBinding:
+    """One 1:1 binding from ``(lanlan_name, channel_kind, session_key)`` to a dialogue session."""
+
+    id: int
+    lanlan_name: str
+    channel_kind: str
+    session_key: str
+    session_id: str
+    runtime_set: str
+    memory_policy_json: str
+    created_at: float
+    updated_at: float
+
+    def memory_policy(self) -> dict[str, Any]:
+        """Return the parsed memory policy dictionary for this binding."""
+        raw = _load(self.memory_policy_json)
+        return raw if isinstance(raw, dict) else {}
+
+
+_CHANNEL_BINDING_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(ChannelBinding))
+
+
+@dataclass(frozen=True, slots=True)
 class BoardRows:
     """What the board of sessions is put together from, read in one go; see ``Ledger.board_rows``."""
 
@@ -1114,6 +1186,10 @@ class BoardRows:
     agents: dict[str, Agent] = field(default_factory=dict)
     # By id of those: how many commissions each has done, as its level counts them (``growth.py``).
     done: dict[str, int] = field(default_factory=dict)
+    # Active 1:1 channel bindings for dialogue sessions (empty when none or filtered by project).
+    channel_bindings: tuple[ChannelBinding, ...] = ()
+    # Dialogue sessions referenced by ``channel_bindings``.
+    channel_sessions: tuple[Session, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1440,6 +1516,37 @@ def _agent(row: sqlite3.Row | None) -> Agent | None:
     if row is None:
         return None
     return Agent(**{name: row[name] for name in _AGENT_COLUMNS})
+
+
+def _commission_archive(row: sqlite3.Row | None) -> CommissionArchive | None:
+    if row is None:
+        return None
+    raw_artifacts = row["artifacts_json"]
+    parsed_artifacts: tuple[dict[str, Any], ...] = ()
+    if isinstance(raw_artifacts, str) and raw_artifacts:
+        try:
+            loaded = json.loads(raw_artifacts)
+            if isinstance(loaded, list):
+                parsed_artifacts = tuple(item for item in loaded if isinstance(item, dict))
+        except ValueError:
+            parsed_artifacts = ()
+    return CommissionArchive(
+        commission_id=str(row["commission_id"]),
+        full_result=str(row["full_result"]) if row["full_result"] is not None else None,
+        full_result_truncated=bool(row["full_result_truncated"]),
+        plan_copy=str(row["plan_copy"]) if row["plan_copy"] is not None else None,
+        plan_truncated=bool(row["plan_truncated"]),
+        plan_approved_at=float(row["plan_approved_at"]) if row["plan_approved_at"] is not None else None,
+        diff_relpath=str(row["diff_relpath"]) if row["diff_relpath"] is not None else None,
+        artifacts=parsed_artifacts,
+        updated_at=float(row["updated_at"] or 0.0),
+    )
+
+
+def _channel_binding(row: sqlite3.Row | None) -> ChannelBinding | None:
+    if row is None:
+        return None
+    return ChannelBinding(**{name: row[name] for name in _CHANNEL_BINDING_COLUMNS})
 
 
 # How a git worktree a task agent works in stands (``Tree.state``):
@@ -1953,7 +2060,10 @@ class Ledger:
             call_audit.reclaim(conn, self._clock())
             marks = ", ".join("?" for _ in LIVE_SESSION_STATUSES)
             conn.execute(
-                f"UPDATE sessions SET status = 'closed' WHERE status IN ({marks})", sorted(LIVE_SESSION_STATUSES)
+                f"UPDATE sessions SET status = 'closed', "
+                f"last_active_at = CASE WHEN kind = 'dialogue' THEN MAX(last_active_at, ?) ELSE last_active_at END "
+                f"WHERE status IN ({marks})",
+                (self._clock(), *sorted(LIVE_SESSION_STATUSES)),
             )
             # A stop of everything that could not drop what waited, in a
             # process that ended before it made up for that: dropped now,
@@ -2173,6 +2283,326 @@ class Ledger:
             return result
 
         return await asyncio.get_running_loop().run_in_executor(executor, call)
+
+    def run_sync(self, work: Callable[[sqlite3.Connection], T]) -> T:
+        """Synchronously run ``work(connection)`` on the ledger thread inside one transaction."""
+        if self._closed:
+            raise RuntimeError("the ledger is closed")
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nekopower-ledger")
+        executor = self._executor
+
+        def call() -> T:
+            if self._conn is None:
+                self._connect()
+            conn = self._conn
+            if conn is None:
+                raise RuntimeError("the ledger is closed")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                result = work(conn)
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+            return result
+
+        return executor.submit(call).result()
+
+    # -- channel bindings (1:1 dialogue task agents) ----------------------
+
+    def _get_channel_binding_work(
+        self, conn: sqlite3.Connection, lanlan_name: str, channel_kind: str, session_key: str
+    ) -> ChannelBinding | None:
+        row = conn.execute(
+            "SELECT * FROM channel_bindings WHERE lanlan_name = ? AND channel_kind = ? AND session_key = ?",
+            (lanlan_name, channel_kind, session_key),
+        ).fetchone()
+        return _channel_binding(row)
+
+    def _list_channel_bindings_work(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        lanlan_name: str | None = None,
+        channel_kind: str | None = None,
+    ) -> list[ChannelBinding]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if lanlan_name is not None:
+            clauses.append("lanlan_name = ?")
+            params.append(lanlan_name)
+        if channel_kind is not None:
+            clauses.append("channel_kind = ?")
+            params.append(channel_kind)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"SELECT * FROM channel_bindings{where} ORDER BY updated_at DESC, id DESC",
+            params,
+        ).fetchall()
+        return [item for item in (_channel_binding(row) for row in rows) if item is not None]
+
+    def _bind_channel_session_work(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        lanlan_name: str,
+        channel_kind: str,
+        session_key: str,
+        session_id: str | None = None,
+        name: str | None = None,
+        workdir: str | None = None,
+        session_dir: str | None = None,
+        runtime_set: str = "builtin",
+        memory_policy_json: str = "{}",
+        title: str = "",
+        duty: str = "",
+        rotate: bool = False,
+    ) -> tuple[ChannelBinding, Session, bool]:
+        if not lanlan_name or not lanlan_name.strip():
+            raise ValueError("lanlan_name is required")
+        if not channel_kind or not channel_kind.strip():
+            raise ValueError("channel_kind is required")
+        if not session_key or not session_key.strip():
+            raise ValueError("session_key is required")
+        now = self._clock()
+        existing = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        if existing is not None:
+            bound_session = _session(
+                conn.execute("SELECT * FROM sessions WHERE id = ?", (existing.session_id,)).fetchone()
+            )
+            if bound_session is not None and bound_session.kind == SESSION_KIND_DIALOGUE and not rotate:
+                if (
+                    existing.runtime_set != runtime_set
+                    or existing.memory_policy_json != memory_policy_json
+                ):
+                    conn.execute(
+                        "UPDATE channel_bindings SET runtime_set = ?, memory_policy_json = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (runtime_set, memory_policy_json, now, existing.id),
+                    )
+                    updated = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+                    assert updated is not None
+                    existing = updated
+                return existing, bound_session, False
+            # Orphaned binding or policy-tightened rotation: create a clean dialogue session under the same UNIQUE key.
+            reused_agent_id: str | None = None
+            preserved_name: str | None = None
+            if bound_session is not None and rotate:
+                reused_agent_id = bound_session.agent_id
+                preserved_name = bound_session.name
+                if reused_agent_id:
+                    agent_row = _agent(
+                        conn.execute("SELECT * FROM agents WHERE id = ?", (reused_agent_id,)).fetchone()
+                    )
+                    if agent_row is not None and agent_row.name:
+                        preserved_name = agent_row.name
+                # Release the user-visible display name on the rotated-out session so the new
+                # clean session keeps the exact name (matching recall_agent) while old transcript stays isolated.
+                conn.execute(
+                    "UPDATE sessions SET name = ? WHERE id = ?",
+                    (self._free_name(conn, lanlan_name, f"{bound_session.name} (past)"), bound_session.id),
+                )
+            keep_title = bound_session is not None and rotate and (
+                bool(bound_session.title) or bound_session.title_by == "user"
+            )
+            keep_duty = bound_session is not None and rotate and (
+                bool(bound_session.duty) or bound_session.duty_by == "user"
+            )
+            session_values: dict[str, Any] = {
+                "name": preserved_name or name or f"messenger-{channel_kind}-{session_key}",
+                "lanlan_name": lanlan_name,
+                "kind": SESSION_KIND_DIALOGUE,
+                "preset": PRESET_OF_KIND[SESSION_KIND_DIALOGUE],
+                "runtime": runtime_set or "builtin",
+                # Rotated sessions always allocate fresh session/work directories for the new session ID.
+                "workdir": None if rotate else workdir,
+                "session_dir": None if rotate else session_dir,
+                "title": bound_session.title if keep_title else title,
+                "duty": bound_session.duty if keep_duty else duty,
+            }
+            if keep_title:
+                session_values["title_by"] = bound_session.title_by
+            if keep_duty:
+                session_values["duty_by"] = bound_session.duty_by
+            if reused_agent_id:
+                session_values["agent_id"] = reused_agent_id
+            if bound_session is not None and rotate and bound_session.model_set:
+                session_values["model_set"] = bound_session.model_set
+            if session_id and not rotate:
+                session_values["id"] = session_id
+            recreated = self._insert_session(conn, session_values)
+            if reused_agent_id:
+                conn.execute(
+                    "UPDATE agents SET session_id = ? WHERE id = ?",
+                    (recreated.id, reused_agent_id),
+                )
+            conn.execute(
+                "UPDATE channel_bindings SET session_id = ?, runtime_set = ?, memory_policy_json = ?, updated_at = ? "
+                "WHERE id = ?",
+                (recreated.id, runtime_set, memory_policy_json, now, existing.id),
+            )
+            updated = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+            assert updated is not None
+            return updated, recreated, True
+
+        target_session: Session | None = None
+        if session_id:
+            found = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            if found is not None:
+                if found.kind != SESSION_KIND_DIALOGUE:
+                    raise ValueError(f"session {session_id!r} has kind {found.kind!r}, expected {SESSION_KIND_DIALOGUE!r}")
+                if found.lanlan_name != lanlan_name:
+                    raise ValueError(
+                        f"session {session_id!r} belongs to {found.lanlan_name!r}, expected {lanlan_name!r}"
+                    )
+                if found.agent_id:
+                    agent_row = _agent(
+                        conn.execute("SELECT * FROM agents WHERE id = ?", (found.agent_id,)).fetchone()
+                    )
+                    if agent_row is not None and agent_row.session_id != found.id:
+                        raise ValueError("session_not_current")
+                target_session = found
+            owner_row = conn.execute(
+                "SELECT lanlan_name, channel_kind, session_key FROM channel_bindings WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if owner_row is not None and (
+                owner_row["lanlan_name"],
+                owner_row["channel_kind"],
+                owner_row["session_key"],
+            ) != (lanlan_name, channel_kind, session_key):
+                raise ValueError("session_already_bound")
+        if target_session is None:
+            session_values = {
+                "name": name or f"messenger-{channel_kind}-{session_key}",
+                "lanlan_name": lanlan_name,
+                "kind": SESSION_KIND_DIALOGUE,
+                "preset": PRESET_OF_KIND[SESSION_KIND_DIALOGUE],
+                "runtime": runtime_set or "builtin",
+                "workdir": workdir,
+                "session_dir": session_dir,
+                "title": title,
+                "duty": duty,
+            }
+            if session_id:
+                session_values["id"] = session_id
+            target_session = self._insert_session(conn, session_values)
+        conn.execute(
+            "INSERT INTO channel_bindings "
+            "(lanlan_name, channel_kind, session_key, session_id, runtime_set, memory_policy_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (lanlan_name, channel_kind, session_key, target_session.id, runtime_set, memory_policy_json, now, now),
+        )
+        created = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        assert created is not None
+        return created, target_session, True
+
+    async def get_channel_binding(
+        self, lanlan_name: str, channel_kind: str, session_key: str
+    ) -> ChannelBinding | None:
+        """Return the 1:1 channel binding for ``(lanlan_name, channel_kind, session_key)``, or None."""
+        return await self.run(
+            lambda conn: self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        )
+
+    def get_channel_binding_sync(
+        self, lanlan_name: str, channel_kind: str, session_key: str
+    ) -> ChannelBinding | None:
+        """Synchronously return the 1:1 channel binding, or None."""
+        return self.run_sync(
+            lambda conn: self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        )
+
+    async def bind_channel_session(
+        self,
+        lanlan_name: str,
+        channel_kind: str,
+        session_key: str,
+        *,
+        session_id: str | None = None,
+        name: str | None = None,
+        workdir: str | None = None,
+        session_dir: str | None = None,
+        runtime_set: str = "builtin",
+        memory_policy_json: str = "{}",
+        title: str = "",
+        duty: str = "",
+        rotate: bool = False,
+    ) -> tuple[ChannelBinding, Session, bool]:
+        """Atomically look up or create the 1:1 dialogue session bound to a channel."""
+        return await self.run(
+            lambda conn: self._bind_channel_session_work(
+                conn,
+                lanlan_name=lanlan_name,
+                channel_kind=channel_kind,
+                session_key=session_key,
+                session_id=session_id,
+                name=name,
+                workdir=workdir,
+                session_dir=session_dir,
+                runtime_set=runtime_set,
+                memory_policy_json=memory_policy_json,
+                title=title,
+                duty=duty,
+                rotate=rotate,
+            )
+        )
+
+    def bind_channel_session_sync(
+        self,
+        lanlan_name: str,
+        channel_kind: str,
+        session_key: str,
+        *,
+        session_id: str | None = None,
+        name: str | None = None,
+        workdir: str | None = None,
+        session_dir: str | None = None,
+        runtime_set: str = "builtin",
+        memory_policy_json: str = "{}",
+        title: str = "",
+        duty: str = "",
+        rotate: bool = False,
+    ) -> tuple[ChannelBinding, Session, bool]:
+        """Synchronously look up or create the 1:1 dialogue session bound to a channel."""
+        return self.run_sync(
+            lambda conn: self._bind_channel_session_work(
+                conn,
+                lanlan_name=lanlan_name,
+                channel_kind=channel_kind,
+                session_key=session_key,
+                session_id=session_id,
+                name=name,
+                workdir=workdir,
+                session_dir=session_dir,
+                runtime_set=runtime_set,
+                memory_policy_json=memory_policy_json,
+                title=title,
+                duty=duty,
+                rotate=rotate,
+            )
+        )
+
+    async def list_channel_bindings(
+        self, *, lanlan_name: str | None = None, channel_kind: str | None = None
+    ) -> list[ChannelBinding]:
+        """Return persisted channel bindings, optionally filtered by character and channel kind."""
+        return await self.run(
+            lambda conn: self._list_channel_bindings_work(
+                conn, lanlan_name=lanlan_name, channel_kind=channel_kind
+            )
+        )
+
+    def list_channel_bindings_sync(
+        self, *, lanlan_name: str | None = None, channel_kind: str | None = None
+    ) -> list[ChannelBinding]:
+        """Synchronously return persisted channel bindings."""
+        return self.run_sync(
+            lambda conn: self._list_channel_bindings_work(
+                conn, lanlan_name=lanlan_name, channel_kind=channel_kind
+            )
+        )
 
     # -- commissions ------------------------------------------------------
 
@@ -2526,6 +2956,9 @@ class Ledger:
         only_from: Iterable[str] | None = None,
         unless_waiting_in_tree: bool = False,
         leveled: LevelTold | None = None,
+        archive_full_result: str | None = None,
+        archive_artifacts: list[dict[str, Any]] | None = None,
+        preserve_archive_full_result: bool = False,
         **values: Any,
     ) -> Transition:
         """Move a commission to ``status`` if ``ALLOWED_TRANSITIONS`` permits it.
@@ -2558,6 +2991,10 @@ class Ledger:
         whether a level is reached is known only in this transaction.
         It runs on the ledger's thread. Should it raise, the reports
         are stored as they were given: the move stands either way.
+
+        ``archive_full_result`` and ``archive_artifacts``, when given, are
+        written into ``commission_archives`` in the same transaction as an
+        accepted move and skipped if the move is refused.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -2566,7 +3003,17 @@ class Ledger:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources, unless_waiting_in_tree=unless_waiting_in_tree
             )
-            if not moved.applied or not reports:
+            if not moved.applied:
+                return moved
+            if archive_full_result is not None or archive_artifacts is not None:
+                self._save_archive_full_result_conn(
+                    conn,
+                    commission_id,
+                    full_result=archive_full_result,
+                    artifacts=archive_artifacts,
+                    preserve_existing_full_result=preserve_archive_full_result,
+                )
+            if not reports:
                 return moved
             stored = reports
             if moved.level_up is not None and leveled is not None:
@@ -3996,39 +4443,31 @@ class Ledger:
                     continue
                 commission = min(under, key=rank)
                 in_hand[session.id] = commission
-                raw_events = conn.execute(
-                    "SELECT type, payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
-                    "ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
-                    (commission.id, int(events_each)),
-                ).fetchall()
-                end_errors: dict[str, bool] = {}
-                started_calls: list[dict[str, Any]] = []
-                for row in raw_events:
-                    payload = _load(row["payload"])
-                    if not isinstance(payload, dict):
-                        continue
-                    if row["type"] == "tool_end":
-                        call_id = str(payload.get("tool_call_id") or "")
-                        if call_id and call_id not in end_errors:
-                            end_errors[call_id] = bool(payload.get("is_error"))
-                    elif row["type"] == "tool_start":
-                        call_id = str(payload.get("tool_call_id") or "")
-                        if call_id:
-                            payload = dict(payload)
-                            if call_id in end_errors:
-                                payload["_settled"] = True
-                                payload["_is_error"] = end_errors[call_id]
-                            else:
-                                payload["_settled"] = False
-                        started_calls.append(payload)
-                tool_calls[commission.id] = tuple(started_calls)
+                tool_calls[commission.id] = self._read_latest_tool_calls_conn(conn, commission.id, int(events_each))
             done = conn.execute(
                 "SELECT project, COUNT(*) AS done FROM commissions WHERE status = 'done' AND parent_id IS NULL "
                 f"AND project IS NOT NULL AND ended_at >= ?{who} GROUP BY project",
                 [day_start, *whose],
             ).fetchall()
+            channel_bindings: list[ChannelBinding] = []
+            channel_sessions: list[Session] = []
+            if project is None:
+                channel_bindings = self._list_channel_bindings_work(conn, lanlan_name=lanlan_name)
+                if channel_bindings:
+                    bound_ids = sorted({item.session_id for item in channel_bindings if item.session_id})
+                    for some in chunks(bound_ids):
+                        holes = ", ".join("?" for _ in some)
+                        channel_sessions.extend(
+                            sessions_of(
+                                f"SELECT * FROM sessions WHERE id IN ({holes}) AND kind = ?",
+                                [*some, SESSION_KIND_DIALOGUE],
+                            )
+                        )
             agents: dict[str, Agent] = {}
-            for some in chunks(sorted({item.agent_id for item in found if item.agent_id})):
+            all_agent_ids = sorted(
+                {item.agent_id for item in (*found, *channel_sessions) if item.agent_id}
+            )
+            for some in chunks(all_agent_ids):
                 holes = ", ".join("?" for _ in some)
                 for row in conn.execute(f"SELECT * FROM agents WHERE id IN ({holes})", some).fetchall():
                     agent = _agent(row)
@@ -4042,6 +4481,8 @@ class Ledger:
                 changes=conn.total_changes,
                 agents=agents,
                 done={agent_id: growth.read_done(conn, agent_id) for agent_id in agents},
+                channel_bindings=tuple(channel_bindings),
+                channel_sessions=tuple(channel_sessions),
             )
 
         return await self.run(work)
@@ -4812,9 +5253,11 @@ class Ledger:
             if given is not None and (
                 (given.get("kind") == "project") != (session.kind == "project")
                 or (session.kind == "project" and given.get("project") != session.project)
+                or (given.get("kind") == SESSION_KIND_DIALOGUE) != (session.kind == SESSION_KIND_DIALOGUE)
+                or (session.kind == SESSION_KIND_DIALOGUE and given.get("project") is not None)
             ):
-                # A leader goes back to its project's lead and nowhere else, and no other task
-                # agent is made a leader by being recalled: said whether or not it is shelved.
+                # A leader goes back to its project's lead and a dialogue session goes back to its
+                # channel; neither can be moved across kinds or projects when recalled.
                 raise ValueError("not_recallable")
             if self._under_way_in(conn, session.id) or not agent.shelved(session, at, lifetime):
                 return session, agent, False
@@ -4872,6 +5315,11 @@ class Ledger:
             conn.execute(
                 "UPDATE agents SET session_id = ?, dismissed_at = NULL, recalled_at = ? WHERE id = ?", (made.id, at, agent.id)
             )
+            if session.kind == SESSION_KIND_DIALOGUE:
+                conn.execute(
+                    "UPDATE channel_bindings SET session_id = ?, updated_at = ? WHERE session_id = ?",
+                    (made.id, at, session.id),
+                )
             self._agent_event(conn, agent.id, made.id, "recalled", {**noted, "session": made.id, "project": made.project})
             self._event_of_session(
                 conn, session.id, "recalled", {"session": session.id, "to": made.id, "project": made.project, "by": by}
@@ -4944,9 +5392,9 @@ class Ledger:
             clauses.append("s.kind IN ('line', 'project') AND s.project = ?")
             params.append(project)
         elif loose:
-            clauses.append("s.kind = 'single'")
+            clauses.append("s.kind IN ('single', 'dialogue')")
         else:
-            clauses.append("s.kind IN ('line', 'single', 'project')")
+            clauses.append("s.kind IN ('line', 'single', 'project', 'dialogue')")
         marks = ", ".join("?" for _ in UNDER_WAY_STATUSES)
 
         def work(conn: sqlite3.Connection) -> tuple[list[ShelvedRow], int]:
@@ -4954,9 +5402,9 @@ class Ledger:
             source = (
                 "FROM agents a JOIN sessions s ON s.id = a.session_id WHERE " + " AND ".join(clauses) + " "
                 f"AND NOT EXISTS (SELECT 1 FROM commissions c WHERE c.session_id = s.id AND c.status IN ({marks})) "
-                # (A leader is there once it was dismissed, and never for being out of use.)
+                # (Leaders and dialogue channel sessions are listed only once explicitly dismissed, never for idleness.)
                 "AND (a.dismissed_at IS NOT NULL OR "
-                "(s.kind != 'project' AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= ?))"
+                "(s.kind NOT IN ('project', 'dialogue') AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= ?))"
             )
             given = [*params, *sorted(UNDER_WAY_STATUSES), at, lifetime]
             total = int(conn.execute(f"SELECT COUNT(*) AS found {source}", given).fetchone()["found"])
@@ -7421,5 +7869,273 @@ class Ledger:
                 "SELECT MIN(next_run_at) AS due FROM cron_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL"
             ).fetchone()
             return None if row is None or row["due"] is None else float(row["due"])
+
+        return await self.run(work)
+
+    # -- commission archives & tool-call reads --------------------------------
+
+    @staticmethod
+    def _read_latest_tool_calls_conn(
+        conn: sqlite3.Connection, commission_id: str, events_each: int
+    ) -> tuple[dict[str, Any], ...]:
+        """Read the latest ``tool_start`` payloads for ``commission_id`` (newest first) with settlement flags."""
+        raw_events = conn.execute(
+            "SELECT type, payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
+            "ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
+            (commission_id, max(1, int(events_each))),
+        ).fetchall()
+        end_errors: dict[str, bool] = {}
+        started_calls: list[dict[str, Any]] = []
+        for row in raw_events:
+            payload = _load(row["payload"])
+            if not isinstance(payload, dict):
+                continue
+            if row["type"] == "tool_end":
+                call_id = str(payload.get("tool_call_id") or "")
+                if call_id and call_id not in end_errors:
+                    end_errors[call_id] = bool(payload.get("is_error"))
+            elif row["type"] == "tool_start":
+                call_id = str(payload.get("tool_call_id") or "")
+                if call_id:
+                    payload = dict(payload)
+                    if call_id in end_errors:
+                        payload["_settled"] = True
+                        payload["_is_error"] = end_errors[call_id]
+                    else:
+                        payload["_settled"] = False
+                started_calls.append(payload)
+        return tuple(started_calls)
+
+    async def latest_tool_calls(
+        self, commission_id: str, *, limit: int | None = None
+    ) -> tuple[dict[str, Any], ...]:
+        """Return the latest ``tool_start`` events of one commission (newest first) for HUD ``doing``."""
+        from config.nekopower_settings import BOARD_DOING_EVENTS
+
+        events_each = BOARD_DOING_EVENTS if limit is None else max(1, int(limit))
+        return await self.run(
+            lambda conn: self._read_latest_tool_calls_conn(conn, commission_id, events_each)
+        )
+
+    def _save_archive_full_result_conn(
+        self,
+        conn: sqlite3.Connection,
+        commission_id: str,
+        *,
+        full_result: str | None = None,
+        truncated: bool | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+        preserve_existing_full_result: bool = False,
+    ) -> CommissionArchive:
+        from config.nekopower_settings import COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES
+        from nekopower.host.commission_archive import truncate_utf8_bytes
+
+        now = self._clock()
+        existing = conn.execute(
+            "SELECT * FROM commission_archives WHERE commission_id = ?",
+            (commission_id,),
+        ).fetchone()
+        existing_full = existing["full_result"] if existing is not None else None
+        if full_result is not None and not (preserve_existing_full_result and existing_full):
+            bounded_text, cut = truncate_utf8_bytes(full_result, COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES)
+            is_truncated = 1 if (cut or bool(truncated)) else 0
+        elif existing is not None:
+            bounded_text = existing["full_result"]
+            is_truncated = int(existing["full_result_truncated"] or 0)
+        else:
+            bounded_text = None
+            is_truncated = 0
+
+        if artifacts is not None:
+            artifacts_json = _dump([dict(item) for item in artifacts if isinstance(item, dict)])
+        elif existing is not None:
+            artifacts_json = existing["artifacts_json"]
+        else:
+            artifacts_json = None
+
+        if existing is None:
+            conn.execute(
+                "INSERT INTO commission_archives "
+                "(commission_id, full_result, full_result_truncated, plan_copy, plan_truncated, "
+                "plan_approved_at, diff_relpath, artifacts_json, updated_at) "
+                "VALUES (?, ?, ?, NULL, 0, NULL, NULL, ?, ?)",
+                (commission_id, bounded_text, is_truncated, artifacts_json, now),
+            )
+        else:
+            conn.execute(
+                "UPDATE commission_archives SET full_result = ?, full_result_truncated = ?, "
+                "artifacts_json = ?, updated_at = ? WHERE commission_id = ?",
+                (bounded_text, is_truncated, artifacts_json, now, commission_id),
+            )
+        row = conn.execute(
+            "SELECT * FROM commission_archives WHERE commission_id = ?", (commission_id,)
+        ).fetchone()
+        archive = _commission_archive(row)
+        assert archive is not None
+        return archive
+
+    async def save_commission_full_result(
+        self,
+        commission_id: str,
+        full_result: str,
+        *,
+        truncated: bool | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+    ) -> CommissionArchive:
+        """Persist bounded ``full_result`` (up to 256 KB) in ``commission_archives``."""
+        return await self.run(
+            lambda conn: self._save_archive_full_result_conn(
+                conn,
+                commission_id,
+                full_result=full_result,
+                truncated=truncated,
+                artifacts=artifacts,
+            )
+        )
+
+    async def save_commission_plan_copy(
+        self,
+        commission_id: str,
+        plan_copy: str,
+        *,
+        approved_at: float | None = None,
+        approved: bool = False,
+    ) -> CommissionArchive:
+        """Persist a bounded ``plan_copy`` (up to 256 KB) in ``commission_archives``.
+
+        Called both when ``exit_plan_mode`` submits a plan (``approved_at=None``)
+        and when the user approves it (passing ``approved=True`` or an explicit
+        ``approved_at`` timestamp) so the archived plan reflects any edits made
+        before approval and cannot be overwritten by later plans in the session.
+        """
+        from config.nekopower_settings import COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES
+        from nekopower.host.commission_archive import truncate_utf8_bytes
+
+        bounded_plan, cut = truncate_utf8_bytes(plan_copy, COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES)
+        is_truncated = 1 if cut else 0
+
+        def work(conn: sqlite3.Connection) -> CommissionArchive:
+            now = self._clock()
+            resolved_approved_at = float(approved_at) if approved_at is not None else (now if approved else None)
+            existing = conn.execute(
+                "SELECT 1 FROM commission_archives WHERE commission_id = ?",
+                (commission_id,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO commission_archives "
+                    "(commission_id, full_result, full_result_truncated, plan_copy, plan_truncated, "
+                    "plan_approved_at, diff_relpath, artifacts_json, updated_at) "
+                    "VALUES (?, NULL, 0, ?, ?, ?, NULL, NULL, ?)",
+                    (commission_id, bounded_plan, is_truncated, resolved_approved_at, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE commission_archives SET plan_copy = ?, plan_truncated = ?, "
+                    "plan_approved_at = ?, updated_at = ? WHERE commission_id = ?",
+                    (bounded_plan, is_truncated, resolved_approved_at, now, commission_id),
+                )
+            row = conn.execute(
+                "SELECT * FROM commission_archives WHERE commission_id = ?", (commission_id,)
+            ).fetchone()
+            archive = _commission_archive(row)
+            assert archive is not None
+            return archive
+
+        return await self.run(work)
+
+    async def save_commission_diff_relpath(self, commission_id: str, diff_relpath: str) -> CommissionArchive:
+        """Record the relative path (under ``<session_dir>``) of a commission's landed diff snapshot."""
+        clean_relpath = str(diff_relpath or "").strip()
+
+        def work(conn: sqlite3.Connection) -> CommissionArchive:
+            now = self._clock()
+            existing = conn.execute(
+                "SELECT 1 FROM commission_archives WHERE commission_id = ?",
+                (commission_id,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO commission_archives "
+                    "(commission_id, full_result, full_result_truncated, plan_copy, plan_truncated, "
+                    "plan_approved_at, diff_relpath, artifacts_json, updated_at) "
+                    "VALUES (?, NULL, 0, NULL, 0, NULL, ?, NULL, ?)",
+                    (commission_id, clean_relpath, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE commission_archives SET diff_relpath = ?, updated_at = ? WHERE commission_id = ?",
+                    (clean_relpath, now, commission_id),
+                )
+            row = conn.execute(
+                "SELECT * FROM commission_archives WHERE commission_id = ?", (commission_id,)
+            ).fetchone()
+            archive = _commission_archive(row)
+            assert archive is not None
+            return archive
+
+        return await self.run(work)
+
+    async def get_commission_archive(self, commission_id: str) -> CommissionArchive | None:
+        """Return the ``CommissionArchive`` side-table row for ``commission_id``, or None."""
+        return await self.run(
+            lambda conn: _commission_archive(
+                conn.execute(
+                    "SELECT * FROM commission_archives WHERE commission_id = ?",
+                    (commission_id,),
+                ).fetchone()
+            )
+        )
+
+    async def get_commission_outbox_artifacts(self, commission_id: str) -> list[dict[str, Any]]:
+        """Read ``media_artifacts`` from the latest ``task_result`` outbox row for ``commission_id``."""
+
+        def work(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            rows = conn.execute(
+                "SELECT payload FROM outbox WHERE commission_id = ? AND kind = 'task_result' ORDER BY id DESC LIMIT 4",
+                (commission_id,),
+            ).fetchall()
+            for row in rows:
+                payload = _load(row["payload"])
+                if isinstance(payload, dict) and isinstance(payload.get("media_artifacts"), list):
+                    items = [dict(item) for item in payload["media_artifacts"] if isinstance(item, dict)]
+                    if items:
+                        return items
+            return []
+
+        return await self.run(work)
+
+    async def get_commission_archive_flags(self, commission_ids: Iterable[str]) -> dict[str, dict[str, bool]]:
+        """Return ``{commission_id: {has_plan, has_diff, has_artifacts}}`` for the given ids."""
+        wanted = sorted({str(cid) for cid in commission_ids if cid})
+        if not wanted:
+            return {}
+
+        def work(conn: sqlite3.Connection) -> dict[str, dict[str, bool]]:
+            flags: dict[str, dict[str, bool]] = {}
+            for start in range(0, len(wanted), 400):
+                part = wanted[start : start + 400]
+                marks = ", ".join("?" for _ in part)
+                rows = conn.execute(
+                    f"SELECT commission_id, plan_copy, diff_relpath, artifacts_json "
+                    f"FROM commission_archives WHERE commission_id IN ({marks})",
+                    part,
+                ).fetchall()
+                for row in rows:
+                    cid = str(row["commission_id"])
+                    has_artifacts = False
+                    raw_art = row["artifacts_json"]
+                    if isinstance(raw_art, str) and raw_art not in ("", "[]", "null"):
+                        try:
+                            loaded = json.loads(raw_art)
+                            has_artifacts = isinstance(loaded, list) and bool(loaded)
+                        except ValueError:
+                            has_artifacts = False
+                    flags[cid] = {
+                        "has_plan": bool(row["plan_copy"]),
+                        "has_diff": bool(row["diff_relpath"]),
+                        "has_artifacts": has_artifacts,
+                    }
+            return flags
 
         return await self.run(work)

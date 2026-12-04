@@ -533,7 +533,10 @@ def merged_evidence_state(sources: list[dict]) -> dict:
         float(src.get("reinforcement", 0) or 0) for src in sources
     ]
     state = {
-        "reinforcement": max(rein_values) if rein_values else 0.0,
+        "reinforcement": (
+            min(max(rein_values), float(EVIDENCE_REINFORCEMENT_CAP))
+            if rein_values else 0.0
+        ),
         "disputation": 0.0,
         "user_fact_reinforce_count": 0,
         "sub_zero_days": 0,

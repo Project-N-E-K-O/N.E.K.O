@@ -400,6 +400,8 @@ def test_every_character_scoped_route_is_classified_for_the_fence():
         # needlessly fails a user click.
         ("/internal/memory/{lanlan_name}/repetition_insights", "POST"),
         ("/followup_topics/{lanlan_name}", "GET"),
+        # Read-only derived shared user-profile slices: never writes character files.
+        ("/user_profile/{lanlan_name}", "GET"),
         ("/get_recent_history/{lanlan_name}", "GET"),
         # The deleted-story management list projects existing public summaries.
         ("/internal/memory/{lanlan_name}/theater/stories", "GET"),

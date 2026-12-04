@@ -110,6 +110,8 @@ def hud_task(commission: Any) -> Optional[Dict[str, Any]]:
     """
     if commission.parent_id is not None:
         return None
+    from nekopower.host.commission_archive import build_commission_ref, extract_outcome_brief
+
     status = _HUD_STATUS.get(commission.status, "queued")
     params: Dict[str, Any] = {"description": commission.title, "instruction": commission.dispatch_text}
     if commission.route == "plugin":
@@ -121,6 +123,8 @@ def hud_task(commission: Any) -> Optional[Dict[str, Any]]:
     else:
         # Filed, not yet decided who gets it done.
         task_type = "task"
+    question = _page_question(commission) if status == "waiting_user" else None
+    is_plan_wait = bool(isinstance(question, dict) and question.get("plan_approval"))
     task: Dict[str, Any] = {
         "id": commission.id,
         "status": status,
@@ -128,20 +132,32 @@ def hud_task(commission: Any) -> Optional[Dict[str, Any]]:
         "start_time": _iso(commission.started_at or commission.created_at),
         "params": params,
         "lanlan_name": commission.lanlan_name,
+        "commission_ref": build_commission_ref(
+            commission.id,
+            familiar=getattr(commission, "session_id", None),
+            project=getattr(commission, "project", None),
+            tab="plan" if is_plan_wait else "overview",
+        ),
     }
     if status in _HUD_ENDED:
         task["end_time"] = _iso(commission.ended_at or commission.updated_at)
+        brief_source = getattr(commission, "result_summary", None) or commission.status_reason or ""
+        outcome_brief = extract_outcome_brief(brief_source)
+        if outcome_brief:
+            task["outcome_brief"] = outcome_brief
     if status in ("failed", "blocked", "cancelled"):
         task["error"] = commission.status_reason or None
+    if is_plan_wait:
+        task["has_plan"] = True
     # What it asks while it waits for the user, with the answers on offer.
     # Said as None otherwise: the page merges what it is sent into what it
     # has, and a question left out would stay on the card once answered.
-    task["question"] = _page_question(commission) if status == "waiting_user" else None
+    task["question"] = question
     return task
 
 
 def _page_question(commission: Any) -> Optional[Dict[str, Any]]:
-    """Return what a commission asks as a card shows it, in the commission's language."""
+    """Return what a commission asks as a card shows it (structured fields + English fallback)."""
     from nekopower.host.reports import page_question
 
     return page_question(commission.question(), commission.lang or "en")
@@ -165,6 +181,8 @@ class HudTasks:
         self._parents: Dict[str, str] = {}
         # By the task shown: what the task agents under it ask, by their ids.
         self._asked_below: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        # Structured HUD ``ui_notice`` + English fallback brief for ended tasks, by task id.
+        self._ui_notices: Dict[str, tuple[Dict[str, Any], str]] = {}
 
     def _prune(self) -> None:
         cutoff = self._clock() - HUD_RETENTION_SECONDS
@@ -173,6 +191,7 @@ class HudTasks:
             self._ended_at.pop(task_id, None)
             self._tasks.pop(task_id, None)
             self._asked_below.pop(task_id, None)
+            self._ui_notices.pop(task_id, None)
         if gone:
             for child_id in [child_id for child_id in self._parents if self._top(child_id) in gone]:
                 self._parents.pop(child_id, None)
@@ -200,7 +219,20 @@ class HudTasks:
         asked = self._asked_below.get(top, {})
         question = _page_question(commission) if commission.status == "waiting_user" else None
         if question is not None:
-            entry = {"id": commission.id, "name": commission.name or "", "title": commission.title or "", "question": question}
+            from nekopower.host.commission_archive import build_commission_ref
+
+            entry = {
+                "id": commission.id,
+                "name": commission.name or "",
+                "title": commission.title or "",
+                "question": question,
+                "commission_ref": build_commission_ref(
+                    commission.id,
+                    familiar=getattr(commission, "session_id", None),
+                    project=getattr(commission, "project", None),
+                    tab="plan" if question.get("plan_approval") else "overview",
+                ),
+            }
             if asked.get(commission.id) == entry:
                 return None
             asked[commission.id] = entry
@@ -234,12 +266,73 @@ class HudTasks:
             if "familiar" in previous and task["type"] == "task_agent":
                 # Who works on it, as it was last read: read anew before it is sent.
                 task["familiar"] = previous["familiar"]
+            if task["status"] == "running" and previous.get("doing"):
+                task["doing"] = previous["doing"]
+            if "has_artifacts" in previous:
+                task["has_artifacts"] = bool(previous["has_artifacts"])
+            if "has_plan" in previous and not task.get("has_plan"):
+                task["has_plan"] = bool(previous["has_plan"])
         self._tasks[task["id"]] = task
         if task["status"] in _HUD_ENDED:
             self._ended_at.setdefault(task["id"], self._clock())
+            noted = self._ui_notices.get(task["id"])
+            if noted is not None:
+                notice, fallback_brief = noted
+                task["ui_notice"] = dict(notice)
+                if fallback_brief:
+                    task["outcome_brief"] = fallback_brief
         else:
             self._ended_at.pop(task["id"], None)
+            self._ui_notices.pop(task["id"], None)
+            # Said as None explicitly: the page merges updates into its cached task,
+            # so omitting ui_notice would keep a stale failure notice after resume.
+            task["ui_notice"] = None
         self._prune()
+        return task
+
+    def note_ui_notice(
+        self,
+        commission_id: str,
+        ui_notice: Dict[str, Any],
+        *,
+        outcome_brief: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Attach a structured ``ui_notice`` (and English fallback brief) to an ended HUD task.
+
+        Compact HUD rows only need localized notice parts plus ``outcome_brief``; strip any
+        long report body carried in ``prefix_text`` and record ``has_prefix`` so the frontend
+        knows ``outcome_brief`` summarizes a real report rather than duplicating ``parts``.
+        """
+        if not commission_id or not isinstance(ui_notice, dict) or not ui_notice:
+            return None
+        brief = str(outcome_brief or "").strip()
+        notice_copy = dict(ui_notice)
+        raw_prefix = notice_copy.pop("prefix_text", None)
+        if isinstance(raw_prefix, str) and raw_prefix.strip():
+            notice_copy.pop("joiner", None)
+            notice_copy["has_prefix"] = True
+        self._ui_notices[commission_id] = (notice_copy, brief)
+        while len(self._ui_notices) > 256:
+            self._ui_notices.pop(next(iter(self._ui_notices)))
+        task = self._tasks.get(commission_id)
+        if task is None or task.get("status") not in _HUD_ENDED:
+            return None
+        changed = task.get("ui_notice") != notice_copy
+        task["ui_notice"] = notice_copy
+        if brief and task.get("outcome_brief") != brief:
+            task["outcome_brief"] = brief
+            changed = True
+        return task if changed else None
+
+    def doing(self, commission_id: str, doing_text: str) -> Optional[Dict[str, Any]]:
+        """Update the current ``doing`` line for a running task; returns the task when changed."""
+        task = self._tasks.get(commission_id)
+        if task is None or task.get("status") != "running":
+            return None
+        text = str(doing_text or "").strip()
+        if task.get("doing", "") == text:
+            return None
+        task["doing"] = text
         return task
 
     def progress(self, commission_id: str, update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -270,6 +363,7 @@ class HudTasks:
         self._ended_at.clear()
         self._parents.clear()
         self._asked_below.clear()
+        self._ui_notices.clear()
 
 
 hud = HudTasks()
@@ -292,6 +386,7 @@ async def _send_updates() -> None:
     while True:
         task = await _updates.get()
         try:
+            doing_only = bool(task.pop("_doing_only", False))
             if task.get("type") == _QUESTION_CLOSED:
                 await _emit_main_event(
                     "nekopower_question",
@@ -313,24 +408,36 @@ async def _send_updates() -> None:
                     if kept is not None:
                         kept.setdefault("params", {})["plugin_name"] = name
             if task.get("type") == "task_agent":
-                # Which familiar works on it and what level that has: counted from the
-                # ledger. Said as None where none does, the page merging what it is sent.
-                found = await _familiar_of(str(task["id"]))
-                if str(task["id"]) in _familiar_unread:
-                    # The reading failed: who was read to work on it before stands, and a card
-                    # that named its familiar goes on naming it. What the view holds now, not
-                    # what this task carried when it was queued: a reading that came in since
-                    # is the later one.
-                    current = hud._tasks.get(task["id"])
-                    if current is not None:
-                        task["familiar"] = current.get("familiar")
-                    else:
-                        task.setdefault("familiar", None)
+                task_id_str = str(task["id"])
+                # High-frequency doing ticks reuse cached familiar/archive metadata once populated.
+                if doing_only and task.get("familiar") is not None and task_id_str not in _familiar_unread:
+                    pass
                 else:
-                    task["familiar"] = found
-                kept = hud._tasks.get(task["id"])
-                if kept is not None:
-                    kept["familiar"] = task["familiar"]
+                    # Which familiar works on it and what level that has: counted from the
+                    # ledger. Said as None where none does, the page merging what it is sent.
+                    found = await _familiar_of(task_id_str)
+                    if task_id_str in _familiar_unread:
+                        # The reading failed: who was read to work on it before stands, and a card
+                        # that named its familiar goes on naming it. What the view holds now, not
+                        # what this task carried when it was queued: a reading that came in since
+                        # is the later one.
+                        current = hud._tasks.get(task["id"])
+                        if current is not None:
+                            task["familiar"] = current.get("familiar")
+                        else:
+                            task.setdefault("familiar", None)
+                    else:
+                        task["familiar"] = found
+                    flags = await _archive_flags_of(task_id_str)
+                    if flags is not None:
+                        task["has_artifacts"] = bool(flags.get("has_artifacts"))
+                        task["has_plan"] = bool(flags.get("has_plan") or task.get("has_plan"))
+                    kept = hud._tasks.get(task["id"])
+                    if kept is not None:
+                        kept["familiar"] = task["familiar"]
+                        if flags is not None:
+                            kept["has_artifacts"] = task["has_artifacts"]
+                            kept["has_plan"] = task["has_plan"]
             await _emit_main_event("task_update", task.get("lanlan_name"), task=task)
         except asyncio.CancelledError:
             raise
@@ -366,6 +473,25 @@ async def _familiar_of(commission_id: str) -> Optional[Dict[str, Any]]:
     return found
 
 
+async def _archive_flags_of(commission_id: str) -> Optional[Dict[str, bool]]:
+    """Return ``{has_plan, has_diff, has_artifacts}`` for one commission; None if unreadable."""
+    host = peek_host()
+    if host is None:
+        return None
+    ledger = getattr(host, "ledger", None)
+    reader = getattr(ledger, "get_commission_archive_flags", None)
+    if not callable(reader):
+        return None
+    try:
+        rows = await reader([commission_id])
+        return rows.get(commission_id, {"has_plan": False, "has_diff": False, "has_artifacts": False})
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("[Agent] reading archive flags of task %s failed", commission_id, exc_info=True)
+        return None
+
+
 async def _read_familiars_again() -> None:
     """Read who works on each task whose reading failed before; one that fails again waits for the next time."""
     for task_id in sorted(_familiar_unread):
@@ -380,7 +506,7 @@ async def _read_familiars_again() -> None:
             kept["familiar"] = found
 
 
-def _queue_update(task: Dict[str, Any]) -> None:
+def _queue_update(task: Dict[str, Any], *, doing_only: bool = False) -> None:
     global _updates, _updates_worker
     try:
         loop = asyncio.get_running_loop()
@@ -392,7 +518,10 @@ def _queue_update(task: Dict[str, Any]) -> None:
         _updates_worker = loop.create_task(_send_updates())
         _shared.Modules._persistent_tasks.add(_updates_worker)
         _updates_worker.add_done_callback(_shared.Modules._persistent_tasks.discard)
-    _updates.put_nowait(dict(task, params=dict(task.get("params") or {})))
+    queued = dict(task, params=dict(task.get("params") or {}))
+    if doing_only:
+        queued["_doing_only"] = True
+    _updates.put_nowait(queued)
 
 
 def _on_commission_change(commission: Any, previous: Optional[str]) -> None:
@@ -426,11 +555,44 @@ def _on_progress(commission: Any, update: Dict[str, Any]) -> None:
         _queue_update(task)
 
 
+def _on_doing(commission_id: str, doing_text: str) -> None:
+    """A running task agent switched tools: push the throttled ``doing`` line to the HUD."""
+    task = hud.doing(commission_id, doing_text)
+    if task is not None:
+        _queue_update(task, doing_only=True)
+
+
 async def send_report(item: Any) -> bool:
     """Deliver one outbox row to the main server. True once the bridge has taken it."""
     payload = dict(item.payload or {})
     if item.kind == "task_result":
+        if (
+            str(payload.get("channel") or "") == "task_agent"
+            and payload.get("task_id")
+            and "familiar" not in payload
+        ):
+            found = await _familiar_of(str(payload["task_id"]))
+            if found is not None:
+                payload["familiar"] = found
+        if (
+            payload.get("task_id")
+            and isinstance(payload.get("ui_notice"), dict)
+            and payload["ui_notice"]
+        ):
+            updated_task = hud.note_ui_notice(
+                str(payload["task_id"]),
+                payload["ui_notice"],
+                outcome_brief=str(payload.get("outcome_brief") or ""),
+            )
+            if updated_task is not None:
+                _queue_update(updated_task)
         return await _send_main_event({"event_type": "task_result", **payload, "timestamp": _now_iso()})
+    if item.kind == "self_settings_turn_check":
+        return await _send_main_event({
+            "event_type": "self_settings_turn_check",
+            **payload,
+            "timestamp": _now_iso(),
+        })
     text = str(payload.get("text") or "").strip()
     if not text:
         # Nothing to say; a row like this is not worth retrying.
@@ -471,6 +633,8 @@ async def send_report(item: Any) -> bool:
         event["title"] = str(payload.get("title") or "")
         # Who does the work: a plugin called directly takes no sentence added to an approval.
         event["route"] = payload.get("route")
+        if isinstance(payload.get("commission_ref"), dict):
+            event["commission_ref"] = payload["commission_ref"]
     return await _send_main_event(event)
 
 
@@ -510,7 +674,7 @@ async def _record_task_agent_tokens(commission_id: str, input_tokens: int, outpu
     return not bool(isinstance(info, dict) and info.get("exceeded"))
 
 
-async def _check_task_agent_quota(commission_id: str) -> bool:
+async def _check_task_agent_quota(commission_id: str, *, notify_if_exceeded: bool = True) -> bool:
     """Check today's shared free quota state off-loop without consuming a request unit.
 
     Returns False once any daily limit (requests, non-cached input tokens, or output
@@ -524,7 +688,7 @@ async def _check_task_agent_quota(commission_id: str) -> bool:
     get_status = getattr(cm, "aget_agent_quota_status", None)
     if not callable(get_status):
         return True
-    info = await get_status(metered=True, notify_if_exceeded=True)
+    info = await get_status(metered=True, notify_if_exceeded=notify_if_exceeded)
     return not bool(isinstance(info, dict) and info.get("exceeded"))
 
 
@@ -734,6 +898,215 @@ class _HostCapabilityEnabler:
         return True, ""
 
 
+def _memory_server_base_url() -> str:
+    """Resolve the local memory_server base URL inside L6 (never imported by nekopower/host)."""
+    from config import MEMORY_SERVER_PORT
+
+    return f"http://127.0.0.1:{int(MEMORY_SERVER_PORT)}"
+
+
+class HttpMemoryBridge:
+    """L6 HTTP-backed read-only ``MemoryBridge`` talking to ``app/memory_server``.
+
+    Enforces ``MemoryAccessPolicy`` fail-closed before every HTTP call:
+    - Uses ``GET /internal/memory/{name}/persona`` (never ``/get_persona``).
+    - Injects ``policy.subjects`` on the host side; callers never pass subjects
+      from LLM tool arguments.
+    - Never writes to ``legacy_private`` memory or marks follow-up topics surfaced.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: Optional[str] = None,
+        client_provider: Optional[Callable[[], Any]] = None,
+        timeout_seconds: float = 3.0,
+    ) -> None:
+        self._base_url = base_url.rstrip("/") if isinstance(base_url, str) and base_url.strip() else None
+        self._client_provider = client_provider
+        self._timeout_seconds = max(0.5, float(timeout_seconds))
+
+    def _url(self, path: str) -> str:
+        root = self._base_url if self._base_url is not None else _memory_server_base_url()
+        return f"{root}{path}"
+
+    def _client(self) -> Any:
+        if self._client_provider is not None:
+            return self._client_provider()
+        from utils.internal_http_client import get_internal_http_client
+
+        return get_internal_http_client()
+
+    @staticmethod
+    def _encode_name(lanlan_name: str) -> str:
+        from urllib.parse import quote
+
+        return quote(str(lanlan_name or "").strip(), safe="")
+
+    async def get_persona(
+        self,
+        lanlan_name: str,
+        *,
+        policy: Any,
+    ) -> Optional[Dict[str, Any]]:
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope != "main":
+            return None
+        try:
+            resp = await self._client().get(
+                self._url(f"/internal/memory/{encoded}/persona"),
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_persona failed (exc_type=%s)", type(exc).__name__)
+            return None
+
+    async def query_memory(
+        self,
+        lanlan_name: str,
+        query: str,
+        *,
+        time_spec: str = "",
+        budget_ms: int = 800,
+        language: Optional[str] = None,
+        policy: Any,
+    ) -> Dict[str, Any]:
+        empty: Dict[str, Any] = {"results": [], "query": query, "candidates_total": 0, "elapsed_ms": 0.0}
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope == "none":
+            return empty
+        if norm.scope == "scoped" and not norm.subjects:
+            # Fail closed: scoped sessions without authorized subjects never touch legacy private corpus.
+            return empty
+        body: Dict[str, Any] = {
+            "query": str(query or "").strip(),
+            "budget_ms": max(50, min(int(budget_ms), 5000)),
+        }
+        if time_spec and str(time_spec).strip():
+            body["time"] = str(time_spec).strip()
+        if language:
+            body["language"] = str(language)
+        if norm.scope == "scoped":
+            body["subjects"] = [item.to_dict() for item in norm.subjects]
+        try:
+            resp = await self._client().post(
+                self._url(f"/query_memory/{encoded}"),
+                json=body,
+                timeout=max(self._timeout_seconds, (body["budget_ms"] / 1000.0) + 1.5),
+            )
+            if resp.status_code != 200:
+                return empty
+            data = resp.json()
+            return data if isinstance(data, dict) else empty
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] query_memory failed (exc_type=%s)", type(exc).__name__)
+            return empty
+
+    async def get_turn_context(
+        self,
+        lanlan_name: str,
+        text: str,
+        *,
+        budget_ms: int = 800,
+        language: Optional[str] = None,
+        session_started_at: Optional[float] = None,
+        policy: Any,
+    ) -> Dict[str, Any]:
+        empty: Dict[str, Any] = {"result": "unavailable", "context": "", "memory_ids": [], "tokens": 0}
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope != "main":
+            return empty
+        body: Dict[str, Any] = {
+            "text": str(text or ""),
+            "budget_ms": max(50, min(int(budget_ms), 5000)),
+        }
+        if language:
+            body["language"] = str(language)
+        if session_started_at is not None:
+            body["session_started_at"] = float(session_started_at)
+        try:
+            resp = await self._client().post(
+                self._url(f"/internal/memory/{encoded}/turn_context"),
+                json=body,
+                timeout=max(self._timeout_seconds, (body["budget_ms"] / 1000.0) + 1.5),
+            )
+            if resp.status_code != 200:
+                return empty
+            data = resp.json()
+            return data if isinstance(data, dict) else empty
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_turn_context failed (exc_type=%s)", type(exc).__name__)
+            return empty
+
+    async def get_scoped_context(
+        self,
+        lanlan_name: str,
+        *,
+        language: Optional[str] = None,
+        policy: Any,
+    ) -> str:
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope != "scoped" or not norm.subjects:
+            return ""
+        body: Dict[str, Any] = {"subjects": [item.to_dict() for item in norm.subjects]}
+        if language:
+            body["language"] = str(language)
+        try:
+            resp = await self._client().post(
+                self._url(f"/internal/memory/{encoded}/scoped_context"),
+                json=body,
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return ""
+            return str(resp.text or "")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_scoped_context failed (exc_type=%s)", type(exc).__name__)
+            return ""
+
+    async def get_followup_topics(
+        self,
+        lanlan_name: str,
+        *,
+        policy: Any,
+    ) -> Dict[str, Any]:
+        empty: Dict[str, Any] = {"topics": [], "commitment": None}
+        norm = policy.normalized()
+        encoded = self._encode_name(lanlan_name)
+        if not encoded or norm.scope != "main":
+            return empty
+        try:
+            resp = await self._client().get(
+                self._url(f"/followup_topics/{encoded}"),
+                timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return empty
+            data = resp.json()
+            return data if isinstance(data, dict) else empty
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] get_followup_topics failed (exc_type=%s)", type(exc).__name__)
+            return empty
+
+
 def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> None:
     """Register this process with the NekoPower host. Cheap; safe to call twice."""
     global _unsubscribe
@@ -752,6 +1125,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             send_report=send_report,
             on_progress=_on_progress,
             on_commission=_on_commission_change,
+            on_doing=_on_doing,
             task_agent_meter=_count_task_agent_request,
             task_agent_token_meter=_record_task_agent_tokens,
             task_agent_quota_check=_check_task_agent_quota,
@@ -760,6 +1134,9 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             # What a task agent that found the browser, the keyboard and mouse or the plugins
             # switched off turns on, after the user said yes.
             capability_enabler=_HostCapabilityEnabler(),
+            # Read-only HTTP bridge to memory_server (injected from L6 so nekopower/host
+            # never imports memory or reads MEMORY_SERVER_PORT directly).
+            memory_bridge=HttpMemoryBridge(),
         )
         if _unsubscribe is None:
             # A plugin that starts, stops, reloads, is installed or removed

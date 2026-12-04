@@ -927,14 +927,25 @@ jobs:
 # ---------------------------------------------------------------------------
 
 def render_ruff_config() -> str:
-    """Render the blocking Ruff policy for first-party plugin source."""
+    """Render the blocking Ruff policy for first-party plugin source.
+
+    ``src = []`` and ``detect-same-package = false`` sort imports as Market CI
+    does (the same settings as ``core.lint``'s ``sort_imports_as_market_ci``):
+    there the plugin's own modules and package, and ``plugin.*``, are all
+    third-party.
+    """
     return MARKET_ACTIONS_MANAGED_HEADER + '''target-version = "py311"
 line-length = 120
 extend-exclude = ["vendor"]
 respect-gitignore = false
+# Sort imports as Market CI does: the plugin's own modules are third-party there.
+src = []
 
 [lint]
 select = ["E4", "E7", "E9", "F", "I"]
+
+[lint.isort]
+detect-same-package = false
 '''
 
 

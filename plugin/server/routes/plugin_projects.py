@@ -26,10 +26,15 @@ from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.application.plugins.operation_lock import bounded_operation_wait
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.auth import require_admin
-from plugin.server.infrastructure.mutation_auth import PluginMutationGuardedRoute
+from plugin.server.infrastructure.mutation_auth import (
+    PluginMutationGuardedRoute,
+    PluginTokenMutationGuardedRoute,
+)
 
 router = APIRouter(prefix="/plugin-projects", dependencies=[require_admin])
 mutation_router = APIRouter(route_class=PluginMutationGuardedRoute)
+# Routes that set the development state: every caller must send the token.
+token_router = APIRouter(route_class=PluginTokenMutationGuardedRoute)
 
 
 class ProjectIdentityRequest(BaseModel):
@@ -162,7 +167,7 @@ async def preview_project(body: ProjectRequest):
     )
 
 
-@mutation_router.post("/create", status_code=201, response_model=CreatedProject)
+@token_router.post("/create", status_code=201, response_model=CreatedProject)
 async def create_plugin_project(body: ProjectRequest):
     return await _call(
         service.create_and_register_project(
@@ -175,7 +180,7 @@ async def create_plugin_project(body: ProjectRequest):
     )
 
 
-@mutation_router.post("/register", status_code=201, response_model=AuthoringProject)
+@token_router.post("/register", status_code=201, response_model=AuthoringProject)
 async def register_plugin_project(body: RegisterRequest):
     return await _call(
         service.register_project(
@@ -192,7 +197,7 @@ async def update_project_metadata(project_id: str, body: ProjectMetadataRequest)
     return await _call(service.update_project_metadata(project_id, ProjectMetadata(**body.model_dump())))
 
 
-@mutation_router.put("/{project_id}/in-development", response_model=AuthoringProject)
+@token_router.put("/{project_id}/in-development", response_model=AuthoringProject)
 async def set_project_development(project_id: str, body: DevelopmentRequest):
     # A running plugin is reloaded once so the change applies at once.
     return await _call(service.set_project_development(project_id, body.in_development))
@@ -335,4 +340,5 @@ async def remove_plugin_project(project_id: str):
     )
 
 
+router.include_router(token_router)
 router.include_router(mutation_router)

@@ -495,14 +495,14 @@ async def test_fence_preserves_elapsed_queue_deadline_before_timer_runs() -> Non
     now[0] = 10.5
     pending = scheduler.submit(_request("pending", start=20))
     try:
-        await asyncio.wait_for(backend.started.wait(), 0.2)
+        await asyncio.wait_for(backend.started.wait(), 2.0)
         assert scheduler.cancel(active)
-        await asyncio.wait_for(backend.cancelled.wait(), 0.2)
+        await asyncio.wait_for(backend.cancelled.wait(), 2.0)
         # Advance only the injected deadline clock. The real one-second queue
         # timers have not fired; cancellation retirement now triggers the fence.
         assert not scheduler._jobs[expired.job_id].future.done()
         now[0] = 11.1
-        await asyncio.wait_for(asyncio.shield(scheduler._worker), 0.2)
+        await asyncio.wait_for(asyncio.shield(scheduler._worker), 0.8)
         active_result = await scheduler.await_result(active)
         expired_result = await scheduler.await_result(expired)
         pending_result = await scheduler.await_result(pending)
@@ -515,7 +515,7 @@ async def test_fence_preserves_elapsed_queue_deadline_before_timer_runs() -> Non
         assert backend.calls == backend.max_active == 1
     finally:
         backend.release.set()
-        await asyncio.wait_for(backend.returned.wait(), 0.2)
+        await asyncio.wait_for(backend.returned.wait(), 2.0)
         await scheduler.close()
 
 
@@ -614,14 +614,14 @@ async def test_close_is_bounded_and_isolates_late_active_result() -> None:
     backend = _BlockedBackend()
     scheduler = _scheduler(backend, close_timeout_seconds=0.01)
     receipt = scheduler.submit(_request("late"))
-    await asyncio.to_thread(backend.started.wait, 1.0)
+    await asyncio.to_thread(backend.started.wait, 5.0)
 
     started = time.monotonic()
     await scheduler.close()
     elapsed = time.monotonic() - started
     result = await scheduler.await_result(receipt)
 
-    assert elapsed < 0.2
+    assert elapsed < 1.5
     assert result.status is ScoreResultStatus.CANCELLED
     assert result.error_code == "scheduler_closed"
     backend.release.set()

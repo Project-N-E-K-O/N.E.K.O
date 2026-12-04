@@ -104,8 +104,9 @@ async def generate_diverse_queries(window_title: str) -> List[str]:
     """
     try:
         # Import the configuration manager.
-        from utils.config_manager import ConfigManager
-        config_manager = ConfigManager()
+        from utils.config_manager import get_config_manager
+        # Only model config is needed here; skip migrations (the old ConfigManager() never ran them).
+        config_manager = get_config_manager(migrate=False)
         
         # Short keyword extraction on a user-facing path: use the small (emotion) tier.
         model_config = await config_manager.aget_model_api_config('recognition')

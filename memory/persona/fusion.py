@@ -280,7 +280,15 @@ class ExternalFusionMixin:
                     continue
                 if code == self.FACT_QUEUED_CORRECTION:
                     # Already under the lock → use the _locked version; let the LLM decide, rather than rendering two opposing statements together.
-                    await self._aqueue_correction_locked(name, old_text, item["text"], entity)
+                    # Stamp external_import provenance keyed by batch fingerprint so re-importing the exact same file does not reopen a waiting clarification row.
+                    await self._aqueue_correction_locked(
+                        name,
+                        old_text,
+                        item["text"],
+                        entity,
+                        new_source="external_import",
+                        new_source_id=f"{source_id}:{fingerprint}",
+                    )
                     continue
                 survivors.append(item)
             if not survivors:
@@ -291,9 +299,13 @@ class ExternalFusionMixin:
             # digest; protected data / conversation accumulation / reflection remain untouched).
             section_facts[:] = non_external
             added = 0
+            now_iso = datetime.now().isoformat()
             for item in survivors:
                 entry = self._build_fact_entry(item["text"], "external_import", source_id)
-                entry["reinforcement"] = initial_reinforcement_from_importance(item["importance"])
+                initial_rein = initial_reinforcement_from_importance(item["importance"])
+                entry["reinforcement"] = initial_rein
+                if initial_rein > 0:
+                    entry["rein_last_signal_at"] = now_iso
                 entry["external_import"] = dict(metadata)
                 section_facts.append(entry)
                 added += 1
@@ -379,7 +391,7 @@ class ExternalFusionMixin:
         except Exception:
             name_mapping = {}
         ai_name = name
-        master_name = (name_mapping or {}).get("human") or "用户"
+        raw_master_name = str((name_mapping or {}).get("human") or "").strip()
 
         lines = []
         for idx, cand in enumerate(candidates, 1):
@@ -398,6 +410,10 @@ class ExternalFusionMixin:
             for cand in candidates
         )
         lang = _detect_fusion_prompt_language(locale_text)
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe
+
+        master_name = raw_master_name or get_neutral_human_label(lang)
         entity_label = get_persona_fusion_entity_label(entity, lang)
         if count_tokens(cand_text) > EXTERNAL_IMPORT_FUSION_INPUT_MAX_TOKENS:
             # If candidates exceed the single-call fusion input pool, the tail will be truncated but the whole-batch fingerprint will still be recorded as folded, permanently losing later memories.
@@ -412,7 +428,7 @@ class ExternalFusionMixin:
             MASTER_NAME=master_name,
             ENTITY_LABEL=entity_label,
             TOKEN_BUDGET=budget,
-            CANDIDATES=cand_text,
+            CANDIDATES=fence_safe(cand_text),
         )
 
         set_call_type("persona_external_fusion")

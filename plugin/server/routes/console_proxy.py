@@ -12,19 +12,24 @@ console: a request that changes something passes
 ``require_plugin_mutation_access``; one that reads passes the check the
 token bootstrap uses, so a page of another site cannot read the user's
 rules or settings through this server. With the backend deployed away from
-the user nothing is changed (as ``main_routers/agent_router``): the agent
-there acts on the server's machine.
+the user, task-agent mutations and ``nekopower-enable:`` stay blocked (501),
+as the agent there acts on the server's machine; ``self-settings:`` card
+answers and ``/console/self-settings/changes/{change_id}/rollback`` are
+intentionally exempted and forwarded to ``main_server`` (matching
+``self_settings_router`` and ``agent_router``), still requiring
+``require_plugin_mutation_access``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from plugin.server.infrastructure.mutation_auth import (
     csrf_token,
@@ -114,7 +119,95 @@ def _console_url(path: str) -> str:
     return str(url)
 
 
-async def _forward(request: Request, path: str) -> JSONResponse:
+_ALLOWED_BINARY_MEDIA_TYPES: frozenset[str] = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
+
+
+def _is_binary_artifact_path(path: str) -> bool:
+    """Return True strictly for ``commissions/<id>/artifacts/<artifact_id>/content``."""
+    segments = path.split("/")
+    return (
+        len(segments) == 5
+        and segments[0] == "commissions"
+        and segments[2] == "artifacts"
+        and segments[4] == "content"
+        and bool(segments[1])
+        and bool(segments[3])
+    )
+
+
+def _normalize_content_type(raw: str | None) -> str:
+    return str(raw or "").split(";", 1)[0].strip().lower()
+
+
+async def _forward_binary(request: Request, path: str) -> Response:
+    """Stream a validated raster image artifact from the agent process.
+
+    Enforces a strict raster-image MIME allowlist (blocking SVG/HTML/script
+    responses) and attaches ``X-Content-Type-Options: nosniff`` plus sandbox CSP.
+    """
+    url = _console_url(path)
+    client = _http()
+    req = client.build_request(
+        "GET",
+        url,
+        params=list(request.query_params.multi_items()),
+        headers={TOKEN_HEADER: csrf_token()},
+    )
+    try:
+        answer = await client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        logger.warning("the agent process did not answer a console binary request (exc_type=%s)", type(exc).__name__)
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+
+    if answer.status_code >= 400:
+        try:
+            raw_err = await answer.aread()
+        except httpx.HTTPError:
+            raise HTTPException(502, {"code": "agent_unreachable"}) from None
+        finally:
+            await answer.aclose()
+        try:
+            import json as _json
+
+            content = _json.loads(raw_err.decode("utf-8")) if raw_err else {}
+        except ValueError:
+            raise HTTPException(502, {"code": "agent_unreachable"}) from None
+        return JSONResponse(content, status_code=answer.status_code)
+
+    media_type = _normalize_content_type(answer.headers.get("content-type"))
+    if media_type not in _ALLOWED_BINARY_MEDIA_TYPES:
+        await answer.aclose()
+        raise HTTPException(502, {"code": "unsupported_media_type"})
+
+    headers: dict[str, str] = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cache-Control": "private, max-age=300",
+    }
+    raw_disposition = answer.headers.get("content-disposition") or ""
+    if raw_disposition and raw_disposition.isascii() and "\r" not in raw_disposition and "\n" not in raw_disposition:
+        headers["Content-Disposition"] = raw_disposition
+
+    async def _iter_stream():
+        try:
+            async for chunk in answer.aiter_bytes():
+                yield chunk
+        finally:
+            await answer.aclose()
+
+    return StreamingResponse(
+        _iter_stream(),
+        status_code=answer.status_code,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+async def _forward(request: Request, path: str) -> Response:
+    if request.method == "GET" and _is_binary_artifact_path(path):
+        return await _forward_binary(request, path)
     url = _console_url(path)
     options: dict[str, Any] = {"params": list(request.query_params.multi_items()), "headers": {TOKEN_HEADER: csrf_token()}}
     if path in _SLOW:
@@ -145,6 +238,152 @@ def _main_base() -> str:
     from config import MAIN_SERVER_PORT
 
     return f"http://127.0.0.1:{MAIN_SERVER_PORT}"
+
+
+_SELF_SETTINGS_CARD_PREFIX = "self-settings:"
+_MAIN_LOCAL_CARD_PREFIXES = (_SELF_SETTINGS_CARD_PREFIX, "nekopower-enable:")
+
+
+def _safe_segment(segment: str) -> str:
+    """Validate one path segment against traversal, slashes, and control characters."""
+    if (
+        segment in ("", ".", "..")
+        or "/" in segment
+        or "\\" in segment
+        or any(ord(char) < 0x20 for char in segment)
+    ):
+        raise HTTPException(404, {"code": "not_found"})
+    return quote(segment, safe="")
+
+
+def _main_headers(main_base: str) -> dict[str, str]:
+    return {
+        TOKEN_HEADER: csrf_token(),
+        "Referer": f"{main_base}/",
+    }
+
+
+async def _forward_main(request: Request, main_path: str) -> JSONResponse:
+    """Forward a console request directly to main_server, preserving status and JSON."""
+    main_base = _main_base()
+    url = f"{main_base}{main_path}"
+    options: dict[str, Any] = {
+        "params": list(request.query_params.multi_items()),
+        "headers": _main_headers(main_base),
+    }
+    if request.method != "GET":
+        body = await request.body()
+        if body:
+            options["content"] = body
+            options["headers"]["Content-Type"] = "application/json"
+    try:
+        answer = await _http().request(request.method, url, **options)
+    except httpx.HTTPError as exc:
+        logger.warning("the main server did not answer a console request (exc_type=%s)", type(exc).__name__)
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+    try:
+        content = answer.json()
+    except ValueError:
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+    return JSONResponse(content, status_code=answer.status_code)
+
+
+@router.get("/self-settings/changes", dependencies=[Depends(require_plugin_token_bootstrap_access)])
+async def list_self_settings_changes(request: Request) -> JSONResponse:
+    """Read the self-settings change ledger directly from main_server."""
+    return await _forward_main(request, "/api/self-settings/changes")
+
+
+@router.post("/self-settings/changes/{change_id}/rollback", dependencies=[Depends(require_plugin_mutation_access)])
+async def rollback_self_settings_change(request: Request, change_id: str) -> JSONResponse:
+    """Roll back a self-settings change on main_server, preserving 409 drift JSON."""
+    encoded_id = _safe_segment(change_id)
+    return await _forward_main(request, f"/api/self-settings/changes/{encoded_id}/rollback")
+
+
+_QUESTIONS_TIMEOUT = httpx.Timeout(5.0, connect=1.0)
+
+
+@router.get("/questions", dependencies=[Depends(require_plugin_token_bootstrap_access)])
+async def read_console_questions(request: Request) -> JSONResponse:
+    """Merge waiting task-agent questions with main_server local cards (self_settings, enable_nekopower)."""
+    query_params = list(request.query_params.multi_items())
+
+    async def _read_agent() -> tuple[list[dict[str, Any]] | None, int | None, Any]:
+        try:
+            answer = await _http().get(
+                _console_url("questions"),
+                params=query_params,
+                headers={TOKEN_HEADER: csrf_token()},
+                timeout=_QUESTIONS_TIMEOUT,
+            )
+            parsed = answer.json()
+            if answer.is_success and isinstance(parsed, dict):
+                return list(parsed.get("questions") or []), None, None
+            return None, answer.status_code, parsed
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("the agent process did not answer /console/questions (exc_type=%s)", type(exc).__name__)
+            return None, None, None
+
+    async def _read_main() -> list[dict[str, Any]] | None:
+        try:
+            main_base = _main_base()
+            local_answer = await _http().get(
+                f"{main_base}/api/agent/questions",
+                params={"local_only": "1"},
+                headers=_main_headers(main_base),
+                timeout=_QUESTIONS_TIMEOUT,
+            )
+            local_parsed = local_answer.json()
+            if local_answer.is_success and isinstance(local_parsed, dict):
+                return list(local_parsed.get("questions") or [])
+            return None
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("main_server local questions unavailable (exc_type=%s)", type(exc).__name__)
+            return None
+
+    (agent_questions, agent_status, agent_content), main_questions = await asyncio.gather(
+        _read_agent(),
+        _read_main(),
+    )
+
+    if agent_questions is None and main_questions is None:
+        if agent_status is not None and agent_content is not None:
+            return JSONResponse(agent_content, status_code=agent_status)
+        raise HTTPException(502, {"code": "agent_unreachable"})
+
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in (agent_questions or []) + (main_questions or []):
+        if not isinstance(row, dict):
+            continue
+        tid = str(row.get("task_id") or "")
+        question = row.get("question")
+        qid = str(question.get("id") or "") if isinstance(question, dict) else ""
+        key = (tid, qid)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+    payload: dict[str, Any] = {"questions": merged}
+    if agent_questions is None:
+        payload["agent_unreadable"] = True
+    return JSONResponse(payload, status_code=200)
+
+
+@router.post("/commissions/{commission_id}/answer", dependencies=[Depends(require_plugin_mutation_access)])
+async def answer_console_commission(request: Request, commission_id: str) -> JSONResponse:
+    """Route main_server local cards to main_server and task-agent commissions to agent_server."""
+    if commission_id.startswith(_SELF_SETTINGS_CARD_PREFIX):
+        encoded_id = _safe_segment(commission_id)
+        return await _forward_main(request, f"/api/agent/commissions/{encoded_id}/answer")
+    if _remote():
+        raise HTTPException(501, {"code": "remote_backend"})
+    if commission_id.startswith(_MAIN_LOCAL_CARD_PREFIXES):
+        encoded_id = _safe_segment(commission_id)
+        return await _forward_main(request, f"/api/agent/commissions/{encoded_id}/answer")
+    _safe_segment(commission_id)
+    return await _forward(request, f"commissions/{commission_id}/answer")
 
 
 # The keys of the switches a console page may set besides the one for all of
@@ -234,7 +473,7 @@ async def archive_familiar_project(project: str) -> tuple[bool, str]:
 
 
 @router.get("/{path:path}", dependencies=[Depends(require_plugin_token_bootstrap_access)])
-async def read_console(request: Request, path: str) -> JSONResponse:
+async def read_console(request: Request, path: str) -> Response:
     """Read something of the task agents for a console page."""
     return await _forward(request, path)
 

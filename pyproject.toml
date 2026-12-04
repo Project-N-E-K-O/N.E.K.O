@@ -160,7 +160,6 @@ packages = [
   # Includes services.knowledge; legacy corpora remain excluded below.
   "services",
   "steamworks",
-  "theme_studio",
   "utils",
 ]
 exclude = [
@@ -196,7 +195,6 @@ include = [
   # Includes services.knowledge; legacy corpora remain excluded below.
   "services",
   "steamworks",
-  "theme_studio",
   "utils",
   "static",
   "templates",
@@ -324,6 +322,10 @@ dev = [
     # 都还成立；跨文件的顺序依赖本来就是 random-order-tests.yml 在抓的东西。
     "pytest-xdist>=3.8.0",
     "ruff>=0.15.4",
+    # tests/nekobox 的被测栈子进程用它把墙上时间整体平移到模拟时间（C 层替换
+    # time.time / datetime.now）。只在沙箱子进程里启用，产品代码不导入它，
+    # 所以不会进打包产物。
+    "time-machine>=2.16.0",
 ]
 # Marketplace Galgame native deps. NOT installed by default `uv sync` — keeps
 # dev installs lean. Build scripts add `--group galgame` so packaged

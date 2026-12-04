@@ -42,8 +42,9 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +140,29 @@ def _measure(paths: list[Path | None], budget: float) -> list[tuple[int | None, 
             whole = False
         measured.append((total, whole))
     return measured
+
+
+def _format_inline_content_disposition(filename: str | None) -> str:
+    """Build a Latin-1-safe ``Content-Disposition`` header with RFC 5987 UTF-8 filename."""
+    raw_name = Path(str(filename or "image").replace("\\", "/")).name
+    cleaned = "".join(ch for ch in raw_name if ch >= " " and ch != "\x7f").strip()
+    if not cleaned or cleaned in (".", ".."):
+        cleaned = "image"
+    cleaned = cleaned[:120]
+    stem, dot, ext = cleaned.rpartition(".")
+    if not dot or not stem:
+        stem, ext = cleaned, ""
+    ascii_stem = "".join(
+        ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_"
+        for ch in stem
+    ).strip("._")
+    ascii_ext = "".join(ch for ch in ext if ch.isascii() and ch.isalnum())[:16]
+    ascii_name = f"{(ascii_stem or 'image')[:100]}{('.' + ascii_ext) if ascii_ext else ''}"
+    utf8_name = "".join(ch if (ch.isalnum() or ch in "._- ") else "_" for ch in cleaned).strip() or ascii_name
+    encoded = quote(utf8_name, safe="._-")
+    if utf8_name == ascii_name and encoded == ascii_name:
+        return f'inline; filename="{ascii_name}"'
+    return f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
 
 
 def build_console_router(
@@ -600,13 +624,35 @@ def build_console_router(
                 raise _refuse(400, "bad_name")
         return project, archive_year
 
-    async def there(host: Any, project: str | None) -> None:
-        """Refuse to write for a project that is not there (or is archived).
+    def _is_stray_scope(project: str | None) -> bool:
+        if project is None:
+            return False
+        from nekopower.host.paths import is_stray_scope
+
+        try:
+            return is_stray_scope(project)
+        except ValueError:
+            raise _refuse(400, "bad_name") from None
+
+    async def there(host: Any, project: str | None, *, allow_stray: bool = False) -> None:
+        """Refuse to write for a project (or stray topic when ``allow_stray``) that is not there.
 
         Writing would make its directory: a project nobody began, which
         then stands in the way of the archived one of its name.
         """
-        if project is not None and await space_call(host.space.get_project(project)) is None:
+        if project is None:
+            return
+        if allow_stray and _is_stray_scope(project):
+            from nekopower.host.paths import DEFAULT_STRAY_TOPIC, parse_stray_topic
+
+            if parse_stray_topic(project) == DEFAULT_STRAY_TOPIC:
+                # Built-in default stray scope (`stray:_general` / legacy `_daily`) can be initialized on demand,
+                # including upgraded installs that only had legacy `projects/_daily`.
+                return
+            if not await space_call(host.space.has_stray_topic(project)):
+                raise _refuse(404, "no_project")
+            return
+        if await space_call(host.space.get_project(project)) is None:
             raise _refuse(404, "no_project")
 
     async def space_call(work: Awaitable[Any]) -> Any:
@@ -635,6 +681,13 @@ def build_console_router(
         host = await get_host()
         projects = await space_call(host.space.list_projects())
         return {"success": True, "projects": [project.to_json() for project in projects]}
+
+    @router.get("/space/stray-topics")
+    async def list_stray_topics() -> dict[str, Any]:
+        """Return active stray lesson topics so the console can inspect, edit, confirm, or delete them."""
+        host = await get_host()
+        topics = await space_call(host.space.list_stray_topic_details())
+        return {"success": True, "topics": topics}
 
     @router.post("/space/pick-directory")
     async def choose_directory(payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -707,8 +760,8 @@ def build_console_router(
         """Write the rules as the user gave them."""
         payload = payload or {}
         project, _ = scope(payload.get("project"))
-        if payload.get("archive_year") is not None:
-            # Archived rules are shown as they were; written, they would go to a project of the same name.
+        if payload.get("archive_year") is not None or _is_stray_scope(project):
+            # Archived projects are read-only and stray topics do not have per-topic AGENTS.md rules.
             raise _refuse(400, "space_refused")
         text = text_of(payload, "text", required=True)
         host = await get_host()
@@ -746,11 +799,26 @@ def build_console_router(
         if not title.strip():
             raise _refuse(400, "bad_text", field="title")
         host = await get_host()
-        await there(host, project)
+        await there(host, project, allow_stray=True)
         entry, _new = await space_call(host.space.file_entry(
             project, title=title, content=content, kind=kind, description=text_of(payload, "description") or "",
         ))
         return {"success": True, "entry": entry.to_json()}
+
+    @router.post("/space/import-guides")
+    async def import_space_guides(payload: dict[str, Any]) -> dict[str, Any]:
+        """Import external Markdown reference guides into the task agent space."""
+        payload = payload or {}
+        project, _ = scope(payload.get("project"))
+        raw_path = text_of(payload, "path", required=True)
+        if not raw_path.strip():
+            raise _refuse(400, "bad_text", field="path")
+        host = await get_host()
+        await there(host, project, allow_stray=True)
+        result = await space_call(
+            host.import_space_guides(raw_path.strip(), project=project)
+        )
+        return {"success": True, **result}
 
     @router.get("/space/entries/{entry_id}")
     async def read_entry(entry_id: str, project: str | None = None, archive_year: str | None = None) -> dict[str, Any]:
@@ -812,7 +880,7 @@ def build_console_router(
         """Return read-only space consolidation and review status."""
         project, _ = scope(project)
         host = await get_host()
-        return {"success": True, "status": await host.space_status(project)}
+        return {"success": True, "status": await space_call(host.space_status(project))}
 
     @router.post("/space/tidy")
     async def trigger_space_tidy(payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1183,6 +1251,47 @@ def build_console_router(
             answer = await host.ask_ephemeral(commission_id, question, timeout=timeout)
         except LookupError:
             raise _refuse(409, "not_active") from None
+        except ValueError:
+            raise _refuse(400, "bad_text", field="question") from None
+        except RuntimeError as exc:
+            if type(exc).__name__ == "HostShuttingDown":
+                raise _refuse(503, "agent_unreachable") from None
+            raise _refuse(409, "unsupported", message=str(exc)) from None
+        return {"success": True, **answer}
+
+    @router.post("/sessions/{session_id}/side_ask")
+    async def side_ask_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Answer a read-only side question against a live, idle, or archived session."""
+        body = payload or {}
+        question = text_of(body, "question", required=True)
+        if not question.strip():
+            raise _refuse(400, "bad_text", field="question")
+        raw_allow_tools = body.get("allow_tools")
+        if raw_allow_tools is None:
+            allow_tools = False
+        elif isinstance(raw_allow_tools, bool):
+            allow_tools = raw_allow_tools
+        else:
+            raise _refuse(400, "bad_flag", field="allow_tools")
+        parsed_timeout = parse_finite_float(body.get("timeout"), "timeout")
+        timeout = 45.0 if parsed_timeout is None else max(1.0, min(90.0, parsed_timeout))
+        raw_turns = body.get("max_turns")
+        max_turns = 4
+        if raw_turns is not None:
+            if isinstance(raw_turns, bool) or not isinstance(raw_turns, int) or raw_turns < 1:
+                raise _refuse(400, "bad_number", field="max_turns")
+            max_turns = min(raw_turns, 6)
+        host = await get_host()
+        try:
+            answer = await host.side_ask(
+                session_id,
+                question,
+                allow_tools=allow_tools,
+                timeout=timeout,
+                max_turns=max_turns,
+            )
+        except LookupError:
+            raise _refuse(404, "not_found") from None
         except ValueError:
             raise _refuse(400, "bad_text", field="question") from None
         except RuntimeError as exc:
@@ -1782,6 +1891,100 @@ def build_console_router(
         if usage is None:
             raise _refuse(404, "no_commission")
         return {"success": True, **usage}
+
+    @router.get("/commissions/{commission_id}")
+    async def get_commission_detail(commission_id: str) -> dict[str, Any]:
+        """Return full detail for one commission including archived full_result."""
+        host = await get_host()
+        detail = await host.commission_detail(commission_id)
+        if detail is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **detail}
+
+    @router.get("/commissions/{commission_id}/events")
+    async def get_commission_events(
+        commission_id: str,
+        after: str | None = None,
+        limit: str | None = None,
+    ) -> dict[str, Any]:
+        """Return paginated execution events directly from ``Ledger.events``."""
+        cursor = whole_number(after, "bad_after")
+        page_limit = whole_number(limit, "bad_limit", least=1)
+        host = await get_host()
+        data = await host.commission_events(
+            commission_id,
+            after=0 if cursor is None else cursor,
+            limit=page_limit,
+        )
+        if data is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **data}
+
+    @router.get("/commissions/{commission_id}/diff")
+    async def get_commission_diff(
+        commission_id: str,
+        file: str | None = None,
+    ) -> dict[str, Any]:
+        """Return landed diff file summary or one file's unified patch."""
+        host = await get_host()
+        try:
+            data = await host.commission_diff(commission_id, file=file)
+        except ValueError as exc:
+            raise _refuse(400, str(exc) or "bad_path") from None
+        except LookupError as exc:
+            raise _refuse(404, str(exc) or "no_diff_file") from None
+        if data is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **data}
+
+    @router.get("/commissions/{commission_id}/plan")
+    async def get_commission_plan(commission_id: str) -> dict[str, Any]:
+        """Return persisted plan copy or active waiting_user plan text."""
+        host = await get_host()
+        data = await host.commission_plan(commission_id)
+        if data is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **data}
+
+    @router.get("/commissions/{commission_id}/artifacts")
+    async def get_commission_artifacts(commission_id: str) -> dict[str, Any]:
+        """Return validated media artifact metadata list for one commission."""
+        host = await get_host()
+        data = await host.commission_artifacts(commission_id)
+        if data is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **data}
+
+    @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/content")
+    async def get_commission_artifact_content(commission_id: str, artifact_id: str) -> Response:
+        """Stream one validated raster image artifact with strict nosniff headers."""
+        from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES
+
+        if (
+            not artifact_id
+            or artifact_id in (".", "..")
+            or len(artifact_id) > 128
+            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
+        ):
+            raise _refuse(400, "bad_artifact_id")
+        host = await get_host()
+        found = await host.commission_artifact_content(commission_id, artifact_id)
+        if found is None:
+            raise _refuse(404, "no_artifact")
+        data, mime, filename = found
+        if mime not in SUPPORTED_MEDIA_MIMES:
+            raise _refuse(415, "unsupported_media_type")
+        disposition = _format_inline_content_disposition(filename)
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cache-Control": "private, max-age=300",
+                "Content-Disposition": disposition,
+            },
+        )
 
     # -- the MCP tools, and how each server is set -----------------------------
 

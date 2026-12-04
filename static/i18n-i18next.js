@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging the watch-together shared-experience hint key with the chat preview privacy keys.
-    const LOCALE_VERSION = '2026-12-02-shared-experience-copy-main-merge';
+    // Refresh caches after merging 8-locale i18n boundary cleanup keys with theme packages on main.
+    const LOCALE_VERSION = '2026-12-03-i18n-boundary-cleanup-main-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -983,6 +983,44 @@
         return params;
     }
 
+    let _languageChangeInFlight = false;
+    let _languageChangeTail = Promise.resolve();
+    let _languageChangeRequestSeq = 0;
+    let _latestRequestedLanguage = null;
+
+    function enqueueLanguageChange(lng) {
+        const reqSeq = ++_languageChangeRequestSeq;
+        _latestRequestedLanguage = lng;
+        const runCurrent = () => {
+            if (reqSeq !== _languageChangeRequestSeq) {
+                return Promise.resolve(i18next.t ? i18next.t.bind(i18next) : undefined);
+            }
+            let settleTail;
+            const stepTail = new Promise((resolve) => { settleTail = resolve; });
+            _languageChangeInFlight = true;
+            _languageChangeTail = stepTail;
+            let result;
+            try {
+                result = Promise.resolve(i18next.changeLanguage(lng));
+            } catch (err) {
+                result = Promise.reject(err);
+            }
+            return result.finally(() => {
+                if (reqSeq === _languageChangeRequestSeq) {
+                    _languageChangeInFlight = false;
+                    _latestRequestedLanguage = null;
+                }
+                settleTail();
+            });
+        };
+        if (!_languageChangeInFlight) {
+            return runCurrent();
+        }
+        const next = _languageChangeTail.then(runCurrent, runCurrent);
+        _languageChangeTail = next.catch(() => { });
+        return next;
+    }
+
     /**
      * 同源独立窗口（自定义道具编辑器）收不到主窗口派发的 localechange，只能靠
      * i18nextLng 的 storage 事件跟随主窗口语言。这是编辑器页面的显式选择：其他
@@ -994,8 +1032,14 @@
         if (serverUiLanguageOverride) return;
         if (!document.body || !document.body.classList.contains('avatar-tool-editor-page')) return;
         const language = normalizeSupportedLanguageCode(event.newValue);
-        if (!language || language === i18next.language) return;
-        void i18next.changeLanguage(language);
+        if (!language) return;
+        if (language === i18next.language
+            && (_latestRequestedLanguage === null || _latestRequestedLanguage === language)) {
+            return;
+        }
+        enqueueLanguageChange(language).catch((err) => {
+            console.warn('[i18n] Failed to follow cross-window language:', err);
+        });
     }
 
     /**
@@ -1040,7 +1084,7 @@
                 console.warn(`[i18n] 不支持的语言: ${lng}，支持的语言: ${SUPPORTED_LANGUAGES.join(', ')}`);
                 return Promise.reject(new Error(`不支持的语言: ${lng}`));
             }
-            return i18next.changeLanguage(lng);
+            return enqueueLanguageChange(lng);
         };
 
         // 确保在 DOM 加载完成后更新文本

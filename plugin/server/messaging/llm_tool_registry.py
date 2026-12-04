@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 from config import MAIN_SERVER_PORT, USER_PLUGIN_SERVER_PORT
 from plugin.logging_config import get_logger
 from plugin.utils.http_imports import ensure_httpx, load_httpx
+from utils import tool_registration_credential
 
 logger = get_logger("server.messaging.llm_tool_registry")
 
@@ -177,6 +178,7 @@ async def release_tool_host_instance(host_instance_id: str) -> None:
                 client.post(
                     f"{_main_server_base_url()}/api/tools/release-host",
                     json={"host_instance_id": host_instance_id},
+                    headers=tool_registration_credential.headers(),
                 ),
                 timeout=0.5,
             )
@@ -671,7 +673,7 @@ async def _post_register(
     """POST a register and return main_server's accepting answer; raise for
     anything else (see ``register_remote_tool``)."""
     try:
-        resp = await client.post(url, json=payload)
+        resp = await client.post(url, json=payload, headers=tool_registration_credential.headers())
     except httpx.HTTPError as exc:
         # main_server may be down during plugin server boot. Don't crash
         # the plugin — just log loudly. The plugin can re-register later
@@ -859,13 +861,14 @@ async def _unregister_remote_tool_locked(
     httpx = await ensure_httpx()
     client = _get_http_client()
     url = f"{_main_server_base_url()}/api/tools/unregister"
+    headers = tool_registration_credential.headers()
     try:
         if request_timeout is None:
-            resp = await client.post(url, json=payload)
+            resp = await client.post(url, json=payload, headers=headers)
         else:
             resp = await asyncio.wait_for(
                 client.post(
-                    url, json=payload,
+                    url, json=payload, headers=headers,
                     timeout=httpx.Timeout(request_timeout, connect=min(0.3, request_timeout)),
                 ),
                 request_timeout,
@@ -1052,6 +1055,7 @@ async def clear_plugin_tools(
         request = client.post(
             url,
             json=payload,
+            headers=tool_registration_credential.headers(),
             timeout=(
                 httpx.Timeout(2.0, connect=0.3)
                 if timeout is None

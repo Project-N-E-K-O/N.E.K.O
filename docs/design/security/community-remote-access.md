@@ -1,5 +1,8 @@
 # 社区账户与远程实例访问边界（PR #3289 合并门槛）
 
+> 状态：已实现的设计记录。#3289 已于 2026-10-05 合并；实例授权部分以当前代码和测试为准，
+> 下文的配套发布与用户实机验收记录是当时的门槛，不代表已全部完成。2026-11 的桌面端配置入口见文末「2026-12-03 状态」。
+
 维护者定论：项目自带首次连接授权，外置 nginx / NAS / VPN 鉴权可叠加。
 本地桌面不增加步骤，不因转发头一律拒绝。远程连接权限与社区账户登录分别检查。
 这是可信使用者共享实例的模型，不是各访客拥有隔离账户的多租户服务。
@@ -31,6 +34,7 @@ key默认在持久化根创建instance_access.key（POSIX0600），服务不输�
 管理员显式执行 uv run python -m utils.instance_access 取得key。
 Compose执行 docker compose exec --user neko -w /app neko-main uv run --no-sync python -m utils.instance_access
 （服务名按实际Compose）。多服务共享目录，或设置同一至少32字符的NEKO_INSTANCE_ACCESS_KEY。
+桌面端另有本机设置入口可复制或轮换key，见文末「2026-12-03 状态」。
 
 首次同源表单验证10分钟challenge并限速，设置30天、绑定hostname的
 HttpOnly/SameSite=Lax签名cookie：HTTPS下带Secure；明文HTTP下改用单独名称
@@ -44,7 +48,7 @@ HttpOnly/SameSite=Lax签名cookie：HTTPS下带Secure；明文HTTP下改用单�
 OAuth保存前重新检查连接授权；退出/新尝试取消旧pending，迟到回调不得复活账户。
 实例身份不替代既有CSRF/来源检查。key/cookie不得写到URL、公共日志、PR或截图。
 
-DNS域名使用既有NEKO_TRUSTED_HOSTS白名单；外置TLS网关必要时用NEKO_TRUSTED_ORIGINS声明该HTTPS origin。
+DNS域名使用既有NEKO_TRUSTED_HOSTS白名单（以及桌面端保存的可信域名，见文末）；外置TLS网关必要时用NEKO_TRUSTED_ORIGINS声明该HTTPS origin。
 HTTPS网关到私有HTTP上游应保留Host/协议；必要时设置NEKO_INSTANCE_PUBLIC_ORIGIN
 为外部完整HTTPS origin并启用NEKO_BEHIND_PROXY。不从自报转发头推导认证。
 同源检查接受部署的每个入口：请求自身（Host推导）的origin、NEKO_INSTANCE_PUBLIC_ORIGIN，以及
@@ -156,3 +160,18 @@ Chromium fixture包含认证页COOP隔离和尝试主窗口导航，断言opener
 - [nginx Basic Authentication](https://nginx.org/en/docs/http/ngx_http_auth_basic_module.html)：location覆盖与后端隔离由部署者配置。
 - [RFC8252 loopback回调](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)：loopback位于客户端，不能当远程Linux后端。
 - [本地变更检查](/design/security/local-mutation-auth)：实例身份和CSRF分别校验。
+
+## 2026-12-03 状态
+
+#3759（2026-11-19 合并）新增桌面端远程访问配置，原先只能靠启动环境变量和查找key文件：
+
+- 本机管理接口 `/api/runtime/remote-access`（`main_routers/system_router/remote_access.py`）：GET 读取已保存的可信域名和
+  key 是否由部署端管理；PUT 保存可信域名（支持域名、完整 HTTP(S) URL、逗号分隔多项，上限 2048 字符）；
+  POST `action=copy` 返回当前 key，`action=rotate` 轮换 key（沿用既有跨进程锁与原子写入，旧凭据随即失效）。
+- 只接受 Host 为 `127.0.0.1`、真实回环、无转发元数据的请求，且须带 `X-Neko-Remote-Access-Token` 一次性桌面证明：
+  证明文件由桌面端写在运行状态目录，20 秒内有效，用后即删，重放被拒。任一条件不满足即返回 403。
+- 设置了 NEKO_INSTANCE_ACCESS_KEY 时 key 由部署端管理，轮换返回 409。
+- 保存的可信域名写入运行时配置 `remote_access.json`，各服务的 Host 守卫（`utils/host_origin_guard.py`）在
+  NEKO_TRUSTED_HOSTS 不匹配时再读取它，增删即时生效；环境变量配置继续有效。
+- 配对页新增 `instanceAccess.keyHelp` 八语说明，指向支持该设置的桌面版「设置 → 高级 → 远程访问」里的「复制密钥」。
+  桌面端界面在 N.E.K.O.-PC 仓库，需配套发布。

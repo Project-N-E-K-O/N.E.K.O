@@ -922,7 +922,7 @@ async def test_the_presets_are_listed_with_what_each_is_and_the_wrong_ones_with_
     everywhere = await host.templates()
     here = await host.templates("Budget app")
 
-    assert [item["name"] for item in everywhere] == ["boss", "worker", "scout", "inspector", "planner", "general", "broken", "doc-writer"]
+    assert [item["name"] for item in everywhere] == ["boss", "worker", "scout", "inspector", "planner", "general", "messenger", "broken", "doc-writer"]
     assert [item["name"] for item in here][-1] == "tester"
     keys = {"name", "label", "description", "avatar", "source", "read_only", "writes", "memory", "model", "changes_files", "needs_builtin", "valid", "error"}
     assert all(set(item) == keys for item in here)

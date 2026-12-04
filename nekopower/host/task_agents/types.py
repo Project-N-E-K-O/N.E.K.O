@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from nekopower.host import call_audit
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 
@@ -123,11 +123,11 @@ _USAGE_REASON = "it used as many tokens as one commission may, and the user allo
 # What a note or a wake that waits for a session is dropped with when the
 # session has ended (``Ledger.session_alive``); said to nobody, kept on record.
 _SESSION_ENDED_REASON = "its session has ended"
-# The kinds of session the host sums up while they are idle: long-lived project
-# and line sessions that are reused across commissions. One-off ``single``
-# sessions, helper children, and copies are skipped because most are never
-# resumed, so idle compaction would burn full-price tokens with no payoff.
-_IDLE_COMPACT_KINDS = frozenset({"project", "line"})
+# The kinds of session the host sums up while they are idle: long-lived project,
+# line, and dialogue sessions that are reused across commissions/turns. One-off
+# ``single`` sessions, helper children, and copies are skipped because most are
+# never resumed, so idle compaction would burn full-price tokens with no payoff.
+_IDLE_COMPACT_KINDS = frozenset({"project", "line", "dialogue"})
 # Added to what is left of the idle time when a timer came due a moment
 # before the ledger had the session idle for long enough: more than the
 # steps of a wall clock, so that the next look is not early again.
@@ -470,6 +470,8 @@ class _Session:
     free: bool = False
     # Same for ``model.fallback_model`` when single-hop availability fallback is configured.
     fallback_free: bool = False
+    # Optional fallback model name used for token-usage attribution when ``fallback=True``.
+    fallback_model: str | None = None
     # Set once the task agent was told to hand over what it has, the user
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.
@@ -856,7 +858,7 @@ def _may_be_a_record(path: str) -> bool:
 
     from nekopower.runtime.snapshot import SYSTEM_FILE
 
-    kept = (TRANSCRIPT_NAME, SYSTEM_FILE, DSH_SESSION_NAME)
+    kept = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
     if Path(path).name in kept or _has_second_name(path):
         return True
     try:
@@ -970,11 +972,14 @@ def _shows_run_at_work(event: dict[str, Any]) -> bool:
 
 
 def _in_builtin(session_dir: Any) -> bool:
-    """Whether the built-in runtime keeps a transcript in a session directory. Blocking."""
-    try:
-        return (session_dir / TRANSCRIPT_NAME).stat().st_size > 0
-    except OSError:
-        return False
+    """Whether the built-in runtime keeps a plain or archived transcript in a session directory. Blocking."""
+    for name in TRANSCRIPT_NAMES:
+        try:
+            if (session_dir / name).stat().st_size > 0:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _in_dsh(session_dir: Any) -> bool:
@@ -1013,7 +1018,7 @@ def _begun_in(session: Any, session_dir: Any) -> str | None:
 def _has_files(session_dir: Any) -> bool:
     """Whether a session directory holds anything but a transcript: a working directory, say. Blocking."""
     try:
-        return any(item.name != TRANSCRIPT_NAME for item in session_dir.iterdir())
+        return any(item.name not in TRANSCRIPT_NAMES for item in session_dir.iterdir())
     except OSError:
         return False
 
@@ -1079,23 +1084,50 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
     for index, question in enumerate(questions):
         if not isinstance(question, dict):
             continue
-        labels = []
+        option_entries: list[tuple[str, str | None]] = []
         for option in question.get("options") or []:
-            label = option.get("label") if isinstance(option, dict) else option
-            # A bare number where a label belongs (not what the tool asks for, and a model may
-            # write it all the same): the pages show it as its digits, and hand those back.
-            if isinstance(label, (int, float)) and not isinstance(label, bool) and not isinstance(option, dict):
-                label = str(int(label)) if float(label).is_integer() else str(label)
+            if isinstance(option, dict):
+                label = option.get("label")
+                raw_value = option.get("value")
+                value = raw_value.strip() if isinstance(raw_value, str) and raw_value.strip() else None
+            else:
+                label = option
+                value = None
+                # A bare number where a label belongs (not what the tool asks for, and a model may
+                # write it all the same): the pages show it as its digits, and hand those back.
+                if isinstance(label, (int, float)) and not isinstance(label, bool):
+                    label = str(int(label)) if float(label).is_integer() else str(label)
             if isinstance(label, str) and label:
-                labels.append(label)
+                option_entries.append((label, value))
         if picked is not None:
             mine = picked.get(str(index))
-            # The pages show a label without the blanks around it, and hand it back so: compared
-            # without them, and given to the task agent as the question has it.
-            wanted = {str(each).strip() for each in mine} if isinstance(mine, list) else set()
-            chosen = [label for label in labels if label.strip() in wanted]
+            # The pages show a label without the blanks around it, and hand it back so (or hand
+            # back a structured option's stable ``value``): compared without blanks, and given
+            # to the task agent as the question has it.
+            submitted = [str(each).strip() for each in mine] if isinstance(mine, list) else []
+            value_to_index: dict[str, int] = {}
+            label_to_index: dict[str, int] = {}
+            for opt_idx, (label, value) in enumerate(option_entries):
+                if value is not None and value not in value_to_index:
+                    value_to_index[value] = opt_idx
+                stripped_label = label.strip()
+                if stripped_label not in label_to_index:
+                    label_to_index[stripped_label] = opt_idx
+            matched_indices: set[int] = set()
+            for token in submitted:
+                if not token:
+                    continue
+                if token in value_to_index:
+                    matched_indices.add(value_to_index[token])
+                elif token in label_to_index:
+                    matched_indices.add(label_to_index[token])
+            chosen = [
+                label
+                for opt_idx, (label, _value) in enumerate(option_entries)
+                if opt_idx in matched_indices
+            ]
         else:
-            chosen = [label for label in labels if _label_in_reply(label, lowered)]
+            chosen = [label for label, _value in option_entries if _label_in_reply(label, lowered)]
         if not question.get("multi_select"):
             chosen = chosen[:1]
         answers.append({"id": str(question.get("id", index)), "selected": chosen, "custom": text})

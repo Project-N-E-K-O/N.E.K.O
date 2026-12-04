@@ -25,7 +25,7 @@ from plugin.server.application.plugins.permission_service import (
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.error_mapping import raise_http_from_domain
-from plugin.server.infrastructure.mutation_auth import require_plugin_mutation_access
+from plugin.server.infrastructure.mutation_auth import require_plugin_token_mutation_access
 
 router = APIRouter(prefix="/plugin-permissions", tags=["plugin-permissions"])
 logger = get_logger("server.routes.plugin_permissions")
@@ -175,7 +175,7 @@ def _busy() -> HTTPException:
 
 @router.put(
     "/plugins/{plugin_id}/permissions/{permission}",
-    dependencies=[Depends(require_plugin_mutation_access)],
+    dependencies=[Depends(require_plugin_token_mutation_access)],
 )
 async def put_permission_decision(
     plugin_id: str,
@@ -201,7 +201,7 @@ async def put_permission_decision(
 
 @router.delete(
     "/plugins/{plugin_id}/permissions/{permission}",
-    dependencies=[Depends(require_plugin_mutation_access)],
+    dependencies=[Depends(require_plugin_token_mutation_access)],
 )
 async def delete_permission_decision(
     plugin_id: str, permission: str, locale: str | None = Query(default=None)

@@ -548,16 +548,39 @@
             console.log('[HUD] Starting polling. Master:', isMasterOn);
             window.startAgentTaskPolling();
         } else {
-            const LINGER_MS = 10000;
+            const LINGER_MS = 25000;
             const now = Date.now();
-            const hasActiveTasks = window._agentTaskMap && window._agentTaskMap.size > 0 &&
-                Array.from(window._agentTaskMap.values()).some(t => {
-                    if (t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user') return true;
-                    const isTerminal = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled' || t.status === 'blocked';
-                    return isTerminal && t.terminal_at && (now - t.terminal_at < LINGER_MS);
-                });
-            if (hasActiveTasks) {
-                // 开关已关但还有活跃任务，保持 HUD 可见
+            const isSticky = (t) => {
+                if (window.AgentHUD && typeof window.AgentHUD.isStickyTerminalTask === 'function') {
+                    return window.AgentHUD.isStickyTerminalTask(t);
+                }
+                if (!t || typeof t !== 'object') return false;
+                if (t.status === 'failed' || t.status === 'blocked') return true;
+                return t.status === 'completed' && (Boolean(t.familiar && t.familiar.leveled) || t.has_artifacts === true);
+            };
+            const mapTasks = window._agentTaskMap && window._agentTaskMap.size > 0
+                ? Array.from(window._agentTaskMap.values())
+                : [];
+            const hasPollableTasks = mapTasks.some(t => {
+                if (t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user') return true;
+                if (isSticky(t)) return false;
+                const isTerminal = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled' || t.status === 'blocked';
+                return isTerminal && t.terminal_at && (now - t.terminal_at < LINGER_MS);
+            });
+            const hasStickyTasks = mapTasks.some(t => isSticky(t));
+            if (hasPollableTasks) {
+                // 开关已关但还有活跃/未过期的终态任务，保持轮询与 HUD 可见
+            } else if (hasStickyTasks) {
+                // 常驻终态卡片只需保持 HUD 可见（直到用户点 [×]），不再继续轮询
+                if (agentTaskTimeUpdateInterval) {
+                    clearInterval(agentTaskTimeUpdateInterval);
+                    agentTaskTimeUpdateInterval = null;
+                }
+                if (window._agentTaskTimeUpdateInterval) {
+                    clearInterval(window._agentTaskTimeUpdateInterval);
+                    window._agentTaskTimeUpdateInterval = null;
+                }
+                agentTaskPollingInterval = null;
             } else {
                 window.stopAgentTaskPolling();
             }

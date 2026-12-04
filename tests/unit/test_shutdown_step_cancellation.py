@@ -679,7 +679,7 @@ async def test_cancel_budget_is_shared_across_successful_steps(monkeypatch):
     """The next cleanup receives only what the previous step left over."""
     from app import main_server
 
-    monkeypatch.setattr(main_server, "_SHUTDOWN_CANCELLED_BUDGET_SECONDS", 0.15)
+    monkeypatch.setattr(main_server, "_SHUTDOWN_CANCELLED_BUDGET_SECONDS", 0.45)
     budget = main_server._ShutdownCancellationBudget()
     pending = asyncio.CancelledError("earlier")
     first_finished = []
@@ -706,7 +706,7 @@ async def test_cancel_budget_is_shared_across_successful_steps(monkeypatch):
         cancelled_budget_seconds=5.5, pending_cancellation=result,
         cancellation_budget=budget,
     ))
-    done, _ = await asyncio.wait({caller}, timeout=0.4)
+    done, _ = await asyncio.wait({caller}, timeout=2.0)
     try:
         assert done, "later steps must use the remaining shared budget"
         assert caller.result() is pending

@@ -106,6 +106,8 @@ permissions = ["state:read"]
 | `.md`, `.mdx` | `markdown` |
 | `.html`, `.htm` | `static` |
 
+在托管静态面板的 `permissions` 列表中加入 `file:download`，即可允许面板在 iframe 内触发浏览器下载。此权限仅对托管的静态 `panel` 生效。文件保存位置由浏览器或 Electron 宿主决定。
+
 ## 2. Python 侧提供状态和动作
 
 ```python

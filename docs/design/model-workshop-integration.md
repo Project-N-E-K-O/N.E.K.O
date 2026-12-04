@@ -1,10 +1,12 @@
 # 模型工坊开发报告 · NEKO 本体
 
+> **文档状态：已实现的设计记录（本体侧）。** N1–N4 已随 [#3752](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3752) 于 2026-11-29 合入 `main`；生产联动开放仍待两仓联合实机验收。行为以当前代码和测试为准，见文末「2026-12-03 状态」。
+
 ## TLDR
 
 - 从 NEKO「角色设置 → 角色外形 → 模型工坊」进入市场，点击「下载并使用」，即可给当前角色换装。同一次有效连接支持 A → B → A。
 - 支持 Live2D、VRM、MMD（PMX／PMD）。市场负责审核与分发，NEKO 负责校验、安装、恢复及角色应用。分享范围限模型资源。
-- 本体 N1–N4 已汇入开发 PR [#3752](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3752)。本地单测和隔离浏览器已覆盖换装，真实 Auth、HTTPS 与三平台桌面验收仍待完成。
+- 本体 N1–N4 已汇入 [#3752](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3752)，该 PR 于 2026-11-29 合入 `main`。本地单测和隔离浏览器已覆盖换装，真实 Auth、HTTPS 与三平台桌面验收仍待完成。
 - **待拍板** 按完整实机验收结果决定何时开放生产联动。建议用同一次联调验证正常换装、角色冲突、断线恢复和原数据保留。
 
 ## 导言
@@ -118,7 +120,7 @@
 
 | 模块 | PR 与合入目标 |
 | --- | --- |
-| N1 包格式与本地准入 | [#3752](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3752) 开放审查，目标为 `main` |
+| N1 包格式与本地准入 | [#3752](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3752) 已于 2026-11-29 合入 `main` |
 | N2 安装、登记及恢复 | [#3755](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3755) 已合入 N1 分支 |
 | N3 既有模型管理与存储迁移 | [#3758](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3758) 已合入 N1 分支 |
 | N4 市场联动和连续换装 | [#4057](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4057) 已合入 N3，再随 N3 进入 #3752 |
@@ -129,4 +131,11 @@
 
 ## 结论
 
-本体已实现从选模型到自动保存、展示及连续换装的链路。#3752 仍是本体合入入口。生产开放取决于两仓在真实账号、HTTPS 和三平台桌面环境完成联合验收。
+本体已实现从选模型到自动保存、展示及连续换装的链路，并已随 #3752 合入 `main`。生产开放取决于两仓在真实账号、HTTPS 和三平台桌面环境完成联合验收。
+
+## 2026-12-03 状态
+
+- 已落地：[#3752](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3752)（N1/N2，2026-11-29 合入 `main`），其中包含先合入 N1 分支的 [#3755](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3755)（N2）、[#3758](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3758)（N3/N4）以及合入 N3 分支的 [#4057](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4057)（N4）。上文「导言」中截至 2026-11-27 的进展描述早于这次合入。
+- 合入后 `main` 上暂无其他改动 `services/model_workshop/`、`main_routers/model_market_*.py`、`plugin/server/routes/model_market.py` 的 PR。
+- 仍未完成：真实 Auth／HTTPS、Windows／Linux／macOS 桌面联合验收，以及生产联动开放的拍板。
+- 不属于本链路：`/emote_maker` 表情包制作页（#3892）和 Steam 创意工坊多库挂载（#3912）与市场模型工坊无关，本文不覆盖。

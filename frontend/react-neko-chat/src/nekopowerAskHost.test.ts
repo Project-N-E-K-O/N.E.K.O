@@ -101,21 +101,18 @@ describe('the question inside a card of the task HUD', () => {
   const shownChoices = (box: Element) => [...box.querySelectorAll<HTMLElement>('[data-choice]')]
     .filter(node => node.style.display !== 'none').map(node => node.dataset.choice);
 
-  it('approves with a button, a sentence going along, against the question that was shown', async () => {
+  it('approves light permission with a button (zero input box in HUD) against the question that was shown', async () => {
     const box = draw(permission);
+    expect(box.dataset.tier).toBe('light');
     expect(box.querySelector('.task-ask-line')?.textContent).toBe('run the command npm test');
     expect(shownChoices(box)).toEqual(['always', 'session', 'once', 'deny']);
-    const input = box.querySelector('.task-ask-input') as HTMLInputElement;
-    input.value = 'use pnpm';
-    // Words alone would be read as a refusal: no button sends them, and Enter does nothing.
+    // Tier 1 (light approval): zero note input in HUD.
+    expect(box.querySelector('.task-ask-input')).toBeNull();
     expect(box.querySelector('[data-ask-send]')).toBeNull();
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    await flush();
-    expect(calls).toEqual([]);
     press(box.querySelector('[data-choice="deny"]'));
     await flush();
     expect(calls).toEqual([{
-      url: '/api/agent/commissions/c1/answer', body: { question_id: 'q1', choice: 'deny', note: 'use pnpm' },
+      url: '/api/agent/commissions/c1/answer', body: { question_id: 'q1', choice: 'deny' },
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'token' },
     }]);
     // It says so, and takes no second answer.
@@ -126,65 +123,227 @@ describe('the question inside a card of the task HUD', () => {
     expect(calls.length).toBe(1);
   });
 
-  it('offers an approval that holds for more than this once only with all of the command opened', () => {
+  it('folds long or cut permission approvals into heavy tier in HUD with chat/detail jumps and deny', () => {
     const box = draw({ ...permission, detail: { command: LONG }, line: 'run the command cd D:/blog … --last', line_cut: true });
-    expect(shownChoices(box)).toEqual(['once', 'deny']);
-    expect((box.querySelector('.task-ask-whole') as HTMLElement).style.display).toBe('none');
-    press(box.querySelector('[data-ask-whole]'));
-    expect((box.querySelector('.task-ask-whole') as HTMLElement).style.display).toBe('block');
-    expect(box.querySelector('.task-ask-whole')?.textContent).toBe(LONG);
-    expect(shownChoices(box)).toEqual(['always', 'session', 'once', 'deny']);
-    press(box.querySelector('[data-ask-whole]'));
-    expect(shownChoices(box)).toEqual(['once', 'deny']);
+    expect(box.dataset.tier).toBe('heavy');
+    expect(box.querySelector('.task-ask-whole')).toBeNull();
+    expect(box.querySelector('.task-ask-input')).toBeNull();
+    expect(box.querySelector('[data-ask-action="focus-chat"]')).toBeTruthy();
+    expect(box.querySelector('[data-ask-action="open-detail"]')).toBeTruthy();
+    expect(shownChoices(box)).toEqual(['deny']);
   });
 
-  it('shows the packages a plugin locks whole from the start, as "once" installs every one of them', () => {
+  it('classifies plugin_dependencies as heavy approval in HUD even without long command text', () => {
     const packages = Array.from({ length: 60 }, (_, index) => `pkg${index} 1.0`).join(', ');
     const box = draw({ kind: 'permission', id: 'q9', category: 'plugin_dependencies', options: ['once', 'deny'],
       detail: { tool: 'plugin_run', title: `weather_now: ${packages}` }, line: 'install these Python packages … pkg59 1.0', line_cut: true });
-    expect((box.querySelector('.task-ask-whole') as HTMLElement).style.display).toBe('block');
-    expect(box.querySelector('.task-ask-whole')?.textContent).toBe(`weather_now: ${packages}`);
-    expect(shownChoices(box)).toEqual(['once', 'deny']);
-    // Any other cut approval stays folded until it is opened.
-    const other = draw({ ...permission, id: 'q10', detail: { command: LONG }, line: 'run the command cd D:/blog … --last', line_cut: true });
-    expect((other.querySelector('.task-ask-whole') as HTMLElement).style.display).toBe('none');
+    expect(box.dataset.tier).toBe('heavy');
+    expect(box.querySelector('.task-ask-whole')).toBeNull();
+    expect(box.querySelector('[data-ask-action="focus-chat"]')).toBeTruthy();
+    expect(box.querySelector('[data-ask-action="open-detail"]')).toBeTruthy();
+    expect(shownChoices(box)).toEqual(['deny']);
+    // Short plugin_dependencies list is also explicitly routed to heavy tier.
+    const shortDeps = draw({ kind: 'permission', id: 'q10', category: 'plugin_dependencies', options: ['once', 'deny'],
+      detail: { tool: 'plugin_run', title: 'weather_now: httpx 0.28' }, line: 'install httpx 0.28', line_cut: false });
+    expect(shortDeps.dataset.tier).toBe('heavy');
   });
 
-  it('opens what a line left out before a wider approval, and offers none where it cannot be shown', () => {
-    // A request that names no command or path (handing work over), its title too long for the line.
+  it('routes cut permissions without a full payload to heavy tier in HUD', () => {
     const handed = { kind: 'permission', id: 'q8', category: 'open_session', options: ['always', 'session', 'once', 'deny'],
       detail: { tool: 'hand_over', title: 'a very long title that the line cut' }, line: 'start another familiar: a very … cut', line_cut: true };
     const box = draw(handed);
-    expect(shownChoices(box)).toEqual(['once', 'deny']);
-    press(box.querySelector('[data-ask-whole]'));
-    expect(box.querySelector('.task-ask-whole')?.textContent).toBe('a very long title that the line cut');
-    expect(shownChoices(box)).toEqual(['always', 'session', 'once', 'deny']);
-    // Cut, and nothing to show it whole by: only this once, or not, and it says where the rest is given.
+    expect(box.dataset.tier).toBe('heavy');
+    expect(shownChoices(box)).toEqual(['deny']);
+    expect(box.querySelector('[data-ask-action="focus-chat"]')).toBeTruthy();
+    expect(box.querySelector('[data-ask-action="open-detail"]')).toBeTruthy();
     const bare = draw({ ...handed, id: 'q9', detail: {} });
-    expect(shownChoices(bare)).toEqual(['once', 'deny']);
+    expect(bare.dataset.tier).toBe('heavy');
+    expect(shownChoices(bare)).toEqual(['deny']);
     expect(bare.querySelector('[data-ask-whole]')).toBeNull();
-    expect(bare.textContent).toContain('请到喵能力界面里选');
   });
 
-  it('says what is to be allowed in the language of the page, and asks it opened first where that very line is cut', () => {
-    // Asked in Chinese, of a page in English: and here the English line is the one cut.
-    const handed = { kind: 'permission', id: 'q8', category: 'open_session', options: ['always', 'session', 'once', 'deny'],
-      detail: { tool: 'hand_over', title: 'a long title' }, line: '交给另一只使魔：a long title', line_cut: false,
-      lines: { 'zh-CN': { line: '交给另一只使魔：a long title', line_cut: false }, en: { line: 'start another familiar: a long … title', line_cut: true } } };
-    const seen = (language: string | undefined, taskId: string) => {
-      vi.stubGlobal('i18next', language === undefined ? undefined : { language });
-      const box = draw(handed, { taskId });
-      return [box.querySelector('.task-ask-line')?.textContent, shownChoices(box)];
+  it('renders structured permission wording with cutMark, role, and content_to from UI locale without consuming legacy lines', () => {
+    const dict: Record<string, string> = {
+      'agent.ask.permissions.cutMark': ' …[中间省略]… ',
+      'agent.ask.permissions.wordings.run_command': '运行命令 {{detail}}',
+      'agent.ask.permissions.wordings.open_session': '{{by}} 启动{{role}}：{{detail}}',
+      'agent.ask.permissions.wordings.managed_delivery_content': '交付内容给 {{detail}}',
+      'agent.taskHud.roles.shadow': '副本',
     };
-    expect(seen('en', 'c1')).toEqual(['start another familiar: a long … title', ['once', 'deny']]);
-    expect(seen('en-US', 'c2')).toEqual(['start another familiar: a long … title', ['once', 'deny']]);
-    expect(seen('zh-CN', 'c3')).toEqual(['交给另一只使魔：a long title', ['always', 'session', 'once', 'deny']]);
-    // A language it has no line in, or none that can be read: the commission's.
-    expect(seen('fr', 'c4')).toEqual(['交给另一只使魔：a long title', ['always', 'session', 'once', 'deny']]);
-    expect(seen(undefined, 'c5')).toEqual(['交给另一只使魔：a long title', ['always', 'session', 'once', 'deny']]);
-    vi.stubGlobal('i18next', { language: 'en' });
-    const empty = draw({ ...handed, lines: { en: { line: '', line_cut: true } } }, { taskId: 'c6' });
-    expect(empty.querySelector('.task-ask-line')?.textContent).toBe('交给另一只使魔：a long title');
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+
+    const cutCmd = {
+      kind: 'permission',
+      id: 'q8',
+      category: 'run_command',
+      options: ['always', 'session', 'once', 'deny'],
+      wording: 'run_command',
+      subject: 'head … tail',
+      subject_cut: true,
+      subject_parts: ['head', 'tail'],
+      content_to: 'dst-a … dst-b',
+      content_to_cut: true,
+      content_to_parts: ['dst-a', 'dst-b'],
+      line: 'run the command head ... tail · deliver content to the model dst-a ... dst-b',
+      line_cut: true,
+      lines: { 'zh-CN': { line: 'LEGACY IGNORED', line_cut: false } },
+      detail: { command: 'head ... tail', content_to: 'dst-a ... dst-b' },
+    };
+    const cutBox = draw(cutCmd, { taskId: 'c1' });
+    expect(cutBox.dataset.tier).toBe('heavy');
+    expect(cutBox.querySelector('.task-ask-line')?.textContent).toBe('运行命令 head …[中间省略]… tail · 交付内容给 dst-a …[中间省略]… dst-b');
+    expect(shownChoices(cutBox)).toEqual(['deny']);
+
+    const roleBox = draw({
+      kind: 'permission',
+      id: 'q8b',
+      category: 'open_session',
+      options: ['always', 'session', 'once', 'deny'],
+      wording: 'open_session',
+      subject: 'audit repo',
+      subject_cut: false,
+      line: 'Boss starts a Copy: audit repo',
+      line_cut: false,
+      detail: { by: '  Boss\tCat ', preset: 'shadow' },
+    }, { taskId: 'c2' });
+    expect(roleBox.dataset.tier).toBe('light');
+    expect(roleBox.querySelector('.task-ask-line')?.textContent).toBe('Boss Cat 启动副本：audit repo');
+
+    // Literal braces and replacement tokens inside commands stay verbatim under both raw and interpolating window.t.
+    const braceCmd = {
+      kind: 'permission',
+      id: 'q8c',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      wording: 'run_command',
+      subject: "echo '{detail}' {{by}} $&",
+      subject_cut: false,
+      line: "run the command echo '{detail}' {{by}} $&",
+      line_cut: false,
+      detail: { command: "echo '{detail}' {{by}} $&", by: 'Boss' },
+    };
+    const plainCmd = {
+      kind: 'permission',
+      id: 'q8d',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      wording: 'run_command',
+      subject: 'npm test',
+      subject_cut: false,
+      line: 'run the command npm test',
+      line_cut: false,
+      detail: { command: 'npm test' },
+    };
+    expect(draw(braceCmd, { taskId: 'c3' }).querySelector('.task-ask-line')?.textContent).toBe("运行命令 echo '{detail}' {{by}} $&");
+    expect(draw(plainCmd, { taskId: 'c4' }).querySelector('.task-ask-line')?.textContent).toBe('运行命令 npm test');
+
+    vi.stubGlobal('t', (key: string, opts?: Record<string, unknown>) => {
+      if (!Object.prototype.hasOwnProperty.call(dict, key)) return key;
+      let raw = dict[key];
+      if (opts && typeof opts === 'object') {
+        raw = raw.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (m, k) => (k in opts ? String(opts[k]) : m));
+      }
+      return raw;
+    });
+    expect(draw(braceCmd, { taskId: 'c5' }).querySelector('.task-ask-line')?.textContent).toBe("运行命令 echo '{detail}' {{by}} $&");
+    expect(draw(plainCmd, { taskId: 'c6' }).querySelector('.task-ask-line')?.textContent).toBe('运行命令 npm test');
+
+    // Unknown wording falls back to English `line` cleanly.
+    const fallbackBox = draw({
+      kind: 'permission',
+      id: 'q8c',
+      category: 'open_session',
+      options: ['once', 'deny'],
+      wording: 'missing_key_wording',
+      subject: 'audit repo',
+      subject_cut: false,
+      line: 'Fallback English permission line',
+      line_cut: false,
+      detail: {},
+    }, { taskId: 'c3' });
+    expect(fallbackBox.querySelector('.task-ask-line')?.textContent).toBe('Fallback English permission line');
+  });
+
+  it('localizes structured Plan Approval HUD summary, submits stable option values, and shows localized answered label', async () => {
+    const dict: Record<string, string> = {
+      'agent.ask.planApproval.header': '方案审批',
+      'agent.ask.planApproval.titleWithSteps': '方案审批：{{title}}（{{steps}} 步）',
+      'agent.ask.planApproval.approveKeepLabel': '批准并保留上下文（推荐）',
+      'agent.ask.planApproval.approveKeepDesc': '沿用当前上下文实施。',
+      'agent.ask.planApproval.reviseLabel': '要求修改',
+      'agent.ask.planApproval.reviseDesc': '先改方案。',
+    };
+    vi.stubGlobal('t', (key: string) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key));
+
+    const planQuestion = {
+      kind: 'questions',
+      id: 'q-plan-hud',
+      plan_approval: true,
+      plan_title: '升级接口',
+      plan_steps: 4,
+      plan_path: 'plans/api.md',
+      plan_text: '# Plan\n1. A\n2. B\n3. C\n4. D',
+      header: 'Plan Approval',
+      header_key: 'agent.ask.planApproval.header',
+      question: 'Plan Approval: Upgrade API (4 steps)',
+      question_key: 'agent.ask.planApproval.titleWithSteps',
+      question_params: { title: '升级接口', steps: 4 },
+      questions: [{
+        id: 'plan_decision',
+        header: 'Plan Approval',
+        header_key: 'agent.ask.planApproval.header',
+        question: 'Plan Approval: Upgrade API (4 steps)',
+        question_key: 'agent.ask.planApproval.titleWithSteps',
+        question_params: { title: '升级接口', steps: 4 },
+        options: [
+          {
+            value: 'approve_keep',
+            label: 'Approve and keep context (Recommended)',
+            label_key: 'agent.ask.planApproval.approveKeepLabel',
+            description: 'Keep context.',
+            description_key: 'agent.ask.planApproval.approveKeepDesc',
+            role: 'approve',
+          },
+          {
+            value: 'revise',
+            label: 'Request revisions',
+            label_key: 'agent.ask.planApproval.reviseLabel',
+            description: 'Revise first.',
+            description_key: 'agent.ask.planApproval.reviseDesc',
+            role: 'revise',
+          },
+        ],
+      }],
+    };
+
+    const hudBox = draw(planQuestion, { taskId: 'c-plan-1' });
+    expect(hudBox.dataset.tier).toBe('heavy');
+    expect(hudBox.querySelector('.task-ask-line')?.textContent).toBe('方案审批：升级接口（4 步）');
+
+    // Light single-question option with stable `value` submits `value` and displays localized label.
+    const quickChoiceBox = draw({
+      kind: 'questions',
+      id: 'q-val-opt',
+      questions: [{
+        id: '0',
+        question: 'Continue?',
+        options: [{ value: 'approve_keep', label: 'Approve', label_key: 'agent.ask.planApproval.approveKeepLabel' }],
+      }],
+    }, { taskId: 'c-val-1' });
+    expect(quickChoiceBox.dataset.tier).toBe('light');
+    const optBtn = quickChoiceBox.querySelector('[data-option="approve_keep"]');
+    expect(optBtn?.textContent).toBe('批准并保留上下文（推荐）');
+    press(optBtn);
+    await flush();
+    expect(calls.at(-1)?.body).toEqual({ question_id: 'q-val-opt', selected: { 0: ['approve_keep'] } });
+    expect(quickChoiceBox.querySelector('.task-ask-status')?.textContent).toContain('批准并保留上下文（推荐）');
+
+    // Chat card answer maps stable `approve_keep` back to localized label in `block.answer`.
+    asks.receive({ type: 'nekopower_question', task_id: 'c-plan-chat', title: '升级接口', question: planQuestion, question_id: '' });
+    answerFromChat({ taskId: 'c-plan-chat', questionId: 'q-plan-hud', selected: { 0: ['approve_keep'] }, text: '' });
+    await flush();
+    expect(calls.at(-1)?.body).toEqual({ question_id: 'q-plan-hud', selected: { 0: ['approve_keep'] } });
+    expect(block()).toMatchObject({ state: 'answered', answer: '批准并保留上下文（推荐）' });
   });
 
   it('asks whether the question still waits when the server gave up waiting for the answer to be taken', async () => {
@@ -303,18 +462,21 @@ describe('the question inside a card of the task HUD', () => {
     expect(once.disabled).toBe(false);
   });
 
-  it('draws what an approval is asked for whole where nothing opens all of it, and keeps anything else to a few lines', () => {
-    // A narrow HUD cuts three lines short sooner than the length of the line says, and the
-    // wider approvals are offered at once here.
-    const short = draw(permission).querySelector('.task-ask-line') as HTMLElement;
-    expect(short.style.overflow).toBe('');
-    // Cut short where all of it can be opened (the wider approvals wait for that), and what is no approval.
+  it('keeps HUD ask lines concise across light, words, and heavy tiers while never clipping light permissions', () => {
+    const light = draw(permission);
+    const lightLine = light.querySelector('.task-ask-line') as HTMLElement;
+    expect(lightLine.style.overflowWrap).toBe('anywhere');
+    expect(lightLine.style.overflow).not.toBe('hidden');
     const long = { ...permission, id: 'q8', detail: { command: 'x'.repeat(200) }, line: `run the command ${'x'.repeat(60)}…`, line_cut: true };
-    expect((draw(long).querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('hidden');
-    expect((draw(confirmation).querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('hidden');
-    // Cut by the host, with nothing here to open all of it by: what there is, is not cut again.
-    const bare = { ...permission, id: 'q9', detail: {}, key: '', line: 'run the command npm te…', line_cut: true };
-    expect((draw(bare).querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('');
+    const heavy = draw(long);
+    expect(heavy.dataset.tier).toBe('heavy');
+    expect((heavy.querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('hidden');
+    const confirmLine = draw(confirmation).querySelector('.task-ask-line') as HTMLElement;
+    expect(confirmLine.style.overflowWrap).toBe('anywhere');
+    expect(confirmLine.style.overflow).not.toBe('hidden');
+    const words = draw({ kind: 'report', id: 'q9', question: 'Which option do you prefer?' });
+    expect(words.dataset.tier).toBe('words');
+    expect((words.querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('hidden');
   });
 
   it('does not send what is half typed with the Enter that picks a word being composed', async () => {
@@ -339,8 +501,7 @@ describe('the question inside a card of the task HUD', () => {
     const elsewhere = { ...permission, id: 'q6', detail: { command: 'rm -rf dist', cwd: 'D:/another/project' }, line: 'run the command rm -rf dist' };
     const where = draw(elsewhere).querySelector('.task-ask-cwd') as HTMLElement;
     expect(where.textContent).toBe('在目录 D:/another/project');
-    // All of it, however long: it is part of what is approved.
-    expect(where.style.overflow).toBe('');
+    expect(where.title).toBe('D:/another/project');
     // None where the command names none, nor for what is no approval.
     expect(draw(permission).querySelector('.task-ask-cwd')).toBeNull();
     expect(draw({ ...confirmation, detail: { cwd: 'D:/x' } }).querySelector('.task-ask-cwd')).toBeNull();
@@ -377,23 +538,34 @@ describe('the question inside a card of the task HUD', () => {
     expect(calls.map(call => call.body)).toEqual([{ question_id: 'q5', text: 'the newest' }]);
   });
 
-  it('answers yes or no, what was picked, or words; not while a word is being composed', async () => {
+  it('answers confirmation in light tier, routes multi-question/multi-select to heavy tier, and keeps words input', async () => {
     const yesNo = draw(confirmation);
-    (yesNo.querySelector('.task-ask-input') as HTMLInputElement).value = 'only two';
+    expect(yesNo.dataset.tier).toBe('light');
+    expect(yesNo.querySelector('.task-ask-input')).toBeNull();
     press(yesNo.querySelector('[data-confirm="yes"]'));
     await flush();
 
+    // Multi-question and single-question multi-select are heavy approvals in HUD.
     const picks = asks.render({ taskId: 'c2', question: twoQuestions });
     document.body.append(picks);
-    const options = [...picks.querySelectorAll<HTMLElement>('[data-option]')];
-    // Deploy where: the later press takes the first one's place. Which tags: both stay.
-    [0, 1, 2, 4].forEach(index => press(options[index]));
-    expect(options.map(option => option.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'true', 'false', 'true']);
-    press(picks.querySelector('[data-ask-send]'));
+    expect(picks.dataset.tier).toBe('heavy');
+    expect(picks.querySelector('[data-option]')).toBeNull();
+    expect(picks.querySelector('[data-ask-action="focus-chat"]')).toBeTruthy();
+
+    // Single-question single-select stays light and submits immediately on click.
+    const quickQ = asks.render({
+      taskId: 'c2b',
+      question: { kind: 'questions', id: 'q4b', questions: [{ id: '0', question: 'Theme?', options: ['Light', 'Dark'] }] },
+    });
+    document.body.append(quickQ);
+    expect(quickQ.dataset.tier).toBe('light');
+    press(quickQ.querySelector('[data-option="Dark"]'));
     await flush();
 
     const words = asks.render({ taskId: 'c3', question: { kind: 'report', id: 'q5', question: 'Which file?' } });
     document.body.append(words);
+    expect(words.dataset.tier).toBe('words');
+    expect(words.querySelector('[data-choice="deny"]')).toBeNull();
     const input = words.querySelector('.task-ask-input') as HTMLInputElement;
     input.value = 'the newest';
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
@@ -403,8 +575,8 @@ describe('the question inside a card of the task HUD', () => {
     await flush();
 
     expect(calls.map(call => call.body)).toEqual([
-      { question_id: 'q2', choice: 'yes', text: 'only two' },
-      { question_id: 'q4', selected: { 0: ['Not now'], 1: ['a', 'Not now'] } },
+      { question_id: 'q2', choice: 'yes' },
+      { question_id: 'q4b', selected: { 0: ['Dark'] } },
       { question_id: 'q5', text: 'the newest' },
     ]);
   });
@@ -1262,7 +1434,7 @@ describe('the cards of the chat window', () => {
     expect(messages.map(message => message.id)).toEqual(['nekopower-ask-c1-q2', 'nekopower-ask-c3-q6']);
   });
 
-  it('shows full plan_text by default inside HUD ask cards and blocks approval when collapsed', () => {
+  it('routes plan_approval requests to heavy tier in HUD with chat and plan detail jumps', () => {
     const planAsk = {
       kind: 'questions',
       id: 'q-plan-hud',
@@ -1274,20 +1446,13 @@ describe('the cards of the chat window', () => {
     };
     const box = asks.render({ taskId: 'c-plan', question: planAsk });
     document.body.append(box);
-    expect(box.querySelector('.task-ask-plan-path')?.textContent).toBe('plans/hud.md');
-    const pre = box.querySelector('.task-ask-plan') as HTMLElement;
-    const approveBtn = box.querySelector('[data-option="Approve"]') as HTMLButtonElement;
-    expect(pre.style.display).toBe('block');
-    expect(pre.textContent).toContain('Step 1: verify');
-    expect(approveBtn.disabled).toBe(false);
-    press(box.querySelector('[data-ask-plan="toggle"]'));
-    expect(pre.style.display).toBe('none');
-    expect(approveBtn.disabled).toBe(true);
-    press(box.querySelector('[data-ask-plan="toggle"]'));
-    expect(pre.style.display).toBe('block');
-    expect(approveBtn.disabled).toBe(false);
+    expect(box.dataset.tier).toBe('heavy');
+    expect(box.querySelector('.task-ask-plan')).toBeNull();
+    expect(box.querySelector('[data-option="Approve"]')).toBeNull();
+    expect(box.querySelector('[data-ask-action="focus-chat"]')).toBeTruthy();
+    expect(box.querySelector('[data-ask-action="open-detail"]')).toBeTruthy();
 
-    // Missing plan_text on plan_approval disables approve and text input while keeping revise answerable.
+    // Missing plan_text on plan_approval also stays in heavy tier (never falls into words input).
     const emptyBox = asks.render({
       taskId: 'c-plan-empty',
       question: {
@@ -1307,12 +1472,12 @@ describe('the cards of the chat window', () => {
       },
     });
     document.body.append(emptyBox);
-    expect((emptyBox.querySelector('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(true);
-    expect((emptyBox.querySelector('.task-ask-input') as HTMLInputElement).disabled).toBe(true);
-    expect((emptyBox.querySelector('[data-option="Revise"]') as HTMLButtonElement).disabled).toBe(false);
+    expect(emptyBox.dataset.tier).toBe('heavy');
+    expect(emptyBox.querySelector('.task-ask-input')).toBeNull();
+    expect(emptyBox.querySelector('[data-ask-action="focus-chat"]')).toBeTruthy();
   });
 
-  it('requires full cron_schedule payload to stay open in HUD before offering once approval', () => {
+  it('routes cron_schedule permissions to heavy tier in HUD without exposing once approval', () => {
     const cronAsk = {
       kind: 'permission',
       id: 'q-cron-hud',
@@ -1328,28 +1493,22 @@ describe('the cards of the chat window', () => {
     };
     const box = asks.render({ taskId: 'c-cron', question: cronAsk });
     document.body.append(box);
-    const wholePre = box.querySelector('.task-ask-whole') as HTMLElement;
-    const onceBtn = box.querySelector('[data-choice="once"]') as HTMLElement;
-    const denyBtn = box.querySelector('[data-choice="deny"]') as HTMLElement;
-    expect(wholePre.style.display).toBe('block');
-    expect(wholePre.textContent).toContain('Hidden HUD payload');
-    expect(onceBtn.style.display).toBe('');
-    press(box.querySelector('[data-ask-whole="toggle"]'));
-    expect(wholePre.style.display).toBe('none');
-    expect(onceBtn.style.display).toBe('none');
-    expect(denyBtn.style.display).toBe('');
-    press(box.querySelector('[data-ask-whole="toggle"]'));
-    expect(wholePre.style.display).toBe('block');
-    expect(onceBtn.style.display).toBe('');
+    expect(box.dataset.tier).toBe('heavy');
+    expect(box.querySelector('.task-ask-whole')).toBeNull();
+    expect(box.querySelector('[data-choice="once"]')).toBeNull();
+    expect(box.querySelector('[data-choice="deny"]')).toBeTruthy();
+    expect(box.querySelector('[data-ask-action="focus-chat"]')).toBeTruthy();
+    expect(box.querySelector('[data-ask-action="open-detail"]')).toBeTruthy();
 
-    // Fail-closed when detail.command is absent.
+    // Fail-closed when detail.command is absent: still heavy tier with only deny + jumps.
     const missingBox = asks.render({
       taskId: 'c-cron-missing',
       question: { ...cronAsk, id: 'q-cron-missing', detail: { tool: 'cron', title: 'create' } },
     });
     document.body.append(missingBox);
-    expect((missingBox.querySelector('[data-choice="once"]') as HTMLElement).style.display).toBe('none');
-    expect((missingBox.querySelector('[data-choice="deny"]') as HTMLElement).style.display).toBe('');
+    expect(missingBox.dataset.tier).toBe('heavy');
+    expect(missingBox.querySelector('[data-choice="once"]')).toBeNull();
+    expect(missingBox.querySelector('[data-choice="deny"]')).toBeTruthy();
   });
 
   it('rehydrates restored ask cards across window handoffs without dropping clicks or duplicating', async () => {

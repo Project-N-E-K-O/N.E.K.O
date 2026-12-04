@@ -680,7 +680,9 @@ class DelegationMixin:
         wanted = " ".join(str(arguments.get("preset") or "").split())
         listed = await asyncio.to_thread(self.templates.listing, target.project)
         usable = [
-            item.name for item in listed if item.valid and item.name not in (PRESET_OF_KIND["project"], SHADOW)
+            item.name
+            for item in listed
+            if item.valid and item.name not in (PRESET_OF_KIND["project"], PRESET_OF_KIND["dialogue"], SHADOW)
         ]
         preset = next((name for name in usable if wanted in (name, model_name(name))), None)
         if preset is None:
@@ -1547,7 +1549,13 @@ class DelegationMixin:
 
     def _in_use_excluding_clearing(self, session_id: str) -> bool:
         """Whether anything other than a ``hold_files`` clearing lock currently uses ``session_id``."""
-        if session_id in self._held_by or session_id in self._compacting or session_id in self._copying_from:
+        if (
+            session_id in self._held_by
+            or session_id in self._compacting
+            or session_id in self._copying_from
+            or session_id in self._dialogue_listeners
+            or session_id in self._dialogue_active
+        ):
             return True
         in_hand = (*self._sessions, *self._queue, *self._taking_up, *self._requeueing)
         return any(self._session_of.get(commission_id) == session_id for commission_id in in_hand)
@@ -1564,7 +1572,14 @@ class DelegationMixin:
 
     def _in_use_session_ids(self) -> set[str]:
         """Return every session id currently considered in use in memory."""
-        ids: set[str] = set(self._held_by) | set(self._clearing) | set(self._compacting) | set(self._copying_from)
+        ids: set[str] = (
+            set(self._held_by)
+            | set(self._clearing)
+            | set(self._compacting)
+            | set(self._copying_from)
+            | set(self._dialogue_listeners)
+            | set(self._dialogue_active)
+        )
         for commission_id in (*self._sessions, *self._queue, *self._taking_up, *self._requeueing):
             sid = self._session_of.get(commission_id)
             if sid:
@@ -1755,8 +1770,10 @@ class DelegationMixin:
         application at it. The sessions came along then; the place on record
         is where they used to be, and would be made anew, empty.
         """
-        current = self._paths.session_dir(commission.id, commission.project)
         recorded = self._recorded_session_dir(commission)
+        if getattr(commission, "kind", None) == "dialogue" and recorded is not None:
+            return recorded
+        current = self._paths.session_dir(commission.id, commission.project)
         if recorded is None:
             return current
         if not _has_transcript(recorded) and _has_transcript(current):
@@ -1808,6 +1825,24 @@ class DelegationMixin:
         try:
             among = workdir.relative_to(recorded.parent)
         except ValueError:
+            # Relocate ad-hoc stray workdirs under ``workspaces/_default/tasks/``
+            # only when the resolved session_dir actually moved with a relocated
+            # data root (not when storage settings changed and the session stayed
+            # at its old path).
+            resolved_session = Path(session_dir)
+            if os.path.normcase(os.path.normpath(str(resolved_session))) != os.path.normcase(
+                os.path.normpath(str(recorded))
+            ):
+                try:
+                    if recorded.parents[3].name == "task_agents" and resolved_session.parents[3].name == "task_agents":
+                        old_root = recorded.parents[4]
+                        new_root = resolved_session.parents[4]
+                        rel_ad_hoc = workdir.relative_to(old_root)
+                        if rel_ad_hoc.parts[:3] == ("workspaces", "_default", "tasks"):
+                            return new_root / rel_ad_hoc
+                except (IndexError, ValueError):
+                    # Recorded path layout does not match host root; keep original workdir as-is.
+                    pass
             return workdir
         # (The directory it was, when the session is where the record has it.)
         return session_dir.parent / among

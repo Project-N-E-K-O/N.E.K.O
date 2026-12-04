@@ -1092,8 +1092,9 @@ async def _amaybe_trigger_negative_keyword_hook(
     if not isinstance(targets, list) or not targets:
         return
 
-    # Validate + dispatch (same defensive filter as Stage-2)
+    # Validate + deduplicate + dispatch (same defensive filter as Stage-2)
     valid_ids = {o['id']: o for o in observations}
+    seen_target_ids: set[str] = set()
     signals: list[dict] = []
     for t in targets:
         if not isinstance(t, dict):
@@ -1108,6 +1109,9 @@ async def _amaybe_trigger_negative_keyword_hook(
         if full_id is None:
             logger.warning(f"[NegKW] {lanlan_name}: 未知 target_id={tid}, 丢弃")
             continue
+        if full_id in seen_target_ids:
+            continue
+        seen_target_ids.add(full_id)
         obs = valid_ids[full_id]
         signals.append({
             'signal': 'negates',

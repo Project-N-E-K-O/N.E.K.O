@@ -160,22 +160,13 @@ async function fetchVRMConfig() {
 }
 
 window._vrmConvertPath = function (modelPath, options = {}) {
-    const defaultPath = options.defaultPath || '/static/vrm/sister1.0.vrm';
-
-    // 验证输入路径的有效性
-    if (!modelPath ||
-        modelPath === 'undefined' ||
-        modelPath === 'null' ||
-        (typeof modelPath === 'string' && (modelPath.trim() === '' || modelPath.includes('undefined')))) {
-        console.warn('[VRM Path] 路径无效，使用默认路径:', modelPath);
-        return defaultPath;
-    }
-
-    // 确保 modelPath 是字符串
-    if (typeof modelPath !== 'string') {
-        console.warn('[VRM Path] 路径不是字符串，使用默认路径:', modelPath);
-        return defaultPath;
-    }
+    const defaultPath = options.defaultPath ?? '/static/vrm/sister1.0.vrm';
+    if (typeof modelPath !== 'string') return defaultPath;
+    modelPath = modelPath.trim();
+    if (!modelPath || /^(?:undefined|null)$/i.test(modelPath)) return defaultPath;
+    // Preserve valid HTTPS paths and query strings before legacy placeholder/path checks.
+    if (/^https?:\/\//i.test(modelPath)) return modelPath;
+    if (modelPath.includes('undefined')) return defaultPath;
 
     // 如果路径已经是有效的站内相对路径，直接返回，避免不必要的回退到默认路径；使用 window.VRM_PATHS 动态获取前缀，而不是硬编码
     const getConfiguredPrefixes = () => {
@@ -223,10 +214,6 @@ window._vrmConvertPath = function (modelPath, options = {}) {
 
     const userVrmPath = window.VRM_PATHS.user_vrm || '/user_vrm';
     const staticVrmPath = window.VRM_PATHS.static_vrm || '/static/vrm';
-
-    if (/^https?:\/\//.test(modelUrl)) {
-        return modelUrl;
-    }
 
     // 处理 Windows 绝对路径（驱动器字母模式，如 C:\ 或 C:/）
     const windowsPathPattern = /^[A-Za-z]:[\\/]/;
@@ -285,6 +272,24 @@ window._vrmConvertPath = function (modelPath, options = {}) {
 
 // 直接赋值确保 _vrmConvertPath 的权威性，不会被已存在的 convertVRMModelPath 覆盖
 window.convertVRMModelPath = window._vrmConvertPath;
+
+function configuredVRMAssetPath() {
+    const path = window.vrmModel;
+    return window.convertVRMModelPath(path == null ? '' : String(path), { defaultPath: '' });
+}
+
+function encodeLocalVRMAssetPath(path) {
+    if (!/^\/(?:user_vrm|static\/vrm|workshop)\//.test(path)) return path;
+    const queryIndex = path.indexOf('?');
+    const pathname = queryIndex < 0 ? path : path.slice(0, queryIndex);
+    const suffix = queryIndex < 0 ? '' : path.slice(queryIndex);
+    // page_config and managed reloads already quote local paths, including
+    // literal percent signs as %25. Keep existing URL escapes and quote the raw
+    // bytes still present in legacy paths (for example, a filename with '#').
+    const segments = pathname.split('/').map(segment =>
+        encodeURIComponent(segment).replace(/%25(?=[0-9a-f]{2})/gi, '%'));
+    return segments.join('/') + suffix;
+}
 
 // 共享的路径处理工具函数（供 vrm-core.js 和 vrm-init.js 使用）
 window._vrmPathUtils = window._vrmPathUtils || {
@@ -422,8 +427,18 @@ window.addEventListener('vrm-modules-ready', () => {
     }
 });
 
+// A startup load can wait for config before VRMManager has a load token.
+// Let same-character receipts recognize that phase, and yield to a later switch.
+let ownsVRMStartup = null;
+window.isVRMStartupFor = name => !!name && !!ownsVRMStartup?.(name);
+
 // 自动初始化函数
 async function initVRMModel() {
+    return initVRMModelWithPathRetries(2);
+}
+
+async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
+    let retryStartup;
     // 防止重复进入：使用共享锁，避免与 checkAndLoadVRM 并发
     if (window._isVRMLoading) {
         return;
@@ -432,6 +447,55 @@ async function initVRMModel() {
     try {
         // 标记开始（共享锁）- 放在 try 块内确保 finally 能正确释放
         window._isVRMLoading = true;
+        let startupName = window.lanlan_config?.lanlan_name || '';
+        const initialAttempt = window.appState?._switchAttemptCounter || 0;
+        let startupManager, loadToken, selectedRenderer, mountedPathRefresh, retiredPinnedLoad;
+        let loadStarted = false;
+        let hasVrmBootTarget = false;
+        const rendererType = () => {
+            const config = window.lanlan_config;
+            const type = String(config?.model_type || '').trim().toLowerCase();
+            return type === 'live3d' ? String(config?.live3d_sub_type || '').trim().toLowerCase() : type;
+        };
+        const stillOwnsStartup = () => {
+            if ((startupName && startupName !== window.lanlan_config?.lanlan_name)
+                || (startupManager && window.vrmManager !== startupManager)
+                || (selectedRenderer !== undefined && selectedRenderer !== rendererType())) return false;
+            if (retiredPinnedLoad && !loadStarted) {
+                return window.appCharacter?.committedPageModelAttempt?.() === null
+                    && window.appCharacter?.isRetiredColdVrmLoad?.(retiredPinnedLoad.manager, retiredPinnedLoad.token);
+            }
+            if (mountedPathRefresh) {
+                // A failed switch advances the receipt watermark, not the committed owner.
+                const { attempt, manager, model, token } = mountedPathRefresh;
+                if (window.appCharacter?.committedPageModelAttempt?.() !== attempt) return false;
+                if (!loadStarted) {
+                    return window.vrmManager === manager && manager.currentModel === model
+                        && manager._activeLoadToken === token;
+                }
+            }
+            if (loadStarted) return startupManager._activeLoadToken === loadToken;
+            // A saved-path retry is still the same startup until its next load
+            // claims a token. An intervening failed attempt isn't a takeover.
+            if (previousOwner) return previousOwner();
+            return (window.appState?._switchAttemptCounter || 0) === initialAttempt || (startupName
+                && (!window.vrmManager?.currentModel?.vrm
+                    || window.appCharacter?.needsCurrentCharacterRecovery?.(startupName, { fromSnapshot: true })));
+        };
+        const stillOwnsStartupNow = () => !window.appState?.isSwitchingCatgirl && stillOwnsStartup();
+        const ownsStartupAfterSwitchSettlement = async (deadline = Date.now() + 46000) => {
+            while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            // Stop polling at the deadline, but keep this continuation until an
+            // actual settlement. The original role, manager and load-token
+            // fences below still decide whether it may touch the renderer.
+            while (hasVrmBootTarget && window.appState?.isSwitchingCatgirl) {
+                if (!await window.appCharacter?.waitForSwitchSettlement?.()) return false;
+            }
+            return stillOwnsStartupNow();
+        };
+        ownsVRMStartup = name => name === (startupName || window.lanlan_config?.lanlan_name) && stillOwnsStartupNow();
         if (window.__nekoStorageLocationStartupBarrier && typeof window.__nekoStorageLocationStartupBarrier.then === 'function') {
             await window.__nekoStorageLocationStartupBarrier;
         }
@@ -448,8 +512,50 @@ async function initVRMModel() {
         if (window.pageConfigReady && typeof window.pageConfigReady.then === 'function') {
             await window.pageConfigReady;
         }
-        // 在此处同步后端路径配置 
+        const resolvedStartupName = window.lanlan_config?.lanlan_name || '';
+        hasVrmBootTarget = rendererType() === 'vrm';
+        const mountedManager = window.vrmManager;
+        const mounted = mountedManager?.currentModel;
+        const revision = window.lanlan_config?.switch_revision;
+        const url = configuredVRMAssetPath();
+        const acceptedPinnedSnapshot = revision === 0
+            && window.isAcceptedPinnedPageModelSnapshot?.('vrm', resolvedStartupName, window.vrmModel);
+        const pinnedSnapshotRefresh = acceptedPinnedSnapshot
+            && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision,
+                { pinnedPreview: true, allowPositivePreviewOwner: true });
+        const stampedDesktopSnapshotRefresh = revision > 0
+            && window.isAcceptedStampedDesktopVrmSnapshot?.(resolvedStartupName, revision, window.vrmModel)
+            && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, 0, { pinnedPreview: true });
+        if (hasVrmBootTarget && mounted?.url && url
+            // The HTTP snapshot can be newer than the still-mounted model.
+            && (window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision)
+                || window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision, { olderThan: true })
+                || pinnedSnapshotRefresh || stampedDesktopSnapshotRefresh)) {
+            const escaped = encodeLocalVRMAssetPath(url);
+            const attempt = window.appCharacter?.committedPageModelAttempt?.();
+            if (attempt != null && mounted.url !== url && mounted.url !== escaped) {
+                mountedPathRefresh = { attempt, manager: mountedManager, model: mounted, token: mountedManager._activeLoadToken };
+                if (stampedDesktopSnapshotRefresh) startupName = resolvedStartupName;
+                else startupName ||= resolvedStartupName;
+            }
+        }
+        if (!startupName && resolvedStartupName && hasVrmBootTarget) {
+            // Bind a cold pinned preview only to a proven retired load, not any busy manager.
+            const token = mountedManager?._activeLoadToken;
+            if (acceptedPinnedSnapshot && window.appCharacter?.committedPageModelAttempt?.() === null
+                && window.appCharacter?.isRetiredColdVrmLoad?.(mountedManager, token)) {
+                retiredPinnedLoad = { manager: mountedManager, token };
+            }
+            const canBindStartup = retiredPinnedLoad || (mounted?.vrm
+                ? window.appCharacter?.needsRolledBackPageModelRecovery?.(resolvedStartupName)
+                : !mountedManager?._isLoadingModel);
+            if (canBindStartup) startupName = resolvedStartupName;
+        }
+        if (window.__nekoPageModelConfigPending || !await ownsStartupAfterSwitchSettlement()) return;
+        startupName ||= resolvedStartupName;
+        // 在此处同步后端路径配置
         await fetchVRMConfig();
+        if (!await ownsStartupAfterSwitchSettlement()) return;
 
         // 主动去服务器拉取最新的角色详情（包含光照）
         try {
@@ -465,6 +571,7 @@ async function initVRMModel() {
                         console.error('[VRM Init] JSON 解析失败:', parseError);
                         throw new Error('角色数据格式错误');
                     }
+                    if (!await ownsStartupAfterSwitchSettlement()) return;
                     // 提取当前角色的数据
                     const charData = data['猫娘']?.[currentName];
                     if (charData) {
@@ -494,6 +601,7 @@ async function initVRMModel() {
                 console.warn('[VRM Init] 网络请求失败，将使用默认设置:', e);
             }
         }
+        if (!await ownsStartupAfterSwitchSettlement()) return;
         // 2. 获取并确定模型路径
         // 如果是模型管理页面，不自动加载模型，直接返回
         if (isModelManagerPage()) {
@@ -513,38 +621,36 @@ async function initVRMModel() {
         }
 
         // 安全获取 window.vrmModel，处理各种边界情况（包括字符串 "undefined" 和 "null"）
-        let targetModelPath = null;
-        if (window.vrmModel !== undefined && window.vrmModel !== null) {
-            const rawValue = window.vrmModel;
-            if (typeof rawValue === 'string') {
-                const trimmed = rawValue.trim();
-                // 检查是否是无效的字符串值（包括 "undefined"、"null"、空字符串、包含 "undefined" 的字符串）
-                if (trimmed !== '' &&
-                    trimmed !== 'undefined' &&
-                    trimmed !== 'null' &&
-                    !trimmed.includes('undefined') &&
-                    !trimmed.includes('null')) {
-                    targetModelPath = trimmed;
-                }
-            } else {
-                // 非字符串类型，转换为字符串后也要验证
-                const strValue = String(rawValue);
-                if (strValue !== 'undefined' && strValue !== 'null' && !strValue.includes('undefined')) {
-                    targetModelPath = strValue;
-                }
+        selectedRenderer = rendererType();
+        const configuredPathAtSelection = window.vrmModel;
+        const retryIfPathChanged = () => {
+            if (window.vrmModel === configuredPathAtSelection) return false;
+            if (pathRetries > 0) {
+                retryStartup = async () => {
+                    const deadline = Date.now() + 46000;
+                    if (!await ownsStartupAfterSwitchSettlement(deadline)) return;
+                    // A new switch can claim the latch before this await resumes.
+                    // Keep the saved path pending on rollback, never on takeover.
+                    while (!stillOwnsStartupNow()) {
+                        if (!window.appState?.isSwitchingCatgirl || !await ownsStartupAfterSwitchSettlement(deadline)) return;
+                    }
+                    if (window.vrmModel !== configuredPathAtSelection) {
+                        await initVRMModelWithPathRetries(pathRetries - 1, stillOwnsStartup);
+                    }
+                };
             }
-        }
-
-        // 如果未指定路径或路径无效，使用默认模型保底
-        // 额外检查：确保 targetModelPath 不是字符串 "undefined" 或包含 "undefined"
-        if (!targetModelPath ||
-            (typeof targetModelPath === 'string' && (
-                targetModelPath === 'undefined' ||
-                targetModelPath === 'null' ||
-                targetModelPath.includes('undefined') ||
-                targetModelPath.includes('null') ||
-                targetModelPath.trim() === ''
-            ))) {
+            return true;
+        };
+        let targetModelPath = configuredVRMAssetPath();
+        if (!targetModelPath) {
+            const failedBoot = window.__nekoPageModelConfigFailed;
+            if (failedBoot?.name && failedBoot.name === startupName) {
+                // The page bootstrap exhausted its authoritative config reads.
+                // Release its ownership gate so receipts/self-heal can recover,
+                // but do not replace an unknown configured asset with the sample
+                // VRM while authority is unavailable.
+                return;
+            }
             // 获取当前是否应该处于 VRM 模式
             const isVRMMode = window.lanlan_config && window.lanlan_config.model_type === 'vrm';
 
@@ -617,15 +723,46 @@ async function initVRMModel() {
 
         // 初始化 Three.js 场景，传入光照配置（如果存在）
         const lightingConfig = window.lanlan_config?.lighting || null;
-        await window.vrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+        startupManager = window.vrmManager;
+        await startupManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+        const deadline = Date.now() + 46000;
+        if (!await ownsStartupAfterSwitchSettlement(deadline)) return;
+        const modelUrl = encodeLocalVRMAssetPath(targetModelPath);
 
-        // 使用统一的路径转换工具函数
-        const modelUrl = window.convertVRMModelPath(targetModelPath);
-
+        // A switch can start between the async check and this turn. Do not
+        // steal its load token; resume the still-current cold boot on rollback.
+        while (!stillOwnsStartupNow()) {
+            if (!window.appState?.isSwitchingCatgirl || !await ownsStartupAfterSwitchSettlement(deadline)) return;
+        }
+        if (retryIfPathChanged()) return;
 
         // 朝向会自动检测并保存（在vrm-core.js的loadModel中处理）
         // 如果模型背对屏幕，会自动翻转180度并保存，下次加载时直接应用
-        await window.vrmManager.loadModel(modelUrl);
+        const loading = startupManager.loadModel(modelUrl);
+        loadToken = startupManager._activeLoadToken;
+        loadStarted = true;
+        let failed = false, loadError, loadedModel;
+        try { loadedModel = await loading; }
+        catch (error) { failed = true; loadError = error; }
+        // A same-revision asset save can arrive during the actual download,
+        // not just during Three.js initialization. Never confirm the old path.
+        const postLoadDeadline = Date.now() + 46000;
+        if (!await ownsStartupAfterSwitchSettlement(postLoadDeadline)) return;
+        // A takeover can start as this await resumes. If it rolls back without
+        // replacing the load token, this boot still owns path reconciliation.
+        while (!stillOwnsStartupNow()) {
+            if (!window.appState?.isSwitchingCatgirl || !await ownsStartupAfterSwitchSettlement(postLoadDeadline)) return;
+        }
+        // A newer saved path may reuse this successful mount as its predecessor.
+        if (!failed && mountedPathRefresh && loadedModel?.url === modelUrl) {
+            window.appCharacter?.recordCommittedRendererRefresh?.(startupName, 'vrm', {
+                attempt: mountedPathRefresh.attempt, manager: startupManager, token: loadToken,
+                previous: mountedPathRefresh.model.vrm, mounted: loadedModel.vrm,
+            });
+        }
+        if (retryIfPathChanged()) return;
+        if (failed) throw loadError;
+        window.appCharacter?.confirmRestoredRenderer?.(startupName, 'vrm', startupManager.currentModel?.vrm);
 
         // 启动主页面待机动作轮换（loadModel 已播放第一个，这里只调度后续切换）
         _startVrmIdleRotation(window.lanlan_config?.vrmIdleAnimations);
@@ -638,7 +775,7 @@ async function initVRMModel() {
         const outlineScale = window.lanlan_config?.lighting?.outlineWidthScale;
         requestAnimationFrame(() => {
             // 防止竞态条件：验证模型是否仍然是同一个
-            if (window.vrmManager?.currentModel !== currentModelRef) {
+            if (!stillOwnsStartupNow() || startupManager.currentModel !== currentModelRef) {
                 console.debug('[VRM Outline] 模型已切换，跳过描边设置应用');
                 return;
             }
@@ -651,7 +788,9 @@ async function initVRMModel() {
         console.error('[VRM Init] 错误详情:', error.stack);
     } finally {
         // 无论成功还是失败，包括所有早期返回，最后都释放锁（共享锁）
+        ownsVRMStartup = null;
         window._isVRMLoading = false;
+        if (retryStartup) Promise.resolve().then(retryStartup);
     }
 }
 
@@ -781,7 +920,7 @@ window.forceUnlockVRM = function () {
 // 手动触发主页VRM模型检查的函数
 window.checkAndLoadVRM = async function () {
     // 角色卡导出页不自动加载
-    if (window._cardExportPage) return;
+    if (window._cardExportPage || window.__nekoPageModelConfigPending) return;
     // 使用共享锁，避免与 initVRMModel 并发
     if (window._isVRMLoading) return;
     window._isVRMLoading = true;

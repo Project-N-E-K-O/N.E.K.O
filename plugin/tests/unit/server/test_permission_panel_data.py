@@ -708,12 +708,12 @@ async def _call(method: str, path: str, body=None, params=None):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from plugin.server.infrastructure.mutation_auth import require_plugin_mutation_access
+    from plugin.server.infrastructure.mutation_auth import require_plugin_token_mutation_access
     from plugin.server.routes import plugin_permissions as routes
 
     app = FastAPI()
     app.include_router(routes.router)
-    app.dependency_overrides[require_plugin_mutation_access] = lambda: None
+    app.dependency_overrides[require_plugin_token_mutation_access] = lambda: None
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         return await client.request(method, path, json=body, params=params)
 
@@ -790,13 +790,15 @@ async def test_read_routes_respond(env):
         assert response.status_code == 200, (path, response.text)
 
 
-def test_writes_require_mutation_access():
-    from plugin.server.infrastructure.mutation_auth import require_plugin_mutation_access
+def test_writes_require_the_token():
+    from plugin.server.infrastructure.mutation_auth import require_plugin_token_mutation_access
     from plugin.server.routes import plugin_permissions as routes
 
     for route in routes.router.routes:
         if route.methods & {"PUT", "DELETE", "POST"}:
-            assert any(dep.call is require_plugin_mutation_access for dep in route.dependant.dependencies), route.path
+            assert any(
+                dep.call is require_plugin_token_mutation_access for dep in route.dependant.dependencies
+            ), route.path
 
 
 def test_legacy_denied_record_reads_as_denied_in_the_panel(env):

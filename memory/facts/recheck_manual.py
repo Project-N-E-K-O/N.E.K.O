@@ -31,7 +31,7 @@ from memory import facts as _facts_facade
 from ._shared import (
     awaiting_arbitration,
     _RECHECK_MEM_BOOTSTRAP,
-    _merge_archive_entries,
+    _fact_scoped_identity,
     _readable_fact_id,
     safe_importance,
     safe_int_field,
@@ -72,15 +72,35 @@ class RecheckManualMixin:
             entry.pop('source_message_ids', None)
             entry.pop('source_created_at', None)
             entry.update(previous)
-        for entry, prev_source, prev_signal in (upgraded_snapshots or []):
+        for snapshot in reversed(upgraded_snapshots or []):
             # Restore in-place upgrades too: otherwise retry hits upgrade guard (source already
             # user_observation), gets upgraded_count=0, skips saving altogether;
             # caller receives success and advances cursor while disk fact remains unconfirmed.
+            # Support both legacy 3-tuples (entry, prev_source, prev_signal) and 4-tuples
+            # carrying extra mutated keys (_SIGNAL_RESET_PENDING, external_import, tags, event_start_at).
+            if len(snapshot) == 4:
+                entry, prev_source, prev_signal, extra_snapshot = snapshot
+            else:
+                entry, prev_source, prev_signal = snapshot
+                extra_snapshot = None
             entry['source'] = prev_source
             if prev_signal is None:
                 entry.pop('signal_processed', None)
             else:
                 entry['signal_processed'] = prev_signal
+            entry.pop(self._SIGNAL_RESET_PENDING, None)
+            if isinstance(extra_snapshot, dict):
+                for key in (
+                    self._SIGNAL_RESET_PENDING,
+                    'external_import',
+                    'tags',
+                    'event_start_at',
+                    'importance',
+                ):
+                    if key in extra_snapshot:
+                        entry[key] = extra_snapshot[key]
+                    else:
+                        entry.pop(key, None)
         for entry, previous in reversed(provenance_snapshots or []):
             # Must be the SAME key set `_reconcile_existing_provenance` pops
             # and rewrites — a key it wrote but this loop does not clear would
@@ -92,6 +112,9 @@ class RecheckManualMixin:
             ):
                 entry.pop(key, None)
             entry.update(previous)
+        added_obj_ids = {
+            id(nf) for nf in new_facts if isinstance(nf, dict)
+        }
         added_ids = {
             nf.get('id') for nf in new_facts if isinstance(nf, dict)
         }
@@ -101,10 +124,17 @@ class RecheckManualMixin:
         }
         cache = self._facts.get(lanlan_name)
         if cache is not None:
-            cache[:] = [
-                f for f in cache
-                if not (isinstance(f, dict) and f.get('id') in added_ids)
-            ]
+            # Prefer exact object-identity removal so an ID collision can never
+            # drop an already-committed row; fall back to ID matching only when
+            # none of the new_facts objects sit directly in cache (e.g. unit
+            # tests invoking rollback with standalone copies).
+            if any(id(f) in added_obj_ids for f in cache):
+                cache[:] = [f for f in cache if id(f) not in added_obj_ids]
+            else:
+                cache[:] = [
+                    f for f in cache
+                    if not (isinstance(f, dict) and f.get('id') in added_ids)
+                ]
         for content_hash in added_hashes:
             existing_hashes.discard(content_hash)
         if self._time_indexed is not None:
@@ -188,6 +218,48 @@ class RecheckManualMixin:
 
     async def amark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
         await _facts_facade.asyncio.to_thread(self.mark_signal_processed, name, fact_ids)
+
+    async def _amark_weak_clues_signal_processed(
+        self, name: str, fact_ids: list[str],
+    ) -> None:
+        """Mark weak clues (< 5) processed under the persist lock, re-checking importance.
+
+        Serializes against concurrent dedup commits (``_aarchive_arbitrated_facts``
+        holds ``_get_persist_alock(name)``): if dedup promoted a weak clue to
+        ``importance >= 5`` and reopened ``signal_processed=False`` after the
+        Stage-2 snapshot was taken, this re-check skips it instead of sealing it
+        back to ``True``.
+        """
+        id_set = {
+            fid for fid in fact_ids
+            if isinstance(fid, (str, int, float)) and not isinstance(fid, bool) and fid != ''
+        }
+        if not id_set:
+            return
+        async with self._get_persist_alock(name):
+            await self.aload_facts(name)
+
+            def _mark_locked() -> None:
+                with self._get_lock(name):
+                    facts = self._facts.get(name, [])
+                    changed = False
+                    for f in facts:
+                        if not isinstance(f, dict):
+                            continue
+                        fid = _readable_fact_id(f)
+                        if (
+                            fid is not None
+                            and fid in id_set
+                            and not f.get('signal_processed', False)
+                            and not f.get('_near_dup_pending')
+                            and safe_importance(f, 5) < 5
+                        ):
+                            f['signal_processed'] = True
+                            changed = True
+                    if changed:
+                        self.save_facts(name, _fact_lock_held=True)
+
+            await _facts_facade.asyncio.to_thread(_mark_locked)
 
     def _recheck_mem(self) -> tuple[dict, threading.Lock]:
         """Return the recheck failure mirror and its guard, creating them once.
@@ -660,24 +732,20 @@ class RecheckManualMixin:
                 target = matches[0]
                 removed = dict(target)
                 kept = [fact for fact in current if fact is not target]
-                now_iso = datetime.now().isoformat()
+                now_dt = datetime.now()
+                now_iso = now_dt.isoformat()
                 removed["archived_at"] = now_iso
                 removed["arbitration_archived_at"] = now_iso
                 removed["arbitration_reason"] = "manual_forget"
                 removed["archive_reason"] = "manual_forget"
-                archive_path = self._facts_archive_path(name)
-                existing_archive: list[dict] = []
-                if os.path.exists(archive_path):
-                    with open(archive_path, encoding="utf-8") as fh:
-                        loaded = json.load(fh)
-                    if not isinstance(loaded, list):
-                        raise ValueError(
-                            f"facts_archive.json expected list, got {type(loaded).__name__}"
-                        )
-                    existing_archive = loaded
-                merged_archive = _merge_archive_entries(existing_archive, [removed])
-                _facts_facade.atomic_write_json(
-                    archive_path, merged_archive, indent=2, ensure_ascii=False,
+                from memory.archive_shards import append_fact_archive_sync
+
+                append_fact_archive_sync(
+                    self._character_dir(name),
+                    [removed],
+                    today=now_dt,
+                    identity_fn=_fact_scoped_identity,
+                    write_fn=_facts_facade.atomic_write_json,
                 )
                 # Mutate cached list in-place to preserve list identity for concurrent holders.
                 current[:] = kept
@@ -739,20 +807,21 @@ class RecheckManualMixin:
                 ):
                     raise ValueError("Cannot merge facts from different subjects or scopes")
 
-                archive_path = self._facts_archive_path(name)
-                orig_archive_bytes: bytes | None = None
-                existing_archive: list[dict] = []
-                if os.path.exists(archive_path):
-                    with open(archive_path, "rb") as raw_fh:
-                        orig_archive_bytes = raw_fh.read()
-                    loaded = json.loads(orig_archive_bytes.decode("utf-8"))
-                    if not isinstance(loaded, list):
-                        raise ValueError(
-                            f"facts_archive.json expected list, got {type(loaded).__name__}"
-                        )
-                    existing_archive = loaded
+                from memory.archive_shards import (
+                    append_fact_archive_sync,
+                    fact_archive_shard_paths,
+                )
 
-                now_iso = datetime.now().isoformat()
+                now_dt = datetime.now()
+                now_iso = now_dt.isoformat()
+                today_prefix = f"{now_dt.date().isoformat()}_"
+                char_dir = self._character_dir(name)
+                orig_today_bytes: dict[str, bytes] = {}
+                for shard_path in fact_archive_shard_paths(char_dir):
+                    if os.path.basename(shard_path).startswith(today_prefix):
+                        with open(shard_path, "rb") as raw_fh:
+                            orig_today_bytes[shard_path] = raw_fh.read()
+
                 removed = dict(drop_obj)
                 removed["archived_at"] = now_iso
                 removed["arbitration_archived_at"] = now_iso
@@ -761,10 +830,14 @@ class RecheckManualMixin:
                 removed["merged_into"] = keep_id
 
                 orig_current = [dict(f) if isinstance(f, dict) else f for f in current]
-                merged_archive = _merge_archive_entries(existing_archive, [removed])
+                written_shards: list[str] = []
                 try:
-                    _facts_facade.atomic_write_json(
-                        archive_path, merged_archive, indent=2, ensure_ascii=False,
+                    written_shards = append_fact_archive_sync(
+                        char_dir,
+                        [removed],
+                        today=now_dt,
+                        identity_fn=_fact_scoped_identity,
+                        write_fn=_facts_facade.atomic_write_json,
                     )
                     keep_obj["text"] = cleaned
                     keep_obj["hash"] = self._recompute_fact_hash(keep_obj, cleaned)
@@ -777,14 +850,16 @@ class RecheckManualMixin:
                     self.save_facts(name, _fact_lock_held=True)
                 except Exception:
                     current[:] = orig_current
-                    try:
-                        if orig_archive_bytes is not None:
-                            from utils.file_utils import atomic_write_bytes
-                            atomic_write_bytes(archive_path, orig_archive_bytes)
-                        elif os.path.exists(archive_path):
-                            os.remove(archive_path)
-                    except OSError as rb_exc:
-                        _facts_facade.logger.warning(f"[FactStore] {name}: 合并回滚 archive 失败: {rb_exc}")
+                    from utils.file_utils import atomic_write_bytes
+
+                    for shard_path in written_shards:
+                        try:
+                            if shard_path in orig_today_bytes:
+                                atomic_write_bytes(shard_path, orig_today_bytes[shard_path])
+                            elif os.path.exists(shard_path):
+                                os.remove(shard_path)
+                        except OSError as rb_exc:
+                            _facts_facade.logger.warning(f"[FactStore] {name}: 合并回滚 archive 失败: {rb_exc}")
                     raise
                 return dict(keep_obj)
 

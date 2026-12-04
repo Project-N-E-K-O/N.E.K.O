@@ -173,6 +173,17 @@ class RequestRefusedError(Exception):
 class ModelRequestError(Exception):
     """A one-shot model request (see ``complete``) failed."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        from_fallback: bool = False,
+        model: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.from_fallback: bool = from_fallback
+        self.model: str | None = model
+
 
 # The statuses a provider refuses a request that is too long with.
 OVERFLOW_STATUSES = (400, 413, 422)
@@ -2051,7 +2062,17 @@ class LLMClientProvider:
                 if isinstance(event, AssistantDoneEvent):
                     final = event.message
                 elif isinstance(event, AssistantErrorEvent):
-                    raise ModelRequestError(event.error.error_message or event.reason)
+                    err_model = event.error.model or None
+                    fb_cfg = self._config.fallback_model
+                    from_fb = bool(
+                        (use_fallback and fb_cfg is not None)
+                        or (fb_cfg is not None and err_model == fb_cfg.model and err_model != self._config.model)
+                    )
+                    raise ModelRequestError(
+                        event.error.error_message or event.reason,
+                        from_fallback=from_fb,
+                        model=err_model,
+                    )
         # (A request refused outright raises from the stream itself, as one
         # that is too long does: ``RequestRefusedError``, ``ContextOverflowError``.)
         if final is None:
@@ -2104,6 +2125,8 @@ class LLMClientProvider:
         iterator: Any = None
         pending: asyncio.Future[Any] | None = None
 
+        from utils.token_tracker import suppress_token_tracking
+
         async def _close_stream() -> None:
             nonlocal iterator, pending
             if pending is not None and not pending.done():
@@ -2114,7 +2137,9 @@ class LLMClientProvider:
             iterator = None
             if close is not None:
                 try:
-                    await close()
+                    with suppress_token_tracking():
+                        close_task = asyncio.ensure_future(close())
+                    await close_task
                 except Exception:  # noqa: BLE001 - best effort; the request is over either way
                     logger.debug("closing the model stream failed", exc_info=True)
 
@@ -2146,6 +2171,7 @@ class LLMClientProvider:
                 list[dict[str, Any]] | None,
                 dict[str, Any],
                 float,
+                float,
                 list[str],
                 set[str],
                 bool,
@@ -2164,9 +2190,9 @@ class LLMClientProvider:
                     built_overrides["max_completion_tokens"] = target_max_tokens
                 if skip_cache_write:
                     built_overrides["skip_cache_write"] = True
-                built_first_timeout = (
-                    max(idle_timeout, float(target_config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
-                )
+                req_timeout = float(target_config.request_timeout_seconds)
+                built_first_timeout = req_timeout if idle_timeout > 0 else 0.0
+                built_idle_timeout = min(idle_timeout, req_timeout) if idle_timeout > 0 else 0.0
                 eff_supports_images = (
                     (self._fallback_supports_images if target_used_fallback else self._supports_images)
                     and not strip_images
@@ -2207,6 +2233,7 @@ class LLMClientProvider:
                     built_wire_tools,
                     built_overrides,
                     built_first_timeout,
+                    built_idle_timeout,
                     ordered,
                     carried_set,
                     has_images,
@@ -2219,6 +2246,7 @@ class LLMClientProvider:
                     list[dict[str, Any]],
                     list[dict[str, Any]] | None,
                     dict[str, Any],
+                    float,
                     float,
                     list[str],
                     set[str],
@@ -2237,6 +2265,7 @@ class LLMClientProvider:
                         wire_tools,
                         overrides,
                         first_chunk_timeout,
+                        chunk_idle_timeout,
                         carried_ordered,
                         carried,
                         with_images,
@@ -2250,6 +2279,7 @@ class LLMClientProvider:
                         wire_tools,
                         overrides,
                         first_chunk_timeout,
+                        chunk_idle_timeout,
                         carried_ordered,
                         carried,
                         with_images,
@@ -2300,13 +2330,15 @@ class LLMClientProvider:
                         info.adjusted_max_tokens,
                     )
                     self._notify_model_fallback(info)
-                iterator = client.astream(wire, **overrides).__aiter__()
+                with suppress_token_tracking():
+                    iterator = client.astream(wire, **overrides).__aiter__()
                 try:
                     last_activity = loop.time()
                     received_chunk = False
                     while True:
-                        pending = asyncio.ensure_future(iterator.__anext__())
-                        active_timeout = idle_timeout if received_chunk else first_chunk_timeout
+                        with suppress_token_tracking():
+                            pending = asyncio.ensure_future(iterator.__anext__())
+                        active_timeout = chunk_idle_timeout if received_chunk else first_chunk_timeout
                         while True:
                             done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
                             if done:
@@ -2396,7 +2428,8 @@ class LLMClientProvider:
                                 f"fallback model {active_config.model} blocked: "
                                 "session holds managed content authorized only for the primary model recipient"
                             )
-                        pending = asyncio.ensure_future(client.ainvoke_raw(wire, **overrides))
+                        with suppress_token_tracking():
+                            pending = asyncio.ensure_future(client.ainvoke_raw(wire, **overrides))
                         while True:
                             done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
                             if done:

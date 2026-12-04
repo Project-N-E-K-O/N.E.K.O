@@ -33,10 +33,11 @@ from config.nekopower_settings import (
     PREFERENCE_INFERRED_THRESHOLD,
     PREFERENCE_TEXT_MAX_TOKENS,
     SPACE_SUPERSEDES_PER_COMMISSION,
+    SPACE_UPDATES_NOTICE_MAX_TOKENS,
 )
 from config.prompts import prompts_nekopower_space as space_texts
 from nekopower.host.ledger import Commission, Ledger, LedgerEvent
-from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
+from nekopower.host.paths import DEFAULT_PROJECT, STRAY_LAYER_SENTINEL, SpacePaths
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.space import ENTRY_ACTIVE, ENTRY_EXPIRED, ENTRY_PENDING, TaskAgentSpace
 from nekopower.host.space_keeper import SpaceKeeper, account
@@ -571,12 +572,7 @@ async def test_after_compaction_refreshes_space_brief_and_rereads_recent_files(t
         await session.close()
 
 
-async def test_reused_session_gets_space_update_notice_without_breaking_system_prompt(tmp_path, monkeypatch):
-    # Both notices quote absolute paths under tmp_path, so their token count
-    # depends on the machine: pytest's default Windows temp dir alone pushes
-    # the pair past the 200-token budget, and the index notice is held back.
-    # The budget split has its own test; here both notices must fit.
-    monkeypatch.setattr("config.nekopower_settings.SPACE_UPDATES_NOTICE_MAX_TOKENS", 10_000)
+async def test_reused_session_gets_space_update_notice_without_breaking_system_prompt(tmp_path):
     first = ScriptedLLM([[call("report", {"status": "ready", "summary": "done 1"}), finish("tool_calls")]])
     second = ScriptedLLM([[call("report", {"status": "ready", "summary": "done 2"}), finish("tool_calls")]])
     models = [first, second]
@@ -621,6 +617,93 @@ async def test_reused_session_gets_space_update_notice_without_breaking_system_p
         assert "<space_updates>" in second_opening
     finally:
         await host.shutdown()
+
+
+async def _notice_for_fresh_session(host: Any) -> tuple[str, dict[str, Any] | None]:
+    """Change the rules and file a note, then build the notice a reused session would get."""
+    await host.space.write_rules("Follow strict style.")
+    await host.space.file_entry(DEFAULT_PROJECT, title="Idx Note", content="Body.")
+    c_op, _ = await host.ledger.create(
+        lanlan_name="Lan", title="op", dispatch_text="op", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+    )
+    c_op, s_op = await host.ledger.give_session(c_op.id, kind="single", name="op", duty="op")
+    return await host.task_agents._space_updates_notice(c_op, s_op, rules_only=False, reused=True)
+
+
+def _long_root(tmp_path: Path) -> Path:
+    # A non-Latin user name and organisation folder: few characters,
+    # so the test stays under the 260-character Windows path limit, but many
+    # tokens, so the old whole-text budget overflows.
+    return tmp_path / "鬱黴靄鑿齲饕餮魑魅魍魎" / "貓貓鬱黴靄鑿股份有限公司" / "nekopower"
+
+
+async def test_space_update_notice_keeps_long_paths_out_of_the_token_budget(tmp_path):
+    from utils.tokenize import count_tokens
+
+    host = make_host(tmp_path, None, root=_long_root(tmp_path), decision_llm=FakeDecisionLLM(), task_agent_model=fake_model)
+    try:
+        space_paths = host.paths.space()
+        # Global rules and the project's note index are what change below.
+        paths = [space_paths.rules(None), space_paths.index(DEFAULT_PROJECT)]
+        # With its paths filled in, the pair is past the budget the old code
+        # counted them against (SQLite caps how much longer the root can get).
+        full = (
+            f"{space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=paths[0])}\n\n"
+            f"{space_texts.SPACE_UPDATES_NOTICE.format(paths=paths[1])}"
+        )
+        assert count_tokens(full) > SPACE_UPDATES_NOTICE_MAX_TOKENS
+
+        text, fp = await _notice_for_fresh_session(host)
+
+        # Both notices arrive, each with its paths whole.
+        assert "<space_rules_updated>" in text and "</space_rules_updated>" in text
+        assert "<space_updates>" in text and "</space_updates>" in text
+        assert text.endswith("</space_updates>")
+        for path in paths:
+            assert str(path) in text
+        # The index notice was delivered, so its mark advances.
+        assert fp is not None
+        assert fp.get("rules_mark")
+        assert fp.get("index_mark") is not None
+    finally:
+        await host.shutdown()
+
+
+async def test_space_update_notice_over_budget_text_still_defers_index_with_whole_paths(tmp_path, monkeypatch):
+    from nekopower.host.space_notice import notice_text_only
+    from utils.tokenize import count_tokens
+
+    rules_text = notice_text_only(space_texts.SPACE_RULES_UPDATED_NOTICE)
+    index_text = notice_text_only(space_texts.SPACE_UPDATES_NOTICE)
+    # The rules text fits on its own, rules and notes together do not.
+    budget = count_tokens(f"{rules_text}\n\n{index_text}") - 1
+    assert budget >= count_tokens(rules_text)
+    monkeypatch.setattr("config.nekopower_settings.SPACE_UPDATES_NOTICE_MAX_TOKENS", budget)
+    host = make_host(tmp_path, None, root=_long_root(tmp_path), decision_llm=FakeDecisionLLM(), task_agent_model=fake_model)
+    try:
+        text, fp = await _notice_for_fresh_session(host)
+
+        assert text.startswith("<space_rules_updated>") and text.endswith("</space_rules_updated>")
+        assert "<space_updates>" not in text
+        assert str(host.paths.space().rules(None)) in text
+        assert fp is not None and fp.get("rules_mark")
+        assert "index_mark" not in fp
+    finally:
+        await host.shutdown()
+
+
+def test_space_update_notice_cuts_only_the_text_never_the_paths():
+    from nekopower.host.space_notice import render_notice
+    from utils.tokenize import count_tokens
+
+    paths = "C:/Users/" + "x" * 600 + "/AGENTS.md"
+    rendered = render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, 10)
+    assert paths in rendered
+    assert count_tokens(rendered.replace(paths, "")) <= 10
+    whole = render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+    assert whole == space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=paths)
+    with pytest.raises(ValueError, match="no {paths} slot"):
+        render_notice("<space_updates>\nno paths here\n</space_updates>", paths, SPACE_UPDATES_NOTICE_MAX_TOKENS)
 
 
 # ---------------------------------------------------------------------------
@@ -865,7 +948,7 @@ async def test_rules_reconciliation_spans_multiple_budget_truncated_batches(tmp_
         # Round 1: budget only shows 1 entry's full text -> rules_mark MUST NOT advance yet!
         await keeper._consolidate(1_700_000_200.0, await space.read_state())
         assert len(seen_batches) == 1
-        state1 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        state1 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert "rules_mark" not in state1
         assert state1.get("rules_pending_mark")
         assert len(state1.get("rules_checked") or []) == 1
@@ -874,7 +957,7 @@ async def test_rules_reconciliation_spans_multiple_budget_truncated_batches(tmp_
         await keeper._consolidate(1_700_000_300.0, await space.read_state())
         assert len(seen_batches) == 2
         assert seen_batches[0] != seen_batches[1]
-        state2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        state2 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert state2.get("rules_mark") == state1["rules_pending_mark"]
         assert "rules_pending_mark" not in state2
         assert set(state2.get("rules_checked") or ()) == {e1.id, e2.id}
@@ -900,8 +983,8 @@ async def test_tidy_now_does_not_mark_complete_on_unreadable_model_reply(tmp_pat
         res = await keeper.tidy_now(DEFAULT_PROJECT)
         assert res["ran"] is True
         assert res["layers"] == []
-        assert res.get("failed_layers") == [DEFAULT_PROJECT]
-        rec = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert res.get("failed_layers") == [STRAY_LAYER_SENTINEL]
+        rec = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert rec.get("parse_failures") == 1
         assert "rules_mark" not in rec
         assert "said" not in rec
@@ -1173,12 +1256,12 @@ async def test_tidy_now_rules_pending_prioritizes_unchecked_and_single_entry_che
     try:
         # Pass 1: e_pop (higher reads) is checked first; rules_mark stays pending with rules_checked=[e_pop.id].
         await keeper.tidy_now(DEFAULT_PROJECT)
-        st1 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st1 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert "rules_mark" not in st1 and st1.get("rules_checked") == [e_pop.id]
 
         # Pass 2: e_other MUST be prioritized ahead of popular e_pop and finish rules_mark!
         await keeper.tidy_now(DEFAULT_PROJECT)
-        st2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st2 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert st2.get("rules_mark") == st1["rules_pending_mark"]
         assert "rules_pending_mark" not in st2
         assert e_other.title in seen_prompts[1]
@@ -1298,14 +1381,14 @@ async def test_space_keeper_parse_exhaustion_and_truncated_json_do_not_commit_ru
         # Exhaust retries on truncated JSON -> rules_mark MUST NOT be committed!
         for i in range(SPACE_CONSOLIDATE_MAX_PARSE_FAILURES):
             await keeper._consolidate(1_700_000_000.0 + i * 10, await space.read_state())
-        rec = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        rec = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert "rules_mark" not in rec
         assert rec.get("rules_failed_mark")
 
         # Manual tidy_now with valid {"operations": []} succeeds and commits rules_mark!
         res = await keeper.tidy_now(DEFAULT_PROJECT)
-        assert res["ran"] is True and DEFAULT_PROJECT in res["layers"]
-        rec2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert res["ran"] is True and STRAY_LAYER_SENTINEL in res["layers"]
+        rec2 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert rec2.get("rules_mark") and "rules_failed_mark" not in rec2
     finally:
         await ledger.close()
@@ -1694,7 +1777,7 @@ async def test_round3_rules_reconcile_shows_long_bodies_whole_and_guards_oversiz
     try:
         await keeper._consolidate(1_700_000_000.0, await space.read_state())
         assert prompts_seen and "TAIL_CONFLICT_MARKER_8000" in prompts_seen[-1]
-        rec = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        rec = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert rec.get("rules_mark")
 
         # Now add an oversized >3000-token entry on disk and update rules -> must NOT commit rules_mark!
@@ -1708,7 +1791,7 @@ async def test_round3_rules_reconcile_shows_long_bodies_whole_and_guards_oversiz
         prompts_seen.clear()
         await keeper._consolidate(1_700_000_020.0, await space.read_state())
         await keeper._consolidate(1_700_000_040.0, await space.read_state())
-        rec2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        rec2 = (await space.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         look2 = await space.read_layer(DEFAULT_PROJECT)
         assert rec2.get("rules_mark") != look2.rules_mark
         assert rec2.get("rules_truncated_mark") == look2.rules_mark
@@ -2477,7 +2560,7 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
     try:
         # Round 1 succeeds -> rules_mark=R, rules_checked=[ek.id].
         await keeper_k._consolidate(1000.0, await space_k.read_state())
-        st1 = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st1 = (await space_k.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert st1.get("rules_mark") and st1.get("rules_checked") == [ek.id]
         # Edit entry body -> A2; subsequent rounds fail JSON parsing until retries exhaust.
         ek_path = SpacePaths(root_k).memory_dir(DEFAULT_PROJECT) / f"{ek.id}.md"
@@ -2485,7 +2568,7 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
         ok_mode[0] = False
         await keeper_k._consolidate(2000.0, await space_k.read_state())
         await keeper_k._consolidate(3000.0, await space_k.read_state())
-        st_fail = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st_fail = (await space_k.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert st_fail.get("rules_pending_mark") == st1["rules_mark"]
         assert st_fail.get("rules_checked") == []
         assert st_fail.get("rules_mark") != st1["rules_mark"]
@@ -2758,14 +2841,14 @@ async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and
         await space_k.write_rules("Rule R", project=DEFAULT_PROJECT)
         e1, _ = await space_k.file_entry(DEFAULT_PROJECT, title="KeepOne", content="Body one.")
         await keeper_k._consolidate(1000.0, await space_k.read_state())
-        st_r = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st_r = (await space_k.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         r_mark = st_r["rules_mark"]
         # Add entry A, simulate partial check under S (rules_mark=R, rules_pending_mark=S, rules_checked=[eA]).
         ea, _ = await space_k.file_entry(DEFAULT_PROJECT, title="AddedDuringS", content="Added body A.")
-        layer_now = await space_k.read_layer(DEFAULT_PROJECT)
+        layer_now = await space_k.read_layer(STRAY_LAYER_SENTINEL)
         await space_k.write_state(
             consolidated={
-                DEFAULT_PROJECT: {
+                STRAY_LAYER_SENTINEL: {
                     "at": 1500.0,
                     "parse_failures": 1,
                     "parse_failures_rules_mark": r_mark,
@@ -2784,12 +2867,12 @@ async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and
         # parse_failures tied to rules_mark: 1 prior failure under R must NOT exhaust new rules S on S's 1st failure.
         await space_k.write_rules("Rule S fresh", project=DEFAULT_PROJECT)
         st_before_s = await space_k.read_state()
-        st_before_s["consolidated"][DEFAULT_PROJECT]["parse_failures"] = 1
-        st_before_s["consolidated"][DEFAULT_PROJECT]["parse_failures_rules_mark"] = r_mark
+        st_before_s["consolidated"][STRAY_LAYER_SENTINEL]["parse_failures"] = 1
+        st_before_s["consolidated"][STRAY_LAYER_SENTINEL]["parse_failures_rules_mark"] = r_mark
         await space_k.write_state(consolidated=st_before_s["consolidated"])
         fail_parse[0] = True
         await keeper_k._consolidate(3000.0, await space_k.read_state())
-        st_after_s1 = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        st_after_s1 = (await space_k.read_state()).get("consolidated", {}).get(STRAY_LAYER_SENTINEL, {})
         assert st_after_s1.get("parse_failures") == 1
         assert "rules_failed_mark" not in st_after_s1
     finally:
@@ -3159,7 +3242,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         keeper_k = SpaceKeeper(ledger=ledger_k, space=space_k, llm=RejectedHandleLLM())
         await keeper_k.tidy_now(DEFAULT_PROJECT)
         st = await space_k.read_state()
-        rec = (st.get("consolidated") or {}).get("_daily") or {}
+        rec = (st.get("consolidated") or {}).get(STRAY_LAYER_SENTINEL) or {}
         assert rec.get("rules_mark") is None
         assert rec.get("parse_failures") == 1
 
@@ -3185,7 +3268,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
                 # Parse actual handle -> entry id mapping from the prompt so assertions verify
                 # exact sequential execution of n1..nN and skipping of n{N+1}.
                 prompt_text = "\n".join(str(m.get("content") or "") for m in messages)
-                for match in re.finditer(r"(?:^- |\n- )(n\d+):\s+([^\n(—]+)", prompt_text):
+                for match in re.finditer(r"(?:^- |\n- )(n\d+):\s+(?:\[topic:[^\]]+\]\s+)?([^\n(—]+)", prompt_text):
                     title_key = match.group(2).strip()
                     if title_key in title_to_id:
                         handle_to_id[match.group(1)] = title_to_id[title_key]
@@ -3221,7 +3304,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         assert overflow_id not in expected_ids
         ov_untouched_after = await space_ov.read_entry(overflow_id, DEFAULT_PROJECT)
         assert ov_untouched_after is not None and "yesterday" in ov_untouched_after.content
-        rec_ov = ((await space_ov.read_state()).get("consolidated") or {}).get("_daily") or {}
+        rec_ov = ((await space_ov.read_state()).get("consolidated") or {}).get(STRAY_LAYER_SENTINEL) or {}
         assert rec_ov.get("rules_mark") is None
         assert rec_ov.get("parse_failures") == 1
 
@@ -3247,7 +3330,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         finally:
             space_rj.tidy_entries = orig_tidy_entries  # type: ignore[method-assign]
         assert refused_called[0] is True
-        rec_rj = ((await space_rj.read_state()).get("consolidated") or {}).get("_daily") or {}
+        rec_rj = ((await space_rj.read_state()).get("consolidated") or {}).get(STRAY_LAYER_SENTINEL) or {}
         assert rec_rj.get("rules_mark") is None
         assert e_rj.id not in (rec_rj.get("rules_checked") or [])
     finally:
@@ -3591,7 +3674,7 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
         keeper_fail = SpaceKeeper(space=space_k, ledger=ledger_k, llm=_RefusedOpLLM())
         keeper_fail._layer_or_none = bad_layer  # type: ignore[method-assign]
         tidy_res = await keeper_fail.tidy_now(DEFAULT_PROJECT)
-        assert DEFAULT_PROJECT in (tidy_res.get("failed_layers") or [])
+        assert STRAY_LAYER_SENTINEL in (tidy_res.get("failed_layers") or [])
     finally:
         await ledger_k.close()
 
@@ -3843,7 +3926,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         r1_mark = layer_r1.rules_mark
         await space_k.write_state(
             consolidated={
-                DEFAULT_PROJECT: {
+                STRAY_LAYER_SENTINEL: {
                     "at": 1.0,
                     "rules_mark": r1_mark,
                     "said": {e_k.id: layer_r1.said[e_k.id]},
@@ -3853,7 +3936,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         # User changes rules to S and edits entry A1 -> A2; model keeps emitting an unapplied op until retries exhaust.
         await space_k.write_rules("Rule S.", DEFAULT_PROJECT)
         await space_k.edit_entry(e_k.id, DEFAULT_PROJECT, content="Body A2.")
-        layer_s = await space_k.read_layer(DEFAULT_PROJECT)
+        layer_s = await space_k.read_layer(STRAY_LAYER_SENTINEL)
         assert layer_s.rules_mark and layer_s.rules_mark != r1_mark
 
         class _AlwaysUnappliedLLM:
@@ -3863,7 +3946,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         keeper_k = SpaceKeeper(space=space_k, ledger=ledger_k, llm=_AlwaysUnappliedLLM())
         for step in range(SPACE_CONSOLIDATE_MAX_PARSE_FAILURES):
             await keeper_k._consolidate(100.0 + step, await space_k.read_state())
-        rec_after = ((await space_k.read_state()).get("consolidated") or {}).get(DEFAULT_PROJECT) or {}
+        rec_after = ((await space_k.read_state()).get("consolidated") or {}).get(STRAY_LAYER_SENTINEL) or {}
         assert rec_after.get("rules_mark") == r1_mark
         assert rec_after.get("rules_checked") == []
         assert rec_after.get("rules_failed_mark") == layer_s.rules_mark

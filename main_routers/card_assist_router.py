@@ -43,7 +43,6 @@ from fastapi.responses import JSONResponse
 from config import CHARACTER_RESERVED_FIELDS
 from config.prompts.prompts_card_assist import (
     get_card_assist_chat_advice_only_directive,
-    get_card_assist_chat_empty_reply_fallback,
     get_card_assist_chat_system_prompt,
     get_card_assist_clarify_prompt,
     get_card_assist_generate_prompt,
@@ -2060,16 +2059,19 @@ async def chat(request: Request):
         )
 
     warning: str | None = None
-    try:
-        parsed = _loads_json_lenient(content)
-    except json.JSONDecodeError as exc:
-        # The LLM sometimes forgets JSON mode and returns bare text. Do not fail the entire
-        # request: return it unchanged as reply; if the user requested field edits,
-        # provider-agnostic action recovery below attempts to supply actions.
-        logger.warning("card-assist/chat: bad JSON from LLM: %s; raw[:200]=%s",
-                       exc, (content or "")[:200])
+    if not (content or "").strip():
         parsed = None
-        warning = "llm_bad_json"
+    else:
+        try:
+            parsed = _loads_json_lenient(content)
+        except json.JSONDecodeError as exc:
+            # The LLM sometimes forgets JSON mode and returns bare text. Do not fail the entire
+            # request: return it unchanged as reply; if the user requested field edits,
+            # provider-agnostic action recovery below attempts to supply actions.
+            logger.warning("card-assist/chat: bad JSON from LLM: %s; raw[:200]=%s",
+                           exc, (content or "")[:200])
+            parsed = None
+            warning = "llm_bad_json"
 
     reply = ""
     actions: list[dict] = []
@@ -2124,9 +2126,11 @@ async def chat(request: Request):
             target_keys=target_keys,
         )
 
-    if not reply and not actions:
-        # The LLM returned neither reply nor actions: send frontend fallback text to avoid freezing the chat box.
-        reply = get_card_assist_chat_empty_reply_fallback(lang)
+    if not reply.strip() and not actions:
+        # The LLM returned neither reply nor actions: emit a structured warning so the frontend renders
+        # localized placeholder copy without injecting a fake assistant turn into chat history.
+        reply = ""
+        warning = warning or "llm_empty_reply"
 
     response_payload = {
         "success": True,

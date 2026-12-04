@@ -25,7 +25,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
-from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_TEXTS
+from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_FALLBACK_EN
 from nekopower.builtin.browser import fallback as browser_fallback
 from nekopower.builtin.devices import BrowserDeviceProvider
 from nekopower.builtin.provider import BuiltinToolProvider
@@ -195,15 +195,18 @@ async def test_on_demand_cron_tool_list_create_update_delete_and_confirm(
 
 
 # ---------------------------------------------------------------------------
-# 2. Plan approval 8-language localization + fail-closed matching
+# 2. Plan approval structured keys (locale-invariant UI card) + fail-closed matching
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("lang_code", ["zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
-async def test_plan_approval_localized_all_eight_languages_and_fail_closed(
+async def test_plan_approval_structured_keys_all_eight_languages_and_fail_closed(
     monkeypatch: Any, tmp_path: Path, lang_code: str
 ) -> None:
-    from config.prompts._locale import normalize_prompt_locale
+    from config.prompts import prompts_nekopower_brain
+    from nekopower.host.reports import render_question
+
+    assert not hasattr(prompts_nekopower_brain, "PLAN_APPROVAL_TEXTS")
 
     server = None
     host = make_host(tmp_path / f"plan_{lang_code}", server, decision_llm=FakeDecisionLLM())
@@ -218,13 +221,15 @@ async def test_plan_approval_localized_all_eight_languages_and_fail_closed(
             lang=lang_code,
         )
         captured: list[dict[str, Any]] = []
-        norm = normalize_prompt_locale(lang_code)
-        expected_texts = PLAN_APPROVAL_TEXTS[norm]
         replies = iter(
             [
-                {"text": "", "choice": None, "selected": {"0": [expected_texts["approve_keep_label"]]}},
-                {"text": "", "choice": None, "selected": {"0": [expected_texts["approve_clear_label"]]}},
-                {"text": "", "choice": None, "selected": {"0": [expected_texts["revise_label"]]}},
+                {"text": "", "choice": "approve_keep", "selected": None},
+                {"text": "", "choice": "approve_clear", "selected": None},
+                {"text": "", "choice": "revise", "selected": None},
+                {"text": "", "choice": None, "selected": {"0": ["approve_keep"]}},
+                {"text": "", "choice": None, "selected": {"0": ["approve_clear"]}},
+                {"text": "", "choice": None, "selected": {"0": ["revise"]}},
+                {"text": "", "choice": None, "selected": {"0": [PLAN_APPROVAL_FALLBACK_EN["approve_keep_label"]]}},
                 {"text": "no, don't approve", "choice": None, "selected": None},
             ]
         )
@@ -240,30 +245,155 @@ async def test_plan_approval_localized_all_eight_languages_and_fail_closed(
             "summary": "Short summary",
         }
 
-        r1 = await host.task_agents._cb_plan_approval(comm.id, payload)
-        r2 = await host.task_agents._cb_plan_approval(comm.id, payload)
-        r3 = await host.task_agents._cb_plan_approval(comm.id, payload)
-        r4 = await host.task_agents._cb_plan_approval(comm.id, payload)
-
-        assert r1["decision"] == "approve"
-        assert r2["decision"] == "approve_clear"
-        assert r3["decision"] == "revise"
-        assert r4["decision"] == "revise"
+        decisions = [
+            (await host.task_agents._cb_plan_approval(comm.id, payload))["decision"]
+            for _ in range(8)
+        ]
+        assert decisions == [
+            "approve",
+            "approve_clear",
+            "revise",
+            "approve",
+            "approve_clear",
+            "revise",
+            "approve",
+            "revise",
+        ]
 
         q = captured[0]
         assert q["plan_approval"] is True
-        assert q["plan_text"] == payload["plan_text"]
+        assert q["plan_title"] == "Plan test"
+        assert q["plan_steps"] is None
+        assert q["plan_text"] == payload["plan_text"].strip()
         assert q["plan_path"] == payload["plan_path"]
-        assert q["questions"][0]["header"] == expected_texts["header"]
-        assert "Short summary" in q["questions"][0]["question"]
-        assert payload["plan_text"].strip() in q["questions"][0]["question"]
-        assert [o["label"] for o in q["questions"][0]["options"]] == [
-            expected_texts["approve_keep_label"],
-            expected_texts["approve_clear_label"],
-            expected_texts["revise_label"],
+        assert q["header"] == PLAN_APPROVAL_FALLBACK_EN["header"]
+        assert q["header_key"] == "agent.ask.planApproval.header"
+        assert q["question_key"] == "agent.ask.planApproval.titleOnly"
+        assert q["question_params"] == {"title": "Plan test"}
+        assert q["question"] == PLAN_APPROVAL_FALLBACK_EN["title_only"].format(title="Plan test")
+        q0 = q["questions"][0]
+        assert q0["header"] == PLAN_APPROVAL_FALLBACK_EN["header"]
+        assert q0["header_key"] == "agent.ask.planApproval.header"
+        assert q0["question_key"] == "agent.ask.planApproval.titleOnly"
+        assert q0["question_params"] == {"title": "Plan test"}
+        # Host-owned approval prompt uses title (+ step count when present) and omits
+        # agent-supplied summary / raw plan_text, which stay on q["plan_text"] and archive.
+        assert q0["question"] == PLAN_APPROVAL_FALLBACK_EN["title_only"].format(title="Plan test")
+        assert "Short summary" not in q0["question"]
+        assert "Step detail" not in q0["question"]
+        assert [o["value"] for o in q0["options"]] == ["approve_keep", "approve_clear", "revise"]
+        assert [o["label"] for o in q0["options"]] == [
+            PLAN_APPROVAL_FALLBACK_EN["approve_keep_label"],
+            PLAN_APPROVAL_FALLBACK_EN["approve_clear_label"],
+            PLAN_APPROVAL_FALLBACK_EN["revise_label"],
         ]
+        assert [o["label_key"] for o in q0["options"]] == [
+            "agent.ask.planApproval.approveKeepLabel",
+            "agent.ask.planApproval.approveClearLabel",
+            "agent.ask.planApproval.reviseLabel",
+        ]
+        assert [o["description_key"] for o in q0["options"]] == [
+            "agent.ask.planApproval.approveKeepDesc",
+            "agent.ask.planApproval.approveClearDesc",
+            "agent.ask.planApproval.reviseDesc",
+        ]
+        # LLM-side relay sentence stays localized in commission.lang without reading raw plan_text,
+        # and explicitly tells the dialogue model the stable choice IDs for verbal replies.
+        relayed = render_question("Plan test", q, lang_code)
+        assert "Plan test" in relayed
+        assert "approve_keep" in relayed
+        assert "approve_clear" in relayed
+        assert "revise" in relayed
+        assert "Step detail" not in relayed
+        assert "Short summary" not in relayed
     finally:
         await host.shutdown()
+
+
+async def test_plan_approval_verbal_approval_across_non_zh_en_locales_and_fail_closed(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """Verbal plan approval replies in ja/ko/ru/es/pt lift the write lock while negated replies stay fail-closed."""
+    host = make_host(tmp_path / "plan_verbal_i18n", None, decision_llm=FakeDecisionLLM())
+    try:
+        comm, _created = await host.ledger.create(
+            lanlan_name="Lan",
+            source="dispatch",
+            route="task_agent",
+            title="Plan verbal i18n",
+            dispatch_text="make a plan",
+            user_text="make a plan",
+            lang="ja",
+        )
+        cases = [
+            ("承認", "approve"),
+            ("承認して", "approve"),
+            ("コンテキスト維持で承認", "approve"),
+            ("コンテキスト消去で承認", "approve_clear"),
+            ("承認しないで", "revise"),
+            ("승인", "approve"),
+            ("컨텍스트 비우기 승인", "approve_clear"),
+            ("одобрить", "approve"),
+            ("одобрить с очисткой контекста", "approve_clear"),
+            ("aprobar", "approve"),
+            ("aprobar limpiando el contexto", "approve_clear"),
+            ("aprovar", "approve"),
+            ("aprovar limpando o contexto", "approve_clear"),
+        ]
+        replies = iter([{"text": reply_text, "choice": None, "selected": None} for reply_text, _ in cases])
+
+        async def fake_ask(_cid: str, _question: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            return next(replies)
+
+        monkeypatch.setattr(host.task_agents, "_ask", fake_ask)
+        payload = {"plan_path": str(tmp_path / "plan.md"), "plan_text": "# Plan\n1. Step"}
+        for reply_text, expected in cases:
+            verdict = await host.task_agents._cb_plan_approval(comm.id, payload)
+            assert verdict["decision"] == expected, f"reply={reply_text!r} expected={expected} got={verdict}"
+    finally:
+        await host.shutdown()
+
+
+def test_hud_note_ui_notice_strips_prefix_text_and_marks_has_prefix() -> None:
+    """HUD task updates omit long report prefix_text while flagging has_prefix so outcome_brief stays concise."""
+    from types import SimpleNamespace
+
+    from app.agent_server.nekopower_mount import HudTasks
+
+    hud_state = HudTasks()
+    comm = SimpleNamespace(
+        id="c-tree-1",
+        status="done",
+        title="Refactor auth",
+        dispatch_text="refactor auth",
+        lanlan_name="Lan",
+        route="task_agent",
+        created_at=1700000000.0,
+        updated_at=1700000060.0,
+        started_at=1700000001.0,
+        ended_at=1700000060.0,
+        result_summary="Fixed auth token refresh",
+        status_reason="",
+        parent_id=None,
+        session_id="s-1",
+        project="proj",
+    )
+    hud_state.update(comm)
+    updated = hud_state.note_ui_notice(
+        "c-tree-1",
+        {
+            "prefix_text": "# Detailed Markdown Report\n\nMany paragraphs of worktree output...",
+            "joiner": "\n\n",
+            "parts": [{"key": "agent.hudNotice.treeLanded.files", "params": {"count": 2}, "fallback": "Landed 2 files."}],
+        },
+        outcome_brief="Fixed auth token refresh",
+    )
+    assert updated is not None
+    assert updated["outcome_brief"] == "Fixed auth token refresh"
+    assert updated["ui_notice"]["has_prefix"] is True
+    assert "prefix_text" not in updated["ui_notice"]
+    assert "joiner" not in updated["ui_notice"]
+    assert updated["ui_notice"]["parts"][0]["key"] == "agent.hudNotice.treeLanded.files"
 
 
 # ---------------------------------------------------------------------------

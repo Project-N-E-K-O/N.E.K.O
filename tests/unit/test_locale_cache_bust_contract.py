@@ -66,13 +66,35 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-03-i18n-boundary-cleanup",
+        "2026-12-03-theme-packages-self-settings-merge",
+        "2026-12-03-theme-package-quad-surface-merge",
+        "2026-12-03-self-settings-ui-main-merge",
+        "2026-12-03-messenger-quad-surface-merge",
+        "2026-12-03-self-settings-ui",
+        "2026-12-02-messenger-cat-role",
+        "2026-12-03-theme-package-preview",
+        "2026-12-02-quad-surface-hud-ball-chat",
+        "2026-12-03-theme-package-settings",
+        "2026-12-02-theme-package-effects",
+        "2026-12-02-theme-package-compatibility",
+        "2026-12-02-private-appearance-shared-experience-merge",
+        "2026-12-02-theme-packages",
+        "2026-12-02-private-appearance-chat-preview-merge",
+        "2026-12-02-shared-experience-copy-main-merge",
         "2026-12-02-shared-experience-copy",
         "2026-12-02-chat-message-preview-privacy-merge",
+        "2026-12-01-private-appearance-screenshot-merge",
+        "2026-12-01-appearance-sdk",
         "2026-12-01-chat-message-preview-quota-merge",
         "2026-12-01-screenshot-save-privacy-settings",
         "2026-12-01-screenshot-local-save",
         "2026-12-01-asr-slot-main-merge",
         "2026-12-01-chat-message-preview-main-merge",
+        "2026-12-01-theme-studio-device-motion",
+        "2026-12-01-theme-studio-panel-layout",
+        "2026-12-01-theme-studio-panel-v2",
+        "2026-12-01-theme-studio-picker",
         "2026-12-01-merge-free-agent-quota-pngtuber",
         "2026-12-01-merge-free-agent-quota-i18n",
         "2026-12-01-pngtuber-frontend-ui-copy-merge",
@@ -748,7 +770,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "574642826c93a32664aaacb75c2b0b25109c0d9def4aa9e39b4e9c314811b960"
+LOCALE_KEY_SIGNATURE = "5cb515f380226cfacc6f0e586051ed7a89023b018263fe554571de3285bfe00d"
 
 
 _BUMP_INSTRUCTIONS = (

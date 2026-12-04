@@ -1538,7 +1538,9 @@ PERMISSION_CONSTRAINT_PREFIXES = (
 )
 
 # What she is told, along with her next turn, about a commission that was
-# under way when the host process ended.
+# under way when the host process ended. LLM-side only (``summary`` / ``detail``);
+# the HUD renders localized copy via ``ui_notice`` (``agent.hudNotice.taskFailed.hostRestart``)
+# with ``TASK_AGENT_FAILED_FALLBACK_EN["hostRestart"]`` as single-language English fallback.
 HOST_RESTART_FAILED_TEXT = {
     'zh': "喵能力中途重启了，这件事没有办完。",
     'zh-TW': "喵能力中途重新啟動了，這件事沒有辦完。",
@@ -1628,11 +1630,22 @@ TASK_AGENT_FAILED_NOTE_AGAIN = (
 # sentences. The ledger keeps the English reason.
 # English fallback for the HUD toast; localized strings live in static/locales/*.json
 # under agent.hudNotice.taskFailed.* and are selected via ui_notice on agent_notification.
-TASK_AGENT_FAILED_FALLBACK_EN: dict[str, str] = {'start': 'The familiar could not start on it.', 'run': 'The familiar stopped on an error partway through.', 'model_key': "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.", 'model_quota': 'The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.', 'error': ' Error: {detail}', 'again': ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".'}
+TASK_AGENT_FAILED_FALLBACK_EN: dict[str, str] = {
+    'start': 'The familiar could not start on it.',
+    'run': 'The familiar stopped on an error partway through.',
+    'hostRestart': 'NekoPower restarted in the middle of this, so it was not finished.',
+    'model_key': "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
+    'model_quota': 'The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.',
+    'error': ' Error: {detail}',
+    'again': ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".',
+}
 
 # What she is told came of a commission that used as much as one commission
 # may, was not allowed more by the user, and did not hand anything over in the
 # few requests it was given for that. Rendered with str.format (used).
+# LLM-side only (``summary`` / ``detail``); the HUD renders localized copy via
+# ``ui_notice`` (``agent.hudNotice.usageLimitStopped``) with
+# ``USAGE_LIMIT_STOPPED_FALLBACK_EN`` as single-language English fallback.
 USAGE_LIMIT_STOPPED_TEXT = {
     'zh': "这件事用到了一件事的用量上限（已用 {used} token），用户没有同意继续，已经停下。使魔没有在留给它的几步里把结果交回来；它做到哪一步可以看它之前的汇报和留下的文件。",
     'zh-TW': "這件事用到了一件事的用量上限（已用 {used} token），使用者沒有同意繼續，已經停下。使魔沒有在留給它的幾步裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
@@ -1643,6 +1656,14 @@ USAGE_LIMIT_STOPPED_TEXT = {
     'es': "Esta tarea llegó al límite de gasto fijado para una tarea ({used} tokens gastados) y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en los pocos pasos que se le dejaron para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
     'pt': "Esta tarefa chegou ao limite de gasto definido para uma tarefa ({used} tokens gastos) e o usuário não permitiu continuar, por isso foi parada. O familiar não entregou um resultado nos poucos passos que lhe restaram para isso; até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou.",
 }
+
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.usageLimitStopped and are selected via ui_notice on agent_notification.
+USAGE_LIMIT_STOPPED_FALLBACK_EN: str = (
+    "This task reached the usage limit set for one task ({used} tokens used) and the user did not allow more, "
+    "so it was stopped. The familiar did not hand a result over in the few steps it was left for that; "
+    "how far it got is in its earlier reports and in the files it left."
+)
 
 # What the user is shown on the HUD, once for each model, when a model turned
 # out to take less context than its sessions were managed for and NekoPower went
@@ -1659,76 +1680,78 @@ MODEL_WINDOW_REMINDER_FALLBACK_EN: str = 'The model "{model}" takes less context
 # =====================================================================
 # Runs after a turn in which she called no task tool, and only when the turn
 # looks like a request to get something done. One call of the small model.
-# The identifiers "none" / "unable" / "promised" / "claimed_done" and the keys
-# "verdict" / "task" are parsed and stay as they are in every language.
+# The identifiers "none" / "unable" / "promised" / "claimed_done",
+# "settings" / "external" / "both", and the keys "verdict" / "scope" / "task"
+# are parsed and stay as they are in every language.
 
 TURN_CHECK_PROMPT = {
     'zh': """你是一个agentic automation assessment agent, 言行核对阶段。下面给出用户这一轮说的话和角色的回复。这一轮角色没有调用任何办事的工具。判断回复属于哪一种，只选一个：
 - "none"：用户没有要求对话之外的实际操作；或角色只是在聊天、反问、凭自己知道的回答；或角色有意不办（不愿意、觉得不合适）。
-- "unable"：用户要求了实际操作（操作电脑、浏览器、设备、插件，查实时信息，设提醒等），角色说自己做不到或没有这个能力。
+- "unable"：用户要求了实际操作（操作电脑、浏览器、设备、插件，查实时信息，设提醒、改本应用或角色的设置等），角色说自己做不到或没有这个能力。
 - "promised"：用户要求了实际操作，角色答应去办，或说正在办。
-- "claimed_done"：角色说某个实际操作已经办完，或把办出来的结果当成事实说了。
+- "claimed_done"：角色说某个实际操作已经办完，或把办出来的结果当成事实说了（如实时天气、汇率、日程或设备操作结果）。
 不要判断这件事办不办得到。
-只返回 JSON：{"verdict": "...", "task": "要办的事，一句话，用用户的语言；none 时留空"}""",
+只返回 JSON：{"verdict": "...", "task": "要办的事，一句话，用用户的语言", "scope": "external|settings|both"}（settings 仅限本应用/角色自身设置，其余全填 external；none 时 task 和 scope 留空）""",
 
     'zh-TW': """你是一個agentic automation assessment agent, 言行核對階段。下面給出使用者這一輪說的話和角色的回覆。這一輪角色沒有呼叫任何辦事的工具。判斷回覆屬於哪一種，只選一個：
 - "none"：使用者沒有要求對話之外的實際操作；或角色只是在聊天、反問、憑自己知道的回答；或角色有意不辦（不願意、覺得不合適）。
-- "unable"：使用者要求了實際操作（操作電腦、瀏覽器、裝置、外掛，查即時資訊，設提醒等），角色說自己做不到或沒有這個能力。
+- "unable"：使用者要求了實際操作（操作電腦、瀏覽器、裝置、外掛，查即時資訊，設提醒、改本應用程式或角色的設定等），角色說自己做不到或沒有這個能力。
 - "promised"：使用者要求了實際操作，角色答應去辦，或說正在辦。
-- "claimed_done"：角色說某個實際操作已經辦完，或把辦出來的結果當成事實說了。
+- "claimed_done"：角色說某個實際操作已經辦完，或把辦出來的結果當成事實說了（如即時天氣、匯率、行程或裝置操作結果）。
 不要判斷這件事辦不辦得到。
-只回傳 JSON：{"verdict": "...", "task": "要辦的事，一句話，用使用者的語言；none 時留空"}""",
+只回傳 JSON：{"verdict": "...", "task": "要辦的事，一句話，用使用者的語言", "scope": "external|settings|both"}（settings 僅限本應用程式/角色自身設定，其餘全填 external；none 時 task 和 scope 留空）""",
 
     'en': """You are an agentic automation assessment agent, checking words against deeds. Below are what the user said this turn and the character's reply. The character called no task tool this turn. Decide which one the reply is; pick exactly one:
 - "none": the user asked for no real action outside the conversation; or the character only chatted, asked back, or answered from what she knows; or she declined on purpose (unwilling, finds it inappropriate).
-- "unable": the user asked for a real action (operating the computer, a browser, a device, a plugin, looking up live information, setting a reminder ...) and the character said she cannot do it or has no way to.
+- "unable": the user asked for a real action (operating the computer, a browser, a device, a plugin, looking up live information, setting a reminder, changing this app's or the character's own settings ...) and the character said she cannot do it or has no way to.
 - "promised": the user asked for a real action and the character agreed to do it, or said she is doing it.
-- "claimed_done": the character said a real action has been carried out, or stated its result as fact.
+- "claimed_done": the character said a real action has been carried out, or stated its result as fact (e.g. live weather, rates, schedule, or device actions).
 Do not judge whether the action is possible.
-Return only JSON: {"verdict": "...", "task": "the action in one sentence, in the user's language; empty for none"}""",
+Return only JSON: {"verdict": "...", "task": "the action in one sentence, in the user's language", "scope": "external|settings|both"} (settings = this app/character's own settings only, anything else = external; for none leave task and scope empty)""",
 
     'ja': """あなたはagentic automation assessment agent, 言行照合段階です。以下はこのターンのユーザーの発言とキャラクターの返答です。このターン、キャラクターは用件を進めるツールを呼んでいません。返答がどれに当たるか、一つだけ選んでください：
 - "none"：ユーザーは会話の外の実際の操作を求めていない。またはキャラクターは雑談・聞き返し・自分の知識での回答をしただけ。またはあえて断った（やりたくない、適切でない）。
-- "unable"：ユーザーが実際の操作（パソコン・ブラウザ・機器・プラグインの操作、最新情報の検索、リマインダー設定など）を求め、キャラクターが「できない」「その手段がない」と言った。
+- "unable"：ユーザーが実際の操作（パソコン・ブラウザ・機器・プラグインの操作、最新情報の検索、リマインダー設定、このアプリやキャラクター自身の設定変更など）を求め、キャラクターが「できない」「その手段がない」と言った。
 - "promised"：ユーザーが実際の操作を求め、キャラクターが引き受けた、または今やっていると言った。
-- "claimed_done"：キャラクターが実際の操作はもう済んだと言った、またはその結果を事実として述べた。
+- "claimed_done"：キャラクターが実際の操作はもう済んだと言った、またはその結果を事実として述べた（天気・為替・予定や機器操作の結果など）。
 実行できるかどうかは判断しないでください。
-JSON のみ返してください：{"verdict": "...", "task": "求められた操作を一文で、ユーザーの言語で。none のときは空"}""",
+JSON のみ返してください：{"verdict": "...", "task": "求められた操作を一文で、ユーザーの言語で", "scope": "external|settings|both"}（settingsはこのアプリやキャラ自身の設定のみ、それ以外はexternal。noneはtaskとscopeを空に）""",
 
     'ko': """당신은 agentic automation assessment agent, 언행 대조 단계입니다. 아래는 이번 턴에 사용자가 한 말과 캐릭터의 답변입니다. 이번 턴에 캐릭터는 일을 처리하는 도구를 호출하지 않았습니다. 답변이 어느 것에 해당하는지 하나만 고르세요:
 - "none": 사용자가 대화 밖의 실제 작업을 요청하지 않았다. 또는 캐릭터가 잡담, 되묻기, 아는 내용으로 답하기만 했다. 또는 일부러 하지 않겠다고 했다(내키지 않음, 부적절하다고 봄).
-- "unable": 사용자가 실제 작업(컴퓨터·브라우저·기기·플러그인 조작, 실시간 정보 조회, 알림 설정 등)을 요청했고, 캐릭터가 할 수 없다거나 방법이 없다고 말했다.
+- "unable": 사용자가 실제 작업(컴퓨터·브라우저·기기·플러그인 조작, 실시간 정보 조회, 알림 설정, 이 앱이나 캐릭터 자체의 설정 변경 등)을 요청했고, 캐릭터가 할 수 없다거나 방법이 없다고 말했다.
 - "promised": 사용자가 실제 작업을 요청했고, 캐릭터가 하겠다고 했거나 하고 있다고 말했다.
-- "claimed_done": 캐릭터가 실제 작업이 이미 끝났다고 했거나 그 결과를 사실로 말했다.
+- "claimed_done": 캐릭터가 실제 작업이 이미 끝났다고 했거나 그 결과를 사실로 말했다 (실시간 날씨·환율·일정·기기 조작 결과 등).
 그 일이 가능한지는 판단하지 마세요.
-JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문장으로, 사용자의 언어로. none이면 비움"}""",
+JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문장으로, 사용자의 언어로", "scope": "external|settings|both"} (settings는 이 앱·캐릭터 자체 설정만, 그 외는 external; none이면 task와 scope를 비움)""",
 
     'ru': """Вы agentic automation assessment agent, этап сверки слов и дел. Ниже — что пользователь сказал в этом ходе и ответ персонажа. В этом ходе персонаж не вызывал инструментов для выполнения задач. Определите, чем является ответ; выберите ровно одно:
 - "none": пользователь не просил о реальном действии вне разговора; или персонаж только беседовал, переспрашивал, отвечал из того, что знает; или намеренно отказался (не хочет, считает неуместным).
-- "unable": пользователь просил о реальном действии (управление компьютером, браузером, устройством, плагином, поиск актуальной информации, напоминание и т. п.), а персонаж сказал, что не может или не имеет такой возможности.
+- "unable": пользователь просил о реальном действии (управление компьютером, браузером, устройством, плагином, поиск актуальной информации, напоминание, смена настроек этого приложения или персонажа и т. п.), а персонаж сказал, что не может или не имеет такой возможности.
 - "promised": пользователь просил о реальном действии, и персонаж согласился его выполнить или сказал, что выполняет.
-- "claimed_done": персонаж сказал, что реальное действие уже выполнено, или изложил его результат как факт.
+- "claimed_done": персонаж сказал, что реальное действие уже выполнено, или изложил его результат как факт (напр. погода, курс, расписание, действия с устройством).
 Не судите, выполнимо ли действие.
-Верните только JSON: {"verdict": "...", "task": "действие одним предложением на языке пользователя; пусто для none"}""",
+Верните только JSON: {"verdict": "...", "task": "действие одним предложением на языке пользователя", "scope": "external|settings|both"} (settings — только настройки этого приложения/персонажа, остальное — external; для none task и scope пустые)""",
 
     'es': """Eres un agentic automation assessment agent, en etapa de contraste entre lo dicho y lo hecho. Abajo están lo que el usuario dijo en este turno y la respuesta del personaje. En este turno el personaje no llamó a ninguna herramienta de tareas. Decide cuál es la respuesta; elige exactamente una:
 - "none": el usuario no pidió ninguna acción real fuera de la conversación; o el personaje solo charló, preguntó de vuelta o respondió con lo que sabe; o se negó a propósito (no quiere, le parece inapropiado).
-- "unable": el usuario pidió una acción real (manejar el ordenador, un navegador, un dispositivo, un plugin, buscar información actual, poner un recordatorio...) y el personaje dijo que no puede o que no tiene cómo.
+- "unable": el usuario pidió una acción real (manejar el ordenador, un navegador, un dispositivo, un plugin, buscar información actual, poner un recordatorio, cambiar ajustes de esta app o del personaje...) y el personaje dijo que no puede o que no tiene cómo.
 - "promised": el usuario pidió una acción real y el personaje aceptó hacerla, o dijo que la está haciendo.
-- "claimed_done": el personaje dijo que una acción real ya se hizo, o dio su resultado como un hecho.
+- "claimed_done": el personaje dijo que una acción real ya se hizo, o dio su resultado como un hecho (p. ej. clima, tipo de cambio, agenda o dispositivo).
 No juzgues si la acción es posible.
-Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el idioma del usuario; vacío para none"}""",
+Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el idioma del usuario", "scope": "external|settings|both"} (settings = solo ajustes de esta app/personaje, lo demás = external; para none, task y scope vacíos)""",
 
     'pt': """Você é um agentic automation assessment agent, na etapa de conferir o dito com o feito. Abaixo estão o que o usuário disse neste turno e a resposta da personagem. Neste turno a personagem não chamou nenhuma ferramenta de tarefas. Decida qual é a resposta; escolha exatamente uma:
 - "none": o usuário não pediu nenhuma ação real fora da conversa; ou a personagem só conversou, perguntou de volta ou respondeu com o que sabe; ou recusou de propósito (não quer, acha inadequado).
-- "unable": o usuário pediu uma ação real (operar o computador, um navegador, um dispositivo, um plugin, buscar informação atual, criar um lembrete...) e a personagem disse que não consegue ou que não tem como.
+- "unable": o usuário pediu uma ação real (operar o computador, um navegador, um dispositivo, um plugin, buscar informação atual, criar um lembrete, mudar ajustes deste app ou do personagem...) e a personagem disse que não consegue ou que não tem como.
 - "promised": o usuário pediu uma ação real e a personagem aceitou fazer, ou disse que está fazendo.
-- "claimed_done": a personagem disse que uma ação real já foi feita, ou deu o resultado como fato.
+- "claimed_done": a personagem disse que uma ação real já foi feita, ou deu o resultado como fato (ex.: clima, câmbio, agenda ou dispositivo).
 Não julgue se a ação é possível.
-Retorne somente JSON: {"verdict": "...", "task": "a ação em uma frase, no idioma do usuário; vazio para none"}""",
+Retorne somente JSON: {"verdict": "...", "task": "a ação em uma frase, no idioma do usuário", "scope": "external|settings|both"} (settings = só ajustes deste app/personagem, o resto = external; para none, task e scope vazios)""",
 }
 
 TURN_CHECK_VERDICTS = ("none", "unable", "promised", "claimed_done")
+TURN_CHECK_SCOPES = ("settings", "external", "both")
 
 # The user message of the turn check: the two sentences it compares.
 TURN_CHECK_INPUT_TEMPLATE = "USER: {user_text}\nREPLY: {reply_text}"
@@ -1837,136 +1860,225 @@ QUESTION_TEXTS = {
         "ask": "「{title}」有问题要问用户：{question} 请转告用户；用户回答后，用任务派发工具把回答交回来。",
         "confirm": "「{title}」需要用户确认：{question} 请转告用户；用户回答后，用任务派发工具把回答交回来。",
         "options": "（选项：{items}）",
+        "plan_approval": "「{title}」的方案已拟好，等待用户审批（可在卡片中审阅后批准并保留上下文、批准并清空上下文，或要求修改）。请转告用户；如果用户口头回答，用任务派发工具把回答交回来（同意并保留上下文交回 approve_keep，同意并清空上下文交回 approve_clear，要求修改交回 revise 及用户意见）。",
+        "plan_approval_steps": "「{title}」的方案已拟好（共 {steps} 步），等待用户审批（可在卡片中审阅后批准并保留上下文、批准并清空上下文，或要求修改）。请转告用户；如果用户口头回答，用任务派发工具把回答交回来（同意并保留上下文交回 approve_keep，同意并清空上下文交回 approve_clear，要求修改交回 revise 及用户意见）。",
     },
     'zh-TW': {
         "permission": "「{title}」要先得到使用者批准才能繼續：{what}。請轉告使用者，可以回答：{options}。使用者回答後，用任務派發工具把回答交回來。",
         "ask": "「{title}」有問題要問使用者：{question} 請轉告使用者；使用者回答後，用任務派發工具把回答交回來。",
         "confirm": "「{title}」需要使用者確認：{question} 請轉告使用者；使用者回答後，用任務派發工具把回答交回來。",
         "options": "（選項：{items}）",
+        "plan_approval": "「{title}」的方案已擬好，等待使用者審批（可在卡片中審閱後批准並保留上下文、批准並清空上下文，或要求修改）。請轉告使用者；如果使用者口頭回答，用任務派發工具把回答交回來（同意並保留上下文交回 approve_keep，同意並清空上下文交回 approve_clear，要求修改交回 revise 及使用者意見）。",
+        "plan_approval_steps": "「{title}」的方案已擬好（共 {steps} 步），等待使用者審批（可在卡片中審閱後批准並保留上下文、批准並清空上下文，或要求修改）。請轉告使用者；如果使用者口頭回答，用任務派發工具把回答交回來（同意並保留上下文交回 approve_keep，同意並清空上下文交回 approve_clear，要求修改交回 revise 及使用者意見）。",
     },
     'en': {
         "permission": "\"{title}\" needs the user's approval before it can go on: {what}. Pass this on to the user; possible answers: {options}. Once the user has answered, hand the answer back with the task dispatch tool.",
         "ask": "\"{title}\" has a question for the user: {question} Pass it on to the user; once the user has answered, hand the answer back with the task dispatch tool.",
         "confirm": "\"{title}\" needs the user to confirm: {question} Pass it on to the user; once the user has answered, hand the answer back with the task dispatch tool.",
         "options": " (options: {items})",
+        "plan_approval": "A plan for \"{title}\" is ready for the user's approval (they can review it on the card and approve keeping context, approve clearing context, or request revisions). Tell the user; if they answer verbally, hand the answer back with the task dispatch tool (send approve_keep to approve keeping context, approve_clear to approve clearing context, or revise with their feedback).",
+        "plan_approval_steps": "A plan for \"{title}\" ({steps} steps) is ready for the user's approval (they can review it on the card and approve keeping context, approve clearing context, or request revisions). Tell the user; if they answer verbally, hand the answer back with the task dispatch tool (send approve_keep to approve keeping context, approve_clear to approve clearing context, or revise with their feedback).",
     },
     'ja': {
         "permission": "「{title}」は続ける前にユーザーの許可が必要です：{what}。ユーザーに伝えてください。答え方：{options}。ユーザーが答えたら、タスク依頼ツールでその答えを渡してください。",
         "ask": "「{title}」からユーザーへの質問があります：{question} ユーザーに伝え、答えが出たらタスク依頼ツールで渡してください。",
         "confirm": "「{title}」はユーザーの確認が必要です：{question} ユーザーに伝え、答えが出たらタスク依頼ツールで渡してください。",
         "options": "（選択肢：{items}）",
+        "plan_approval": "「{title}」の計画がまとまり、ユーザーの承認待ちです（カードで全文を確認のうえ、コンテキスト維持で承認・コンテキスト消去で承認・修正依頼から選べます）。ユーザーに伝え、口頭で答えが出たらタスク依頼ツールで渡してください（維持承認は approve_keep、消去承認は approve_clear、修正依頼は revise と要望を返してください）。",
+        "plan_approval_steps": "「{title}」の計画（全 {steps} ステップ）がまとまり、ユーザーの承認待ちです（カードで全文を確認のうえ、コンテキスト維持で承認・コンテキスト消去で承認・修正依頼から選べます）。ユーザーに伝え、口頭で答えが出たらタスク依頼ツールで渡してください（維持承認は approve_keep、消去承認は approve_clear、修正依頼は revise と要望を返してください）。",
     },
     'ko': {
         "permission": "\"{title}\"은(는) 계속하려면 사용자의 허락이 필요합니다: {what}. 사용자에게 전해 주세요. 가능한 답: {options}. 사용자가 답하면 작업 의뢰 도구로 그 답을 넘겨 주세요.",
         "ask": "\"{title}\"이(가) 사용자에게 물어볼 것이 있습니다: {question} 사용자에게 전하고, 답을 받으면 작업 의뢰 도구로 넘겨 주세요.",
         "confirm": "\"{title}\"은(는) 사용자의 확인이 필요합니다: {question} 사용자에게 전하고, 답을 받으면 작업 의뢰 도구로 넘겨 주세요.",
         "options": " (선택지: {items})",
+        "plan_approval": "\"{title}\"의 계획이 준비되어 사용자의 승인을 기다리고 있습니다(카드에서 전체 계획을 검토한 뒤 컨텍스트 유지 승인, 컨텍스트 비우기 승인, 또는 수정 요청을 선택할 수 있습니다). 사용자에게 전해 주고, 말로 답하면 작업 의뢰 도구로 넘겨 주세요(컨텍스트 유지 승인은 approve_keep, 컨텍스트 비우기 승인은 approve_clear, 수정 요청은 revise와 피드백으로 전달).",
+        "plan_approval_steps": "\"{title}\"의 계획(총 {steps}단계)이 준비되어 사용자의 승인을 기다리고 있습니다(카드에서 전체 계획을 검토한 뒤 컨텍스트 유지 승인, 컨텍스트 비우기 승인, 또는 수정 요청을 선택할 수 있습니다). 사용자에게 전해 주고, 말로 답하면 작업 의뢰 도구로 넘겨 주세요(컨텍스트 유지 승인은 approve_keep, 컨텍스트 비우기 승인은 approve_clear, 수정 요청은 revise와 피드백으로 전달).",
     },
     'ru': {
         "permission": "Задаче «{title}» нужно разрешение пользователя, чтобы продолжить: {what}. Передайте это пользователю; возможные ответы: {options}. Когда пользователь ответит, передайте ответ через инструмент поручения задач.",
         "ask": "У задачи «{title}» есть вопрос к пользователю: {question} Передайте его пользователю; когда он ответит, передайте ответ через инструмент поручения задач.",
         "confirm": "Задаче «{title}» нужно подтверждение пользователя: {question} Передайте это пользователю; когда он ответит, передайте ответ через инструмент поручения задач.",
         "options": " (варианты: {items})",
+        "plan_approval": "План для задачи «{title}» готов и ждёт согласования пользователя (он может просмотреть его на карточке и одобрить с сохранением контекста, одобрить с очисткой контекста или запросить правки). Передайте это пользователю; если он ответит устно, передайте ответ через инструмент поручения задач (approve_keep — одобрить с сохранением контекста, approve_clear — одобрить с очисткой контекста, revise и замечания — запросить правки).",
+        "plan_approval_steps": "План для задачи «{title}» (шагов: {steps}) готов и ждёт согласования пользователя (он может просмотреть его на карточке и одобрить с сохранением контекста, одобрить с очисткой контекста или запросить правки). Передайте это пользователю; если он ответит устно, передайте ответ через инструмент поручения задач (approve_keep — одобрить с сохранением контекста, approve_clear — одобрить с очисткой контекста, revise и замечания — запросить правки).",
     },
     'es': {
         "permission": "«{title}» necesita la aprobación del usuario para seguir: {what}. Transmíteselo al usuario; respuestas posibles: {options}. Cuando el usuario responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "ask": "«{title}» tiene una pregunta para el usuario: {question} Transmítesela al usuario; cuando responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "confirm": "«{title}» necesita que el usuario confirme: {question} Transmíteselo al usuario; cuando responda, entrega la respuesta con la herramienta de encargo de tareas.",
         "options": " (opciones: {items})",
+        "plan_approval": "El plan de «{title}» está listo para la aprobación del usuario (puede revisarlo en la tarjeta y aprobar manteniendo el contexto, aprobar limpiando el contexto o pedir cambios). Transmíteselo al usuario; si responde de palabra, entrega la respuesta con la herramienta de encargo de tareas (envía approve_keep para aprobar manteniendo el contexto, approve_clear para aprobar limpiando el contexto o revise con sus comentarios).",
+        "plan_approval_steps": "El plan de «{title}» ({steps} pasos) está listo para la aprobación del usuario (puede revisarlo en la tarjeta y aprobar manteniendo el contexto, aprobar limpiando el contexto o pedir cambios). Transmíteselo al usuario; si responde de palabra, entrega la respuesta con la herramienta de encargo de tareas (envía approve_keep para aprobar manteniendo el contexto, approve_clear para aprobar limpiando el contexto o revise con sus comentarios).",
     },
     'pt': {
         "permission": "«{title}» precisa da aprovação do usuário para continuar: {what}. Repasse isso ao usuário; respostas possíveis: {options}. Quando o usuário responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "ask": "«{title}» tem uma pergunta para o usuário: {question} Repasse ao usuário; quando ele responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "confirm": "«{title}» precisa que o usuário confirme: {question} Repasse isso ao usuário; quando ele responder, entregue a resposta com a ferramenta de encargo de tarefas.",
         "options": " (opções: {items})",
+        "plan_approval": "O plano de «{title}» está pronto para a aprovação do usuário (ele pode revisá-lo no cartão e aprovar mantendo o contexto, aprovar limpando o contexto ou pedir revisões). Repasse isso ao usuário; se ele responder verbalmente, entregue a resposta com a ferramenta de encargo de tarefas (envie approve_keep para aprovar mantendo o contexto, approve_clear para aprovar limpando o contexto ou revise com os comentários dele).",
+        "plan_approval_steps": "O plano de «{title}» ({steps} etapas) está pronto para a aprovação do usuário (ele pode revisá-lo no cartão e aprovar mantendo o contexto, aprovar limpando o contexto ou pedir revisões). Repasse isso ao usuário; se ele responder verbalmente, entregue a resposta com a ferramenta de encargo de tarefas (envie approve_keep para aprovar mantendo o contexto, approve_clear para aprovar limpando o contexto ou revise com os comentários dele).",
     },
 }
 
-PLAN_APPROVAL_TEXTS = {
-    'zh': {
-        "header": "方案审批",
-        "fallback_question": "请审阅方案文件：{path}",
-        "approve_keep_label": "批准并保留上下文（推荐）",
-        "approve_keep_desc": "解除只读写入锁，保留当前探索上下文并按此方案开始实施。",
-        "approve_clear_label": "批准并清空探索上下文",
-        "approve_clear_desc": "解除只读写入锁，清空探索阶段的冗长记录，基于批准方案干净地开始实施。",
-        "revise_label": "要求修改方案",
-        "revise_desc": "保持方案模式不解锁，请使魔先按你的反馈修订方案。",
+# Single-language English fallback for interactive plan-approval cards;
+# localized UI strings live in static/locales/*.json under agent.ask.planApproval.*
+# and frontend/plugin-manager/src/i18n/power/*.ts under power.ask.planApproval.*.
+PLAN_APPROVAL_FALLBACK_EN: dict[str, str] = {
+    "header": "Plan Approval",
+    "title_with_steps": "Plan Approval: {title} ({steps} steps)",
+    "title_only": "Plan Approval: {title}",
+    "steps_only": "Plan Approval ({steps} steps)",
+    "fallback_question": "Review plan at {path}",
+    "approve_keep_label": "Approve and keep context (Recommended)",
+    "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
+    "approve_clear_label": "Approve and clear exploration context",
+    "approve_clear_desc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
+    "revise_label": "Request revisions",
+    "revise_desc": "Keep plan mode active so the familiar revises the plan before editing.",
+}
+
+# Strictly for backend parsing of verbal / LLM-relayed plan approval answers (never sent to frontend UI).
+# Covers exact unambiguous affirmative oral replies and localized option labels across all 8 locales.
+PLAN_APPROVAL_INPUT_SYNONYMS: dict[str, dict[str, tuple[str, ...]]] = {
+    "zh": {
+        "approve_keep": (
+            "同意",
+            "批准",
+            "通过",
+            "批准并保留上下文",
+            "批准并保留上下文（推荐）",
+        ),
+        "approve_clear": (
+            "同意并清空上下文",
+            "批准并清空上下文",
+            "批准并清空探索上下文",
+        ),
+        "revise": ("要求修改方案", "要求修改"),
     },
-    'zh-TW': {
-        "header": "方案審批",
-        "fallback_question": "請審閱方案檔案：{path}",
-        "approve_keep_label": "批准並保留上下文（建議）",
-        "approve_keep_desc": "解除唯讀寫入鎖，保留目前探索上下文並依此方案開始實作。",
-        "approve_clear_label": "批准並清空探索上下文",
-        "approve_clear_desc": "解除唯讀寫入鎖，清空探索階段的冗長紀錄，基於批准方案乾淨地開始實作。",
-        "revise_label": "要求修改方案",
-        "revise_desc": "維持方案模式不解鎖，請使魔先依你的回饋修訂方案。",
+    "zh-TW": {
+        "approve_keep": (
+            "同意",
+            "批准",
+            "通過",
+            "批准並保留上下文",
+            "批准並保留上下文（建議）",
+        ),
+        "approve_clear": (
+            "同意並清空上下文",
+            "批准並清空上下文",
+            "批准並清空探索上下文",
+        ),
+        "revise": ("要求修改方案", "要求修改"),
     },
-    'en': {
-        "header": "Plan Approval",
-        "fallback_question": "Review plan at {path}",
-        "approve_keep_label": "Approve and keep context (Recommended)",
-        "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
-        "approve_clear_label": "Approve and clear exploration context",
-        "approve_clear_desc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
-        "revise_label": "Request revisions",
-        "revise_desc": "Keep plan mode active so the task agent revises the plan before editing.",
+    "en": {
+        "approve_keep": (
+            "approve",
+            "approved",
+            "approve and keep context",
+            "approve and keep context (recommended)",
+            "lgtm",
+            "yes",
+            "ok",
+        ),
+        "approve_clear": (
+            "approve and clear",
+            "approve clear",
+            "approve and clear exploration context",
+        ),
+        "revise": ("request revisions",),
     },
-    'ja': {
-        "header": "計画の承認",
-        "fallback_question": "計画ファイルを確認してください：{path}",
-        "approve_keep_label": "承認してコンテキストを維持（推奨）",
-        "approve_keep_desc": "書き込みロックを解除し、現在の探索コンテキストを保ったままこの計画を実行します。",
-        "approve_clear_label": "承認して探索コンテキストをクリア",
-        "approve_clear_desc": "書き込みロックを解除し、探索中の履歴を整理してから承認済み計画をきれいに実行します。",
-        "revise_label": "修正を求める",
-        "revise_desc": "計画モードを継続し、編集前に計画を修正させます。",
+    "ja": {
+        "approve_keep": (
+            "承認",
+            "承認する",
+            "承認して",
+            "了解",
+            "はい",
+            "コンテキスト維持で承認",
+            "承認してコンテキストを維持",
+            "承認してコンテキストを維持（推奨）",
+        ),
+        "approve_clear": (
+            "コンテキスト消去で承認",
+            "コンテキストをクリアして承認",
+            "承認して探索コンテキストをクリア",
+        ),
+        "revise": ("修正を求める", "修正依頼"),
     },
-    'ko': {
-        "header": "계획 승인",
-        "fallback_question": "계획 파일을 검토해 주세요: {path}",
-        "approve_keep_label": "승인하고 컨텍스트 유지 (권장)",
-        "approve_keep_desc": "쓰기 잠금을 해제하고 현재 탐색 컨텍스트를 유지한 채 이 계획을 실행합니다.",
-        "approve_clear_label": "승인하고 탐색 컨텍스트 비우기",
-        "approve_clear_desc": "쓰기 잠금을 해제하고 탐색 기록을 정리한 뒤 승인된 계획부터 깔끔하게 실행합니다.",
-        "revise_label": "수정 요청",
-        "revise_desc": "계획 모드를 유지하여 편집 전에 계획을 먼저 수정하도록 합니다.",
+    "ko": {
+        "approve_keep": (
+            "승인",
+            "동의",
+            "네",
+            "컨텍스트 유지 승인",
+            "승인하고 컨텍스트 유지",
+            "승인하고 컨텍스트 유지 (권장)",
+        ),
+        "approve_clear": (
+            "컨텍스트 비우기 승인",
+            "승인하고 탐색 컨텍스트 비우기",
+        ),
+        "revise": ("수정 요청",),
     },
-    'ru': {
-        "header": "Согласование плана",
-        "fallback_question": "Проверьте план: {path}",
-        "approve_keep_label": "Одобрить и сохранить контекст (рекомендуется)",
-        "approve_keep_desc": "Снять блокировку записи и выполнить план, сохранив текущий контекст исследования.",
-        "approve_clear_label": "Одобрить и очистить контекст исследования",
-        "approve_clear_desc": "Снять блокировку записи, очистить лишнюю историю исследования и начать реализацию начисто по плану.",
-        "revise_label": "Запросить правки",
-        "revise_desc": "Оставить режим планирования активным, чтобы доработать план перед правками.",
+    "ru": {
+        "approve_keep": (
+            "одобрить",
+            "одобряю",
+            "согласен",
+            "согласна",
+            "да",
+            "ок",
+            "одобрить с сохранением контекста",
+            "одобрить и сохранить контекст",
+            "одобрить и сохранить контекст (рекомендуется)",
+        ),
+        "approve_clear": (
+            "одобрить с очисткой контекста",
+            "одобрить и очистить контекст исследования",
+        ),
+        "revise": ("запросить правки",),
     },
-    'es': {
-        "header": "Aprobación del plan",
-        "fallback_question": "Revisa el plan en {path}",
-        "approve_keep_label": "Aprobar y mantener el contexto (Recomendado)",
-        "approve_keep_desc": "Levanta el bloqueo de escritura e implementa este plan conservando el contexto actual.",
-        "approve_clear_label": "Aprobar y limpiar el contexto de exploración",
-        "approve_clear_desc": "Levanta el bloqueo de escritura, limpia el historial de exploración y empieza la implementación desde el plan aprobado.",
-        "revise_label": "Pedir cambios",
-        "revise_desc": "Mantén activo el modo de plan para revisar el plan antes de editar.",
+    "es": {
+        "approve_keep": (
+            "aprobar",
+            "aprobado",
+            "de acuerdo",
+            "sí",
+            "si",
+            "aprobar manteniendo el contexto",
+            "aprobar y mantener el contexto",
+            "aprobar y mantener el contexto (recomendado)",
+        ),
+        "approve_clear": (
+            "aprobar limpiando el contexto",
+            "aprobar y limpiar el contexto de exploración",
+        ),
+        "revise": ("pedir cambios",),
     },
-    'pt': {
-        "header": "Aprovação do plano",
-        "fallback_question": "Revise o plano em {path}",
-        "approve_keep_label": "Aprovar e manter o contexto (Recomendado)",
-        "approve_keep_desc": "Libera o bloqueio de escrita e implementa este plano mantendo o contexto atual.",
-        "approve_clear_label": "Aprovar e limpar o contexto de exploração",
-        "approve_clear_desc": "Libera o bloqueio de escrita, limpa o histórico de exploração e começa a implementação de forma limpa pelo plano aprovado.",
-        "revise_label": "Pedir revisões",
-        "revise_desc": "Mantém o modo de plano ativo para revisar o plano antes de editar.",
+    "pt": {
+        "approve_keep": (
+            "aprovar",
+            "aprovado",
+            "concordo",
+            "sim",
+            "aprovar mantendo o contexto",
+            "aprovar e manter o contexto",
+            "aprovar e manter o contexto (recomendado)",
+        ),
+        "approve_clear": (
+            "aprovar limpando o contexto",
+            "aprovar e limpar o contexto de exploração",
+        ),
+        "revise": ("pedir revisões",),
     },
 }
 
 # Stands where the middle of a long command or path was left out of a
 # permission question, so the user is told that it is not shown in full.
+# LLM-side only (``render_question`` / ``describe_permission``); ``page_question()``
+# uses only ``["en"]`` for the single-language fallback and sends ``subject_parts``
+# so frontends insert their own localized cut mark (``agent.ask.permissions.cutMark``).
 PERMISSION_DETAIL_CUT_MARK = {
     'zh': " …[中间省略，未完整显示]… ",
     'zh-TW': " …[中間省略，未完整顯示]… ",
@@ -2013,6 +2125,9 @@ PERMISSION_DETAIL_CUT_HINT = {
 # ``{role}`` (what the user calls the preset, ``ROLE_NAMES``), ``{member}`` and
 # ``{into}`` (whom it is about). None says whether a task agent can change files, or
 # where it works: that is the host's business, and no part of what the user decides.
+# LLM-side only (``render_question`` / ``describe_permission`` / ``permission_kind``);
+# ``page_question()`` uses only ``["en"]`` for the single-language fallback and emits
+# structured ``wording`` / ``subject`` fields instead of pre-translating 8 UI locales.
 PERMISSION_CATEGORY_TEXTS = {
     'zh': {"run_command": "运行命令 {detail}", "outside_write": "在工作目录以外写文件 {detail}",
            "outside_read": "读取工作目录以外的文件 {detail}", "workdir_files": "读写工作目录里的文件 {detail}",
@@ -2579,26 +2694,30 @@ UNDER_WAY_QUESTION_KINDS = {
     "question": "asks the user",
 }
 
-# What the user calls a familiar of each preset, in every language, as the
-# interface names them (``frontend/plugin-manager/src/i18n/power/*.ts``): the
-# request names the familiar on each item by these, as the user would.
+# What the user calls a familiar of each preset, in every language, matching the
+# frontend locale packs (``static/locales/*.json`` ``agent.taskHud.roles.*`` and
+# ``frontend/plugin-manager/src/i18n/power/*.ts`` ``power.home.presets.*``).
+# LLM-side only (``task_brain._familiars``, ``reports.level_up_line``,
+# ``reports.render_question`` / ``describe_permission`` / ``permission_kind``) so
+# models refer to familiars by the names the user uses; ``page_question()`` uses
+# only ``["en"]`` as single-language fallback and never sends translated UI role names.
 ROLE_NAMES = {
     'zh': {"boss": "猫老大", "worker": "猫小弟", "scout": "侦察猫", "inspector": "监工猫", "planner": "军师猫",
-           "general": "打工猫", "shadow": "副本"},
+           "general": "打工猫", "messenger": "信使猫", "shadow": "副本"},
     'zh-TW': {"boss": "貓老大", "worker": "貓小弟", "scout": "偵察貓", "inspector": "監工貓", "planner": "軍師貓",
-              "general": "打工貓", "shadow": "副本"},
+              "general": "打工貓", "messenger": "信使貓", "shadow": "副本"},
     'en': {"boss": "Boss cat", "worker": "Helper cat", "scout": "Scout cat", "inspector": "Inspector cat",
-           "planner": "Planner cat", "general": "Working cat", "shadow": "Copy"},
+           "planner": "Planner cat", "general": "Working cat", "messenger": "Messenger cat", "shadow": "Copy"},
     'ja': {"boss": "ボス猫", "worker": "子分猫", "scout": "偵察猫", "inspector": "監督猫", "planner": "軍師猫",
-           "general": "はたらき猫", "shadow": "分身"},
+           "general": "はたらき猫", "messenger": "メッセンジャー猫", "shadow": "分身"},
     'ko': {"boss": "대장 고양이", "worker": "막내 고양이", "scout": "정찰 고양이", "inspector": "감독 고양이",
-           "planner": "책사 고양이", "general": "일꾼 고양이", "shadow": "분신"},
+           "planner": "책사 고양이", "general": "일꾼 고양이", "messenger": "전령 고양이", "shadow": "분신"},
     'ru': {"boss": "Кот-вожак", "worker": "Кот-подручный", "scout": "Кот-разведчик", "inspector": "Кот-надсмотрщик",
-           "planner": "Кот-стратег", "general": "Кот-работяга", "shadow": "Двойник"},
+           "planner": "Кот-стратег", "general": "Кот-работяга", "messenger": "Кот-посыльный", "shadow": "Двойник"},
     'es': {"boss": "Gato jefe", "worker": "Gato ayudante", "scout": "Gato explorador", "inspector": "Gato capataz",
-           "planner": "Gato estratega", "general": "Gato currante", "shadow": "Doble"},
+           "planner": "Gato estratega", "general": "Gato currante", "messenger": "Gato mensajero", "shadow": "Doble"},
     'pt': {"boss": "Gato chefe", "worker": "Gato ajudante", "scout": "Gato batedor", "inspector": "Gato capataz",
-           "planner": "Gato estrategista", "general": "Gato trabalhador", "shadow": "Duplo"},
+           "planner": "Gato estrategista", "general": "Gato trabalhador", "messenger": "Gato mensageiro", "shadow": "Duplo"},
 }
 
 # Told to her at the end of the result of a commission that brought its task agent to a level
@@ -3439,7 +3558,8 @@ TURN_CHECK_DECISION_INSTRUCTIONS = (
     "The character called no tool this turn. Judge only what the reply says, not whether the action is possible. "
     "A real action means something outside the conversation: operating the computer, a browser, an app, files, "
     "a device or smart home, a plugin; looking up live or personal information; setting a reminder, alarm or timer; "
-    "sending a message; ordering, booking or buying; playing or downloading media. "
+    "sending a message; ordering, booking or buying; playing or downloading media; "
+    "changing this app's or the character's own settings. "
     "Which option best describes the reply?"
 )
 TURN_CHECK_DECISION_OPTIONS = {

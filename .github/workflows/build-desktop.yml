@@ -185,7 +185,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","platform":"win","artifact_name":"python-backend-win","output_binary":"projectneko_server.exe","expect_arch":"x64","expect_platform":"win"}]' || '[{"os":"windows-latest","platform":"win","artifact_name":"python-backend-win","output_binary":"projectneko_server.exe","expect_arch":"x64","expect_platform":"win"},{"os":"macos-15-intel","platform":"mac-x64","python_arch":"x64","artifact_name":"python-backend-mac-x64","output_binary":"projectneko_server","expect_arch":"x64","expect_platform":"mac"},{"os":"macos-latest","platform":"mac-arm64","artifact_name":"python-backend-mac-arm64","output_binary":"projectneko_server","expect_arch":"arm64","expect_platform":"mac"},{"os":"ubuntu-24.04","platform":"linux","artifact_name":"python-backend-linux","output_binary":"projectneko_server","expect_arch":"x64","expect_platform":"linux"},{"os":"ubuntu-24.04-arm","platform":"linux-arm64","artifact_name":"python-backend-linux-arm64","output_binary":"projectneko_server","experimental":true,"expect_arch":"arm64","expect_platform":"linux","nuitka_ldflags":"-fuse-ld=lld"}]') }}
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","platform":"win","artifact_name":"python-backend-win","output_binary":"projectneko_server.exe","expect_arch":"x64","expect_platform":"win"}]' || '[{"os":"windows-latest","platform":"win","artifact_name":"python-backend-win","output_binary":"projectneko_server.exe","expect_arch":"x64","expect_platform":"win"},{"os":"macos-15-intel","platform":"mac-x64","python_arch":"x64","artifact_name":"python-backend-mac-x64","output_binary":"projectneko_server","expect_arch":"x64","expect_platform":"mac"},{"os":"macos-latest","platform":"mac-arm64","artifact_name":"python-backend-mac-arm64","output_binary":"projectneko_server","expect_arch":"arm64","expect_platform":"mac"},{"os":"ubuntu-24.04","platform":"linux","artifact_name":"python-backend-linux","output_binary":"projectneko_server","expect_arch":"x64","expect_platform":"linux"}]') }}
+
+    # linux-arm64 is temporarily out of the matrix (both build-python and build-electron).
+    # Its Nuitka leg ran past the job timeout, and a timed-out leg ends as "cancelled",
+    # which continue-on-error does not cover: build-electron and nightly were skipped for
+    # every platform. Its Electron leg could not ship anyway (see #4400).
+    # Re-add both entries only when BOTH hold:
+    #   1. electron/electron#54858 is released and Linux moves to that Electron (#4400);
+    #   2. the arm64 Nuitka leg can no longer be cancelled by the job timeout: it reliably
+    #      finishes well under timeout-minutes, or the Nuitka step gets its own step-level
+    #      timeout-minutes below the job limit (a step timeout fails the step instead of
+    #      cancelling the job, so continue-on-error applies again), or the nightly gate
+    #      tolerates a cancelled experimental leg.
+    # The arm64-specific handling below (experimental, nuitka_ldflags, builder_target_args,
+    # skip_portable_channel, release-note rows) is kept for that. Removed entries, verbatim
+    # (append each to the end of the non-windows_only list in its job):
+    #   build-python:   {"os":"ubuntu-24.04-arm","platform":"linux-arm64","artifact_name":"python-backend-linux-arm64","output_binary":"projectneko_server","experimental":true,"expect_arch":"arm64","expect_platform":"linux","nuitka_ldflags":"-fuse-ld=lld"}
+    #   build-electron: {"os":"ubuntu-24.04-arm","platform":"linux-arm64","portable_key":"linux_arm64","builder_platform":"linux","portable_arch_args":"--arm64","builder_target_args":"-c.linux.target=AppImage -c.linux.target=deb -c.linux.target=tar.gz","skip_portable_channel":true,"portable_dir":"dist/portable-stage/linux-arm64-unpacked","python_artifact":"python-backend-linux-arm64","electron_args":"--linux --arm64","artifact_name":"desktop-linux-arm64","experimental":true}
 
     # Pin Linux x64 to the last successful Nuitka build image (Ubuntu 24.04 / GCC 13).
     # ubuntu-latest moved to 26.04 / GCC 15; nightly runners then shut down or lost contact
@@ -195,6 +212,7 @@ jobs:
     # 试验性矩阵项（linux-arm64）单独失败时不把整个 job 判红：nightly 发布的门是
     # `needs.build-python.result == 'success'`，arm64 这条腿一红，正式的
     # win / mac / linux-x64 产物就会跟着一起不发布。
+    # (No leg sets experimental while linux-arm64 is out of the matrix; see the note above.)
     continue-on-error: ${{ matrix.experimental || false }}
     timeout-minutes: 300
     steps:
@@ -463,6 +481,7 @@ jobs:
         # 字段都不存在，展开成空串，行为不变。若 lld 仍压不住 CALL26 溢出，下一级杠杆
         # 是给该腿补 "nuitka_ccflags":"-Os"（gcc 取最后一个 -O，能盖过 Nuitka 自己加的
         # -O3），矩阵里加一个字段即可，不用再动这里。
+        # (Dormant while linux-arm64 is out of the matrix: no leg sets nuitka_ldflags now.)
         env:
           LDFLAGS: ${{ matrix.nuitka_ldflags || '' }}
           CCFLAGS: ${{ matrix.nuitka_ccflags || '' }}
@@ -493,8 +512,6 @@ jobs:
           # 读不到内容（survey 是 Steam-only，正是只在打包构建里跑）。
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=config/changelog=config/changelog"
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=config/surveys=config/surveys"
-          # 主题工坊内置预设（JSON + 预览图）同理是纯数据，--include-package=theme_studio 不带。
-          NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=theme_studio/presets=theme_studio/presets"
 
           # Data directories
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=assets=assets"
@@ -547,7 +564,6 @@ jobs:
           NUITKA_OPTS="$NUITKA_OPTS --include-package=main_routers"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=services"
           NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=services.theater_workshop"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package=theme_studio"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=memory"
           # Keep the Memory-owned domain explicit under the services package.
           NUITKA_OPTS="$NUITKA_OPTS --include-package=services.knowledge"
@@ -669,8 +685,6 @@ jobs:
           rem changelog/.md 与 survey/.json 是纯数据，--include-package=config 不带，须显式打包
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=config/changelog=config/changelog
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=config/surveys=config/surveys
-          rem 主题工坊内置预设（JSON + 预览图）同理是纯数据，--include-package=theme_studio 不带
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=theme_studio/presets=theme_studio/presets
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=assets=assets
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=templates=templates
           rem Agent kit staged by prepare_nuitka_plugins.py prepare; the frozen
@@ -707,7 +721,6 @@ jobs:
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=main_routers
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=services
           set NUITKA_OPTS=%NUITKA_OPTS% --nofollow-import-to=services.theater_workshop
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=theme_studio
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=memory
           rem Keep the Memory-owned domain explicit under services.
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=services.knowledge
@@ -1036,11 +1049,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","platform":"win","portable_key":"win","builder_platform":"windows","portable_dir":"dist/win-unpacked","python_artifact":"python-backend-win","electron_args":"--win","artifact_name":"desktop-win-x64"}]' || '[{"os":"windows-latest","platform":"win","portable_key":"win","builder_platform":"windows","portable_dir":"dist/win-unpacked","python_artifact":"python-backend-win","electron_args":"--win","artifact_name":"desktop-win-x64"},{"os":"macos-15-intel","platform":"mac-x64","portable_key":"mac_x64","builder_platform":"macos","portable_arch_args":"--x64","portable_dir":"dist/portable-stage/mac/N.E.K.O.app","python_artifact":"python-backend-mac-x64","electron_args":"--mac --x64","artifact_name":"desktop-mac-x64"},{"os":"macos-latest","platform":"mac-arm64","portable_key":"mac_arm64","builder_platform":"macos","portable_arch_args":"--arm64","portable_dir":"dist/portable-stage/mac-arm64/N.E.K.O.app","python_artifact":"python-backend-mac-arm64","electron_args":"--mac --arm64","artifact_name":"desktop-mac-arm64"},{"os":"ubuntu-24.04","platform":"linux","portable_key":"linux_x64","builder_platform":"linux","portable_arch_args":"--x64","portable_dir":"dist/portable-stage/linux-unpacked","python_artifact":"python-backend-linux","electron_args":"--linux","artifact_name":"desktop-linux-x64"},{"os":"ubuntu-24.04-arm","platform":"linux-arm64","portable_key":"linux_arm64","builder_platform":"linux","portable_arch_args":"--arm64","builder_target_args":"-c.linux.target=AppImage -c.linux.target=deb -c.linux.target=tar.gz","skip_portable_channel":true,"portable_dir":"dist/portable-stage/linux-arm64-unpacked","python_artifact":"python-backend-linux-arm64","electron_args":"--linux --arm64","artifact_name":"desktop-linux-arm64","experimental":true}]') }}
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","platform":"win","portable_key":"win","builder_platform":"windows","portable_dir":"dist/win-unpacked","python_artifact":"python-backend-win","electron_args":"--win","artifact_name":"desktop-win-x64"}]' || '[{"os":"windows-latest","platform":"win","portable_key":"win","builder_platform":"windows","portable_dir":"dist/win-unpacked","python_artifact":"python-backend-win","electron_args":"--win","artifact_name":"desktop-win-x64"},{"os":"macos-15-intel","platform":"mac-x64","portable_key":"mac_x64","builder_platform":"macos","portable_arch_args":"--x64","portable_dir":"dist/portable-stage/mac/N.E.K.O.app","python_artifact":"python-backend-mac-x64","electron_args":"--mac --x64","artifact_name":"desktop-mac-x64"},{"os":"macos-latest","platform":"mac-arm64","portable_key":"mac_arm64","builder_platform":"macos","portable_arch_args":"--arm64","portable_dir":"dist/portable-stage/mac-arm64/N.E.K.O.app","python_artifact":"python-backend-mac-arm64","electron_args":"--mac --arm64","artifact_name":"desktop-mac-arm64"},{"os":"ubuntu-24.04","platform":"linux","portable_key":"linux_x64","builder_platform":"linux","portable_arch_args":"--x64","portable_dir":"dist/portable-stage/linux-unpacked","python_artifact":"python-backend-linux","electron_args":"--linux","artifact_name":"desktop-linux-x64"}]') }}
 
+    # linux-arm64 is temporarily removed here too; see the note in build-python.
     runs-on: ${{ matrix.os }}
     # 同 build-python：linux-arm64 是试验腿，失败不应让 nightly 发布判红
     # （nightly 的门是 `needs.build-electron.result != 'failure'`）。
+    # (No leg sets experimental while linux-arm64 is out of the matrix; see build-python.)
     continue-on-error: ${{ matrix.experimental || false }}
     timeout-minutes: 180
     steps:

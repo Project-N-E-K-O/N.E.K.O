@@ -49,7 +49,15 @@ from typing import Any
 
 from config import nekopower_settings as settings
 from nekopower.host import orchestrator as orch
-from nekopower.host.ledger import PRESET_OF_KIND, PROJECT_KINDS, UNDER_WAY_STATUSES, Commission, Ledger, Session
+from nekopower.host.ledger import (
+    PRESET_OF_KIND,
+    PROJECT_KINDS,
+    SESSION_KIND_DIALOGUE,
+    UNDER_WAY_STATUSES,
+    Commission,
+    Ledger,
+    Session,
+)
 from nekopower.host.orchestrator import Agent, Bars, Done, ProjectView, Standing, Verdict
 from nekopower.host.paths import DEFAULT_PROJECT
 
@@ -214,6 +222,9 @@ class Families:
         agents: list[Agent] = []
         for row in rows:
             session = row.session
+            if session.kind == SESSION_KIND_DIALOGUE:
+                # Dialogue messenger sessions are 1:1 channel-bound and never take coding commissions.
+                continue
             in_project = session.kind in PROJECT_KINDS and bool(session.project) and session.project != DEFAULT_PROJECT
             if in_project and session.project not in known and session.project != commission.project:
                 # Its project is archived: only naming it brings it back.
@@ -776,9 +787,12 @@ class Families:
         if self._space is None:
             return None
         members = [item for item in [await self._ledger.get_session(one) for one in member_ids] if item is not None]
-        # (One filed under a project by an earlier build stays that project's.)
+        # (One filed under a project by an earlier build stays that project's; dialogue sessions never form families.)
         members = [
-            item for item in members if item.kind == "single" and (not item.project or item.project == DEFAULT_PROJECT)
+            item
+            for item in members
+            if item.kind == "single"
+            and (not item.project or item.project == DEFAULT_PROJECT)
         ]
         if not members:
             return None
@@ -793,12 +807,82 @@ class Families:
             if project is None:
                 return None
             adopted = await self._ledger.adopt([item.id for item in members], project.name)
+            # Refile lessons filed by this promoted family's commissions out of stray topics
+            # into the new project (without touching other commissions' lessons in the same
+            # topic), and record read-only prior ad-hoc workdirs on project.json.
+            adopted_ids = [item.id for item in adopted]
+            family_cids: list[str] = []
+            prior_wds: list[str] = []
+            for item in adopted:
+                if item.workdir and item.workdir != str(directory):
+                    prior_wds.append(item.workdir)
+                try:
+                    commissions = await self._ledger.select(session_id=item.id, limit=200)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort commission collection for refile
+                    commissions = []
+                for comm in commissions:
+                    family_cids.append(comm.id)
+                    if comm.workdir and comm.workdir != str(directory):
+                        prior_wds.append(comm.workdir)
+            # Also collect descendant helper commissions spawned by promoted family members
+            # so helper-only and jointly-authored stray lessons move into the new project too.
+            seen_cids: set[str] = set(family_cids)
+            queue_cids: list[str] = list(family_cids)
+            while queue_cids and len(seen_cids) < 500:
+                parent_cid = queue_cids.pop(0)
+                try:
+                    children = await self._ledger.select(parent_id=parent_cid, limit=200)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort child commission lookup for refile
+                    children = []
+                for child in children:
+                    if child.id not in seen_cids:
+                        seen_cids.add(child.id)
+                        family_cids.append(child.id)
+                        queue_cids.append(child.id)
+            if prior_wds and hasattr(self._space, "record_prior_workdirs"):
+                try:
+                    await self._space.record_prior_workdirs(project.name, list(dict.fromkeys(prior_wds)))
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - recording prior workdirs must not block promotion
+                    logger.warning("recording prior workdirs for %s failed", project.name, exc_info=True)
+            if family_cids and hasattr(self._space, "list_stray_topics"):
+                from nekopower.host.paths import stray_scope
+
+                try:
+                    topics = await self._space.list_stray_topics()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - listing stray topics must not block promotion
+                    logger.warning("listing stray topics for %s failed", project.name, exc_info=True)
+                    topics = []
+                failed_topics: list[str] = []
+                for topic_slug, _summary, _newest in topics:
+                    try:
+                        await self._space.refile_entries(family_cids, stray_scope(topic_slug), project.name)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - one failed topic must not block remaining topics
+                        failed_topics.append(topic_slug)
+                        logger.warning(
+                            "refiling stray topic %s into %s failed", topic_slug, project.name, exc_info=True
+                        )
+                if failed_topics:
+                    logger.warning(
+                        "stray topics %s could not be refiled into %s; entries remain in place",
+                        ", ".join(failed_topics),
+                        project.name,
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - no family: the commission goes on as a loose one
             logger.warning("making a project of loose task agents failed", exc_info=True)
             return None
-        return project, [item.id for item in adopted]
+        return project, adopted_ids
 
     async def _family_name(self, members: list[Session]) -> tuple[str, str]:
         """Return the name and the description a family's project gets; a name no project has."""
