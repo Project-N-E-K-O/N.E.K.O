@@ -181,6 +181,7 @@ def _apply_reopen_cooldown_fallback(
     *,
     latest_asked: float | None,
     latest_pass: float | None,
+    max_valid: float | None = None,
 ) -> None:
     """Stamp prior cooldown timestamps onto reopened rows when sidecar persistence fails."""
     if latest_asked is None and latest_pass is None:
@@ -189,18 +190,33 @@ def _apply_reopen_cooldown_fallback(
         if not isinstance(row, dict) or not row.get('clarification_reopened'):
             continue
         if latest_asked is not None:
-            if _parse_clarification_ts(row.get('clarification_last_counted_at')) is None:
+            existing_counted = _parse_clarification_ts(
+                row.get('clarification_last_counted_at')
+            )
+            if (
+                existing_counted is None
+                or (max_valid is not None and existing_counted > max_valid)
+                or existing_counted < latest_asked
+            ):
                 row['clarification_last_counted_at'] = latest_asked
             existing_surfaced = _parse_clarification_ts(
                 row.get('clarification_last_surfaced_at')
             )
-            if existing_surfaced is None or existing_surfaced < latest_asked:
+            if (
+                existing_surfaced is None
+                or (max_valid is not None and existing_surfaced > max_valid)
+                or existing_surfaced < latest_asked
+            ):
                 row['clarification_last_surfaced_at'] = latest_asked
         if latest_pass is not None:
             existing_surfaced = _parse_clarification_ts(
                 row.get('clarification_last_surfaced_at')
             )
-            if existing_surfaced is None or existing_surfaced < latest_pass:
+            if (
+                existing_surfaced is None
+                or (max_valid is not None and existing_surfaced > max_valid)
+                or existing_surfaced < latest_pass
+            ):
                 row['clarification_last_surfaced_at'] = latest_pass
 
 
@@ -1177,8 +1193,9 @@ class CorrectionsMixin:
         if settled_state == 'skip':
             return
         corrections = self.load_pending_corrections(name)
+        max_valid_prior = time.time() + 60.0
         latest_prior_asked, latest_prior_pass = _collect_prior_clarification_cooldowns(
-            corrections, max_valid=time.time() + 60.0,
+            corrections, max_valid=max_valid_prior,
         )
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
@@ -1220,7 +1237,10 @@ class CorrectionsMixin:
         ):
             fallback_pass = latest_prior_pass
         _apply_reopen_cooldown_fallback(
-            updated, latest_asked=fallback_asked, latest_pass=fallback_pass,
+            updated,
+            latest_asked=fallback_asked,
+            latest_pass=fallback_pass,
+            max_valid=max_valid_prior,
         )
         assert_cloudsave_writable(
             self._config_manager,
@@ -1290,8 +1310,9 @@ class CorrectionsMixin:
         if settled_state == 'skip':
             return
         corrections = await self.aload_pending_corrections(name)
+        max_valid_prior = time.time() + 60.0
         latest_prior_asked, latest_prior_pass = _collect_prior_clarification_cooldowns(
-            corrections, max_valid=time.time() + 60.0,
+            corrections, max_valid=max_valid_prior,
         )
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
@@ -1333,7 +1354,10 @@ class CorrectionsMixin:
         ):
             fallback_pass = latest_prior_pass
         _apply_reopen_cooldown_fallback(
-            updated, latest_asked=fallback_asked, latest_pass=fallback_pass,
+            updated,
+            latest_asked=fallback_asked,
+            latest_pass=fallback_pass,
+            max_valid=max_valid_prior,
         )
         assert_cloudsave_writable(
             self._config_manager,

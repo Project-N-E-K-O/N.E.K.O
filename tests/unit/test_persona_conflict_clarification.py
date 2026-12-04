@@ -3420,6 +3420,73 @@ def test_c2_pass_cooldown_isolation_reopen_fallback_and_consume(tmp_path, monkey
     assert pm_race.get_due_clarification(_NAME, now=t_race + char_cooldown - 60) is None
     assert pm_race.get_due_clarification(_NAME, now=t_race + char_cooldown + 60)["id"] == "clr_race_other"
 
+    # 6. Pre-existing reopened row A carrying an older counted_at advances BOTH
+    # counted_at and surfaced_at when sidecar writes fail while a newer asked row B
+    # is present, so deleting B later never downgrades A's 6h asked cooldown to 2h [PASS].
+    if sidecar_path.exists():
+        sidecar_path.unlink()
+    pm_adv = _make_pm(tmp_path)
+    t_old_ask = fixed_now - 4 * _HOUR
+    t_new_ask = fixed_now - 60.0
+    _write_persona(tmp_path, _NAME, {
+        "master": {
+            "facts": [
+                {"id": "m1", "text": "平时不喝咖啡"},
+                {"id": "m2", "text": "养了一只蓝猫"},
+                {"id": "m3", "text": "住在南京"},
+            ],
+        },
+    })
+    _write_corrections(tmp_path, _NAME, [
+        {
+            "correction_id": "clr_reopened_old",
+            "entity": "master",
+            "old_text": "平时不喝咖啡",
+            "new_text": "最近每天喝美式",
+            "clarification_reopened": True,
+            "clarification_last_counted_at": t_old_ask,
+            "clarification_last_surfaced_at": t_old_ask,
+        },
+        {
+            "correction_id": "clr_asked_newer",
+            "entity": "master",
+            "old_text": "养了一只蓝猫",
+            "new_text": "养了一只橘猫",
+            "status": "needs_confirm",
+            "clarification_marked_at": t_old_ask,
+            "clarification_ask_count": 1,
+            "clarification_last_counted_at": t_new_ask,
+            "clarification_last_surfaced_at": t_new_ask,
+        },
+        {
+            "correction_id": "clr_third",
+            "entity": "master",
+            "old_text": "住在南京",
+            "new_text": "住在杭州",
+            "status": "needs_confirm",
+            "clarification_marked_at": t_old_ask + 60,
+            "clarification_ask_count": 0,
+            "clarification_last_surfaced_at": None,
+        },
+    ])
+    monkeypatch.setattr(corr_mod, "atomic_write_json", _fail_sidecar)
+    asyncio.run(pm_adv._aqueue_correction(_NAME, "爱吃甜食", "改吃清淡", "master"))
+    monkeypatch.setattr(corr_mod, "atomic_write_json", real_write)
+
+    rows_adv = _read_corrections(tmp_path, _NAME)
+    reopened_a = next(r for r in rows_adv if r["correction_id"] == "clr_reopened_old")
+    assert reopened_a["clarification_last_counted_at"] == pytest.approx(t_new_ask)
+    assert reopened_a["clarification_last_surfaced_at"] == pytest.approx(t_new_ask)
+
+    # Drop B (simulating manual deletion while sidecar stayed unwritable) and restart.
+    _write_corrections(
+        tmp_path, _NAME, [r for r in rows_adv if r.get("correction_id") != "clr_asked_newer"],
+    )
+    fresh_adv = _make_pm(tmp_path)
+    assert fresh_adv.get_due_clarification(_NAME, now=t_new_ask + pass_cooldown + 60) is None
+    assert fresh_adv.get_due_clarification(_NAME, now=t_new_ask + char_cooldown - 60) is None
+    assert fresh_adv.get_due_clarification(_NAME, now=t_new_ask + char_cooldown + 60)["id"] == "clr_third"
+
 
 def test_clarification_sidecar_utf8_bom_and_unique_corrupt_quarantine(tmp_path, monkeypatch):
     """Sidecar readers tolerate UTF-8 BOM without quarantining, and repeated
