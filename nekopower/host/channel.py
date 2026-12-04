@@ -683,6 +683,7 @@ class ChannelService:
         max_requests_ceiling: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
         extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
+        usage_sink: dict[str, Any] | None = None,
     ) -> DialogueTurnResult:
         """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for a channel."""
         if self._closing or self._closed:
@@ -828,6 +829,7 @@ class ChannelService:
                     extra_tools=extra_tools,
                     prompt_builder=prompt_builder,
                     session_rotated=bool(rotate or created),
+                    usage_sink=usage_sink,
                 )
         finally:
             if current_task is not None:
@@ -851,6 +853,7 @@ class ChannelService:
         extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
         session_rotated: bool = False,
+        usage_sink: dict[str, Any] | None = None,
     ) -> DialogueTurnResult:
         from nekopower.host.templates import (
             MESSENGER_WITHHELD,
@@ -996,9 +999,30 @@ class ChannelService:
         tools_called: list[str] = []
         turn_tokens_used = 0
         turn_started_mono = time.monotonic()
+        if usage_sink is not None:
+            usage_sink["session_id"] = session.id
+            usage_sink["tokens_used"] = 0
+            usage_sink["duration_seconds"] = 0.0
         quota_exhausted = False
         ended_reason = ""
         error_reason = ""
+
+        def _sync_usage_sink() -> None:
+            if usage_sink is not None:
+                usage_sink["session_id"] = session.id
+                usage_sink["tokens_used"] = turn_tokens_used
+                usage_sink["duration_seconds"] = max(0.0, time.monotonic() - turn_started_mono)
+
+        def _accumulate_usage_event(ev: dict[str, Any]) -> tuple[int, int, int, int]:
+            nonlocal turn_tokens_used
+            in_tok = int(ev.get("input") or 0)
+            out_tok = int(ev.get("output") or 0)
+            cache_r = int(ev.get("cache_read") or 0)
+            cache_w = int(ev.get("cache_write") or 0)
+            turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
+            budget_state["tokens_used"] = turn_tokens_used
+            _sync_usage_sink()
+            return in_tok, out_tok, cache_r, cache_w
 
         async def _record_model_cap(ev: dict[str, Any]) -> None:
             await self._task_agents.record_dialogue_model_capability(
@@ -1007,14 +1031,25 @@ class ChannelService:
                 event=ev,
             )
 
-        async def _drain_queued_model_caps() -> None:
+        def _drain_queued_usage_sync() -> list[dict[str, Any]]:
+            """Synchronously fold queued usage events into ``turn_tokens_used`` and return model-cap events."""
+            caps: list[dict[str, Any]] = []
             while not event_queue.empty():
                 try:
                     queued = event_queue.get_nowait()
                 except asyncio.QueueEmpty:
                     break
-                if queued.get("type") == "model_capability":
-                    await _record_model_cap(queued)
+                qtype = queued.get("type")
+                if qtype == "usage":
+                    _accumulate_usage_event(queued)
+                elif qtype == "model_capability":
+                    caps.append(queued)
+            _sync_usage_sink()
+            return caps
+
+        async def _drain_queued_model_caps() -> None:
+            for cap_ev in _drain_queued_usage_sync():
+                await _record_model_cap(cap_ev)
 
         try:
             # Synchronously claim the session before stopping compaction so an
@@ -1192,14 +1227,9 @@ class ChannelService:
                             err_model = str(ev.get("model") or getattr(model_cfg, "model", "") or "")
                             record_err(model=err_model, summary=bool(ev.get("summary")))
                     elif ev_type == "usage":
-                        in_tok = int(ev.get("input") or 0)
-                        out_tok = int(ev.get("output") or 0)
-                        cache_r = int(ev.get("cache_read") or 0)
-                        cache_w = int(ev.get("cache_write") or 0)
+                        in_tok, out_tok, cache_r, cache_w = _accumulate_usage_event(ev)
                         ctx_tok = ev.get("context_tokens")
                         is_summary = bool(ev.get("summary"))
-                        turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
-                        budget_state["tokens_used"] = turn_tokens_used
                         cache_w_1h = ev.get("cache_write_1h")
                         raw_req_started = ev.get("request_started_at")
                         req_started_val = (
@@ -1283,13 +1313,19 @@ class ChannelService:
                 raise asyncio.TimeoutError
             await asyncio.wait_for(_drive_turn(), timeout=remaining)
         except asyncio.TimeoutError:
+            _queued_caps = _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on timeout
                 pass
             try:
-                await asyncio.wait_for(_drain_queued_model_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
+                async def _flush_caps() -> None:
+                    for cap_ev in _queued_caps:
+                        await _record_model_cap(cap_ev)
+                    await _drain_queued_model_caps()
+
+                await asyncio.wait_for(_flush_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
             except Exception:  # noqa: BLE001 - best-effort bounded capability drain on timeout
                 pass
             return DialogueTurnResult(
@@ -1303,11 +1339,13 @@ class ChannelService:
                 duration_seconds=max(0.0, time.monotonic() - turn_started_mono),
             )
         except asyncio.CancelledError:
+            _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on cancellation
                 pass
+            _drain_queued_usage_sync()
             raise
         except Exception as exc:  # noqa: BLE001 - degrade cleanly to legacy proactive fallback
             logger.warning("[Dialogue] silent turn failed for session=%s (exc_type=%s)", session.id, type(exc).__name__)

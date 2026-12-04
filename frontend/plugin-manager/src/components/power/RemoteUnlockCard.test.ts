@@ -150,6 +150,7 @@ describe('RemoteUnlockCard', () => {
   it('retries automatically with backoff when the initial load fails transiently', async () => {
     vi.useFakeTimers()
     try {
+      vi.setSystemTime(new Date(1_800_000_000 * 1000))
       api.getMessengerRemoteUnlocks
         .mockRejectedValueOnce(new Error('network_down'))
         .mockResolvedValueOnce({ unlocks: makeUnlocks(['package_management']) })

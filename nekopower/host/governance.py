@@ -1095,7 +1095,17 @@ class GovernanceEngine:
         rid = norm["policy_id"] or f"R{secrets.token_hex(4)}"
         exp_val = norm["expires_at"]
 
+        clean_ev_ref = str(evidence_ref or "").strip()
+        clean_ev_excerpt = str(evidence_excerpt or "")[:200]
+        actor_slug = str(created_by or "desktop_ui")
+        actor_tier = "T0" if created_by == "desktop_ui" else "T1"
+        target_scope = f"{clean_scope_kind}:{clean_scope_value or '*'}"
+
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            if actor_tier != "T0" and clean_ev_ref.startswith("M"):
+                reused = conn.execute(_EVIDENCE_CONSUMED_SQL, (clean_ev_ref,)).fetchone()
+                if reused is not None:
+                    raise ValueError("evidence_already_used")
             conn.execute(
                 "INSERT INTO governance_policies "
                 "(id, scope_kind, scope_value, action_pattern, mode, evidence_ref, evidence_excerpt, "
@@ -1112,13 +1122,29 @@ class GovernanceEngine:
                     clean_scope_value,
                     clean_action,
                     clean_mode,
-                    str(evidence_ref or ""),
-                    str(evidence_excerpt or "")[:200],
-                    str(created_by or "desktop_ui"),
+                    clean_ev_ref,
+                    clean_ev_excerpt,
+                    actor_slug,
                     now,
                     now,
                     exp_val,
                     1 if enabled else 0,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, ?, 'policy_upsert', ?, ?, ?, ?, 1, '', ?)",
+                (
+                    now,
+                    actor_slug,
+                    actor_tier,
+                    target_scope,
+                    clean_ev_ref,
+                    clean_ev_excerpt,
+                    clean_mode,
+                    json.dumps({"policy_id": rid, "action_pattern": clean_action}, ensure_ascii=False),
                 ),
             )
             return {
@@ -1127,27 +1153,15 @@ class GovernanceEngine:
                 "scope_value": clean_scope_value,
                 "action_pattern": clean_action,
                 "mode": clean_mode,
-                "evidence_ref": str(evidence_ref or ""),
-                "evidence_excerpt": str(evidence_excerpt or "")[:200],
-                "created_by": str(created_by or "desktop_ui"),
+                "evidence_ref": clean_ev_ref,
+                "evidence_excerpt": clean_ev_excerpt,
+                "created_by": actor_slug,
                 "updated_at": now,
                 "expires_at": exp_val,
                 "enabled": bool(enabled),
             }
 
-        row = await self._ledger.run(work)
-        await self.record_audit(
-            actor_channel_slug=str(created_by or "desktop_ui"),
-            actor_trust_tier="T0" if created_by == "desktop_ui" else "T1",
-            action_kind="policy_upsert",
-            target_scope=f"{clean_scope_kind}:{clean_scope_value or '*'}",
-            evidence_ref=evidence_ref,
-            evidence_excerpt=evidence_excerpt,
-            decision=clean_mode,
-            ok=True,
-            detail={"policy_id": rid, "action_pattern": clean_action},
-        )
-        return row
+        return await self._ledger.run(work)
 
     async def delete_policy(
         self,
@@ -1162,23 +1176,37 @@ class GovernanceEngine:
         if not _POLICY_ID_RE.fullmatch(clean):
             return False
         rid = "R" + clean[1:].lower()
+        clean_ev_ref = str(evidence_ref or "").strip()
+        clean_ev_excerpt = str(evidence_excerpt or "")[:200]
+        actor_tier = "T0" if actor == "desktop_ui" else "T1"
+        now = self._clock()
 
         def work(conn: sqlite3.Connection) -> bool:
+            if actor_tier != "T0" and clean_ev_ref.startswith("M"):
+                reused = conn.execute(_EVIDENCE_CONSUMED_SQL, (clean_ev_ref,)).fetchone()
+                if reused is not None:
+                    raise ValueError("evidence_already_used")
             cur = conn.execute("DELETE FROM governance_policies WHERE id = ?", (rid,))
-            return cur.rowcount > 0
+            removed = cur.rowcount > 0
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, ?, 'policy_delete', ?, ?, ?, ?, ?, '', '{}')",
+                (
+                    now,
+                    str(actor or "desktop_ui"),
+                    actor_tier,
+                    rid,
+                    clean_ev_ref,
+                    clean_ev_excerpt,
+                    "allow" if removed else "not_found",
+                    1 if removed else 0,
+                ),
+            )
+            return removed
 
-        removed = await self._ledger.run(work)
-        await self.record_audit(
-            actor_channel_slug=actor,
-            actor_trust_tier="T0" if actor == "desktop_ui" else "T1",
-            action_kind="policy_delete",
-            target_scope=rid,
-            evidence_ref=evidence_ref,
-            evidence_excerpt=evidence_excerpt,
-            decision="allow" if removed else "not_found",
-            ok=removed,
-        )
-        return removed
+        return await self._ledger.run(work)
 
     async def list_policies(self) -> list[dict[str, Any]]:
         """List all persisted governance policies."""
@@ -1247,7 +1275,17 @@ class GovernanceEngine:
         bid = norm["rule_id"] or f"B{secrets.token_hex(4)}"
         now = self._clock()
 
+        clean_ev_ref = str(evidence_ref or "").strip()
+        clean_ev_excerpt = str(evidence_excerpt or "")[:200]
+        actor_slug = str(created_by or "desktop_ui")
+        actor_tier = "T0" if created_by == "desktop_ui" else "T1"
+        target_scope = f"{clean_scope_kind}:{clean_scope_value or '*'}"
+
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            if actor_tier != "T0" and clean_ev_ref.startswith("M"):
+                reused = conn.execute(_EVIDENCE_CONSUMED_SQL, (clean_ev_ref,)).fetchone()
+                if reused is not None:
+                    raise ValueError("evidence_already_used")
             conn.execute(
                 "INSERT INTO budget_rules "
                 "(id, scope_kind, scope_value, actor_key, dimension, period, limit_value, "
@@ -1267,12 +1305,30 @@ class GovernanceEngine:
                     clean_dim,
                     clean_period,
                     val,
-                    str(evidence_ref or ""),
-                    str(evidence_excerpt or "")[:200],
-                    str(created_by or "desktop_ui"),
+                    clean_ev_ref,
+                    clean_ev_excerpt,
+                    actor_slug,
                     now,
                     now,
                     1 if enabled else 0,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, ?, 'budget_upsert', ?, ?, ?, 'allow', 1, '', ?)",
+                (
+                    now,
+                    actor_slug,
+                    actor_tier,
+                    target_scope,
+                    clean_ev_ref,
+                    clean_ev_excerpt,
+                    json.dumps(
+                        {"budget_id": bid, "dimension": clean_dim, "period": clean_period, "limit_value": val},
+                        ensure_ascii=False,
+                    ),
                 ),
             )
             return {
@@ -1283,26 +1339,14 @@ class GovernanceEngine:
                 "dimension": clean_dim,
                 "period": clean_period,
                 "limit_value": val,
-                "evidence_ref": str(evidence_ref or ""),
-                "evidence_excerpt": str(evidence_excerpt or "")[:200],
-                "created_by": str(created_by or "desktop_ui"),
+                "evidence_ref": clean_ev_ref,
+                "evidence_excerpt": clean_ev_excerpt,
+                "created_by": actor_slug,
                 "updated_at": now,
                 "enabled": bool(enabled),
             }
 
-        row = await self._ledger.run(work)
-        await self.record_audit(
-            actor_channel_slug=str(created_by or "desktop_ui"),
-            actor_trust_tier="T0" if created_by == "desktop_ui" else "T1",
-            action_kind="budget_upsert",
-            target_scope=f"{clean_scope_kind}:{clean_scope_value or '*'}",
-            evidence_ref=evidence_ref,
-            evidence_excerpt=evidence_excerpt,
-            decision="allow",
-            ok=True,
-            detail={"budget_id": bid, "dimension": clean_dim, "period": clean_period, "limit_value": val},
-        )
-        return row
+        return await self._ledger.run(work)
 
     async def delete_budget_rule(
         self,
@@ -1317,23 +1361,37 @@ class GovernanceEngine:
         if not _BUDGET_ID_RE.fullmatch(clean):
             return False
         bid = "B" + clean[1:].lower()
+        clean_ev_ref = str(evidence_ref or "").strip()
+        clean_ev_excerpt = str(evidence_excerpt or "")[:200]
+        actor_tier = "T0" if actor == "desktop_ui" else "T1"
+        now = self._clock()
 
         def work(conn: sqlite3.Connection) -> bool:
+            if actor_tier != "T0" and clean_ev_ref.startswith("M"):
+                reused = conn.execute(_EVIDENCE_CONSUMED_SQL, (clean_ev_ref,)).fetchone()
+                if reused is not None:
+                    raise ValueError("evidence_already_used")
             cur = conn.execute("DELETE FROM budget_rules WHERE id = ?", (bid,))
-            return cur.rowcount > 0
+            removed = cur.rowcount > 0
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, ?, 'budget_delete', ?, ?, ?, ?, ?, '', '{}')",
+                (
+                    now,
+                    str(actor or "desktop_ui"),
+                    actor_tier,
+                    bid,
+                    clean_ev_ref,
+                    clean_ev_excerpt,
+                    "allow" if removed else "not_found",
+                    1 if removed else 0,
+                ),
+            )
+            return removed
 
-        removed = await self._ledger.run(work)
-        await self.record_audit(
-            actor_channel_slug=actor,
-            actor_trust_tier="T0" if actor == "desktop_ui" else "T1",
-            action_kind="budget_delete",
-            target_scope=bid,
-            evidence_ref=evidence_ref,
-            evidence_excerpt=evidence_excerpt,
-            decision="allow" if removed else "not_found",
-            ok=removed,
-        )
-        return removed
+        return await self._ledger.run(work)
 
     async def list_budget_rules(self) -> list[dict[str, Any]]:
         """List all persisted external-channel budget rules."""
@@ -1495,8 +1553,17 @@ class GovernanceEngine:
             if not math.isfinite(hours) or hours <= 0.0 or hours > 720.0:
                 raise ValueError("invalid_duration_hours")
 
+        clean_ev_ref = str(evidence_ref or "").strip()
+        actor_slug = str(granted_by or "desktop_ui")
+        actor_tier = "T0" if granted_by == "desktop_ui" else "T1"
+        clean_reason = str(reason or "").strip()[:240]
+
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
             now = self._clock()
+            if actor_tier != "T0" and clean_ev_ref.startswith("M"):
+                reused = conn.execute(_EVIDENCE_CONSUMED_SQL, (clean_ev_ref,)).fetchone()
+                if reused is not None:
+                    raise ValueError("evidence_already_used")
             expires_at = _end_of_day_utc(now) if hours is None else now + (hours * 3600.0)
             scopes = _limit_bonus_scope_candidates(clean_scope)
             placeholders = ",".join("?" for _ in scopes)
@@ -1519,44 +1586,53 @@ class GovernanceEngine:
                     clean_key,
                     clean_scope,
                     num_delta,
-                    str(reason or "").strip()[:240],
+                    clean_reason,
                     str(approval_id or ""),
-                    str(evidence_ref or ""),
-                    str(granted_by or "desktop_ui"),
+                    clean_ev_ref,
+                    actor_slug,
                     now,
                     expires_at,
                 ),
             )
             effective = self._clamp_limit_value(spec, spec.default + active_bonus + num_delta)
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, ?, 'limit_bonus_applied', ?, ?, '', 'allow', 1, ?, ?)",
+                (
+                    now,
+                    actor_slug,
+                    actor_tier,
+                    f"{clean_key}@{clean_scope}",
+                    clean_ev_ref,
+                    clean_reason,
+                    json.dumps(
+                        {
+                            "delta": num_delta,
+                            "effective": effective,
+                            "expires_at": expires_at,
+                            "approval_id": approval_id,
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
             return {
                 "id": int(cur.lastrowid),
                 "limit_key": clean_key,
                 "scope_key": clean_scope,
                 "delta": num_delta,
-                "reason": str(reason or "").strip()[:240],
+                "reason": clean_reason,
                 "approval_id": str(approval_id or ""),
-                "evidence_ref": str(evidence_ref or ""),
-                "granted_by": str(granted_by or "desktop_ui"),
+                "evidence_ref": clean_ev_ref,
+                "granted_by": actor_slug,
                 "created_at": now,
                 "expires_at": expires_at,
                 "effective": effective,
             }
 
-        entry = await self._ledger.run(work)
-        effective = float(entry["effective"])
-        expires_at = float(entry["expires_at"])
-        await self.record_audit(
-            actor_channel_slug=str(granted_by or "desktop_ui"),
-            actor_trust_tier="T0" if granted_by == "desktop_ui" else "T1",
-            action_kind="limit_bonus_applied",
-            target_scope=f"{clean_key}@{clean_scope}",
-            evidence_ref=evidence_ref,
-            decision="allow",
-            ok=True,
-            reason=str(reason or "").strip()[:240],
-            detail={"delta": num_delta, "effective": effective, "expires_at": expires_at, "approval_id": approval_id},
-        )
-        return entry
+        return await self._ledger.run(work)
 
     async def get_limit_snapshot(self, scope_key: str = "global") -> dict[str, Any]:
         """Return every registered limit with default, active bonus, effective value, and active bonus rows."""
@@ -1611,6 +1687,7 @@ class GovernanceEngine:
                     "max_bonus": spec.max_bonus,
                     "unit": spec.unit,
                     "scope": spec.scope,
+                    "enforced_by": spec.enforced_by,
                 }
             )
         return {
@@ -2147,6 +2224,155 @@ class GovernanceEngine:
         )
         return approval_id
 
+    async def consume_approved_dialogue_messages(
+        self,
+        *,
+        channel_slug: str,
+        msg_ids: Sequence[int],
+        args_hash: str = "",
+    ) -> tuple[str | None, int]:
+        """Atomically consume approved ``dialogue_turn`` coverage for ``msg_ids``.
+
+        Ensures unapproved messages in the same channel cannot hijack a channel-level grant,
+        while preserving remaining approved ``waiting_msg_ids`` when a large approved batch
+        is split across multiple sub-turns. Returns ``(approval_id, effect_row_id)``.
+        """
+        clean_slug = str(channel_slug or "").strip()
+        req_ids = sorted({int(m) for m in msg_ids if isinstance(m, int) and m > 0})
+        if not clean_slug:
+            return None, 0
+
+        def work(conn: sqlite3.Connection) -> tuple[str | None, int]:
+            now = self._clock()
+            rows = conn.execute(
+                "SELECT id, approval_id, payload_json FROM owner_effects "
+                "WHERE effect_kind = 'action' AND target_key = ? "
+                "ORDER BY applied_at ASC, id ASC",
+                (clean_slug,),
+            ).fetchall()
+            for r in rows:
+                try:
+                    payload = json.loads(r["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                if str(payload.get("tool") or "").strip().lower() != "dialogue_turn":
+                    continue
+                raw_waiting = payload.get("waiting_msg_ids")
+                grant_ids = {
+                    int(m)
+                    for m in (raw_waiting if isinstance(raw_waiting, list) else [])
+                    if isinstance(m, int) and m > 0
+                }
+                if req_ids:
+                    if not set(req_ids).issubset(grant_ids):
+                        continue
+                    remaining = sorted(grant_ids - set(req_ids))
+                    payload["waiting_msg_ids"] = remaining
+                    new_kind = "action" if remaining else "action_consumed"
+                    cur = conn.execute(
+                        "UPDATE owner_effects SET effect_kind = ?, payload_json = ? "
+                        "WHERE id = ? AND effect_kind = 'action'",
+                        (new_kind, json.dumps(payload, ensure_ascii=False), int(r["id"])),
+                    )
+                else:
+                    if args_hash and str(payload.get("args_hash") or "").strip() != args_hash:
+                        continue
+                    if grant_ids:
+                        continue
+                    cur = conn.execute(
+                        "UPDATE owner_effects SET effect_kind = 'action_consumed' "
+                        "WHERE id = ? AND effect_kind = 'action'",
+                        (int(r["id"]),),
+                    )
+                if cur.rowcount != 1:
+                    continue
+                approval_id = str(r["approval_id"])
+                conn.execute(
+                    "INSERT INTO governance_audit "
+                    "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                    "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                    "VALUES (?, ?, 'T2', 'action_consumed:dialogue_turn', ?, ?, ?, 'allow', 1, "
+                    "'approved_action_consumed', ?)",
+                    (
+                        now,
+                        clean_slug,
+                        clean_slug,
+                        approval_id,
+                        f"{approval_id}: dialogue_turn"[:200],
+                        json.dumps({"approval_id": approval_id, "msg_ids": req_ids}, ensure_ascii=False),
+                    ),
+                )
+                return approval_id, int(r["id"])
+            return None, 0
+
+        return await self._ledger.run(work)
+
+    async def restore_approved_dialogue_messages(
+        self,
+        *,
+        effect_row_id: int,
+        msg_ids: Sequence[int],
+        approval_id: str = "",
+        channel_slug: str = "",
+        reason: str = "pre_execution_retry",
+    ) -> None:
+        """Restore consumed ``dialogue_turn`` message IDs back into ``owner_effects`` before retry."""
+        if effect_row_id <= 0:
+            return
+        restore_ids = sorted({int(m) for m in msg_ids if isinstance(m, int) and m > 0})
+
+        def work(conn: sqlite3.Connection) -> None:
+            now = self._clock()
+            row = conn.execute(
+                "SELECT id, approval_id, payload_json FROM owner_effects WHERE id = ?",
+                (int(effect_row_id),),
+            ).fetchone()
+            if row is None:
+                return
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except Exception:  # noqa: BLE001
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            existing = {
+                int(m)
+                for m in (
+                    payload.get("waiting_msg_ids")
+                    if isinstance(payload.get("waiting_msg_ids"), list)
+                    else []
+                )
+                if isinstance(m, int) and m > 0
+            }
+            payload["waiting_msg_ids"] = sorted(existing | set(restore_ids))
+            conn.execute(
+                "UPDATE owner_effects SET effect_kind = 'action', payload_json = ? WHERE id = ?",
+                (json.dumps(payload, ensure_ascii=False), int(effect_row_id)),
+            )
+            appr = str(approval_id or row["approval_id"] or "")
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, 'T0', 'approved_action_compensated', ?, ?, ?, 'restored', 1, ?, ?)",
+                (
+                    now,
+                    str(channel_slug or ""),
+                    str(channel_slug or ""),
+                    appr,
+                    f"{appr}: dialogue_turn restored"[:200],
+                    str(reason or "pre_execution_retry"),
+                    json.dumps(
+                        {"approval_id": appr, "effect_row_id": int(effect_row_id), "msg_ids": restore_ids},
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+
+        await self._ledger.run(work)
+
     async def consume_approved_action_and_reserve_budget(
         self,
         *,
@@ -2247,6 +2473,7 @@ class GovernanceEngine:
                         ids = [int(rid) for rid in late_res_ids if isinstance(rid, int) and rid > 0]
 
                         def _atomic_compensate(conn: sqlite3.Connection) -> None:
+                            comp_now = self._clock()
                             if ids:
                                 placeholders = ",".join("?" for _ in ids)
                                 conn.execute(
@@ -2259,19 +2486,42 @@ class GovernanceEngine:
                                     "WHERE id = ? AND effect_kind = 'action_consumed'",
                                     (late_effect_id,),
                                 )
+                            conn.execute(
+                                "INSERT INTO governance_audit "
+                                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                                "VALUES (?, ?, ?, 'approved_action_compensated', ?, ?, ?, 'restored', 1, "
+                                "'cancelled_before_execution', ?)",
+                                (
+                                    comp_now,
+                                    clean_slug,
+                                    str(trust_tier or "T2"),
+                                    clean_slug,
+                                    str(late_appr or ""),
+                                    f"{late_appr or ''}: {clean_action} restored"[:200],
+                                    json.dumps(
+                                        {
+                                            "approval_id": late_appr,
+                                            "effect_row_id": late_effect_id,
+                                            "refunded_usage_ids": ids,
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                ),
+                            )
 
-                        for attempt in range(3):
+                        for attempt in range(5):
                             try:
                                 await self._ledger.run(_atomic_compensate)
                                 return
                             except sqlite3.OperationalError:
-                                if attempt >= 2:
+                                if attempt >= 4:
                                     logger.warning(
                                         "[Governance] failed to compensate cancelled action consume %s after retries",
                                         late_appr,
                                     )
                                     return
-                                await asyncio.sleep(0.05 * (attempt + 1))
+                                await asyncio.sleep(0.05 * (2 ** attempt))
 
                     self._track_bg_task(_undo())
 
@@ -2691,6 +2941,10 @@ class GovernanceEngine:
                 detail={"approval_id": item["id"]},
             )
             await _invoke_hook(self._on_approval_closed, item, "on_approval_closed")
+            if str(item.get("action_kind") or "").strip().lower() == "dialogue_turn":
+                # Release waiting_msg_ids from _scheduled_msg_ids and dispatch_pending so
+                # expired unapproved dialogue batches are never stranded in memory.
+                await _invoke_hook(self._on_requester_wake, item, "on_requester_wake")
         return expired
 
     async def list_approvals(self, *, status: str | None = None, limit: int | None = 50) -> list[dict[str, Any]]:

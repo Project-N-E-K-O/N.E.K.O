@@ -82,17 +82,20 @@ class LimitSpec:
     scope: str  # "global" | "channel" | "session"
     min_value: float = 0.0
     max_bonus: float | None = None
+    enforced_by: str = "always"  # "always" | "budget_rule"
 
 
 def build_limit_registry() -> dict[str, LimitSpec]:
-    """Build the PR 3/4 registry of runtime-enforced raisable numeric limits.
+    """Build the PR 3/4 registry of runtime-wired raisable numeric limits.
 
-    Every key registered here is connected to a live enforcement point in PR 3/4
-    (``dialogue_external_max_requests`` in ``ExternalChannelAdapter.process_batch`` and
-    ``channel_daily_*`` in ``GovernanceEngine._check_budgets_conn`` + ``process_batch``).
+    ``dialogue_external_max_requests`` (``enforced_by="always"``) enforces its default
+    directly on every external turn in ``ExternalChannelAdapter.process_batch``.
+    ``channel_daily_*`` (``enforced_by="budget_rule"``) provide temporary additive bonuses
+    on top of enabled ``budget_rules`` matching that dimension in
+    ``GovernanceEngine._check_budgets_conn`` (when no budget rule is configured for a
+    dimension, no cap is enforced and ``default`` serves only as a reference baseline).
     PR 4/4 consolidation / cross-session / side-answer limit keys are registered in PR 4/4
-    alongside their runtime enforcement sites so no raisable key is ever disconnected from
-    enforcement.
+    alongside their runtime enforcement sites.
     """
     specs = (
         LimitSpec(
@@ -102,6 +105,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="channel",
             min_value=1.0,
             max_bonus=float(settings.MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS),
+            enforced_by="always",
         ),
         LimitSpec(
             key="channel_daily_tokens",
@@ -110,6 +114,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="channel",
             min_value=0.0,
             max_bonus=2_000_000.0,
+            enforced_by="budget_rule",
         ),
         LimitSpec(
             key="channel_daily_count",
@@ -118,6 +123,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="channel",
             min_value=0.0,
             max_bonus=1_000.0,
+            enforced_by="budget_rule",
         ),
         LimitSpec(
             key="channel_daily_duration_seconds",
@@ -126,6 +132,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="channel",
             min_value=0.0,
             max_bonus=43_200.0,
+            enforced_by="budget_rule",
         ),
     )
     return {spec.key: spec for spec in specs}

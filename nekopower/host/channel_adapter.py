@@ -1966,6 +1966,8 @@ class ExternalChannelAdapter:
             return list(pending), []
         sample = pending[0]
         first_plugin = str(sample.get("plugin_id") or "")
+        first_appr = str(sample.get("approved_dialogue_card_id") or "")
+        first_wake = bool(sample.get("is_system_wake"))
         intro = CHANNEL_INCOMING_INTRO_TEMPLATE.format(
             chat_type=sample.get("chat_type", "group"),
             platform=sample.get("platform", ""),
@@ -1974,7 +1976,11 @@ class ExternalChannelAdapter:
         chunk: list[dict[str, Any]] = []
         used = 0
         for idx, item in enumerate(pending):
-            if chunk and str(item.get("plugin_id") or "") != first_plugin:
+            if chunk and (
+                str(item.get("plugin_id") or "") != first_plugin
+                or str(item.get("approved_dialogue_card_id") or "") != first_appr
+                or bool(item.get("is_system_wake")) != first_wake
+            ):
                 return chunk, list(pending[idx:])
             line = f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
             line_tokens = count_tokens(line) + 1
@@ -2033,9 +2039,13 @@ class ExternalChannelAdapter:
                         else ""
                     )
                     if fail_reason == "awaiting_approval":
-                        # Hold the inbound batch with dispatch_pending=1 and keep its IDs in
-                        # _scheduled_msg_ids without scheduling periodic retries; wake_after_approval()
-                        # replays the original batch on approval or clears dispatch_pending on denial.
+                        # Hold only regular inbound waiting messages under the pending approval card;
+                        # release any system-wake IDs so they are never stranded outside waiting_msg_ids.
+                        for it in batch:
+                            if it.get("is_system_wake"):
+                                raw_id = it.get("id")
+                                if isinstance(raw_id, int):
+                                    self._scheduled_msg_ids.discard(raw_id)
                         continue
                     keep_pending = self._closed or (
                         outcome is not None
@@ -2921,9 +2931,12 @@ class ExternalChannelAdapter:
         if not isinstance(args, dict) or not args:
             return f"#{args_hash[:6]}" if args_hash else ""
         secret_tokens = ("token", "secret", "password", "passwd", "api_key", "apikey", "cookie", "auth", "credential")
-        # Use ASCII alphanumeric boundaries rather than \b so emails/secrets directly adjacent to
-        # CJK characters (e.g. "联系alice@example.com即可") are still redacted reliably.
-        email_re = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9.-])")
+        # Use ASCII boundaries rather than \b so emails directly adjacent to CJK characters
+        # (e.g. "联系alice@example.com即可") or trailing sentence punctuation ("alice@example.com.")
+        # are still redacted cleanly without breaking multi-label domains like "alice@example.co.uk".
+        email_re = re.compile(
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"
+        )
         long_secret_re = re.compile(
             r"(?<![A-Za-z0-9_-])(?:sk-|ghp_|gho_|xox[baprs]-)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])",
             re.IGNORECASE,
@@ -2978,7 +2991,12 @@ class ExternalChannelAdapter:
         return (", ".join(parts) + tag)[:80]
 
     async def process_batch(
-        self, batch: Sequence[dict[str, Any]], *, _retried: bool = False, _approved_turn: bool = False
+        self,
+        batch: Sequence[dict[str, Any]],
+        *,
+        _retried: bool = False,
+        _approved_turn: bool = False,
+        _consumed_dialogue_effect: tuple[int, str] = (0, ""),
     ) -> DialogueTurnResult | None:
         """Process one debounced batch of inbound messages for a single external channel."""
         from utils.tokenize import count_tokens, truncate_to_tokens
@@ -3245,6 +3263,34 @@ class ExternalChannelAdapter:
         effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
         turn_actor_key = _canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else ""
         turn_approved = _approved_turn
+        consumed_effect_row_id, consumed_appr_id = _consumed_dialogue_effect
+        batch_in_ids = [
+            int(it["id"])
+            for it in batch
+            if isinstance(it.get("id"), int) and not it.get("is_system_wake")
+        ]
+
+        async def _restore_dialogue_grant(restore_reason: str) -> None:
+            nonlocal consumed_effect_row_id
+            if self._governance is None or consumed_effect_row_id <= 0:
+                return
+            eff_id = consumed_effect_row_id
+            consumed_effect_row_id = 0
+            try:
+                await self._governance.restore_approved_dialogue_messages(
+                    effect_row_id=eff_id,
+                    msg_ids=batch_in_ids,
+                    approval_id=consumed_appr_id,
+                    channel_slug=channel_slug,
+                    reason=restore_reason,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[Messenger] failed to restore dialogue_turn approval for %s (exc_type=%s)",
+                    channel_slug,
+                    type(exc).__name__,
+                )
+
         if self._governance is not None:
             try:
                 effective_max_requests = max(
@@ -3271,6 +3317,7 @@ class ExternalChannelAdapter:
                     channel_slug,
                     type(exc).__name__,
                 )
+                await _restore_dialogue_grant("governance_unavailable")
                 return DialogueTurnResult(ok=False, fallback=False, reason="governance_unavailable")
             if turn_eval.decision in ("budget_exceeded", "deny"):
                 logger.info(
@@ -3279,12 +3326,14 @@ class ExternalChannelAdapter:
                     turn_eval.decision,
                     turn_eval.reason,
                 )
+                if turn_eval.decision == "budget_exceeded":
+                    await _restore_dialogue_grant("budget_exceeded")
                 return DialogueTurnResult(ok=False, fallback=False, reason=turn_eval.decision)
             if turn_eval.decision == "require_approval" and not turn_approved:
                 turn_key_hash = hashlib.sha256(f"dialogue_turn:{channel_slug}".encode("utf-8")).hexdigest()[:32]
-                consumed_id = await self._governance.consume_approved_action(
+                consumed_id, eff_row_id = await self._governance.consume_approved_dialogue_messages(
                     channel_slug=channel_slug,
-                    action_kind="dialogue_turn",
+                    msg_ids=batch_in_ids,
                     args_hash=turn_key_hash,
                 )
                 if consumed_id is None:
@@ -3292,11 +3341,7 @@ class ExternalChannelAdapter:
                     # another approval card or loop; treat them as terminal.
                     if all(bool(it.get("is_system_wake")) for it in batch):
                         return DialogueTurnResult(ok=False, fallback=False, reason="require_approval_wake_dropped")
-                    waiting_msg_ids = [
-                        int(it["id"])
-                        for it in batch
-                        if isinstance(it.get("id"), int) and not it.get("is_system_wake")
-                    ]
+                    waiting_msg_ids = list(batch_in_ids)
                     try:
                         appr = await self._governance.create_approval(
                             kind="action",
@@ -3373,33 +3418,103 @@ class ExternalChannelAdapter:
                                 return DialogueTurnResult(ok=False, fallback=False, reason="governance_unavailable")
                     return DialogueTurnResult(ok=False, fallback=False, reason="awaiting_approval")
                 turn_approved = True
+                consumed_effect_row_id = eff_row_id
+                consumed_appr_id = consumed_id
+
+        import inspect
 
         turn_started_mono = time.monotonic()
-        result = await self._channels.run_dialogue_turn(
-            lanlan_name=lanlan_name,
-            prompt_text="",
-            prompt_builder=_build_prompt,
-            session_key=session_key,
-            channel_kind=channel_kind,
-            system_context=system_context,
-            memory_scope=SCOPE_SCOPED,
-            subjects=policy.subjects,
-            boundary_subjects=policy.boundary_subjects,
-            expand_cross_group=policy.expand_cross_group,
-            context_tier=CONTEXT_TIER_PRIVATE,
-            max_requests=effective_max_requests,
-            max_requests_ceiling=effective_max_requests,
-            extra_tools=extra_tools,
-        )
+        turn_usage: dict[str, Any] = {"tokens_used": 0, "duration_seconds": 0.0, "session_id": ""}
+        turn_call_kwargs: dict[str, Any] = {
+            "lanlan_name": lanlan_name,
+            "prompt_text": "",
+            "prompt_builder": _build_prompt,
+            "session_key": session_key,
+            "channel_kind": channel_kind,
+            "system_context": system_context,
+            "memory_scope": SCOPE_SCOPED,
+            "subjects": policy.subjects,
+            "boundary_subjects": policy.boundary_subjects,
+            "expand_cross_group": policy.expand_cross_group,
+            "context_tier": CONTEXT_TIER_PRIVATE,
+            "max_requests": effective_max_requests,
+            "max_requests_ceiling": effective_max_requests,
+            "extra_tools": extra_tools,
+        }
+        try:
+            sig_params = inspect.signature(self._channels.run_dialogue_turn).parameters
+            if "usage_sink" in sig_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+            ):
+                turn_call_kwargs["usage_sink"] = turn_usage
+        except (TypeError, ValueError):
+            pass
+
+        try:
+            result = await self._channels.run_dialogue_turn(**turn_call_kwargs)
+        except asyncio.CancelledError:
+            if self._governance is not None:
+                cancel_tokens = int(turn_usage.get("tokens_used") or 0)
+                cancel_dur = float(turn_usage.get("duration_seconds") or 0.0)
+                if cancel_dur <= 0.0:
+                    cancel_dur = max(0.0, time.monotonic() - turn_started_mono)
+                cancel_sid = str(turn_usage.get("session_id") or turn_state.get("session_id") or "dialogue_turn")
+                cancel_eff_id = consumed_effect_row_id
+                cancel_appr_id = consumed_appr_id
+                consumed_effect_row_id = 0
+                gov = self._governance
+
+                async def _finalize_cancelled_turn() -> None:
+                    entries: list[tuple[str, float]] = []
+                    if cancel_tokens > 0:
+                        entries.append(("tokens", float(cancel_tokens)))
+                    if cancel_dur > 0.0:
+                        entries.append(("duration", cancel_dur))
+                    for dim_name, dim_val in entries:
+                        try:
+                            await gov.record_budget_usage(
+                                scope_key=channel_slug,
+                                platform=platform,
+                                chat_type=chat_type,
+                                dimension=dim_name,
+                                amount=dim_val,
+                                actor_key=turn_actor_key,
+                                reference_id=cancel_sid,
+                            )
+                        except Exception:  # noqa: BLE001 - best-effort accounting during shutdown
+                            pass
+                    if cancel_eff_id > 0 and cancel_tokens <= 0:
+                        try:
+                            await gov.restore_approved_dialogue_messages(
+                                effect_row_id=cancel_eff_id,
+                                msg_ids=batch_in_ids,
+                                approval_id=cancel_appr_id,
+                                channel_slug=channel_slug,
+                                reason="cancelled_before_execution",
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                track_bg = getattr(gov, "_track_bg_task", None)
+                if callable(track_bg):
+                    track_bg(_finalize_cancelled_turn())
+            raise
+
         # Record actual turn resource consumption (tokens / duration) into budget_usage_ledger
         # so non-count budget dimensions accumulate across turns even on partial/failed runs.
         if self._governance is not None:
             actual_duration = (
                 float(result.duration_seconds)
                 if getattr(result, "duration_seconds", 0.0) > 0.0
-                else max(0.0, time.monotonic() - turn_started_mono)
+                else (
+                    float(turn_usage.get("duration_seconds") or 0.0)
+                    or max(0.0, time.monotonic() - turn_started_mono)
+                )
             )
-            raw_tokens = int(getattr(result, "tokens_used", 0) or 0)
+            raw_tokens = max(
+                int(getattr(result, "tokens_used", 0) or 0),
+                int(turn_usage.get("tokens_used") or 0),
+            )
             actual_tokens = (
                 raw_tokens
                 if raw_tokens > 0
@@ -3439,7 +3554,19 @@ class ExternalChannelAdapter:
             )
             if result.reason == "session_busy" and not _retried and not self._closed:
                 await asyncio.sleep(0.15)
-                return await self.process_batch(batch, _retried=True, _approved_turn=turn_approved)
+                return await self.process_batch(
+                    batch,
+                    _retried=True,
+                    _approved_turn=turn_approved,
+                    _consumed_dialogue_effect=(consumed_effect_row_id, consumed_appr_id),
+                )
+            if (
+                consumed_effect_row_id > 0
+                and not result.tool_used
+                and int(getattr(result, "tokens_used", 0) or 0) <= 0
+                and _is_retriable_pre_execution_reason(str(result.reason or ""))
+            ):
+                await _restore_dialogue_grant(str(result.reason or "pre_execution_retry"))
             return result
 
         consumed_notice_ids = list(turn_state.get("system_notice_ids") or ())
@@ -4357,6 +4484,7 @@ class ExternalChannelAdapter:
                                         "mentioned": bool(r["mentioned"]),
                                         "is_system_wake": False,
                                         "synthetic_sender": False,
+                                        "approved_dialogue_card_id": q_id,
                                         "lanlan_name": lan,
                                         "respond_mode": str(
                                             r["pol_respond_mode"] or ("always" if ctype == "dm" else "mention_only")

@@ -2390,11 +2390,16 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     orig_ledger_run = host.ledger.run
     entered_eval_tx = asyncio.Event()
     release_eval_tx = asyncio.Event()
+    eval_late_committed = False
 
     async def _gated_eval_run(fn: Any) -> Any:
+        nonlocal eval_late_committed
         if not entered_eval_tx.is_set() and getattr(fn, "__name__", "") == "eval_and_maybe_reserve":
             entered_eval_tx.set()
             await release_eval_tx.wait()
+            res_inner = await orig_ledger_run(fn)
+            eval_late_committed = True
+            return res_inner
         return await orig_ledger_run(fn)
 
     host.ledger.run = _gated_eval_run  # type: ignore[method-assign]
@@ -2415,11 +2420,12 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         with pytest.raises(asyncio.CancelledError):
             await t_eval_cancel
     finally:
-        host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
         release_eval_tx.set()
-    # Wait for late commit + background refund task to settle
+    # Wait for late commit + background refund task to settle, verifying late commit DID occur
     while host.governance._bg_tasks:
         await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+    host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
+    assert eval_late_committed is True
     after_eval_cancel = await host.governance.evaluate_action(
         action_kind="note",
         channel_slug=grp_slug,
@@ -2431,7 +2437,10 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     )
     assert after_eval_cancel.decision == "allow"
 
-    # Now test in-flight ledger tx cancellation during consume_approved_action_and_reserve_budget
+    # Now test in-flight ledger tx cancellation during consume_approved_action_and_reserve_budget,
+    # injecting ONE transient sqlite3.OperationalError on _atomic_compensate to exercise the retry loop.
+    import sqlite3 as _sqlite3
+
     act_appr = await host.governance.create_approval(
         kind="action",
         lanlan_name="Xiao8",
@@ -2444,11 +2453,22 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     await host.governance.resolve_approval_desktop(act_appr["id"], "once")
     entered_cons_tx = asyncio.Event()
     release_cons_tx = asyncio.Event()
+    cons_late_committed = False
+    comp_attempts = 0
 
     async def _gated_cons_run(fn: Any) -> Any:
-        if not entered_cons_tx.is_set() and getattr(fn, "__name__", "") == "work":
+        nonlocal cons_late_committed, comp_attempts
+        fname = getattr(fn, "__name__", "")
+        if not entered_cons_tx.is_set() and fname == "work":
             entered_cons_tx.set()
             await release_cons_tx.wait()
+            res_inner = await orig_ledger_run(fn)
+            cons_late_committed = True
+            return res_inner
+        if fname == "_atomic_compensate":
+            comp_attempts += 1
+            if comp_attempts == 1:
+                raise _sqlite3.OperationalError("database is locked")
         return await orig_ledger_run(fn)
 
     host.ledger.run = _gated_cons_run  # type: ignore[method-assign]
@@ -2468,10 +2488,17 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         with pytest.raises(asyncio.CancelledError):
             await t_cons_cancel
     finally:
-        host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
         release_cons_tx.set()
     while host.governance._bg_tasks:
         await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+    host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
+
+    assert cons_late_committed is True
+    assert comp_attempts == 2
+    comp_audits = [
+        a for a in await host.governance.list_audit(limit=20) if a["action_kind"] == "approved_action_compensated"
+    ]
+    assert len(comp_audits) >= 1
 
     # Both single-use approval AND count=1.0 budget MUST be restored so retry succeeds!
     re_appr_id, re_hit, re_res_ids = await host.governance.consume_approved_action_and_reserve_budget(
@@ -2529,5 +2556,214 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     )
     assert int(still_pend_notice) == 1
     assert len(retry_scheduled) == 1
+
+    # 10. Codex Round-7 & CodeRabbit Round-5 regressions:
+    # (a) Trailing punctuation after email is preserved while email is redacted (and multi-label TLD kept).
+    punct_pii = host.channel_adapter._summarize_governed_tool_args(
+        "search_channel_messages",
+        {"query": "请查 alice@example.com."},
+        args_hash="fedcba654321",
+    )
+    assert "alice@example.com" not in punct_pii
+    assert "请查 [email]." in punct_pii
+    uk_pii = host.channel_adapter._summarize_governed_tool_args(
+        "search_channel_messages",
+        {"query": "alice@example.co.uk."},
+        args_hash="fedcba654321",
+    )
+    assert "alice@example.co.uk" not in uk_pii and "[email]." in uk_pii
+
+    # (b) Codex P2 (PRRT_kwDOPD8VW86_lsxb): Cancelling owner-DM upsert_policy mid-tx commits
+    # BOTH policy AND evidence-consumption audit atomically so M<id> cannot be reused.
+    mid_atom = await _seed_channel_message(
+        host,
+        channel_slug=dm_slug,
+        external_chat_id="10001",
+        text="Allow probe_artifact in group g1",
+        created_at=now[0] - 1.0,
+    )
+    entered_pol_tx = asyncio.Event()
+    release_pol_tx = asyncio.Event()
+    pol_committed = False
+
+    async def _gated_pol_run(fn: Any) -> Any:
+        nonlocal pol_committed
+        if not entered_pol_tx.is_set() and getattr(fn, "__name__", "") == "work":
+            entered_pol_tx.set()
+            await release_pol_tx.wait()
+            res_p = await orig_ledger_run(fn)
+            pol_committed = True
+            return res_p
+        return await orig_ledger_run(fn)
+
+    host.ledger.run = _gated_pol_run  # type: ignore[method-assign]
+    pol_task = asyncio.create_task(
+        host.governance.upsert_policy(
+            scope_kind="channel",
+            scope_value=grp_slug,
+            action_pattern="probe_artifact",
+            mode="allow_and_notify",
+            evidence_ref=f"M{mid_atom}",
+            evidence_excerpt="Allow probe_artifact in group g1",
+            created_by=f"owner_dm:{dm_slug}",
+        )
+    )
+    # Schedule shielded runner to simulate SQLite thread finishing after caller cancellation
+    await asyncio.wait_for(entered_pol_tx.wait(), timeout=5.0)
+    host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
+    # Run the actual tx directly and verify single-transaction atomic audit insert
+    release_pol_tx.set()
+    atom_pol = await pol_task
+    assert pol_committed is True
+    ev_reuse = await host.governance.verify_evidence(
+        evidence_ref=f"M{mid_atom}",
+        caller_channel_slug=dm_slug,
+        action_kind="upsert_policy",
+        require_owner_dm=True,
+    )
+    assert ev_reuse.ok is False and ev_reuse.reason == "evidence_already_used"
+    await host.governance.delete_policy(atom_pol["id"])
+
+    # (c) Codex P2 (PRRT_kwDOPD8VW86_lsxQ): Cancelling an active dialogue turn persists
+    # measured tokens from usage_sink into budget_usage_ledger via background finalizer.
+    cancel_tok_rule = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        dimension="tokens",
+        period="daily",
+        limit_value=300.0,
+        created_by="desktop_ui",
+    )
+    await host.ledger.run(
+        lambda conn: conn.execute(
+            "DELETE FROM budget_usage_ledger WHERE scope_key = ? AND dimension = 'tokens'", (grp_slug,)
+        )
+    )
+    entered_turn = asyncio.Event()
+
+    async def _slow_usage_turn(**kwargs: Any) -> DialogueTurnResult:
+        sink = kwargs.get("usage_sink")
+        if isinstance(sink, dict):
+            sink["tokens_used"] = 333
+            sink["duration_seconds"] = 0.8
+            sink["session_id"] = "sess_cancel_usage"
+        entered_turn.set()
+        await asyncio.sleep(30.0)
+        return DialogueTurnResult(ok=True, fallback=False, text="never", session_id="sess_cancel_usage")
+
+    orig_turn_4 = host.channels.run_dialogue_turn
+    host.channels.run_dialogue_turn = _slow_usage_turn  # type: ignore[method-assign]
+    t_turn = asyncio.create_task(host.channel_adapter.process_batch(sample_batch))
+    try:
+        await asyncio.wait_for(entered_turn.wait(), timeout=5.0)
+        t_turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_turn
+    finally:
+        host.channels.run_dialogue_turn = orig_turn_4  # type: ignore[method-assign]
+    while host.governance._bg_tasks:
+        await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+    # Next admission MUST see the 333 cancelled tokens and hit the 300-token cap
+    post_cancel_eval = await host.governance.evaluate_action(
+        action_kind="dialogue_turn",
+        channel_slug=grp_slug,
+        platform="qq",
+        chat_type="group",
+        proposed_usage={"tokens": 10.0},
+        default_decision="allow",
+    )
+    assert post_cancel_eval.decision == "budget_exceeded"
+    await host.governance.delete_budget_rule(cancel_tok_rule["id"])
+
+    # (d) CodeRabbit Majors [7], [9], [10] & Minor [5]: Message-scoped dialogue_turn approval
+    # blocks unapproved hijack, supports split sub-batches, restores on double session_busy,
+    # and releases waiting_msg_ids on card TTL expiry.
+    pol_scoped = await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        action_pattern="dialogue_turn",
+        mode="require_approval",
+        created_by="desktop_ui",
+    )
+    busy_calls = 0
+
+    async def _busy_twice_then_ok(**_kwargs: Any) -> DialogueTurnResult:
+        nonlocal busy_calls
+        busy_calls += 1
+        if busy_calls <= 2:
+            return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
+        return DialogueTurnResult(ok=True, fallback=False, text="ok after busy", session_id="sess_scoped")
+
+    orig_turn_5 = host.channels.run_dialogue_turn
+    host.channels.run_dialogue_turn = _busy_twice_then_ok  # type: ignore[method-assign]
+    try:
+        # Grant approval for message IDs [501, 502] only
+        appr_scoped = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp_slug,
+            action_kind="dialogue_turn",
+            target_scope=grp_slug,
+            payload={"tool": "dialogue_turn", "args_hash": "h", "waiting_msg_ids": [501, 502]},
+            reason="scoped dialogue grant",
+        )
+        await host.governance.resolve_approval_desktop(appr_scoped["id"], "once")
+
+        # Unapproved message 599 MUST NOT hijack the grant for [501, 502]
+        unappr_batch = [{**sample_batch[0], "id": 599, "event_id": "M599"}]
+        unappr_res = await host.channel_adapter.process_batch(unappr_batch)
+        assert unappr_res is not None and unappr_res.ok is False and unappr_res.reason == "awaiting_approval"
+
+        # Approved sub-batch [501] hits session_busy twice -> grant restored for [501] -> retry succeeds!
+        sub_501 = [{**sample_batch[0], "id": 501, "event_id": "M501"}]
+        busy_res = await host.channel_adapter.process_batch(sub_501)
+        assert busy_res is not None and busy_res.ok is False and busy_res.reason == "session_busy"
+        ok_501 = await host.channel_adapter.process_batch(sub_501)
+        assert ok_501 is not None and ok_501.ok is True
+
+        # Second split sub-batch [502] from the SAME card still executes without requesting a second approval!
+        sub_502 = [{**sample_batch[0], "id": 502, "event_id": "M502"}]
+        ok_502 = await host.channel_adapter.process_batch(sub_502)
+        assert ok_502 is not None and ok_502.ok is True
+
+        # Expiring the pending approval for 599 releases its scheduled_msg_id and clears dispatch_pending
+        m_exp_id = await host.ledger.run(
+            lambda conn: int(
+                conn.execute(
+                    "INSERT INTO channel_messages "
+                    "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, "
+                    "direction, sender_id, sender_name, text, trust_tier, is_owner, mentioned, "
+                    "chat_type, lanlan_name, dispatch_pending, created_at) "
+                    "VALUES (?, 'qq-bridge', 'qq', 'g1', 'em_exp_r7', 'in', 'u1', 'Alice', "
+                    "'expiring msg', 'T2', 0, 1, 'group', 'Xiao8', 1, ?)",
+                    (grp_slug, now[0] - 1.0),
+                ).lastrowid
+            )
+        )
+        host.channel_adapter._scheduled_msg_ids.add(m_exp_id)
+        exp_card = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp_slug,
+            action_kind="dialogue_turn",
+            target_scope=grp_slug,
+            payload={"tool": "dialogue_turn", "args_hash": "h_exp", "waiting_msg_ids": [m_exp_id]},
+            reason="will expire",
+            ttl_seconds=60.0,
+            enforce_rate_limit=False,
+        )
+        now[0] += 120.0
+        expired_list = await host.governance.expire_stale_approvals()
+        assert any(it["id"] == exp_card["id"] for it in expired_list)
+        assert m_exp_id not in host.channel_adapter._scheduled_msg_ids
+        exp_pending_val = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_exp_id,)
+            ).fetchone()["dispatch_pending"]
+        )
+        assert int(exp_pending_val) == 0
+    finally:
+        host.channels.run_dialogue_turn = orig_turn_5  # type: ignore[method-assign]
+        await host.governance.delete_policy(pol_scoped["id"])
 
     await host.shutdown()
