@@ -6865,6 +6865,16 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                 return True
 
             host.channel_adapter._prefilter_fn = _gated_pass_pf
+            pb_calls_g: list[list[tuple[int, bool]]] = []
+            orig_proc_g = host.channel_adapter.process_batch
+
+            async def _spy_proc_g(batch: Any, **kwargs: Any) -> Any:
+                matched = [(int(it["id"]), bool(it.get("prefilter_passed"))) for it in batch if it.get("id") == m_pf_def]
+                if matched:
+                    pb_calls_g.append(matched)
+                return await orig_proc_g(batch, **kwargs)
+
+            host.channel_adapter.process_batch = _spy_proc_g  # type: ignore[method-assign]
             try:
                 host.channel_adapter._schedule_batch_dispatch(
                     grp_slug,
@@ -6894,7 +6904,9 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                 assert host.channel_adapter._deferred_approved_replays[m_pf_def]["prefilter_passed"] is False
                 pf_release_ev.set()
                 await host.channel_adapter.drain_pending_dispatches()
-                # Prefilter MUST have run only ONCE, and Q2 (dialogue_turn) must still be pending!
+                # Both the original batch and deferred replay MUST have entered process_batch(),
+                # prefilter MUST have run only ONCE, and Q2 (dialogue_turn) must still be pending!
+                assert pb_calls_g == [[(m_pf_def, False)], [(m_pf_def, True)]]
                 assert pf_def_calls[0] == 1
                 q2_cards = [
                     c
@@ -6906,8 +6918,264 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
             finally:
                 pf_release_ev.set()
                 await asyncio.wait_for(host.channel_adapter.drain_pending_dispatches(), timeout=5.0)
+                host.channel_adapter.process_batch = orig_proc_g  # type: ignore[method-assign]
                 host.channel_adapter._prefilter_fn = orig_pf_fn
                 await host.governance.delete_policy(pol_pf_g1["id"])
+
+            # (h) Codex P2 PRRT_kwDOPD8VW86_xBl1 (live owner filter for governance notices),
+            # Codex P2 PRRT_kwDOPD8VW86_xBl_ + CR PRRT_kwDOPD8VW86_xCwG (measured 0-token prefilter),
+            # CR PRRT_kwDOPD8VW86_xCwV (Q1 prefilter grant does not release pending Q2 dialogue_turn),
+            # and CR Major PRRT_kwDOPD8VW86_xCwh (restore/dispatched race preserves active approvals).
+
+            # (h1) deliver_governance_notice filters non-owner / non-global bound accounts even with authorized DM policy.
+            await host.channel_adapter.bind_plugin_platform("wx-bridge", "wechat")
+            await host.channel_adapter.set_channel_policy(
+                platform="wechat",
+                external_chat_id="wx_non_owner",
+                chat_type="dm",
+                authorized=True,
+                lanlan_name="Xiao8",
+                respond_mode="always",
+            )
+            orig_owner_id = bridge.get_owner_identity
+            orig_trust_prof = bridge.get_trust_profile
+
+            async def _mixed_owner_identity() -> dict[str, Any]:
+                return {
+                    "loaded": True,
+                    "owner_entity_id": "owner_ent_1",
+                    "accounts": [
+                        {"account_id": "qq:10001", "platform": "qq", "is_owner": True, "actor_scope": "global"},
+                        {"account_id": "wechat:wx_non_owner", "platform": "wechat", "is_owner": False, "actor_scope": "local"},
+                        # Also test an account omitting is_owner in summary whose live profile returns is_owner=False.
+                        {"account_id": "wechat:wx_stale_owner", "platform": "wechat", "actor_scope": "local"},
+                    ],
+                }
+
+            async def _mixed_trust_profile(account_id: str) -> dict[str, Any]:
+                if account_id == "qq:10001":
+                    return {"loaded": True, "is_owner": True, "actor_scope": "global"}
+                return {"loaded": True, "is_owner": False, "actor_scope": "local"}
+
+            await host.channel_adapter.set_channel_policy(
+                platform="wechat",
+                external_chat_id="wx_stale_owner",
+                chat_type="dm",
+                authorized=True,
+                lanlan_name="Xiao8",
+                respond_mode="always",
+            )
+            bridge.get_owner_identity = _mixed_owner_identity  # type: ignore[method-assign]
+            bridge.get_trust_profile = _mixed_trust_profile  # type: ignore[method-assign]
+            try:
+                sent_cnt = await host.channel_adapter.deliver_governance_notice(
+                    {
+                        "kind": "allow_and_notify",
+                        "action_kind": "note",
+                        "channel_slug": grp2_slug,
+                        "reason": "owner filter check",
+                    }
+                )
+                assert sent_cnt == 1
+                wx_out = await host.ledger.run(
+                    lambda conn: conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM channel_outbox WHERE platform = 'wechat'"
+                    ).fetchone()
+                )
+                assert wx_out is not None and int(wx_out["cnt"]) == 0
+            finally:
+                bridge.get_owner_identity = orig_owner_id  # type: ignore[method-assign]
+                bridge.get_trust_profile = orig_trust_prof  # type: ignore[method-assign]
+
+            # (h2) Measured input_tokens=0 & output_tokens=0 preserves 0 tokens end-to-end (no fallback charge).
+            class _ZeroLLM:
+                async def ainvoke(self, messages: Any) -> Any:
+                    return types.SimpleNamespace(
+                        content='{"reply": false}',
+                        usage_metadata={"input_tokens": 0, "output_tokens": 0},
+                        response_metadata={},
+                    )
+
+            monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _FakeCM())
+            monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda **kwargs: _ZeroLLM())
+            try:
+                z_sink: dict[str, Any] = {}
+                z_res = await default_group_prefilter(
+                    "Xiao8", [{"id": 99, "sender_name": "Alice", "text": "zero cost"}], usage_sink=z_sink
+                )
+                assert z_res is False and z_sink["tokens_used"] == 0
+                await host.ledger.run(
+                    lambda conn: conn.execute(
+                        "DELETE FROM budget_usage_ledger WHERE scope_key = ? AND reference_id = 'group_prefilter'",
+                        (grp_slug,),
+                    )
+                )
+                m_zero_pf = await _seed_channel_message(
+                    host,
+                    channel_slug=grp_slug,
+                    external_chat_id="g1",
+                    sender_id="alice",
+                    text="zero usage prefilter batch",
+                    created_at=now[0] + 5.0,
+                )
+                await host.ledger.run(
+                    lambda conn: conn.execute(
+                        "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 0, prefilter_passed = 0, "
+                        "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                        (m_zero_pf,),
+                    )
+                )
+                host.channel_adapter._prefilter_fn = default_group_prefilter
+                try:
+                    z_out = await host.channel_adapter.process_batch(
+                        [
+                            {
+                                "id": m_zero_pf,
+                                "event_id": f"M{m_zero_pf}",
+                                "plugin_id": "qq-bridge",
+                                "platform": "qq",
+                                "chat_type": "group",
+                                "external_chat_id": "g1",
+                                "channel_slug": grp_slug,
+                                "channel_kind": "ext_qq_group",
+                                "session_key": "g1",
+                                "lanlan_name": "Xiao8",
+                                "sender_id": "alice",
+                                "sender_name": "Alice",
+                                "text": "zero usage prefilter batch",
+                                "mentioned": False,
+                                "prefilter_passed": False,
+                            }
+                        ]
+                    )
+                    assert z_out is None
+                finally:
+                    host.channel_adapter._prefilter_fn = orig_pf_fn
+                while host.governance._bg_tasks:
+                    await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+                z_tok_row = await host.ledger.run(
+                    lambda conn: conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM budget_usage_ledger "
+                        "WHERE scope_key = ? AND reference_id = 'group_prefilter' AND dimension = 'tokens'",
+                        (grp_slug,),
+                    ).fetchone()
+                )
+                assert z_tok_row is not None and int(z_tok_row["cnt"]) == 0
+            finally:
+                monkeypatch.undo()
+
+            # (h3) Stage-matched hold: unconsumed Q1 (group_prefilter) does NOT release pending Q2 (dialogue_turn).
+            now[0] += 3700.0
+            m_stage = await _seed_channel_message(
+                host,
+                channel_slug=grp2_slug,
+                external_chat_id="g2",
+                sender_id="alice",
+                text="stage hold q1 vs q2",
+                created_at=now[0] + 6.0,
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 0, prefilter_passed = 0, "
+                    "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                    (m_stage,),
+                )
+            )
+            q1_stage = await host.governance.create_approval(
+                kind="action",
+                lanlan_name="Xiao8",
+                requester_channel_slug=grp2_slug,
+                action_kind="group_prefilter",
+                target_scope=grp2_slug,
+                payload={"tool": "group_prefilter", "args_hash": "h_stg_q1", "waiting_msg_ids": [m_stage]},
+                reason="unconsumed prefilter grant",
+            )
+            host.governance._on_requester_wake = None
+            try:
+                await host.governance.resolve_approval_desktop(q1_stage["id"], "once", decided_by="desktop_ui")
+            finally:
+                host.governance._on_requester_wake = orig_wake
+            q2_stage = await host.governance.create_approval(
+                kind="action",
+                lanlan_name="Xiao8",
+                requester_channel_slug=grp2_slug,
+                action_kind="dialogue_turn",
+                target_scope=grp2_slug,
+                payload={"tool": "dialogue_turn", "args_hash": "h_stg_q2", "waiting_msg_ids": [m_stage]},
+                reason="pending dialogue card must keep message parked",
+            )
+            with host.channel_adapter._scheduled_ids_lock:
+                host.channel_adapter._scheduled_msg_ids.discard(m_stage)
+            orig_sched_h = host.channel_adapter._schedule_batch_dispatch
+            rec_stage_ids: list[int] = []
+            host.channel_adapter._schedule_batch_dispatch = lambda _slug, item: rec_stage_ids.append(  # type: ignore[method-assign]
+                int(item["id"])
+            )
+            try:
+                await host.channel_adapter.recover_pending_inbound()
+            finally:
+                host.channel_adapter._schedule_batch_dispatch = orig_sched_h  # type: ignore[method-assign]
+            assert m_stage not in rec_stage_ids
+            await host.governance.resolve_approval_desktop(q2_stage["id"], "deny", decided_by="desktop_ui")
+
+            # (h4) Restore/dispatched race: _restoring_grant_counts defers recovery AND
+            # _mark_batch_dispatched(preserve_if_active_approval=True) never wipes dispatch_pending=1
+            # for a message referenced by an active owner_effects grant.
+            now[0] += 3700.0
+            m_race_dp = await _seed_channel_message(
+                host,
+                channel_slug=grp2_slug,
+                external_chat_id="g2",
+                sender_id="alice",
+                text="restore vs mark_dispatched race",
+                created_at=now[0] + 7.0,
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 1, "
+                    "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                    (m_race_dp,),
+                )
+            )
+            race_card = await host.governance.create_approval(
+                kind="action",
+                lanlan_name="Xiao8",
+                requester_channel_slug=grp2_slug,
+                action_kind="dialogue_turn",
+                target_scope=grp2_slug,
+                payload={"tool": "dialogue_turn", "args_hash": "h_race_dp", "waiting_msg_ids": [m_race_dp]},
+                reason="active grant must survive non-ok dispatch mark",
+            )
+            host.governance._on_requester_wake = None
+            try:
+                await host.governance.resolve_approval_desktop(race_card["id"], "once", decided_by="desktop_ui")
+            finally:
+                host.governance._on_requester_wake = orig_wake
+            with host.channel_adapter._scheduled_ids_lock:
+                host.channel_adapter._scheduled_msg_ids.discard(m_race_dp)
+                host.channel_adapter._restoring_grant_counts[m_race_dp] = 1
+            rec_race_ids: list[int] = []
+            host.channel_adapter._schedule_batch_dispatch = lambda _slug, item: rec_race_ids.append(  # type: ignore[method-assign]
+                int(item["id"])
+            )
+            try:
+                await host.channel_adapter.recover_pending_inbound()
+                assert m_race_dp not in rec_race_ids
+            finally:
+                host.channel_adapter._schedule_batch_dispatch = orig_sched_h  # type: ignore[method-assign]
+                with host.channel_adapter._scheduled_ids_lock:
+                    host.channel_adapter._restoring_grant_counts.pop(m_race_dp, None)
+            await host.channel_adapter._mark_batch_dispatched(
+                [{"id": m_race_dp}], preserve_if_active_approval=True
+            )
+            dp_preserved = await host.ledger.run(
+                lambda conn: int(
+                    conn.execute(
+                        "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_race_dp,)
+                    ).fetchone()["dispatch_pending"]
+                )
+            )
+            assert dp_preserved == 1
         finally:
             host.channels.run_dialogue_turn = orig_run_turn  # type: ignore[method-assign]
             await host.governance.delete_policy(pol_dt2["id"])

@@ -573,7 +573,8 @@ async def default_group_prefilter(
         return False
     invoked = False
     started_mono = 0.0
-    measured_tokens = 0
+    est_input_tokens = 0
+    measured_tokens: int | None = None
     try:
         cm = get_config_manager(migrate=False)
         api_cfg = await asyncio.to_thread(cm.get_model_api_config, "recognition")
@@ -639,7 +640,9 @@ async def default_group_prefilter(
                     measured_tokens = (in_u if in_u is not None else est_input_tokens) + (
                         out_u if out_u is not None else est_output_tokens
                     )
-        if measured_tokens <= 0:
+                elif tot == 0:
+                    measured_tokens = 0
+        if measured_tokens is None:
             measured_tokens = est_input_tokens + est_output_tokens
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
@@ -653,7 +656,10 @@ async def default_group_prefilter(
     finally:
         if invoked and usage_sink is not None:
             usage_sink["invoked"] = True
-            usage_sink["tokens_used"] = measured_tokens if measured_tokens > 0 else int(usage_sink.get("tokens_used") or 0)
+            if measured_tokens is not None:
+                usage_sink["tokens_used"] = measured_tokens
+            elif usage_sink.get("tokens_used") is None:
+                usage_sink["tokens_used"] = est_input_tokens
             usage_sink["duration_seconds"] = max(0.0, time.monotonic() - started_mono)
 
 
@@ -701,6 +707,7 @@ class ExternalChannelAdapter:
         self._scheduled_ids_lock = threading.Lock()
         self._scheduled_msg_ids: set[int] = set()
         self._inflight_msg_ids: set[int] = set()
+        self._restoring_grant_counts: dict[int, int] = {}
         self._deferred_approved_replays: dict[int, dict[str, Any]] = {}
         self._pending_mark_dispatched_ids: set[int] = set()
         self._channel_runners: dict[str, asyncio.Task[Any]] = {}
@@ -774,14 +781,19 @@ class ExternalChannelAdapter:
             scheduled_snapshot = frozenset(
                 int(mid) for mid in self._scheduled_msg_ids if isinstance(mid, int) and mid > 0
             )
+            restoring_snapshot = frozenset(
+                int(mid)
+                for mid, cnt in self._restoring_grant_counts.items()
+                if isinstance(mid, int) and mid > 0 and cnt > 0
+            )
 
         def load_pending(
             conn: sqlite3.Connection,
-        ) -> tuple[list[dict[str, Any]], dict[int, str], set[int], dict[int, list[str]]]:
-            # Reconstruct active dialogue_turn / group_prefilter approval card boundaries from
+        ) -> tuple[list[dict[str, Any]], dict[int, dict[str, str]], dict[int, set[str]], dict[int, list[str]]]:
+            # Reconstruct active dialogue_turn / group_prefilter approval card boundaries by stage from
             # owner_effects BEFORE running the inbound TTL sweep so approved batches waiting
             # for multi-day (e.g. weekly) budget recovery are never dropped by the 24h TTL.
-            msg_to_card: dict[int, str] = {}
+            msg_to_approved_tools: dict[int, dict[str, str]] = {}
             effect_rows = conn.execute(
                 "SELECT approval_id, payload_json FROM owner_effects "
                 "WHERE effect_kind = 'action' ORDER BY applied_at ASC, id ASC"
@@ -791,22 +803,21 @@ class ExternalChannelAdapter:
                     ep = json.loads(er["payload_json"] or "{}")
                 except Exception:  # noqa: BLE001
                     continue
-                if not isinstance(ep, dict) or str(ep.get("tool") or "").strip().lower() not in (
-                    "dialogue_turn",
-                    "group_prefilter",
-                ):
+                tool_name = str(ep.get("tool") or "").strip().lower() if isinstance(ep, dict) else ""
+                if tool_name not in ("dialogue_turn", "group_prefilter"):
                     continue
                 appr_id = str(er["approval_id"] or "")
                 raw_wids = ep.get("waiting_msg_ids")
                 if appr_id and isinstance(raw_wids, list):
                     for mid in raw_wids:
-                        if isinstance(mid, int) and mid > 0 and mid not in msg_to_card:
-                            msg_to_card[mid] = appr_id
+                        if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+                            msg_to_approved_tools.setdefault(mid, {}).setdefault(tool_name, appr_id)
 
             # Also protect messages referenced by live pending dialogue_turn / group_prefilter
-            # approval cards so a restart while a card is still awaiting decision never TTL-sweeps
-            # its waiting_msg_ids out from under the pending card.
-            pending_card_ids: set[int] = set()
+            # approval cards by stage so a restart while a card is still awaiting decision never
+            # TTL-sweeps its waiting_msg_ids and a prior-stage grant (e.g. group_prefilter Q1)
+            # never releases a subsequent pending dialogue_turn card (Q2).
+            pending_card_tools: dict[int, set[str]] = {}
             try:
                 pend_rows = conn.execute(
                     "SELECT payload_json FROM approval_requests "
@@ -822,18 +833,21 @@ class ExternalChannelAdapter:
                     pp = json.loads(pr["payload_json"] or "{}")
                 except Exception:  # noqa: BLE001
                     continue
-                if not isinstance(pp, dict) or str(pp.get("tool") or "").strip().lower() not in (
-                    "dialogue_turn",
-                    "group_prefilter",
-                ):
+                tool_name = str(pp.get("tool") or "").strip().lower() if isinstance(pp, dict) else ""
+                if tool_name not in ("dialogue_turn", "group_prefilter"):
                     continue
                 raw_wids = pp.get("waiting_msg_ids")
                 if isinstance(raw_wids, list):
                     for mid in raw_wids:
                         if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
-                            pending_card_ids.add(mid)
+                            pending_card_tools.setdefault(mid, set()).add(tool_name)
 
-            protected_id_set = set(msg_to_card.keys()) | pending_card_ids | set(scheduled_snapshot)
+            protected_id_set = (
+                set(msg_to_approved_tools.keys())
+                | set(pending_card_tools.keys())
+                | set(scheduled_snapshot)
+                | set(restoring_snapshot)
+            )
             if protected_id_set:
                 protected_ids = sorted(protected_id_set)
                 prot_placeholders = ",".join("?" for _ in protected_ids)
@@ -911,9 +925,9 @@ class ExternalChannelAdapter:
                 for mid, qid in wake_qids.items():
                     if qid in qid_to_origins:
                         wake_origin_actors[mid] = qid_to_origins[qid]
-            return row_dicts, msg_to_card, pending_card_ids, wake_origin_actors
+            return row_dicts, msg_to_approved_tools, pending_card_tools, wake_origin_actors
 
-        rows, msg_to_card, pending_card_ids, wake_origin_actors = await self._ledger.run(load_pending)
+        rows, msg_to_approved_tools, pending_card_tools, wake_origin_actors = await self._ledger.run(load_pending)
         if self._closed:
             return 0
         self._recovery_completed = True
@@ -923,13 +937,17 @@ class ExternalChannelAdapter:
         for r in rows:
             msg_id = int(r["id"])
             is_system_wake = str(r.get("direction") or "") == "system"
-            if not is_system_wake and msg_id in pending_card_ids and msg_id not in msg_to_card:
-                # Message is already parked under a live pending approval card; keep dispatch_pending=1
-                # without re-running unapproved admission (which could drop it on budget_exceeded)
-                # until wake_after_approval() replays it upon approval or deny/expiry clears it.
+            appr_tools = msg_to_approved_tools.get(msg_id, {})
+            pend_tools = pending_card_tools.get(msg_id, ())
+            if not is_system_wake and (
+                msg_id in restoring_snapshot or any(pt not in appr_tools for pt in pend_tools)
+            ):
+                # Message either has an in-flight approval grant restore or is parked under a live
+                # pending approval card for a stage without a matching active grant; keep
+                # dispatch_pending=1 until restore completes or wake_after_approval() replays it.
                 continue
             with self._scheduled_ids_lock:
-                if msg_id in self._scheduled_msg_ids:
+                if msg_id in self._scheduled_msg_ids or self._restoring_grant_counts.get(msg_id, 0) > 0:
                     continue
             chat_type = str(r.get("chat_type") or "group")
             lanlan_name = str(r.get("lanlan_name") or "").strip()
@@ -940,6 +958,27 @@ class ExternalChannelAdapter:
             platform = str(r["platform"])
             channel_slug = str(r["channel_slug"])
             channel_kind = f"ext_{platform}_{chat_type}"
+            row_mentioned = True if is_system_wake else bool(r["mentioned"])
+            row_prefilter_passed = False if is_system_wake else bool(r.get("prefilter_passed"))
+            row_respond_mode = (
+                "always"
+                if is_system_wake
+                else str(r.get("pol_respond_mode") or ("always" if chat_type == "dm" else "mention_only"))
+            )
+            if is_system_wake:
+                approved_card_id = ""
+            elif "dialogue_turn" in appr_tools:
+                approved_card_id = appr_tools["dialogue_turn"]
+            elif (
+                "group_prefilter" in appr_tools
+                and chat_type == "group"
+                and not row_mentioned
+                and row_respond_mode == "prefilter"
+                and not row_prefilter_passed
+            ):
+                approved_card_id = appr_tools["group_prefilter"]
+            else:
+                approved_card_id = ""
             item = {
                 "id": msg_id,
                 "event_id": f"SYS{msg_id}" if is_system_wake else f"M{msg_id}",
@@ -956,14 +995,14 @@ class ExternalChannelAdapter:
                 "text": str(r["text"]),
                 "trust_tier": str(r["trust_tier"]),
                 "is_owner": bool(r["is_owner"]),
-                "mentioned": True if is_system_wake else bool(r["mentioned"]),
+                "mentioned": row_mentioned,
                 "is_system_wake": is_system_wake,
                 "synthetic_sender": synthetic_sender,
-                "prefilter_passed": False if is_system_wake else bool(r.get("prefilter_passed")),
+                "prefilter_passed": row_prefilter_passed,
                 "origin_budget_actor_keys": wake_origin_actors.get(msg_id, []),
-                "approved_dialogue_card_id": "" if is_system_wake else msg_to_card.get(msg_id, ""),
+                "approved_dialogue_card_id": approved_card_id,
                 "lanlan_name": lanlan_name,
-                "respond_mode": "always" if is_system_wake else str(r.get("pol_respond_mode") or ("always" if chat_type == "dm" else "mention_only")),
+                "respond_mode": row_respond_mode,
             }
             self._schedule_batch_dispatch(channel_slug, item)
             recovered += 1
@@ -1067,6 +1106,7 @@ class ExternalChannelAdapter:
         with self._scheduled_ids_lock:
             self._scheduled_msg_ids.intersection_update(self._pending_mark_dispatched_ids)
             self._inflight_msg_ids.clear()
+            self._restoring_grant_counts.clear()
         self._deferred_approved_replays.clear()
 
     # ------------------------------------------------------------------
@@ -2111,26 +2151,94 @@ class ExternalChannelAdapter:
         self._pending_batches[channel_slug].append(item)
         self._ensure_channel_runner(channel_slug)
 
-    async def _mark_batch_dispatched(self, batch: Sequence[dict[str, Any]]) -> None:
+    async def _mark_batch_dispatched(
+        self, batch: Sequence[dict[str, Any]], *, preserve_if_active_approval: bool = False
+    ) -> None:
         msg_ids = [int(it["id"]) for it in batch if isinstance(it.get("id"), int)]
         if not msg_ids:
             return
-        placeholders = ",".join("?" for _ in msg_ids)
+        now = self._clock()
 
-        def work(conn: sqlite3.Connection) -> None:
-            conn.execute(
-                f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
-                tuple(msg_ids),
-            )
+        def work(conn: sqlite3.Connection) -> tuple[list[int], set[int], set[int]]:
+            clear_ids = list(msg_ids)
+            active_approved_ids: set[int] = set()
+            active_pending_ids: set[int] = set()
+            if preserve_if_active_approval:
+                target_set = set(msg_ids)
+                with self._scheduled_ids_lock:
+                    restoring_now = {
+                        mid for mid in target_set if self._restoring_grant_counts.get(mid, 0) > 0
+                    }
+                try:
+                    eff_rows = conn.execute(
+                        "SELECT payload_json FROM owner_effects WHERE effect_kind = 'action'"
+                    ).fetchall()
+                except sqlite3.OperationalError as exc:
+                    if "no such table" not in str(exc).lower():
+                        raise
+                    eff_rows = []
+                for er in eff_rows:
+                    try:
+                        ep = json.loads(er["payload_json"] or "{}")
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if not isinstance(ep, dict) or str(ep.get("tool") or "").strip().lower() not in (
+                        "dialogue_turn",
+                        "group_prefilter",
+                    ):
+                        continue
+                    raw_wids = ep.get("waiting_msg_ids")
+                    if isinstance(raw_wids, list):
+                        for mid in raw_wids:
+                            if isinstance(mid, int) and not isinstance(mid, bool) and mid in target_set:
+                                active_approved_ids.add(mid)
+                try:
+                    pend_rows = conn.execute(
+                        "SELECT payload_json FROM approval_requests "
+                        "WHERE status = 'pending' AND expires_at > ?",
+                        (now,),
+                    ).fetchall()
+                except sqlite3.OperationalError as exc:
+                    if "no such table" not in str(exc).lower():
+                        raise
+                    pend_rows = []
+                for pr in pend_rows:
+                    try:
+                        pp = json.loads(pr["payload_json"] or "{}")
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if not isinstance(pp, dict) or str(pp.get("tool") or "").strip().lower() not in (
+                        "dialogue_turn",
+                        "group_prefilter",
+                    ):
+                        continue
+                    raw_wids = pp.get("waiting_msg_ids")
+                    if isinstance(raw_wids, list):
+                        for mid in raw_wids:
+                            if isinstance(mid, int) and not isinstance(mid, bool) and mid in target_set:
+                                active_pending_ids.add(mid)
+                keep_set = active_approved_ids | active_pending_ids | restoring_now
+                if keep_set:
+                    clear_ids = [mid for mid in msg_ids if mid not in keep_set]
+            if clear_ids:
+                placeholders = ",".join("?" for _ in clear_ids)
+                conn.execute(
+                    f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
+                    tuple(clear_ids),
+                )
+            return clear_ids, active_approved_ids, active_pending_ids
 
         max_attempts = 3
         marked = False
+        active_approved_found: set[int] = set()
         # Register before the first attempt/backoff so shutdown cancellation during retry
-        # backoff still flushes the completion marker for this already-finished batch.
-        self._pending_mark_dispatched_ids.update(msg_ids)
+        # backoff still flushes the completion marker for already-finished turns; skip registration
+        # for non-ok outcomes so shutdown's unconditional flush never wipes an active approval.
+        if not preserve_if_active_approval:
+            self._pending_mark_dispatched_ids.update(msg_ids)
         for attempt in range(max_attempts):
             try:
-                await self._ledger.run(work)
+                _cleared, active_approved_found, _active_pending = await self._ledger.run(work)
                 marked = True
                 break
             except asyncio.CancelledError:
@@ -2151,9 +2259,15 @@ class ExternalChannelAdapter:
                 for mid in msg_ids:
                     self._pending_mark_dispatched_ids.discard(mid)
                     self._scheduled_msg_ids.discard(mid)
+            if active_approved_found and not self._closed:
+                self._schedule_pending_retry()
         else:
-            # Keep msg_ids in _scheduled_msg_ids so recover_pending_inbound() never re-runs
-            # this already-finished batch, and schedule deferred completion-write retries only.
+            if preserve_if_active_approval:
+                with self._scheduled_ids_lock:
+                    for mid in msg_ids:
+                        self._scheduled_msg_ids.discard(mid)
+            # Keep msg_ids in _scheduled_msg_ids for finished turns so recover_pending_inbound()
+            # never re-runs them, and schedule deferred completion-write retries only.
             if not self._closed:
                 self._schedule_pending_retry()
 
@@ -2381,7 +2495,10 @@ class ExternalChannelAdapter:
                                     channel_slug,
                                 )
                             self._pending_retry_streak = 0
-                            await self._mark_batch_dispatched(batch)
+                            await self._mark_batch_dispatched(
+                                batch,
+                                preserve_if_active_approval=bool(outcome is not None and not outcome.ok),
+                            )
                 finally:
                     if inflight_ids:
                         with self._scheduled_ids_lock:
@@ -3416,6 +3533,11 @@ class ExternalChannelAdapter:
             eff_id = consumed_effect_row_id
             appr_id_saved = consumed_appr_id
             consumed_effect_row_id = 0
+            restore_ids = [mid for mid in batch_in_ids if isinstance(mid, int) and mid > 0]
+            if restore_ids:
+                with self._scheduled_ids_lock:
+                    for mid in restore_ids:
+                        self._restoring_grant_counts[mid] = self._restoring_grant_counts.get(mid, 0) + 1
 
             async def _run_restore() -> None:
                 try:
@@ -3432,6 +3554,17 @@ class ExternalChannelAdapter:
                         channel_slug,
                         type(exc).__name__,
                     )
+                finally:
+                    if restore_ids:
+                        with self._scheduled_ids_lock:
+                            for mid in restore_ids:
+                                rem = self._restoring_grant_counts.get(mid, 0) - 1
+                                if rem > 0:
+                                    self._restoring_grant_counts[mid] = rem
+                                else:
+                                    self._restoring_grant_counts.pop(mid, None)
+                        if not self._closed:
+                            self._schedule_pending_retry()
 
             track_bg = getattr(self._governance, "_track_bg_task", None)
             if callable(track_bg):
@@ -3782,7 +3915,7 @@ class ExternalChannelAdapter:
 
                         import inspect
 
-                        pf_usage: dict[str, Any] = {"invoked": False, "tokens_used": 0, "duration_seconds": 0.0}
+                        pf_usage: dict[str, Any] = {"invoked": False, "tokens_used": None, "duration_seconds": 0.0}
                         pf_call_kwargs: dict[str, Any] = {}
                         try:
                             pf_sig = inspect.signature(self._prefilter_fn).parameters
@@ -3816,7 +3949,15 @@ class ExternalChannelAdapter:
                             pf_eff_id = 0
                             actual_usage: dict[str, float] = {}
                             if invoked_flag:
-                                pf_tok = int(pf_usage.get("tokens_used") or 0) or pf_est_tokens
+                                raw_pf_tok = pf_usage.get("tokens_used")
+                                if (
+                                    isinstance(raw_pf_tok, (int, float))
+                                    and not isinstance(raw_pf_tok, bool)
+                                    and raw_pf_tok >= 0
+                                ):
+                                    pf_tok = int(raw_pf_tok)
+                                else:
+                                    pf_tok = pf_est_tokens
                                 pf_dur = float(pf_usage.get("duration_seconds") or 0.0) or max(
                                     0.0, time.monotonic() - pf_started_mono
                                 )
@@ -3829,6 +3970,15 @@ class ExternalChannelAdapter:
                             if silent_ids:
                                 with self._scheduled_ids_lock:
                                     self._pending_mark_dispatched_ids.update(silent_ids)
+                            pf_restore_ids = (
+                                [mid for mid in batch_in_ids if isinstance(mid, int) and mid > 0]
+                                if (gov_pf is not None and not invoked_flag and eff_id_saved > 0)
+                                else []
+                            )
+                            if pf_restore_ids:
+                                with self._scheduled_ids_lock:
+                                    for mid in pf_restore_ids:
+                                        self._restoring_grant_counts[mid] = self._restoring_grant_counts.get(mid, 0) + 1
 
                             async def _settle_pf() -> None:
                                 if gov_pf is not None and not invoked_flag and eff_id_saved > 0:
@@ -3842,6 +3992,17 @@ class ExternalChannelAdapter:
                                         )
                                     except Exception:  # noqa: BLE001
                                         pass
+                                    finally:
+                                        if pf_restore_ids:
+                                            with self._scheduled_ids_lock:
+                                                for mid in pf_restore_ids:
+                                                    rem = self._restoring_grant_counts.get(mid, 0) - 1
+                                                    if rem > 0:
+                                                        self._restoring_grant_counts[mid] = rem
+                                                    else:
+                                                        self._restoring_grant_counts.pop(mid, None)
+                                            if not self._closed:
+                                                self._schedule_pending_retry()
                                 if gov_pf is not None and (res_ids or actual_usage):
                                     try:
                                         await gov_pf.settle_budget_reservation(
@@ -5397,6 +5558,8 @@ class ExternalChannelAdapter:
         for acc in accounts:
             if not isinstance(acc, dict):
                 continue
+            if acc.get("is_owner") is False:
+                continue
             account_id = _canonical_account_id(acc.get("account_id"))
             if ":" not in account_id:
                 continue
@@ -5405,6 +5568,8 @@ class ExternalChannelAdapter:
             if not plugin_id or not actor:
                 continue
             try:
+                if not await self._is_live_owner(plat, actor):
+                    continue
                 target_chat_id, target_slug, target_lanlan = await self._ledger.run(
                     lambda conn, p=plat, a=actor: _lookup_dm_target(conn, p, a)
                 )
