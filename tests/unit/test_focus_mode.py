@@ -608,6 +608,31 @@ def test_minimax_m31_flash_never_sends_thinking_disabled():
     assert get_extra_body("MiniMax-M3") == {"thinking": {"type": "disabled"}}
 
 
+def test_minimax_preset_slots_run_m31_flash_at_low_effort():
+    """Both shipped MiniMax presets (CN and intl) use M3.1-Flash in every slot.
+
+    Each slot must resolve to the low-effort body, or the preset would send a
+    disabled body and get 400 on every call.
+    """
+    import json
+    from pathlib import Path
+
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+    from config.providers import get_extra_body
+
+    root = Path(__file__).resolve().parents[2]
+    shipped = json.loads((root / "config" / "api_providers.json").read_text(encoding="utf-8"))
+    for key in ("minimax", "minimax_intl"):
+        json_models = {
+            v for k, v in shipped["assist_api_providers"][key].items() if k.endswith("_model")
+        }
+        py_models = {
+            v for k, v in DEFAULT_ASSIST_API_PROFILES[key].items() if k.endswith("_MODEL")
+        }
+        assert json_models == py_models == {"MiniMax-M3.1-Flash"}, key
+    assert get_extra_body("MiniMax-M3.1-Flash") == {"reasoning_effort": "low"}
+
+
 def test_kimi_preset_slots_disable_thinking_and_focus_at_low_effort():
     """Every shipped Kimi preset slot must name a model registered with the K3 body.
 
