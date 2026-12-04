@@ -334,8 +334,10 @@ def search(
     ``scope``: ``conversation``, ``memory`` or ``all``. ``day`` narrows the
     conversation to that simulated day and reads memory from that day's
     snapshot; without it memory is read as it is now. ``clean`` is applied to
-    a text before the snippet is cut out of it: something that must not be
-    shown has to be taken out while it is still whole.
+    a text before it is looked into and before the snippet is cut out of it:
+    something that must not be shown has to be taken out while it is still
+    whole, and must not be found either, or asking for it piece by piece
+    would say whether it is there.
     """
     clean = clean or (lambda text: text)
     needle = query.strip().lower()
@@ -348,12 +350,12 @@ def search(
         for item in iter_jsonl(record_dir(run_dir) / "conversation.jsonl"):
             if day is not None and item.get("sim_day") != day:
                 continue
-            text = str(item.get("text") or "")
+            text = clean(str(item.get("text") or ""))
             if needle in text.lower():
                 hits.append({
                     "where": "conversation", "seq": item.get("seq"), "sim_time": item.get("sim_time"),
                     "sim_day": item.get("sim_day"), "session_id": item.get("session_id"),
-                    "role": item.get("role"), "kind": item.get("kind"), "text": _snippet(clean(text), needle, width=200),
+                    "role": item.get("role"), "kind": item.get("kind"), "text": _snippet(text, needle, width=200),
                 })
     if scope in ("memory", "all"):
         character_name = str((run_config(run_dir).get("neko") or {}).get("character_name") or "")
@@ -361,19 +363,20 @@ def search(
         index = snapshots.memory_index(directory)
         for collection, entries in index["collections"].items():
             for entry_id, entry in entries.items():
-                if needle in entry["text"].lower():
-                    hits.append({"where": "memory", "collection": collection, "id": entry_id, "text": entry["text"]})
+                shown = clean(entry["text"])
+                if needle in shown.lower():
+                    hits.append({"where": "memory", "collection": collection, "id": entry_id, "text": shown})
         for name in sorted(index["files"]):
             path = directory / name
             if path.suffix not in (".json", ".ndjson", ".txt", ".md"):
                 continue
             try:
-                text = path.read_bytes().decode("utf-8", errors="replace")
+                text = clean(path.read_bytes().decode("utf-8", errors="replace"))
             except OSError:
                 continue
             count = text.lower().count(needle)
             if count:
-                hits.append({"where": "memory_file", "file": name, "occurrences": count, "snippet": _snippet(clean(text), needle)})
+                hits.append({"where": "memory_file", "file": name, "occurrences": count, "snippet": _snippet(text, needle)})
     return {"query": query, "scope": scope, "day": day, "total": len(hits), "hits": hits[: max(1, limit)]}
 
 

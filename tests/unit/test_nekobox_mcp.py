@@ -249,17 +249,28 @@ async def test_starting_and_resuming_launch_the_command_line_as_a_process_of_its
     started = await _ok("start_run", {"config": "one_day", "name": "fresh", "days": 1, "route": "mainland", "proactive_cap": 3})
     assert launched[0][0] == ["run", "--config", "one_day", "--name", "fresh", "--days", "1", "--route", "mainland", "--proactive-cap", "3"]
     assert started["pid"] == 4242 and started["run"] is None and "no run directory appeared" in started["note"]
-    # The directory of a launch is the one with its process id in it. Other runs started in the same
-    # moment, under the same name or one that begins the same, are other experiments.
+    # The directory of a launch is the one that carries the launch's token. Other runs started in the
+    # same moment, under the same name or one that begins the same, are other experiments. And the
+    # process id says nothing: where python.exe is a redirector (a virtual environment on Windows) the
+    # launcher holds the redirector's id, and the orchestrator writes down its own.
     def spawn_among_others(arguments, *, log_name):
-        for name, pid in (("fresh-20270301-000001", 5151), ("fresh-20270301-000002", 4242), ("fresh2-20270301-000001", 6161)):
+        for name, token, pid in (
+            ("fresh-20270301-000001", "the-token-of-another-launch", 4242),
+            ("fresh-20270301-000002", "the-token-of-this-launch", 5151),
+            ("fresh2-20270301-000001", "", 6161),
+        ):
             (run_dir.parent / name / "record").mkdir(parents=True)
             runctl.write_progress(run_dir.parent / name, {"state": "starting", "pid": pid})
-        return spawn(arguments, log_name=log_name)
+            # Written as the orchestrator of each writes it: by the token its launcher gave it, if any.
+            with monkeypatch.context() as patch:
+                patch.setenv(runctl.LAUNCH_TOKEN_ENV, token)
+                runctl.note_launch(run_dir.parent / name)
+        return {**spawn(arguments, log_name=log_name), "launch": "the-token-of-this-launch"}
 
     monkeypatch.setattr(mcp_server.runctl, "spawn", spawn_among_others)
     started = await _ok("start_run", {"config": "one_day", "name": "fresh"})
-    assert started["pid"] == 4242 and started["run"] == "fresh-20270301-000002"
+    assert started["pid"] == 4242 and started["run"] == "fresh-20270301-000002" and "launch" not in started
+    assert runctl.launch_of(run_dir.parent / "fresh2-20270301-000001") == ""
     monkeypatch.setattr(mcp_server.runctl, "spawn", spawn)
     await _refused("start_run", {"config": "no_such_config"}, "no shipped configuration")
     await _refused("start_run", {"config": "../../etc/passwd"}, "must be the name of a shipped configuration")

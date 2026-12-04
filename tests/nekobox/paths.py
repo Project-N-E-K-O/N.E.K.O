@@ -5,7 +5,9 @@ decided anything about isolation, and must not pull a product module in.
 """
 from __future__ import annotations
 
+import getpass
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -39,11 +41,22 @@ def port_locks_dir() -> Path:
     would not see each other's reservations, and the ports of one whose
     application is closed for the night are free for the other to take. The
     user's temporary directory is the same for every run this user starts.
+
+    The directory carries the user's name. Where the temporary directory is
+    one for all users of the machine, a directory made by the first of them
+    is not one the next can write a lock file into, and every port would
+    read as taken to that user. Users of one machine do not see each other's
+    reservations; they give their runs different port bases.
     """
     override = os.environ.get(PORT_LOCKS_ENV, "").strip()
     if override:
         return Path(override).expanduser().resolve()
-    return Path(tempfile.gettempdir()) / "nekobox_port_locks"
+    try:
+        user = getpass.getuser()
+    except Exception:  # noqa: BLE001 - no name to be had: the user's number, or one name for all
+        user = str(os.getuid()) if hasattr(os, "getuid") else "user"
+    user = re.sub(r"[^A-Za-z0-9_.-]", "_", user) or "user"
+    return Path(tempfile.gettempdir()) / f"nekobox_port_locks_{user}"
 
 
 def runs_dir() -> Path:

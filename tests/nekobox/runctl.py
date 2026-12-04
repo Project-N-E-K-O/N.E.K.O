@@ -26,6 +26,7 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,10 @@ FLAGS = ("pause", "stop")
 OWNER_LOCK_FILE = "owner.lock"
 #: In the control directory: the lock of the stack under test, held for as long as its process lives.
 STACK_LOCK_FILE = "stack.lock"
+#: Through this variable a launcher tells the orchestrator it starts which launch it is.
+LAUNCH_TOKEN_ENV = "NEKOBOX_LAUNCH_TOKEN"
+#: In the control directory: which launch the orchestrator of the run came from.
+LAUNCH_FILE = "launch.json"
 #: States in which the orchestrator process is expected to be alive.
 LIVE_STATES = frozenset({"starting", "running", "paused", "finishing"})
 #: Windows refuses to rename a file onto a name that is taken; elsewhere a rename writes over it.
@@ -235,6 +240,39 @@ def hold_run(run_dir: Path) -> filelock.HeldLock | None:
     )
 
 
+def note_launch(run_dir: Path) -> None:
+    """Write into ``run_dir`` which launch its orchestrator came from, when a launcher said so.
+
+    A launcher cannot tell the run directory of what it started by a process
+    id. On Windows the python.exe of a virtual environment is a redirector
+    that starts the interpreter as a child of its own, so the id the launcher
+    holds is the redirector's and never the one the orchestrator writes down.
+    The launcher hands the orchestrator a token instead, and looks for the
+    directory that carries it.
+    """
+    token = os.environ.get(LAUNCH_TOKEN_ENV, "").strip()
+    if not token:
+        return
+    path = control_dir(run_dir) / LAUNCH_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(path, {"token": token, "pid": os.getpid()})
+
+
+def launch_of(run_dir: Path) -> str:
+    """The token of the launch the orchestrator of ``run_dir`` came from; empty when it has none."""
+    try:
+        data = json.loads((control_dir(run_dir) / LAUNCH_FILE).read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(data.get("token") or "") if isinstance(data, dict) else ""
+
+
+def gone(pid: int) -> bool:
+    """Whether ``pid`` is no longer a running process that this process started with ``spawn``."""
+    process = _children.get(pid)
+    return process is None or process.poll() is not None
+
+
 def hold_stack(run_dir: Path) -> filelock.HeldLock | None:
     """Make this process the one stack under test in ``run_dir``. None while another one lives.
 
@@ -362,6 +400,9 @@ def spawn(arguments: list[str], *, log_name: str) -> dict[str, Any]:
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONUTF8"] = "1"
+    # Which launch this is, for whoever looks for the run directory it makes (see note_launch).
+    token = uuid.uuid4().hex
+    env[LAUNCH_TOKEN_ENV] = token
     flags = 0
     if sys.platform == "win32":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -378,12 +419,17 @@ def spawn(arguments: list[str], *, log_name: str) -> dict[str, Any]:
         )
     _collect_ended_children()
     _children[process.pid] = process
-    return {"pid": process.pid, "log": str(log_path), "command": ["python", "-m", "tests.nekobox", *arguments]}
+    return {
+        "pid": process.pid, "log": str(log_path), "command": ["python", "-m", "tests.nekobox", *arguments],
+        "launch": token,
+    }
 
 
 __all__ = [
     "CONTROL_DIR",
     "FLAGS",
+    "LAUNCH_FILE",
+    "LAUNCH_TOKEN_ENV",
     "LIVE_STATES",
     "OWNER_LOCK_FILE",
     "PROGRESS_FILE",
@@ -394,9 +440,12 @@ __all__ = [
     "control_dir",
     "flag_is_set",
     "flag_path",
+    "gone",
     "hold_run",
     "hold_stack",
+    "launch_of",
     "list_run_dirs",
+    "note_launch",
     "orchestrator_at_work",
     "process_started",
     "read_progress",

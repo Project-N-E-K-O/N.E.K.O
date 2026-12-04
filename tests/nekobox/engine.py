@@ -660,6 +660,8 @@ class Engine:
             raise EngineError(
                 f"another orchestrator is at work in {self.run_dir}; a run directory has one at a time"
             )
+        # Whoever launched this process is looking for the directory it runs in.
+        runctl.note_launch(self.run_dir)
 
     def _release_ownership(self) -> None:
         owner, self._owner = self._owner, None
@@ -726,7 +728,7 @@ class Engine:
 
     def _put_back(
         self, day: int, checkpoint: dict[str, Any]
-    ) -> tuple[Any, dict[str, int], dict[str, int] | None, list[int]]:
+    ) -> tuple[Any, dict[str, int], dict[str, int] | None, list[int], list[str]]:
         """Put the data root, the record and the stack's logs back to where the checkpoint of ``day`` left them."""
         restored = snapshots.restore_root(self.run_dir, self.layout.root, day)
         discarded = snapshots.new_discard_dir(self.layout.record)
@@ -739,14 +741,17 @@ class Engine:
         # day that is run again twice. A checkpoint of an earlier version has
         # no sizes for them; then they are left as they are.
         cut_logs: dict[str, int] | None = None
+        rotated: list[str] = []
         if isinstance(checkpoint.get("log_offsets"), dict):
+            # Looked for before the cut, which moves away every file the checkpoint does not know.
+            rotated = snapshots.rotated_since(self.layout.root / "logs", checkpoint["log_offsets"])
             cut_logs = snapshots.cut_back_streams(
                 self.layout.root / "logs", checkpoint["log_offsets"], discarded=discarded / "logs"
             )
         # A snapshot of a later day (one taken while the stack was at work cannot be resumed from) shows
         # a day that is about to be walked again. It goes with the rest of what is set aside.
         retired = snapshots.retire_days_after(self.run_dir, day, discarded / "snapshots")
-        return restored, cut, cut_logs, retired
+        return restored, cut, cut_logs, retired, rotated
 
     def _prepare_resume(self) -> None:
         """Put the run back to its latest end-of-day snapshot and take up its state from there."""
@@ -763,7 +768,7 @@ class Engine:
             self._release_ownership()
             raise
         try:
-            restored, cut, cut_logs, retired = self._put_back(day, checkpoint)
+            restored, cut, cut_logs, retired, rotated = self._put_back(day, checkpoint)
         finally:
             # Let go only now, whether it worked or not: the next stack this orchestrator starts asks for it.
             no_stack.release()
@@ -806,6 +811,7 @@ class Engine:
         self._event(
             "run_resumed", from_day=day, checkpoint_sim_time=checkpoint["sim_time"], next_session=self._next_session,
             restored_files=restored["files"], cut_back=cut, cut_back_logs=cut_logs, retired_snapshots=retired,
+            rotated_logs=rotated,
             pending_closure=self._pending_closure,
         )
         # The snapshot's own event was written after its checkpoint and went with the cut.
@@ -814,6 +820,11 @@ class Engine:
             f"[nekobox] resuming after day {day} ({checkpoint['sim_time']}); "
             f"{len(self.plan) - self._next_session} of {len(self.plan)} sessions to go"
         )
+        if rotated:
+            self.log(
+                f"[nekobox] warning: the stack rotated {len(rotated)} log file(s) after the checkpoint ({rotated[0]}); "
+                "what is counted from the logs of the day that is walked again may be off"
+            )
 
     def _checkpoint(self, day: int) -> dict[str, Any]:
         assert self.layout is not None and self.stack is not None
@@ -1691,6 +1702,11 @@ class Engine:
                         break
                     except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                         self._note_interruption(exc, during="wind_down")
+                    except stack_process.StackError as exc:
+                        # Killed and still there. Trying again would end the same way; it is said,
+                        # and the run still gets its summary.
+                        self._wind_down_problem("stopping the stack", exc)
+                        break
         return exit_code, token_usage
 
     def _note_interruption(self, exc: BaseException, *, during: str) -> None:

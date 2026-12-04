@@ -49,7 +49,10 @@ INSTRUCTIONS = (
 )
 #: Longest text one answer carries for a single field before it is cut, with a note saying so.
 DEFAULT_MAX_CHARS = 20000
-_KEY_SHAPED = re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}")
+_KEY_SHAPED = keys.KEY_SHAPED
+#: How long start_run waits for the run directory of what it launched. It answers as soon as the
+#: directory is there, or the launched process has ended.
+START_WAIT_SECONDS = 60.0
 #: The marks left where a text was cut: by the stack when it recorded a call
 #: (it does not know this machine's keys, so it cuts without looking), and by
 #: this server. What stands right before one may be most of a key.
@@ -177,22 +180,31 @@ def start_run_impl(
             arguments += [flag, str(value)]
     before = {item.name for item in runctl.list_run_dirs()}
     launched = runctl.spawn(arguments, log_name=f"run-{run_name}")
+    token = str(launched.pop("launch", "") or "")
     run_dir = ""
-    deadline = time.monotonic() + 20.0
-    while time.monotonic() < deadline and not run_dir:
+    ended = False
+    deadline = time.monotonic() + START_WAIT_SECONDS
+    while not run_dir:
         time.sleep(0.5)
-        # The directory of this launch is the one its orchestrator has written its process id into.
-        # Told by its name, it could be the directory of another run started in the same moment under
-        # the same name, or under one that begins the same.
+        # Asked before the directories are looked at: a process that made its directory and ended in
+        # the same half second is still found.
+        ended = runctl.gone(launched["pid"])
+        last_look = ended or time.monotonic() >= deadline
+        # The directory of this launch is the one that carries its token. Told by its name, it could
+        # be that of another run started in the same moment under a like name; told by the process
+        # id, it is not found at all where python.exe is a redirector (a virtual environment on Windows).
         for item in runctl.list_run_dirs():
-            if item.name not in before and runctl.read_progress(item).get("pid") == launched["pid"]:
+            if token and item.name not in before and runctl.launch_of(item) == token:
                 run_dir = item.name
                 break
+        if last_look:
+            break
+    why = "the process has ended" if ended else f"within {START_WAIT_SECONDS:.0f} s"
     return {
         **launched,
         "run": run_dir or None,
         "note": "the run is its own process; follow it with run_status" if run_dir
-        else "no run directory appeared within 20 s; read the log file for the reason",
+        else f"no run directory appeared ({why}); read the log file for the reason",
     }
 
 

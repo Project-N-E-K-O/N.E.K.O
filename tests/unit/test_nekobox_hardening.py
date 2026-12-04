@@ -867,3 +867,170 @@ def test_the_marks_of_a_cut_text_are_the_ones_the_recorders_leave():
     assert base64.b64encode(b"ok")  # the picture stand-ins of the other tests are importable here
     assert dt.datetime(2027, 3, 1) < START
     assert Tells is not None
+
+
+def test_a_launch_is_told_by_its_token_whatever_process_id_the_launcher_holds(tmp_path, monkeypatch):
+    # On Windows the python.exe of a virtual environment is a redirector that starts the interpreter
+    # as a child of its own. The launcher holds the redirector's process id; the orchestrator writes
+    # down its own. So the launcher hands the orchestrator a token, and the run directory carries it.
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(tmp_path / "data"))
+    started = []
+
+    class Redirector:
+        pid = 1000
+
+        def __init__(self, command, **options):
+            started.append(options["env"])
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(runctl.subprocess, "Popen", Redirector)
+    monkeypatch.setattr(runctl, "_children", {})
+    launched = runctl.spawn(["run", "--config", "one_day"], log_name="run-one_day")
+    token = launched["launch"]
+    assert launched["pid"] == 1000 and len(token) == 32 and started[0][runctl.LAUNCH_TOKEN_ENV] == token
+    assert runctl.spawn(["run"], log_name="again")["launch"] != token  # one for every launch
+    assert not runctl.gone(1000) and runctl.gone(999)
+
+    # The orchestrator, a process with another id, writes the token into the directory it takes.
+    monkeypatch.setenv(runctl.LAUNCH_TOKEN_ENV, token)
+    first = _engine(tmp_path / "engine")
+    probe = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
+    probe._take_ownership()
+    try:
+        assert runctl.launch_of(first.run_dir) == token
+        assert json.loads((runctl.control_dir(first.run_dir) / runctl.LAUNCH_FILE).read_bytes())["pid"] == os.getpid() != 1000
+    finally:
+        probe._release_ownership()
+    # Started by hand, with nobody looking for it: nothing is written.
+    monkeypatch.delenv(runctl.LAUNCH_TOKEN_ENV)
+    plain = tmp_path / "plain"
+    runctl.note_launch(plain)
+    assert runctl.launch_of(plain) == "" and not runctl.control_dir(plain).exists()
+
+
+async def test_a_stack_that_will_not_die_at_the_end_does_not_cost_the_run_its_summary(tmp_path, monkeypatch):
+    from tests.fake_clock import patch_module_clock
+    from tests.nekobox.stack import process
+
+    # Asked to stop, then killed, and still there after the wait: said as the one kind of error a
+    # caller expects from the stack, with the handle kept so that it goes on counting as alive.
+    class WillNotDie:
+        pid = 4242
+        returncode = None
+        killed = 0
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            self.killed += 1
+
+        def wait(self, timeout=None):
+            raise process.subprocess.TimeoutExpired("python", timeout)
+
+    class NoChannel:
+        async def post(self, *_arguments, **_options):
+            raise httpx.ConnectError("the control channel is gone")
+
+    ticks = iter(range(0, 10_000, 5))
+    patch_module_clock(monkeypatch, process, monotonic=lambda: next(ticks))
+    stack = object.__new__(process.StackProcess)
+    stack.process, stack._log_handle, stack._client = WillNotDie(), None, NoChannel()
+    with pytest.raises(process.StackError, match="still running 10 s after it was killed"):
+        await stack.stop()
+    assert stack.process is not None and stack.process.killed == 1
+
+    # The end of a run takes that as said: once, and the summary is still written after it.
+    engine = _engine(tmp_path)
+    asked = []
+
+    async def stop(**_options):
+        asked.append("stop")
+        raise process.StackError("the stack (pid 4242) was still running 10 s after it was killed")
+
+    engine.stack.stop = stop
+    assert await engine._wind_down() == (None, {})
+    assert asked == ["stop"]
+    # (This stand-in stack has no token figures to give, which is said first, as in every such test.)
+    assert [event["step"] for event in _events(engine, "wind_down_failed")][-1] == "stopping the stack"
+    assert [event["step"] for event in _events(engine, "wind_down_failed")].count("stopping the stack") == 1
+
+
+def test_the_index_of_memory_cuts_with_a_mark_and_takes_out_what_looks_like_a_key(monkeypatch):
+    monkeypatch.setattr(keys, "_handed_out", set())
+    shaped = "sk-" + "a1B2" * 8
+    # A key nobody here was told of, standing where the shown part ends: cut first, a few characters
+    # of it would stay and no longer look like a key to whoever reads the index out.
+    long_text = "x" * (snapshots.SHOWN_TEXT_CHARS - 20) + " " + shaped + " " + "y" * 100
+    assert shaped[:12] in long_text[: snapshots.SHOWN_TEXT_CHARS] and shaped not in long_text[: snapshots.SHOWN_TEXT_CHARS]
+    entry = snapshots._indexed({"id": "fact_1", "text": long_text})
+    assert shaped[:8] not in entry["text"] and "<redacted>" in entry["text"]
+    assert mcp_server._CUT_MARKS.search(entry["text"]) and entry["text"].endswith(" more chars>")
+    # Short enough to be shown whole: nothing is added.
+    assert snapshots._indexed({"id": "fact_2", "text": "她养了一只仓鼠"})["text"] == "她养了一只仓鼠"
+    # An index of an earlier version shows the same part without the mark: that alone is no rewording.
+    earlier = {"text": entry["text"][: snapshots.SHOWN_TEXT_CHARS], "digest": "d"}
+    assert snapshots._reworded(earlier, entry) is False
+    assert snapshots._reworded({"text": "y" + earlier["text"][1:], "digest": "d"}, entry) is True
+
+
+def test_what_must_not_be_shown_cannot_be_searched_for_either(tmp_path):
+    run = tmp_path / "run"
+    record = run / "record"
+    record.mkdir(parents=True)
+    secret = "correct horse battery staple 0451"
+    (record / "run_config.json").write_bytes(json.dumps({"neko": {"character_name": "奈奈"}}).encode("utf-8"))
+    said = {"seq": 1, "sim_time": "2027-03-01T20:00:00", "sim_day": 1, "session_id": "d01", "role": "user", "kind": "message",
+            "text": f"我的密码是 {secret}，别告诉别人"}
+    (record / "conversation.jsonl").write_bytes((json.dumps(said, ensure_ascii=False) + "\n").encode("utf-8"))
+    memory = run / "root" / "memory" / "奈奈"
+    memory.mkdir(parents=True)
+    (memory / "notes.txt").write_bytes(f"note: {secret}".encode("utf-8"))
+
+    def clean(text):
+        return text.replace(secret, "<redacted>")
+
+    # Found piece by piece, a secret that is never shown would still be given away: by whether there is a hit.
+    for piece in ("correct", "horse battery", "0451"):
+        assert records.search(run, piece, clean=clean)["total"] == 0
+    found = records.search(run, "密码", clean=clean)
+    assert found["total"] == 1 and "<redacted>" in found["hits"][0]["text"] and secret not in json.dumps(found, ensure_ascii=False)
+    # Without anything to take out, the same pieces are found: in what was said and in the file.
+    assert {hit["where"] for hit in records.search(run, "correct")["hits"]} == {"conversation", "memory_file"}
+
+
+def test_log_files_rotated_after_a_checkpoint_are_found(tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    for name in ("N.E.K.O_Main_20270301.log", "N.E.K.O_Main_20270301.log.1", "N.E.K.O_Memory_20270301.log", "other.log.1", "N.E.K.O_Main_20270301.log.old"):
+        (logs / name).write_bytes(b"line\n")
+    known = {"N.E.K.O_Main_20270301.log": 5, "N.E.K.O_Memory_20270301.log": 5}
+    assert snapshots.rotated_since(logs, known) == ["N.E.K.O_Main_20270301.log.1"]
+    # One the checkpoint knows itself was rotated before it, and is cut back like any other file.
+    assert snapshots.rotated_since(logs, {**known, "N.E.K.O_Main_20270301.log.1": 5}) == []
+    assert snapshots.rotated_since(tmp_path / "no such directory", known) == []
+
+
+def test_every_user_of_a_machine_has_port_locks_of_their_own(monkeypatch, tmp_path):
+    from tests.nekobox import paths
+
+    # One temporary directory for all users: a directory made by the first is not one the next can
+    # write a lock file into, and every port would read as taken to that user.
+    monkeypatch.delenv(paths.PORT_LOCKS_ENV, raising=False)
+    monkeypatch.setattr(paths.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(paths.getpass, "getuser", lambda: "ann")
+    hers = paths.port_locks_dir()
+    monkeypatch.setattr(paths.getpass, "getuser", lambda: "DOMAIN\\bob smith")
+    his = paths.port_locks_dir()
+    assert hers == tmp_path / "nekobox_port_locks_ann" and his == tmp_path / "nekobox_port_locks_DOMAIN_bob_smith"
+
+    def nobody():
+        raise KeyError("no such user")
+
+    monkeypatch.setattr(paths.getpass, "getuser", nobody)
+    assert paths.port_locks_dir().name.startswith("nekobox_port_locks_") and paths.port_locks_dir().parent == tmp_path
+    # Said outright, the place is the one said.
+    monkeypatch.setenv(paths.PORT_LOCKS_ENV, str(tmp_path / "shared"))
+    assert paths.port_locks_dir() == (tmp_path / "shared").resolve()

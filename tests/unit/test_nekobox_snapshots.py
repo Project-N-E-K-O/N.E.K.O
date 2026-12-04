@@ -143,7 +143,8 @@ def test_a_change_far_into_a_long_text_is_a_rewording_and_a_change_elsewhere_is_
     facts = snapshots.read_diff(run_dir, 2)["collections"]["facts"]
     assert facts["reworded"] == 1 and [entry["id"] for entry in facts["reworded_entries"]] == ["fact_1"]
     # What is shown of a text is its start; the comparison was made on all of it.
-    assert len(facts["reworded_entries"][0]["after"]) == snapshots.SHOWN_TEXT_CHARS
+    # The part that is shown ends in the mark every cut in the record carries, saying how much more there was.
+    assert facts["reworded_entries"][0]["after"] == long_text[: snapshots.SHOWN_TEXT_CHARS] + "...<105 more chars>"
     # An index written before the whole text was digested is still compared, on what it has.
     old = {"collections": {"facts": {"f": {"text": "甲", "digest": "1"}}}, "files": {}}
     new = {"collections": {"facts": {"f": {"text": "乙", "text_digest": "x", "digest": "2"}}}, "files": {}}

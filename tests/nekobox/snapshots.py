@@ -244,10 +244,16 @@ def memory_index(character_dir: Path) -> dict[str, Any]:
 
 def _indexed(entry: dict[str, Any]) -> dict[str, str]:
     """One entry as the index keeps it: the start of its text, and digests of the whole text and the whole entry."""
-    # A secret is taken out while the text is whole: cut first, half of one could stay.
-    text = keys.scrub(str(entry.get("text") or entry.get("title") or ""))
+    # A secret is taken out while the text is whole: cut first, half of one could stay. One that
+    # nobody here was told of is taken out by its shape, for the same reason: cut to a few
+    # characters it would no longer look like a key to whoever reads the index out.
+    text = keys.scrub_shapes(keys.scrub(str(entry.get("text") or entry.get("title") or "")))
+    shown = text
+    if len(text) > SHOWN_TEXT_CHARS:
+        # With the mark every other cut in the record carries.
+        shown = text[:SHOWN_TEXT_CHARS] + f"...<{len(text) - SHOWN_TEXT_CHARS} more chars>"
     return {
-        "text": text[:SHOWN_TEXT_CHARS],
+        "text": shown,
         "text_digest": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
         "digest": _digest(entry),
     }
@@ -257,7 +263,8 @@ def _reworded(old: dict[str, str], new: dict[str, str]) -> bool:
     """Whether the text itself changed, however far into it. An index of an earlier version has only the shown part."""
     if "text_digest" in old and "text_digest" in new:
         return old["text_digest"] != new["text_digest"]
-    return old["text"] != new["text"]
+    # By the shown part alone, without the mark a later version puts where it cut.
+    return old["text"][:SHOWN_TEXT_CHARS] != new["text"][:SHOWN_TEXT_CHARS]
 
 
 def collection_counts(index: dict[str, Any]) -> dict[str, int]:
@@ -546,6 +553,26 @@ def restore_root(run_dir: Path, root: Path, day: int) -> dict[str, int]:
     return copy_tree(source, root, skip_top_level=frozenset())
 
 
+def rotated_since(logs_dir: Path, offsets: dict[str, int]) -> list[str]:
+    """Log files that are a rotation (``X.log.1``) of one a checkpoint knows (``X.log``) and are not in it themselves.
+
+    Logs are cut back by name. When the product rotated one after the
+    checkpoint, the name the checkpoint knows now holds only what came after
+    the rotation, and what it held then is under the rotated name: cut back
+    by name, the wrong part stays. That is not put right here (it would take
+    knowing files apart by more than their name); it is found, so that a
+    resume can say that what is counted from the logs of that day may be off.
+    """
+    if not logs_dir.is_dir():
+        return []
+    found = []
+    for path in logs_dir.iterdir():
+        base, dot, number = path.name.rpartition(".")
+        if path.is_file() and dot and number.isdigit() and base in offsets and path.name not in offsets:
+            found.append(path.name)
+    return sorted(found)
+
+
 def retire_days_after(run_dir: Path, day: int, discarded: Path) -> list[int]:
     """Move the snapshot of every day after ``day`` under ``discarded``. Returns those days.
 
@@ -604,6 +631,7 @@ __all__ = [
     "restore_root",
     "retire_days_after",
     "root_state",
+    "rotated_since",
     "snapshots_dir",
     "stream_offsets",
     "take",

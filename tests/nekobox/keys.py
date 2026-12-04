@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 from tests.nekobox import paths
 from tests.nekobox.model_config import ModelGroupConfig
 
 _handed_out: set[str] = set()
+#: What a key looks like when nobody has said that it is one.
+KEY_SHAPED = re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}")
 
 KEY_FILE_EXAMPLE = {
     "_note": "Local only. Never copy these values into tracked files, logs, PR text or notes.",
@@ -55,6 +58,11 @@ def scrub(text: str) -> str:
         if secret in text:
             text = text.replace(secret, "<redacted>")
     return text
+
+
+def scrub_shapes(text: str) -> str:
+    """Take out of ``text`` whatever looks like a key, known here or not."""
+    return KEY_SHAPED.sub("<redacted>", text)
 
 
 def scrub_cut_off(text: str, cut_marks: Any, *, least: int = 6) -> str:
@@ -186,4 +194,4 @@ def resolve_model_config(
     )
 
 
-__all__ = ["KEY_FILE_EXAMPLE", "KeyError_", "remember_file_secrets", "resolve_model_config", "scrub", "scrub_cut_off"]
+__all__ = ["KEY_FILE_EXAMPLE", "KeyError_", "remember_file_secrets", "resolve_model_config", "scrub", "scrub_cut_off", "scrub_shapes", "KEY_SHAPED"]

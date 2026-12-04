@@ -408,7 +408,15 @@ class StackProcess:
                 await asyncio.sleep(0.25)
             if process.poll() is None:
                 process.kill()
-                process.wait(timeout=10)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    # Killed and still there (stuck in the kernel, say). As in kill(): the handle is
+                    # kept, so that it goes on counting as alive, and the caller is told in the one
+                    # kind of error it expects from here.
+                    raise StackError(
+                        f"the stack (pid {process.pid}) was still running 10 s after it was killed"
+                    ) from None
         return self._release_process()
 
     async def kill(self) -> int | None:
