@@ -38,16 +38,16 @@ capped() {
   [ "$1" -lt "$left" ] && echo "$1" || echo "$left"
 }
 
-# repair_dpkg: a killed dpkg leaves the package database half-configured, and
-# the next apt-get refuses to run until `dpkg --configure -a` has finished.
-# The repair runs package scripts, so it gets a limit too. If it fails or runs
-# out of time we only warn: the next attempt is bounded anyway and reports
-# apt's own error if the database is still broken.
+# repair_dpkg: a killed dpkg leaves the package database half-configured or
+# with unmet dependencies, and the next apt-get refuses to run until it is
+# repaired. The repair runs package scripts, so it gets a limit too. If it
+# fails or runs out of time we only warn: the next attempt is bounded anyway
+# and reports apt's own error if the database is still broken.
 repair_dpkg() {
   local limit
   limit="$(capped 60)" || return 0
-  if ! sudo timeout --kill-after="$KILL_GRACE" "$limit" dpkg --configure -a >/dev/null 2>&1; then
-    echo "::warning::dpkg --configure -a did not finish cleanly within ${limit}s"
+  if ! sudo timeout --kill-after="$KILL_GRACE" "$limit"       bash -c 'dpkg --configure -a && apt-get -y -f install' >/dev/null 2>&1; then
+    echo "::warning::repairing the package database did not finish cleanly within ${limit}s"
   fi
 }
 
@@ -94,11 +94,15 @@ run_bounded "Chromium download" "$BROWSER_TIMEOUT" 0 "$PW install chromium" || e
 
 # 2. System packages. A cache hit installs the exact .deb files an earlier run
 #    downloaded for this runner image and this package list, without touching
-#    the apt mirror at all (not even apt-get update).
+#    the apt mirror at all (not even apt-get update). apt-get, not dpkg -i:
+#    the set holds upgrades that must be unpacked together (libasound2-data
+#    Breaks the installed libasound2t64), which dpkg -i does not order and
+#    leaves half-installed. apt-get orders them, and refuses before changing
+#    anything if the set cannot be installed; --no-download keeps it offline.
 if [ "${PW_DEBS_CACHED:-}" = "true" ] && compgen -G "$PW_DEB_DIR/*.deb" >/dev/null; then
   echo "Installing $(ls "$PW_DEB_DIR"/*.deb | wc -l) cached system packages"
   limit="$(capped 120)" || { echo "::error::the ${TOTAL_BUDGET}s install budget is used up"; exit 1; }
-  if sudo timeout --kill-after="$KILL_GRACE" "$limit" dpkg -i "$PW_DEB_DIR"/*.deb >/dev/null; then
+  if sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after="$KILL_GRACE" "$limit"       apt-get install -y --no-install-recommends --no-download "$PW_DEB_DIR"/*.deb >/dev/null; then
     echo "Cached system packages installed"
     exit 0
   fi
