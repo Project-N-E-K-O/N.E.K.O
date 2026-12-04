@@ -3329,3 +3329,42 @@ def test_repeats_found_another_way_are_not_set_side_by_side(run_dir, box):
         result = report_module.compare(first, second)
         assert result["total_comparable"] is False
         assert "总分里的 no_duplicates 一项" in result["why_total_not_comparable"] and "不同的分项" in result["why_total_not_comparable"]
+        # Reports that are not compared as wholes say that once, and not a second time of their totals.
+        first, second = json.loads(json.dumps(new)), json.loads(json.dumps(old))
+        first["whitebox"]["vectors"]["used"], second["whitebox"]["vectors"]["used"] = pair
+        first["judge_used"] = "another-kind:" + first["judge_used"]
+        result = report_module.compare(first, second)
+        assert (result["comparable"], result["total_comparable"], result["why_total_not_comparable"]) == (False, False, "")
+
+
+# ------------------------------------------------ what breaking the code of rounds seven and eight on purpose found
+
+
+def test_an_old_statement_known_by_its_opening_is_not_made_unsure_by_a_wording_no_prompt_is_made_from(tmp_path):
+    truth = truth_module.build_truth([
+        _fact(1, "old", "在上海一家互联网公司做产品经理三年了", 1, "20:00:00", "我在上海一家互联网公司做产品经理三年了"),
+        _fact(2, "new", "已经从那家互联网公司离职了", 2, "20:00:00", "我已经从那家互联网公司离职了", supersedes="old"),
+    ])
+    opening = "小满说她在上海的一家互联网公司做产品经理这份工作到现在已经"
+    assert len(opening) > whitebox.PROMPT_HEAD_CHARS
+    # One entry in two wordings that open the same: the one that says the new thing is in the archive,
+    # the one prompts are made from still says the old.
+    shown = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="a", text=opening + "三年了")
+
+    def carried(other_layer):
+        other = memstore.MemoryEntry(layer=other_layer, collection=other_layer, entry_id="a", text=opening + "离职了")
+        days = {3: [other], 4: [shown]}
+        tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [other.text, shown.text], None))
+        sides = [candidate for candidate, _auto in whitebox.correction_candidates(tracks, truth.corrections[0])]
+        assert sorted(candidate.text for candidate in sides) == sorted([other.text, shown.text])
+        labels = {
+            "correction:new": {candidate.key: ("old" if candidate.text == shown.text else "new") for candidate in sides},
+            "new": {candidate.key: ("holds" if candidate.text == other.text else "no") for candidate in tracks["new"].candidates},
+        }
+        run = _prompt_run(tmp_path / other_layer, [_prompt_call(401, 4, "20:00:00", opening + "…")], days=4)
+        return whitebox.injection_by_day(run, truth, tracks, [1, 2, 3, 4], labels, memory=days)[3]["stale_statements_carried"]
+
+    # The opening in the prompt can only be of the wording a prompt is made from: the old statement was carried.
+    assert carried("fact_archive") == {"old": 1}
+    # Both wordings in a layer prompts are made from: which of the two the prompt had cannot be told.
+    assert carried("facts") == {}
