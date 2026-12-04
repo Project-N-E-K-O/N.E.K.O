@@ -46,9 +46,20 @@ Analysis history and actual viewing history are separate tables. Legacy
 watching timestamps, progress and completion remain unknown. New viewing
 sessions record actual media events, progress and playback starts. The local
 completion field means the player reached its end, not proof that every second
-was watched (seeking remains possible). The local
-history does not grant long-term character memory consent; this scene does not
-request the memory capability.
+was watched (seeking remains possible).
+
+A video that was actually played is also kept as a shared experience in the
+character's long-term memory: one card per video (`watch:<job>`), holding the
+title, how far it was played and whether it reached its end, the same things
+this viewing history holds and nothing from inside the video. The card is
+written when playback ends, pauses or the scene is left, and when another
+video is started; a video that was only opened or selected writes nothing.
+The character may recall it later, unasked or through `recall_memory`. This
+does not depend on the game-memory switches, which only govern the built-in
+mini games. The scene still does not request the memory capability and reads
+no memory itself. Viewing records cannot be deleted, and neither can the card
+made from them: there is no delete for either in this release. See
+[Shared experiences](./design/shared-experience-memory).
 
 ## Usage counters
 
@@ -198,7 +209,7 @@ priority/newest cue is shed first, and a cue is dropped after its `expires_in_s`
 or five minutes. While the video plays, the scene polls every 2.5 seconds; when
 no reaction is playing and the next reaction (or the video end) is at least five
 seconds away, the backend turns up to three held cues into one line with the
-vision model and the character's official TTS. The line is played only if it
+chat model (or a deprecated, separately configured vision model while one exists) and the character's official TTS. The line is played only if it
 still fits the gap, through the reaction output (soundtrack ducking and mouth
 movement). A reaction coming due, pause, seek or buffering cuts it off. A
 generated line that never started (the gap closed, playback paused or ended)

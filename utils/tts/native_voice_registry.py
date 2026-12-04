@@ -458,6 +458,7 @@ _BUILTIN_PROVIDER_MODULES: tuple[str, ...] = (
     "utils.tts.providers.gemini",
     "utils.tts.providers.stepfun",
     "utils.tts.providers.grok",
+    "utils.tts.providers.openai",
 )
 
 

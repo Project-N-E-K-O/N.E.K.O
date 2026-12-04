@@ -11,6 +11,22 @@ const MMD_IDLE_FPS = 30;
 const MMD_INTERACTIVE_FPS_HOLD_MS = 900;
 const MMD_IDLE_GOVERNOR_INTERVAL_MS = 300;
 
+// 渲染尺寸、画布缓冲区、画布样式尺寸和相机宽高比都已经是目标值。
+function isMMDRendererSizeCurrent(renderer, camera, width, height) {
+    const canvas = renderer && renderer.domElement;
+    const THREE = typeof window !== 'undefined' ? window.THREE : null;
+    if (!canvas || !canvas.style || !camera || !THREE || typeof renderer.getSize !== 'function'
+        || typeof renderer.getPixelRatio !== 'function') return false;
+    const size = renderer.getSize(new THREE.Vector2());
+    const pixelRatio = renderer.getPixelRatio();
+    return size.x === width && size.y === height
+        && canvas.width === Math.floor(width * pixelRatio)
+        && canvas.height === Math.floor(height * pixelRatio)
+        && canvas.style.width === width + 'px'
+        && canvas.style.height === height + 'px'
+        && camera.aspect === width / height;
+}
+
 class MMDCore {
     constructor(manager) {
         this.manager = manager;
@@ -103,7 +119,12 @@ class MMDCore {
             ? renderer.getPixelRatio()
             : null;
 
-        renderer.setPixelRatio(this._getQualityPixelRatio(window.renderQuality || 'medium'));
+        const targetPixelRatio = this._getQualityPixelRatio(window.renderQuality || 'medium');
+        // 像素比没变就不重设：three.js 的 setPixelRatio 会连带 setSize 重新分配画布缓冲区，
+        // 画布在下一次渲染前是空的。窗口尺寸变了但页面视口不变时（resize 事件照常派发）就是这种情况。
+        if (!(Number.isFinite(prevPixelRatio) && Math.abs(prevPixelRatio - targetPixelRatio) < 0.001)) {
+            renderer.setPixelRatio(targetPixelRatio);
+        }
 
         const nextPixelRatio = typeof renderer.getPixelRatio === 'function'
             ? renderer.getPixelRatio()
@@ -453,10 +474,11 @@ class MMDCore {
         // 必须在首个 await 之前确定：旧实现在模块导入 await 之后才读当前值，悬挂期间
         // 若有新调用进入会误拿新调用的 token，使下方的取代检查失效（幽灵模型叠加）。
         const loadToken = managerLoadToken !== null ? managerLoadToken : this.manager._activeLoadToken;
+        const ownsLoad = () => this.manager.isLoadCurrent(loadToken, options);
 
         // 已被更新的加载取代（如失败回退路径迟到）：在触碰 currentModel 之前退出，
         // 避免把新调用刚装好的模型 _clearModel 掉
-        if (this.manager._activeLoadToken !== loadToken) {
+        if (!ownsLoad()) {
             console.log('[MMD Core] 模型加载已被取代（进入时），跳过');
             return null;
         }
@@ -467,7 +489,7 @@ class MMDCore {
         }
 
         // 模块导入悬挂期间同样可能被取代：同上，先于 _clearModel 检查
-        if (this.manager._activeLoadToken !== loadToken) {
+        if (!ownsLoad()) {
             console.log('[MMD Core] 模型加载已被取代（模块导入后），跳过');
             return null;
         }
@@ -488,6 +510,7 @@ class MMDCore {
         this._pendingMmd = null;
         loadManager.onLoad = () => {
             loadManager._allResourcesLoaded = true;
+            if (!ownsLoad()) return;
             console.log('[MMD Core] 所有资源加载完成，检查纹理状态');
             const mmd = this._pendingMmd || this.manager.currentModel;
             if (mmd) {
@@ -512,12 +535,13 @@ class MMDCore {
             this._updateLoadingOverlay(loadingSessionId, 'model');
             const mmd = await new Promise((resolve, reject) => {
                 loader.load(
-                    modelUrl,
+                    MMDCore.toRequestUrl(modelUrl),
                     (mmd) => {
-                        this._pendingMmd = mmd;
+                        if (ownsLoad()) this._pendingMmd = mmd;
                         resolve(mmd);
                     },
                     (progress) => {
+                        if (!ownsLoad()) return;
                         this._updateLoadingOverlay(
                             loadingSessionId,
                             'model',
@@ -532,33 +556,11 @@ class MMDCore {
             });
 
             // 异步竞态检查：如果在加载期间又触发了新的加载，丢弃此结果
-            if (this.manager._activeLoadToken !== loadToken) {
+            if (!ownsLoad()) {
                 console.log('[MMD Core] 模型加载已被取代，丢弃旧模型');
-                // 释放已加载但不需要的模型资源
-                if (mmd.mesh) {
-                    if (mmd.mesh.geometry) mmd.mesh.geometry.dispose();
-                    if (mmd.mesh.material) {
-                        const mats = Array.isArray(mmd.mesh.material) ? mmd.mesh.material : [mmd.mesh.material];
-                        mats.forEach(m => {
-                            if (m.map) m.map.dispose();
-                            if (m.gradientMap) m.gradientMap.dispose();
-                            if (m.matcap) m.matcap.dispose();
-                            if (m.normalMap) m.normalMap.dispose();
-                            if (m.emissiveMap) m.emissiveMap.dispose();
-                            if (m.specularMap) m.specularMap.dispose();
-                            m.dispose();
-                        });
-                    }
-                    if (mmd.mesh.skeleton) mmd.mesh.skeleton.dispose();
-                }
+                this._disposeModelResources(mmd);
                 return null;
             }
-
-            // 存储模型引用
-            this.manager.currentModel = mmd;
-            this.manager.currentModel.url = modelUrl;
-            this.manager.currentModel.configName = MMDCore.getConfigName(modelUrl);
-            this.manager.scene.add(mmd.mesh);
 
             // 材质后处理：修正纹理颜色空间 + 强制材质更新
             this._postProcessMaterials(mmd);
@@ -566,7 +568,12 @@ class MMDCore {
             // 初始化物理引擎
             if (this.manager.enablePhysics) {
                 this._updateLoadingOverlay(loadingSessionId, 'physics');
-                await this._initPhysics(mmd, loadingSessionId);
+                await this._initPhysics(mmd, loadingSessionId, ownsLoad);
+                if (!ownsLoad()) {
+                    if (this._pendingMmd === mmd) this._pendingMmd = null;
+                    this._disposeModelResources(mmd);
+                    return null;
+                }
                 // 如果有存储的物理强度设置，应用到刚初始化的物理引擎
                 const strength = this.manager.physicsStrength;
                 if (strength !== 1.0 && mmd.physics && typeof mmd.physics.setGravity === 'function') {
@@ -576,6 +583,13 @@ class MMDCore {
                     }
                 }
             }
+
+            // Keep the mesh owned by this load until warmup finishes. A timed-out
+            // switch must not leave its intermediate model in the scene.
+            mmd.url = modelUrl;
+            mmd.configName = MMDCore.getConfigName(modelUrl);
+            this.manager.currentModel = mmd;
+            this.manager.scene.add(mmd.mesh);
 
             // macOS WebGL 崩溃修复：首次加载延迟渲染
             if (!this.manager._shouldRender) {
@@ -810,8 +824,9 @@ class MMDCore {
 
     // ═══════════════════ 物理引擎 ═══════════════════
 
-    async _initPhysics(mmd, loadingSessionId = '') {
+    async _initPhysics(mmd, loadingSessionId, ownsLoad) {
         const physicsModule = await this._getPhysicsModule();
+        if (!ownsLoad()) return;
         if (!physicsModule) {
             console.warn('[MMD Core] 物理模块不可用，跳过物理初始化');
             return;
@@ -823,6 +838,7 @@ class MMDCore {
             this._updateLoadingOverlay(loadingSessionId, 'physics');
             // 初始化 Ammo.js
             await initAmmo();
+            if (!ownsLoad()) return;
             console.log('[MMD Core] Ammo.js 初始化完成');
 
             // 为模型设置物理
@@ -841,6 +857,7 @@ class MMDCore {
             let warmupGrantSolver = null;
             try {
                 const mmdModule = await this._getMMDModule();
+                if (!ownsLoad()) return;
                 if (mmdModule && mmdModule.GrantSolver && mmd.grants && mmd.grants.length > 0) {
                     warmupGrantSolver = new mmdModule.GrantSolver(mmd.mesh, mmd.grants);
                     console.log(`[MMD Physics] Warmup Grant solver created (${mmd.grants.length} grants)`);
@@ -849,6 +866,7 @@ class MMDCore {
                 console.warn('[MMD Physics] Failed to create warmup Grant solver:', e);
             }
 
+            if (!ownsLoad()) return;
             if (mmd.mesh) mmd.mesh.updateMatrixWorld(true);
             if (warmupGrantSolver) warmupGrantSolver.update();
 
@@ -873,11 +891,49 @@ class MMDCore {
 
     // ═══════════════════ 模型信息 ═══════════════════
 
+    /**
+     * Local model / VMD animation URL for the request only. Character config and model lists keep
+     * raw file names (the identity used for preferences and config names), so
+     * '#', '?' and '%' must be escaped here or the browser reads them as URL
+     * syntax (#3379). Valid %XX runs are decoded once first, the same rule as
+     * getConfigName, so an already-encoded path is not encoded twice.
+     * Trade-off: a file literally named with a valid escape (e.g. 'a%23b.pmx')
+     * is read as that escape; such names did not load before this either.
+     *
+     * Lists only return names ending in the file extension, so a value ending in
+     * it is a raw name throughout ('a?.vmd' escapes the '?'). Otherwise a '?' or
+     * '#' right after the last extension starts a query / fragment that saved
+     * config may carry ('x.vmd?v=1'); it is kept as URL syntax. A tail that itself
+     * ends in the extension ('x.vmd?src=a.vmd') is read as part of the name.
+     */
+    static toRequestUrl(modelUrl) {
+        if (typeof modelUrl !== 'string') return modelUrl;
+        const paths = window.MMD_PATHS || {};
+        const prefixes = ['/user_mmd/', '/static/mmd/', '/workshop/'];
+        for (const prefix of [paths.user_mmd, paths.static_mmd]) {
+            if (typeof prefix === 'string' && prefix.startsWith('/')) prefixes.push(prefix.replace(/\/*$/, '/'));
+        }
+        if (!prefixes.some(prefix => modelUrl.startsWith(prefix))) return modelUrl;
+        let path = modelUrl;
+        let suffix = '';
+        if (!/\.(?:vmd|pmx|pmd)$/i.test(modelUrl)) {
+            const match = modelUrl.match(/^(.*\.(?:vmd|pmx|pmd))([?#].*)$/is);
+            if (match) [, path, suffix] = match;
+        }
+        return path.split('/').map(segment => encodeURIComponent(
+            segment.replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
+                try { return decodeURIComponent(encoded); }
+                catch (_) { return encoded; }
+            })
+        )).join('/') + suffix;
+    }
+
     // 与后端模型列表的 Path.stem 一致；内部模型名仍仅用于展示元信息。
     static getConfigName(modelUrl) {
         if (typeof modelUrl !== 'string' || !modelUrl) return '';
         try {
-            const filename = new URL(modelUrl, window.location.href).pathname.split('/').pop();
+            // Raw local names may contain '#' or '?'; escape them before URL parsing.
+            const filename = new URL(MMDCore.toRequestUrl(modelUrl), window.location.href).pathname.split('/').pop();
             // Backend URLs can contain literal percent signs. Decode valid runs once,
             // without rejecting the entire filename or double-decoding escaped names.
             return filename.replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
@@ -931,11 +987,6 @@ class MMDCore {
             this.manager.animationModule.dispose();
         }
 
-        // 清理物理
-        if (mmd.physics && mmd.physics.dispose) {
-            mmd.physics.dispose();
-        }
-
         // 从场景移除（优先通过 parent，回退到 scene.remove）
         if (mmd.mesh) {
             if (mmd.mesh.parent) {
@@ -943,6 +994,17 @@ class MMDCore {
             } else if (this.manager.scene) {
                 this.manager.scene.remove(mmd.mesh);
             }
+        }
+
+        this._disposeModelResources(mmd);
+        this.manager.currentModel = null;
+        console.log('[MMD Core] 模型资源已清理');
+    }
+
+    _disposeModelResources(mmd) {
+        // 清理物理
+        if (mmd.physics && mmd.physics.dispose) {
+            mmd.physics.dispose();
         }
 
         // 清理 SkinnedMesh 资源
@@ -966,9 +1028,6 @@ class MMDCore {
                 mmd.mesh.skeleton.dispose();
             }
         }
-
-        this.manager.currentModel = null;
-        console.log('[MMD Core] 模型资源已清理');
     }
 
     // ═══════════════════ 渲染循环 ═══════════════════
@@ -993,12 +1052,27 @@ class MMDCore {
         return this.performanceMode === 'low' ? 30 : (this.performanceMode === 'medium' ? 45 : 60);
     }
 
-    // 同步 targetFPS/frameTime 到当前配置；rAF 路径每帧调用，配置变更立即生效。
+    // rAF 驱动下实际执行的帧率上限：配置帧率 ≥ 实测刷新率×0.9（即总闸让它留在 rAF）时放宽到 max(配置, 刷新率×1.5)，
+    // 显示器本身就是上限——下面 _render 的节流按精确帧间隔比较，60Hz 屏上 rAF 稍早一点
+    // （16.6ms < 16.667ms）就整帧跳过。与 live2d-core.js / vrm-manager.js 的同名方法对称，
+    // 判定在 frame-pacing.js；非 Pet / 刷新率未测出 / 换屏后未重测 / 配置明显低于刷新率：原样返回。
+    _resolveRafCapFps(fps) {
+        const requested = Number(fps);
+        const pacing = window.nekoFramePacing;
+        if (!pacing || typeof pacing.rafCapFps !== 'function') return requested;
+        const capped = Number(pacing.rafCapFps(requested));
+        return Number.isFinite(capped) && capped >= 0 ? capped : requested;
+    }
+
+    // 同步 targetFPS/frameTime 到当前配置；rAF 路径每帧调用，配置变更、刷新率重测立即生效。
+    // targetFPS 保持配置值；frameTime 按 rAF 上限算（0 = 不节流）。
     _refreshTargetFps() {
         const fps = this._resolveConfiguredTargetFps();
-        if (fps === this.targetFPS) return;
+        const capFps = this._resolveRafCapFps(fps);
+        if (fps === this.targetFPS && capFps === this._rafCapFps) return;
         this.targetFPS = fps;
-        this.frameTime = fps > 0 ? 1000 / fps : 0;
+        this._rafCapFps = capFps;
+        this.frameTime = capFps > 0 ? 1000 / capFps : 0;
     }
 
     // 静止地板帧率：不超过用户配置；配置为 0（不限帧）时仍压到地板省 CPU。
@@ -1309,6 +1383,9 @@ class MMDCore {
             width = window.innerWidth;
             height = window.innerHeight;
         }
+
+        // 尺寸没变就不重设：setSize 会重新分配画布缓冲区，画布在下一次渲染前是空的。
+        if (isMMDRendererSizeCurrent(this.manager.renderer, this.manager.camera, width, height)) return;
 
         this.manager.camera.aspect = width / height;
         this.manager.camera.updateProjectionMatrix();

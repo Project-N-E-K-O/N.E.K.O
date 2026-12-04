@@ -22,7 +22,11 @@ export function retryableModule<T>(load: () => Promise<T>, timeoutMs = 15000) {
       )
       Promise.resolve()
         .then(load)
-        .then(resolve, (error) => reject(new OptionalModuleError(error, true)))
+        // A nested optional load already said whether a reload is needed
+        // (a timeout is not): keep its verdict so Retry stays available.
+        .then(resolve, (error) =>
+          reject(error instanceof OptionalModuleError ? error : new OptionalModuleError(error, true))
+        )
     })
     pending = attempt.then(
       (value) => {

@@ -10,6 +10,7 @@ import { initDarkMode } from './composables/useDarkMode'
 import { i18n, initializeLocale } from './i18n'
 import router from './router'
 import { useConnectionStore } from './stores/connection'
+import { initPowerDeepLinkBridge } from './powerDeepLink'
 import { initTutorialBootstrap } from './tutorialBootstrap'
 import { initScrollHoverGuard } from './utils/scrollHoverGuard'
 
@@ -41,6 +42,7 @@ function initNativeDragGuard() {
 
 initNativeDragGuard()
 initScrollHoverGuard()
+initPowerDeepLinkBridge(router)
 
 const app = createApp(App)
 

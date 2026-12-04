@@ -32,6 +32,20 @@ SESSION_TURN_THRESHOLD = 10
 - Counts only user inputs, not AI replies; see core.py:980.
 - Rationale: ~10 turns correspond to ~5500 total tokens, aligning token triggers."""
 
+GAME_CONTEXT_OWN_APP_GRACE_SECONDS = 180.0
+"""Grace window (seconds) for carrying the last foreground catalog game while the user chats in N.E.K.O.
+
+- Purpose: text chat brings the N.E.K.O window (Desktop ``own_app`` or browser-hosted
+  ``Project N.E.K.O.`` / ``N.E.K.O. Chat`` tab) to the foreground; if the user was just
+  playing a static-catalog game (observed by the 20s heartbeat, external push, or snapshot),
+  lines sent within this grace window inherit that game mark.
+- Cache clearing: the cache is cleared as soon as any subsequent non-game/non-``own_app``
+  foreground window (other browser tabs, IDE, IM, desktop, private app) is observed by a
+  heartbeat tick, external signal push, or snapshot/peek read, or whenever
+  ``proactiveVisionEnabled`` is not explicitly ``True``. State changes between two
+  observations are picked up on the next observed signal.
+- Upstream: main_logic/activity/tracker.py::UserActivityTracker.peek_active_catalog_game."""
+
 USER_DIRECTIVE_TTL_SECONDS = 3 * 86400
 """**Base** lifetime of explicit user ban-topic commands (\"别再提 X / stop saying X\").
 - Purpose: memory/user_directives.py active checks plus render_prompt_block
@@ -136,9 +150,10 @@ ANTI_REPEAT_INJECT_TOP_K = 6
 
 ANTI_REPEAT_REGEN_THRESHOLD = 8.0
 """Proactive outbound BM25 above this total triggers 1 regeneration.
-- Purpose: system_router scores completed streams, then resamples once with avoidance prompts
-  when over threshold.
-- Rationale: empirical starting point, adjustable through testbench later."""
+- Purpose: ``main_logic/proactive_chat/generation.py`` scores completed streams, then resamples
+  once with avoidance prompts when over threshold.
+- Rationale: empirical starting point. It is a plain constant with no runtime override;
+  tune it by editing this value."""
 
 ANTI_REPEAT_DROP_THRESHOLD = 16.0
 """After proactive regeneration, abandon delivery if BM25 still exceeds this value.

@@ -11,10 +11,13 @@
 // AVATAR_POPUP_ANIMATION_DURATION_MS 已在 avatar-ui-popup.js 中声明
 
 // 设置弹窗打开时把各 checkbox 与全局状态对齐（防止 app.js 侧改动后弹窗显示过期状态）
-// Live2D / VRM 共用同一实现，仅 prefix 不同
+// Live2D / VRM / MMD 共用同一实现，仅 prefix 不同
 function createSettingsPopupShowSync(prefix) {
-    return function(popup, buttonId) {
-        if (buttonId !== 'settings') return;
+    let lastPopup = null;
+    let lastContext = null;
+
+    const syncSettingsPopup = (popup, context) => {
+        if (!popup) return;
         // 守卫打在原始全局值上（反转在守卫之后做）：全局尚未初始化时保持
         // checkbox 创建期的默认态，避免 undefined 被反转成 true 强写
         const syncCheckbox = (cb, rawValue, inverted) => {
@@ -33,11 +36,16 @@ function createSettingsPopupShowSync(prefix) {
         syncCheckbox(popup.querySelector(`#${prefix}-proactive-chat`), window.proactiveChatEnabled);
         // proactive-vision 走 inverted（"隐私模式" UI 显示），与 avatar-ui-popup.js 对齐
         syncCheckbox(popup.querySelector(`#${prefix}-proactive-vision`), window.proactiveVisionEnabled, true);
-        // MMD has per-model cursor-follow state; do not overwrite it with the global value.
-        const mouseTracking = prefix === 'mmd' && typeof this._getMouseTrackingState === 'function'
-            ? this._getMouseTrackingState()
+        // Same reading as the mask module: only an explicit false is off.
+        syncCheckbox(popup.querySelector(`#${prefix}-capture-self-ui-mask`),
+            typeof window.captureSelfUiMaskEnabled === 'undefined' ? undefined : window.captureSelfUiMaskEnabled !== false);
+        // Same source as the checkbox at creation: each avatar type's own
+        // getMouseTrackingState (MMD reads its cursorFollow, not the global).
+        const mouseTracking = context && typeof context._getMouseTrackingState === 'function'
+            ? context._getMouseTrackingState()
             : window.mouseTrackingEnabled;
-        // Animation settings live in a body-mounted side panel, outside popup.
+        // The switch lives in the animation settings side panel, which is
+        // appended to document.body, not to the popup.
         syncCheckbox(document.querySelector(`#${prefix}-mouse-tracking-toggle`), mouseTracking);
         const contextPrompt = document.querySelector(`#${prefix}-activity-context-prompt`);
         if (contextPrompt && typeof window.activityContextPromptEnabled !== 'undefined') {
@@ -58,6 +66,35 @@ function createSettingsPopupShowSync(prefix) {
             });
         }
     };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const handlers = createSettingsPopupShowSync._hydratedSyncHandlers
+            || (createSettingsPopupShowSync._hydratedSyncHandlers = Object.create(null));
+        const previousHandler = handlers[prefix];
+        if (previousHandler && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('neko:conversation-settings-hydrated', previousHandler);
+        }
+        const hydratedHandler = () => {
+            const popup = (lastPopup && lastPopup.isConnected !== false)
+                ? lastPopup
+                : (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+                    ? document.getElementById(`${prefix}-popup-settings`)
+                    : null);
+            if (!popup || !popup.style || popup.style.display !== 'flex' || popup._hideTimeoutId) {
+                return;
+            }
+            syncSettingsPopup(popup, lastContext);
+        };
+        handlers[prefix] = hydratedHandler;
+        window.addEventListener('neko:conversation-settings-hydrated', hydratedHandler);
+    }
+
+    return function(popup, buttonId) {
+        if (buttonId !== 'settings') return;
+        lastPopup = popup;
+        lastContext = this;
+        syncSettingsPopup(popup, this);
+    };
 }
 
 // ═══════════════════════════════════════════════════════
@@ -69,6 +106,7 @@ if (typeof Live2DManager !== 'undefined') {
         animationDurationMs: AVATAR_POPUP_ANIMATION_DURATION_MS,
         characterMenuItems: [
             { id: 'general', label: '通用设置', labelKey: 'settings.menu.general', icon: '/static/icons/live2d_settings_icon.png', action: 'navigate', url: '/character_card_manager' },
+            { id: 'emote-maker', label: '表情包制作', labelKey: 'settings.menu.emoteMaker', icon: '/static/icons/emoji_icon.png', action: 'navigate', url: '/emote_maker' },
             { id: 'live2d-manage', label: '模型管理', labelKey: 'settings.menu.modelSettings', icon: '/static/icons/character_icon.png', action: 'navigate', urlBase: '/model_manager' },
             { id: 'voice-clone', label: '声音克隆', labelKey: 'settings.menu.voiceClone', icon: '/static/icons/voice_clone_icon.png', action: 'navigate', url: '/voice_clone' }
         ],
@@ -96,6 +134,7 @@ const _vrmPopupConfig = {
     animationDurationMs: AVATAR_POPUP_ANIMATION_DURATION_MS,
     characterMenuItems: [
         { id: 'general', label: '通用设置', labelKey: 'settings.menu.general', icon: '/static/icons/live2d_settings_icon.png', action: 'navigate', url: '/character_card_manager' },
+        { id: 'emote-maker', label: '表情包制作', labelKey: 'settings.menu.emoteMaker', icon: '/static/icons/emoji_icon.png', action: 'navigate', url: '/emote_maker' },
         { id: 'vrm-manage', label: '模型管理', labelKey: 'settings.menu.modelSettings', icon: '/static/icons/character_icon.png', action: 'navigate', urlBase: '/model_manager' },
         { id: 'voice-clone', label: '声音克隆', labelKey: 'settings.menu.voiceClone', icon: '/static/icons/voice_clone_icon.png', action: 'navigate', url: '/voice_clone' }
     ],
@@ -173,12 +212,10 @@ window.showMMDPopup = showMMDPopup;
 window.hideMMDPopup = hideMMDPopup;
 
 const _mmdPopupConfig = {
-    overrides: {
-        _onPopupShow: createSettingsPopupShowSync('mmd')
-    },
     animationDurationMs: AVATAR_POPUP_ANIMATION_DURATION_MS,
     characterMenuItems: [
         { id: 'general', label: '通用设置', labelKey: 'settings.menu.general', icon: '/static/icons/live2d_settings_icon.png', action: 'navigate', url: '/character_card_manager' },
+        { id: 'emote-maker', label: '表情包制作', labelKey: 'settings.menu.emoteMaker', icon: '/static/icons/emoji_icon.png', action: 'navigate', url: '/emote_maker' },
         { id: 'mmd-manage', label: '模型管理', labelKey: 'settings.menu.modelSettings', icon: '/static/icons/character_icon.png', action: 'navigate', urlBase: '/model_manager' },
         { id: 'voice-clone', label: '声音克隆', labelKey: 'settings.menu.voiceClone', icon: '/static/icons/voice_clone_icon.png', action: 'navigate', url: '/voice_clone' }
     ],
@@ -196,7 +233,14 @@ const _mmdPopupConfig = {
         console.log(`[MMD] 跟踪鼠标已${enabled ? '开启' : '关闭'}`);
     },
     getMouseTrackingState: function() {
-        return this.cursorFollow ? this.cursorFollow.enabled : false;
+        // Before the model (and its cursorFollow) is loaded, show the saved
+        // global setting instead of "off".
+        return this.cursorFollow ? this.cursorFollow.enabled : window.mouseTrackingEnabled !== false;
+    },
+    // Same show-time refresh as Live2D / VRM: a setting changed in another
+    // window must not leave a stale checkbox here.
+    overrides: {
+        _onPopupShow: createSettingsPopupShowSync('mmd')
     }
 };
 

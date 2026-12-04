@@ -78,6 +78,17 @@ def _reset_shared_state():
     main_server_steamworks = (
         getattr(main_server, "steamworks", None) if had_main_server else None
     )
+    # on_startup() / runtime init flip these through ``global`` assignment; a
+    # test that leaves limited mode on makes every later request through the
+    # real ``main_server.app`` in the same worker answer 409.
+    main_server_limited_mode = (
+        (
+            main_server._main_runtime_limited_mode_enabled,
+            main_server._main_runtime_limited_mode_reason,
+        )
+        if had_main_server
+        else (False, "")
+    )
 
     try:
         yield
@@ -102,6 +113,10 @@ def _reset_shared_state():
             main_server.steamworks = (
                 main_server_steamworks if had_main_server else None
             )
+            (
+                main_server._main_runtime_limited_mode_enabled,
+                main_server._main_runtime_limited_mode_reason,
+            ) = main_server_limited_mode
 
 
 @pytest.fixture(autouse=True)
@@ -209,6 +224,65 @@ def _reset_sys_path():
 
 
 @pytest.fixture(autouse=True)
+def _reset_runtime_network_config():
+    """Restore ``config.network`` and its re-exports on ``config`` around every unit test.
+
+    ``launcher_core.runtime._reload_runtime_config_from_env`` calls
+    ``importlib.reload`` on both ``config.network`` and ``config`` in place,
+    recomputing every derived runtime global including ``AUTOSTART_CSRF_TOKEN``
+    (which falls back to ``NEKO_INSTANCE_ID`` when ``NEKO_AUTOSTART_CSRF_TOKEN``
+    is unset). A test that triggers a reload while only restoring a hand-picked
+    subset of ports and ``INSTANCE_ID`` leaves ``config.AUTOSTART_CSRF_TOKEN``
+    pointing at its fake instance id while already-imported
+    ``main_routers.system_router._shared`` still validates against the worker's
+    original token. Any later test in the same xdist worker that reads
+    ``from config import AUTOSTART_CSRF_TOKEN`` then receives 403 Forbidden
+    (issues #4310, #4313).
+
+    Snapshotting the full ``config.network`` namespace and the corresponding
+    re-exported attributes on ``config`` covers every runtime constant without a
+    checklist to keep in sync. Teardown compares by identity and skips writes
+    when nothing changed so the common path stays cheap across the unit suite.
+    """
+    network_mod = sys.modules.get("config.network")
+    config_mod = sys.modules.get("config")
+    network_snapshot = dict(vars(network_mod)) if network_mod is not None else None
+    if network_snapshot is not None and config_mod is not None:
+        config_vars = vars(config_mod)
+        config_snapshot = {
+            name: config_vars[name]
+            for name in network_snapshot
+            if not name.startswith("__") and name in config_vars
+        }
+    else:
+        config_snapshot = None
+
+    try:
+        yield
+    finally:
+        if network_mod is not None and network_snapshot is not None:
+            current_network = vars(network_mod)
+            if (
+                len(current_network) != len(network_snapshot)
+                or any(
+                    name not in current_network or current_network[name] is not value
+                    for name, value in network_snapshot.items()
+                )
+            ):
+                for name in [n for n in current_network if n not in network_snapshot]:
+                    delattr(network_mod, name)
+                for name, value in network_snapshot.items():
+                    if name not in current_network or current_network[name] is not value:
+                        setattr(network_mod, name, value)
+
+        if config_mod is not None and config_snapshot is not None:
+            current_config = vars(config_mod)
+            for name, value in config_snapshot.items():
+                if name not in current_config or current_config[name] is not value:
+                    setattr(config_mod, name, value)
+
+
+@pytest.fixture(autouse=True)
 def _reset_game_sessions(request):
     if not _needs_game_route_reset(request):
         yield
@@ -278,6 +352,53 @@ def _reset_icebreaker_routes(request):
 
 
 @pytest.fixture(autouse=True)
+def _reset_steam_workshop_library_roots():
+    """Keep Steam library roots registered by one test out of the next.
+
+    The registry lives on the config manager singleton, which outlives a test;
+    a root left behind (usually a tmp_path) would make later /workshop lookups
+    search it. Only an already-built singleton is touched, never constructed here.
+    """
+    module = sys.modules.get("utils.config_manager")
+    manager = getattr(module, "_config_manager", None) if module is not None else None
+    snapshot = list(getattr(manager, "_steam_workshop_library_roots", None) or [])
+    try:
+        yield
+    finally:
+        # Re-read: the module may have been imported for the first time by this test.
+        module = sys.modules.get("utils.config_manager")
+        manager = getattr(module, "_config_manager", None) if module is not None else None
+        if manager is not None:
+            manager._steam_workshop_library_roots = list(snapshot)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_geoip_probe(monkeypatch):
+    """Keep free-route config reads from contacting ip-api.com.
+
+    ``get_core_config()`` on a free route calls ``_check_non_mainland``, which
+    starts the background ``geoip-probe`` thread; its ``_ip_probe_once`` makes a
+    real HTTP request. Tests that only need a free-route config would otherwise
+    depend on the network and leave a retrying daemon thread behind. With the
+    probe never started, the region falls back to Steam / the mainland default,
+    exactly as when the probe has no verdict yet.
+    ``test_geoip_region_gate.py`` exercises the probe itself and restores the
+    real method in its own fixture.
+
+    Unlike the reset fixtures above, this one imports the module on purpose:
+    patching only an already-loaded module would miss tests that import it
+    for the first time inside the test body.
+    """
+    from utils.config_manager import core_config
+
+    monkeypatch.setattr(
+        core_config.CoreConfigMixin,
+        "_ensure_ip_probe_started",
+        staticmethod(lambda: None),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _reset_theater_activity():
     """Keep the in-memory theater activity signal from leaking between tests."""
     module = sys.modules.get("utils.theater_activity")
@@ -311,6 +432,7 @@ def _reset_pending_retirements():
         "memory.anti_repeat_effects",
         "memory.anti_repeat",
         "memory.startup_greeting_history",
+        "memory.user_directives",
     ):
         module = sys.modules.get(module_name)
         pending = getattr(module, "_PENDING_RETIREMENTS", None)
@@ -325,6 +447,52 @@ def _reset_pending_retirements():
     fenced = getattr(character_memory, "_WRITE_FENCED", None)
     if isinstance(fenced, set):
         fenced.clear()
+
+
+def _reset_character_config_mutation_lock_instance(lock) -> None:
+    reset = getattr(lock, "_reset_for_tests", None)
+    if callable(reset):
+        reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_character_config_mutation_lock():
+    """Keep the process-wide ``character_config_mutation_lock`` unbound between tests.
+
+    ``utils.character_memory.character_config_mutation_lock`` is imported by value
+    across more than a dozen routers and services so cooperating mutations share
+    one lock. In Python 3.11, ``asyncio.Lock`` lazily binds ``_loop`` on its first
+    contended ``acquire()`` and never clears it on ``release()``. Once any test
+    contends on the lock in its function-scoped event loop (e.g.
+    ``test_self_settings.py`` or ``test_chat_avatar_router.py``), any later test
+    in the same xdist worker that contends on it in a new loop fails with
+    ``RuntimeError: ... is bound to a different event loop`` (issue #4403).
+
+    Resetting the singleton in place before and after each unit test preserves
+    cross-module lock identity inside every test while clearing ``_loop``,
+    ``_waiters``, ``_locked``, ``generation``, and ``_settled`` between tests.
+    Looked up through ``sys.modules`` so tests that never import
+    ``utils.character_memory`` pay no import cost.
+    """
+    character_memory = sys.modules.get("utils.character_memory")
+    initial_lock = (
+        getattr(character_memory, "character_config_mutation_lock", None)
+        if character_memory is not None
+        else None
+    )
+    _reset_character_config_mutation_lock_instance(initial_lock)
+    try:
+        yield
+    finally:
+        character_memory = sys.modules.get("utils.character_memory")
+        current_lock = (
+            getattr(character_memory, "character_config_mutation_lock", None)
+            if character_memory is not None
+            else None
+        )
+        _reset_character_config_mutation_lock_instance(current_lock)
+        if initial_lock is not None and initial_lock is not current_lock:
+            _reset_character_config_mutation_lock_instance(initial_lock)
 
 
 def _is_theater_test_module(request) -> bool:

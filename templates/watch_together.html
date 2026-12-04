@@ -3,6 +3,7 @@
 <title>Watch together</title>
 <link rel="stylesheet" href="/static/game/games/watch-together/watch-together.css?v={{ static_asset_version }}">
 <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head><body>
 <main class="wt">
 <header class="topbar">
@@ -94,6 +95,7 @@
 
 <section class="extras">
   <details class="panel spoiler"><summary data-i18n="watchTogether.spoilers">Reaction lines (spoilers)</summary><div id="events"></div></details>
+  <p id="watch-memory-hint" class="card-hint" data-i18n="watchTogether.memoryHint">Videos you watch together (title, how far you got, whether you finished) are remembered by the companion as shared experiences and may come up in later chats.</p>
   <details class="panel"><summary data-i18n="watchTogether.watches">Viewing history</summary><div id="watches"></div>
     <div class="pager"><button id="watches-previous" class="btn" disabled data-i18n="watchTogether.previousPage">Previous page</button><button id="watches-next" class="btn" disabled data-i18n="watchTogether.nextPage">Next page</button></div></details>
   <details class="panel"><summary data-i18n="watchTogether.usage">Model usage</summary><div id="usage"></div></details>

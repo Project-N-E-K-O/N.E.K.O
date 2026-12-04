@@ -59,6 +59,7 @@ the fail-closed route exits.
 
 import asyncio
 import hashlib
+import inspect
 import json
 from typing import Optional
 from fastapi import WebSocketDisconnect
@@ -67,6 +68,7 @@ from config.prompts.prompts_sys import (
     _loc,
     SESSION_INIT_PROMPT,
     SESSION_INIT_PROMPT_AGENT,
+    SESSION_INIT_NO_NEKOPOWER,
     AGENT_TASKS_HEADER,
     AGENT_TASKS_NOTICE,
     normalize_sys_prompt_locale,
@@ -79,6 +81,56 @@ from ._shared import logger
 
 class NotifyMixin:
     """Notification and prompt-assembly methods (see module docstring)."""
+
+    @staticmethod
+    async def _arender_directives_block(manager, key: str, lang: str) -> str:
+        """Render active directives off the event loop.
+
+        Uses ``manager.arender_prompt_block`` when it is a coroutine function, and
+        falls back to ``asyncio.to_thread(manager.render_prompt_block, ...)`` for
+        lightweight or mock stand-ins that only implement ``render_prompt_block``.
+        """
+        async_render = getattr(manager, "arender_prompt_block", None)
+        if inspect.iscoroutinefunction(async_render):
+            return await async_render(key, lang)
+        return await asyncio.to_thread(manager.render_prompt_block, key, lang)
+
+    @staticmethod
+    async def _aget_active_directive_terms(manager, key: str) -> list[str]:
+        """Fetch active directive terms off the event loop.
+
+        Uses ``manager.aget_active_terms`` when it is a coroutine function, and
+        falls back to ``asyncio.to_thread(manager.get_active_terms, ...)`` for
+        lightweight or mock stand-ins that only implement ``get_active_terms``.
+        """
+        async_get = getattr(manager, "aget_active_terms", None)
+        if inspect.iscoroutinefunction(async_get):
+            return await async_get(key)
+        return await asyncio.to_thread(manager.get_active_terms, key)
+
+    @staticmethod
+    async def _arender_directives_snapshot(
+        manager, key: str, lang: str,
+    ) -> tuple[list[str], str]:
+        """Return ``(active_terms, rendered_block)`` from one snapshot off the event loop.
+
+        Prefers ``arender_prompt_block_with_terms`` or
+        ``render_prompt_block_with_terms`` (detected via ``inspect.getattr_static``
+        so unconfigured ``MagicMock`` stubs are not tripped), falling back to
+        ``_aget_active_directive_terms`` + ``_arender_directives_block`` for
+        lightweight test doubles that only define the two separate methods.
+        """
+        if inspect.getattr_static(manager, "arender_prompt_block_with_terms", None) is not None:
+            async_snapshot = getattr(manager, "arender_prompt_block_with_terms", None)
+            if inspect.iscoroutinefunction(async_snapshot):
+                return await async_snapshot(key, lang)
+        if inspect.getattr_static(manager, "render_prompt_block_with_terms", None) is not None:
+            sync_snapshot = getattr(manager, "render_prompt_block_with_terms", None)
+            if callable(sync_snapshot):
+                return await asyncio.to_thread(sync_snapshot, key, lang)
+        terms = await NotifyMixin._aget_active_directive_terms(manager, key)
+        block = await NotifyMixin._arender_directives_block(manager, key, lang)
+        return terms, block
 
     def _has_connected_websocket(self) -> bool:
         websocket = self.websocket
@@ -236,8 +288,13 @@ class NotifyMixin:
                 + self.lanlan_prompt
             )
         else:
+            # With the NekoPower master switch off there is no task tool and no
+            # turn check: say so in the opening, or she promises what nothing will
+            # do. Only the master switch is looked at (owner, 2026-11-26): the task
+            # agent starts with it alone.
             prompt = (
                 _loc(SESSION_INIT_PROMPT, _lang).format(name=self.lanlan_name)
+                + _loc(SESSION_INIT_NO_NEKOPOWER, _lang)
                 + self.lanlan_prompt
             )
         if self._is_agent_enabled():
@@ -263,7 +320,8 @@ class NotifyMixin:
         try:
             from memory.user_directives import get_user_directives_manager
 
-            prompt += get_user_directives_manager().render_prompt_block(
+            prompt += await NotifyMixin._arender_directives_block(
+                get_user_directives_manager(),
                 _directives_key,
                 _directives_lang,
             )
@@ -379,8 +437,9 @@ class NotifyMixin:
             # _build_initial_prompt injection. Incremental-only injection makes session bans depend on
             # which were just uttered, differing from
             # rebuilt-session ban sets.
-            active_terms = manager.get_active_terms(key)
-            block = manager.render_prompt_block(key, _lang)
+            active_terms, block = await NotifyMixin._arender_directives_snapshot(
+                manager, key, _lang,
+            )
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] mid-session render failed: %s", exc)
             return
@@ -462,22 +521,17 @@ class NotifyMixin:
             )
 
     def _is_agent_enabled(self):
-        """Whether NekoClaw is on for this session: the master switch and at least one capability.
+        """Whether NekoPower is on for this session: the master switch alone.
 
         This decides the opening sentence, the two task tools and the list of
         tasks under way together, so a session never has one without the
-        others. The agent model's configuration is not asked for here:
-        plugins need none, and keyboard-and-mouse and browser control cannot
-        be switched on without it in the first place.
+        others. The task brain, host support and task agents run on the master
+        switch alone, even while plugins, the browser and the keyboard and
+        mouse are all switched off; a task agent that needs one of them asks
+        the user to turn it on. The agent model's configuration is not asked
+        for here.
         """
-        return bool(
-            self.agent_flags.get("agent_enabled", False)
-            and (
-                self.agent_flags.get("computer_use_enabled", False)
-                or self.agent_flags.get("browser_use_enabled", False)
-                or self.agent_flags.get("user_plugin_enabled", False)
-            )
-        )
+        return bool((getattr(self, "agent_flags", None) or {}).get("agent_enabled", False))
 
     async def _fetch_active_agent_tasks_prompt(self) -> str:
         """Ask the agent server what is under way and return a prompt snippet.
@@ -495,7 +549,7 @@ class NotifyMixin:
 
             client = get_internal_http_client()
             resp = await client.get(
-                f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekoclaw/brief",
+                f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekopower/brief",
                 params={"lanlan_name": self.lanlan_name, "language": self.user_language or ""},
                 timeout=1.5,
             )

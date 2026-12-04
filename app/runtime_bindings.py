@@ -28,11 +28,13 @@ startup. Called from ``app/__init__.py`` so every server entrypoint
 separate processes or merged in launcher — gets the bindings before any
 prompt builder actually runs.
 
-Plugin-side and main_routers-side event-bus consumers self-register at their
-own module-import time (``plugin/core/state.py``, ``main_routers/system_router.py``)
-to keep the dispatch path alive for direct importers (testbench / ad-hoc
-scripts) that don't go through this entrypoint at all. The registries dedupe
-on identity, so calling them again here would be a no-op.
+Two event-bus consumers are not wired here; they register themselves when
+their own module is imported. ``plugin/core/state.py`` subscribes the plugin
+user-context store to ``dispatch_user_utterance``, and
+``main_routers/system_router/mini_game_invite.py`` installs the mini-game
+invite keyword hook. Those imports are the only place either one is
+registered, so they also take effect for importers that never load this
+package, such as unit tests that import ``plugin.core.state`` directly.
 
 Idempotency: a single per-block flag tracks success. A failed block's flag
 stays False so a later call retries (transient import-order / partial-env

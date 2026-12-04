@@ -25,6 +25,7 @@ are picked up; cross-loop gating and scheduling constants live in ``gates``.
 import asyncio
 import functools
 import os
+import time
 from datetime import datetime, timedelta
 
 from config import (
@@ -339,6 +340,11 @@ async def _periodic_rebuttal_loop():
                 catgirl_names = list(character_data.get('猫娘', {}).keys())
                 cursor_now = datetime.now()
                 for name in catgirl_names:
+                    # A fenced name keeps its cursor. If the rename / delete rolls back
+                    # and strong memory is turned on before the next round, the first
+                    # round catches up on the whole disabled-period backlog (rare, accepted).
+                    if not await review.ais_character_periodic_write_admitted(name):
+                        continue
                     try:
                         await runtime.cursor_store.aset_cursor(
                             name, CURSOR_REBUTTAL_CHECKED_UNTIL, cursor_now,
@@ -374,8 +380,19 @@ async def _periodic_rebuttal_loop():
             multiple ticks with bounded LLM prompt size per tick; no messages are lost
             (the cursor advances strictly by processed position).
             """
+            from memory.introspection import is_permanently_suppressed
+
+            if not review.is_character_periodic_write_admitted(name):
+                return
             try:
-                confirmed = await runtime.reflection_engine.aget_confirmed_reflections(name)
+                raw_confirmed = await runtime.reflection_engine.aget_confirmed_reflections(name)
+                confirmed = [
+                    r for r in (raw_confirmed or [])
+                    if isinstance(r, dict)
+                    and r.get('id')
+                    and not r.get('protected')
+                    and not is_permanently_suppressed(r)
+                ]
                 if not confirmed:
                     # Advance the cursor even without confirmed reflections: otherwise the first new confirmed
                     # reflection causes all user messages accumulated between cursor and now to reach
@@ -385,6 +402,7 @@ async def _periodic_rebuttal_loop():
                     )
                     _rebuttal_clear_failures(name)
                     return
+                confirmed_by_id = {r['id']: r for r in confirmed}
 
                 start_time = await _resolve_rebuttal_start_time(name, now)
                 rows = await runtime.time_manager.aretrieve_original_by_timeframe(
@@ -507,8 +525,21 @@ async def _periodic_rebuttal_loop():
                 for fb in feedbacks:
                     if isinstance(fb, dict) and fb.get('feedback') == 'denied':
                         rid = fb.get('reflection_id')
-                        if rid:
-                            await runtime.reflection_engine.areject_promotion(name, rid)
+                        target = (
+                            confirmed_by_id.get(rid)
+                            if isinstance(rid, str) and rid else None
+                        )
+                        if (
+                            target is None
+                            or target.get('protected')
+                            or is_permanently_suppressed(target)
+                        ):
+                            logger.debug(
+                                f"[Rebuttal] {name}: 跳过未在白名单或受保护/已压制的反思: {rid!r}"
+                            )
+                            continue
+                        rejected = await runtime.reflection_engine.areject_promotion(name, rid)
+                        if rejected:
                             logger.info(f"[Rebuttal] {name}: confirmed 反思被反驳: {rid}")
             except Exception as e:
                 logger.debug(f"[Rebuttal] {name}: 处理失败，跳过: {e}")
@@ -552,6 +583,8 @@ async def _periodic_auto_promote_loop():
         powerful = await gates._ais_powerful_memory_enabled()
 
         async def _promote_one(name: str):
+            if not review.is_character_periodic_write_admitted(name):
+                return
             try:
                 transitions = await _auto_promote_character(name, powerful)
                 if transitions:
@@ -615,6 +648,8 @@ async def _periodic_idle_maintenance_loop():
                 if not gates._is_idle():
                     logger.debug("[IdleMaint] 检测到新活动，中断本轮维护")
                     break
+                if not await review.ais_character_periodic_write_admitted(name):
+                    continue
 
                 try:
                     history = await runtime.recent_history_manager.aget_recent_history(name)
@@ -670,6 +705,17 @@ async def _periodic_idle_maintenance_loop():
                         except Exception as e:
                             logger.warning(f"[IdleMaint] {name}: fact 向量去重失败: {e}")
 
+                    # -- Task 1b2: Legacy in-game gameplay fact consolidation (before legacy dedup). --
+                    # Runs once per pre-cutoff legacy snapshot and incrementally on new pre-cutoff sync arrivals.
+                    if not gates._is_idle():
+                        break
+                    try:
+                        from . import legacy_ingame_cleanup
+                        await _run_with_character_language(
+                            name, lambda character: legacy_ingame_cleanup.run(character, still_idle=gates._is_idle))
+                    except Exception as e:
+                        logger.warning(f"[IdleMaint] {name}: 历史局内游戏记忆清理失败: {type(e).__name__}")
+
                     # -- Task 1c: One-time cleanup of duplicates older versions left. --
                     # The organizer runs it once; the snapshot tells every other device.
                     if not gates._is_idle():
@@ -687,20 +733,50 @@ async def _periodic_idle_maintenance_loop():
                     # while strong memory is disabled (time-driven aadd_fact also runs this check),
                     # but batch LLM review is expensive, so do not consume the queue while disabled.
                     # The queue accumulates until the user re-enables strong memory.
+                    if not gates._is_idle():
+                        break
                     if powerful_enabled:
-                        if not gates._is_idle():
-                            break
                         try:
+                            from memory.persona.corrections import (
+                                is_clarification_pending,
+                                is_pending_settle_sync,
+                            )
+
                             pending_corrections = await runtime.persona_manager.aload_pending_corrections(name)
-                            if pending_corrections:
+                            arbitrable_corrections = [
+                                c for c in pending_corrections
+                                if not is_clarification_pending(c) and not is_pending_settle_sync(c)
+                            ]
+                            if arbitrable_corrections:
                                 logger.info(
-                                    f"[IdleMaint] {name}: 发现 {len(pending_corrections)} 条未处理的 persona 矛盾，触发审视"
+                                    f"[IdleMaint] {name}: 发现 {len(arbitrable_corrections)} 条未处理的 persona 矛盾，触发审视"
                                 )
                                 resolved = await _resolve_persona_corrections_with_language(name)
                                 if resolved:
                                     logger.info(f"[IdleMaint] {name}: 审视了 {resolved} 条 persona 矛盾")
+                            if any(
+                                is_clarification_pending(c) or is_pending_settle_sync(c)
+                                for c in pending_corrections
+                            ):
+                                pruner = getattr(
+                                    runtime.persona_manager, "aprune_settled_clarifications", None,
+                                )
+                                if pruner is not None:
+                                    await pruner(name)
                         except Exception as e:
                             logger.warning(f"[IdleMaint] {name}: persona 矛盾审视失败: {e}")
+                    else:
+                        # Settled/expired clarification pruning and pending_settle_sync
+                        # sidecar flushes are 0-LLM local maintenance and should still
+                        # converge while strong memory is toggled off.
+                        try:
+                            pruner = getattr(
+                                runtime.persona_manager, "aprune_settled_clarifications", None,
+                            )
+                            if pruner is not None:
+                                await pruner(name)
+                        except Exception as e:
+                            logger.debug(f"[IdleMaint] {name}: 0-LLM 澄清清理跳过: {e}")
 
                     # -- Task 3: Memory consolidation review. --
                     # Phase C: centralize all gates in maybe_spawn_review; IdleMaint
@@ -732,8 +808,77 @@ async def _periodic_idle_maintenance_loop():
 
                 except Exception as e:
                     logger.debug(f"[IdleMaint] {name}: 处理失败，跳过: {e}")
+
+            # -- Task 5: Shared cross-character user profile dialectic maintenance --
+            # Runs inline on the idle loop (no extra background task spawn):
+            # 0-LLM fast path when cooldown has not elapsed or private-chat
+            # user evidence fingerprint is unchanged. Re-check powerful_memory
+            # here so toggling it off during earlier character steps blocks new
+            # profile synthesis calls immediately.
+            if await gates._ais_powerful_memory_enabled() and gates._is_idle():
+                try:
+                    await _maintain_shared_user_profile()
+                except Exception as e:
+                    logger.warning(
+                        f"[IdleMaint] 共享用户画像维护失败: {type(e).__name__}"
+                    )
         finally:
             await asyncio.sleep(IDLE_CHECK_INTERVAL)
+
+
+_last_user_profile_idle_check_mono: float | None = None
+
+
+async def _ais_user_profile_write_fenced() -> bool:
+    """Return True when cloudsave maintenance/bootstrap write fence blocks persistence."""
+    if runtime._memory_storage_blocked_after_init:
+        return True
+    from utils import cloudsave_runtime
+
+    try:
+        return bool(
+            await asyncio.to_thread(
+                cloudsave_runtime.is_write_fence_active, runtime._config_manager,
+            )
+        )
+    except Exception as exc:
+        logger.debug(f"[IdleMaint] 读取写入围栏失败，跳过用户画像维护: {exc}")
+        return True
+
+
+async def _maintain_shared_user_profile() -> None:
+    """Run watermark-gated incremental and weekly calibration for the shared user profile."""
+    global _last_user_profile_idle_check_mono
+    from config import USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS
+
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    if not await gates._ais_powerful_memory_enabled():
+        return
+    if await _ais_user_profile_write_fenced():
+        return
+    if not gates._is_idle():
+        return
+    now_mono = time.monotonic()
+    if (
+        _last_user_profile_idle_check_mono is not None
+        and now_mono - _last_user_profile_idle_check_mono
+        < USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS
+    ):
+        return
+    _last_user_profile_idle_check_mono = now_mono
+
+    async def _can_start_model_call() -> bool:
+        if not await gates._ais_powerful_memory_enabled():
+            return False
+        if await _ais_user_profile_write_fenced():
+            return False
+        return bool(gates._is_idle())
+
+    await store.amaintain_incremental(should_call_model=_can_start_model_call)
+    if await _can_start_model_call():
+        await store.amaintain_weekly(should_call_model=_can_start_model_call)
 
 
 # ── memory-evidence-rfc §5: one-shot migration ──────────────────────
@@ -889,11 +1034,10 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
 
 
 async def _aone_shot_archive_migration_if_needed(lanlan_name: str) -> None:
-    """Migrate legacy flat ``reflections_archive.json`` → sharded directory.
+    """Migrate legacy flat ``reflections_archive.json`` and ``facts_archive.json`` into sharded dirs.
 
-    Idempotent: a sentinel file inside the new dir guards re-runs.
-    Persona had no flat archive predecessor, so only reflection needs
-    migration here.
+    Idempotent: a sentinel file inside each sharded dir guards re-runs.
+    Persona had no flat archive predecessor.
     """
     try:
         await runtime.reflection_engine.aone_shot_archive_migration(lanlan_name)
@@ -902,6 +1046,12 @@ async def _aone_shot_archive_migration_if_needed(lanlan_name: str) -> None:
         # allows the legacy file to remain as fallback if migration fails.
         logger.warning(
             f"[Migration] {lanlan_name}: 旧 reflections_archive 分片迁移失败 (非致命): {e}"
+        )
+    try:
+        await runtime.fact_store.aone_shot_archive_migration(lanlan_name)
+    except Exception as e:
+        logger.warning(
+            f"[Migration] {lanlan_name}: 旧 facts_archive 分片迁移失败 (非致命): {e}"
         )
 
 
@@ -972,6 +1122,8 @@ async def _periodic_slow_memory_recheck_loop():
         # Touch only one entry per outer loop to prevent one character's reflections monopolizing work.
         did_one = False
         for name in ordered:
+            if not await review.ais_character_periodic_write_admitted(name):
+                continue
             try:
                 if await runtime.reflection_engine.arecheck_one_legacy_reflection(name):
                     did_one = True
@@ -980,6 +1132,8 @@ async def _periodic_slow_memory_recheck_loop():
                 logger.debug(f"[MemoryRecheck] {name} reflection recheck 异常: {e}")
         if not did_one:
             for name in ordered:
+                if not await review.ais_character_periodic_write_admitted(name):
+                    continue
                 try:
                     if await runtime.fact_store.arecheck_one_legacy_fact(name):
                         did_one = True
@@ -993,6 +1147,50 @@ async def _periodic_slow_memory_recheck_loop():
 # In-process throttling for time-based scoped-subject archival (day-level criteria need no persistence:
 # an extra first sweep after restart is idempotent).
 _subject_archive_last_run: dict[str, datetime] = {}
+
+# Star Map 周级主题缓存刷新的进程内日粒度节流（真正的 7 天 + corpus_hash 门控
+# 持久化在 star_map_clusters_cache.json 内，进程内节流只为避免每小时重扫磁盘）。
+_star_map_label_last_probe: dict[str, datetime] = {}
+_STAR_MAP_LABEL_PROBE_MIN_INTERVAL_SECONDS = 86400
+
+
+async def _amaybe_refresh_star_map_labels(name: str, now: datetime) -> None:
+    """Weekly low-cost Star Map theme label cache refresh piggybacked on ArchiveSweep.
+
+    Runs only while ``powerful_memory_enabled`` is on: with it off this makes no
+    model call at all. Otherwise skips at zero LLM cost when fewer than
+    ``STAR_MAP_MIN_EMBEDDED_ENTRIES`` entries have vectors, when the corpus hash
+    has not changed, when cached labels are newer than 7 days, or when the last
+    automatic attempt failed less than 7 days ago.
+    """
+    if not await gates._ais_powerful_memory_enabled():
+        return
+    last = _star_map_label_last_probe.get(name)
+    if (
+        last is not None
+        and (now - last).total_seconds() < _STAR_MAP_LABEL_PROBE_MIN_INTERVAL_SECONDS
+    ):
+        return
+    _star_map_label_last_probe[name] = now
+    try:
+        from memory.analytics import alabel_star_map_clusters
+
+        async def _op(character_name: str):
+            return await alabel_star_map_clusters(
+                character_name,
+                config_manager=runtime._config_manager,
+                force=False,
+                now=now,
+            )
+
+        res = await run_with_character_prompt_locale(name, _op, name)
+        if isinstance(res, dict) and not res.get("skipped"):
+            logger.info(
+                f"[StarMapCache] {name}: 周级自动刷新星云主题缓存 "
+                f"({len(res.get('labels') or {})} 个主题)"
+            )
+    except Exception as e:
+        logger.debug(f"[StarMapCache] {name}: 周级主题刷新跳过/失败 (非致命): {e}")
 
 
 async def _amaybe_sweep_subject_archive(name: str, now: datetime) -> None:
@@ -1054,6 +1252,9 @@ async def _periodic_archive_sweep_loop():
     it runs at the INTERVAL cadence).
     """
     from memory.evidence import maybe_mark_sub_zero
+    from memory.introspection import is_permanently_suppressed
+    from memory.reflection import REFLECTION_TERMINAL_STATUSES
+    from memory.scopes import SCOPED_PERSONA_PREFIX, is_legacy_private_entry
     await asyncio.sleep(_INITIAL_DELAY_ARCHIVE)
     while True:
         try:
@@ -1067,9 +1268,14 @@ async def _periodic_archive_sweep_loop():
         now = datetime.now()
 
         async def _sweep_one(name: str):
-            """Scan one character's reflections + persona entries.
+            """Scan one character's legacy-private reflections + persona entries.
 
-            For each non-protected entry:
+            Skips protected, user-pinned, permanently suppressed (tombstones),
+            terminal reflections, and non-legacy-private (scoped / malformed)
+            entries — scoped subjects are archived by age via
+            ``_amaybe_sweep_subject_archive``.
+
+            For each eligible entry:
               1. Snapshot-test `maybe_mark_sub_zero` (mutates a COPY so
                  we don't dirty the cache; the real increment + event
                  happen inside `aincrement_sub_zero` under the per-char
@@ -1089,13 +1295,20 @@ async def _periodic_archive_sweep_loop():
             writes) re-read the view under the per-char lock, so this
             outer scan can use a stale snapshot safely.
             """
+            if not review.is_character_periodic_write_admitted(name):
+                return
             try:
                 # ── reflections ──
                 refls = await runtime.reflection_engine._aload_reflections_full(name)
                 for r in refls:
                     if not isinstance(r, dict):
                         continue
-                    if r.get('protected'):
+                    if (
+                        r.get('protected')
+                        or is_permanently_suppressed(r)
+                        or r.get('status') in REFLECTION_TERMINAL_STATUSES
+                        or not is_legacy_private_entry(r)
+                    ):
                         continue
                     rid = r.get('id')
                     if not rid:
@@ -1130,10 +1343,17 @@ async def _periodic_archive_sweep_loop():
                 for entity_key, section in list(persona.items()):
                     if not isinstance(section, dict):
                         continue
+                    if isinstance(entity_key, str) and entity_key.startswith(SCOPED_PERSONA_PREFIX):
+                        continue
                     for entry in section.get('facts', []):
                         if not isinstance(entry, dict):
                             continue
-                        if entry.get('protected'):
+                        if (
+                            entry.get('protected')
+                            or entry.get('user_pinned')
+                            or is_permanently_suppressed(entry)
+                            or not is_legacy_private_entry(entry)
+                        ):
                             continue
                         eid = entry.get('id')
                         if not eid:
@@ -1158,7 +1378,7 @@ async def _periodic_archive_sweep_loop():
                     if effective_sz >= EVIDENCE_ARCHIVE_DAYS:
                         try:
                             await runtime.persona_manager.aarchive_persona_entry(
-                                name, entity_key, eid,
+                                name, entity_key, eid, skip_pinned=True,
                             )
                         except Exception as e:
                             logger.warning(
@@ -1167,6 +1387,18 @@ async def _periodic_archive_sweep_loop():
 
                 # -- Scoped subjects (time-driven, group-memory series 5/7). --
                 await _amaybe_sweep_subject_archive(name, now)
+
+                # -- Aged unabsorbed weak clues (importance < 5, >30 days old). --
+                if runtime.fact_store is not None:
+                    try:
+                        await runtime.fact_store.aarchive_stale_weak_facts(name)
+                    except Exception as e:
+                        logger.debug(
+                            f"[ArchiveSweep] {name}: 超龄弱线索归档失败: {e}"
+                        )
+
+                # ── Star Map 周级主题缓存刷新（7 天 + corpus_hash 门控，零成本跳过） ──
+                await _amaybe_refresh_star_map_labels(name, now)
             except Exception as e:
                 logger.debug(f"[ArchiveSweep] {name}: 扫描失败，跳过: {e}")
 
@@ -1237,6 +1469,8 @@ def _log_event_log_compaction(name: str, result) -> None:
             f"[EventLogCompact] {name}: {result.pinned} 条归档事件在分片里找不到"
             f"同一份副本，作为唯一副本留在日志里（event_id: {shown}{more}）",
         )
+    if result.kept_restore:
+        logger.debug(f"[EventLogCompact] {name}: 保留最近一次快照恢复事件（全量重放的起点）")
     if result.pending_tail:
         _event_log_compact_warn_once(
             name, 'pending_tail',
@@ -1273,10 +1507,14 @@ async def _acompact_event_log_one(raw_name: str) -> None:
         char_dir = os.path.join(str(runtime._config_manager.memory_dir), name)
         if not await asyncio.to_thread(os.path.isdir, char_dir):
             return
+        from memory.analytics.snapshots import make_restore_cancelled_check, make_restore_completed_check
         from memory.evidence_handlers import make_archive_copy_check
         check = make_archive_copy_check(char_dir)
+        cancelled = await asyncio.to_thread(make_restore_cancelled_check, char_dir)
+        completed = await asyncio.to_thread(make_restore_completed_check, char_dir)
         result = await event_log.acompact_applied_history(
             name, needs_journal_copy=check, sources_unchanged=check.sources_unchanged,
+            restore_cancelled=cancelled, restore_completed=completed,
         )
         _log_event_log_compaction(name, result)
     except Exception as e:
@@ -1307,6 +1545,8 @@ async def _acompact_event_logs_once() -> None:
         logger.debug(f"[EventLogCompact] 加载角色列表失败: {e}")
         return
     for raw_name in raw_names:
+        if not await review.ais_character_periodic_write_admitted(raw_name):
+            continue
         await _acompact_event_log_one(raw_name)
 
 

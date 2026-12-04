@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import dataclasses
 from collections.abc import Mapping
+from types import MappingProxyType
 
+from plugin._types.entry_metadata import ENTRY_PROJECTION_SHAPED_FIELDS, unhandled_entry_contract_fields
 from plugin.core.state import state
 from plugin.core.status import status_manager
 from plugin.logging_config import get_logger
@@ -16,6 +19,11 @@ from plugin.server.application.install_source import (
     get_install_source_manager,
 )
 from plugin.server.application.plugins.consent_service import consent_summary
+from plugin.server.application.plugins.project_sources import (
+    development_project_ids,
+    meta_in_development,
+    project_source_dir,
+)
 from plugin.server.application.plugins.ui_query_service import _build_plugin_list_actions_from_meta
 from plugin.server.domain import IO_RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
@@ -25,6 +33,9 @@ from plugin.utils.time_utils import now_iso
 logger = get_logger("server.application.plugins.query")
 
 _PLUGIN_CARD_I18N_KEYS = {"plugin.name", "plugin.description", "plugin.short_description"}
+
+# Development state when no workbench project is registered (the store is not read).
+_NO_PROJECTS: Mapping[str, bool] = MappingProxyType({})
 
 
 class _PluginRegistryUnavailableError(RuntimeError):
@@ -166,6 +177,9 @@ def _resolve_plugin_status(
 
     runtime_load_state_obj = plugin_meta.get("runtime_load_state")
     if isinstance(runtime_load_state_obj, str) and runtime_load_state_obj == "failed":
+        if plugin_meta.get("runtime_load_error_type") == "PythonDependenciesPending":
+            # Not broken: starting it offers to install them from its uv.lock.
+            return "dependencies_pending"
         return "load_failed"
 
     return "running" if plugin_id in running_plugin_ids else "stopped"
@@ -318,6 +332,7 @@ def _build_entries_from_handlers(
         meta_dict = getattr(meta, "metadata", None)
         if isinstance(meta_dict, dict) and "llm_result_fields" in meta_dict:
             entry_dict["llm_result_fields"] = meta_dict["llm_result_fields"]
+        _carry_contract_fields(entry_dict, meta, context=f"plugin_entry[{entry_id}]")
 
         # Intentionally do not resolve i18n here: the sole caller (_list_plugins_payload), after receiving
         # entries, resolves each entry again with its own plugin_i18n and the same locale.
@@ -326,6 +341,21 @@ def _build_entries_from_handlers(
         entries.append(entry_dict)
 
     return entries, seen
+
+
+def _carry_contract_fields(entry_dict: dict[str, object], source: object, *, context: str) -> None:
+    for name, value in unhandled_entry_contract_fields(source, ENTRY_PROJECTION_SHAPED_FIELDS).items():
+        if isinstance(value, Mapping):
+            try:
+                # The listing is a JSONResponse (allow_nan=False): a field it
+                # cannot encode (non-string keys, cycles, NaN) drops only
+                # itself instead of failing the whole plugin list.
+                json.dumps(value, allow_nan=False)
+                value = _normalize_mapping(value, context=f"{context}.{name}")
+            except (TypeError, ValueError, RecursionError, ServerDomainError):
+                logger.warning("dropping malformed entry field: {}.{}", context, name)
+                continue
+        entry_dict[name] = value
 
 
 def _index_plugin_entry_handlers(
@@ -446,6 +476,11 @@ def _append_entries_from_preview(
         llm_fields_obj = normalized_preview.get("llm_result_fields")
         if isinstance(llm_fields_obj, list):
             entry_dict["llm_result_fields"] = llm_fields_obj
+        _carry_contract_fields(
+            entry_dict,
+            normalized_preview,
+            context=f"plugins[{plugin_id}].entries_preview[{index}]",
+        )
 
         entries.append(entry_dict)
 
@@ -542,6 +577,7 @@ def _prepare_plugin_projection(
     install_source_by_directory_name: Mapping[str, LockEntry],
     fields: tuple[str, ...] | None = None,
     include_empty_i18n: bool = False,
+    development_ids: Mapping[str, bool] | None = _NO_PROJECTS,
 ) -> tuple[dict[str, object], object]:
     """Build shared card data before full or summary entry serialization."""
     plugin_info = (
@@ -551,6 +587,9 @@ def _prepare_plugin_projection(
     )
     plugin_info["id"] = plugin_id
     plugin_info["autostart_pending"] = plugin_id in autostart_pending_ids
+    # A workbench project in development: the task brain does not select it
+    # (``nekopower.host.capabilities``); familiars still call it.
+    plugin_info["in_development"] = meta_in_development(dict(plugin_meta), development_ids)
     plugin_info["consent"] = consent_summary(plugin_id, dict(plugin_meta))
     plugin_info["status"] = _resolve_plugin_status(
         plugin_id=plugin_id,
@@ -574,6 +613,16 @@ def _prepare_plugin_projection(
         by_directory_name=install_source_by_directory_name,
     )
     return plugin_info, plugin_i18n
+
+
+def _development_ids(plugins_snapshot: Mapping[object, object]) -> Mapping[str, bool] | None:
+    """Workbench projects in development; the store is read only when a project is listed."""
+    if not any(
+        isinstance(meta, Mapping) and project_source_dir(dict(meta)) is not None
+        for meta in plugins_snapshot.values()
+    ):
+        return _NO_PROJECTS
+    return development_project_ids()
 
 
 _PLUGIN_SUMMARY_FIELDS = (
@@ -601,6 +650,7 @@ def _build_plugin_summary_sync(locale: str | None = None) -> list[dict[str, obje
     autostart_pending_ids = get_autostart_pending_snapshot()
     install_source_by_plugin_id, install_source_by_directory_name = _install_source_index()
     handlers_by_plugin = _index_plugin_entry_handlers(handlers_snapshot)
+    development_ids = _development_ids(plugins_snapshot)
     result: list[dict[str, object]] = []
     for plugin_id_obj, plugin_meta_obj in plugins_snapshot.items():
         if not isinstance(plugin_id_obj, str):
@@ -618,6 +668,7 @@ def _build_plugin_summary_sync(locale: str | None = None) -> list[dict[str, obje
                 autostart_pending_ids=autostart_pending_ids,
                 install_source_by_plugin_id=install_source_by_plugin_id,
                 install_source_by_directory_name=install_source_by_directory_name,
+                development_ids=development_ids,
                 fields=_PLUGIN_SUMMARY_FIELDS,
                 include_empty_i18n=True,
             )
@@ -646,12 +697,13 @@ def _build_plugin_summary_sync(locale: str | None = None) -> list[dict[str, obje
                 len(dependencies_obj) if isinstance(dependencies_obj, list) else 0
             )
             result.append(plugin_info)
-        except (ServerDomainError, IO_RUNTIME_ERRORS) as exc:
+        except (ServerDomainError, *IO_RUNTIME_ERRORS) as exc:
             _append_plugin_fallback(
                 result=result,
                 plugin_id=plugin_id,
                 plugin_meta_obj=plugin_meta_obj,
                 exc=exc,
+                development_ids=development_ids,
             )
     return result
 
@@ -706,6 +758,7 @@ def _append_plugin_fallback(
     plugin_id: str,
     plugin_meta_obj: object,
     exc: Exception,
+    development_ids: Mapping[str, bool] | None = _NO_PROJECTS,
 ) -> None:
     fallback_name = plugin_id
     fallback_description = ""
@@ -728,6 +781,9 @@ def _append_plugin_fallback(
         "name": fallback_name,
         "description": fallback_description,
         "entries": [],
+        # Same rule as a full card, so a project in development stays marked.
+        "in_development": isinstance(plugin_meta_obj, Mapping)
+        and meta_in_development(dict(plugin_meta_obj), development_ids),
     }
     if isinstance(plugin_meta_obj, Mapping) and isinstance(plugin_meta_obj.get("source"), str):
         card["source"] = plugin_meta_obj["source"]
@@ -748,6 +804,7 @@ def _build_plugin_list_sync(
     autostart_pending_ids = get_autostart_pending_snapshot()
     install_source_by_plugin_id, install_source_by_directory_name = _install_source_index()
     handlers_by_plugin = _index_plugin_entry_handlers(handlers_snapshot)
+    development_ids = _development_ids(plugins_snapshot)
 
     for plugin_id_obj, plugin_meta_obj in plugins_snapshot.items():
         if not isinstance(plugin_id_obj, str):
@@ -768,6 +825,7 @@ def _build_plugin_list_sync(
                 autostart_pending_ids=autostart_pending_ids,
                 install_source_by_plugin_id=install_source_by_plugin_id,
                 install_source_by_directory_name=install_source_by_directory_name,
+                development_ids=development_ids,
             )
             plugin_info.pop("entries_preview", None)
 
@@ -806,6 +864,7 @@ def _build_plugin_list_sync(
                 plugin_id=plugin_id,
                 plugin_meta_obj=plugin_meta_obj,
                 exc=exc,
+                development_ids=development_ids,
             )
         except IO_RUNTIME_ERRORS as exc:
             _append_plugin_fallback(
@@ -813,6 +872,7 @@ def _build_plugin_list_sync(
                 plugin_id=plugin_id,
                 plugin_meta_obj=plugin_meta_obj,
                 exc=exc,
+                development_ids=development_ids,
             )
 
     return result

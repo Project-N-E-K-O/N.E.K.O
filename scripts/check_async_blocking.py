@@ -94,14 +94,14 @@ DEFAULT_PATHS = [
     # memory_server package + its import chain (memory/ package)
     "app/memory_server",
     "memory",
-    # agent_server package (its import chain, main_logic and nekoclaw, is
+    # agent_server package (its import chain, main_logic and nekopower, is
     # in scope above and below)
     "app/agent_server",
     # shared services (chat_sync / theater) running on the main server loop
     "services",
     # agent runtime: many sessions share one loop, in a child process or in
     # the host's own
-    "nekoclaw",
+    "nekopower",
 ]
 # NOTE: ``plugin/`` is intentionally NOT in the default scope. Plugin code uses
 # pyzmq sockets (``sock.connect`` / ``sock.recv`` via async zmq) and
@@ -233,34 +233,291 @@ _ATOMIC_WRITE_LABELS = {
 }
 
 
+def _module_name_for_path(path: Path) -> tuple[str | None, bool]:
+    """Return ``(dotted_module_name, is_package_init)`` for ``path``."""
+    rel = path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
+    if rel.suffix != ".py":
+        return None, False
+    if rel.name == "__init__.py":
+        parts = rel.parent.parts
+        return (".".join(parts) if parts else None), True
+    return ".".join((*rel.parent.parts, rel.stem)), False
+
+
+def _resolve_import_from(
+    current_module: str | None,
+    is_pkg_init: bool,
+    level: int,
+    module: str | None,
+) -> str | None:
+    """Resolve an ``ast.ImportFrom`` target module (absolute or relative)."""
+    if level == 0:
+        return module
+    if not current_module:
+        return None
+    pkg_parts = current_module.split(".") if is_pkg_init else current_module.split(".")[:-1]
+    up = level - 1
+    if up > len(pkg_parts):
+        return None
+    base = pkg_parts[: len(pkg_parts) - up]
+    if module:
+        base.extend(module.split("."))
+    return ".".join(base) if base else None
+
+
+AtomicAliasPair = tuple[dict[str, str], set[str]]
+
+
+class ScopedAtomicAliases:
+    """Module-level atomic-write aliases plus per-scope local aliases.
+
+    Keyed by ``id(ast_node)`` so function-local imports stay scoped to that
+    function (and nested functions inside it) instead of bleeding into sibling
+    functions in the same file.
+    """
+
+    __slots__ = ("module", "by_scope")
+
+    def __init__(
+        self,
+        module: AtomicAliasPair,
+        by_scope: dict[int, AtomicAliasPair],
+    ) -> None:
+        self.module = module
+        self.by_scope = by_scope
+
+    def for_chain(self, scopes: Iterable[ast.AST]) -> AtomicAliasPair:
+        """Merge module-level aliases with local aliases along ``scopes``."""
+        direct = dict(self.module[0])
+        modules = set(self.module[1])
+        for scope in scopes:
+            local = self.by_scope.get(id(scope))
+            if local is not None:
+                direct.update(local[0])
+                modules.update(local[1])
+        return direct, modules
+
+
+AtomicAliases = ScopedAtomicAliases | AtomicAliasPair
+
+
+def _direct_atomic_import_targets(module_name: str) -> list[str]:
+    """Return modules from which ``module_name`` directly imports ``atomic_write_*`` or ``*``."""
+    if not module_name:
+        return []
+    rel_parts = Path(*module_name.split("."))
+    candidates = (
+        (REPO_ROOT / rel_parts / "__init__.py", True),
+        (REPO_ROOT / rel_parts.with_suffix(".py"), False),
+    )
+    for candidate, is_pkg_init in candidates:
+        if not candidate.is_file():
+            continue
+        parsed_file = _parse_file(candidate)
+        if parsed_file is None:
+            continue
+        _src, tree = parsed_file
+        targets: list[str] = []
+        for node in tree.body:
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if not any(
+                alias.name in _ATOMIC_WRITE_LABELS or alias.name == "*"
+                for alias in node.names
+            ):
+                continue
+            src_mod = _resolve_import_from(module_name, is_pkg_init, node.level, node.module)
+            if src_mod:
+                targets.append(src_mod)
+        return targets
+    return []
+
+
+def _module_reexports_atomic_write(module_name: str, cache: dict[str, bool]) -> bool:
+    """Check on disk whether ``module_name`` under ``REPO_ROOT`` imports any ``atomic_write_*``."""
+    if module_name == "utils.file_utils":
+        return True
+    cached = cache.get(module_name)
+    if cached is not None:
+        return cached
+
+    visited: set[str] = {module_name}
+    parent: dict[str, str | None] = {module_name: None}
+    queue: list[str] = [module_name]
+    found_node: str | None = None
+
+    for current in queue:
+        for target in _direct_atomic_import_targets(current):
+            if target == "utils.file_utils" or cache.get(target) is True:
+                found_node = current
+                break
+            if cache.get(target) is False or target in visited:
+                continue
+            visited.add(target)
+            parent[target] = current
+            queue.append(target)
+        if found_node is not None:
+            break
+
+    if found_node is not None:
+        # Only cache the witness path leading to utils.file_utils; leaving other
+        # visited branches uncached avoids poisoning cyclic siblings with False.
+        node: str | None = found_node
+        while node is not None:
+            cache[node] = True
+            node = parent[node]
+        return True
+
+    # utils.file_utils is unreachable from module_name, hence unreachable from
+    # every node reachable from module_name; caching False for all of them is exact.
+    for node in visited:
+        cache[node] = False
+    return False
+
+
+def _collect_atomic_exporting_modules(
+    parsed: list[tuple[Path, str, ast.Module]],
+) -> set[str]:
+    """Return dotted names of modules that directly or transitively export ``atomic_write_*``.
+
+    Package splits route submodule calls through a facade module (e.g.
+    ``_facts_facade.atomic_write_json(...)`` or ``_svc.atomic_write_bytes(...)``)
+    so monkeypatches on the facade take effect. Resolving which modules re-export
+    ``utils.file_utils.atomic_write_*`` keeps those calls inside the guard without
+    matching unrelated receivers like ``my_own_writer.atomic_write_json(...)``.
+    """
+    exporting: set[str] = {"utils.file_utils"}
+    entries: list[tuple[str, bool, ast.Module]] = []
+    for path, _source, tree in parsed:
+        mod_name, is_pkg_init = _module_name_for_path(path)
+        if mod_name:
+            entries.append((mod_name, is_pkg_init, tree))
+    changed = True
+    while changed:
+        changed = False
+        for mod_name, is_pkg_init, tree in entries:
+            if mod_name in exporting:
+                continue
+            for node in tree.body:
+                if not isinstance(node, ast.ImportFrom):
+                    continue
+                src_mod = _resolve_import_from(mod_name, is_pkg_init, node.level, node.module)
+                if src_mod in exporting and any(
+                    alias.name in _ATOMIC_WRITE_LABELS or alias.name == "*"
+                    for alias in node.names
+                ):
+                    exporting.add(mod_name)
+                    changed = True
+                    break
+    return exporting
+
+
 def _collect_atomic_write_aliases(
     tree: ast.Module,
-) -> tuple[dict[str, str], set[str]]:
-    """Return direct-name aliases and module aliases for ``utils.file_utils``.
+    *,
+    path: Path | None = None,
+    atomic_modules: set[str] | None = None,
+    disk_cache: dict[str, bool] | None = None,
+) -> ScopedAtomicAliases:
+    """Return direct-name aliases and module aliases for ``utils.file_utils``
+    and any facade module that re-exports ``atomic_write_*``, keyed by scope.
 
-    This intentionally resolves only the atomic-write family. General import
-    resolution would turn the checker's name-based depth-1 pass into a much
-    larger cross-module analysis problem; these names are high-signal and
-    are the guard this PR is specifically adding.
+    Function-body imports stay scoped to their defining function (and nested
+    functions inside it) so a local ``from utils.file_utils import
+    atomic_write_json as write`` never flags unrelated ``write(...)`` calls in
+    sibling functions, while lazy facade imports (``from . import service as
+    _svc``) still resolve inside their own function.
     """
-    direct: dict[str, str] = {}
-    modules: set[str] = set()
-    for node in tree.body:
+    mod_name, is_pkg_init = _module_name_for_path(path) if path is not None else (None, False)
+    exporting = atomic_modules if atomic_modules is not None else {"utils.file_utils"}
+    use_disk_fallback = disk_cache is not None
+
+    def _is_atomic_module(target: str | None) -> bool:
+        if not target:
+            return False
+        if target in exporting:
+            return True
+        if use_disk_fallback:
+            return _module_reexports_atomic_write(target, disk_cache)
+        return False
+
+    module_direct: dict[str, str] = {}
+    module_modules: set[str] = set()
+    by_scope: dict[int, AtomicAliasPair] = {}
+    annotations_run = not _annotations_are_postponed(tree)
+    scope_cache: dict[int, tuple[ScopeVerdicts, dict[str, bool], dict[str, bool]]] = {}
+
+    def _bucket(scope: ast.AST) -> AtomicAliasPair:
+        if scope is tree:
+            return module_direct, module_modules
+        pair = by_scope.get(id(scope))
+        if pair is None:
+            pair = ({}, set())
+            by_scope[id(scope)] = pair
+        return pair
+
+    def _owner_scope(
+        name: str,
+        scope: ast.AST,
+        enclosing_funcs: tuple[ast.AST, ...],
+    ) -> ast.AST:
+        if scope is tree:
+            return tree
+        verdict = _scope_info(scope, annotations=annotations_run, cache=scope_cache)[0].get(name)
+        if verdict == _DECLARED_GLOBAL:
+            return tree
+        if verdict == _DECLARED_NONLOCAL:
+            for enc in reversed(enclosing_funcs):
+                enc_verdict = _scope_info(enc, annotations=annotations_run, cache=scope_cache)[0].get(name)
+                if enc_verdict is None or enc_verdict == _DECLARED_NONLOCAL:
+                    continue
+                if enc_verdict == _DECLARED_GLOBAL:
+                    return tree
+                return enc
+        return scope
+
+    def _walk(
+        node: ast.AST,
+        scope: ast.AST,
+        enclosing_funcs: tuple[ast.AST, ...],
+    ) -> None:
         if isinstance(node, ast.ImportFrom):
-            if node.module == "utils.file_utils":
+            src_mod = _resolve_import_from(mod_name, is_pkg_init, node.level, node.module)
+            if _is_atomic_module(src_mod):
                 for alias in node.names:
                     label = _ATOMIC_WRITE_LABELS.get(alias.name)
                     if label is not None:
-                        direct[alias.asname or alias.name] = label
-            elif node.module == "utils":
-                for alias in node.names:
-                    if alias.name == "file_utils":
-                        modules.add(alias.asname or alias.name)
-        elif isinstance(node, ast.Import):
+                        bound = alias.asname or alias.name
+                        _bucket(_owner_scope(bound, scope, enclosing_funcs))[0][bound] = label
             for alias in node.names:
-                if alias.name == "utils.file_utils" and alias.asname:
-                    modules.add(alias.asname)
-    return direct, modules
+                if alias.name == "*":
+                    continue
+                imported_mod = f"{src_mod}.{alias.name}" if src_mod else alias.name
+                if _is_atomic_module(imported_mod):
+                    bound = alias.asname or alias.name
+                    _bucket(_owner_scope(bound, scope, enclosing_funcs))[1].add(bound)
+            return
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _is_atomic_module(alias.name) and alias.asname:
+                    bound = alias.asname
+                    _bucket(_owner_scope(bound, scope, enclosing_funcs))[1].add(bound)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            child_enclosing = (
+                (*enclosing_funcs, scope)
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+                else enclosing_funcs
+            )
+            for child in ast.iter_child_nodes(node):
+                _walk(child, node, child_enclosing)
+            return
+        for child in ast.iter_child_nodes(node):
+            _walk(child, scope, enclosing_funcs)
+
+    for stmt in tree.body:
+        _walk(stmt, tree, ())
+    return ScopedAtomicAliases(module=(module_direct, module_modules), by_scope=by_scope)
 
 # Exclude overly generic helper names from depth-1 risk index.
 #
@@ -308,7 +565,7 @@ def _tail_name(node: ast.expr) -> str:
 
 def _describe_blocking_call(
     call: ast.Call,
-    atomic_aliases: tuple[dict[str, str], set[str]] | None = None,
+    atomic_aliases: AtomicAliases | None = None,
 ) -> str | None:
     """If the call matches a known blocking stdlib operation, return a
     short human-readable description; otherwise ``None``.
@@ -316,12 +573,17 @@ def _describe_blocking_call(
     This is the knowledge used by the depth-1 transitive pass to decide
     whether a plain ``def`` is risky to call from an async context.
     """
+    resolved_aliases: AtomicAliasPair | None = (
+        atomic_aliases.module
+        if isinstance(atomic_aliases, ScopedAtomicAliases)
+        else atomic_aliases
+    )
     func = call.func
     if isinstance(func, ast.Attribute):
         receiver_tail = _tail_name(func.value)
         attr = func.attr
-        if atomic_aliases is not None:
-            _direct_aliases, module_aliases = atomic_aliases
+        if resolved_aliases is not None:
+            _direct_aliases, module_aliases = resolved_aliases
             if (
                 isinstance(func.value, ast.Name)
                 and func.value.id in module_aliases
@@ -348,8 +610,8 @@ def _describe_blocking_call(
             return f"blocking socket.{attr}()"
         return None
     if isinstance(func, ast.Name):
-        if atomic_aliases is not None:
-            direct_aliases, _module_aliases = atomic_aliases
+        if resolved_aliases is not None:
+            direct_aliases, _module_aliases = resolved_aliases
             label = direct_aliases.get(func.id)
             if label is not None:
                 return label
@@ -376,10 +638,10 @@ class RiskySyncDefIndexer(ast.NodeVisitor):
         self,
         tree: ast.Module,
         path: Path,
-        atomic_aliases: tuple[dict[str, str], set[str]] | None = None,
+        atomic_aliases: AtomicAliases | None = None,
     ) -> None:
         if atomic_aliases is None:
-            atomic_aliases = _collect_atomic_write_aliases(tree)
+            atomic_aliases = _collect_atomic_write_aliases(tree, path=path)
         for node in tree.body:
             if isinstance(node, ast.FunctionDef):
                 self._consider_def(node, path, atomic_aliases)
@@ -392,7 +654,7 @@ class RiskySyncDefIndexer(ast.NodeVisitor):
         self,
         node: ast.FunctionDef,
         path: Path,
-        atomic_aliases: tuple[dict[str, str], set[str]],
+        atomic_aliases: AtomicAliases,
     ) -> None:
         if node.name in GENERIC_HELPER_NAMES:
             # Name too generic to identify; see GENERIC_HELPER_NAMES comments.
@@ -428,25 +690,41 @@ def _collect_async_def_names(tree: ast.Module) -> set[str]:
 
 def _sync_body_has_blocking_call(
     func: ast.FunctionDef,
-    atomic_aliases: tuple[dict[str, str], set[str]] | None = None,
+    atomic_aliases: AtomicAliases | None = None,
 ) -> str | None:
     """Scan ``func``'s body for a known-blocking call, descending into
-    control-flow (if/for/with/try) but NOT into nested functions or
-    lambdas — a nested function's code only runs when invoked, which by
-    definition won't happen just because the outer helper is called.
-    Returns a short reason string, or ``None``.
+    control-flow (if/for/with/try) and class bodies (which execute eagerly)
+    but NOT into nested functions or lambdas — a nested function's code only
+    runs when invoked, which by definition won't happen just because the outer
+    helper is called. Returns a short reason string, or ``None``.
     """
-    stack: list[ast.AST] = list(func.body)
+    base_aliases: AtomicAliasPair | None = (
+        atomic_aliases.for_chain((func,))
+        if isinstance(atomic_aliases, ScopedAtomicAliases)
+        else atomic_aliases
+    )
+    stack: list[tuple[ast.AST, AtomicAliasPair | None]] = [(stmt, base_aliases) for stmt in func.body]
     while stack:
-        node = stack.pop()
+        node, active_aliases = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue  # prune nested scope
+        if isinstance(node, ast.ClassDef):
+            for expr in _definition_time_exprs(node, annotations=True):
+                stack.append((expr, active_aliases))
+            class_aliases = (
+                atomic_aliases.for_chain((func, node))
+                if isinstance(atomic_aliases, ScopedAtomicAliases)
+                else active_aliases
+            )
+            for stmt in node.body:
+                stack.append((stmt, class_aliases))
+            continue
         if isinstance(node, ast.Call):
-            reason = _describe_blocking_call(node, atomic_aliases)
+            reason = _describe_blocking_call(node, active_aliases)
             if reason is not None:
                 return reason
         for child in ast.iter_child_nodes(node):
-            stack.append(child)
+            stack.append((child, active_aliases))
     return None
 
 
@@ -827,7 +1105,7 @@ class AsyncBlockingChecker(ast.NodeVisitor):
         source: str,
         risky_helpers: dict[str, tuple[str, int, str]] | None = None,
         ambiguous_async_names: set[str] | None = None,
-        atomic_aliases: tuple[dict[str, str], set[str]] | None = None,
+        atomic_aliases: AtomicAliases | None = None,
     ) -> None:
         self.path = path
         self.source_lines = source.splitlines()
@@ -844,7 +1122,13 @@ class AsyncBlockingChecker(ast.NodeVisitor):
         # separate bug and the sync variant is the only one that
         # runs-and-blocks when called unawaited.
         self._ambiguous_async_names = ambiguous_async_names or set()
-        self._atomic_aliases = atomic_aliases or ({}, set())
+        self._atomic_aliases: AtomicAliases = atomic_aliases or ({}, set())
+        self._active_atomic_aliases: AtomicAliasPair = (
+            self._atomic_aliases.module
+            if isinstance(self._atomic_aliases, ScopedAtomicAliases)
+            else self._atomic_aliases
+        )
+        self._enclosing_funcs: list[ast.AST] = []
         # ids of Call nodes that are the direct target of an ``await`` —
         # suppresses ONLY the queue/thread/socket tail-name heuristics in
         # ``_check_attribute_call``. Those heuristics guess at the
@@ -896,20 +1180,31 @@ class AsyncBlockingChecker(ast.NodeVisitor):
             self.visit(expr)
         self._func_stack.append(kind)
         self._task_owner_scopes.append((self._verdicts(node), False))
+        prev_aliases = self._active_atomic_aliases
+        self._enclosing_funcs.append(node)
+        if isinstance(self._atomic_aliases, ScopedAtomicAliases):
+            self._active_atomic_aliases = self._atomic_aliases.for_chain(self._enclosing_funcs)
         body = node.body  # type: ignore[attr-defined]
         for child in body if isinstance(body, list) else [body]:
             self.visit(child)
+        self._enclosing_funcs.pop()
+        self._active_atomic_aliases = prev_aliases
         self._task_owner_scopes.pop()
         self._func_stack.pop()
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         # Decorators, bases and keywords run in the enclosing scope; the
-        # body runs in the class namespace.
+        # body runs in the class namespace (visible to direct statements in
+        # the class body, not to methods inside it).
         for expr in _definition_time_exprs(node, annotations=self._annotations_run):
             self.visit(expr)
         self._task_owner_scopes.append((self._verdicts(node), True))
+        prev_aliases = self._active_atomic_aliases
+        if isinstance(self._atomic_aliases, ScopedAtomicAliases):
+            self._active_atomic_aliases = self._atomic_aliases.for_chain((*self._enclosing_funcs, node))
         for stmt in node.body:
             self.visit(stmt)
+        self._active_atomic_aliases = prev_aliases
         self._task_owner_scopes.pop()
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
@@ -1040,7 +1335,7 @@ class AsyncBlockingChecker(ast.NodeVisitor):
         anything blocking-enough to mark a sync helper as risky is also
         blocking when written inline.
         """
-        reason = _describe_blocking_call(call, self._atomic_aliases)
+        reason = _describe_blocking_call(call, self._active_atomic_aliases)
         if reason is None:
             return
         # Avoid duplicating with the existing queue/thread/socket flags —
@@ -1188,10 +1483,10 @@ def check_file(
     tree: ast.Module,
     risky_helpers: dict[str, tuple[str, int, str]] | None = None,
     ambiguous_async_names: set[str] | None = None,
-    atomic_aliases: tuple[dict[str, str], set[str]] | None = None,
+    atomic_aliases: AtomicAliases | None = None,
 ) -> list[tuple[int, int, str]]:
     if atomic_aliases is None:
-        atomic_aliases = _collect_atomic_write_aliases(tree)
+        atomic_aliases = _collect_atomic_write_aliases(tree, path=path)
     checker = AsyncBlockingChecker(
         path,
         source,
@@ -1215,24 +1510,38 @@ def main(argv: list[str] | None = None) -> int:
     raw_paths = args.paths or DEFAULT_PATHS
     targets = [Path(p) if Path(p).is_absolute() else REPO_ROOT / p for p in raw_paths]
 
-    # Pass 1: parse every file once, build the risky-sync-def index.
+    # Pass 0: parse every file once and collect all modules exporting atomic_write_*.
     parsed: list[tuple[Path, str, ast.Module]] = []
-    indexer = RiskySyncDefIndexer()
-    async_names: set[str] = set()
     for file in _iter_python_files(targets):
         parsed_file = _parse_file(file)
         if parsed_file is None:
             continue
         source, tree = parsed_file
         parsed.append((file, source, tree))
+
+    atomic_modules = _collect_atomic_exporting_modules(parsed)
+    disk_cache: dict[str, bool] = {}
+
+    # Pass 1: build the risky-sync-def index with facade-aware atomic-write aliases.
+    indexer = RiskySyncDefIndexer()
+    async_names: set[str] = set()
+    aliases_by_file: dict[Path, ScopedAtomicAliases] = {}
+    for file, source, tree in parsed:
         rel = file.relative_to(REPO_ROOT) if file.is_relative_to(REPO_ROOT) else file
+        file_aliases = _collect_atomic_write_aliases(
+            tree,
+            path=rel,
+            atomic_modules=atomic_modules,
+            disk_cache=disk_cache,
+        )
+        aliases_by_file[file] = file_aliases
         # Re-seed indexer.risky entries with the relative path for nicer
         # error messages, but preserve first-wins.
         local_indexer = RiskySyncDefIndexer()
         local_indexer.index_module(
             tree,
             rel,
-            atomic_aliases=_collect_atomic_write_aliases(tree),
+            atomic_aliases=file_aliases,
         )
         for name, info in local_indexer.risky.items():
             indexer.risky.setdefault(name, info)
@@ -1260,6 +1569,7 @@ def main(argv: list[str] | None = None) -> int:
             tree,
             risky_helpers=indexer.risky,
             ambiguous_async_names=ambiguous_async_names,
+            atomic_aliases=aliases_by_file[file],
         ):
             rel = file.relative_to(REPO_ROOT) if file.is_relative_to(REPO_ROOT) else file
             print(f"{rel}:{lineno}:{col}  {CODE}  {msg}")

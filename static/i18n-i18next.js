@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // 合并屏幕共享提示开关与主分支的八语言文案，刷新客户端缓存。
-    const LOCALE_VERSION = '2026-11-17-activity-context-main-merge';
+    // Refresh caches after taking over the screen-sharing suggestion toggle and merging main.
+    const LOCALE_VERSION = '2026-12-04-activity-context-prompt-takeover';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -422,6 +422,22 @@
     // 先使用同步方式获取初始语言（用于快速显示）
     let INITIAL_LANGUAGE = getBrowserLanguage();
 
+    // i18next 只能初始化一次：再 init 一次会换掉资源仓库，正在加载的资源写进旧仓库，
+    // 页面会一直停在回退状态。initI18next / initI18nextWithoutBackend 进来先占位。
+    let i18nInitStarted = false;
+    function claimI18nInit(source) {
+        if (i18nInitStarted) {
+            console.warn('[i18n] 初始化已经开始，忽略重复调用:', source);
+            return false;
+        }
+        i18nInitStarted = true;
+        return true;
+    }
+
+    // 是否已到终态：正常函数已导出（exportNormalFunctions），或已导出最终回退。
+    // 10 秒安全网的临时回退不算终态；30 秒最终期限只在还没到终态时生效。
+    let i18nInitSettled = false;
+
     // ==================== CDN 动态加载 ====================
 
     /**
@@ -547,6 +563,15 @@
 
         // 安全网：10秒后强制初始化（即使依赖未加载）
         setTimeout(function () {
+            if (typeof window.t === 'undefined' && i18nInitStarted) {
+                // 初始化已经开始、只是还没完成（比如资源加载慢）：不能再 init 一次。
+                // 第二次 init 会换掉 i18next 的资源仓库，第一次加载到的资源写进旧仓库，
+                // 页面就一直停在回退状态。先给临时的回退函数（不派发 localechange），
+                // 初始化完成后会被正常函数替换。
+                console.warn('[i18n] ⚠️ 10秒后初始化仍未完成，先使用回退函数，继续等待');
+                exportFallbackFunctions({ temporary: true });
+                return;
+            }
             if (typeof window.t === 'undefined') {
                 const i18nextAvailable = typeof i18next !== 'undefined';
                 const backendAvailable = typeof i18nextHttpBackend !== 'undefined';
@@ -565,6 +590,15 @@
                 }
             }
         }, 10000);
+
+        // 最终期限：30 秒后仍未到终态（比如翻译文件请求一直不返回，backend 没有超时），
+        // 走最终回退并派发 localechange，让只等这一次信号的地方（toast.html 排队的提示等）
+        // 不再无限等待。之后如果资源到了，finalizeInit 仍会换成正常函数。
+        setTimeout(function () {
+            if (i18nInitSettled) return;
+            console.error('[i18n] Initialization did not finish within 30s, using fallback functions');
+            exportFallbackFunctions();
+        }, 30000);
     }
 
     // 诊断函数
@@ -650,6 +684,11 @@
      * 不使用 HTTP Backend，手动加载翻译文件
      */
     async function initI18nextWithoutBackend() {
+        if (!claimI18nInit('initI18nextWithoutBackend')) return;
+        return runI18nextInitWithoutBackend();
+    }
+
+    async function runI18nextInitWithoutBackend() {
         console.log('[i18n] 开始手动加载翻译文件...');
 
         if (typeof i18next === 'undefined') {
@@ -736,15 +775,54 @@
     }
 
     /**
-     * 导出降级函数（当初始化失败时使用）
+     * 回退 t() 用的默认文案：第二个参数是字符串时就是它；是带 defaultValue 的对象时，
+     * 按 i18next 的写法替换 {{name}}、{{ name }}、{{- name}}、{{a.b}}，找不到的变量原样保留。
+     * 没有默认文案时返回 null。
      */
-    function exportFallbackFunctions() {
-        console.warn('[i18n] Using fallback functions due to initialization failure');
+    function fallbackDefaultText(params) {
+        if (typeof params === 'string') return params;
+        if (!params || typeof params.defaultValue !== 'string') return null;
+        return params.defaultValue.replace(/\{\{\s*-?\s*([\w.]+)\s*\}\}/g, function (match, name) {
+            let value = params;
+            for (const part of name.split('.')) {
+                value = value === null || value === undefined ? undefined : value[part];
+            }
+            return value === null || value === undefined ? match : String(value);
+        });
+    }
+
+    /**
+     * 导出降级函数（当初始化失败时使用）
+     *
+     * temporary: true 只给 10 秒安全网用——初始化还在进行，只先让 window.t 有定义。
+     * - 不动 window.i18n / updatePageTexts / updateLive2DDynamicTexts：初始化完成前它们
+     *   本来就是未定义，调用方按未定义处理；而好几处只用 `if (window.i18n)` 判断就直接调
+     *   window.i18n.on / .t（memory_browser.js、voice_clone.js、watch-together），换成没有
+     *   方法的空对象会直接报错。
+     * - 不派发 localechange：好几处等待方把第一次 localechange 当成「i18n 已到终态」，
+     *   收到就不再刷新（static/app/app.js 拉更新日志的语言、toast.html、theme-studio），
+     *   要等真正完成（finalizeInit）或真正失败（再调一次本函数）时的那一次。
+     */
+    function exportFallbackFunctions(options = {}) {
+        const temporary = options.temporary === true;
+        if (temporary) {
+            console.warn('[i18n] Using temporary fallback functions while initialization is still running');
+        } else {
+            console.warn('[i18n] Using fallback functions due to initialization failure');
+        }
 
         window.t = function (key, params = {}) {
+            // 回退时没有翻译资源：调用方给了默认文案就用默认文案，和 i18next.t 一样，
+            // 第二个参数可以是字符串，也可以是带 defaultValue 的对象（支持 {{变量}}）。
+            // 没给默认文案才返回 key。
+            const defaultText = fallbackDefaultText(params);
+            if (defaultText !== null) return defaultText;
             console.warn('[i18n] Fallback t() called with key:', key);
             return key;
         };
+
+        if (temporary) return;
+        i18nInitSettled = true;
 
         window.i18n = {
             isInitialized: false,
@@ -768,6 +846,8 @@
      * 初始化 i18next（使用 HTTP Backend）
      */
     async function initI18next() {
+        if (!claimI18nInit('initI18next')) return;
+
         if (typeof i18next === 'undefined') {
             console.error('[i18n] ❌ i18next 核心库未加载，无法初始化');
             exportFallbackFunctions();
@@ -776,18 +856,19 @@
 
         if (typeof i18nextHttpBackend === 'undefined') {
             console.warn('[i18n] ⚠️ i18nextHttpBackend 未加载，使用手动加载方式');
-            initI18nextWithoutBackend();
-            return;
+            // 已经占过位，直接走内部实现，别被自己的占位挡住
+            return runI18nextInitWithoutBackend();
         }
 
-        // 获取语言设置（优先 Steam API）
-        const language = await getInitialLanguage();
-        INITIAL_LANGUAGE = language;
-
-        // 初始化 i18next
-        console.log('[i18n] 开始初始化 i18next...');
-
         try {
+            // 获取语言设置（优先 Steam API）。放在 try 里：它会写 localStorage，存储被禁用时
+            // 会抛错，不能让已经占位的初始化悄悄中断。
+            const language = await getInitialLanguage();
+            INITIAL_LANGUAGE = language;
+
+            // 初始化 i18next
+            console.log('[i18n] 开始初始化 i18next...');
+
             i18next
                 .use(i18nextHttpBackend)
                 .init({
@@ -850,6 +931,8 @@
                                 if (i18next.hasResourceBundle(lang, 'translation')) {
                                     finalizeInit();
                                 } else {
+                                    // 只初始化一次时，回调在资源加载完（或出错）之后才触发，
+                                    // 走到这里说明当前语言的资源确实不在 store 里。
                                     console.error('[i18n] 翻译资源加载失败，使用回退函数');
                                     exportFallbackFunctions();
                                 }
@@ -900,6 +983,44 @@
         return params;
     }
 
+    let _languageChangeInFlight = false;
+    let _languageChangeTail = Promise.resolve();
+    let _languageChangeRequestSeq = 0;
+    let _latestRequestedLanguage = null;
+
+    function enqueueLanguageChange(lng) {
+        const reqSeq = ++_languageChangeRequestSeq;
+        _latestRequestedLanguage = lng;
+        const runCurrent = () => {
+            if (reqSeq !== _languageChangeRequestSeq) {
+                return Promise.resolve(i18next.t ? i18next.t.bind(i18next) : undefined);
+            }
+            let settleTail;
+            const stepTail = new Promise((resolve) => { settleTail = resolve; });
+            _languageChangeInFlight = true;
+            _languageChangeTail = stepTail;
+            let result;
+            try {
+                result = Promise.resolve(i18next.changeLanguage(lng));
+            } catch (err) {
+                result = Promise.reject(err);
+            }
+            return result.finally(() => {
+                if (reqSeq === _languageChangeRequestSeq) {
+                    _languageChangeInFlight = false;
+                    _latestRequestedLanguage = null;
+                }
+                settleTail();
+            });
+        };
+        if (!_languageChangeInFlight) {
+            return runCurrent();
+        }
+        const next = _languageChangeTail.then(runCurrent, runCurrent);
+        _languageChangeTail = next.catch(() => { });
+        return next;
+    }
+
     /**
      * 同源独立窗口（自定义道具编辑器）收不到主窗口派发的 localechange，只能靠
      * i18nextLng 的 storage 事件跟随主窗口语言。这是编辑器页面的显式选择：其他
@@ -911,14 +1032,21 @@
         if (serverUiLanguageOverride) return;
         if (!document.body || !document.body.classList.contains('avatar-tool-editor-page')) return;
         const language = normalizeSupportedLanguageCode(event.newValue);
-        if (!language || language === i18next.language) return;
-        void i18next.changeLanguage(language);
+        if (!language) return;
+        if (language === i18next.language
+            && (_latestRequestedLanguage === null || _latestRequestedLanguage === language)) {
+            return;
+        }
+        enqueueLanguageChange(language).catch((err) => {
+            console.warn('[i18n] Failed to follow cross-window language:', err);
+        });
     }
 
     /**
      * 导出正常函数（初始化成功后使用）
      */
     function exportNormalFunctions() {
+        i18nInitSettled = true;
         // 导出翻译函数
         window.t = function (key, params = {}) {
             if (!key) return '';
@@ -956,7 +1084,7 @@
                 console.warn(`[i18n] 不支持的语言: ${lng}，支持的语言: ${SUPPORTED_LANGUAGES.join(', ')}`);
                 return Promise.reject(new Error(`不支持的语言: ${lng}`));
             }
-            return i18next.changeLanguage(lng);
+            return enqueueLanguageChange(lng);
         };
 
         // 确保在 DOM 加载完成后更新文本
@@ -971,6 +1099,36 @@
         }
 
         console.log('[i18n] Normal functions exported successfully');
+    }
+
+    /**
+     * Write a plain-text translation into a [data-i18n] element.
+     *
+     * Assigning textContent drops every child element, so markup such as the
+     * Steam Workshop agreement link would turn into plain text. When the
+     * element has child elements and its own (direct) non-blank text node,
+     * only that first text node is replaced and the children are kept.
+     * Elements without children, or whose text lives only inside children,
+     * keep the previous textContent behaviour. Only the first own text node
+     * is translated, so markup must not split one key's sentence across
+     * several text nodes. Keys used on elements with children must not have
+     * an empty translation or one with <br>/<img> (the HTML branch rewrites
+     * innerHTML) in any locale, or the children are lost again.
+     */
+    function setI18nPlainText(element, text) {
+        if (element.children && element.children.length > 0) {
+            const ownTextNode = Array.from(element.childNodes).find(node => (
+                node.nodeType === 3 && node.nodeValue.trim() !== ''
+            ));
+            if (ownTextNode) {
+                const original = ownTextNode.nodeValue;
+                const leading = original.match(/^\s*/)[0];
+                const trailing = original.slice(leading.length).match(/\s*$/)[0];
+                ownTextNode.nodeValue = leading + text + trailing;
+                return;
+            }
+        }
+        element.textContent = text;
     }
 
     /**
@@ -1078,7 +1236,7 @@
                 sanitize(tempDiv);
                 element.innerHTML = tempDiv.innerHTML;
             } else {
-                element.textContent = text;
+                setI18nPlainText(element, text);
             }
         });
 
@@ -1227,9 +1385,7 @@
         // Support structured error objects: {"code": "XXX", "details": {...}}
         if (message && typeof message === 'object') {
             if (message.code && typeof message.code === 'string') {
-                const translationKey = `errors.${message.code}`;
-                const details = message.details || {};
-                return i18next.t(translationKey, details);
+                return i18next.t(`errors.${message.code}`, message.details || {});
             }
             if (message.message) {
                 message = message.message;

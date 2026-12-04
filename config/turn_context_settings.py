@@ -55,6 +55,14 @@ TURN_CONTEXT_RESIDENT_KNOWLEDGE_MAX_TOKENS = 2400
 """Resident in-session knowledge-token budget, independent of hot-switch history thresholds.
 - When full, evict the oldest block for new knowledge; subsequent request prefixes change once for the removed block."""
 
+TURN_CONTEXT_MEMORY_COOLDOWN_TURNS = 8
+"""Settled text turns a passively injected memory stays on cooldown in the same session.
+- Prevents re-injecting the same memory on consecutive turns of one topic, while allowing it back once
+  earlier replies have aged out of immediate context. Does not restrict explicit ``recall_memory`` calls."""
+
+TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS = 64
+"""Maximum excluded memory IDs accepted per passive turn-context lookup."""
+
 # ---- Memory Server: passive hit rules ----
 TURN_CONTEXT_NAME_MIN_CJK_CHARS = 2
 """Named mentions: minimum CJK/kana/Hangul name length matching within sentences; shorter names require whole-sentence equality."""

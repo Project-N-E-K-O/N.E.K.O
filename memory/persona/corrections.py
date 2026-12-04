@@ -23,8 +23,9 @@ import uuid
 
 
 import json
-
+import math
 import os
+import time
 
 
 
@@ -34,6 +35,10 @@ from datetime import datetime
 
 
 from memory.facts import safe_int_field
+from memory.introspection import (
+    is_permanently_suppressed,
+    retirement_blocks_restatement,
+)
 
 
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
@@ -45,6 +50,11 @@ from utils.file_utils import (
     read_json_async,
     robust_json_loads,
 )
+from utils.tokenize import (
+    count_tokens,
+    take_lines_within_token_budget,
+    truncate_to_tokens,
+)
 
 
 
@@ -52,9 +62,546 @@ from ._shared import (
     logger,
 )
 
+_CORRECTION_STATUS_NEEDS_CONFIRM = 'needs_confirm'
+_CORRECTION_STATUS_PENDING_SETTLE_SYNC = 'pending_settle_sync'
+_CLARIFICATION_ALLOWED_ENTITIES = frozenset({'master', 'relationship'})
+_CLARIFICATION_COOLDOWN_FIELDS = frozenset({'last_surfaced_at', 'last_pass_at'})
+
 _VALID_CORRECTION_ACTIONS = frozenset({
-    'merge', 'keep_new', 'keep_old', 'keep_both',
+    'merge', 'keep_new', 'keep_old', 'keep_both', 'needs_confirm',
 })
+
+
+def is_clarification_pending(item: object) -> bool:
+    """Return True when a queued correction row is awaiting user clarification."""
+    return (
+        isinstance(item, dict)
+        and item.get('status') == _CORRECTION_STATUS_NEEDS_CONFIRM
+    )
+
+
+def is_pending_settle_sync(item: object) -> bool:
+    """Return True when an already-applied reopened row is only awaiting sidecar persistence."""
+    return (
+        isinstance(item, dict)
+        and item.get('status') == _CORRECTION_STATUS_PENDING_SETTLE_SYNC
+    )
+
+
+def _clarification_id(item: object) -> str:
+    """Extract the stable identifier of a clarification row, or '' when absent."""
+    if not isinstance(item, dict):
+        return ''
+    for key in ('correction_id', 'id'):
+        raw = item.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return ''
+
+
+def _parse_clarification_ts(raw: object) -> float | None:
+    """Parse an epoch float/int or ISO-8601 timestamp into finite positive seconds."""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+        return value if math.isfinite(value) and value > 0 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+            return value if math.isfinite(value) and value > 0 else None
+        except ValueError:
+            pass
+        try:
+            dt = datetime.fromisoformat(text)
+            value = dt.timestamp()
+            return value if math.isfinite(value) and value > 0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _row_clarification_counted_at(item: object) -> float | None:
+    """Return the last actual-ask timestamp recorded on a correction row."""
+    if not isinstance(item, dict):
+        return None
+    counted_ts = _parse_clarification_ts(item.get('clarification_last_counted_at'))
+    if counted_ts is not None:
+        return counted_ts
+    # Backward compatibility for rows written before clarification_last_counted_at existed.
+    if safe_int_field(item, 'clarification_ask_count') > 0:
+        return _parse_clarification_ts(item.get('clarification_last_surfaced_at'))
+    return None
+
+
+def _row_clarification_pass_at(
+    item: object, *, max_valid: float | None = None,
+) -> float | None:
+    """Return the last ``[PASS]`` offer timestamp on a row when not superseded by an ask."""
+    if not isinstance(item, dict):
+        return None
+    surfaced_ts = _parse_clarification_ts(item.get('clarification_last_surfaced_at'))
+    if surfaced_ts is None:
+        return None
+    if max_valid is not None and surfaced_ts > max_valid:
+        return None
+    counted_ts = _row_clarification_counted_at(item)
+    if counted_ts is not None and (max_valid is None or counted_ts <= max_valid):
+        if surfaced_ts <= counted_ts:
+            return None
+    return surfaced_ts
+
+
+def _collect_prior_clarification_cooldowns(
+    corrections: list, *, max_valid: float,
+) -> tuple[float | None, float | None]:
+    """Extract the latest valid asked and ``[PASS]`` timestamps across queue rows."""
+    prior_asked: list[float] = []
+    prior_pass: list[float] = []
+    for item in corrections:
+        if not isinstance(item, dict):
+            continue
+        asked_ts = _row_clarification_counted_at(item)
+        if asked_ts is not None and asked_ts <= max_valid:
+            prior_asked.append(asked_ts)
+        pass_ts = _row_clarification_pass_at(item, max_valid=max_valid)
+        if pass_ts is not None:
+            prior_pass.append(pass_ts)
+    return (
+        max(prior_asked) if prior_asked else None,
+        max(prior_pass) if prior_pass else None,
+    )
+
+
+def _apply_reopen_cooldown_fallback(
+    updated: list[dict],
+    *,
+    latest_asked: float | None,
+    latest_pass: float | None,
+    max_valid: float | None = None,
+) -> None:
+    """Stamp prior cooldown timestamps onto reopened rows when sidecar persistence fails."""
+    if latest_asked is None and latest_pass is None:
+        return
+    for row in updated:
+        if not isinstance(row, dict) or not row.get('clarification_reopened'):
+            continue
+        if latest_asked is not None:
+            existing_counted = _parse_clarification_ts(
+                row.get('clarification_last_counted_at')
+            )
+            if (
+                existing_counted is None
+                or (max_valid is not None and existing_counted > max_valid)
+                or existing_counted < latest_asked
+            ):
+                row['clarification_last_counted_at'] = latest_asked
+            existing_surfaced = _parse_clarification_ts(
+                row.get('clarification_last_surfaced_at')
+            )
+            if (
+                existing_surfaced is None
+                or (max_valid is not None and existing_surfaced > max_valid)
+                or existing_surfaced < latest_asked
+            ):
+                row['clarification_last_surfaced_at'] = latest_asked
+        if latest_pass is not None:
+            existing_surfaced = _parse_clarification_ts(
+                row.get('clarification_last_surfaced_at')
+            )
+            if (
+                existing_surfaced is None
+                or (max_valid is not None and existing_surfaced > max_valid)
+                or existing_surfaced < latest_pass
+            ):
+                row['clarification_last_surfaced_at'] = latest_pass
+
+
+def _is_legacy_private_clarification_row(item: dict) -> bool:
+    """Return True when a correction row belongs strictly to legacy private chat."""
+    from memory.scopes import SCOPED_PERSONA_PREFIX, is_legacy_private_entry
+
+    entity_raw = item.get('entity')
+    entity = entity_raw.strip() if isinstance(entity_raw, str) else ''
+    if not entity or entity.startswith(SCOPED_PERSONA_PREFIX):
+        return False
+    if entity not in _CLARIFICATION_ALLOWED_ENTITIES:
+        return False
+    if not is_legacy_private_entry(item):
+        return False
+    return True
+
+
+def _clarification_marker_key(
+    entity: str,
+    scope: str | None,
+    old_text: str,
+    new_text: str,
+    event_fields: dict | None = None,
+) -> str:
+    """Build an unambiguous, whitespace- and event-window-normalized sidecar key."""
+    parts: list[str] = [
+        str(entity or '').strip(),
+        str(scope or '').strip(),
+        str(old_text or '').strip(),
+        str(new_text or '').strip(),
+    ]
+    if isinstance(event_fields, dict):
+        when_raw = str(event_fields.get('new_event_when_raw') or '').strip()
+        start_at = str(event_fields.get('new_event_start_at') or '').strip()
+        end_at = str(event_fields.get('new_event_end_at') or '').strip()
+        if when_raw or start_at or end_at:
+            parts.extend([when_raw, start_at, end_at])
+    return json.dumps(parts, ensure_ascii=False, separators=(',', ':'))
+
+
+def _legacy_clarification_marker_key(
+    entity: str,
+    scope: str | None,
+    old_text: str,
+    new_text: str,
+    event_fields: dict | None = None,
+) -> str:
+    """Legacy pipe-delimited sidecar key format for backwards-compatible lookups."""
+    base = (
+        f"{str(entity or '').strip()}|{str(scope or '').strip()}"
+        f"|{str(old_text or '').strip().casefold()}"
+        f"|{str(new_text or '').strip().casefold()}"
+    )
+    if not isinstance(event_fields, dict):
+        return base
+    when_raw = str(event_fields.get('new_event_when_raw') or '').strip()
+    start_at = str(event_fields.get('new_event_start_at') or '').strip()
+    end_at = str(event_fields.get('new_event_end_at') or '').strip()
+    if not (when_raw or start_at or end_at):
+        return base
+    return f"{base}|w={when_raw}|s={start_at}|e={end_at}"
+
+
+def _marker_matches_conflict(
+    marker: dict,
+    entity: str,
+    scope: str | None,
+    old_text: str,
+    new_text: str,
+    event_fields: dict | None = None,
+) -> bool:
+    """Verify stored marker fields match the exact conflict to prevent legacy delimiter/case collisions."""
+    if str(marker.get('entity') or '').strip() != str(entity or '').strip():
+        return False
+    if str(marker.get('scope') or '').strip() != str(scope or '').strip():
+        return False
+    if str(marker.get('old_text') or '').strip() != str(old_text or '').strip():
+        return False
+    if str(marker.get('new_text') or '').strip() != str(new_text or '').strip():
+        return False
+    ev = event_fields if isinstance(event_fields, dict) else {}
+    for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
+        if str(marker.get(ev_key) or '').strip() != str(ev.get(ev_key) or '').strip():
+            return False
+    return True
+
+
+def _find_settled_marker(
+    settled: dict,
+    entity: str,
+    scope: str | None,
+    old_text: str,
+    new_text: str,
+    event_fields: dict | None = None,
+) -> tuple[str, dict | None]:
+    """Return ``(matched_or_canonical_key, marker_or_None)`` supporting verified legacy pipe keys."""
+    canon_key = _clarification_marker_key(
+        entity, scope, old_text, new_text, event_fields=event_fields,
+    )
+    marker = settled.get(canon_key)
+    if isinstance(marker, dict):
+        return canon_key, marker
+    legacy_key = _legacy_clarification_marker_key(
+        entity, scope, old_text, new_text, event_fields=event_fields,
+    )
+    legacy_marker = settled.get(legacy_key)
+    if isinstance(legacy_marker, dict) and _marker_matches_conflict(
+        legacy_marker, entity, scope, old_text, new_text, event_fields=event_fields,
+    ):
+        return legacy_key, legacy_marker
+    return canon_key, None
+
+
+def _live_private_section_state(
+    persona: dict | None,
+    entity: str,
+    text: str,
+    *,
+    allow_restatement: bool = False,
+) -> tuple[bool, bool]:
+    """Inspect whether ``text`` is currently live or blocked by retirement in private persona.
+
+    Returns ``(is_live, is_blocked)``. When ``allow_restatement`` is True (used
+    for ``new_text``), entries retired solely for staleness whose restatement is
+    permitted do not mark ``is_blocked``, matching ``_apply_correction_results``.
+    """
+    target = str(text or '').strip()
+    if not isinstance(persona, dict) or not target:
+        return False, False
+    section = persona.get(entity)
+    facts = section.get('facts', []) if isinstance(section, dict) else []
+    if not isinstance(facts, list):
+        return False, False
+    from memory.scopes import is_legacy_private_entry
+
+    is_live = False
+    is_blocked = False
+    for entry in facts:
+        if isinstance(entry, dict):
+            if not is_legacy_private_entry(entry):
+                continue
+            if str(entry.get('text') or '').strip() != target:
+                continue
+            if is_permanently_suppressed(entry):
+                if not allow_restatement or retirement_blocks_restatement(entry):
+                    is_blocked = True
+            else:
+                if not allow_restatement and bool(entry.get('protected')):
+                    is_blocked = True
+                is_live = True
+        elif isinstance(entry, str) and entry.strip() == target:
+            is_live = True
+    return is_live, is_blocked
+
+
+def _renderable_clarification_pair(item: dict) -> tuple[str, str] | None:
+    """Return token-capped ``(old_text, new_text)`` when they render distinctly."""
+    from config import PERSONA_CLARIFICATION_TEXT_MAX_TOKENS
+
+    old_text = truncate_to_tokens(
+        " ".join(str(item.get('old_text') or '').split()),
+        PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
+    )
+    new_text = truncate_to_tokens(
+        " ".join(str(item.get('new_text') or '').split()),
+        PERSONA_CLARIFICATION_TEXT_MAX_TOKENS,
+    )
+    if not old_text or not new_text or old_text == new_text:
+        return None
+    return old_text, new_text
+
+
+def _is_clarification_row_settled(
+    item: dict,
+    persona: dict | None,
+    ts: float,
+    *,
+    max_asks: int,
+    ttl_seconds: float,
+) -> bool:
+    """Return True when a ``needs_confirm`` row no longer needs to be asked."""
+    if not _is_legacy_private_clarification_row(item):
+        return True
+    old_text = str(item.get('old_text') or '').strip()
+    new_text = str(item.get('new_text') or '').strip()
+    if not old_text or not new_text or old_text == new_text:
+        return True
+    if _renderable_clarification_pair(item) is None:
+        return True
+    ask_count = safe_int_field(item, 'clarification_ask_count')
+    if ask_count >= max_asks:
+        return True
+    marked_at = _parse_clarification_ts(
+        item.get('clarification_marked_at') or item.get('queued_at') or item.get('created_at')
+    )
+    if marked_at is not None and ts - marked_at >= ttl_seconds:
+        return True
+    if not isinstance(persona, dict):
+        return False
+    entity = str(item.get('entity') or '').strip()
+    old_live, old_blocked = _live_private_section_state(persona, entity, old_text)
+    if not old_live or old_blocked:
+        return True
+    new_live, new_blocked = _live_private_section_state(
+        persona, entity, new_text, allow_restatement=True,
+    )
+    if new_live or new_blocked:
+        return True
+    return False
+
+
+def _format_correction_pair_line(
+    index: int,
+    item: dict,
+    old_text: str,
+    new_text: str,
+    old_label: str,
+    new_label: str,
+) -> str:
+    """Format a single correction pair line for the arbitration prompt."""
+    return (
+        f"[{index}] {old_label}: {old_text} | "
+        f"{new_label}: {new_text} | old trust="
+        f"{_correction_prompt_trust_band(item, 'old')} | new trust="
+        f"{_correction_prompt_trust_band(item, 'new')}"
+    )
+
+
+def _pack_correction_pair_lines(
+    pairs: list[tuple[int, dict]],
+    *,
+    old_label: str,
+    new_label: str,
+    max_tokens: int,
+) -> tuple[list[tuple[int, dict]], list[str], set[int]]:
+    """Pack full-text correction pairs into ``max_tokens`` without per-side capping.
+
+    Normal pairs are sent completely untruncated so tail differences stay
+    visible; tail pairs beyond ``max_tokens`` remain queued for the next batch.
+    Only when the very first single pair alone exceeds ``max_tokens`` is it
+    truncated to fit, and its global index is recorded in ``truncated_indices``
+    so the apply phase refuses lossy ``keep_old`` / ``merge`` verdicts.
+    """
+    if not pairs:
+        return [], [], set()
+
+    first_idx, first_item = pairs[0]
+    first_old = str(first_item['old_text'])
+    first_new = str(first_item['new_text'])
+    first_line = _format_correction_pair_line(
+        first_idx, first_item, first_old, first_new, old_label, new_label,
+    )
+    if count_tokens(first_line) > max_tokens:
+        wrapper_overhead = count_tokens(
+            _format_correction_pair_line(
+                first_idx, first_item, "", "", old_label, new_label,
+            )
+        )
+        available = max(2, max_tokens - wrapper_overhead)
+        old_tokens = count_tokens(first_old)
+        new_tokens = count_tokens(first_new)
+        half = available // 2
+        if old_tokens <= half:
+            old_budget = old_tokens
+            new_budget = max(1, available - old_budget)
+        elif new_tokens <= available - half:
+            new_budget = new_tokens
+            old_budget = max(1, available - new_budget)
+        else:
+            old_budget = max(1, half)
+            new_budget = max(1, available - old_budget)
+        capped_old = truncate_to_tokens(first_old, old_budget)
+        capped_new = truncate_to_tokens(first_new, new_budget)
+        fallback_line = _format_correction_pair_line(
+            first_idx, first_item, capped_old, capped_new, old_label, new_label,
+        )
+        while count_tokens(fallback_line) > max_tokens and (
+            old_budget > 1 or new_budget > 1
+        ):
+            over = count_tokens(fallback_line) - max_tokens
+            step = max(1, (over + 1) // 2)
+            if old_budget >= new_budget and old_budget > 1:
+                old_budget = max(1, old_budget - step)
+            elif new_budget > 1:
+                new_budget = max(1, new_budget - step)
+            else:
+                break
+            capped_old = truncate_to_tokens(first_old, old_budget)
+            capped_new = truncate_to_tokens(first_new, new_budget)
+            fallback_line = _format_correction_pair_line(
+                first_idx, first_item, capped_old, capped_new, old_label, new_label,
+            )
+        return [pairs[0]], [fallback_line], {first_idx}
+
+    pair_lines = [first_line]
+    for i, item in pairs[1:]:
+        pair_lines.append(
+            _format_correction_pair_line(
+                i,
+                item,
+                str(item['old_text']),
+                str(item['new_text']),
+                old_label,
+                new_label,
+            )
+        )
+    kept_lines, dropped_count = take_lines_within_token_budget(
+        pair_lines, max_tokens,
+    )
+    if dropped_count:
+        pairs = pairs[:len(kept_lines)]
+    return pairs, kept_lines, set()
+
+
+def _has_applied_cid(entry_obj: object, target_cid: str) -> bool:
+    if not isinstance(entry_obj, dict) or not target_cid:
+        return False
+    if entry_obj.get("applied_correction_id") == target_cid:
+        return True
+    applied_list = entry_obj.get("applied_correction_ids")
+    return isinstance(applied_list, list) and target_cid in applied_list
+
+
+def _applied_cids(entry_obj: object) -> list[str]:
+    if not isinstance(entry_obj, dict):
+        return []
+    ids: list[str] = []
+    for raw in entry_obj.get("applied_correction_ids") or []:
+        if isinstance(raw, str) and raw and raw not in ids:
+            ids.append(raw)
+    single = entry_obj.get("applied_correction_id")
+    if isinstance(single, str) and single and single not in ids:
+        ids.append(single)
+    return ids
+
+
+_MAX_APPLIED_CORRECTION_IDS = 32
+
+
+def _record_applied_cid(
+    entry_obj: dict,
+    target_cid: str,
+    *,
+    inherited_cids: list[str] | tuple[str, ...] = (),
+    protected_cids: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Record target and inherited correction IDs without evicting protected tokens."""
+    existing_ids = _applied_cids(entry_obj)
+    inherited = [
+        str(x) for x in inherited_cids
+        if isinstance(x, str) and x
+    ]
+    if not target_cid and not inherited:
+        return
+
+    # Place inherited history from superseded entries ahead of the survivor's
+    # own IDs, keeping each deduplicated ID at its newest position.
+    combined: list[str] = []
+    tail = [target_cid] if target_cid else []
+    for cid in (*inherited, *existing_ids, *tail):
+        if not cid:
+            continue
+        if cid in combined:
+            combined.remove(cid)
+        combined.append(cid)
+
+    protected = set(protected_cids)
+    if target_cid:
+        protected.add(target_cid)
+    if protected:
+        history_ids = [c for c in combined if c not in protected]
+        protected_order = [c for c in combined if c in protected]
+        history_budget = max(0, _MAX_APPLIED_CORRECTION_IDS - len(protected_order))
+        combined = (
+            history_ids[-history_budget:] if history_budget else []
+        ) + protected_order
+    elif len(combined) > _MAX_APPLIED_CORRECTION_IDS:
+        combined = combined[-_MAX_APPLIED_CORRECTION_IDS:]
+
+    entry_obj["applied_correction_ids"] = combined
+    if target_cid:
+        entry_obj["applied_correction_id"] = target_cid
+    elif not entry_obj.get("applied_correction_id") and combined:
+        entry_obj["applied_correction_id"] = combined[-1]
 
 _LEGACY_CORRECTION_IDENTITY_FIELDS = (
     'created_at', 'entity', 'old_text', 'new_text',
@@ -79,8 +626,25 @@ def _correction_queue_identity(item: dict) -> tuple[str, ...] | None:
     ))
 
 
+def _correction_replay_token(
+    item: dict,
+    ambiguous_identities: set[tuple[str, ...]],
+) -> str:
+    """Return a stable replay marker for a correction row, including unambiguous legacy rows."""
+    cid = str(item.get('correction_id') or '').strip()
+    if cid:
+        return cid
+    identity = _correction_queue_identity(item)
+    if identity is None or identity in ambiguous_identities:
+        return ''
+    digest = hashlib.sha256(
+        '\x1f'.join(identity).encode('utf-8')
+    ).hexdigest()[:24]
+    return f'legacy_cid_{digest}'
+
+
 def _correction_prompt_trust_band(item: dict, side: str) -> str:
-    """Return exactly the provenance band exposed to the correction model."""
+    """Return exactly the provenance band exposed to the summary (memory) model."""
     from memory.speaker_trust import trust_band
 
     if item.get(f'{side}_speaker_provenance_mixed') is True:
@@ -190,6 +754,224 @@ def _detect_correction_prompt_language(
     )
 
 
+_REFLECTION_SOURCE_ALIASES = frozenset({'reflection', 'reflection_time_driven'})
+
+
+def _canonical_source_name(source: str | None) -> str:
+    src = str(source or '').strip() or 'unknown'
+    if src in _REFLECTION_SOURCE_ALIASES:
+        return 'reflection'
+    return src
+
+
+def _source_key_lookup_candidates(source_key: str) -> tuple[str, ...]:
+    """Return canonical source key plus legacy reflection source-label aliases for the same ID."""
+    if ':' not in source_key:
+        return (source_key,)
+    src, sid = source_key.split(':', 1)
+    if src in _REFLECTION_SOURCE_ALIASES and sid:
+        return tuple(
+            dict.fromkeys(
+                [f"reflection:{sid}", source_key, *(f"{alias}:{sid}" for alias in sorted(_REFLECTION_SOURCE_ALIASES))]
+            )
+        )
+    return (source_key,)
+
+
+def _confirmed_at_is_newer(candidate: str, baseline: str) -> bool:
+    """Return True only when ``candidate`` represents a strictly newer confirmation time."""
+    cand = str(candidate or '').strip()
+    base = str(baseline or '').strip()
+    if not cand or cand == base:
+        return False
+    if not base:
+        return True
+    cand_ts = _parse_clarification_ts(cand)
+    base_ts = _parse_clarification_ts(base)
+    if cand_ts is not None and base_ts is not None:
+        return cand_ts > base_ts
+    return cand > base
+
+
+def _merge_watermark_dict(base: dict | None, incoming: dict | None) -> dict:
+    prev = base if isinstance(base, dict) else {}
+    inc = incoming if isinstance(incoming, dict) else {}
+    prev_c = str(prev.get('confirmed_at') or '').strip()
+    inc_c = str(inc.get('confirmed_at') or '').strip()
+    return {
+        'ufr': max(safe_int_field(prev, 'ufr'), safe_int_field(inc, 'ufr')),
+        'uc': max(safe_int_field(prev, 'uc'), safe_int_field(inc, 'uc')),
+        'ufc': max(safe_int_field(prev, 'ufc'), safe_int_field(inc, 'ufc')),
+        'confirmed_at': inc_c if _confirmed_at_is_newer(inc_c, prev_c) else prev_c,
+    }
+
+
+def _positive_evidence_state(
+    source: str | None,
+    source_id: str | None,
+    initial_evidence: dict | None,
+) -> tuple[str, dict] | None:
+    """Extract monotonically positive, user-backed confirmation state for a source.
+
+    Tracks only persisted fields that advance on genuine user confirmation or
+    user-authored supporting facts (``user_fact_reinforce_count``,
+    ``user_confirm_count``, ``fact_source_counts['user']``, and
+    ``confirmed_at``). Deliberately excludes ``reinforcement`` /
+    ``rein_last_signal_at`` (mutated by ``ignored`` feedback) and raw
+    ``source_fact_ids`` / ``counted_fact_ids`` (which also record
+    ``ai_disclosure`` restatements authored by the character itself).
+    Reflection source aliases (``reflection`` / ``reflection_time_driven``)
+    normalize to ``reflection`` so alternating labels share one watermark.
+    """
+    sid = str(source_id or '').strip()
+    if not sid:
+        return None
+    src = _canonical_source_name(source)
+    source_key = f"{src}:{sid}"
+    if not isinstance(initial_evidence, dict):
+        return source_key, {
+            'ufr': 0,
+            'uc': 0,
+            'ufc': 0,
+            'confirmed_at': '',
+        }
+    ufr = safe_int_field(initial_evidence, 'user_fact_reinforce_count')
+    uc = safe_int_field(initial_evidence, 'user_confirm_count')
+    raw_counts = initial_evidence.get('fact_source_counts')
+    ufc = safe_int_field(raw_counts, 'user') if isinstance(raw_counts, dict) else 0
+    confirmed_at = str(initial_evidence.get('confirmed_at') or '').strip()
+    return source_key, {
+        'ufr': ufr,
+        'uc': uc,
+        'ufc': ufc,
+        'confirmed_at': confirmed_at,
+    }
+
+
+def _correction_evidence_token(
+    source: str | None,
+    source_id: str | None,
+    initial_evidence: dict | None,
+) -> str | None:
+    """Build a stable version token from persisted user-backed confirmation fields.
+
+    Distinguishes an idempotent retry, non-confirming signal (such as
+    ``ignored`` feedback), or AI-only ``ai_disclosure`` restatement from
+    genuine fresh user confirmation/reinforcement. Returns None when the
+    caller did not supply an identifiable upstream ``source_id``.
+    """
+    extracted = _positive_evidence_state(source, source_id, initial_evidence)
+    if extracted is None:
+        return None
+    source_key, state = extracted
+    if not isinstance(initial_evidence, dict):
+        return source_key
+    return (
+        f"{source_key}|ufr={state['ufr']}|uc={state['uc']}"
+        f"|ufc={state['ufc']}|c={state['confirmed_at']}"
+    )
+
+
+def _row_seen_evidence_tokens(row: dict) -> list[str]:
+    raw_seen = row.get('seen_evidence_tokens')
+    seen_tokens = [
+        str(tok) for tok in raw_seen
+        if isinstance(tok, str) and tok
+    ] if isinstance(raw_seen, list) else []
+    prev_tok = row.get('new_evidence_token')
+    if isinstance(prev_tok, str) and prev_tok and prev_tok not in seen_tokens:
+        seen_tokens.append(prev_tok)
+    return seen_tokens
+
+
+def _source_has_new_positive_evidence(
+    existing: dict,
+    source: str | None,
+    source_id: str | None,
+    initial_evidence: dict | None,
+) -> bool:
+    """Return True only when the incoming source adds unseen user-backed confirmation."""
+    extracted = _positive_evidence_state(source, source_id, initial_evidence)
+    incoming_token = _correction_evidence_token(source, source_id, initial_evidence)
+    if extracted is None or incoming_token is None:
+        return True
+    source_key, state = extracted
+    if _canonical_source_name(source) == 'external_import' and not isinstance(initial_evidence, dict):
+        # Batch/fingerprint changes on an external import file without explicit
+        # positive user confirmation evidence must never reopen a waiting or
+        # settled clarification into forced keep_new.
+        return False
+    seen_tokens = _row_seen_evidence_tokens(existing)
+    if incoming_token in seen_tokens:
+        return False
+    watermarks = existing.get('seen_source_watermarks')
+    if isinstance(watermarks, dict):
+        merged_prev: dict | None = None
+        for cand_key in _source_key_lookup_candidates(source_key):
+            wm = watermarks.get(cand_key)
+            if isinstance(wm, dict):
+                merged_prev = _merge_watermark_dict(merged_prev, wm)
+        if merged_prev is not None:
+            prev_ufr = safe_int_field(merged_prev, 'ufr')
+            prev_uc = safe_int_field(merged_prev, 'uc')
+            prev_ufc = safe_int_field(merged_prev, 'ufc')
+            prev_confirmed = str(merged_prev.get('confirmed_at') or '').strip()
+            return bool(
+                state['ufr'] > prev_ufr
+                or state['uc'] > prev_uc
+                or state['ufc'] > prev_ufc
+                or _confirmed_at_is_newer(state['confirmed_at'], prev_confirmed)
+            )
+    if isinstance(initial_evidence, dict):
+        return bool(
+            state['ufr'] > 0
+            or state['uc'] > 0
+            or state['ufc'] > 0
+            or state['confirmed_at']
+        )
+    return True
+
+
+def _record_seen_positive_evidence(
+    target: dict,
+    source: str | None,
+    source_id: str | None,
+    initial_evidence: dict | None,
+) -> bool:
+    """Merge a source's user-backed confirmation token and monotonic watermark onto ``target``."""
+    extracted = _positive_evidence_state(source, source_id, initial_evidence)
+    incoming_token = _correction_evidence_token(source, source_id, initial_evidence)
+    if extracted is None or incoming_token is None:
+        return False
+    source_key, state = extracted
+    changed = False
+    seen_tokens = _row_seen_evidence_tokens(target)
+    if incoming_token not in seen_tokens:
+        seen_tokens.append(incoming_token)
+        target['seen_evidence_tokens'] = seen_tokens
+        target['new_evidence_token'] = incoming_token
+        changed = True
+    elif target.get('seen_evidence_tokens') != seen_tokens:
+        target['seen_evidence_tokens'] = seen_tokens
+        changed = True
+
+    watermarks = target.get('seen_source_watermarks')
+    if not isinstance(watermarks, dict):
+        watermarks = {}
+    prev: dict = {}
+    for cand_key in _source_key_lookup_candidates(source_key):
+        wm = watermarks.get(cand_key)
+        if isinstance(wm, dict):
+            prev = _merge_watermark_dict(prev, wm)
+    merged = _merge_watermark_dict(prev, state)
+    existing_canon = watermarks.get(source_key) if isinstance(watermarks.get(source_key), dict) else None
+    if existing_canon != merged or 'seen_source_watermarks' not in target:
+        watermarks[source_key] = merged
+        target['seen_source_watermarks'] = watermarks
+        changed = True
+    return changed
+
+
 class CorrectionsMixin:
     @staticmethod
     def _build_correction_list(
@@ -197,9 +979,15 @@ class CorrectionsMixin:
         subject_fields: dict | None = None,
         old_speaker_provenance: dict | None = None,
         new_speaker_provenance: dict | None = None,
+        new_source: str | None = None,
+        new_source_id: str | None = None,
+        new_initial_evidence: dict | None = None,
     ) -> list[dict] | None:
         """Returns the modified list or None if duplicate (no change needed)."""
         new_event_fields = _queued_new_event_fields(new_speaker_provenance)
+        incoming_token = _correction_evidence_token(
+            new_source, new_source_id, new_initial_evidence,
+        )
         for existing in corrections:
             if (existing.get('old_text') == old_text
                     and existing.get('new_text') == new_text
@@ -285,6 +1073,53 @@ class CorrectionsMixin:
                         if conservative != current_trust:
                             existing[f'{prefix}_speaker_trust'] = conservative
                             changed = True
+                was_pending_settle_sync = is_pending_settle_sync(existing)
+                if is_clarification_pending(existing) or was_pending_settle_sync:
+                    # An idempotent background retry or non-confirming signal
+                    # (such as ``ignored`` feedback lowering reinforcement) must
+                    # NOT reopen a pending clarification or settle-sync row into forced keep_new.
+                    if not _source_has_new_positive_evidence(
+                        existing, new_source, new_source_id, new_initial_evidence,
+                    ):
+                        return corrections if changed else None
+                    # Genuine fresh positive confirmation arrived for this queued
+                    # pair: advance its watermark, reopen for arbitration so the
+                    # user's answer can apply, and flag it so arbitration does
+                    # not bounce it straight back into needs_confirm.
+                    _record_seen_positive_evidence(
+                        existing, new_source, new_source_id, new_initial_evidence,
+                    )
+                    if was_pending_settle_sync:
+                        # The prior correction_id was already stamped onto the
+                        # kept persona entry before sidecar sync failed; mint a
+                        # fresh replay identity so the new confirmation is not
+                        # skipped as already_applied during arbitration.
+                        existing['correction_id'] = uuid.uuid4().hex
+                    for clr_key in (
+                        'status',
+                        'clarification_marked_at',
+                        'clarification_ask_count',
+                        'clarification_last_surfaced_at',
+                        'clarification_last_counted_at',
+                    ):
+                        existing.pop(clr_key, None)
+                    existing['resolve_attempts'] = 0
+                    existing['clarification_reopened'] = True
+                    existing['reopened_at'] = datetime.now().isoformat()
+                    changed = True
+                elif incoming_token is not None:
+                    has_fresh_positive = _source_has_new_positive_evidence(
+                        existing, new_source, new_source_id, new_initial_evidence,
+                    )
+                    if _record_seen_positive_evidence(
+                        existing, new_source, new_source_id, new_initial_evidence,
+                    ):
+                        changed = True
+                    if has_fresh_positive:
+                        existing['clarification_evidence_rev'] = (
+                            safe_int_field(existing, 'clarification_evidence_rev') + 1
+                        )
+                        changed = True
                 return corrections if changed else None
         item = {
             'old_text': old_text,
@@ -293,6 +1128,10 @@ class CorrectionsMixin:
             'created_at': datetime.now().isoformat(),
             'correction_id': uuid.uuid4().hex,
         }
+        if incoming_token is not None:
+            _record_seen_positive_evidence(
+                item, new_source, new_source_id, new_initial_evidence,
+            )
         if subject_fields:
             # scoped correction includes the full subject stamp: the section key does not include scope,
             # and both domain-specific resolution and apply-boundary checks need it.
@@ -334,20 +1173,93 @@ class CorrectionsMixin:
         subject_fields: dict | None = None,
         old_speaker_provenance: dict | None = None,
         new_speaker_provenance: dict | None = None,
+        new_source: str | None = None,
+        new_source_id: str | None = None,
+        new_initial_evidence: dict | None = None,
     ) -> None:
+        scope_key = (subject_fields or {}).get('scope')
+        new_event_fields = _queued_new_event_fields(new_speaker_provenance)
+        settled_state = self._check_settled_clarification_source(
+            name,
+            entity=entity,
+            scope=scope_key,
+            old_text=old_text,
+            new_text=new_text,
+            source=new_source,
+            source_id=new_source_id,
+            initial_evidence=new_initial_evidence,
+            event_fields=new_event_fields,
+        )
+        if settled_state == 'skip':
+            return
         corrections = self.load_pending_corrections(name)
+        max_valid_prior = time.time() + 60.0
+        latest_prior_asked, latest_prior_pass = _collect_prior_clarification_cooldowns(
+            corrections, max_valid=max_valid_prior,
+        )
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
             old_speaker_provenance, new_speaker_provenance,
+            new_source=new_source,
+            new_source_id=new_source_id,
+            new_initial_evidence=new_initial_evidence,
         )
         if updated is None:
             return
+        if settled_state == 'reopened':
+            for row in updated:
+                if (
+                    row.get('old_text') == old_text
+                    and row.get('new_text') == new_text
+                    and row.get('entity') == entity
+                    and row.get('scope') == scope_key
+                    and all(
+                        row.get(key) == new_event_fields.get(key)
+                        for key in (
+                            'new_event_when_raw',
+                            'new_event_start_at',
+                            'new_event_end_at',
+                        )
+                    )
+                    and not is_clarification_pending(row)
+                    and not is_pending_settle_sync(row)
+                ):
+                    row['clarification_reopened'] = True
+                    row['reopened_at'] = datetime.now().isoformat()
+        fallback_asked: float | None = None
+        if latest_prior_asked is not None and not self._write_clarification_cooldown_at_sync(
+            name, latest_prior_asked, field='last_surfaced_at',
+        ):
+            fallback_asked = latest_prior_asked
+        fallback_pass: float | None = None
+        if latest_prior_pass is not None and not self._write_clarification_cooldown_at_sync(
+            name, latest_prior_pass, field='last_pass_at',
+        ):
+            fallback_pass = latest_prior_pass
+        _apply_reopen_cooldown_fallback(
+            updated,
+            latest_asked=fallback_asked,
+            latest_pass=fallback_pass,
+            max_valid=max_valid_prior,
+        )
         assert_cloudsave_writable(
             self._config_manager,
             operation="save",
             target=f"memory/{name}/persona_corrections.json",
         )
         atomic_write_json(self._corrections_path(name), updated, indent=2, ensure_ascii=False)
+        if settled_state == 'reopened':
+            self._advance_settled_clarification_source_sync(
+                name,
+                entity=entity,
+                scope=scope_key,
+                old_text=old_text,
+                new_text=new_text,
+                source=new_source,
+                source_id=new_source_id,
+                initial_evidence=new_initial_evidence,
+                event_fields=new_event_fields,
+            )
         logger.info(f"[Persona] {name}: 发现潜在矛盾，加入审视队列")
 
     async def _aqueue_correction(
@@ -355,6 +1267,9 @@ class CorrectionsMixin:
         subject_fields: dict | None = None,
         old_speaker_provenance: dict | None = None,
         new_speaker_provenance: dict | None = None,
+        new_source: str | None = None,
+        new_source_id: str | None = None,
+        new_initial_evidence: dict | None = None,
     ) -> None:
         """Public async entry — acquires the per-character lock.
         Callers already holding the lock must use _aqueue_correction_locked."""
@@ -362,6 +1277,9 @@ class CorrectionsMixin:
             await self._aqueue_correction_locked(
                 name, old_text, new_text, entity, subject_fields,
                 old_speaker_provenance, new_speaker_provenance,
+                new_source=new_source,
+                new_source_id=new_source_id,
+                new_initial_evidence=new_initial_evidence,
             )
 
     async def _aqueue_correction_locked(
@@ -369,22 +1287,97 @@ class CorrectionsMixin:
         subject_fields: dict | None = None,
         old_speaker_provenance: dict | None = None,
         new_speaker_provenance: dict | None = None,
+        new_source: str | None = None,
+        new_source_id: str | None = None,
+        new_initial_evidence: dict | None = None,
     ) -> None:
         """Inner body. Caller must hold self._get_alock(name).
         Used by aadd_fact which already has the lock."""
+        scope_key = (subject_fields or {}).get('scope')
+        new_event_fields = _queued_new_event_fields(new_speaker_provenance)
+        settled_state = await asyncio.to_thread(
+            self._check_settled_clarification_source,
+            name,
+            entity=entity,
+            scope=scope_key,
+            old_text=old_text,
+            new_text=new_text,
+            source=new_source,
+            source_id=new_source_id,
+            initial_evidence=new_initial_evidence,
+            event_fields=new_event_fields,
+        )
+        if settled_state == 'skip':
+            return
         corrections = await self.aload_pending_corrections(name)
+        max_valid_prior = time.time() + 60.0
+        latest_prior_asked, latest_prior_pass = _collect_prior_clarification_cooldowns(
+            corrections, max_valid=max_valid_prior,
+        )
         updated = self._build_correction_list(
             corrections, old_text, new_text, entity, subject_fields,
             old_speaker_provenance, new_speaker_provenance,
+            new_source=new_source,
+            new_source_id=new_source_id,
+            new_initial_evidence=new_initial_evidence,
         )
         if updated is None:
             return
+        if settled_state == 'reopened':
+            for row in updated:
+                if (
+                    row.get('old_text') == old_text
+                    and row.get('new_text') == new_text
+                    and row.get('entity') == entity
+                    and row.get('scope') == scope_key
+                    and all(
+                        row.get(key) == new_event_fields.get(key)
+                        for key in (
+                            'new_event_when_raw',
+                            'new_event_start_at',
+                            'new_event_end_at',
+                        )
+                    )
+                    and not is_clarification_pending(row)
+                    and not is_pending_settle_sync(row)
+                ):
+                    row['clarification_reopened'] = True
+                    row['reopened_at'] = datetime.now().isoformat()
+        fallback_asked: float | None = None
+        if latest_prior_asked is not None and not await self._awrite_clarification_cooldown_at(
+            name, latest_prior_asked, field='last_surfaced_at',
+        ):
+            fallback_asked = latest_prior_asked
+        fallback_pass: float | None = None
+        if latest_prior_pass is not None and not await self._awrite_clarification_cooldown_at(
+            name, latest_prior_pass, field='last_pass_at',
+        ):
+            fallback_pass = latest_prior_pass
+        _apply_reopen_cooldown_fallback(
+            updated,
+            latest_asked=fallback_asked,
+            latest_pass=fallback_pass,
+            max_valid=max_valid_prior,
+        )
         assert_cloudsave_writable(
             self._config_manager,
             operation="save",
             target=f"memory/{name}/persona_corrections.json",
         )
         await atomic_write_json_async(self._corrections_path(name), updated, indent=2, ensure_ascii=False)
+        if settled_state == 'reopened':
+            await asyncio.to_thread(
+                self._advance_settled_clarification_source_sync,
+                name,
+                entity=entity,
+                scope=scope_key,
+                old_text=old_text,
+                new_text=new_text,
+                source=new_source,
+                source_id=new_source_id,
+                initial_evidence=new_initial_evidence,
+                event_fields=new_event_fields,
+            )
         logger.info(f"[Persona] {name}: 发现潜在矛盾，加入审视队列")
 
     def load_pending_corrections(self, name: str) -> list[dict]:
@@ -419,9 +1412,9 @@ class CorrectionsMixin:
         *,
         prompt_locale_resolver=None,
     ) -> int:
-        """Batch-review the contradiction queue with the correction model (single LLM call).
+        """Batch-review the contradiction queue with the summary model (single LLM call).
 
-        Merges all pending corrections into one prompt for the correction model;
+        Merges all pending corrections into one prompt for the summary model;
         returns the number of contradictions processed.
 
         C4 refactor + thinking: the LLM call runs outside the data lock. The
@@ -452,6 +1445,12 @@ class CorrectionsMixin:
                 corrections = await self.aload_pending_corrections(name)
             if not corrections:
                 return 0
+            if any(is_pending_settle_sync(c) for c in corrections):
+                await self.aprune_settled_clarifications(name)
+                async with self._get_alock(name):
+                    corrections = await self.aload_pending_corrections(name)
+                if not corrections:
+                    return 0
 
             # Merge all contradictions into one prompt. PERSONA_CORRECTION_BATCH_LIMIT
             # limits the batch: the corrections queue may build up, so process only the first N entries per call
@@ -476,6 +1475,8 @@ class CorrectionsMixin:
             pairs = []
             batch_domain = None
             for i, item in enumerate(corrections):
+                if is_clarification_pending(item) or is_pending_settle_sync(item):
+                    continue
                 if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
                     continue
                 old_text = item.get('old_text', '')
@@ -543,8 +1544,10 @@ class CorrectionsMixin:
             # that was not in this batch's prompt (e.g. hallucinating an index from a future batch); without this guard, it would wrongly modify
             # corrections that were not reviewed and consume queue data
             # incorrectly.
-            allowed_indices = {i for i, _ in pairs}
-
+            from config import (
+                MEMORY_LLM_HARD_TIMEOUT_SECONDS,
+                PERSONA_MERGE_POOL_MAX_TOKENS,
+            )
             from config.prompts.prompts_memory import (
                 get_persona_correction_pair_labels,
             )
@@ -556,13 +1559,17 @@ class CorrectionsMixin:
             old_label, new_label = get_persona_correction_pair_labels(
                 prompt_language
             )
-            batch_text = "\n".join(
-                f"[{i}] {old_label}: {item['old_text']} | "
-                f"{new_label}: {item['new_text']} | old trust="
-                f"{_correction_prompt_trust_band(item, 'old')} | new trust="
-                f"{_correction_prompt_trust_band(item, 'new')}"
-                for i, item in pairs
+            pairs, kept_lines, truncated_indices = await asyncio.to_thread(
+                _pack_correction_pair_lines,
+                pairs,
+                old_label=old_label,
+                new_label=new_label,
+                max_tokens=PERSONA_MERGE_POOL_MAX_TOKENS,
             )
+            allowed_indices = {i for i, _ in pairs}
+            from utils.prompt_fence import fence_safe
+
+            batch_text = fence_safe("\n".join(kept_lines))
             prompt = get_persona_correction_prompt(prompt_language).format(
                 pairs=batch_text,
                 count=len(pairs),
@@ -573,7 +1580,7 @@ class CorrectionsMixin:
                 from utils.token_tracker import set_call_type
                 from memory.thinking_llm import ainvoke_thinking
                 set_call_type("memory_correction")
-                api_config = await self._config_manager.aget_model_api_config('correction')
+                api_config = await self._config_manager.aget_model_api_config('memory')
                 # timeout: see MEMORY_LLM_HARD_TIMEOUT_SECONDS (upstream forwarding
                 # hard cap is 120s, so this must be ≤110). Batch decisions (keep_old /
                 # keep_new / keep_both / merge + rewrite merged_text) deserve full
@@ -582,8 +1589,7 @@ class CorrectionsMixin:
                 # aapply_signal。
                 # There is no business retry here; one attempt is terminal. Explicitly enable thinking; budget and fallback are in
                 # memory.thinking_llm。
-                from config import MEMORY_LLM_HARD_TIMEOUT_SECONDS
-                resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # correction prompt built from PERSONA_MERGE_POOL_MAX_TOKENS-capped entity pool.
+                resp, _ = await ainvoke_thinking(
                     api_config, prompt,
                     timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS,
                     call_label=f"{name} memory_correction",
@@ -595,7 +1601,7 @@ class CorrectionsMixin:
                 if not isinstance(results, list):
                     results = [results]
             except Exception as e:
-                logger.warning(f"[Persona] {name}: correction model 调用失败: {e}")
+                logger.warning(f"[Persona] {name}: summary model 调用失败: {e}")
                 # Liveness fallback: bump resolve_attempts for this batch's corrections;
                 # move entries that reach MEMORY_LIVENESS_MAX_ATTEMPTS to the dead-letter queue.
                 # Otherwise the same queue-head entry with (old_text, new_text) is sent into the same prompt on every resolve
@@ -613,6 +1619,7 @@ class CorrectionsMixin:
                 name, corrections, allowed_indices, results,
                 refresh_pending=True,
                 stale_prompt_indices=stale_prompt_indices,
+                truncated_indices=truncated_indices,
             )
             # Symmetric with fact_dedup: the LLM returned a list, but ``_apply_correction_results_locked``
             # consumed no corrections (all invalid indexes / all unknown actions),
@@ -630,7 +1637,7 @@ class CorrectionsMixin:
                     )
                     return 0
                 logger.warning(
-                    f"[Persona] {name}: correction model 输出 {len(results)} "
+                    f"[Persona] {name}: summary model 输出 {len(results)} "
                     f"条 action 全部无效（invalid index / unknown action），"
                     f"batch 0 条 correction 消费，按 attempt 失败计"
                 )
@@ -648,6 +1655,7 @@ class CorrectionsMixin:
         *,
         refresh_pending: bool = False,
         stale_prompt_indices: set[int] | None = None,
+        truncated_indices: set[int] | None = None,
     ) -> int:
         """The post-LLM apply phase of resolve_corrections. Runs inside the data lock."""
         async with self._get_alock(name):
@@ -660,6 +1668,7 @@ class CorrectionsMixin:
                 name, persona, corrections, allowed_indices, results,
                 fresh_corrections=fresh_corrections,
                 stale_prompt_indices=stale_prompt_indices,
+                truncated_indices=truncated_indices,
             )
 
     async def _apply_correction_results_locked(
@@ -672,10 +1681,41 @@ class CorrectionsMixin:
         *,
         fresh_corrections: list[dict] | None = None,
         stale_prompt_indices: set[int] | None = None,
+        truncated_indices: set[int] | None = None,
     ) -> int:
         """Apply implementation for when the data lock is already held."""
         resolved = 0
         resolved_indices: set[int] = set()
+        clarification_indices: set[int] = set()
+        concurrently_reopened_indices: set[int] = set()
+        prompt_evidence_rev_by_idx: dict[int, int] = {}
+        replaced_old_entries: dict[
+            tuple[str, tuple[str, str, str] | None, str], dict
+        ] = {}
+
+        def _redirect_replaced_entries(old_ids: set[int], new_entry: object) -> None:
+            if not isinstance(new_entry, dict) or not old_ids:
+                return
+            for key, tracked in list(replaced_old_entries.items()):
+                if id(tracked) in old_ids:
+                    replaced_old_entries[key] = new_entry
+
+        batch_recorded_cids: set[str] = set()
+
+        def _stamp_applied_cid(
+            entry_obj: dict,
+            cid: str,
+            *,
+            inherited: list[str] | tuple[str, ...] = (),
+        ) -> None:
+            if cid:
+                batch_recorded_cids.add(cid)
+            _record_applied_cid(
+                entry_obj,
+                cid,
+                inherited_cids=inherited,
+                protected_cids=batch_recorded_cids,
+            )
         fresh_by_identity = None
         ambiguous_fresh_identities: set[tuple[str, ...]] = set()
         if fresh_corrections is not None:
@@ -688,6 +1728,35 @@ class CorrectionsMixin:
                     ambiguous_fresh_identities.add(identity)
                     continue
                 fresh_by_identity[identity] = fresh_item
+        seen_batch_identities: set[tuple[str, ...]] = set()
+        ambiguous_batch_identities: set[tuple[str, ...]] = set()
+        for batch_item in corrections:
+            batch_identity = _correction_queue_identity(batch_item)
+            if batch_identity is None:
+                continue
+            if batch_identity in seen_batch_identities:
+                ambiguous_batch_identities.add(batch_identity)
+            else:
+                seen_batch_identities.add(batch_identity)
+        ambiguous_replay_identities = (
+            ambiguous_fresh_identities | ambiguous_batch_identities
+        )
+        # Protect every still-pending queue token up front so an out-of-order
+        # retry cannot evict an inherited token from a prior failed save
+        # before its own queued result is revisited later in the same batch.
+        for pending_item in corrections:
+            pending_cid = _correction_replay_token(
+                pending_item, ambiguous_replay_identities,
+            )
+            if pending_cid:
+                batch_recorded_cids.add(pending_cid)
+        if fresh_corrections is not None:
+            for fresh_item in fresh_corrections:
+                fresh_cid = _correction_replay_token(
+                    fresh_item, ambiguous_replay_identities,
+                )
+                if fresh_cid:
+                    batch_recorded_cids.add(fresh_cid)
         for result in results:
             if not isinstance(result, dict):
                 continue
@@ -698,6 +1767,9 @@ class CorrectionsMixin:
                 if idx in resolved_indices:
                     continue
                 item = corrections[idx]
+                prompt_evidence_rev = safe_int_field(item, 'clarification_evidence_rev')
+                prompt_evidence_rev_by_idx[idx] = prompt_evidence_rev
+                concurrent_evidence_advanced = False
                 if fresh_by_identity is not None:
                     prompt_trust = _correction_prompt_trust_signature(item)
                     identity = _correction_queue_identity(item)
@@ -721,6 +1793,13 @@ class CorrectionsMixin:
                             stale_prompt_indices.add(idx)
                         continue
                     item = fresh_item
+                    concurrent_evidence_advanced = (
+                        not bool(item.get('clarification_reopened'))
+                        and safe_int_field(item, 'clarification_evidence_rev')
+                        > prompt_evidence_rev
+                    )
+                if is_clarification_pending(item) or is_pending_settle_sync(item):
+                    continue
             except (ValueError, TypeError):
                 continue
 
@@ -796,6 +1875,7 @@ class CorrectionsMixin:
                 MemoryScopeError,
                 MemorySubject,
                 entry_matches_subject,
+                is_legacy_private_entry,
                 subject_from_entry,
             )
 
@@ -812,18 +1892,26 @@ class CorrectionsMixin:
                         )
                     except MemoryScopeError:
                         continue
+            item_scope_key = (
+                (item_subject.kind, item_subject.subject_id, item_subject.scope)
+                if item_subject is not None else None
+            )
 
             def _entry_in_scope(entry, _subj=item_subject) -> bool:
                 if _subj is None:
-                    return True
+                    if isinstance(entry, dict):
+                        return is_legacy_private_entry(entry)
+                    return isinstance(entry, str)
                 return isinstance(entry, dict) and entry_matches_subject(entry, _subj)
 
             if preference is not None:
+                old_stripped = str(old_text or '').strip()
                 current_old_entries = [
                     entry for entry in section_facts
                     if isinstance(entry, dict)
-                    and entry.get('text', '') == old_text
+                    and str(entry.get('text') or '').strip() == old_stripped
                     and _entry_in_scope(entry)
+                    and not is_permanently_suppressed(entry)
                 ]
                 current_old = (
                     current_old_entries[0]
@@ -859,6 +1947,36 @@ class CorrectionsMixin:
                         f"new_speaker={new_speaker_id} action={action!r}->{forced}"
                     )
                 action = forced
+            is_truncated = bool(truncated_indices and idx in truncated_indices)
+            if (
+                is_truncated
+                and action not in ('keep_both', 'needs_confirm')
+            ):
+                logger.warning(
+                    f"[Persona] {name}: 截断矛盾条目的 {action!r} 决策降级为 'keep_both' "
+                    f"(index={idx}, entity={entity})，保留完整新旧原文且避免阻塞队列"
+                )
+                action = 'keep_both'
+            if action == 'merge':
+                if not isinstance(merged_text, str) or not merged_text.strip():
+                    continue
+                merged_text = merged_text.strip()
+
+            def _ensure_entry_id(entry: dict, _subj=item_subject) -> None:
+                if entry.get('id'):
+                    return
+                # A newly created or migrated correction entry must have an ID (with a scope salt,
+                # matching _build_fact_entry): an empty ID causes ID-indexed refine/
+                # signal/archive operations to skip it, and multiple entries would collide on the empty string.
+                salt = (
+                    f"{_subj.key}|{_subj.scope}|" if _subj is not None else ""
+                )
+                digest = hashlib.sha256(
+                    (salt + str(entry.get('text', ''))).encode()
+                ).hexdigest()[:8]
+                entry['id'] = (
+                    f"corr_{datetime.now().strftime('%Y%m%d%H%M%S')}_{digest}"
+                )
 
             def _stamped_new_entry(text_value, _subj=item_subject) -> dict:
                 new_entry = self._normalize_entry_for_section(
@@ -866,19 +1984,7 @@ class CorrectionsMixin:
                 )
                 if _subj is not None:
                     new_entry.update(_subj.as_entry_fields())
-                if not new_entry.get('id'):
-                    # A newly created correction entry must have an ID (with a scope salt, matching
-                    # _build_fact_entry): an empty ID causes ID-indexed refine/
-                    # signal/archive operations to skip it, and multiple entries would collide on the empty string.
-                    salt = (
-                        f"{_subj.key}|{_subj.scope}|" if _subj is not None else ""
-                    )
-                    digest = hashlib.sha256(
-                        (salt + str(text_value)).encode()
-                    ).hexdigest()[:8]
-                    new_entry['id'] = (
-                        f"corr_{datetime.now().strftime('%Y%m%d%H%M%S')}_{digest}"
-                    )
+                _ensure_entry_id(new_entry, _subj)
                 if item.get('new_speaker_provenance_mixed') is True:
                     new_entry['speaker_provenance_mixed'] = True
                 elif item.get('new_speaker_id'):
@@ -908,6 +2014,96 @@ class CorrectionsMixin:
                         new_entry[entry_key] = deepcopy(item[queued_key])
                 return new_entry
 
+            def _queued_source(prefix: str) -> dict:
+                src: dict = {
+                    'speaker_id': item.get(f'{prefix}_speaker_id'),
+                    'speaker_trust': item.get(f'{prefix}_speaker_trust'),
+                }
+                ent = str(item.get(f'{prefix}_speaker_entity_id') or '').strip()
+                if ent:
+                    src['speaker_entity_id'] = ent
+                if item.get(f'{prefix}_speaker_provenance_mixed') is True:
+                    src['speaker_provenance_mixed'] = True
+                return src
+
+            def _is_blocked_by_retirement(text_value: str) -> bool:
+                target = str(text_value or '').strip()
+                old_stripped = str(old_text or '').strip()
+                return any(
+                    isinstance(e, dict)
+                    and str(e.get('text') or '').strip() == target
+                    and _entry_in_scope(e)
+                    and is_permanently_suppressed(e)
+                    and (
+                        target == old_stripped
+                        or retirement_blocks_restatement(e)
+                    )
+                    for e in section_facts
+                )
+
+            def _find_live_entry(target_text: str):
+                target = str(target_text or '').strip()
+                legacy_match = None
+                for j, e in enumerate(section_facts):
+                    if (
+                        (str(e.get('text') or '') if isinstance(e, dict) else str(e)).strip() == target
+                        and _entry_in_scope(e)
+                        and not is_permanently_suppressed(e)
+                    ):
+                        if isinstance(e, dict):
+                            return (j, e)
+                        if legacy_match is None:
+                            legacy_match = (j, e)
+                return legacy_match
+
+            def _fold_into_live_entry(
+                live_idx: int,
+                live_entry,
+                *,
+                include_old_source: bool = False,
+                inherited_cids: list[str] | None = None,
+            ) -> dict:
+                prev_live_id = id(live_entry)
+                if not isinstance(live_entry, dict):
+                    live_entry = self._normalize_entry_for_section(
+                        persona, entity, live_entry,
+                    )
+                    if item_subject is not None:
+                        live_entry.update(item_subject.as_entry_fields())
+                live_entry.update(
+                    _merged_correction_event_fields(live_entry, item)
+                )
+                sources_to_fold: list[dict] = []
+                if include_old_source:
+                    sources_to_fold.append(_queued_source('old'))
+                sources_to_fold.append(_queued_source('new'))
+                from memory.speaker_trust import provenance_of_entries
+                folded_provenance = provenance_of_entries([
+                    live_entry, *sources_to_fold,
+                ])
+                for key in (
+                    'speaker_id', 'speaker_trust', 'speaker_label',
+                    'speaker_entity_id',
+                ):
+                    live_entry.pop(key, None)
+                live_entry.update(folded_provenance)
+                if any(
+                    src.get('speaker_provenance_mixed') is True
+                    for src in sources_to_fold
+                ):
+                    live_entry['speaker_provenance_mixed'] = True
+                live_entry = self._normalize_entry(live_entry)
+                if isinstance(live_entry, dict):
+                    _ensure_entry_id(live_entry)
+                    _stamp_applied_cid(
+                        live_entry,
+                        item_cid,
+                        inherited=inherited_cids or (),
+                    )
+                section_facts[live_idx] = live_entry
+                _redirect_replaced_entries({prev_live_id}, live_entry)
+                return live_entry
+
             def _history_snapshot(text_value: str, prefix: str, reason: str) -> dict:
                 snapshot = {
                     'text': text_value,
@@ -928,7 +2124,94 @@ class CorrectionsMixin:
                         snapshot['speaker_trust'] = trust
                 return snapshot
 
-            if action == 'merge':
+            item_cid = _correction_replay_token(
+                item, ambiguous_replay_identities,
+            )
+            already_applied = bool(
+                item_cid
+                and any(
+                    _entry_in_scope(e) and _has_applied_cid(e, item_cid)
+                    for e in section_facts
+                )
+            )
+            if not already_applied and action == 'needs_confirm':
+                live_old = _find_live_entry(old_text)
+                old_retired = _is_blocked_by_retirement(old_text)
+                old_stripped = str(old_text or '').strip()
+                old_is_protected = any(
+                    isinstance(e, dict)
+                    and str(e.get('text') or '').strip() == old_stripped
+                    and _entry_in_scope(e)
+                    and not is_permanently_suppressed(e)
+                    and bool(e.get('protected'))
+                    for e in section_facts
+                )
+                is_eligible_domain = (
+                    item_subject is None
+                    and not is_truncated
+                    and _is_legacy_private_clarification_row(item)
+                )
+                if concurrent_evidence_advanced and is_eligible_domain:
+                    # Fresh user-backed confirmation arrived while the initial
+                    # arbitration LLM call was in flight: do not park the
+                    # updated watermark inside needs_confirm; treat as reopened
+                    # so eligible conflicts converge cleanly.
+                    item = dict(item)
+                    item['clarification_reopened'] = True
+                    concurrently_reopened_indices.add(idx)
+                can_clarify = (
+                    is_eligible_domain
+                    and not item.get('clarification_reopened')
+                    and _renderable_clarification_pair(item) is not None
+                    and not old_retired
+                    and not old_is_protected
+                    and live_old is not None
+                    and _find_live_entry(new_text) is None
+                    and not _is_blocked_by_retirement(new_text)
+                )
+                if not can_clarify:
+                    if not is_eligible_domain:
+                        # Scoped / non-master / truncated rows are outside the
+                        # clarification domain: never write new_text over a live
+                        # old claim, but do not drop it when the old claim is gone.
+                        action = 'keep_old' if live_old is not None else 'keep_both'
+                        logger.info(
+                            "[Persona] %s: ineligible-domain needs_confirm degraded to %s (index=%d entity=%s)",
+                            name, action, idx, entity,
+                        )
+                    elif item.get('clarification_reopened') and not old_is_protected:
+                        # Reopened rows already received fresh confirming
+                        # evidence for new_text; converge cleanly instead of
+                        # keeping contradictory claims live side-by-side.
+                        action = 'keep_new'
+                        logger.info(
+                            "[Persona] %s: reopened needs_confirm converged to keep_new (index=%d entity=%s)",
+                            name, idx, entity,
+                        )
+                    elif live_old is None:
+                        # Eligible private row with no live contradicting old
+                        # claim remaining: safe to add new.
+                        action = 'keep_both'
+                        logger.info(
+                            "[Persona] %s: needs_confirm with missing old degraded to keep_both (index=%d entity=%s)",
+                            name, idx, entity,
+                        )
+                    else:
+                        # Disallowed state (unrenderable / protected /
+                        # retired-duplicate old) with a live old claim: match
+                        # the prompt's promise to leave existing memory untouched.
+                        action = 'keep_old'
+                        logger.info(
+                            "[Persona] %s: needs_confirm degraded to keep_old (index=%d entity=%s)",
+                            name, idx, entity,
+                        )
+
+            if already_applied:
+                if item_cid:
+                    batch_recorded_cids.add(item_cid)
+            elif action == 'needs_confirm':
+                clarification_indices.add(idx)
+            elif action == 'merge':
                 # `replace` means "new observation is an update/correction to
                 # the old memory" — semantically an in-place edit, not a
                 # fresh insertion. We update `text` + extend the version
@@ -941,13 +2224,45 @@ class CorrectionsMixin:
                 history_entry = _history_snapshot(
                     old_text, 'old', 'correction',
                 )
+                matched = False
                 for j, existing in enumerate(section_facts):
-                    et = existing.get('text', '') if isinstance(existing, dict) else str(existing)
-                    if et == old_text and _entry_in_scope(existing):
+                    et = (str(existing.get('text') or '') if isinstance(existing, dict) else str(existing)).strip()
+                    if et == str(old_text or '').strip() and _entry_in_scope(existing) and not is_permanently_suppressed(existing):
+                        matched = True
+                        prev_existing_id = id(existing)
+                        if merged_text != old_text and _is_blocked_by_retirement(merged_text):
+                            if not isinstance(existing, dict):
+                                existing = self._normalize_entry_for_section(
+                                    persona, entity, existing,
+                                )
+                                if item_subject is not None:
+                                    existing.update(item_subject.as_entry_fields())
+                                existing = self._normalize_entry(existing)
+                                if isinstance(existing, dict):
+                                    _ensure_entry_id(existing)
+                                section_facts[j] = existing
+                                _redirect_replaced_entries(
+                                    {prev_existing_id}, existing,
+                                )
+                            if isinstance(existing, dict):
+                                _stamp_applied_cid(existing, item_cid)
+                            live_new = _find_live_entry(new_text)
+                            if live_new is not None:
+                                _fold_into_live_entry(
+                                    live_new[0],
+                                    live_new[1],
+                                    include_old_source=False,
+                                )
+                            elif not _is_blocked_by_retirement(new_text):
+                                new_entry = _stamped_new_entry(new_text)
+                                _stamp_applied_cid(new_entry, item_cid)
+                                section_facts.append(new_entry)
+                            break
                         if isinstance(existing, dict):
                             from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                            prior_history = existing.get('version_history', []) or []
                             from memory.speaker_trust import provenance_of_entries
+                            text_changed = merged_text != old_text
+                            prior_history = existing.get('version_history', []) or []
                             new_source = {
                                 'speaker_id': new_speaker_id,
                                 'speaker_trust': item.get('new_speaker_trust'),
@@ -970,13 +2285,17 @@ class CorrectionsMixin:
                             mixed_speakers = not folded_provenance.get(
                                 'speaker_id'
                             )
-                            merged_history = list(prior_history) + [history_entry]
-                            if mixed_speakers and new_speaker_id:
+                            merged_history = list(prior_history)
+                            if text_changed:
+                                merged_history.append(history_entry)
+                            if text_changed and mixed_speakers and new_speaker_id:
                                 merged_history.append(_history_snapshot(
                                     new_text, 'new', 'correction_merge_source',
                                 ))
-                            existing['text'] = merged_text
-                            existing['version_history'] = merged_history[-_VH_MAX:]
+                            if text_changed:
+                                existing['text'] = merged_text
+                            if len(merged_history) > len(prior_history):
+                                existing['version_history'] = merged_history[-_VH_MAX:]
                             existing.update(
                                 _merged_correction_event_fields(existing, item)
                             )
@@ -986,13 +2305,6 @@ class CorrectionsMixin:
                             # the older stronger score. Mixed/unknown sources
                             # yield an empty fold and clear single-speaker
                             # provenance entirely.
-                            # ``speaker_entity_id`` must be in this clear set,
-                            # not just the fold's output: a merge between two
-                            # different people folds to mixed-only, and leaving
-                            # the old entity id beside the mixed marker lets
-                            # `same_provenance_source` read that row back as
-                            # "same person" via entity equality — which it
-                            # checks BEFORE anything else.
                             for key in (
                                 'speaker_id', 'speaker_trust', 'speaker_label',
                                 'speaker_entity_id',
@@ -1003,58 +2315,214 @@ class CorrectionsMixin:
                                 'speaker_provenance_mixed'
                             ) is True:
                                 existing['speaker_provenance_mixed'] = True
-                            # Text changed → invalidate the derived
-                            # caches so the next render recomputes
-                            # against the new text instead of serving
-                            # stale counts/vectors tied to old_text.
-                            self._invalidate_token_count_cache(existing)
-                            self._invalidate_embedding_cache(existing)
+                            if text_changed:
+                                # Text changed → invalidate the derived
+                                # caches so the next render recomputes
+                                # against the new text instead of serving
+                                # stale counts/vectors tied to old_text.
+                                self._invalidate_token_count_cache(existing)
+                                self._invalidate_embedding_cache(existing)
+                            _stamp_applied_cid(existing, item_cid)
                             section_facts[j] = self._normalize_entry(existing)
                         else:
                             # Legacy str entry — no metadata to preserve;
                             # migrate to dict form and seed the chain.
                             new_entry = _stamped_new_entry(merged_text)
-                            new_entry['version_history'] = [history_entry]
+                            if merged_text != old_text:
+                                new_entry['version_history'] = [history_entry]
+                            _stamp_applied_cid(new_entry, item_cid)
                             section_facts[j] = new_entry
+                        updated_entry = section_facts[j]
+                        _redirect_replaced_entries({prev_existing_id}, updated_entry)
+                        if merged_text != old_text and isinstance(updated_entry, dict):
+                            replaced_old_entries[
+                                (entity, item_scope_key, old_text)
+                            ] = updated_entry
                         break
-            elif action == 'keep_new':
-                old_entries = [
-                    e for e in section_facts
-                    if (e.get('text', '') if isinstance(e, dict) else str(e)) == old_text
-                    and _entry_in_scope(e)
-                ]
-                section_facts[:] = [
-                    e for e in section_facts
-                    if (e.get('text', '') if isinstance(e, dict) else str(e)) != old_text
-                    or not _entry_in_scope(e)
-                ]
-                replacement = _stamped_new_entry(new_text)
-                from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                if preference == 'new':
-                    prior_history = (
-                        list(old_entries[0].get('version_history') or [])
-                        if old_entries and isinstance(old_entries[0], dict)
-                        else []
-                    )
-                    replacement['version_history'] = (
-                        prior_history
-                        + list(replacement.get('version_history') or [])
-                        + [
-                            _history_snapshot(
-                                old_text, 'old', 'trust_superseded',
+                if not matched:
+                    live_merged = _find_live_entry(merged_text)
+                    if live_merged is not None:
+                        _fold_into_live_entry(
+                            live_merged[0],
+                            live_merged[1],
+                            include_old_source=True,
+                        )
+                    elif not _is_blocked_by_retirement(merged_text):
+                        from memory.speaker_trust import provenance_of_entries
+                        new_entry = _stamped_new_entry(merged_text)
+                        old_source = _queued_source('old')
+                        new_source = _queued_source('new')
+                        folded_provenance = provenance_of_entries([
+                            old_source, new_source,
+                        ])
+                        for key in (
+                            'speaker_id', 'speaker_trust', 'speaker_label',
+                            'speaker_entity_id',
+                        ):
+                            new_entry.pop(key, None)
+                        new_entry.update(folded_provenance)
+                        if (
+                            old_source.get('speaker_provenance_mixed') is True
+                            or new_source.get('speaker_provenance_mixed') is True
+                        ):
+                            new_entry['speaker_provenance_mixed'] = True
+                        if merged_text != old_text:
+                            new_entry['version_history'] = [history_entry]
+                        _stamp_applied_cid(new_entry, item_cid)
+                        section_facts.append(new_entry)
+                    else:
+                        live_new = _find_live_entry(new_text)
+                        if live_new is not None:
+                            _fold_into_live_entry(
+                                live_new[0],
+                                live_new[1],
+                                include_old_source=False,
                             )
-                            for _ in old_entries[:1]
-                        ]
-                    )[-_VH_MAX:]
-                section_facts.append(replacement)
+                        elif not _is_blocked_by_retirement(new_text):
+                            new_entry = _stamped_new_entry(new_text)
+                            _stamp_applied_cid(new_entry, item_cid)
+                            section_facts.append(new_entry)
+            elif action == 'keep_new':
+                old_stripped = str(old_text or '').strip()
+                new_stripped = str(new_text or '').strip()
+                old_matches = [
+                    (j, e) for j, e in enumerate(section_facts)
+                    if (str(e.get('text') or '') if isinstance(e, dict) else str(e)).strip() == old_stripped
+                    and _entry_in_scope(e)
+                    and not is_permanently_suppressed(e)
+                ]
+                old_entries = [e for _, e in old_matches]
+                inherited_cids: list[str] = []
+                for old_entry in old_entries:
+                    for cid in _applied_cids(old_entry):
+                        if cid not in inherited_cids:
+                            inherited_cids.append(cid)
+                has_other_live_new = (
+                    new_stripped != old_stripped and _find_live_entry(new_text) is not None
+                )
+                if not has_other_live_new and _is_blocked_by_retirement(new_text):
+                    # Replacement wording is blocked by permanent suppression:
+                    # retain old_entries in place instead of deleting them, and
+                    # stamp item_cid / inherited_cids so replay dedup stays intact
+                    # (aligned with the merge branch above).
+                    if old_matches:
+                        first_idx, retained = old_matches[0]
+                        prev_retained_id = id(retained)
+                        if not isinstance(retained, dict):
+                            retained = self._normalize_entry_for_section(
+                                persona, entity, retained,
+                            )
+                            if item_subject is not None:
+                                retained.update(item_subject.as_entry_fields())
+                            retained = self._normalize_entry(retained)
+                            if isinstance(retained, dict):
+                                _ensure_entry_id(retained)
+                            section_facts[first_idx] = retained
+                            _redirect_replaced_entries(
+                                {prev_retained_id}, retained,
+                            )
+                        if isinstance(retained, dict):
+                            _stamp_applied_cid(
+                                retained,
+                                item_cid,
+                                inherited=inherited_cids,
+                            )
+                else:
+                    section_facts[:] = [
+                        e for e in section_facts
+                        if (str(e.get('text') or '') if isinstance(e, dict) else str(e)).strip() != old_stripped
+                        or not _entry_in_scope(e)
+                        or is_permanently_suppressed(e)
+                    ]
+                    live_new_match = _find_live_entry(new_text)
+                    if live_new_match is None:
+                        replacement = _stamped_new_entry(new_text)
+                        from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
+                        if preference == 'new':
+                            prior_history = (
+                                list(old_entries[0].get('version_history') or [])
+                                if old_entries and isinstance(old_entries[0], dict)
+                                else []
+                            )
+                            replacement['version_history'] = (
+                                prior_history
+                                + list(replacement.get('version_history') or [])
+                                + [
+                                    _history_snapshot(
+                                        old_text, 'old', 'trust_superseded',
+                                    )
+                                    for _ in old_entries[:1]
+                                ]
+                            )[-_VH_MAX:]
+                        _stamp_applied_cid(
+                            replacement,
+                            item_cid,
+                            inherited=inherited_cids,
+                        )
+                        section_facts.append(replacement)
+                        target_entry = replacement
+                    else:
+                        existing_idx, existing = live_new_match
+                        if not isinstance(existing, dict):
+                            existing = self._normalize_entry_for_section(
+                                persona, entity, existing,
+                            )
+                            if item_subject is not None:
+                                existing.update(item_subject.as_entry_fields())
+                        if old_entries and preference == 'new':
+                            from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
+                            prior_history = (
+                                list(old_entries[0].get('version_history') or [])
+                                if isinstance(old_entries[0], dict)
+                                else []
+                            )
+                            existing['version_history'] = (
+                                list(existing.get('version_history') or [])
+                                + prior_history
+                                + [
+                                    _history_snapshot(
+                                        old_text, 'old', 'trust_superseded',
+                                    )
+                                ]
+                            )[-_VH_MAX:]
+                        target_entry = _fold_into_live_entry(
+                            existing_idx,
+                            existing,
+                            include_old_source=False,
+                            inherited_cids=inherited_cids,
+                        )
+                    redirected_ids = {id(e) for e in old_entries}
+                    if live_new_match is not None:
+                        redirected_ids.add(id(live_new_match[1]))
+                    _redirect_replaced_entries(redirected_ids, target_entry)
+                    if (
+                        old_entries
+                        and new_text != old_text
+                        and isinstance(target_entry, dict)
+                    ):
+                        replaced_old_entries[
+                            (entity, item_scope_key, old_text)
+                        ] = target_entry
             elif action == 'keep_old':
                 # When trust arbitration selects the old observation, the new observation must not silently disappear: embed it in the winner's
                 # version_history, preserving full text, speaker, and trust so it can be manually restored.
-                if preference == 'old':
-                    from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                    for existing in section_facts:
-                        et = existing.get('text', '') if isinstance(existing, dict) else str(existing)
-                        if et == old_text and _entry_in_scope(existing) and isinstance(existing, dict):
+                matched = False
+                for j, existing in enumerate(section_facts):
+                    et = (str(existing.get('text') or '') if isinstance(existing, dict) else str(existing)).strip()
+                    if et == str(old_text or '').strip() and _entry_in_scope(existing) and not is_permanently_suppressed(existing):
+                        matched = True
+                        if not isinstance(existing, dict):
+                            existing = self._normalize_entry_for_section(
+                                persona, entity, existing,
+                            )
+                            if item_subject is not None:
+                                existing.update(item_subject.as_entry_fields())
+                            existing = self._normalize_entry(existing)
+                            if isinstance(existing, dict):
+                                _ensure_entry_id(existing)
+                            section_facts[j] = existing
+                        if preference == 'old':
+                            from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
                             history = list(existing.get('version_history') or [])
                             correction_identity = hashlib.sha256('|'.join((
                                 str(item.get('created_at') or ''),
@@ -1084,38 +2552,166 @@ class CorrectionsMixin:
                                 existing['version_history'] = (
                                     history + [rejected]
                                 )[-_VH_MAX:]
-                            break
+                        _stamp_applied_cid(existing, item_cid)
+                        break
+                if not matched:
+                    replaced_target = replaced_old_entries.get(
+                        (entity, item_scope_key, old_text)
+                    )
+                    if replaced_target is not None:
+                        _stamp_applied_cid(replaced_target, item_cid)
+                    elif _is_blocked_by_retirement(old_text):
+                        live_new = _find_live_entry(new_text)
+                        if live_new is not None:
+                            _fold_into_live_entry(
+                                live_new[0],
+                                live_new[1],
+                                include_old_source=False,
+                            )
+                        elif not _is_blocked_by_retirement(new_text):
+                            new_entry = _stamped_new_entry(new_text)
+                            _stamp_applied_cid(new_entry, item_cid)
+                            section_facts.append(new_entry)
             else:  # keep_both
-                existing_texts = {
-                    (e.get('text', '') if isinstance(e, dict) else str(e))
-                    for e in section_facts
-                    if _entry_in_scope(e)
-                }
-                if new_text not in existing_texts:
-                    section_facts.append(_stamped_new_entry(new_text))
+                live_new = _find_live_entry(new_text)
+                if live_new is None:
+                    if not _is_blocked_by_retirement(new_text):
+                        new_entry = _stamped_new_entry(new_text)
+                        _stamp_applied_cid(new_entry, item_cid)
+                        section_facts.append(new_entry)
+                elif item_cid:
+                    live_idx, live_entry = live_new
+                    if not isinstance(live_entry, dict):
+                        live_entry = self._normalize_entry_for_section(
+                            persona, entity, live_entry,
+                        )
+                        if item_subject is not None:
+                            live_entry.update(item_subject.as_entry_fields())
+                        live_entry = self._normalize_entry(live_entry)
+                        if isinstance(live_entry, dict):
+                            _ensure_entry_id(live_entry)
+                        section_facts[live_idx] = live_entry
+                    if isinstance(live_entry, dict):
+                        _stamp_applied_cid(live_entry, item_cid)
 
             resolved += 1
             resolved_indices.add(idx)
 
         if resolved:
-            await self.asave_persona(name, persona)
+            consumed_indices = resolved_indices - clarification_indices
+            try:
+                assert_cloudsave_writable(
+                    self._config_manager,
+                    operation="save",
+                    target=f"memory/{name}/persona_corrections.json",
+                )
+                if consumed_indices:
+                    await self.asave_persona(name, persona)
+            except Exception:
+                self._personas.pop(name, None)
+                raise
             # New rows carry a generated id. Legacy rows use their complete
             # immutable payload, so equal timestamps cannot cross-apply.
-            processed_identities = [
+            consumed_identities = [
                 _correction_queue_identity(corrections[idx])
-                for idx in resolved_indices
+                for idx in consumed_indices
             ]
-            # Reread the file and delete only processed entries, preserving additions made while the LLM was running
+            concurrently_reopened_identities = {
+                ident for ident in (
+                    _correction_queue_identity(corrections[idx])
+                    for idx in (consumed_indices & concurrently_reopened_indices)
+                )
+                if ident is not None
+            }
+            clarification_entries = [
+                (
+                    _correction_queue_identity(corrections[idx]),
+                    prompt_evidence_rev_by_idx.get(idx, 0),
+                )
+                for idx in clarification_indices
+            ]
+            # Reread the file and delete only consumed entries, preserving additions made while the LLM was running
             # (prevents concurrent _aqueue_correction additions from being overwritten and lost)
             current = await self.aload_pending_corrections(name)
             remaining = list(current)
-            for identity in processed_identities:
+            max_valid_consumed = time.time() + 60.0
+            consumed_asked: list[float] = []
+            consumed_pass: list[float] = []
+            consumed_reopened: list[dict] = []
+            for identity in consumed_identities:
                 if identity is None:
                     continue
                 for position, correction in enumerate(remaining):
                     if _correction_queue_identity(correction) == identity:
-                        remaining.pop(position)
+                        popped = remaining.pop(position)
+                        if (
+                            popped.get('clarification_reopened')
+                            or identity in concurrently_reopened_identities
+                        ):
+                            reopened_copy = dict(popped)
+                            reopened_copy['clarification_reopened'] = True
+                            consumed_reopened.append(reopened_copy)
+                        popped_asked = _row_clarification_counted_at(popped)
+                        if popped_asked is not None and popped_asked <= max_valid_consumed:
+                            consumed_asked.append(popped_asked)
+                        popped_pass = _row_clarification_pass_at(
+                            popped, max_valid=max_valid_consumed,
+                        )
+                        if popped_pass is not None:
+                            consumed_pass.append(popped_pass)
                         break
+            if consumed_reopened:
+                synced_reopened = await asyncio.to_thread(
+                    self._sync_reopened_settled_markers_sync,
+                    name,
+                    consumed_reopened,
+                    persona,
+                    ts=time.time(),
+                )
+                if not synced_reopened:
+                    # Do not delete consumed reopened rows before their advanced
+                    # settled watermark is durably persisted to the sidecar,
+                    # otherwise retrying the same confirmation could reopen and
+                    # overturn a keep_old decision after a transient OSError.
+                    # Mark them pending_settle_sync so retries flush the sidecar
+                    # directly without invoking the LLM or hitting dead-letter.
+                    for row in consumed_reopened:
+                        retry_row = dict(row)
+                        retry_row['status'] = _CORRECTION_STATUS_PENDING_SETTLE_SYNC
+                        remaining.append(retry_row)
+            if consumed_asked:
+                await self._awrite_clarification_cooldown_at(
+                    name, max(consumed_asked), field='last_surfaced_at',
+                )
+            if consumed_pass:
+                await self._awrite_clarification_cooldown_at(
+                    name, max(consumed_pass), field='last_pass_at',
+                )
+            if clarification_entries:
+                marked_ts = time.time()
+                for identity, prompt_rev in clarification_entries:
+                    if identity is None:
+                        continue
+                    for position, correction in enumerate(remaining):
+                        if _correction_queue_identity(correction) == identity:
+                            updated_row = dict(correction)
+                            if (
+                                safe_int_field(updated_row, 'clarification_evidence_rev')
+                                > prompt_rev
+                            ):
+                                updated_row['clarification_reopened'] = True
+                                updated_row['reopened_at'] = datetime.now().isoformat()
+                                remaining[position] = updated_row
+                                break
+                            if not _clarification_id(updated_row):
+                                updated_row['correction_id'] = uuid.uuid4().hex
+                            updated_row['status'] = _CORRECTION_STATUS_NEEDS_CONFIRM
+                            updated_row['clarification_marked_at'] = marked_ts
+                            updated_row['clarification_ask_count'] = 0
+                            updated_row['clarification_last_surfaced_at'] = None
+                            updated_row.pop('clarification_last_counted_at', None)
+                            remaining[position] = updated_row
+                            break
             assert_cloudsave_writable(
                 self._config_manager,
                 operation="save",
@@ -1123,7 +2719,10 @@ class CorrectionsMixin:
             )
             await atomic_write_json_async(self._corrections_path(name), remaining,
                                           indent=2, ensure_ascii=False)
-            logger.info(f"[Persona] {name}: 批量审视完成 {resolved} 条矛盾，剩余 {len(remaining)} 条")
+            logger.info(
+                f"[Persona] {name}: 批量审视完成 {resolved} 条矛盾"
+                f"（其中待确认 {len(clarification_indices)} 条），剩余 {len(remaining)} 条"
+            )
         return resolved
 
     async def _abump_correction_attempts_and_dead_letter(
@@ -1210,3 +2809,1498 @@ class CorrectionsMixin:
                     f"[Persona] {name}: dead-letter 丢弃 {dropped} 条 correction，"
                     f"剩余 {len(kept)} 条"
                 )
+
+    async def aresolve_correction_manual(
+        self,
+        name: str,
+        correction_index: int | None,
+        action: str,
+        *,
+        merged_text: str | None = None,
+        correction_id: str | None = None,
+        expected_old_text: str | None = None,
+        expected_new_text: str | None = None,
+        expected_entity: str | None = None,
+        expected_scope: str | None = None,
+        expected_queued_at: str | None = None,
+    ) -> dict:
+        """Manually resolve one pending persona correction from the UI.
+
+        Supported actions: ``keep_new``, ``keep_old``, ``merge``, ``keep_both``.
+        Matches by ``correction_id`` when provided so concurrent queue removals
+        never apply the user's decision to a shifted index.
+        """
+        from config import PERSONA_VERSION_HISTORY_MAX
+        from memory.scopes import (
+            SCOPED_PERSONA_PREFIX,
+            MemoryScopeError,
+            MemorySubject,
+            entry_matches_subject,
+            is_legacy_private_entry,
+            subject_from_entry,
+        )
+
+        if action not in ("keep_new", "keep_old", "merge", "keep_both"):
+            raise ValueError(f"Unsupported correction action: {action}")
+
+        def _legacy_matches(cand: object) -> bool:
+            if not isinstance(cand, dict):
+                return False
+            if str(cand.get("old_text") or "").strip() != str(expected_old_text or "").strip():
+                return False
+            if str(cand.get("new_text") or "").strip() != str(expected_new_text or "").strip():
+                return False
+            if expected_entity is not None:
+                cand_entity = str(cand.get("entity") or "master").strip() or "master"
+                if cand_entity != str(expected_entity).strip():
+                    return False
+            if expected_scope is not None:
+                cand_scope = str(cand.get("scope") or "").strip()
+                if cand_scope != str(expected_scope).strip():
+                    return False
+            if expected_queued_at is not None:
+                cand_ts = str(cand.get("queued_at") or cand.get("created_at") or "").strip()
+                if cand_ts != str(expected_queued_at).strip():
+                    return False
+            return True
+
+        async with self._get_resolve_alock(name):
+            async with self._get_alock(name):
+                corrections = await self.aload_pending_corrections(name)
+                resolved_idx: int | None = None
+                cid = str(correction_id or "").strip()
+                if cid:
+                    for idx, cand in enumerate(corrections):
+                        if isinstance(cand, dict) and str(cand.get("correction_id") or "").strip() == cid:
+                            resolved_idx = idx
+                            break
+                    if resolved_idx is None:
+                        raise LookupError(f"Correction already resolved or removed: {cid}")
+                elif expected_old_text is not None or expected_new_text is not None:
+                    if (
+                        correction_index is not None
+                        and 0 <= correction_index < len(corrections)
+                        and _legacy_matches(corrections[correction_index])
+                    ):
+                        resolved_idx = correction_index
+                    else:
+                        for idx, cand in enumerate(corrections):
+                            if _legacy_matches(cand):
+                                resolved_idx = idx
+                                break
+                    if resolved_idx is None:
+                        raise LookupError("Correction already resolved or modified")
+                else:
+                    if correction_index is None or not (0 <= correction_index < len(corrections)):
+                        raise IndexError("Correction index out of range")
+                    resolved_idx = correction_index
+
+                item = corrections[resolved_idx]
+                correction_index = resolved_idx
+                raw_entity = item.get("entity")
+                if raw_entity is None or (isinstance(raw_entity, str) and not raw_entity.strip()):
+                    # Legacy queue entries without entity default to "master" to match overview rendering.
+                    entity = "master"
+                elif isinstance(raw_entity, str):
+                    entity = raw_entity.strip()
+                else:
+                    raise ValueError("Correction item has invalid entity")
+
+                item_subject = subject_from_entry(item)
+                if item_subject is None and entity.startswith(SCOPED_PERSONA_PREFIX):
+                    section_key_body = entity[len(SCOPED_PERSONA_PREFIX):]
+                    kind, sep, subject_id = section_key_body.partition(":")
+                    if not sep or not kind or not subject_id:
+                        raise ValueError("Scoped correction item has invalid subject entity")
+                    try:
+                        item_subject = MemorySubject.create(
+                            kind,
+                            subject_id,
+                            scope=item.get("scope") or section_key_body,
+                        )
+                    except MemoryScopeError as exc:
+                        raise ValueError(f"Scoped correction subject invalid: {exc}") from exc
+                elif item_subject is None and entity not in ("master", "neko", "relationship"):
+                    raise ValueError(f"Correction item has unsupported entity: {entity}")
+
+                item_cid = str(item.get("correction_id") or "").strip()
+                old_text = str(item.get("old_text") or "").strip()
+                new_text = str(item.get("new_text") or "").strip()
+                final_text = str(merged_text or "").strip()
+
+                persona = await self._aensure_persona_locked(name)
+                section_facts = self._get_section_facts(persona, entity, subject=item_subject)
+                now_iso = datetime.now().isoformat()
+                persona_changed = False
+
+                def _matches_scope(entry_obj: object) -> bool:
+                    if item_subject is None:
+                        if isinstance(entry_obj, dict):
+                            return is_legacy_private_entry(entry_obj)
+                        return isinstance(entry_obj, str)
+                    return isinstance(entry_obj, dict) and entry_matches_subject(entry_obj, item_subject)
+
+                _SPEAKER_PROVENANCE_KEYS = (
+                    "speaker_id",
+                    "speaker_trust",
+                    "speaker_label",
+                    "speaker_entity_id",
+                    "speaker_provenance_mixed",
+                )
+
+                def _build_new_speaker_source() -> dict:
+                    src: dict = {}
+                    raw_sid = item.get("new_speaker_id")
+                    if raw_sid is not None and str(raw_sid).strip():
+                        src["speaker_id"] = str(raw_sid).strip()
+                    raw_trust = item.get("new_speaker_trust")
+                    if isinstance(raw_trust, (int, float)) and not isinstance(raw_trust, bool):
+                        src["speaker_trust"] = float(raw_trust)
+                    raw_label = item.get("new_speaker_label")
+                    if raw_label is not None and str(raw_label).strip():
+                        src["speaker_label"] = str(raw_label).strip()
+                    raw_ent = item.get("new_speaker_entity_id")
+                    if raw_ent is not None and str(raw_ent).strip():
+                        src["speaker_entity_id"] = str(raw_ent).strip()
+                    if item.get("new_speaker_provenance_mixed") is True:
+                        src["speaker_provenance_mixed"] = True
+                    return src
+
+                new_speaker_source = _build_new_speaker_source()
+
+                def _apply_provenance_on_replace(target_entry: dict, mode: str) -> None:
+                    if mode == "keep_new":
+                        for key in _SPEAKER_PROVENANCE_KEYS:
+                            target_entry.pop(key, None)
+                        target_entry.update(new_speaker_source)
+                        return
+                    from memory.speaker_trust import provenance_of_entries
+
+                    folded = provenance_of_entries([target_entry, new_speaker_source])
+                    for key in _SPEAKER_PROVENANCE_KEYS:
+                        target_entry.pop(key, None)
+                    target_entry.update(folded)
+                    if new_speaker_source.get("speaker_provenance_mixed") is True:
+                        target_entry["speaker_provenance_mixed"] = True
+
+                _EVENT_WINDOW_KEYS = (
+                    "event_when_raw",
+                    "event_start_at",
+                    "event_end_at",
+                )
+                _QUEUED_EVENT_KEY_MAP = (
+                    ("new_event_when_raw", "event_when_raw"),
+                    ("new_event_start_at", "event_start_at"),
+                    ("new_event_end_at", "event_end_at"),
+                )
+
+                def _apply_event_window_on_replace(target_entry: dict, mode: str) -> None:
+                    if mode == "keep_new":
+                        for key in _EVENT_WINDOW_KEYS:
+                            target_entry.pop(key, None)
+                        for queued_key, entry_key in _QUEUED_EVENT_KEY_MAP:
+                            if queued_key in item:
+                                target_entry[entry_key] = deepcopy(item[queued_key])
+                        return
+                    merged_events = _merged_correction_event_fields(target_entry, item)
+                    if merged_events:
+                        target_entry.update(merged_events)
+
+                def _make_entry(text_val: str) -> dict:
+                    raw = {
+                        "id": f"manual_{uuid.uuid4().hex[:8]}",
+                        "text": text_val,
+                        "source": "manual",
+                        "created_at": now_iso,
+                    }
+                    if item_cid:
+                        _record_applied_cid(raw, item_cid)
+                    if item_subject is not None:
+                        raw.update(item_subject.as_entry_fields())
+                    if new_speaker_source:
+                        raw.update(new_speaker_source)
+                    for queued_key, entry_key in _QUEUED_EVENT_KEY_MAP:
+                        if queued_key in item:
+                            raw[entry_key] = deepcopy(item[queued_key])
+                    return self._normalize_entry(raw)
+
+                already_applied = bool(
+                    item_cid
+                    and any(
+                        _has_applied_cid(e, item_cid) and _matches_scope(e)
+                        for e in section_facts
+                    )
+                )
+
+                # Unlike automated batch resolution, manual UI resolution
+                # (keep_both / keep_new / merge) intentionally does not apply
+                # _is_blocked_by_retirement so an explicit user decision can
+                # override an automated introspection retirement while leaving
+                # existing tombstones untouched.
+                if action == "keep_old" or already_applied:
+                    pass
+                elif action == "keep_both":
+                    text_to_add = final_text or new_text
+                    target_add = str(text_to_add or "").strip()
+                    if target_add and not any(
+                        _matches_scope(e)
+                        and not is_permanently_suppressed(e)
+                        and (str(e.get("text") or "") if isinstance(e, dict) else str(e)).strip() == target_add
+                        for e in section_facts
+                    ):
+                        section_facts.append(_make_entry(text_to_add))
+                        persona_changed = True
+                elif action in ("keep_new", "merge"):
+                    replacement_text = (
+                        final_text if action == "merge" and final_text
+                        else (final_text or new_text or old_text)
+                    )
+                    if not replacement_text:
+                        raise ValueError("Resolved text cannot be empty")
+                    old_stripped = str(old_text or "").strip()
+                    rep_stripped = str(replacement_text or "").strip()
+                    replaced = False
+                    for idx, existing in enumerate(section_facts):
+                        if not _matches_scope(existing) or is_permanently_suppressed(existing):
+                            continue
+                        et = (
+                            str(existing.get("text") or "")
+                            if isinstance(existing, dict)
+                            else str(existing)
+                        ).strip()
+                        if et == old_stripped and not (
+                            isinstance(existing, dict) and existing.get("protected")
+                        ):
+                            if isinstance(existing, dict):
+                                prior = list(existing.get("version_history") or [])
+                                prior.append({
+                                    "text": old_text,
+                                    "replaced_at": now_iso,
+                                    "reason": f"manual_correction_{action}",
+                                })
+                                existing["text"] = replacement_text
+                                existing["version_history"] = prior[-PERSONA_VERSION_HISTORY_MAX:]
+                                _apply_provenance_on_replace(existing, action)
+                                _apply_event_window_on_replace(existing, action)
+                                if item_cid:
+                                    _record_applied_cid(existing, item_cid)
+                                self._invalidate_token_count_cache(existing)
+                                self._invalidate_embedding_cache(existing)
+                                section_facts[idx] = self._normalize_entry(existing)
+                            else:
+                                entry_obj = _make_entry(replacement_text)
+                                entry_obj["version_history"] = [{
+                                    "text": old_text,
+                                    "replaced_at": now_iso,
+                                    "reason": f"manual_correction_{action}",
+                                }]
+                                section_facts[idx] = entry_obj
+                            replaced = True
+                            persona_changed = True
+                            break
+                    if not replaced and not any(
+                        _matches_scope(e)
+                        and not is_permanently_suppressed(e)
+                        and (str(e.get("text") or "") if isinstance(e, dict) else str(e)).strip() == rep_stripped
+                        for e in section_facts
+                    ):
+                        section_facts.append(_make_entry(replacement_text))
+                        persona_changed = True
+
+                if persona_changed:
+                    await self.asave_persona(name, persona)
+
+                remaining = [
+                    c for i, c in enumerate(corrections) if i != correction_index
+                ]
+                removed_item = corrections[correction_index]
+                removed_asked = _row_clarification_counted_at(removed_item)
+                removed_pass = _row_clarification_pass_at(
+                    removed_item, max_valid=time.time() + 60.0,
+                )
+                assert_cloudsave_writable(
+                    self._config_manager,
+                    operation="save",
+                    target=f"memory/{name}/persona_corrections.json",
+                )
+                if action == "keep_old" and (
+                    is_clarification_pending(removed_item)
+                    or removed_item.get("clarification_reopened")
+                ):
+                    synced = await asyncio.to_thread(
+                        self._sync_reopened_settled_markers_sync,
+                        name,
+                        [removed_item],
+                        persona,
+                        ts=time.time(),
+                    )
+                    if not synced:
+                        raise OSError("Failed to persist settled clarification watermark")
+                if removed_asked is not None:
+                    await self._awrite_clarification_cooldown_at(
+                        name, removed_asked, field='last_surfaced_at',
+                    )
+                if removed_pass is not None:
+                    await self._awrite_clarification_cooldown_at(
+                        name, removed_pass, field='last_pass_at',
+                    )
+                await atomic_write_json_async(
+                    self._corrections_path(name),
+                    remaining,
+                    indent=2,
+                    ensure_ascii=False,
+                )
+                return {
+                    "action": action,
+                    "entity": entity,
+                    "remaining_corrections": len(remaining),
+                }
+
+    def _read_persona_readonly(self, name: str) -> dict | None:
+        """Read ``persona.json`` without creating directories or mutating caches.
+
+        Honors the long-term snapshot consistency fence: returns None whenever
+        recovery is pending so clarification selection and pruning never act on
+        a partially applied persona view.
+        """
+        from memory.long_term_sync import (
+            LongTermMemoryRecoveryRequired,
+            consistent_view_read,
+            require_consistent_views,
+        )
+
+        path = self._persona_path_readonly(name)
+        if not path:
+            return None
+        char_dir = os.path.dirname(path)
+        try:
+            require_consistent_views(char_dir)
+        except LongTermMemoryRecoveryRequired:
+            return None
+        if os.path.exists(path):
+            try:
+                with consistent_view_read(path):
+                    with open(path, encoding='utf-8') as f:
+                        data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except (LongTermMemoryRecoveryRequired, json.JSONDecodeError, OSError):
+                return None
+            return None
+        cached = self._personas.get(name)
+        return cached if isinstance(cached, dict) else None
+
+    def _read_corrections_readonly(self, name: str) -> list[dict] | None:
+        """Read ``persona_corrections.json`` without creating directories."""
+        from memory.long_term_sync import (
+            LongTermMemoryRecoveryRequired,
+            consistent_view_read,
+            require_consistent_views,
+        )
+
+        path = self._corrections_path_readonly(name)
+        if not path:
+            return None
+        try:
+            require_consistent_views(os.path.dirname(path))
+        except LongTermMemoryRecoveryRequired:
+            return None
+        if not os.path.exists(path):
+            return None
+        try:
+            with consistent_view_read(path):
+                with open(path, encoding='utf-8') as f:
+                    data = json.load(f)
+            if isinstance(data, list):
+                return data
+        except (LongTermMemoryRecoveryRequired, json.JSONDecodeError, OSError):
+            return None
+        return None
+
+    @staticmethod
+    def _clarification_conflict_still_live(row: dict, persona: dict | None) -> bool:
+        """Return True when the underlying old-vs-new conflict still stands in persona."""
+        if not isinstance(persona, dict):
+            return True
+        entity = str(row.get('entity') or '').strip()
+        old_text = str(row.get('old_text') or '').strip()
+        new_text = str(row.get('new_text') or '').strip()
+        if not entity or not old_text or not new_text or old_text == new_text:
+            return False
+        old_live, old_blocked = _live_private_section_state(persona, entity, old_text)
+        if not old_live or old_blocked:
+            return False
+        new_live, new_blocked = _live_private_section_state(
+            persona, entity, new_text, allow_restatement=True,
+        )
+        if new_live or new_blocked:
+            return False
+        return True
+
+    @staticmethod
+    def _row_tracks_source_key(row: dict, source_key: str) -> bool:
+        candidates = _source_key_lookup_candidates(source_key)
+        watermarks = row.get('seen_source_watermarks')
+        if isinstance(watermarks, dict) and any(k in watermarks for k in candidates):
+            return True
+        seen_tokens = _row_seen_evidence_tokens(row)
+        if any(
+            tok == cand or tok.startswith(f"{cand}|")
+            for cand in candidates
+            for tok in seen_tokens
+        ):
+            return True
+        # External import fusion keys include a batch fingerprint suffix
+        # (``external_import:<format>:fusion:<entity>:<fp>``). Match any batch
+        # from the same external import source prefix so editing an unrelated
+        # entry in the imported file does not recreate a settled conflict.
+        if source_key.startswith('external_import:') and source_key.count(':') >= 2:
+            batch_prefix = source_key.rsplit(':', 1)[0] + ':'
+            if isinstance(watermarks, dict) and any(
+                isinstance(k, str) and k.startswith(batch_prefix)
+                for k in watermarks
+            ):
+                return True
+            if any(tok.startswith(batch_prefix) for tok in seen_tokens):
+                return True
+        return False
+
+    def _read_clarification_state_dict(self, name: str) -> dict:
+        path = self._clarification_state_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return {}
+        try:
+            with open(path, encoding='utf-8-sig') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            return {}
+
+    def _read_clarification_state_dict_strict(self, name: str) -> dict | None:
+        """Read clarification sidecar for writers, self-healing corrupt content.
+
+        - Transient ``OSError`` returns ``None`` so callers defer writing and
+          never clobber an unreadable/locked sidecar.
+        - Confirmed corrupt content (invalid UTF-8, invalid JSON, or non-dict
+          top-level payload) is quarantined to
+          ``clarification_state.json.corrupt-<ts>-<hex>`` and reset to ``{}`` so
+          clarification pruning and watermark syncing cannot get permanently wedged.
+        """
+        path = self._clarification_state_path_readonly(name)
+        if not path:
+            return None
+        if not os.path.exists(path):
+            return {}
+        corrupt_reason: str | None = None
+        try:
+            with open(path, encoding='utf-8-sig') as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            corrupt_reason = f"top-level {type(data).__name__}"
+        except OSError:
+            return None
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            corrupt_reason = type(exc).__name__
+
+        # Confirmed corrupt content: quarantine and reset to {} so writers can
+        # self-heal instead of wedging pending_settle_sync / TTL pruning forever.
+        quarantine = f"{path}.corrupt-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            os.replace(path, quarantine)
+        except (MaintenanceModeError, OSError):
+            return None
+        logger.warning(
+            "[Persona] %s: clarification state sidecar corrupt (%s); quarantined to %s and resetting",
+            name, corrupt_reason, os.path.basename(quarantine),
+        )
+        return {}
+
+    def _check_settled_clarification_source(
+        self,
+        name: str,
+        *,
+        entity: str,
+        scope: str | None,
+        old_text: str,
+        new_text: str,
+        source: str | None,
+        source_id: str | None,
+        initial_evidence: dict | None,
+        event_fields: dict | None = None,
+    ) -> str:
+        """Check settled clarification sidecar before recreating a pruned conflict row.
+
+        Returns ``'skip'`` when the exact conflict already settled quietly for
+        this unchanged source, ``'reopened'`` when genuine fresh positive
+        confirmation arrived after quiet settlement, or ``'normal'`` otherwise.
+        """
+        extracted = _positive_evidence_state(source, source_id, initial_evidence)
+        if extracted is None:
+            return 'normal'
+        source_key, _ = extracted
+        state = self._read_clarification_state_dict(name)
+        settled = state.get('settled_sources')
+        if not isinstance(settled, dict) or not settled:
+            return 'normal'
+        _, marker = _find_settled_marker(
+            settled, entity, scope, old_text, new_text, event_fields=event_fields,
+        )
+        if not isinstance(marker, dict):
+            return 'normal'
+        if not self._row_tracks_source_key(marker, source_key):
+            return 'normal'
+        if not _source_has_new_positive_evidence(
+            marker, source, source_id, initial_evidence,
+        ):
+            return 'skip'
+        return 'reopened'
+
+    def _advance_settled_clarification_source_sync(
+        self,
+        name: str,
+        *,
+        entity: str,
+        scope: str | None,
+        old_text: str,
+        new_text: str,
+        source: str | None,
+        source_id: str | None,
+        initial_evidence: dict | None,
+        event_fields: dict | None = None,
+    ) -> None:
+        """Merge reopened positive evidence into the settled sidecar marker.
+
+        Prevents the same evidence from reopening a conflict a second time if
+        arbitration resolves the reopened row as ``keep_old``.
+        """
+        path = self._clarification_state_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return
+        state = self._read_clarification_state_dict_strict(name)
+        if state is None:
+            return
+        settled = state.get('settled_sources')
+        if not isinstance(settled, dict):
+            return
+        _, marker = _find_settled_marker(
+            settled, entity, scope, old_text, new_text, event_fields=event_fields,
+        )
+        if not isinstance(marker, dict):
+            return
+        if not _record_seen_positive_evidence(marker, source, source_id, initial_evidence):
+            return
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            atomic_write_json(path, state, indent=2, ensure_ascii=False)
+        except (MaintenanceModeError, OSError) as exc:
+            logger.debug(
+                "[Persona] %s: advance settled_sources write skipped: %s",
+                name, type(exc).__name__,
+            )
+
+    def _sync_reopened_settled_markers_sync(
+        self,
+        name: str,
+        reopened_rows: list[dict],
+        persona: dict | None = None,
+        *,
+        ts: float | None = None,
+    ) -> bool:
+        """Ensure settled sidecar markers reflect all watermarks from consumed reopened rows.
+
+        Updates any pre-existing settled marker AND creates a new marker when an
+        actively reopened clarification row (never pruned by TTL yet) is consumed
+        while its underlying conflict remains live in ``persona`` (for example,
+        ``keep_old``). Returns True when no settled marker required persistence
+        or the sidecar write succeeded; False on write failure so callers retain
+        the reopened row for a clean retry instead of dropping unpersisted
+        watermarks.
+        """
+        path = self._clarification_state_path_readonly(name)
+        if not path:
+            return True
+        state = self._read_clarification_state_dict_strict(name)
+        if state is None:
+            return False
+        raw_settled = state.get('settled_sources')
+        settled: dict = dict(raw_settled) if isinstance(raw_settled, dict) else {}
+        now_ts = float(ts if ts is not None else time.time())
+        changed = False
+        for row in reopened_rows:
+            if not isinstance(row, dict):
+                continue
+            row_tokens = _row_seen_evidence_tokens(row)
+            row_wms = row.get('seen_source_watermarks')
+            has_watermarks = isinstance(row_wms, dict) and bool(row_wms)
+            if not row_tokens and not has_watermarks:
+                continue
+            entity = str(row.get('entity') or '').strip()
+            scope = row.get('scope')
+            old_text = str(row.get('old_text') or '').strip()
+            new_text = str(row.get('new_text') or '').strip()
+            if not entity or not old_text or not new_text:
+                continue
+            marker_key, marker = _find_settled_marker(
+                settled, entity, scope, old_text, new_text, event_fields=row,
+            )
+            if not isinstance(marker, dict):
+                if not _is_legacy_private_clarification_row(row):
+                    continue
+                if persona is None or not self._clarification_conflict_still_live(row, persona):
+                    continue
+                marker = {
+                    'entity': entity,
+                    'scope': scope,
+                    'old_text': old_text,
+                    'new_text': new_text,
+                    'seen_evidence_tokens': [],
+                    'seen_source_watermarks': {},
+                    'settled_at': now_ts,
+                }
+                for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
+                    if row.get(ev_key):
+                        marker[ev_key] = row[ev_key]
+                settled[marker_key] = marker
+                changed = True
+            prev_tokens = _row_seen_evidence_tokens(marker)
+            merged_tokens = list(dict.fromkeys(prev_tokens + row_tokens))
+            if merged_tokens != prev_tokens:
+                marker['seen_evidence_tokens'] = merged_tokens
+                changed = True
+            if has_watermarks:
+                marker_wms = marker.get('seen_source_watermarks')
+                if not isinstance(marker_wms, dict):
+                    marker_wms = {}
+                    marker['seen_source_watermarks'] = marker_wms
+                for raw_sk, raw_wm in row_wms.items():
+                    if not isinstance(raw_sk, str) or not isinstance(raw_wm, dict):
+                        continue
+                    canon_sk = (
+                        f"{_canonical_source_name(raw_sk.split(':', 1)[0])}:{raw_sk.split(':', 1)[1]}"
+                        if ':' in raw_sk
+                        else raw_sk
+                    )
+                    prev_merged: dict = {}
+                    for cand_key in _source_key_lookup_candidates(canon_sk):
+                        cand_wm = marker_wms.get(cand_key)
+                        if isinstance(cand_wm, dict):
+                            prev_merged = _merge_watermark_dict(prev_merged, cand_wm)
+                    merged = _merge_watermark_dict(prev_merged, raw_wm)
+                    if marker_wms.get(canon_sk) != merged:
+                        marker_wms[canon_sk] = merged
+                        changed = True
+        if not changed:
+            return True
+        state['settled_sources'] = settled
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            atomic_write_json(path, state, indent=2, ensure_ascii=False)
+            return True
+        except (MaintenanceModeError, OSError) as exc:
+            logger.debug(
+                "[Persona] %s: sync reopened settled_sources failed: %s",
+                name, type(exc).__name__,
+            )
+            return False
+
+    def _record_settled_clarification_rows_sync(
+        self,
+        name: str,
+        settled_rows: list[dict],
+        persona: dict | None,
+        *,
+        ts: float,
+    ) -> bool:
+        """Persist evidence watermarks of quietly-settled pruned rows into sidecar state.
+
+        Preserves settlement history across pruning so unchanged reflection
+        evidence cannot recreate a pruned ``needs_confirm`` row with reset TTL
+        and ask count. Returns True if no markers needed writing or write
+        succeeded; False on write failure so callers defer pruning instead of
+        dropping settlement state.
+        """
+        candidates: list[tuple[str, dict]] = []
+        for row in settled_rows:
+            if not isinstance(row, dict) or not _is_legacy_private_clarification_row(row):
+                continue
+            if not self._clarification_conflict_still_live(row, persona):
+                continue
+            watermarks = row.get('seen_source_watermarks')
+            seen_tokens = _row_seen_evidence_tokens(row)
+            if not (isinstance(watermarks, dict) and watermarks) and not seen_tokens:
+                continue
+            entity = str(row.get('entity') or '').strip()
+            scope = row.get('scope')
+            old_text = str(row.get('old_text') or '').strip()
+            new_text = str(row.get('new_text') or '').strip()
+            marker_key = _clarification_marker_key(
+                entity, scope, old_text, new_text, event_fields=row,
+            )
+            entry = {
+                'entity': entity,
+                'scope': scope,
+                'old_text': old_text,
+                'new_text': new_text,
+                'seen_evidence_tokens': seen_tokens,
+                'seen_source_watermarks': (
+                    dict(watermarks) if isinstance(watermarks, dict) else {}
+                ),
+                'settled_at': ts,
+            }
+            for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
+                if row.get(ev_key):
+                    entry[ev_key] = row[ev_key]
+            candidates.append((marker_key, entry))
+        if not candidates:
+            return True
+        path = self._clarification_state_path_readonly(name)
+        if not path:
+            return False
+        state = self._read_clarification_state_dict_strict(name)
+        if state is None:
+            return False
+        settled_map = state.get('settled_sources')
+        if not isinstance(settled_map, dict):
+            settled_map = {}
+        else:
+            # Prune stale markers whose conflict is no longer live in persona.
+            settled_map = {
+                k: v for k, v in settled_map.items()
+                if isinstance(v, dict) and self._clarification_conflict_still_live(v, persona)
+            }
+        for marker_key, incoming in candidates:
+            matched_key, prev = _find_settled_marker(
+                settled_map,
+                incoming['entity'],
+                incoming['scope'],
+                incoming['old_text'],
+                incoming['new_text'],
+                event_fields=incoming,
+            )
+            if isinstance(prev, dict):
+                merged_tokens = list(dict.fromkeys(
+                    _row_seen_evidence_tokens(prev) + incoming['seen_evidence_tokens']
+                ))
+                merged_wm = (
+                    dict(prev.get('seen_source_watermarks'))
+                    if isinstance(prev.get('seen_source_watermarks'), dict)
+                    else {}
+                )
+                for sk, wm in incoming['seen_source_watermarks'].items():
+                    if not isinstance(wm, dict):
+                        continue
+                    canon_sk = (
+                        f"{_canonical_source_name(sk.split(':', 1)[0])}:{sk.split(':', 1)[1]}"
+                        if ':' in sk
+                        else sk
+                    )
+                    old_wm: dict = {}
+                    for cand_key in _source_key_lookup_candidates(canon_sk):
+                        cand_wm = merged_wm.get(cand_key)
+                        if isinstance(cand_wm, dict):
+                            old_wm = _merge_watermark_dict(old_wm, cand_wm)
+                    merged_wm[canon_sk] = _merge_watermark_dict(old_wm, wm)
+                incoming['seen_evidence_tokens'] = merged_tokens
+                incoming['seen_source_watermarks'] = merged_wm
+                if matched_key != marker_key:
+                    settled_map.pop(matched_key, None)
+            settled_map[marker_key] = incoming
+        state['settled_sources'] = settled_map
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            atomic_write_json(path, state, indent=2, ensure_ascii=False)
+            return True
+        except (MaintenanceModeError, OSError) as exc:
+            logger.debug(
+                "[Persona] %s: clarification settled_sources write skipped: %s",
+                name, type(exc).__name__,
+            )
+            return False
+
+    def has_pending_clarification_for_source(
+        self,
+        name: str,
+        *,
+        source: str,
+        source_id: str,
+        initial_evidence: dict | None = None,
+        subject: MemorySubject | None = None,
+        now: float | None = None,
+    ) -> bool:
+        """Return True when ``source_id`` already backs a pending or quietly-settled
+        clarification whose conflict still stands and carries no unseen positive
+        confirmation evidence.
+
+        Read-only: never creates character directories or writes disk. Used by
+        score-driven reflection promotion to pause retries while awaiting user
+        clarification (and after quiet 2-ask/14-day settlement) so unchanged
+        evidence neither burns ``promote_attempt_count`` into ``promote_blocked``
+        nor recreates a pruned clarification row.
+        """
+        extracted = _positive_evidence_state(source, source_id, initial_evidence)
+        if extracted is None:
+            return False
+        source_key, _ = extracted
+        scope_key = subject.scope if subject is not None else None
+        incoming_text = (
+            str(initial_evidence.get('text') or '').strip()
+            if isinstance(initial_evidence, dict)
+            else ''
+        )
+        incoming_entity = (
+            str(initial_evidence.get('entity') or '').strip()
+            if isinstance(initial_evidence, dict)
+            else ''
+        )
+        incoming_event_fields = _queued_new_event_fields(initial_evidence)
+        persona = self._read_persona_readonly(name)
+
+        def _matches_claim(row: dict) -> bool:
+            if incoming_text and incoming_text != str(row.get('new_text') or '').strip():
+                return False
+            if incoming_entity and incoming_entity != str(row.get('entity') or '').strip():
+                return False
+            for ev_key in ('new_event_when_raw', 'new_event_start_at', 'new_event_end_at'):
+                if str(row.get(ev_key) or '').strip() != str(incoming_event_fields.get(ev_key) or '').strip():
+                    return False
+            return True
+
+        corrections = self._read_corrections_readonly(name) or []
+        for row in corrections:
+            if not isinstance(row, dict) or not (
+                is_clarification_pending(row) or is_pending_settle_sync(row)
+            ):
+                continue
+            if row.get('scope') != scope_key:
+                continue
+            if not _matches_claim(row):
+                continue
+            if not self._clarification_conflict_still_live(row, persona):
+                continue
+            if not self._row_tracks_source_key(row, source_key):
+                continue
+            if not _source_has_new_positive_evidence(
+                row, source, source_id, initial_evidence,
+            ):
+                return True
+
+        state = self._read_clarification_state_dict(name)
+        settled = state.get('settled_sources')
+        if isinstance(settled, dict):
+            for marker in settled.values():
+                if not isinstance(marker, dict):
+                    continue
+                if marker.get('scope') != scope_key:
+                    continue
+                if not _matches_claim(marker):
+                    continue
+                if not self._clarification_conflict_still_live(marker, persona):
+                    continue
+                if not self._row_tracks_source_key(marker, source_key):
+                    continue
+                if not _source_has_new_positive_evidence(
+                    marker, source, source_id, initial_evidence,
+                ):
+                    return True
+        return False
+
+    async def ahas_pending_clarification_for_source(
+        self,
+        name: str,
+        *,
+        source: str,
+        source_id: str,
+        initial_evidence: dict | None = None,
+        subject: MemorySubject | None = None,
+        now: float | None = None,
+    ) -> bool:
+        return await asyncio.to_thread(
+            self.has_pending_clarification_for_source,
+            name,
+            source=source,
+            source_id=source_id,
+            initial_evidence=initial_evidence,
+            subject=subject,
+            now=now,
+        )
+
+    def _clarification_mem_cache(self) -> dict[str, float]:
+        cache = getattr(self, '_clarification_last_surfaced_mem', None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._clarification_last_surfaced_mem = cache
+        return cache
+
+    def _read_clarification_cooldowns(
+        self, name: str, *, now: float | None = None,
+    ) -> tuple[float | None, float | None]:
+        """Read character-wide asked and ``[PASS]`` cooldown timestamps without creating directories.
+
+        Filters out future-skewed timestamps (> ``now + 60s``) independently for
+        the in-memory fallback and on-disk sidecar before taking ``max`` so an
+        externally skewed sidecar value never shadows a valid in-memory cooldown.
+        """
+        path = self._clarification_state_path_readonly(name)
+        if not path:
+            return (None, None)
+        cache_base = os.path.normcase(os.path.abspath(path))
+        mem_cache = self._clarification_mem_cache()
+        disk_data: dict = {}
+        if os.path.exists(path):
+            try:
+                with open(path, encoding='utf-8-sig') as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    disk_data = loaded
+            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                disk_data = {}
+        max_valid = (float(now) if now is not None else time.time()) + 60.0
+
+        def _resolve(field: str) -> float | None:
+            mem_ts = mem_cache.get(f"{cache_base}:{field}")
+            disk_ts = _parse_clarification_ts(disk_data.get(field))
+            valid_candidates = [
+                v for v in (mem_ts, disk_ts)
+                if v is not None and v <= max_valid
+            ]
+            return max(valid_candidates) if valid_candidates else None
+
+        return (_resolve('last_surfaced_at'), _resolve('last_pass_at'))
+
+    def _read_clarification_cooldown_at(
+        self,
+        name: str,
+        *,
+        field: str = 'last_surfaced_at',
+        now: float | None = None,
+    ) -> float | None:
+        """Read a single character-wide clarification cooldown field."""
+        if field not in _CLARIFICATION_COOLDOWN_FIELDS:
+            raise ValueError(f"Unsupported clarification cooldown field: {field!r}")
+        latest_asked, latest_pass = self._read_clarification_cooldowns(name, now=now)
+        return latest_asked if field == 'last_surfaced_at' else latest_pass
+
+    def _write_clarification_cooldown_at_sync(
+        self,
+        name: str,
+        ts: float,
+        *,
+        field: str = 'last_surfaced_at',
+        now: float | None = None,
+    ) -> bool:
+        """Synchronously persist a character-wide clarification cooldown timestamp."""
+        if field not in _CLARIFICATION_COOLDOWN_FIELDS:
+            raise ValueError(f"Unsupported clarification cooldown field: {field!r}")
+        path = self._clarification_state_path_readonly(name)
+        if not path:
+            return False
+        ref_now = float(now) if now is not None else time.time()
+        max_valid = ref_now + 60.0
+        existing = self._read_clarification_cooldown_at(name, field=field, now=ref_now)
+        # Filter both existing and incoming timestamps against current clock
+        # rather than incoming ts, so historical backfills never mistake a newer
+        # valid cooldown for future skew and shorten it.
+        valid_values = [
+            v for v in (existing, ts)
+            if v is not None and v <= max_valid
+        ]
+        if not valid_values:
+            return False
+        effective_ts = max(valid_values)
+        cache_base = os.path.normcase(os.path.abspath(path))
+        self._clarification_mem_cache()[f"{cache_base}:{field}"] = effective_ts
+        try:
+            assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/clarification_state.json",
+            )
+            state = self._read_clarification_state_dict_strict(name)
+            if state is None:
+                logger.debug(
+                    "[Persona] %s: clarification state sidecar unreadable; refusing to clobber",
+                    name,
+                )
+                return False
+            state[field] = effective_ts
+            atomic_write_json(
+                path, state, indent=2, ensure_ascii=False,
+            )
+            return True
+        except (MaintenanceModeError, OSError) as exc:
+            logger.debug(
+                "[Persona] %s: clarification state sidecar write skipped: %s",
+                name, type(exc).__name__,
+            )
+            return False
+
+    async def _awrite_clarification_cooldown_at(
+        self,
+        name: str,
+        ts: float,
+        *,
+        field: str = 'last_surfaced_at',
+        now: float | None = None,
+    ) -> bool:
+        """Persist a character-wide clarification cooldown timestamp independently of queue rows.
+
+        Stored in ``memory/{name}/clarification_state.json`` (non-cloudsave
+        sidecar, moves/deletes with the character directory) with an in-memory
+        fallback so reopening or consuming an offered clarification row never
+        resets the pacing cap even when the sidecar write raises ``OSError``.
+        """
+        return await asyncio.to_thread(
+            self._write_clarification_cooldown_at_sync,
+            name,
+            ts,
+            field=field,
+            now=now,
+        )
+
+    def _read_clarification_last_surfaced_at(
+        self, name: str, *, now: float | None = None,
+    ) -> float | None:
+        """Read character-wide last actual clarification ask timestamp."""
+        return self._read_clarification_cooldown_at(
+            name, field='last_surfaced_at', now=now,
+        )
+
+    def _write_clarification_last_surfaced_at_sync(
+        self, name: str, ts: float, *, now: float | None = None,
+    ) -> bool:
+        """Synchronously persist character-wide last actual clarification ask timestamp."""
+        return self._write_clarification_cooldown_at_sync(
+            name, ts, field='last_surfaced_at', now=now,
+        )
+
+    async def _awrite_clarification_last_surfaced_at(
+        self, name: str, ts: float, *, now: float | None = None,
+    ) -> bool:
+        """Persist character-wide last actual clarification ask timestamp."""
+        return await self._awrite_clarification_cooldown_at(
+            name, ts, field='last_surfaced_at', now=now,
+        )
+
+    def get_due_clarification(
+        self, name: str, *, now: float | None = None,
+    ) -> dict | None:
+        """Return at most one private-chat ``needs_confirm`` conflict for proactive chat.
+
+        Read-only: never creates character directories or mutates disk state.
+        Enforces three-tier pacing (character-wide ask cooldown, character-wide
+        short ``[PASS]`` cooldown, and per-item re-ask cooldown), per-item max
+        asks, TTL expiry, snapshot recovery fence, and live-persona freshness so
+        resolved or retired entries are never asked about.
+        """
+        from config import (
+            PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_TTL_DAYS,
+        )
+
+        corrections = self._read_corrections_readonly(name)
+        if not corrections:
+            return None
+
+        ts = float(now if now is not None else time.time())
+        char_cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        item_cooldown_seconds = PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * 3600.0
+        pass_cooldown_seconds = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * 3600.0
+        ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
+
+        # Character-wide cooldowns across the independent sidecar timestamps AND
+        # all queue rows (including reopened rows if a sidecar write failed),
+        # ignoring future-skewed timestamps (> now + 60s) so clock rollback or
+        # cross-device skew never permanently suppresses clarifications.
+        max_valid_ts = ts + 60.0
+        latest_asked, latest_pass = self._read_clarification_cooldowns(
+            name, now=ts,
+        )
+        for item in corrections:
+            if not isinstance(item, dict):
+                continue
+            asked_ts = _row_clarification_counted_at(item)
+            if (
+                asked_ts is not None
+                and asked_ts <= max_valid_ts
+                and (latest_asked is None or asked_ts > latest_asked)
+            ):
+                latest_asked = asked_ts
+            pass_ts = _row_clarification_pass_at(item, max_valid=max_valid_ts)
+            if pass_ts is not None and (latest_pass is None or pass_ts > latest_pass):
+                latest_pass = pass_ts
+        if latest_asked is not None and ts - latest_asked < char_cooldown_seconds:
+            return None
+        if latest_pass is not None and ts - latest_pass < pass_cooldown_seconds:
+            return None
+
+        persona = self._read_persona_readonly(name)
+        if persona is None:
+            return None
+
+        candidates: list[tuple[float, int, dict]] = []
+        for idx, item in enumerate(corrections):
+            if not is_clarification_pending(item):
+                continue
+            cid = _clarification_id(item)
+            if not cid:
+                continue
+            if _is_clarification_row_settled(
+                item,
+                persona,
+                ts,
+                max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
+                ttl_seconds=ttl_seconds,
+            ):
+                continue
+            counted_ts = _row_clarification_counted_at(item)
+            if (
+                counted_ts is not None
+                and counted_ts <= max_valid_ts
+                and ts - counted_ts < item_cooldown_seconds
+            ):
+                continue
+            marked_ts = _parse_clarification_ts(
+                item.get('clarification_marked_at')
+                or item.get('queued_at')
+                or item.get('created_at')
+            )
+            candidates.append((marked_ts if marked_ts is not None else 0.0, idx, item))
+
+        if not candidates:
+            return None
+
+        candidates.sort(key=lambda entry: (entry[0], entry[1]))
+        for _, _, chosen in candidates:
+            rendered = _renderable_clarification_pair(chosen)
+            if rendered is None:
+                continue
+            old_text, new_text = rendered
+            return {
+                "id": _clarification_id(chosen),
+                "old_text": old_text,
+                "new_text": new_text,
+                "entity": str(chosen.get('entity') or '').strip(),
+            }
+        return None
+
+    async def aget_due_clarification(
+        self, name: str, *, now: float | None = None,
+    ) -> dict | None:
+        """Async wrapper around ``get_due_clarification``."""
+        return await asyncio.to_thread(self.get_due_clarification, name, now=now)
+
+    async def amark_clarification_surfaced(
+        self,
+        name: str,
+        clarification_ids: list[str],
+        *,
+        count_ask: bool = True,
+        now: float | None = None,
+    ) -> list[str]:
+        """Record that proactive chat offered or delivered these clarifications.
+
+        ``count_ask=False`` starts the short character-wide ``[PASS]`` cooldown
+        (``PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS``) without consuming one of
+        the ``PERSONA_CLARIFICATION_MAX_ASKS`` attempts (used when the proactive
+        model replied ``[PASS]`` or before delivery commits).
+        ``count_ask=True`` (default, called when a proactive message is
+        delivered) starts both the character-wide ask cooldown
+        (``PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS``) and the per-item
+        re-ask cooldown (``PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS``),
+        incrementing ``clarification_ask_count`` at most once per item cooldown
+        window using ``clarification_last_counted_at`` for retry idempotency.
+        Rows reaching max asks stay on disk until their character-wide cooldown
+        elapses, and rows reopened between ``/followup_topics`` and
+        ``/record_surfaced`` still persist the corresponding sidecar cooldown.
+        """
+        from config import (
+            PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_TTL_DAYS,
+        )
+
+        wanted = {
+            item.strip() for item in (clarification_ids or [])
+            if isinstance(item, str) and item.strip()
+        }
+        if not name or not wanted:
+            return []
+        ts = float(now if now is not None else time.time())
+        char_cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        item_cooldown_seconds = PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS * 3600.0
+        pass_cooldown_seconds = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * 3600.0
+        ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
+        cooldown_field = 'last_surfaced_at' if count_ask else 'last_pass_at'
+
+        async with self._get_alock(name):
+            path = self._corrections_path_readonly(name)
+            if not path:
+                return []
+            # Honor the long-term snapshot recovery fence before mutating
+            # persona_corrections.json so a partial recovery view is never
+            # rewritten back to disk.
+            raw = await asyncio.to_thread(self._read_corrections_readonly, name)
+            if not isinstance(raw, list):
+                return []
+
+            matched_ids: list[str] = []
+            already_recorded_ids: list[str] = []
+            reopened_race_ids: list[str] = []
+            updated: list[dict] = []
+            pruned_settled_rows: list[dict] = []
+            persona = await asyncio.to_thread(self._read_persona_readonly, name)
+            for item in raw:
+                cid = _clarification_id(item)
+                if not is_clarification_pending(item):
+                    if cid and cid in wanted:
+                        reopened_race_ids.append(cid)
+                    updated.append(item)
+                    continue
+                ask_count = safe_int_field(item, 'clarification_ask_count')
+                surfaced_ts = _parse_clarification_ts(
+                    item.get('clarification_last_surfaced_at')
+                )
+                counted_ts = _row_clarification_counted_at(item)
+                pass_ts = _row_clarification_pass_at(item, max_valid=ts + 60.0)
+                pass_in_cooldown = (
+                    surfaced_ts is not None
+                    and surfaced_ts <= ts + 60.0
+                    and ts - surfaced_ts < pass_cooldown_seconds
+                )
+                asked_in_char_cooldown = (
+                    counted_ts is not None
+                    and counted_ts <= ts + 60.0
+                    and ts - counted_ts < char_cooldown_seconds
+                )
+                counted_in_item_cooldown = (
+                    counted_ts is not None
+                    and counted_ts <= ts + 60.0
+                    and ts - counted_ts < item_cooldown_seconds
+                )
+                in_prune_hold = asked_in_char_cooldown or (
+                    pass_ts is not None and ts - pass_ts < pass_cooldown_seconds
+                )
+                if cid in wanted:
+                    if not count_ask:
+                        if pass_in_cooldown or counted_in_item_cooldown:
+                            already_recorded_ids.append(cid)
+                            updated.append(item)
+                            continue
+                        row = dict(item)
+                        # Migrate legacy row's prior counted timestamp before
+                        # overwriting clarification_last_surfaced_at so a
+                        # committed delivery moments later still increments
+                        # ask_count instead of mistaking ts for counted_ts.
+                        if (
+                            ask_count > 0
+                            and _parse_clarification_ts(row.get('clarification_last_counted_at')) is None
+                            and surfaced_ts is not None
+                        ):
+                            row['clarification_last_counted_at'] = surfaced_ts
+                        row['clarification_last_surfaced_at'] = ts
+                        matched_ids.append(cid)
+                        updated.append(row)
+                        continue
+                    if counted_in_item_cooldown:
+                        # Retry of an already-counted delivery inside the active
+                        # per-item cooldown window: acknowledge without double-counting.
+                        already_recorded_ids.append(cid)
+                        updated.append(item)
+                        continue
+                    if ask_count < PERSONA_CLARIFICATION_MAX_ASKS:
+                        row = dict(item)
+                        row['clarification_ask_count'] = ask_count + 1
+                        row['clarification_last_surfaced_at'] = ts
+                        row['clarification_last_counted_at'] = ts
+                        matched_ids.append(cid)
+                        updated.append(row)
+                        continue
+                # Only prune unrelated settled rows when a consistent persona
+                # snapshot is readable (never prune during snapshot recovery).
+                if (
+                    persona is not None
+                    and not in_prune_hold
+                    and _is_clarification_row_settled(
+                        item,
+                        persona,
+                        ts,
+                        max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
+                        ttl_seconds=ttl_seconds,
+                    )
+                ):
+                    pruned_settled_rows.append(item)
+                    continue
+                updated.append(item)
+
+            if not matched_ids:
+                if reopened_race_ids:
+                    await self._awrite_clarification_cooldown_at(
+                        name, ts, field=cooldown_field, now=ts,
+                    )
+                return already_recorded_ids + reopened_race_ids
+            if pruned_settled_rows:
+                saved_settled = await asyncio.to_thread(
+                    self._record_settled_clarification_rows_sync,
+                    name,
+                    pruned_settled_rows,
+                    persona,
+                    ts=ts,
+                )
+                if not saved_settled:
+                    updated.extend(pruned_settled_rows)
+            try:
+                assert_cloudsave_writable(
+                    self._config_manager,
+                    operation="save",
+                    target=f"memory/{name}/persona_corrections.json",
+                )
+                await atomic_write_json_async(
+                    path, updated, indent=2, ensure_ascii=False,
+                )
+            except (MaintenanceModeError, OSError) as exc:
+                logger.warning(
+                    "[Persona] %s: clarification surfaced write failed: %s",
+                    name, type(exc).__name__,
+                )
+                return already_recorded_ids
+            await self._awrite_clarification_cooldown_at(
+                name, ts, field=cooldown_field, now=ts,
+            )
+            logger.info(
+                "[Persona] %s: recorded clarification surfaced count=%d count_ask=%s ids=%s",
+                name, len(matched_ids), count_ask, matched_ids,
+            )
+            return matched_ids + already_recorded_ids + reopened_race_ids
+
+    async def aprune_settled_clarifications(
+        self, name: str, *, now: float | None = None,
+    ) -> int:
+        """Prune settled ``needs_confirm`` rows whose character-wide cooldown has elapsed."""
+        from config import (
+            PERSONA_CLARIFICATION_MAX_ASKS,
+            PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS,
+            PERSONA_CLARIFICATION_TTL_DAYS,
+        )
+
+        if not name:
+            return 0
+        ts = float(now if now is not None else time.time())
+        char_cooldown_seconds = PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS * 3600.0
+        pass_cooldown_seconds = PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS * 3600.0
+        ttl_seconds = PERSONA_CLARIFICATION_TTL_DAYS * 86400.0
+
+        async with self._get_alock(name):
+            path = self._corrections_path_readonly(name)
+            if not path or not await asyncio.to_thread(os.path.exists, path):
+                return 0
+            # Honor the snapshot recovery fence: abort pruning whenever a
+            # consistent persona view cannot be read.
+            persona = await asyncio.to_thread(self._read_persona_readonly, name)
+            if persona is None:
+                return 0
+            raw = await asyncio.to_thread(self._read_corrections_readonly, name)
+            if not isinstance(raw, list) or not any(
+                is_clarification_pending(item) or is_pending_settle_sync(item)
+                for item in raw
+            ):
+                return 0
+            pruned_entries: list[tuple[int, dict]] = []
+            pending_sync_entries: list[tuple[int, dict]] = []
+            for idx, item in enumerate(raw):
+                if is_pending_settle_sync(item):
+                    pending_sync_entries.append((idx, item))
+                    continue
+                if not is_clarification_pending(item):
+                    continue
+                counted_ts = _row_clarification_counted_at(item)
+                pass_ts = _row_clarification_pass_at(item, max_valid=ts + 60.0)
+                in_prune_hold = (
+                    (
+                        counted_ts is not None
+                        and counted_ts <= ts + 60.0
+                        and ts - counted_ts < char_cooldown_seconds
+                    )
+                    or (pass_ts is not None and ts - pass_ts < pass_cooldown_seconds)
+                )
+                if not in_prune_hold and _is_clarification_row_settled(
+                    item,
+                    persona,
+                    ts,
+                    max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
+                    ttl_seconds=ttl_seconds,
+                ):
+                    pruned_entries.append((idx, item))
+            if not pruned_entries and not pending_sync_entries:
+                return 0
+            remove_positions: set[int] = set()
+            if pending_sync_entries:
+                synced_pending = await asyncio.to_thread(
+                    self._sync_reopened_settled_markers_sync,
+                    name,
+                    [row for _, row in pending_sync_entries],
+                    persona,
+                    ts=ts,
+                )
+                if synced_pending:
+                    remove_positions.update(idx for idx, _ in pending_sync_entries)
+            if pruned_entries:
+                # Persist settled watermarks into clarification_state.json BEFORE
+                # removing the pruned rows so unchanged reflection evidence cannot
+                # recreate the expired conflict with reset TTL/ask_count.
+                saved_settled = await asyncio.to_thread(
+                    self._record_settled_clarification_rows_sync,
+                    name,
+                    [row for _, row in pruned_entries],
+                    persona,
+                    ts=ts,
+                )
+                if saved_settled:
+                    remove_positions.update(idx for idx, _ in pruned_entries)
+            if not remove_positions:
+                return 0
+            kept = [item for idx, item in enumerate(raw) if idx not in remove_positions]
+            removed = len(remove_positions)
+            try:
+                assert_cloudsave_writable(
+                    self._config_manager,
+                    operation="save",
+                    target=f"memory/{name}/persona_corrections.json",
+                )
+                await atomic_write_json_async(
+                    path, kept, indent=2, ensure_ascii=False,
+                )
+            except (MaintenanceModeError, OSError) as exc:
+                logger.debug(
+                    "[Persona] %s: prune settled clarifications skipped: %s",
+                    name, type(exc).__name__,
+                )
+                return 0
+            logger.info(
+                "[Persona] %s: pruned %d settled clarification rows, remaining=%d",
+                name, removed, len(kept),
+            )
+            return removed

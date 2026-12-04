@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from config import MEMORY_SERVER_PORT
 from utils.internal_http_client import get_internal_http_client
 from utils.character_memory import character_config_mutation_lock
+from utils.config_manager import get_reserved
 from utils.language_utils import is_supported_language_code, normalize_language_code
 from utils.preferences import aload_ui_language_override
 from utils.recent_file import RecentFileDeletedError, capture_recent_generation
@@ -109,11 +110,50 @@ async def _load_existing_character(name: str) -> tuple[object, dict]:
     return config_manager, characters
 
 
-async def apply_character_language_preference(name: str, language: str) -> dict:
-    """Persist one template locale and isolate the next turn from old context."""
+_UNSET_EXPECTED_LANGUAGE = object()
+
+
+def _extract_character_uid(char_entry: object) -> str | None:
+    """Return the character's stored ``character_uid`` (reserved or legacy top-level), or None."""
+    if not isinstance(char_entry, dict):
+        return None
+    raw = get_reserved(char_entry, "character_uid", default=None, legacy_keys=("character_uid",))
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+async def apply_character_language_preference(
+    name: str,
+    language: str,
+    *,
+    expected_language: object = _UNSET_EXPECTED_LANGUAGE,
+    expected_character_uid: str | None = None,
+) -> dict:
+    """Persist one template locale and isolate the next turn from old context.
+
+    When ``expected_language`` (including ``None`` for unset durable locale) or
+    ``expected_character_uid`` is provided, the current character identity and
+    durable locale are verified atomically inside
+    ``character_config_mutation_lock`` before writing; on mismatch a conflict
+    dict carrying the fresh ``current_value`` and ``character_uid`` is returned
+    without mutating durable state or resetting the session.
+    """
     if not is_supported_language_code(language):
         raise ValueError("不支持的语言")
     normalized = normalize_language_code(language, format="full")
+    check_expected = expected_language is not _UNSET_EXPECTED_LANGUAGE
+    normalized_expected: str | None = None
+    if check_expected and expected_language is not None:
+        if isinstance(expected_language, str) and is_supported_language_code(expected_language):
+            normalized_expected = normalize_language_code(expected_language, format="full")
+        else:
+            normalized_expected = str(expected_language)
+    expected_uid = (
+        expected_character_uid.strip()
+        if isinstance(expected_character_uid, str) and expected_character_uid.strip()
+        else None
+    )
 
     # The characters.json transaction only has to cover the existence check, the
     # recent-file identity token, and the durable write.  Everything after it
@@ -124,8 +164,36 @@ async def apply_character_language_preference(name: str, language: str) -> dict:
     # stalling until the barrier timeout.  Identity is still protected after the
     # release by re-validating the character and by the recent-file generation
     # token captured here.
+    durable_before: str | None = None
+    current_uid: str | None = None
     async with character_config_mutation_lock:
         config_manager, _characters = await _load_existing_character(name)
+        char_entry = (_characters.get("猫娘") or {}).get(name)
+        current_uid = _extract_character_uid(char_entry)
+        if expected_uid is not None and current_uid != expected_uid:
+            try:
+                durable_before, _order_before = await _read_durable_locale(name)
+            except Exception:
+                durable_before = None
+            return {
+                "success": False,
+                "conflict": True,
+                "drifted": True,
+                "current_value": durable_before,
+                "previous_language": durable_before,
+                "character_uid": current_uid,
+            }
+        if check_expected:
+            durable_before, _order_before = await _read_durable_locale(name)
+            if durable_before != normalized_expected:
+                return {
+                    "success": False,
+                    "conflict": True,
+                    "drifted": True,
+                    "current_value": durable_before,
+                    "previous_language": durable_before,
+                    "character_uid": current_uid,
+                }
         recent_path = Path(config_manager.memory_dir) / name / "recent.json"
         admission_generation = capture_recent_generation(recent_path)
         memory_result = await _request_memory_prompt_locale(
@@ -133,6 +201,9 @@ async def apply_character_language_preference(name: str, language: str) -> dict:
             name,
             language=normalized,
         )
+        if memory_result.get("previous_language") is None and durable_before is not None:
+            memory_result = dict(memory_result)
+            memory_result["previous_language"] = durable_before
 
     return await _reconcile_after_language_change(
         name,
@@ -141,6 +212,7 @@ async def apply_character_language_preference(name: str, language: str) -> dict:
         memory_result=memory_result,
         admission_generation=admission_generation,
         write_order=_write_order(memory_result),
+        character_uid=current_uid,
     )
 
 
@@ -152,6 +224,7 @@ async def _reconcile_after_language_change(
     memory_result: dict,
     admission_generation: tuple[str, int],
     write_order: int | None,
+    character_uid: str | None = None,
 ) -> dict:
     result = {
         "success": True,
@@ -161,6 +234,8 @@ async def _reconcile_after_language_change(
         "recent_history_cleared": False,
         "session_reset": False,
     }
+    if character_uid is not None:
+        result["character_uid"] = character_uid
 
     session_manager = get_session_manager()
     manager = session_manager.get(name) if session_manager else None

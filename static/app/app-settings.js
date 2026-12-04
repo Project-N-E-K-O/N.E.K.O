@@ -295,6 +295,18 @@
     function _knownServerKeyRevisionsSnapshot() {
         return Object.assign({}, _knownServerKeyRevisions);
     }
+    // Whether another window's per-key write token for `key` was confirmed
+    // by the server at a revision older than one this window already knows
+    // for that key: the server has since superseded that write, so the value
+    // it travels with is stale whatever its token order. Shared by the
+    // storage listener's per-key checks and _unseenSharedRevocationToken.
+    function _keyTokenPredatesServerFloor(key, token) {
+        const localServerRevision = _knownServerKeyRevisions[key];
+        return !!(token
+            && Number.isInteger(token.confirmedRevision)
+            && Number.isInteger(localServerRevision)
+            && token.confirmedRevision < localServerRevision);
+    }
     function _confirmSharedKeyWrites(
         payload,
         serverSettings,
@@ -395,9 +407,19 @@
         }
         return true;
     }
+    function _dispatchConversationSettingsHydrated() {
+        try {
+            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
+            }
+        } catch (_) {}
+    }
+
     function _mergeConversationSettingsSnapshot(data, preservedKeys) {
         const serverSettings = _serverSettingsForMerge(data);
         if (!serverSettings || typeof serverSettings !== 'object') return;
+        const previousSubtitleEnabled = S.subtitleEnabled;
+        const previousUserLanguage = S.userLanguage;
         const protectedKeys = preservedKeys || _pendingSettingsKeys;
         const resetSnapshot = !!(data && data.reset === true);
         const rawServerAsrDecision = _serverAsrDecision(data);
@@ -449,6 +471,8 @@
         _settingsMergedFromServer = true;
         S.settingsHydrated = true;
         S.independentAsrAuthoritative = true;
+        S.voiceInputResourceOptimizationAuthoritative = true;
+        S.independentAsrProviderPreferenceAuthoritative = true;
         if (_settingsBaseline) {
             for (const key of Object.keys(serverSettings)) {
                 if (protectedKeys.has(key)) continue;
@@ -467,6 +491,24 @@
                 (key) => _SHARED_SETTINGS_KEYS.indexOf(key) !== -1
             )
         });
+        if (Object.prototype.hasOwnProperty.call(acceptedSettings, 'subtitleEnabled')
+            && S.subtitleEnabled !== previousSubtitleEnabled
+            && window.subtitleBridge
+            && typeof window.subtitleBridge.setSubtitleEnabled === 'function') {
+            window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled, {
+                persist: false,
+                source: 'server-settings-refresh'
+            });
+        }
+        if (Object.prototype.hasOwnProperty.call(acceptedSettings, 'userLanguage')
+            && S.userLanguage !== previousUserLanguage
+            && window.subtitleBridge
+            && typeof window.subtitleBridge.setUserLanguage === 'function') {
+            window.subtitleBridge.setUserLanguage(S.userLanguage, {
+                persist: false,
+                source: 'server-settings-refresh'
+            });
+        }
         if (changed && shouldReschedule) {
             if (typeof window.appProactive !== 'undefined'
                 && window.appProactive.scheduleProactiveChat) {
@@ -475,6 +517,7 @@
                 window.scheduleProactiveChat();
             }
         }
+        _dispatchConversationSettingsHydrated();
     }
     // Bounded gate for the boot settings GET: settings POST bodies are built
     // at send time AFTER awaiting this gate, so once the GET settled the merge
@@ -567,6 +610,7 @@
         'voiceInputResourceOptimizationEnabled',
         'avatarReactionBubbleEnabled',
         'slopFilterEnabled',
+        'captureSelfUiMaskEnabled',
         'visitEnabled',
         'visitVoiceEnabled',
         'proactiveChatInterval',
@@ -613,6 +657,7 @@
             voiceInputResourceOptimizationEnabled: true,
             avatarReactionBubbleEnabled: true,
             slopFilterEnabled: true,
+            captureSelfUiMaskEnabled: true,
             visitEnabled: false,
             visitVoiceEnabled: true,
             proactiveChatInterval: Number.isFinite(C.DEFAULT_PROACTIVE_CHAT_INTERVAL)
@@ -681,6 +726,7 @@
             voiceInputResourceOptimizationEnabled: S.voiceInputResourceOptimizationEnabled,
             avatarReactionBubbleEnabled: S.avatarReactionBubbleEnabled,
             slopFilterEnabled: S.slopFilterEnabled,
+            captureSelfUiMaskEnabled: S.captureSelfUiMaskEnabled,
             visitEnabled: S.visitEnabled,
             visitVoiceEnabled: S.visitVoiceEnabled,
             proactiveChatInterval: S.proactiveChatInterval,
@@ -1123,6 +1169,31 @@
         return changedKeys;
     }
 
+    // Whether this window's value for `key` is a write the server confirmed
+    // at a revision older than a server snapshot that now holds a different
+    // value: the server changed the key after that write, so the snapshot's
+    // value is the newer one. Used by the 412 merge so a value received from
+    // another window does not overwrite a newer server value on retry. A
+    // write without a confirmed revision (unconfirmed, or this window's own
+    // edit) cannot be ordered against the server and is left to the caller.
+    function _confirmedValueSupersededOnServer(key, serverSettings, serverRevision) {
+        if (key === 'independentAsrEnabled') return false;
+        if (!serverSettings || typeof serverSettings !== 'object'
+            || !Number.isInteger(serverRevision)) return false;
+        if (!Object.prototype.hasOwnProperty.call(serverSettings, key)) return false;
+        const token = _knownSharedKeyWrites[key];
+        if (!token || !Number.isInteger(token.confirmedRevision)) return false;
+        // A delayed 412 can be older than a server value this window has
+        // since taken from a server merge; only a snapshot newer than both
+        // may replace the current value.
+        const localServerRevision = _knownServerKeyRevisions[key];
+        const floor = Number.isInteger(localServerRevision)
+            ? Math.max(token.confirmedRevision, localServerRevision)
+            : token.confirmedRevision;
+        return serverRevision > floor
+            && serverSettings[key] !== getConversationSettings()[key];
+    }
+
     function _markEtagConfirmedSharedSettings(
         settingsAtSend,
         serverSettings,
@@ -1216,18 +1287,165 @@
         }
     }
 
+    // Whether a server-merge snapshot's value for `key` (the key is in
+    // meta.serverAuthoritativeKeys and meta.serverRevision is set) is older
+    // than what this window already holds: an older server revision, an
+    // explicit local write the server has not confirmed yet, or one it
+    // confirmed at a later revision. The storage listener drops such values;
+    // sharedSwitchRevokedElsewhere uses the same rule.
+    function _serverSnapshotIsOlderForKey(meta, key) {
+        const localToken = _knownSharedKeyWrites[key];
+        const mergeToken = meta.knownKeyWrites[key];
+        let confirmedRevision = localToken
+            && Number.isInteger(localToken.confirmedRevision)
+            ? localToken.confirmedRevision
+            : null;
+        if (_sharedWriteTokensEqual(localToken, mergeToken)
+            && Number.isInteger(mergeToken.confirmedRevision)) {
+            confirmedRevision = Math.max(
+                Number.isInteger(confirmedRevision) ? confirmedRevision : 0,
+                mergeToken.confirmedRevision
+            );
+        }
+        const localServerRevision = _knownServerKeyRevisions[key];
+        return !!((Number.isInteger(_conversationSettingsRevision)
+                && meta.serverRevision < _conversationSettingsRevision)
+            || (localToken && !Number.isInteger(confirmedRevision))
+            || (Number.isInteger(confirmedRevision)
+                && meta.serverRevision < confirmedRevision)
+            || (Number.isInteger(localServerRevision)
+                && meta.serverRevision < localServerRevision));
+    }
+
+    // Another window may have turned a shared switch off (for screen consent:
+    // turned privacy mode on) before its storage event reached this window.
+    // Returns that write's token, or null.
+    // Read-only. Only a revocation carrying the key's own write token counts
+    // (the explicit write, or the knownKeyWrites token that window's later
+    // unrelated saves keep carrying) and only when it is newer than what this
+    // window already holds -- the storage listener's per-key write-token
+    // comparison and its server-floor check. The listener's pending-key and
+    // server-merge revision rules are not repeated: in those races this may
+    // revoke where the listener would keep a pending value for a moment, and
+    // the revoking window's own event, arriving next, settles the same way.
+    // An incidental stale "false" another window copied along in an
+    // unrelated save is not a choice and is ignored.
+    function _unseenSharedRevocationToken(key) {
+        let stored = null;
+        try {
+            const raw = localStorage.getItem('project_neko_settings');
+            stored = raw ? JSON.parse(raw) : null;
+        } catch (_) {
+            return null;
+        }
+        if (!stored || stored[key] !== false) return null;
+        const meta = _readSharedWriteMeta(stored);
+        if (!meta || meta.writerId === _SHARED_WRITER_ID) return null;
+        const token = meta.changedKeys.indexOf(key) !== -1
+            ? meta
+            : meta.knownKeyWrites[key];
+        if (!_sharedWriteTokenOutranks(token, _knownSharedKeyWrites[key])) return null;
+        // Same server-floor check as the listener: a write the server has
+        // since superseded is not a pending revocation.
+        if (_keyTokenPredatesServerFloor(
+            key,
+            meta.knownKeyWrites[key]
+        )) return null;
+        return token;
+    }
+
+    function _unseenVisionRevocationToken() {
+        return _unseenSharedRevocationToken('proactiveVisionEnabled');
+    }
+
+    // Whether another window turned this shared boolean setting off and this
+    // window has not received that write yet: an explicit write carrying the
+    // key's newer write token, or a server value another window merged (the
+    // key is server-authoritative in that snapshot and not older than what
+    // this window holds, the storage listener's rule). A stale "false" copied
+    // along in an unrelated save is neither and does not count.
+    function sharedSwitchRevokedElsewhere(key) {
+        if (_SHARED_SETTINGS_KEYS.indexOf(key) === -1) return false;
+        if (_unseenSharedRevocationToken(key)) return true;
+        let stored = null;
+        try {
+            const raw = localStorage.getItem('project_neko_settings');
+            stored = raw ? JSON.parse(raw) : null;
+        } catch (_) {
+            return false;
+        }
+        if (!stored || stored[key] !== false) return false;
+        const meta = _readSharedWriteMeta(stored);
+        if (!meta || meta.writerId === _SHARED_WRITER_ID) return false;
+        if (!Number.isInteger(meta.serverRevision)
+            || meta.serverAuthoritativeKeys.indexOf(key) === -1) return false;
+        return !_serverSnapshotIsOlderForKey(meta, key);
+    }
+
+    // Live screen consent this window reports to the backend and acts on
+    // (settings save, cross-window sync, WebSocket reconnect): this window's
+    // value, overridden by an unseen revocation from another window. A failed
+    // local save does not change it: this window's own value is used. (If that
+    // save failed AND another window's newer revocation is stored, this
+    // reports "not allowed" even for a fresh local enable: the safe side.)
+    function visionConsentForBackend() {
+        if (S.proactiveVisionEnabled !== true) return S.proactiveVisionEnabled;
+        return !_unseenVisionRevocationToken();
+    }
+
+    // Saving this window's stale "allowed" copy would overwrite an unseen
+    // revocation in localStorage and the server body. Adopt it first, the way
+    // the storage listener will once the event arrives. A value this window
+    // changed since its last sync is newer intent and stays.
+    function _adoptUnseenVisionRevocation(value) {
+        const key = 'proactiveVisionEnabled';
+        if (value !== true) return value;
+        if (_settingsBaseline
+            && Object.prototype.hasOwnProperty.call(_settingsBaseline, key)
+            && _settingsBaseline[key] !== value) return value;
+        const token = _unseenVisionRevocationToken();
+        if (!token) return value;
+        _rememberSharedKeyWrites([key], token);
+        // Record it as a cross-window change, as the listener does, so a 412
+        // conflict merge keeps it instead of restoring the server's older
+        // "allowed" (see preservedKeys in syncSettingsToServer).
+        _noteCrossWindowMutations({ [key]: false }, [key]);
+        // Even when this window toggled the key before (it stays in the dirty
+        // set), the adopted value is another window's choice: roll the
+        // baseline so this save and the next do not claim it as this
+        // window's explicit write with a fresh write id.
+        if (_settingsBaseline) {
+            _settingsBaseline[key] = false;
+        }
+        return false;
+    }
+
+    // Privacy mode, Proactive Chat and its Screen Share option together
+    // decide whether the voice-call heartbeat may look at the screen. Run
+    // after every save and every cross-window sync, like the privacy check.
+    function syncSpeechVisionWithSwitches() {
+        try {
+            if (typeof window.syncProactiveVisionDuringSpeech === 'function') {
+                window.syncProactiveVisionDuringSpeech();
+            }
+        } catch (error) {
+            console.warn('[app-settings] 同步语音主动视觉失败:', error);
+        }
+    }
+
     function stopVisionAfterPrivacyEnabled() {
+        const consent = visionConsentForBackend();
         // Screenshots taken before a revocation must not ride a later request,
         // even if consent is re-enabled before that request is sent.
         if (window.appProactive && typeof window.appProactive.noteProactiveVisionConsent === 'function') {
-            window.appProactive.noteProactiveVisionConsent(S.proactiveVisionEnabled);
+            window.appProactive.noteProactiveVisionConsent(consent);
         }
         // Notify live work before the queued settings POST reaches disk. Reconnect
         // repeats this snapshot; enabling still needs persisted backend consent.
         if (window.appWebSocket && typeof window.appWebSocket.syncProactiveVisionConsent === 'function') {
-            window.appWebSocket.syncProactiveVisionConsent(S.proactiveVisionEnabled);
+            window.appWebSocket.syncProactiveVisionConsent(consent);
         }
-        if (S.proactiveVisionEnabled !== false) return;
+        if (consent !== false) return;
 
         try {
             if (typeof window.stopProactiveVisionDuringSpeech === 'function') {
@@ -1274,15 +1492,31 @@
      * 从服务器加载对话设置（异步）
      * 成功时返回设置对象，失败时返回 null
      */
-    async function loadSettingsFromServer() {
+    async function loadSettingsFromServer(options) {
+        const bounded = !!(options && options.bounded);
         try {
-            const response = await fetch('/api/config/conversation-settings', {
-                method: 'GET',
-                headers: { 'Content-Type': 'application/json' }
-            });
-            if (!response.ok) return null;
-            const data = await response.json();
-            if (!data.success) return null;
+            let response;
+            let data;
+            if (bounded) {
+                const res = await _fetchConversationSettingsJsonWithTimeout(
+                    '/api/config/conversation-settings',
+                    {
+                        method: 'GET',
+                        headers: { 'Content-Type': 'application/json' }
+                    }
+                );
+                response = res.response;
+                data = res.data;
+                if (!response.ok) return null;
+            } else {
+                response = await fetch('/api/config/conversation-settings', {
+                    method: 'GET',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                if (!response.ok) return null;
+                data = await response.json();
+            }
+            if (!data || !data.success) return null;
             const hasSettings = data.settings && Object.keys(data.settings).length > 0;
             const telemetryBranch = (typeof data.telemetryBranch === 'string' && data.telemetryBranch) || null;
             const etag = _responseEtag(response);
@@ -1443,6 +1677,7 @@
                     ? Object.assign({}, _lastOptimizationDecision)
                     : null;
                 const headers = { 'Content-Type': 'application/json' };
+                const revisionAtSend = _conversationSettingsRevision;
                 if (_conversationSettingsEtag) {
                     headers['If-Match'] = _conversationSettingsEtag;
                 }
@@ -1464,6 +1699,34 @@
                             }
                         );
                     const nextEtag = _responseEtag(response);
+                    // A 412 that arrives late can carry a snapshot older than
+                    // the revision this window has since taken from a server
+                    // merge in another window. Keep the newer ETag, revision
+                    // and values, and just retry with them. A snapshot older
+                    // than the revision known when the request was sent is not
+                    // late (the server had reached that revision already): the
+                    // server's revision went back, so adopt it as before.
+                    // A skip still uses up an attempt. Known cost: if the
+                    // revision this window holds was raised while the request
+                    // was in flight, a 412 that is not late is skipped once
+                    // and adopted on the next attempt. That happens with a
+                    // losing ASR decision (its 412 has the If-Match
+                    // revision), or after a rollback when another window
+                    // broadcasts the pre-rollback revision. Only further
+                    // concurrent writes using up every attempt drop the sync;
+                    // the edit stays pending for the next save.
+                    if (response.status === 412
+                        && Number.isInteger(data.revision)
+                        && Number.isInteger(_conversationSettingsRevision)
+                        && data.revision < _conversationSettingsRevision
+                        && !(Number.isInteger(revisionAtSend)
+                            && data.revision < revisionAtSend)) {
+                        if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
+                            continue;
+                        }
+                        console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
+                        return;
+                    }
                     if (nextEtag) _conversationSettingsEtag = nextEtag;
                     if (Number.isInteger(data.revision)) {
                         _conversationSettingsRevision = data.revision;
@@ -1478,6 +1741,23 @@
                         _settingsChangedSince(settings, mutationVersionAtSend).forEach((key) => {
                             preservedKeys.add(key);
                         });
+                        // A value received from another window is kept over
+                        // the 412 snapshot only while it may be the newer
+                        // one. When its write was confirmed before a server
+                        // revision that holds a different value, the server
+                        // changed the key since: take the server's value.
+                        // Unsaved local edits stay preserved.
+                        const conflictServerSettings = _serverSettingsForMerge(data);
+                        for (const key of Array.from(preservedKeys)) {
+                            if (_pendingSettingsKeys.has(key)) continue;
+                            if (_confirmedValueSupersededOnServer(
+                                key,
+                                conflictServerSettings,
+                                data.revision
+                            )) {
+                                preservedKeys.delete(key);
+                            }
+                        }
                         _mergeConversationSettingsSnapshot(data, preservedKeys);
                         if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
                             continue;
@@ -1607,6 +1887,84 @@
     }
 
     /**
+     * Refresh conversation settings from the server (e.g. on a
+     * `conversation_settings_changed` WebSocket broadcast). Chained onto
+     * `_syncChainTail` with revision deduplication and bounded timeout so
+     * unsaved local edits are preserved and subsequent saves carry the latest
+     * ETag/revision without ever wedging `_syncChainTail`.
+     */
+    function refreshFromServer(notice) {
+        const runRefresh = async () => {
+            await _settingsGetGate;
+            try {
+                const noticeRevision = notice && Number.isInteger(notice.revision)
+                    ? notice.revision
+                    : null;
+                if (noticeRevision !== null
+                    && Number.isInteger(_conversationSettingsRevision)
+                    && noticeRevision <= _conversationSettingsRevision) {
+                    return false;
+                }
+                const mutationVersionAtGetStart = _crossWindowMutationVersion;
+                const etagKeyMutationVersionsBeforeGet = _etagKeyMutationVersionsSnapshot();
+                const data = await loadSettingsFromServer({ bounded: true });
+                if (!data) return false;
+                const dataRevision = Number.isInteger(data.revision) ? data.revision : null;
+                if (dataRevision !== null
+                    && Number.isInteger(_conversationSettingsRevision)
+                    && dataRevision < _conversationSettingsRevision) {
+                    return false;
+                }
+                const preservedKeys = new Set(_pendingSettingsKeys);
+                _crossWindowSettingsNewerThanEtag(etagKeyMutationVersionsBeforeGet).forEach((key) => {
+                    preservedKeys.add(key);
+                });
+                for (const key of Object.keys(_crossWindowKeyMutationVersions)) {
+                    if ((_crossWindowKeyMutationVersions[key] || 0) > mutationVersionAtGetStart) {
+                        preservedKeys.add(key);
+                    }
+                }
+                const refreshServerSettings = _serverSettingsForMerge(data);
+                for (const key of Array.from(preservedKeys)) {
+                    if (_pendingSettingsKeys.has(key)) continue;
+                    if (_confirmedValueSupersededOnServer(
+                        key,
+                        refreshServerSettings,
+                        data.revision
+                    )) {
+                        preservedKeys.delete(key);
+                    }
+                }
+                const currentSettingsBeforeMerge = getConversationSettings();
+                if (data.etag) {
+                    _conversationSettingsEtag = data.etag;
+                    _SHARED_SETTINGS_KEYS.forEach((key) => {
+                        const serverAlreadyMatchesPreserved = preservedKeys.has(key)
+                            && !_pendingSettingsKeys.has(key)
+                            && refreshServerSettings
+                            && Object.prototype.hasOwnProperty.call(refreshServerSettings, key)
+                            && refreshServerSettings[key] === currentSettingsBeforeMerge[key];
+                        if (preservedKeys.has(key) && !serverAlreadyMatchesPreserved) return;
+                        _conversationSettingsEtagKeyMutationVersions[key] =
+                            mutationVersionAtGetStart;
+                    });
+                }
+                if (dataRevision !== null) {
+                    _conversationSettingsRevision = dataRevision;
+                }
+                _mergeConversationSettingsSnapshot(data, preservedKeys);
+                return true;
+            } catch (err) {
+                console.warn('[app-settings] Failed to refresh settings from server:', err);
+                return false;
+            }
+        };
+        const chained = _syncChainTail.then(runRefresh, runRefresh);
+        _syncChainTail = chained;
+        return chained;
+    }
+
+    /**
      * 检测用户是否处于中国地区
      * 通过时区和浏览器语言判断
      */
@@ -1653,9 +2011,11 @@
         const currentProactive = typeof window.proactiveChatEnabled !== 'undefined'
             ? window.proactiveChatEnabled
             : S.proactiveChatEnabled;
-        const currentVision = typeof window.proactiveVisionEnabled !== 'undefined'
-            ? window.proactiveVisionEnabled
-            : S.proactiveVisionEnabled;
+        const currentVision = _adoptUnseenVisionRevocation(
+            typeof window.proactiveVisionEnabled !== 'undefined'
+                ? window.proactiveVisionEnabled
+                : S.proactiveVisionEnabled
+        );
         const currentContextPrompt = typeof window.activityContextPromptEnabled !== 'undefined'
             ? window.activityContextPromptEnabled !== false
             : S.activityContextPromptEnabled !== false;
@@ -1717,6 +2077,9 @@
         const currentSlopFilter = typeof window.slopFilterEnabled !== 'undefined'
             ? window.slopFilterEnabled
             : S.slopFilterEnabled;
+        const currentCaptureSelfUiMask = typeof window.captureSelfUiMaskEnabled !== 'undefined'
+            ? window.captureSelfUiMaskEnabled
+            : S.captureSelfUiMaskEnabled;
         const currentVisitEnabled = typeof window.visitEnabled !== 'undefined'
             ? window.visitEnabled
             : S.visitEnabled;
@@ -1792,6 +2155,7 @@
             voiceInputResourceOptimizationEnabled: currentVoiceResourceOptimization,
             avatarReactionBubbleEnabled: currentAvatarReactionBubble,
             slopFilterEnabled: currentSlopFilter,
+            captureSelfUiMaskEnabled: currentCaptureSelfUiMask,
             visitEnabled: currentVisitEnabled,
             visitVoiceEnabled: currentVisitVoiceEnabled,
             proactiveChatInterval: currentProactiveChatInterval,
@@ -1844,6 +2208,7 @@
         S.voiceInputResourceOptimizationEnabled = currentVoiceResourceOptimization;
         S.avatarReactionBubbleEnabled = currentAvatarReactionBubble;
         S.slopFilterEnabled = currentSlopFilter;
+        S.captureSelfUiMaskEnabled = currentCaptureSelfUiMask;
         S.visitEnabled = currentVisitEnabled;
         S.visitVoiceEnabled = currentVisitVoiceEnabled;
         S.proactiveChatInterval = currentProactiveChatInterval;
@@ -1852,6 +2217,7 @@
         S.renderQuality = currentRenderQuality;
         S.targetFrameRate = currentTargetFrameRate;
         stopVisionAfterPrivacyEnabled();
+        syncSpeechVisionWithSwitches();
         // 同步字幕设置到共享状态
         S.subtitleEnabled = currentSubtitleEnabled;
         S.userLanguage = currentUserLanguage;
@@ -2037,6 +2403,7 @@
                     );
                 S.avatarReactionBubbleEnabled = settings.avatarReactionBubbleEnabled ?? true;
                 S.slopFilterEnabled = settings.slopFilterEnabled ?? true;
+                S.captureSelfUiMaskEnabled = settings.captureSelfUiMaskEnabled ?? true;
                 S.visitEnabled = settings.visitEnabled ?? false;
                 S.visitVoiceEnabled = settings.visitVoiceEnabled ?? true;
                 S.proactiveChatInterval = settings.proactiveChatInterval ?? C.DEFAULT_PROACTIVE_CHAT_INTERVAL;
@@ -2188,6 +2555,7 @@
         window.autoMemoryRecallEnabled = S.autoMemoryRecallEnabled;
         // 同理：自然表达开关也镜像到 window，避免设置弹窗在 reload 后误显示为开。
         window.slopFilterEnabled = S.slopFilterEnabled;
+        window.captureSelfUiMaskEnabled = S.captureSelfUiMaskEnabled;
         window.visitEnabled = S.visitEnabled;
         window.visitVoiceEnabled = S.visitVoiceEnabled;
 
@@ -2396,6 +2764,7 @@
                     || (_crossWindowKeyMutationVersions.proactiveChatInterval || 0)
                         > mutationVersionAtGetStart;
                 if (branchResolutionFinalized
+                        && !serverSnapshotOlderThanCurrent
                         && telemetryBranch === _PROACTIVE_INTERVAL_AB_BRANCH
                         && !serverHasIntervalPref
                         && !userTouchedInterval
@@ -2432,6 +2801,7 @@
                     window.autoMemoryRecallEnabled = S.autoMemoryRecallEnabled;
                     window.avatarReactionBubbleEnabled = S.avatarReactionBubbleEnabled;
                     window.slopFilterEnabled = S.slopFilterEnabled;
+                    window.captureSelfUiMaskEnabled = S.captureSelfUiMaskEnabled;
                     window.visitEnabled = S.visitEnabled;
                     window.visitVoiceEnabled = S.visitVoiceEnabled;
                     window.proactiveChatInterval = S.proactiveChatInterval;
@@ -2457,9 +2827,7 @@
                 // An open voice panel decided its local-ASR switch from the boot
                 // default; let it re-decide now that every server value is merged
                 // into S (dispatching earlier would still show the boot default).
-                try {
-                    window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
-                } catch (_) {}
+                _dispatchConversationSettingsHydrated();
 
                 // 把 branch 暴露给情境弹窗模块（app-context-prompt.js）并广播 settings-ready
                 // 信号——必须放在所有设置合并（server merge + saveSettings）之后。否则被缓存的
@@ -2485,6 +2853,11 @@
                 // 把首启本地默认值写到服务器；GET 回来读到自家 echo 误判「云端已有偏好」、干扰
                 // 设置合并，marker 也可能错误留存。GET 走 finally 后周期同步才安全
                 startPeriodicSync();
+                // Settings are now final (merged, or local on a failed GET), and
+                // a merge without changes saves nothing: give the switch
+                // reconcile its baseline here, so the first switch-off in this
+                // window is seen as a change and ends in-flight vision rounds.
+                syncSpeechVisionWithSwitches();
             });
             // Gate settings POSTs (bounded) behind the GET+merge so their
             // send-time snapshots carry server truth for untouched fields;
@@ -2503,6 +2876,7 @@
             // GET 链路本身就挂了，至少把 periodic sync 起来兜底，
             // 避免用户的本地修改永远上不了服务器
             startPeriodicSync();
+            syncSpeechVisionWithSwitches(); // baseline, as in the finally above
         }
     }
 
@@ -2682,18 +3056,10 @@
                         key
                     )) continue;
                     const localToken = _knownSharedKeyWrites[key];
-                    const incomingToken = meta.knownKeyWrites[key];
-                    const localServerRevision =
-                        _knownServerKeyRevisions[key];
-                    const incomingPredatesServerFloor =
-                        Number.isInteger(localServerRevision)
-                        && incomingToken
-                        && Number.isInteger(
-                            incomingToken.confirmedRevision
-                        )
-                        && incomingToken.confirmedRevision
-                            < localServerRevision;
-                    if (incomingPredatesServerFloor
+                    if (_keyTokenPredatesServerFloor(
+                        key,
+                        meta.knownKeyWrites[key]
+                    )
                         || (localToken
                             && !_sharedWriteTokenOutranks(meta, localToken)
                             && !_sharedWriteTokensEqual(meta, localToken))) {
@@ -2730,36 +3096,7 @@
                         Number.isInteger(meta.serverRevision)
                         && meta.serverAuthoritativeKeys.indexOf(key) !== -1;
                     if (serverAuthoritative) {
-                        let confirmedRevision = localToken
-                            && Number.isInteger(localToken.confirmedRevision)
-                            ? localToken.confirmedRevision
-                            : null;
-                        if (_sharedWriteTokensEqual(localToken, mergeToken)
-                            && Number.isInteger(
-                                mergeToken.confirmedRevision
-                            )) {
-                            confirmedRevision = Math.max(
-                                Number.isInteger(confirmedRevision)
-                                    ? confirmedRevision
-                                    : 0,
-                                mergeToken.confirmedRevision
-                            );
-                        }
-                        const localServerRevision =
-                            _knownServerKeyRevisions[key];
-                        const serverSnapshotIsOlder =
-                            (Number.isInteger(_conversationSettingsRevision)
-                                && meta.serverRevision
-                                    < _conversationSettingsRevision)
-                            || (localToken
-                                && !Number.isInteger(confirmedRevision))
-                            || (Number.isInteger(confirmedRevision)
-                                && meta.serverRevision
-                                    < confirmedRevision)
-                            || (Number.isInteger(localServerRevision)
-                                && meta.serverRevision
-                                    < localServerRevision);
-                        if (serverSnapshotIsOlder) {
+                        if (_serverSnapshotIsOlderForKey(meta, key)) {
                             if (incoming === settings) {
                                 incoming = Object.assign({}, settings);
                             }
@@ -2770,7 +3107,24 @@
                     // The merge envelope may be newer while this particular
                     // field still predates an explicit write already accepted
                     // here. Apply only when the sender's per-key provenance is
-                    // at least as new as ours.
+                    // at least as new as ours, and the server has not since
+                    // confirmed a newer value for the key: a stale window's
+                    // unrelated save can carry an old value under the same
+                    // token this window holds. A sender that has seen a newer
+                    // server revision for the key than this window carries a
+                    // server-merged value under the same old token: that
+                    // value is newer, not a stale copy.
+                    const senderServerRevision = meta.serverKeyRevisions[key];
+                    const senderKnowsNewerServer =
+                        Number.isInteger(senderServerRevision)
+                        && Number.isInteger(_knownServerKeyRevisions[key])
+                        && senderServerRevision > _knownServerKeyRevisions[key];
+                    if (!senderKnowsNewerServer
+                        && _keyTokenPredatesServerFloor(key, mergeToken)) {
+                        if (incoming === settings) incoming = Object.assign({}, settings);
+                        delete incoming[key];
+                        continue;
+                    }
                     if (localToken
                         && !_sharedWriteTokenOutranks(mergeToken, localToken)
                         && !(mergeToken
@@ -2782,6 +3136,7 @@
                 }
             }
             const pendingKeysToReassert = [];
+            const supersededPendingKeys = [];
             if (meta) {
                 // Keep this as for...of: static listener-contract tests slice
                 // at the first callback terminator.
@@ -2797,13 +3152,26 @@
                             || _sharedWriteTokenOutranks(meta, localToken)
                             || (meta.writeId === localToken.writeId
                                 && meta.writerId === localToken.writerId));
-                    if (incomingCanSupersede) continue;
+                    if (incomingCanSupersede) {
+                        // The other window's newer edit replaces this
+                        // window's unsaved one, so it is no longer this
+                        // window's to send: the baseline rolls to it below.
+                        // Left pending, the next unrelated save would send the
+                        // received value out as this window's explicit write.
+                        if (Object.prototype.hasOwnProperty.call(incoming, key)) {
+                            supersededPendingKeys.push(key);
+                        }
+                        continue;
+                    }
                     if (!Object.prototype.hasOwnProperty.call(settings, key)) continue;
                     if (Object.prototype.hasOwnProperty.call(incoming, key)) {
                         if (incoming === settings) incoming = Object.assign({}, settings);
                         delete incoming[key];
                     }
                     pendingKeysToReassert.push(key);
+                }
+                for (const key of supersededPendingKeys) {
+                    _pendingSettingsKeys.delete(key);
                 }
             }
             _noteCrossWindowMutations(incoming, meta ? meta.changedKeys : null);
@@ -2870,14 +3238,26 @@
             // pending settings GET skips it as user-owned. A received value
             // laundered into user intent that way can pin a whole window to a
             // stale ASR route and POST it back over the server's. Keys this
-            // window really did touch stay dirty and keep their authority.
+            // window really did touch stay dirty and keep their authority:
+            // _dirtySettingsKeys is not changed here.
+            // The roll covers dirty keys too. An edit this window already
+            // saved (dirty, no longer pending) does not make a later value
+            // from another window this window's own: without the roll, the next
+            // unrelated save re-marks the key pending and sends the received
+            // value out as a fresh explicit write (new write token, kept over
+            // the server value on a 412), overwriting a newer change the other
+            // window made in the meantime. An unsaved change here (still
+            // pending) was dropped from `incoming` above and is reasserted
+            // (unless a newer explicit write from the other window superseded
+            // it), so it is not rolled: the same rule as the save-time adoption
+            // (_adoptUnseenVisionRevocation), where this window's unsaved value
+            // stays and a value it merely received is never sent out as its own.
             // for...of rather than a forEach callback on purpose: the
             // callback's closing punctuation would truncate the listener slice
             // that test_cross_window_asr_flip_marks_hydration_and_asr_dirty
             // extracts by string split.
             if (_settingsBaseline) {
                 for (const key of _SHARED_SETTINGS_KEYS) {
-                    if (_dirtySettingsKeys.has(key)) continue;
                     if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
                     _settingsBaseline[key] = S[key];
                 }
@@ -2958,6 +3338,7 @@
                 ));
             }
             stopVisionAfterPrivacyEnabled();
+            syncSpeechVisionWithSwitches();
             if (changed && shouldReschedule && typeof window.scheduleProactiveChat === 'function') {
                 window.scheduleProactiveChat();
             }
@@ -3069,8 +3450,11 @@
     // ======================== 导出 ========================
 
     mod.saveSettings = saveSettings;
+    mod.visionConsentForBackend = visionConsentForBackend;
+    mod.sharedSwitchRevokedElsewhere = sharedSwitchRevokedElsewhere;
     mod.loadSettings = loadSettings;
     mod.syncSettingsToServer = syncSettingsToServer;
+    mod.refreshFromServer = refreshFromServer;
     mod.getConversationSettings = getConversationSettings;
     mod.initProactiveChatScheduler = initProactiveChatScheduler;
     mod._isUserRegionChina = _isUserRegionChina;

@@ -60,6 +60,65 @@
     let _agentTaskReconcileTimer = null;
     let _agentTaskReconcileInFlight = false;
     const _agentTaskMissingCounts = new Map();
+    let _lastAppliedUiLanguageRevision = null;
+    let _lastAppliedUiLanguageFallbackRevision = null;
+    const AGENT_TASK_TERMINAL_LINGER_MS = 25000;
+
+    function isStickyTerminalAgentTask(task) {
+        if (window.AgentHUD && typeof window.AgentHUD.isStickyTerminalTask === 'function') {
+            return window.AgentHUD.isStickyTerminalTask(task);
+        }
+        if (!task || typeof task !== 'object') return false;
+        if (task.status === 'failed' || task.status === 'blocked') return true;
+        if (task.status === 'completed') {
+            if (task.familiar && task.familiar.leveled) return true;
+            if (task.has_artifacts === true) return true;
+        }
+        return false;
+    }
+
+    function emitAgentTasksUpdated() {
+        try {
+            var tasks = window._agentTaskMap && typeof window._agentTaskMap.values === 'function'
+                ? Array.from(window._agentTaskMap.values())
+                : [];
+            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('neko:agent-tasks-updated', {
+                    detail: { tasks: tasks }
+                }));
+            }
+        } catch (_) { /* ignore */ }
+    }
+
+    function extractNotificationOutcomeBrief(text) {
+        if (typeof text !== 'string') return '';
+        var clean = text.replace(/\s+/g, ' ').trim();
+        if (!clean) return '';
+        var firstSentence = clean.split(/[。！？!?\n]/)[0].trim() || clean;
+        return firstSentence.length > 48 ? firstSentence.slice(0, 47) + '…' : firstSentence;
+    }
+
+    function mergeActiveTasksSnapshot(filteredSnapshotTasks, curName) {
+        var prevMap = window._agentTaskMap;
+        var now = Date.now();
+        var nextMap = new Map();
+        (filteredSnapshotTasks || []).forEach(function (t) {
+            if (t && t.id) nextMap.set(t.id, t);
+        });
+        if (prevMap && typeof prevMap.forEach === 'function') {
+            prevMap.forEach(function (t, id) {
+                if (!t || nextMap.has(id)) return;
+                if (curName && t.lanlan_name && t.lanlan_name !== curName) return;
+                var isTerminal = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled' || t.status === 'blocked';
+                if (!isTerminal) return;
+                if (isStickyTerminalAgentTask(t) || (t.terminal_at && (now - t.terminal_at < AGENT_TASK_TERMINAL_LINGER_MS))) {
+                    nextMap.set(id, t);
+                }
+            });
+        }
+        window._agentTaskMap = nextMap;
+        return nextMap;
+    }
 
     function scheduleAgentTaskReconciliation() {
         if (_agentTaskReconcileTimer || !window._agentTaskMap) return;
@@ -79,6 +138,8 @@
             }
             if (_agentTaskReconcileInFlight) return;
             _agentTaskReconcileInFlight = true;
+            // 发请求时每个任务是哪一份：请求在途时连接上又更新过的任务（换成了新的一份），服务端这次答的比它旧。
+            var askedWith = new Map(taskMap);
             try {
                 var result = await fetch('/api/agent/tasks', { cache: 'no-store' });
                 if (!result.ok) return;
@@ -113,44 +174,74 @@
                         return;
                     }
                     _agentTaskMissingCounts.delete(id);
-                    if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(current.status) === -1) return;
+                    if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(current.status) === -1) {
+                        // 还在办的任务：等不等用户回话、问的是哪条，按服务端的来。问话的推送漏了（连接断过）
+                        // 的话，悬浮窗上会一直留着上一条问话。
+                        // 请求在途时连接上刚更新过的不动：那边的更新，把正在输入的问话卡换掉会丢掉打到一半的字。
+                        if (askedWith.get(id) !== task) return;
+                        var askedNow = current.question && current.question.id;
+                        var askedHere = task.question && task.question.id;
+                        // 它派出去的使魔问的话（挂在它下面）也一样：哪几只在问、各问的是哪条。
+                        var askedBelow = function (one) {
+                            return (Array.isArray(one.sub_questions) ? one.sub_questions : []).map(function (item) {
+                                return item && typeof item === 'object' ? item.id + ':' + (item.question && item.question.id) : '';
+                            }).join('|');
+                        };
+                        if (current.status !== task.status || askedNow !== askedHere || askedBelow(current) !== askedBelow(task)) {
+                            taskMap.set(id, Object.assign({}, task, current));
+                            changed = true;
+                        }
+                        return;
+                    }
                     var terminalAt = Date.now();
-                    taskMap.set(id, Object.assign({}, task, current, { terminal_at: terminalAt }));
+                    var terminalTask = Object.assign({}, task, current, { terminal_at: terminalAt });
+                    taskMap.set(id, terminalTask);
                     changed = true;
                     if (!window._agentTaskRemoveTimers) window._agentTaskRemoveTimers = new Map();
-                    if (window._agentTaskRemoveTimers.has(id)) clearTimeout(window._agentTaskRemoveTimers.get(id));
-                    window._agentTaskRemoveTimers.set(id, setTimeout(function () {
-                        if (window._agentTaskMap.get(id)?.terminal_at === terminalAt) {
-                            window._agentTaskMap.delete(id);
-                            if (window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
-                                var remaining = Array.from(window._agentTaskMap.values());
-                                window.AgentHUD.updateAgentTaskHUD({
-                                    success: true, tasks: remaining, total_count: remaining.length,
-                                    running_count: remaining.filter(function (item) { return item.status === 'running' || item.status === 'waiting_user'; }).length,
-                                    queued_count: remaining.filter(function (item) { return item.status === 'queued'; }).length,
-                                    completed_count: remaining.filter(function (item) { return item.status === 'completed'; }).length,
-                                    failed_count: remaining.filter(function (item) { return item.status === 'failed'; }).length,
-                                    timestamp: new Date().toISOString()
-                                });
-                            }
-                            if (typeof window.checkAndToggleTaskHUD === 'function') window.checkAndToggleTaskHUD();
-                        }
+                    if (window._agentTaskRemoveTimers.has(id)) {
+                        clearTimeout(window._agentTaskRemoveTimers.get(id));
                         window._agentTaskRemoveTimers.delete(id);
-                    }, 10000));
+                    }
+                    if (!isStickyTerminalAgentTask(terminalTask)) {
+                        window._agentTaskRemoveTimers.set(id, setTimeout(function () {
+                            if (window._agentTaskMap.get(id)?.terminal_at === terminalAt) {
+                                window._agentTaskMap.delete(id);
+                                if (window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
+                                    var remaining = Array.from(window._agentTaskMap.values());
+                                    window.AgentHUD.updateAgentTaskHUD({
+                                        success: true, tasks: remaining, total_count: remaining.length,
+                                        running_count: remaining.filter(function (item) { return item.status === 'running' || item.status === 'waiting_user'; }).length,
+                                        queued_count: remaining.filter(function (item) { return item.status === 'queued'; }).length,
+                                        completed_count: remaining.filter(function (item) { return item.status === 'completed'; }).length,
+                                        failed_count: remaining.filter(function (item) { return item.status === 'failed'; }).length,
+                                        timestamp: new Date().toISOString()
+                                    });
+                                } else {
+                                    emitAgentTasksUpdated();
+                                }
+                                if (typeof window.checkAndToggleTaskHUD === 'function') window.checkAndToggleTaskHUD();
+                            }
+                            window._agentTaskRemoveTimers.delete(id);
+                        }, AGENT_TASK_TERMINAL_LINGER_MS));
+                    }
                 });
                 _agentTaskMissingCounts.forEach(function (_count, id) {
                     if (!taskMap.has(id)) _agentTaskMissingCounts.delete(id);
                 });
-                if (changed && window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
-                    var tasks = Array.from(taskMap.values());
-                    window.AgentHUD.updateAgentTaskHUD({
-                        success: true, tasks: tasks, total_count: tasks.length,
-                        running_count: tasks.filter(function (task) { return task.status === 'running' || task.status === 'waiting_user'; }).length,
-                        queued_count: tasks.filter(function (task) { return task.status === 'queued'; }).length,
-                        completed_count: tasks.filter(function (task) { return task.status === 'completed'; }).length,
-                        failed_count: tasks.filter(function (task) { return task.status === 'failed'; }).length,
-                        timestamp: new Date().toISOString()
-                    });
+                if (changed) {
+                    if (window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
+                        var tasks = Array.from(taskMap.values());
+                        window.AgentHUD.updateAgentTaskHUD({
+                            success: true, tasks: tasks, total_count: tasks.length,
+                            running_count: tasks.filter(function (task) { return task.status === 'running' || task.status === 'waiting_user'; }).length,
+                            queued_count: tasks.filter(function (task) { return task.status === 'queued'; }).length,
+                            completed_count: tasks.filter(function (task) { return task.status === 'completed'; }).length,
+                            failed_count: tasks.filter(function (task) { return task.status === 'failed'; }).length,
+                            timestamp: new Date().toISOString()
+                        });
+                    } else {
+                        emitAgentTasksUpdated();
+                    }
                 }
             } catch (_) { /* WebSocket remains primary; retry on the next tick. */ }
             finally { _agentTaskReconcileInFlight = false; }
@@ -261,10 +352,16 @@
         // would otherwise be lost while querying Electron display metadata.
         var request;
         try {
-            request = navigator.mediaDevices.getDisplayMedia({
+            // Numbered by the mask module (#3474): this request replaces the
+            // source the desktop shell remembers for this window.
+            var captureMask = window.appCaptureMask;
+            var displayMediaOptions = {
                 video: { displaySurface: 'monitor', frameRate: { max: 1 } },
                 audio: false
-            });
+            };
+            request = captureMask && typeof captureMask.requestDisplayMedia === 'function'
+                ? captureMask.requestDisplayMedia(navigator.mediaDevices, displayMediaOptions)
+                : navigator.mediaDevices.getDisplayMedia(displayMediaOptions);
         } catch (_) {
             _computerUseCaptureFailure = 'display_media_request_failed';
             return Promise.resolve(false);
@@ -1864,15 +1961,27 @@
         // Strip music commands before emotion analysis / subtitle translation
         fullText = fullText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
 
-        if (!fullText || !fullText.trim()) {
+        var isSpokenSplit = window._geminiTurnSpokenSplit === true;
+        var rawSpokenText = typeof window.getGeminiTurnSpokenText === 'function'
+            ? window.getGeminiTurnSpokenText()
+            : (typeof window._geminiTurnSpokenText === 'string'
+                ? window._geminiTurnSpokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
+                : '');
+        var spokenText = typeof rawSpokenText === 'string'
+            ? rawSpokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
+            : '';
+        var subtitleText = isSpokenSplit ? spokenText : fullText;
+        var emotionText = fullText || subtitleText;
+
+        if (!emotionText && !subtitleText) {
             return;
         }
 
         // Emotion analysis (5s timeout)
         setTimeout(async function () {
             try {
-                var emotionPromise = (typeof window.analyzeEmotion === 'function')
-                    ? window.analyzeEmotion(fullText)
+                var emotionPromise = (typeof window.analyzeEmotion === 'function' && emotionText)
+                    ? window.analyzeEmotion(emotionText)
                     : Promise.resolve(null);
                 var timeoutPromise = new Promise(function (_, reject2) {
                     setTimeout(function () { reject2(new Error('情感分析超时')); }, 5000);
@@ -1881,6 +1990,20 @@
                 if (emotionResult && emotionResult.emotion) {
                     if (typeof window.applyMessageReactionFromEmotion === 'function') {
                         try { window.applyMessageReactionFromEmotion(reactionTarget, emotionResult); } catch (_) { }
+                        // The emoji may come after the avatar emotion; collect it without holding the avatar.
+                        if (reactionTarget && emotionResult.reaction_pending
+                                && typeof window.fetchEmotionReaction === 'function') {
+                            window.fetchEmotionReaction(emotionResult.reaction_pending).then(function (reaction) {
+                                if (!reaction) return;
+                                try {
+                                    window.applyMessageReactionFromEmotion(reactionTarget, {
+                                        emotion: emotionResult.emotion,
+                                        confidence: emotionResult.confidence,
+                                        reaction: reaction
+                                    });
+                                } catch (_) { }
+                            });
+                        }
                     }
                     console.log(window.t('console.emotionAnalysisComplete'), emotionResult);
                     if (typeof window.applyEmotion === 'function') window.applyEmotion(emotionResult.emotion);
@@ -1904,22 +2027,25 @@
         // Frontend subtitle finalization: subtitle.js 内部根据开关决定是否
         // 真正发请求；不需要的语言会保留流式累积的原文，不会清空字幕。
         // 结构化 turn 收尾为 [markdown] 占位，跳过翻译链路。
-        if (window._turnIsStructured) {
+        if (window._turnIsStructured && !(isSpokenSplit && subtitleText)) {
             if (typeof window.finalizeSubtitleAsStructured === 'function') {
                 try { window.finalizeSubtitleAsStructured(); } catch (_) {}
             }
             return;
         }
+        if (!subtitleText) {
+            return;
+        }
         (async function () {
             try {
                 if (typeof window.translateAndShowSubtitle === 'function') {
-                    await window.translateAndShowSubtitle(fullText);
+                    await window.translateAndShowSubtitle(subtitleText);
                 }
             } catch (transError) {
                 console.error(window.t('console.translationProcessFailed'), {
                     error: transError.message,
                     stack: transError.stack,
-                    fullText: fullText.substring(0, 50) + '...'
+                    fullText: subtitleText.substring(0, 50) + '...'
                 });
                 if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
                     console.warn(window.t('console.translationUnavailable'));
@@ -2099,6 +2225,8 @@
         window._realisticGeminiQueue = [];
         window._realisticGeminiBuffer = '';
         window._geminiTurnFullText = '';
+        window._geminiTurnSpokenText = '';
+        window._geminiTurnSpokenSplit = false;
         window._pendingMusicCommand = '';
         window._structuredGeminiStreaming = false;
         window._isProcessingRealisticQueue = false;
@@ -2533,19 +2661,32 @@
      * only bypasses completed cache data; the generation fence remains a
      * defensive guard around request publication.
      */
-    function publishCoreApiCapability(provider, capability, localAsrAvailable) {
+    function publishCoreApiCapability(provider, capability, localAsrAvailable, asrSlot) {
         var previousProvider = S.coreApiProvider || '';
         var previousCapability = S.coreApiSupportsIndependentAsr;
         var previousLocalAsrAvailable = S.localAsrAvailable;
+        var previousAsrSlot = [S.asrSlotActive, S.asrSlotProvider, S.asrSlotAvailability].join('|');
         S.coreApiProvider = typeof provider === 'string' ? provider : '';
         S.coreApiSupportsIndependentAsr =
             typeof capability === 'boolean' ? capability : null;
         S.localAsrAvailable =
             typeof localAsrAvailable === 'boolean' ? localAsrAvailable : null;
+        // The speech-recognition slot from API settings. It overrides the Core
+        // route and the panel's independent-ASR choices; unknown stays null.
+        asrSlot = asrSlot && typeof asrSlot === 'object' ? asrSlot : {};
+        S.asrSlotActive = typeof asrSlot.active === 'boolean' ? asrSlot.active : null;
+        S.asrSlotProvider = S.asrSlotActive && typeof asrSlot.provider === 'string'
+            ? asrSlot.provider
+            : '';
+        S.asrSlotAvailability = S.asrSlotActive && typeof asrSlot.availability === 'string'
+            ? asrSlot.availability
+            : '';
         if (
             previousProvider !== S.coreApiProvider
             || previousCapability !== S.coreApiSupportsIndependentAsr
             || previousLocalAsrAvailable !== S.localAsrAvailable
+            || previousAsrSlot
+                !== [S.asrSlotActive, S.asrSlotProvider, S.asrSlotAvailability].join('|')
         ) {
             try {
                 window.dispatchEvent(new CustomEvent(
@@ -2614,7 +2755,12 @@
                     ? data.effectiveCoreApi
                     : data.coreApi,
                 data.supportsIndependentAsr,
-                data.localAsrAvailable
+                data.localAsrAvailable,
+                {
+                    active: data.asrSlotActive,
+                    provider: data.asrSlotProvider,
+                    availability: data.asrSlotAvailability
+                }
             );
         }).catch(function (error) {
             console.warn('[Core API] Failed to refresh ASR capability:', error);
@@ -2641,10 +2787,14 @@
 
     function syncProactiveVisionConsent(enabled) {
         if (typeof enabled !== 'boolean') {
-            enabled = window.appProactive
-                && typeof window.appProactive.isProactiveVisionEnabledNow === 'function'
-                ? window.appProactive.isProactiveVisionEnabledNow()
-                : S.proactiveVisionEnabled;
+            // Same rule as a settings save (appSettings.visionConsentForBackend):
+            // this window's value, unless another window's revocation has not
+            // reached it yet. An unknown local value still sends nothing.
+            enabled = S.proactiveVisionEnabled;
+            if (typeof enabled === 'boolean' && window.appSettings
+                && typeof window.appSettings.visionConsentForBackend === 'function') {
+                enabled = window.appSettings.visionConsentForBackend();
+            }
         }
         if (typeof enabled !== 'boolean' || !S.socket || S.socket.readyState !== WebSocket.OPEN) return;
         try {
@@ -2969,7 +3119,7 @@
         // 对 lanlan_name 做 percent-encode：WebSocket.url 会把非 ASCII 字符（中文角色名）
         // 编成 %XX，下面幂等守卫用 S.socket.url === wsUrl 比对，两侧编码口径必须一致，
         // 否则中文名时守卫永远失败、造不出真正的幂等。
-        var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentLanlanName);
+        var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentLanlanName) + '?caps=task_outcome,spoken_delta';
 
         // 幂等兜底：如果当前 socket 已经 OPEN 且指向同一个 URL，说明有 stale 路径
         // （比如 Chat 窗口里被误触发 onclose 排队的 auto-reconnect）到了这一步。
@@ -2978,6 +3128,8 @@
         if (S.socket && S.socket.readyState === WebSocket.OPEN && S.socket.url === wsUrl) {
             return;
         }
+        window._geminiTurnSpokenText = '';
+        window._geminiTurnSpokenSplit = false;
         // A queued proactive/plugin dispatch belongs to the connection and
         // character that created it. Invalidate both asynchronous playback
         // stages before replacing that scope.
@@ -3001,6 +3153,58 @@
         // ---- onopen ----
         S.socket.onopen = function () {
             if (S.socket !== _thisSocket) return;
+            // Discard cached builtin activity from any previous connection so a task whose
+            // `ended` event was missed while disconnected cannot be resurrected after reconnect,
+            // then restore any currently active occupations from the backend snapshot without
+            // overwriting fresher live WebSocket events.
+            window._agentBuiltinActivity = {};
+            window._agentBuiltinActivities = Object.create(null);
+            window._agentBuiltinActivitySeen = Object.create(null);
+            window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
+            var builtinActivityEpoch = window._agentBuiltinActivityEpoch;
+            if (typeof fetch === 'function') {
+                fetch('/api/agent/builtin/activity')
+                    .then(function (r) { return r && r.ok ? r.json() : null; })
+                    .then(function (payload) {
+                        if (S.socket !== _thisSocket || window._agentBuiltinActivityEpoch !== builtinActivityEpoch) return;
+                        if (!payload || !Array.isArray(payload.activity)) return;
+                        var seen = window._agentBuiltinActivitySeen || Object.create(null);
+                        payload.activity.forEach(function (item) {
+                            if (!item || !item.group || item.state !== 'started') return;
+                            if (seen[item.group]) return;
+                            if (item.commission_id != null && seen[item.group + '\0' + String(item.commission_id)]) return;
+                            if (!window._agentBuiltinActivity) window._agentBuiltinActivity = {};
+                            if (!window._agentBuiltinActivities) window._agentBuiltinActivities = Object.create(null);
+                            if (item.group === 'browser') {
+                                var groupMap = window._agentBuiltinActivities[item.group];
+                                if (!groupMap) {
+                                    groupMap = Object.create(null);
+                                    window._agentBuiltinActivities[item.group] = groupMap;
+                                }
+                                if (item.commission_id != null) {
+                                    groupMap[item.commission_id] = item;
+                                }
+                            }
+                            if (!window._agentBuiltinActivity[item.group]) {
+                                window._agentBuiltinActivity[item.group] = item;
+                            }
+                        });
+                    })
+                    .catch(function () { });
+            }
+            // 连接断开期间挂起的问话不会补发：连上时读一次现在还在等的。
+            if (window.NekoPowerAsk) { try { window.NekoPowerAsk.sync(); } catch (_) {} }
+            // session_ended_by_server latches suppressAssistantStreamUntilNextSession
+            // so late chunks of the ended session are dropped; only session_started
+            // used to clear it. A fresh socket (reconnect, or the character switch
+            // path that sets _pendingGreetingSwitch) can be served by a text session
+            // the backend reuses without sending session_started — e.g. the greeting
+            // on an existing OmniOfflineClient — so its replies would be dropped
+            // forever. Clear the latch here: the old socket's late frames are already
+            // rejected by the `S.socket !== _thisSocket` guard in onmessage, and on
+            // the same socket (no new onopen) the latch still holds until
+            // session_started.
+            S.suppressAssistantStreamUntilNextSession = false;
             if (window.nekoReplyTail) window.nekoReplyTail.reset();
             announceReplyTailCapability();
             if (window.appSettings) syncProactiveVisionConsent();
@@ -3065,8 +3269,7 @@
                     var filteredTasks = curName
                         ? activeTasks.filter(function (t) { return !t.lanlan_name || t.lanlan_name === curName; })
                         : activeTasks;
-                    window._agentTaskMap = new Map();
-                    filteredTasks.forEach(function (t) { if (t && t.id) window._agentTaskMap.set(t.id, t); });
+                    mergeActiveTasksSnapshot(filteredTasks, curName);
                     scheduleAgentTaskReconciliation();
                     var tasks = Array.from(window._agentTaskMap.values());
                     var hasRunning = tasks.some(function (t) { return t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user'; });
@@ -3087,6 +3290,7 @@
                     } else if (window.AgentHUD && typeof window.AgentHUD.hideAgentTaskHUD === 'function') {
                         window.AgentHUD.hideAgentTaskHUD();
                     }
+                    emitAgentTasksUpdated();
                 }
             }).catch(function () { });
 
@@ -3284,8 +3488,31 @@
 
         // ---- onmessage ----
         S.socket.onmessage = function (event) {
+            // A retired socket must not keep delivering ordinary chat/audio, but a
+            // stamped character-switch frame is control-plane ordering evidence.
+            // Parse text frames just enough to preserve that evidence before the
+            // socket ownership filter; unversioned legacy frames remain tied to
+            // the live socket and are ignored here.
+            var preParsedResponse = null;
+            if (!(event.data instanceof Blob)) {
+                try {
+                    preParsedResponse = JSON.parse(event.data);
+                } catch (_) { /* parsed normally below for the live socket */ }
+            }
             if (S.socket !== _thisSocket) {
-                console.log('[WS] stale onmessage skipped (socket already replaced)');
+                if (preParsedResponse
+                        && preParsedResponse.type === 'catgirl_switched'
+                        && Number.isSafeInteger(preParsedResponse.switch_revision)
+                        && preParsedResponse.switch_revision > 0
+                        && typeof window.handleCatgirlSwitch === 'function') {
+                    window.handleCatgirlSwitch(
+                        preParsedResponse.new_catgirl,
+                        preParsedResponse.old_catgirl,
+                        { switchRevision: preParsedResponse.switch_revision }
+                    );
+                } else {
+                    console.log('[WS] stale onmessage skipped (socket already replaced)');
+                }
                 return;
             }
 
@@ -3301,7 +3528,12 @@
             }
 
             try {
-                var response = JSON.parse(event.data);
+                var response = preParsedResponse || JSON.parse(event.data);
+                // UI activity is independent of assistant turns, voice and tutorial state.
+                if (response.type === 'reviewed_input_activity') {
+                    window.appProactive?.receiveReviewedInputActivity?.(response);
+                    return;
+                }
                 // 串门帧（visit_*）统一再派发一份给 static/visit/ 下的脚本（口型 / pacer）；
                 // 只派发、不 return，各类型的处理分支照常往下走
                 if (typeof response.type === 'string' && response.type.indexOf('visit_') === 0) {
@@ -3315,12 +3547,79 @@
                     window.appChatAvatarState?.onBackendChanged(response);
                     return;
                 }
+                if (response.type === 'conversation_settings_changed') {
+                    window.appSettings?.refreshFromServer?.(response);
+                    if (typeof response.ui_language === 'string' && response.ui_language.trim()
+                            && typeof window.changeLanguage === 'function') {
+                        const incomingUiLangRev = Number.isInteger(response.ui_language_revision)
+                            ? response.ui_language_revision
+                            : null;
+                        let shouldApplyUiLang = false;
+                        if (incomingUiLangRev !== null) {
+                            shouldApplyUiLang = _lastAppliedUiLanguageRevision === null
+                                || incomingUiLangRev > _lastAppliedUiLanguageRevision;
+                            if (shouldApplyUiLang) {
+                                _lastAppliedUiLanguageRevision = incomingUiLangRev;
+                            }
+                        } else {
+                            const incomingRevision = Number.isInteger(response.revision)
+                                ? response.revision
+                                : null;
+                            shouldApplyUiLang = incomingRevision === null
+                                || _lastAppliedUiLanguageFallbackRevision === null
+                                || incomingRevision >= _lastAppliedUiLanguageFallbackRevision;
+                            if (shouldApplyUiLang && incomingRevision !== null) {
+                                _lastAppliedUiLanguageFallbackRevision = incomingRevision;
+                            }
+                        }
+                        if (shouldApplyUiLang) {
+                            Promise.resolve(window.changeLanguage(response.ui_language.trim())).catch((err) => {
+                                console.warn('[WS] Failed to apply broadcast ui_language:', err);
+                            });
+                        }
+                    }
+                    return;
+                }
                 if (response.type === 'catgirl_switched') {
                     console.log(window.t('console.catgirlSwitchedReceived'), response);
                 }
 
                 if (response.type === 'plugin_view') {
                     if (window.NekoPluginViews) window.NekoPluginViews.receive(response.view);
+                    return;
+                }
+
+                // 喵能力的委托在问用户：聊天窗里出一张能直接作答的卡片；没带问题的是「不等了」，卡片收起。
+                if (response.type === 'nekopower_question') {
+                    if (window.NekoPowerAsk) window.NekoPowerAsk.receive(response);
+                    return;
+                }
+
+                if (response.type === 'task_outcome_stage') {
+                    var stageHandler = typeof window.handleReactTaskOutcomeStage === 'function'
+                        ? window.handleReactTaskOutcomeStage
+                        : (typeof window.stageReactTaskOutcome === 'function'
+                            ? window.stageReactTaskOutcome
+                            : (window.appChat && typeof window.appChat.handleTaskOutcomeStage === 'function'
+                                ? window.appChat.handleTaskOutcomeStage
+                                : (window.appChat && typeof window.appChat.stageReactTaskOutcome === 'function'
+                                    ? window.appChat.stageReactTaskOutcome
+                                    : null)));
+                    if (stageHandler) stageHandler(response);
+                    return;
+                }
+
+                if (response.type === 'task_outcome_commit') {
+                    var commitHandler = typeof window.handleReactTaskOutcomeCommit === 'function'
+                        ? window.handleReactTaskOutcomeCommit
+                        : (typeof window.commitReactTaskOutcome === 'function'
+                            ? window.commitReactTaskOutcome
+                            : (window.appChat && typeof window.appChat.handleTaskOutcomeCommit === 'function'
+                                ? window.appChat.handleTaskOutcomeCommit
+                                : (window.appChat && typeof window.appChat.commitReactTaskOutcome === 'function'
+                                    ? window.appChat.commitReactTaskOutcome
+                                    : null)));
+                    if (commitHandler) commitHandler(response);
                     return;
                 }
 
@@ -3398,6 +3697,23 @@
                         return;
                     }
                     var isNewMessage = response.isNewMessage || false;
+                    var hasStreamRoutingMeta = typeof response.ui_enabled === 'boolean'
+                        || typeof response.tts_enabled === 'boolean'
+                        || typeof response.tts_cutover === 'boolean'
+                        || Array.isArray(response.delivery_ids);
+                    var isTtsOnlyChunk = response.ui_enabled === false && response.tts_enabled === true;
+                    if (isTtsOnlyChunk) {
+                        if (typeof window.appendMessage === 'function') {
+                            window.appendMessage(response.text, 'gemini', false, {
+                                ui_enabled: response.ui_enabled,
+                                tts_enabled: response.tts_enabled,
+                                tts_cutover: response.tts_cutover,
+                                turn_id: response.turn_id,
+                                delivery_ids: response.delivery_ids
+                            });
+                        }
+                        return;
+                    }
                     // Ordinary responses historically expose lifecycle metadata as
                     // `meta`, while mirror responses (including game dialogue) use
                     // `metadata`. Preserve the legacy field when present, but let
@@ -3453,12 +3769,26 @@
                     }
                     var createdVisibleBubble = false;
                     if (typeof window.appendMessage === 'function') {
-                        if (hasStructuredResponseBlocks) {
+                        if (hasStructuredResponseBlocks && !hasStreamRoutingMeta) {
                             createdVisibleBubble = window.appendMessage(
                                 response.text,
                                 'gemini',
                                 isNewMessage,
                                 { blocks: response.blocks }
+                            ) === true;
+                        } else if (hasStructuredResponseBlocks || hasStreamRoutingMeta) {
+                            var appendOpts = {};
+                            if (hasStructuredResponseBlocks) appendOpts.blocks = response.blocks;
+                            if (typeof response.ui_enabled === 'boolean') appendOpts.ui_enabled = response.ui_enabled;
+                            if (typeof response.tts_enabled === 'boolean') appendOpts.tts_enabled = response.tts_enabled;
+                            if (typeof response.tts_cutover === 'boolean') appendOpts.tts_cutover = response.tts_cutover;
+                            if (response.turn_id) appendOpts.turn_id = response.turn_id;
+                            if (Array.isArray(response.delivery_ids)) appendOpts.delivery_ids = response.delivery_ids;
+                            createdVisibleBubble = window.appendMessage(
+                                response.text,
+                                'gemini',
+                                isNewMessage,
+                                appendOpts
                             ) === true;
                         } else {
                             createdVisibleBubble = window.appendMessage(response.text, 'gemini', isNewMessage) === true;
@@ -3597,6 +3927,8 @@
                     }
 
                     window._geminiTurnFullText = '';
+                    window._geminiTurnSpokenText = '';
+                    window._geminiTurnSpokenSplit = false;
                     window._pendingMusicCommand = '';
                     // discard 后清掉 turn_end seal flag，避免残留导致下一个 chunk
                     // 被误判为 sealedContinuation 触发不该触发的 lifecycle reset。
@@ -3964,7 +4296,11 @@
                     console.log(window.t('console.catgirlSwitchNotification'), oldCatgirl, window.t('console.catgirlSwitchTo'), newCatgirl);
                     console.log(window.t('console.currentFrontendCatgirl'), window.lanlan_config.lanlan_name);
                     if (typeof window.handleCatgirlSwitch === 'function') {
-                        window.handleCatgirlSwitch(newCatgirl, oldCatgirl);
+                        window.handleCatgirlSwitch(newCatgirl, oldCatgirl, {
+                            switchRevision: Number.isSafeInteger(response.switch_revision)
+                                ? response.switch_revision
+                                : 0
+                        });
                     }
 
                 // -------- focus_state (凝神 indicator) --------
@@ -5012,8 +5348,7 @@
                     }
                     try {
                         var masterOn = !!flags.agent_enabled;
-                        var anyChildOn = !!(flags.computer_use_enabled || flags.browser_use_enabled || flags.user_plugin_enabled);
-                        if (masterOn && anyChildOn && typeof window.startAgentTaskPolling === 'function' && !isGoodbyeUiSuppressed()) {
+                        if (masterOn && typeof window.startAgentTaskPolling === 'function' && !isGoodbyeUiSuppressed()) {
                             window.startAgentTaskPolling();
                         }
                         var curName2 = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
@@ -5021,23 +5356,7 @@
                         var filteredSnapshotTasks = curName2
                             ? snapshotTasks.filter(function (t) { return !t.lanlan_name || t.lanlan_name === curName2; })
                             : snapshotTasks;
-                        if (!window._agentTaskMap) window._agentTaskMap = new Map();
-                        var now2 = Date.now();
-                        var LINGER_MS = 10000;
-                        var newMap = new Map();
-                        filteredSnapshotTasks.forEach(function (t) {
-                            if (t && t.id) newMap.set(t.id, t);
-                        });
-                        window._agentTaskMap.forEach(function (t, id) {
-                            if (!newMap.has(id)) {
-                                if (curName2 && t.lanlan_name && t.lanlan_name !== curName2) return;
-                                var isTerminal = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled' || t.status === 'blocked';
-                                if (isTerminal && t.terminal_at && (now2 - t.terminal_at < LINGER_MS)) {
-                                    newMap.set(id, t);
-                                }
-                            }
-                        });
-                        window._agentTaskMap = newMap;
+                        mergeActiveTasksSnapshot(filteredSnapshotTasks, curName2);
                         scheduleAgentTaskReconciliation();
                         var tasks2 = Array.from(window._agentTaskMap.values());
                         if (tasks2.length > 0) {
@@ -5052,11 +5371,16 @@
                                     failed_count: tasks2.filter(function (t) { return t.status === 'failed'; }).length,
                                     timestamp: new Date().toISOString()
                                 });
+                            } else {
+                                emitAgentTasksUpdated();
                             }
-                        } else if (typeof window.checkAndToggleTaskHUD === 'function') {
-                            window.checkAndToggleTaskHUD();
-                        } else if (window.AgentHUD && typeof window.AgentHUD.hideAgentTaskHUD === 'function') {
-                            window.AgentHUD.hideAgentTaskHUD();
+                        } else {
+                            emitAgentTasksUpdated();
+                            if (typeof window.checkAndToggleTaskHUD === 'function') {
+                                window.checkAndToggleTaskHUD();
+                            } else if (window.AgentHUD && typeof window.AgentHUD.hideAgentTaskHUD === 'function') {
+                                window.AgentHUD.hideAgentTaskHUD();
+                            }
                         }
                     } catch (_e) { /* ignore */ }
 
@@ -5071,12 +5395,121 @@
 
                 // -------- agent_notification --------
                 } else if (response.type === 'agent_notification') {
+                    var MISSING_NOTIF_SENTINEL = '__NEKO_UI_NOTICE_MISSING__';
+                    var renderAgentUiNoticePart = function (part) {
+                        if (typeof part === 'string') return part;
+                        if (!part || typeof part !== 'object') return '';
+                        if (Array.isArray(part.parts)) {
+                            return part.parts.map(renderAgentUiNoticePart).join(typeof part.joiner === 'string' ? part.joiner : '');
+                        }
+                        if (typeof part.key === 'string' && part.key) {
+                            var rawParams = part.params && typeof part.params === 'object' ? part.params : null;
+                            var resolved = null;
+                            if (rawParams) {
+                                resolved = {};
+                                Object.keys(rawParams).forEach(function (k) {
+                                    var v = rawParams[k];
+                                    resolved[k] = (v && typeof v === 'object') ? renderAgentUiNoticePart(v) : v;
+                                });
+                            }
+                            var translated = '';
+                            var arg = resolved ? Object.assign({}, resolved, { defaultValue: MISSING_NOTIF_SENTINEL }) : MISSING_NOTIF_SENTINEL;
+                            try {
+                                if (typeof window.safeT === 'function') {
+                                    var fromSafe = window.safeT(part.key, arg);
+                                    if (typeof fromSafe === 'string' && fromSafe && fromSafe !== part.key && fromSafe !== MISSING_NOTIF_SENTINEL) {
+                                        translated = fromSafe;
+                                    }
+                                }
+                                if (!translated && typeof window.t === 'function') {
+                                    var fromT = window.t(part.key, resolved || {});
+                                    if (typeof fromT === 'string' && fromT && fromT !== part.key && fromT !== MISSING_NOTIF_SENTINEL) {
+                                        translated = fromT;
+                                    }
+                                }
+                            } catch (_) { translated = ''; }
+                            if (translated) {
+                                if (resolved) {
+                                    translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
+                                        var name = dbl || sgl || '';
+                                        return Object.prototype.hasOwnProperty.call(resolved, name)
+                                            ? (resolved[name] == null ? '' : String(resolved[name]))
+                                            : match;
+                                    });
+                                }
+                                return translated;
+                            }
+                            return typeof part.fallback === 'string' ? part.fallback : '';
+                        }
+                        return typeof part.fallback === 'string' ? part.fallback : '';
+                    };
                     var notifMsg = typeof response.text === 'string' ? response.text : '';
+                    if (response.ui_notice && typeof response.ui_notice === 'object') {
+                        var uiCombined = '';
+                        if (typeof window.translateUiNotice === 'function') {
+                            try {
+                                var extNotice = window.translateUiNotice(response.ui_notice);
+                                if (typeof extNotice === 'string' && extNotice.trim()) uiCombined = extNotice.trim();
+                            } catch (_) { /* fall through */ }
+                        }
+                        if (!uiCombined && (typeof window.t === 'function' || typeof window.safeT === 'function')) {
+                            var uiBody = Array.isArray(response.ui_notice.parts)
+                                ? response.ui_notice.parts.map(renderAgentUiNoticePart).join('')
+                                : renderAgentUiNoticePart(response.ui_notice);
+                            var uiPrefix = typeof response.ui_notice.prefix_text === 'string' ? response.ui_notice.prefix_text : '';
+                            var uiJoiner = typeof response.ui_notice.joiner === 'string' ? response.ui_notice.joiner : '\n\n';
+                            uiCombined = uiPrefix && uiBody ? (uiPrefix + uiJoiner + uiBody) : (uiBody || uiPrefix);
+                        }
+                        if (uiCombined) notifMsg = uiCombined;
+                    }
                     if (notifMsg) {
                         if (typeof window.setFloatingAgentStatus === 'function') window.setFloatingAgentStatus(notifMsg, response.status || 'completed');
                         if (typeof window.maybeShowContentFilterModal === 'function') window.maybeShowContentFilterModal(notifMsg);
                         if (response.error_message && typeof window.maybeShowContentFilterModal === 'function') {
                             window.maybeShowContentFilterModal(response.error_message);
+                        }
+                        // Merge commission-attributed notification summary & structured ui_notice into the task
+                        // so HUD cards and yarn-ball previews reflect it in the active UI language even after locale switch.
+                        var notifTaskId = response.task_id || response.commission_id || '';
+                        if (notifTaskId && window._agentTaskMap && window._agentTaskMap.has(notifTaskId)) {
+                            var targetTask = window._agentTaskMap.get(notifTaskId);
+                            var rawRespBrief = typeof response.outcome_brief === 'string' ? response.outcome_brief.trim() : '';
+                            var brief = rawRespBrief || extractNotificationOutcomeBrief(notifMsg);
+                            var hasNoticeObj = Boolean(response.ui_notice && typeof response.ui_notice === 'object');
+                            var needsBrief = Boolean(targetTask && brief && !(typeof targetTask.outcome_brief === 'string' && targetTask.outcome_brief.trim()));
+                            var needsNotice = Boolean(targetTask && hasNoticeObj && !targetTask.ui_notice);
+                            if (targetTask && (needsBrief || needsNotice)) {
+                                var taskPatch = {};
+                                if (needsBrief) taskPatch.outcome_brief = brief;
+                                if (needsNotice) {
+                                    var hudNotice = Object.assign({}, response.ui_notice);
+                                    if (typeof hudNotice.prefix_text === 'string' && hudNotice.prefix_text.trim()) {
+                                        delete hudNotice.prefix_text;
+                                        delete hudNotice.joiner;
+                                        hudNotice.has_prefix = true;
+                                    } else {
+                                        delete hudNotice.prefix_text;
+                                    }
+                                    taskPatch.ui_notice = hudNotice;
+                                }
+                                var updatedTarget = Object.assign({}, targetTask, taskPatch);
+                                window._agentTaskMap.set(notifTaskId, updatedTarget);
+                                var mergedTasks = Array.from(window._agentTaskMap.values());
+                                if (window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
+                                    window.AgentHUD.updateAgentTaskHUD({
+                                        success: true,
+                                        tasks: mergedTasks,
+                                        total_count: mergedTasks.length,
+                                        running_count: mergedTasks.filter(function (t) { return t.status === 'running' || t.status === 'waiting_user'; }).length,
+                                        queued_count: mergedTasks.filter(function (t) { return t.status === 'queued'; }).length,
+                                        completed_count: mergedTasks.filter(function (t) { return t.status === 'completed'; }).length,
+                                        failed_count: mergedTasks.filter(function (t) { return t.status === 'failed'; }).length,
+                                        timestamp: new Date().toISOString()
+                                    });
+                                } else {
+                                    emitAgentTasksUpdated();
+                                }
+                            }
                         }
                     }
 
@@ -5092,33 +5525,47 @@
                             if (existing && existing.params && typeof task.params === 'undefined') {
                                 merged.params = existing.params;
                             }
-                            if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1) {
-                                if (!existing || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(existing.status) === -1) {
+                            var isTerminal = ['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1;
+                            if (isTerminal) {
+                                if (!existing || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(existing.status) === -1 || !merged.terminal_at) {
                                     merged.terminal_at = Date.now();
                                 }
+                                if (task.ui_notice === null) {
+                                    delete merged.ui_notice;
+                                }
+                            } else {
+                                delete merged.ui_notice;
+                                delete merged.terminal_at;
                             }
                             window._agentTaskMap.set(task.id, merged);
-                            if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1) {
-                                if (window._agentTaskRemoveTimers.has(task.id)) clearTimeout(window._agentTaskRemoveTimers.get(task.id));
-                                window._agentTaskRemoveTimers.set(task.id, setTimeout(function () {
-                                    var current = window._agentTaskMap.get(task.id);
-                                    if (current && ['completed', 'failed', 'cancelled', 'blocked'].indexOf(current.status) !== -1) {
-                                        window._agentTaskMap.delete(task.id);
-                                    }
+                            if (isTerminal) {
+                                if (window._agentTaskRemoveTimers.has(task.id)) {
+                                    clearTimeout(window._agentTaskRemoveTimers.get(task.id));
                                     window._agentTaskRemoveTimers.delete(task.id);
-                                    var remaining = Array.from(window._agentTaskMap.values());
-                                    if (window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
-                                        window.AgentHUD.updateAgentTaskHUD({
-                                            success: true, tasks: remaining,
-                                            total_count: remaining.length,
-                                            running_count: remaining.filter(function (t) { return t.status === 'running' || t.status === 'waiting_user'; }).length,
-                                            queued_count: remaining.filter(function (t) { return t.status === 'queued'; }).length,
-                                            completed_count: remaining.filter(function (t) { return t.status === 'completed'; }).length,
-                                            failed_count: remaining.filter(function (t) { return t.status === 'failed'; }).length,
-                                            timestamp: new Date().toISOString()
-                                        });
-                                    }
-                                }, 10000));
+                                }
+                                if (!isStickyTerminalAgentTask(merged)) {
+                                    window._agentTaskRemoveTimers.set(task.id, setTimeout(function () {
+                                        var current = window._agentTaskMap.get(task.id);
+                                        if (current && ['completed', 'failed', 'cancelled', 'blocked'].indexOf(current.status) !== -1) {
+                                            window._agentTaskMap.delete(task.id);
+                                        }
+                                        window._agentTaskRemoveTimers.delete(task.id);
+                                        var remaining = Array.from(window._agentTaskMap.values());
+                                        if (window.AgentHUD && typeof window.AgentHUD.updateAgentTaskHUD === 'function') {
+                                            window.AgentHUD.updateAgentTaskHUD({
+                                                success: true, tasks: remaining,
+                                                total_count: remaining.length,
+                                                running_count: remaining.filter(function (t) { return t.status === 'running' || t.status === 'waiting_user'; }).length,
+                                                queued_count: remaining.filter(function (t) { return t.status === 'queued'; }).length,
+                                                completed_count: remaining.filter(function (t) { return t.status === 'completed'; }).length,
+                                                failed_count: remaining.filter(function (t) { return t.status === 'failed'; }).length,
+                                                timestamp: new Date().toISOString()
+                                            });
+                                        } else {
+                                            emitAgentTasksUpdated();
+                                        }
+                                    }, AGENT_TASK_TERMINAL_LINGER_MS));
+                                }
                             } else if (window._agentTaskRemoveTimers.has(task.id)) {
                                 clearTimeout(window._agentTaskRemoveTimers.get(task.id));
                                 window._agentTaskRemoveTimers.delete(task.id);
@@ -5148,6 +5595,8 @@
                                 failed_count: tasks3.filter(function (t) { return t.status === 'failed'; }).length,
                                 timestamp: new Date().toISOString()
                             });
+                        } else {
+                            emitAgentTasksUpdated();
                         }
                         if (task && task.status === 'failed') {
                             var errMsg = task.error || task.reason || '';
@@ -5162,13 +5611,50 @@
                 // -------- agent_builtin_activity --------
                 // 使魔开始 / 停止使用键鼠或浏览器。页面自己不画横幅：只把事件原样
                 // 交出去，桌面壳（N.E.K.O.-PC）据此盖横幅、接 Esc 叫停。
-                // 契约见 docs/design/nekoclaw-rewrite.md 11.8 节。
+                // 契约见 docs/design/nekopower-rewrite.md 11.8 节。
                 } else if (response.type === 'agent_builtin_activity') {
                     try {
                         var activity = response.activity || {};
                         if (!window._agentBuiltinActivity) window._agentBuiltinActivity = {};
+                        if (!window._agentBuiltinActivities) window._agentBuiltinActivities = Object.create(null);
+                        if (!window._agentBuiltinActivitySeen) window._agentBuiltinActivitySeen = Object.create(null);
                         if (activity.group) {
-                            if (activity.state === 'started') {
+                            if (activity.commission_id != null) {
+                                window._agentBuiltinActivitySeen[activity.group + '\0' + String(activity.commission_id)] = true;
+                            } else {
+                                window._agentBuiltinActivitySeen[activity.group] = true;
+                            }
+                            if (activity.group === 'browser') {
+                                var groupActivities = window._agentBuiltinActivities[activity.group];
+                                if (!groupActivities) {
+                                    groupActivities = Object.create(null);
+                                    window._agentBuiltinActivities[activity.group] = groupActivities;
+                                }
+                                if (activity.state === 'started') {
+                                    if (activity.commission_id != null) {
+                                        groupActivities[activity.commission_id] = activity;
+                                    }
+                                    window._agentBuiltinActivity[activity.group] = activity;
+                                } else {
+                                    if (activity.commission_id != null) {
+                                        delete groupActivities[activity.commission_id];
+                                    } else {
+                                        groupActivities = Object.create(null);
+                                        window._agentBuiltinActivities[activity.group] = groupActivities;
+                                    }
+                                    var remainingIds = Object.keys(groupActivities);
+                                    if (remainingIds.length > 0) {
+                                        window._agentBuiltinActivity[activity.group] = groupActivities[remainingIds[remainingIds.length - 1]];
+                                    } else {
+                                        delete window._agentBuiltinActivities[activity.group];
+                                        var keptBrowserActivity = window._agentBuiltinActivity[activity.group];
+                                        if (!keptBrowserActivity || activity.commission_id == null
+                                            || keptBrowserActivity.commission_id === activity.commission_id) {
+                                            delete window._agentBuiltinActivity[activity.group];
+                                        }
+                                    }
+                                }
+                            } else if (activity.state === 'started') {
                                 window._agentBuiltinActivity[activity.group] = activity;
                             } else {
                                 // 上一个任务的「结束」可能比下一个任务的「开始」晚到：
@@ -5427,8 +5913,14 @@
                 // -------- request_screenshot (existing path, unrelated to capture bridge) --------
                 } else if (response.type === 'request_screenshot') {
                     (async function () {
+                        // 应答属于收到请求的这条连接：截图和遮罩期间 S.socket 可能被换掉（例如切换角色），
+                        // 不能把旧会话的截图发到新连接上。
+                        var requestSocket = S.socket;
                         function sendScreenshotReply(reply) {
-                            if (!S.socket || S.socket.readyState !== WebSocket.OPEN) return;
+                            if (!S.socket || S.socket !== requestSocket || S.socket.readyState !== WebSocket.OPEN) {
+                                if (S.socket !== requestSocket) console.log('[截图请求] 截图期间连接已更换，不发送应答');
+                                return;
+                            }
                             // Echo the ID for every reply, including privacy/tutorial
                             // declines and the legacy capture-function path.
                             if (typeof response.request_id === 'string' && response.request_id) {
@@ -5439,10 +5931,19 @@
                         function replySuppressedScreenshot() {
                             var tutorialBlocked = typeof window.isNekoHomeTutorialProactiveSuppressed === 'function'
                                 && window.isNekoHomeTutorialProactiveSuppressed();
-                            var privacyBlocked = window.appProactive
-                                && typeof window.appProactive.isProactiveVisionEnabledNow === 'function'
-                                ? !window.appProactive.isProactiveVisionEnabledNow()
-                                : S.proactiveVisionEnabled === false;
+                            // Screen consent from both this window's value and the
+                            // latest saved setting (appProactive.isVisionConsentHeldNow):
+                            // a revocation on either side declines.
+                            var proactiveApi = window.appProactive;
+                            var privacyBlocked;
+                            if (proactiveApi && typeof proactiveApi.isVisionConsentHeldNow === 'function') {
+                                privacyBlocked = !proactiveApi.isVisionConsentHeldNow();
+                            } else {
+                                privacyBlocked = S.proactiveVisionEnabled === false
+                                    || (!!proactiveApi
+                                        && typeof proactiveApi.isProactiveVisionEnabledNow === 'function'
+                                        && !proactiveApi.isProactiveVisionEnabledNow());
+                            }
                             if (!tutorialBlocked && !privacyBlocked) return false;
                             sendScreenshotReply({ action: 'screenshot_response', data: '', declined: true });
                             return true;
@@ -5454,6 +5955,8 @@
                             // 抓帧是异步的，等到这一步 S 里的流 / 源可能已经换人。
                             var shotCaptureType = null;
                             var hasPairedCaptureType = false;
+                            var pinnedAvatarPos = null;
+                            var hasPinnedAvatarPos = false;
                             if (window.appProactive
                                 && typeof window.appProactive.captureProactiveChatScreenshotWithSource === 'function') {
                                 var shot = await window.appProactive.captureProactiveChatScreenshotWithSource();
@@ -5464,10 +5967,18 @@
                                 dataUrl = shot && shot.dataUrl ? shot.dataUrl : null;
                                 shotCaptureType = shot ? (shot.captureType || null) : null;
                                 hasPairedCaptureType = true;
+                                // 截图函数在拿到原图后、遮罩之前算好的 Avatar 位置（遮罩是异步的，事后再读会对不上）。
+                                if (shot && shot.avatarPositionPinned === true) {
+                                    pinnedAvatarPos = shot.avatarPosition || null;
+                                    hasPinnedAvatarPos = true;
+                                }
                             } else if (typeof window.captureProactiveChatScreenshot === 'function') {
                                 dataUrl = await window.captureProactiveChatScreenshot();
                             }
                             if (replySuppressedScreenshot()) return;
+                            // 拿不到图（dataUrl 为空）时不回应答，后端超时后会自己截整屏兜底（不遮）。
+                            // 若以后遮罩的退化策略改成丢帧，这里要对被丢的帧回 declined: true，
+                            // 见 app-capture-mask.js 的 decideWhenGeometryUnavailable。
                             if (dataUrl && S.socket && S.socket.readyState === WebSocket.OPEN) {
                                 var respMsg = { action: 'screenshot_response', data: dataUrl };
                                 // null = 窗口截图或无法确定 → 不叠加
@@ -5490,8 +6001,10 @@
                                         captureType = 'screen';
                                     }
                                 }
-                                var avatarPos = typeof window.getAvatarScreenPosition === 'function'
-                                    ? window.getAvatarScreenPosition(captureType) : null;
+                                var avatarPos = hasPinnedAvatarPos
+                                    ? pinnedAvatarPos
+                                    : (typeof window.getAvatarScreenPosition === 'function'
+                                        ? window.getAvatarScreenPosition(captureType) : null);
                                 if (avatarPos) {
                                     respMsg.avatar_position = avatarPos;
                                 }
@@ -6314,6 +6827,10 @@
                 console.log('[WS] stale onclose skipped (socket already replaced)');
                 return;
             }
+            window._agentBuiltinActivity = {};
+            window._agentBuiltinActivities = Object.create(null);
+            window._agentBuiltinActivitySeen = Object.create(null);
+            window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
             console.log(window.t('console.websocketClosed'));
             if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.disconnected();
             removeExternalAsrPreview();

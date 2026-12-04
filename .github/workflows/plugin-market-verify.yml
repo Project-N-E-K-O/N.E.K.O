@@ -30,6 +30,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       PLUGIN_ID: ${{ inputs.plugin-id }}
       PLUGIN_DIRECTORY: ${{ inputs.plugin-directory }}
@@ -47,19 +48,19 @@ jobs:
           fi
 
       - name: Checkout plugin repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: plugin-repo
 
       - name: Checkout N.E.K.O
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ env.NEKO_REPOSITORY }}
           ref: ${{ env.NEKO_REF }}
           path: neko
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Mount plugin into N.E.K.O tree
         run: |
@@ -226,13 +227,13 @@ jobs:
           PY
 
       - name: Upload Market evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PLUGIN_ID }}-market-evidence
           path: neko/plugin/neko_plugin_cli/target/market-evidence.json
 
       - name: Upload verification artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PLUGIN_ID }}-verification
           path: |

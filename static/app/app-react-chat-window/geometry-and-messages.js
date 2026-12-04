@@ -125,7 +125,8 @@
             ? I.compactSurfaceResizeSession.anchorRightScreen - windowX - width
             : I.compactSurfaceResizeSession.anchorLeftScreen - windowX;
         var appliedRect = I.applyCompactSurfaceRect(left, currentRect.top, width, currentRect.height, {
-            persist: phase === 'end'
+            persist: phase === 'end',
+            preserveBottom: I.compactSurfaceAnchorLocked
         });
         if (appliedRect && detail && typeof detail === 'object') {
             try {
@@ -143,12 +144,13 @@
     I.getCompactSurfaceTarget = function getCompactSurfaceTarget(layoutOverride) {
         layoutOverride = layoutOverride || I.getElectronCompactLayoutOverride();
         if (layoutOverride && layoutOverride.surface) {
+            var surface = layoutOverride.surface;
             var overrideMetrics = I.getCompactSurfaceMetrics();
             return {
-                width: layoutOverride.surface.width,
+                width: surface.width,
                 height: overrideMetrics.height,
-                left: layoutOverride.surface.left,
-                top: layoutOverride.surface.top
+                left: surface.left,
+                top: surface.top + surface.height - overrideMetrics.height
             };
         }
 
@@ -191,10 +193,11 @@
         var avatarBounds = I.getCompactMinimizeBallAvatarBounds();
         if (!I.isMobileWidth() && avatarBounds) {
             var avatarLeft = avatarBounds.left + avatarBounds.width / 2 - metrics.width / 2;
-            var avatarTop = avatarBounds.top + avatarBounds.height * I.COMPACT_SURFACE_AVATAR_VERTICAL_RATIO - metrics.height / 2;
+            var avatarBottom = avatarBounds.top + avatarBounds.height * I.COMPACT_SURFACE_AVATAR_VERTICAL_RATIO
+                + I.COMPACT_SURFACE_SINGLE_LINE_HEIGHT / 2;
             var avatarClamped = I.clampCompactSurfacePosition(
                 Math.round(avatarLeft),
-                Math.round(avatarTop),
+                Math.round(avatarBottom - metrics.height),
                 metrics
             );
             return {
@@ -927,6 +930,8 @@
         document.documentElement.style.removeProperty('--compact-desktop-workarea-height');
         I.compactSurfaceAnchorSnapshot = '';
         I.compactSurfaceAnchorLocked = false;
+        I.compactSurfaceBottom = null;
+        I.compactSurfaceLegacyBottom = null;
         I.dispatchCompactSurfaceLayoutChange(null);
         I.syncCompactInteractionGeometry();
     }
@@ -1507,6 +1512,7 @@
                 };
             }).filter(Boolean) : undefined,
             reaction: message.reaction ? Object.assign({}, message.reaction) : undefined,
+            spokenStreamText: typeof message.spokenStreamText === 'string' ? message.spokenStreamText : undefined,
             status: message.status,
             sortKey: message.sortKey
         };
@@ -1542,6 +1548,7 @@
             blocks: Array.isArray(message.blocks) ? message.blocks : [],
             actions: Array.isArray(message.actions) ? message.actions : undefined,
             reaction: message.reaction ? Object.assign({}, message.reaction) : undefined,
+            spokenStreamText: typeof message.spokenStreamText === 'string' ? message.spokenStreamText : undefined,
             status: message.status,
             sortKey: typeof message.sortKey === 'number' ? message.sortKey : fallbackSortKey
         };
@@ -1596,6 +1603,16 @@
         });
     }
 
+    // React host callback (Zod validates void return value — never return a Window handle).
+    I.handleOpenPowerDetail = function handleOpenPowerDetail(ref) {
+        if (!ref || typeof ref !== 'object') return;
+        if (typeof window.openReactPowerDetail === 'function') {
+            window.openReactPowerDetail(ref);
+        } else if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
+            window.AgentHUD.openPowerWindow(ref);
+        }
+    };
+
     I.buildRenderProps = function buildRenderProps() {
         if (I.state.rollbackDraft) {
             console.log('[ROLLBACK] buildRenderProps: rollbackDraftPresent=true length=' + I.state.rollbackDraft.length + ' key=' + I.state._rollbackKey);
@@ -1620,6 +1637,7 @@
             _rollbackKey: I.state._rollbackKey || undefined,
             _avatarToolDeactivationKey: I.state._avatarToolDeactivationKey || undefined,
             composerHidden: I.getEffectiveComposerHidden(),
+            goodbyeComposerHidden: I.state.goodbyeComposerHidden,
             catLocalTextOnly: catLocalTextOnly,
             chatSurfaceMode: I.getCurrentChatSurfaceMode(),
             compactMinimizeCancelSeq: I.compactMinimizeCancelSeq,
@@ -1633,6 +1651,19 @@
             onComposerScreenshot: I.handleComposerScreenshot,
             onComposerRemoveAttachment: I.handleComposerRemoveAttachment,
             onComposerSubmit: I.handleComposerSubmit,
+            // 两者都有时聊天窗才显示语音消息按钮。串门接管输入框时照常提供：宿主把转写文本
+            // 当作亲人句走串门链路（visit-chat.js 的 submitVisitAudioTranscript）
+            audioMessageTarget: typeof I.state.onComposerAudioMessage === 'function'
+                ? (I.state.audioMessageTarget || undefined) : undefined,
+            onComposerAudioMessage: typeof I.state.onComposerAudioMessage === 'function'
+                ? I.handleComposerAudioMessage : undefined,
+            onAudioMessageActiveChange: I.handleAudioMessageActiveChange,
+            // 喵能力有没有问话在等回话：小球态据此挂角标（minimize-and-idle-dock.js）
+            onNekoPowerAskWaitingChange: I.handleNekoPowerAskWaitingChange,
+            onOpenPowerDetail: (I.state.viewProps && typeof I.state.viewProps.onOpenPowerDetail === 'function')
+                ? I.state.viewProps.onOpenPowerDetail
+                : I.handleOpenPowerDetail,
+            onMinimizedChatMessageChange: I.handleMinimizedChatMessageChange,
             onTheaterSubmit: typeof I.state.onTheaterSubmit === 'function'
                 ? I.handleTheaterSubmit : undefined,
             onAvatarInteraction: I.handleAvatarInteraction,

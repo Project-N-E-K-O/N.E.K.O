@@ -193,7 +193,7 @@ function getStableCompactHistoryHash(seed: string) {
 }
 
 function hasRichCompactHistoryContent(message: ChatMessage) {
-  return message.blocks.some(block => block.type === 'image' || block.type === 'buttons' || block.type === 'html_card');
+  return message.blocks.some(block => block.type === 'image' || block.type === 'buttons' || block.type === 'html_card' || block.type === 'task_outcome');
 }
 
 function getCompactHistoryBubbleTone(
@@ -706,6 +706,7 @@ export default function CompactExportHistoryPanel({
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>, message: ChatMessage, selectable: boolean) {
     if (!selectable) return;
+    if (isSelectionIgnoredTarget(event.target, event.currentTarget)) return;
     if (!selectionControlsInteractive) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
@@ -861,6 +862,7 @@ export default function CompactExportHistoryPanel({
     <div
       className="compact-export-preview-region"
       data-compact-export-preview-open="true"
+      data-neko-capture-mask="history"
       data-compact-hit-region="true"
       data-compact-hit-region-id="history:preview"
       data-compact-hit-region-kind="preview"
@@ -1089,6 +1091,7 @@ export default function CompactExportHistoryPanel({
                     >
                       <div
                         className="compact-export-history-bubble"
+                        data-neko-capture-mask="history"
                         role={selectionEnabled ? 'button' : undefined}
                         aria-pressed={selectionEnabled ? selected : undefined}
                         aria-disabled={selectionEnabled ? false : undefined}
@@ -1136,7 +1139,7 @@ export default function CompactExportHistoryPanel({
                     data-message-role="assistant"
                     data-focus-thinking="true"
                   >
-                    <div className="compact-export-history-bubble focus-thinking-history-bubble">
+                    <div className="compact-export-history-bubble focus-thinking-history-bubble" data-neko-capture-mask="history">
                       <div className="compact-export-history-content">
                         <ThinkingDots label={thinkingLabel} />
                       </div>

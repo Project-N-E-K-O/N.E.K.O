@@ -18,6 +18,7 @@ import base64
 import copy
 import hashlib
 import json as _json
+import os
 import threading
 import weakref
 from collections import OrderedDict
@@ -27,6 +28,15 @@ from urllib.parse import urlparse
 if TYPE_CHECKING:
     pass
 
+from .cache_control import (
+    _apply_anthropic_cache_control,
+    _has_anthropic_cache_control,
+    _has_anthropic_cache_scope,
+    _is_cache_control_rejection,
+    _is_cache_scope_rejection,
+    _strip_anthropic_cache_control,
+    _strip_anthropic_cache_scope,
+)
 from .lifecycle import (
     _active_character, _dialog_slop_lang, _close_async_openai_client_from_sync_best_effort,
     _close_chat_clients_best_effort, _substitute_character_placeholders,
@@ -60,10 +70,26 @@ _REPLAY_BLOCK_FIELDS = {
 
 
 def _replay_context_key(payload: dict[str, Any], prior_messages: Any) -> str:
-    """Digest of everything a thinking block is bound to: system, tools and earlier messages."""
+    """Digest of everything a thinking block is bound to: system, tools and earlier messages.
+
+    Strips ephemeral ``cache_control`` markers before hashing so rolling
+    prompt-cache breakpoints moving across turns never invalidate preserved
+    thinking-block replay keys.
+    """
     # Store only a digest: history may contain base64 screenshots, and keeping them verbatim as cache keys would exhaust memory.
+    cleaned = _strip_anthropic_cache_control(
+        {
+            "system": payload.get("system"),
+            "tools": payload.get("tools"),
+            "messages": prior_messages,
+        }
+    )
     raw = _json.dumps(
-        {"system": payload.get("system"), "tools": payload.get("tools"), "messages": prior_messages},
+        {
+            "system": cleaned.get("system"),
+            "tools": cleaned.get("tools"),
+            "messages": cleaned.get("messages"),
+        },
         sort_keys=True,
         ensure_ascii=False,
         default=str,
@@ -209,7 +235,8 @@ def _is_kimi_code_anthropic_base_url(base_url: str | None) -> bool:
     parsed = _parse_base_url(base_url)
     if parsed is None:
         return False
-    return (parsed.hostname or "").lower() == "api.kimi.com" and parsed.path.rstrip("/") == "/coding"
+    # api.kimi.ai is the overseas host of the same Kimi Code service.
+    return (parsed.hostname or "").lower() in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
 
 def _normalize_anthropic_sdk_base_url(base_url: str | None) -> str | None:
     parsed = _parse_base_url(base_url)
@@ -269,10 +296,24 @@ def _anthropic_usage_to_dict(usage: Any) -> dict[str, Any]:
                 "output_tokens",
                 "cache_creation_input_tokens",
                 "cache_read_input_tokens",
+                "cache_creation",
             )
             if hasattr(usage, key)
         }
-    return {str(k): v for k, v in data.items() if v is not None}
+    out = {str(k): v for k, v in data.items() if v is not None}
+    creation = out.get("cache_creation")
+    if creation is not None and not isinstance(creation, dict):
+        if hasattr(creation, "model_dump"):
+            out["cache_creation"] = creation.model_dump()
+        else:
+            sub = {
+                key: getattr(creation, key)
+                for key in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+                if getattr(creation, key, None) is not None
+            }
+            if sub:
+                out["cache_creation"] = sub
+    return out
 
 def _merge_anthropic_usage(target: dict[str, Any], usage: Any) -> None:
     target.update(_anthropic_usage_to_dict(usage))
@@ -339,7 +380,10 @@ def _convert_openai_content_to_anthropic(content: Any) -> list[dict]:
         if part_type == "text":
             text = part.get("text", "")
             if text:
-                blocks.append({"type": "text", "text": text})
+                block: dict[str, Any] = {"type": "text", "text": text}
+                if isinstance(part.get("cache_control"), dict):
+                    block["cache_control"] = dict(part["cache_control"])
+                blocks.append(block)
         elif part_type == "image_url":
             image_url_data = part.get("image_url", {}) or {}
             url = image_url_data.get("url", "") if isinstance(image_url_data, dict) else str(image_url_data)
@@ -543,15 +587,20 @@ def _convert_orphan_tool_result_to_user_blocks(msg: dict) -> list[dict]:
         return [{"type": "text", "text": f"[tool result] {text}"}]
     return [{"type": "text", "text": "[tool result]"}]
 
-def _normalize_messages_to_anthropic(messages: Any) -> tuple[str, list[dict]]:
-    """Convert OpenAI-format messages to Anthropic (system, messages).
+def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | list[dict], list[dict], int]:
+    """Convert OpenAI-format messages to Anthropic ``(system, messages, tail_block_count)``.
 
-    Anthropic requires:
-      - ``system`` as a top-level string (not a message).
-      - ``messages`` alternating user/assistant only.
+    ``tail_block_count`` is the number of content blocks at the end of
+    ``messages[-1]`` contributed by the final non-system input message. When
+    consecutive same-role messages are merged (e.g. a trailing one-shot summary
+    prompt appended onto a user turn), preserving this count allows
+    ``skip_cache_write=True`` to place the rolling cache breakpoint right before
+    the disposable suffix instead of dropping the entire merged turn.
     """
     normalized = _normalize_messages(messages)
     system_parts: list[str] = []
+    system_blocks: list[dict] = []
+    system_has_blocks = False
     anthropic_messages: list[dict] = []
     pending_tool_use_ids: set[str] = set()
     pending_source_tool_use_ids: dict[str, list[str]] = {}
@@ -566,13 +615,18 @@ def _normalize_messages_to_anthropic(messages: Any) -> tuple[str, list[dict]]:
             if content is None:
                 continue
             if isinstance(content, str):
-                system_parts.append(content)
+                if content:
+                    system_parts.append(content)
+                    system_blocks.append({"type": "text", "text": content})
             else:
-                system_text = _anthropic_text_from_blocks(
-                    _convert_openai_content_to_anthropic(content)
-                )
-                if system_text:
-                    system_parts.append(system_text)
+                converted = [
+                    blk
+                    for blk in _convert_openai_content_to_anthropic(content)
+                    if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text")
+                ]
+                if converted:
+                    system_has_blocks = True
+                    system_blocks.extend(converted)
             continue
         if role == "tool":
             explicit_tool_use_id = msg.get("tool_call_id") or msg.get("id")
@@ -692,29 +746,45 @@ def _normalize_messages_to_anthropic(messages: Any) -> tuple[str, list[dict]]:
 
     # Enforce strict user/assistant alternation.
     fixed: list[dict] = []
+    tail_block_count = 0
     for msg in anthropic_messages:
+        blocks_count = len(msg["content"])
         if not fixed:
             if msg["role"] != "user":
                 fixed.append({"role": "user", "content": [{"type": "text", "text": "..."}]})
             fixed.append(msg)
+            tail_block_count = blocks_count
             continue
         if msg["role"] == fixed[-1]["role"]:
             # Merge consecutive same-role turns into one content list.
             fixed[-1]["content"] = list(fixed[-1]["content"]) + list(msg["content"])
+            tail_block_count = blocks_count
         else:
             fixed.append(msg)
+            tail_block_count = blocks_count
 
     if not fixed:
         fixed.append({"role": "user", "content": [{"type": "text", "text": "..."}]})
+        tail_block_count = 1
 
-    system = "\n".join(system_parts).strip()
+    system: str | list[dict] = system_blocks if system_has_blocks else "\n".join(system_parts).strip()
+    return system, fixed, tail_block_count
+
+
+def _normalize_messages_to_anthropic(messages: Any) -> tuple[str | list[dict], list[dict]]:
+    """Convert OpenAI-format messages to Anthropic (system, messages).
+
+    Anthropic requires:
+      - ``system`` as a top-level string (not a message).
+      - ``messages`` alternating user/assistant only.
+    """
+    system, fixed, _tail_blocks = _normalize_messages_to_anthropic_with_tail(messages)
     return system, fixed
 
 _ANTHROPIC_BODY_OVERRIDE_KEYS = {
     "metadata",
     "stop_sequences",
     "system",
-    "temperature",
     "thinking",
     "top_k",
     "top_p",
@@ -765,20 +835,27 @@ class ChatAnthropic:
         model: str = "",
         base_url: str | None = None,
         api_key: str | None = None,
-        temperature: float | None = None,
+        # Keyword-only from here: removing ``temperature`` (once the fourth
+        # parameter) must not let an old positional call shift into ``streaming``.
+        *,
         streaming: bool = False,
         max_retries: int = 2,
         extra_body: dict | None = None,
         max_completion_tokens: int | None = None,
         max_tokens: int | None = None,
-        timeout: float | None = None,
-        request_timeout: float | None = None,
+        timeout: float | Any | None = None,
+        request_timeout: float | Any | None = None,
         default_headers: dict | None = None,
         enable_cache_control: bool = False,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
+        keepalive_expiry: float | None = None,
+        use_shared_http_pool: bool = True,
         **_kwargs: Any,
     ):
+        """``keepalive_expiry`` keeps idle connections open that many seconds
+        (httpx closes them after 5 s by default), for a client kept and reused
+        across calls that come further apart than that."""
         anthropic_cls, async_anthropic_cls = Anthropic, AsyncAnthropic
         if anthropic_cls is None or async_anthropic_cls is None:
             try:
@@ -787,20 +864,43 @@ class ChatAnthropic:
                 raise RuntimeError("anthropic package is required for Anthropic-compatible providers") from exc
         self.model = model
         self.base_url = _normalize_anthropic_sdk_base_url(base_url)
-        self.temperature = temperature
         self.extra_body = dict(extra_body) if extra_body else {}
         self._max_tokens = _coerce_anthropic_max_tokens(
             max_tokens if max_tokens is not None else max_completion_tokens
         )
         self.enable_cache_control = enable_cache_control
+        self._cache_control_rejected = False
+        self._cache_scope_rejected = False
+        self._cache_control_probed = False
         self.tools = list(tools) if tools else None
         self.tool_choice = tool_choice
 
+        from utils.http.pool_utils import (
+            build_async_proxy_mounts,
+            build_split_http_timeout,
+            install_stale_connection_retry,
+            make_stateless_cookie_jar,
+        )
+        from .http_pool import (
+            SHARED_LLM_HTTP_POOL_KEEPALIVE_SECONDS,
+            acquire_shared_async_http_client,
+            get_active_shared_http_pool_context,
+        )
+
         _api_key = api_key or "sk-placeholder"
-        _timeout = timeout or request_timeout
-        client_kw: dict[str, Any] = dict(api_key=_api_key, max_retries=max_retries)
-        if self.base_url:
-            client_kw["base_url"] = self.base_url
+        effective_base_url = (
+            self.base_url
+            if self.base_url
+            else os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+        )
+        _timeout = build_split_http_timeout(timeout)
+        if _timeout is None:
+            _timeout = build_split_http_timeout(request_timeout)
+        client_kw: dict[str, Any] = dict(
+            api_key=_api_key,
+            base_url=effective_base_url,
+            max_retries=max_retries,
+        )
         if _timeout is not None:
             client_kw["timeout"] = _timeout
         # Set the neko/<version> User-Agent to override the SDK's built-in UA (AsyncAnthropic/Python x.y.z),
@@ -809,13 +909,145 @@ class ChatAnthropic:
         from utils.http_client import ensure_user_agent
         client_kw["default_headers"] = ensure_user_agent(default_headers)
 
-        self._client = anthropic_cls(**client_kw)
-        self._aclient = async_anthropic_cls(**client_kw)
+        self._borrowed_async_http = False
+        self._borrowed_http_release: Any = None
+        self._closed = False
+        borrowed = False
+        release_borrowed: Any = None
+        async_http = None
+        sync_http = None
+        sync_kw = dict(client_kw)
+        async_kw = dict(client_kw)
+        try:
+            from anthropic import DefaultAsyncHttpxClient, DefaultHttpxClient
+        except ImportError:
+            pass
+        else:
+            if DefaultAsyncHttpxClient is not None and DefaultHttpxClient is not None:
+                from .lifecycle import _get_default_ssl_context
+
+                ssl_context = _get_default_ssl_context()
+                http_kw: dict[str, Any] = {"verify": ssl_context}
+                if keepalive_expiry is not None:
+                    try:
+                        from anthropic import DEFAULT_CONNECTION_LIMITS
+                    except ImportError:
+                        pass
+                    else:
+                        if DEFAULT_CONNECTION_LIMITS is not None:
+                            import httpx
+
+                            http_kw["limits"] = httpx.Limits(
+                                max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
+                                max_keepalive_connections=DEFAULT_CONNECTION_LIMITS.max_keepalive_connections,
+                                keepalive_expiry=keepalive_expiry,
+                            )
+
+                pool_ctx = (
+                    get_active_shared_http_pool_context()
+                    if (keepalive_expiry is None and use_shared_http_pool)
+                    else None
+                )
+                if pool_ctx is not None:
+                    pool_loop, pool_epoch = pool_ctx
+
+                    def _make_shared_async_http(proxy_mount_map: dict[str, str | None]):
+                        shared_http_kw: dict[str, Any] = {
+                            "verify": ssl_context,
+                            "cookies": make_stateless_cookie_jar(),
+                            "trust_env": False,
+                        }
+                        limits = None
+                        try:
+                            from anthropic import DEFAULT_CONNECTION_LIMITS
+                        except ImportError:
+                            pass
+                        else:
+                            if DEFAULT_CONNECTION_LIMITS is not None:
+                                import httpx
+
+                                limits = httpx.Limits(
+                                    max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
+                                    max_keepalive_connections=DEFAULT_CONNECTION_LIMITS.max_keepalive_connections,
+                                    keepalive_expiry=SHARED_LLM_HTTP_POOL_KEEPALIVE_SECONDS,
+                                )
+                                shared_http_kw["limits"] = limits
+                        shared_http_kw["mounts"] = build_async_proxy_mounts(
+                            proxy_mount_map,
+                            verify=ssl_context,
+                            limits=limits,
+                        )
+                        return DefaultAsyncHttpxClient(**shared_http_kw)
+
+                    async_http, release_borrowed = acquire_shared_async_http_client(
+                        pool_loop,
+                        family="anthropic",
+                        base_url=effective_base_url,
+                        api_key=_api_key,
+                        default_headers=client_kw["default_headers"],
+                        ssl_context=ssl_context,
+                        make_client=_make_shared_async_http,
+                        label="Anthropic HTTP",
+                        expected_epoch=pool_epoch,
+                        extra_credential=os.environ.get("ANTHROPIC_AUTH_TOKEN"),
+                    )
+                    if async_http is not None:
+                        borrowed = True
+
+                if async_http is None:
+                    async_http = DefaultAsyncHttpxClient(**http_kw)
+                    # Only opt pooled/warm clients (explicit keepalive_expiry) into
+                    # stale-connection retry; one-shot cold clients keep pre-PR semantics.
+                    if keepalive_expiry is not None:
+                        async_http = install_stale_connection_retry(async_http, label="Anthropic HTTP")
+
+                try:
+                    sync_http = DefaultHttpxClient(**http_kw)
+                    if keepalive_expiry is not None:
+                        sync_http = install_stale_connection_retry(sync_http, label="Anthropic HTTP")
+                except BaseException:
+                    if release_borrowed is not None:
+                        release_borrowed()
+                    elif not borrowed and async_http is not None:
+                        _close_async_openai_client_from_sync_best_effort(async_http)
+                    raise
+
+                sync_kw["http_client"] = sync_http
+                async_kw["http_client"] = async_http
+
+        created_client = None
+        try:
+            created_client = anthropic_cls(**sync_kw)
+            created_aclient = async_anthropic_cls(**async_kw)
+        except BaseException:
+            if release_borrowed is not None:
+                release_borrowed()
+            elif not borrowed and async_http is not None:
+                _close_async_openai_client_from_sync_best_effort(async_http)
+            if created_client is not None:
+                try:
+                    created_client.close()
+                except Exception:
+                    # Best-effort cleanup when constructor fails midway.
+                    pass
+            elif sync_http is not None:
+                try:
+                    sync_http.close()
+                except Exception:
+                    # Best-effort cleanup when constructor fails midway.
+                    pass
+            raise
+
+        self._borrowed_async_http = borrowed
+        self._borrowed_http_release = release_borrowed
+        self._client = created_client
+        self._aclient = created_aclient
         self._client_finalizer = weakref.finalize(
             self,
             _close_chat_clients_best_effort,
             self._client,
-            self._aclient,
+            None if self._borrowed_async_http else self._aclient,
+            self._borrowed_http_release,
         )
 
     @property
@@ -834,8 +1066,10 @@ class ChatAnthropic:
     def max_completion_tokens(self, value: Any) -> None:
         self._max_tokens = _coerce_anthropic_max_tokens(value)
 
-    def _build_payload(self, messages: Any, *, include_default_extra_body: bool = True) -> dict:
-        system, anthropic_messages = _normalize_messages_to_anthropic(messages)
+    def _build_payload_with_tail(
+        self, messages: Any, *, include_default_extra_body: bool = True
+    ) -> tuple[dict, int]:
+        system, anthropic_messages, tail_block_count = _normalize_messages_to_anthropic_with_tail(messages)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": anthropic_messages,
@@ -843,8 +1077,6 @@ class ChatAnthropic:
         if system:
             payload["system"] = system
         payload["max_tokens"] = int(self.max_tokens)
-        if self.temperature is not None:
-            payload["temperature"] = self.temperature
         if include_default_extra_body and self.extra_body:
             _apply_anthropic_body_fields(payload, self.extra_body)
         anthropic_tools = _convert_openai_tools_to_anthropic(self.tools)
@@ -872,6 +1104,12 @@ class ChatAnthropic:
             except Exception:
                 # Prompt-only rewriting is best effort and must not break an LLM call.
                 pass
+        return payload, tail_block_count
+
+    def _build_payload(self, messages: Any, *, include_default_extra_body: bool = True) -> dict:
+        payload, _tail_block_count = self._build_payload_with_tail(
+            messages, include_default_extra_body=include_default_extra_body
+        )
         return payload
 
     def _apply_overrides(self, payload: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
@@ -886,6 +1124,7 @@ class ChatAnthropic:
                 max_tokens, default=int(payload.get("max_tokens") or self.max_tokens)
             )
         overrides.pop("stream", None)
+        overrides.pop("skip_cache_write", None)
         extra_body = overrides.pop("extra_body", _SENTINEL)
         if extra_body:
             _apply_anthropic_body_fields(payload, extra_body)
@@ -900,11 +1139,21 @@ class ChatAnthropic:
         tool_choice = overrides.pop("tool_choice", _SENTINEL)
         if tool_choice is not _SENTINEL:
             anthropic_tool_choice = _convert_openai_tool_choice_to_anthropic(tool_choice)
-            if anthropic_tool_choice:
+            if anthropic_tool_choice and payload.get("tools"):
                 payload["tool_choice"] = anthropic_tool_choice
             else:
                 payload.pop("tool_choice", None)
         for key, value in overrides.items():
+            if key == "timeout":
+                if value is None:
+                    payload["timeout"] = None
+                    continue
+                from utils.http.pool_utils import build_split_http_timeout
+
+                split_timeout = build_split_http_timeout(value)
+                if split_timeout is not None:
+                    payload["timeout"] = split_timeout
+                continue
             if value is None:
                 continue
             if key in _ANTHROPIC_REQUEST_OPTION_KEYS:
@@ -915,17 +1164,116 @@ class ChatAnthropic:
 
     def _build_payload_for_call(self, messages: Any, overrides: dict[str, Any]) -> dict[str, Any]:
         include_default_extra_body = "extra_body" not in overrides
-        payload = self._build_payload(
+        skip_cache_write = bool(overrides.get("skip_cache_write", False))
+        payload, tail_block_count = self._build_payload_with_tail(
             messages,
             include_default_extra_body=include_default_extra_body,
         )
         payload = self._apply_overrides(payload, overrides)
         _apply_tool_turn_replay(payload)
+        if self.enable_cache_control and not self._cache_control_rejected:
+            if getattr(self, "_cache_scope_rejected", False) and _has_anthropic_cache_scope(payload):
+                payload = _strip_anthropic_cache_scope(payload)
+            payload = _apply_anthropic_cache_control(
+                payload,
+                skip_cache_write=skip_cache_write,
+                skip_tail_blocks=tail_block_count if skip_cache_write else 0,
+            )
+        elif _has_anthropic_cache_control(payload):
+            payload = _strip_anthropic_cache_control(payload)
         return payload
 
+    def _can_retry_without_cache_control(self, payload: dict[str, Any], exc: BaseException) -> bool:
+        # Decide from the actual sent payload rather than the instance flag so
+        # concurrent in-flight requests carrying cache_control all recover cleanly.
+        if not _has_anthropic_cache_control(payload):
+            return False
+        if _is_cache_control_rejection(exc):
+            return True
+        # Third-party Anthropic-protocol gateways may reject cache_control with a
+        # generic 400/422 body (e.g. "invalid request body") without naming the
+        # field. Allow a single probe retry on non-official endpoints; if the
+        # stripped retry succeeds, the caller marks _cache_control_rejected=True.
+        status = getattr(exc, "status_code", None)
+        if status not in (400, 422):
+            return False
+        if getattr(self, "_cache_control_probed", False):
+            return False
+        parsed = _parse_base_url(getattr(self, "base_url", None))
+        host = (parsed.hostname or "").lower() if parsed is not None else ""
+        if not host or host == "api.anthropic.com":
+            return False
+        low = str(exc).lower()
+        if any(
+            marker in low
+            for marker in (
+                "context length",
+                "too long",
+                "maximum context",
+                "token limit",
+                "exceed",
+                "input_schema",
+                "api key",
+                "unauthorized",
+                "rate limit",
+            )
+        ):
+            return False
+        self._cache_control_probed = True
+        return True
+
+    def _cache_fallback_retry(self, payload: dict[str, Any], exc: BaseException) -> tuple[dict[str, Any], str] | None:
+        """Downgrade ``cache_control.scope`` first on scope-only 400s, else strip all markers."""
+        if _has_anthropic_cache_scope(payload) and _is_cache_scope_rejection(exc):
+            return _strip_anthropic_cache_scope(payload), "scope"
+        if self._can_retry_without_cache_control(payload, exc):
+            return _strip_anthropic_cache_control(payload), "all"
+        return None
+
+    def _record_cache_downgrade(self, mode: str) -> None:
+        if mode == "scope":
+            self._cache_scope_rejected = True
+        elif mode == "all":
+            self._cache_control_rejected = True
+
+    def _ensure_not_closed(self) -> None:
+        if getattr(self, "_closed", False):
+            raise RuntimeError("Cannot send a request, as the client has been closed.")
+
+    async def _acreate_with_cache_fallback(self, payload: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        downgrade_mode: str | None = None
+        for _attempt in range(3):
+            try:
+                resp = await self._aclient.messages.create(**payload)
+                if downgrade_mode is not None:
+                    self._record_cache_downgrade(downgrade_mode)
+                return resp, payload
+            except Exception as exc:
+                fallback = self._cache_fallback_retry(payload, exc)
+                if fallback is None:
+                    raise
+                payload, downgrade_mode = fallback
+        raise RuntimeError("unreachable cache fallback retry state")
+
+    def _create_with_cache_fallback(self, payload: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        downgrade_mode: str | None = None
+        for _attempt in range(3):
+            try:
+                resp = self._client.messages.create(**payload)
+                if downgrade_mode is not None:
+                    self._record_cache_downgrade(downgrade_mode)
+                return resp, payload
+            except Exception as exc:
+                fallback = self._cache_fallback_retry(payload, exc)
+                if fallback is None:
+                    raise
+                payload, downgrade_mode = fallback
+        raise RuntimeError("unreachable cache fallback retry state")
+
     async def ainvoke(self, messages: Any, **overrides: Any) -> LLMResponse:
+        self._ensure_not_closed()
         payload = self._build_payload_for_call(messages, overrides)
-        resp = await self._aclient.messages.create(**payload)
+        resp, payload = await self._acreate_with_cache_fallback(payload)
         text_parts = []
         for block in resp.content:
             if getattr(block, "type", None) == "text":
@@ -946,7 +1294,7 @@ class ChatAnthropic:
 
     def invoke(self, messages: Any, **overrides: Any) -> LLMResponse:
         payload = self._build_payload_for_call(messages, overrides)
-        resp = self._client.messages.create(**payload)
+        resp, payload = self._create_with_cache_fallback(payload)
         text_parts = []
         for block in resp.content:
             if getattr(block, "type", None) == "text":
@@ -966,93 +1314,130 @@ class ChatAnthropic:
         )
 
     async def astream(self, messages: Any, **overrides: Any) -> AsyncIterator[LLMStreamChunk]:
+        self._ensure_not_closed()
         payload = self._build_payload_for_call(messages, overrides)
         replay_context_key = _replay_context_key(payload, payload.get("messages"))
-        stream = self._aclient.messages.stream(**payload)
         usage_dict: dict[str, Any] = {}
         # Accumulate the complete content for this turn by index; when it contains thinking + tool_use, save it at message_delta
         # (after all content blocks have ended) for replay, so consumers that stop at the end signal do not lose it.
         replay_blocks: dict[int, dict] = {}
         replay_json: dict[int, str] = {}
         replay_ok = True
+        yielded_any = False
+        downgrade_mode: str | None = None
         try:
-            async with stream as response_stream:
-                async for event in response_stream:
-                    event_type = getattr(event, "type", "")
-                    if event_type == "message_start":
-                        message = getattr(event, "message", None)
-                        _merge_anthropic_usage(usage_dict, getattr(message, "usage", None))
-                    elif event_type == "content_block_start":
-                        block = getattr(event, "content_block", None)
-                        if block is not None:
-                            replay_block = _replay_block_from_sdk(block)
-                            if replay_block is None:
-                                replay_ok = False
-                            else:
-                                replay_blocks[int(getattr(event, "index", 0) or 0)] = replay_block
-                        if block and getattr(block, "type", "") == "tool_use":
-                            index = int(getattr(event, "index", 0) or 0)
-                            raw_input = getattr(block, "input", None)
-                            arguments = ""
-                            if raw_input:
-                                arguments = _json.dumps(raw_input, ensure_ascii=False)
-                            yield LLMStreamChunk(
-                                content="",
-                                tool_call_deltas=[{
-                                    "index": index,
-                                    "id": getattr(block, "id", "") or "",
-                                    "type": "function",
-                                    "function": {
-                                        "name": getattr(block, "name", "") or "",
-                                        "arguments": arguments,
-                                    },
-                                }],
-                            )
-                    elif event_type == "content_block_delta":
-                        delta = getattr(event, "delta", None)
-                        delta_type = getattr(delta, "type", "") if delta else ""
-                        replay_block = replay_blocks.get(int(getattr(event, "index", 0) or 0))
-                        if replay_block is not None:
-                            if delta_type == "text_delta":
-                                replay_block["text"] += getattr(delta, "text", "") or ""
-                            elif delta_type == "thinking_delta":
-                                replay_block["thinking"] += getattr(delta, "thinking", "") or ""
-                            elif delta_type == "signature_delta":
-                                replay_block["signature"] = getattr(delta, "signature", "") or ""
-                        if delta and delta_type == "text_delta":
-                            text = getattr(delta, "text", "") or ""
-                            if text:
-                                yield LLMStreamChunk(content=text)
-                        elif delta and delta_type == "input_json_delta":
-                            partial_json = getattr(delta, "partial_json", "") or ""
-                            index = int(getattr(event, "index", 0) or 0)
-                            replay_json[index] = replay_json.get(index, "") + partial_json
-                            if partial_json:
-                                yield LLMStreamChunk(
-                                    content="",
-                                    tool_call_deltas=[{
-                                        "index": int(getattr(event, "index", 0) or 0),
-                                        "id": "",
-                                        "type": "function",
-                                        "function": {"name": "", "arguments": partial_json},
-                                    }],
-                                )
-                    elif event_type == "message_delta":
-                        finish_reason = None
-                        delta = getattr(event, "delta", None)
-                        if delta:
-                            finish_reason = getattr(delta, "stop_reason", None)
-                        _merge_anthropic_usage(usage_dict, getattr(delta, "usage", None))
-                        _merge_anthropic_usage(usage_dict, getattr(event, "usage", None))
-                        if replay_ok and replay_blocks and finish_reason == "tool_use":
-                            _remember_streamed_tool_turn(replay_blocks, replay_json, replay_context_key)
-                            replay_blocks = {}
-                        if finish_reason:
-                            mapped_reason = _anthropic_stop_reason_to_finish_reason(finish_reason)
-                            yield LLMStreamChunk(content="", finish_reason=mapped_reason)
-                    elif event_type == "message_stop":
-                        message = getattr(event, "message", None)
-                        _merge_anthropic_usage(usage_dict, getattr(message, "usage", None))
+            for _attempt in range(3):
+                # Map Anthropic content-block indices (which span thinking/text/tool_use)
+                # to contiguous 0-based tool_call_deltas indices while keeping replay_* on
+                # raw content-block indices.
+                tool_block_indices: dict[int, int] = {}
+                stream = self._aclient.messages.stream(**payload)
+                try:
+                    async with stream as response_stream:
+                        async for event in response_stream:
+                            event_type = getattr(event, "type", "")
+                            if event_type == "message_start":
+                                message = getattr(event, "message", None)
+                                _merge_anthropic_usage(usage_dict, getattr(message, "usage", None))
+                            elif event_type == "content_block_start":
+                                block = getattr(event, "content_block", None)
+                                if block is not None:
+                                    replay_block = _replay_block_from_sdk(block)
+                                    if replay_block is None:
+                                        replay_ok = False
+                                    else:
+                                        replay_blocks[int(getattr(event, "index", 0) or 0)] = replay_block
+                                if block and getattr(block, "type", "") == "tool_use":
+                                    block_index = int(getattr(event, "index", 0) or 0)
+                                    tool_index = tool_block_indices.setdefault(block_index, len(tool_block_indices))
+                                    raw_input = getattr(block, "input", None)
+                                    arguments = ""
+                                    if raw_input:
+                                        arguments = _json.dumps(raw_input, ensure_ascii=False)
+                                    yielded_any = True
+                                    yield LLMStreamChunk(
+                                        content="",
+                                        tool_call_deltas=[{
+                                            "index": tool_index,
+                                            "id": getattr(block, "id", "") or "",
+                                            "type": "function",
+                                            "function": {
+                                                "name": getattr(block, "name", "") or "",
+                                                "arguments": arguments,
+                                            },
+                                        }],
+                                    )
+                            elif event_type == "ping":
+                                # Surface provider keepalive pings so downstream stream
+                                # idle watchdogs refresh their activity timer.
+                                yield LLMStreamChunk(content="")
+                            elif event_type == "content_block_delta":
+                                delta = getattr(event, "delta", None)
+                                delta_type = getattr(delta, "type", "") if delta else ""
+                                replay_block = replay_blocks.get(int(getattr(event, "index", 0) or 0))
+                                if replay_block is not None:
+                                    if delta_type == "text_delta":
+                                        replay_block["text"] += getattr(delta, "text", "") or ""
+                                    elif delta_type == "thinking_delta":
+                                        replay_block["thinking"] += getattr(delta, "thinking", "") or ""
+                                    elif delta_type == "signature_delta":
+                                        replay_block["signature"] = getattr(delta, "signature", "") or ""
+                                if delta and delta_type in ("thinking_delta", "signature_delta"):
+                                    # Emit an activity-only chunk so long extended-thinking
+                                    # streams refresh the downstream idle watchdog.
+                                    yielded_any = True
+                                    yield LLMStreamChunk(content="")
+                                elif delta and delta_type == "text_delta":
+                                    text = getattr(delta, "text", "") or ""
+                                    if text:
+                                        yielded_any = True
+                                        yield LLMStreamChunk(content=text)
+                                elif delta and delta_type == "input_json_delta":
+                                    partial_json = getattr(delta, "partial_json", "") or ""
+                                    block_index = int(getattr(event, "index", 0) or 0)
+                                    replay_json[block_index] = replay_json.get(block_index, "") + partial_json
+                                    if partial_json:
+                                        tool_index = tool_block_indices.setdefault(block_index, len(tool_block_indices))
+                                        yielded_any = True
+                                        yield LLMStreamChunk(
+                                            content="",
+                                            tool_call_deltas=[{
+                                                "index": tool_index,
+                                                "id": "",
+                                                "type": "function",
+                                                "function": {"name": "", "arguments": partial_json},
+                                            }],
+                                        )
+                            elif event_type == "message_delta":
+                                finish_reason = None
+                                delta = getattr(event, "delta", None)
+                                if delta:
+                                    finish_reason = getattr(delta, "stop_reason", None)
+                                _merge_anthropic_usage(usage_dict, getattr(delta, "usage", None))
+                                _merge_anthropic_usage(usage_dict, getattr(event, "usage", None))
+                                if replay_ok and replay_blocks and finish_reason == "tool_use":
+                                    _remember_streamed_tool_turn(replay_blocks, replay_json, replay_context_key)
+                                    replay_blocks = {}
+                                if finish_reason:
+                                    mapped_reason = _anthropic_stop_reason_to_finish_reason(finish_reason)
+                                    yielded_any = True
+                                    yield LLMStreamChunk(content="", finish_reason=mapped_reason)
+                            elif event_type == "message_stop":
+                                message = getattr(event, "message", None)
+                                _merge_anthropic_usage(usage_dict, getattr(message, "usage", None))
+                    if downgrade_mode is not None:
+                        self._record_cache_downgrade(downgrade_mode)
+                    break
+                except Exception as exc:
+                    fallback = self._cache_fallback_retry(payload, exc) if not yielded_any else None
+                    if fallback is not None:
+                        payload, downgrade_mode = fallback
+                        usage_dict.clear()
+                        replay_blocks.clear()
+                        replay_json.clear()
+                        replay_ok = True
+                        continue
+                    raise
         finally:
             if usage_dict:
                 _record_anthropic_token_usage(self.model, usage_dict)
@@ -1066,8 +1451,9 @@ class ChatAnthropic:
 
     async def ainvoke_raw(self, messages: Any, **overrides: Any):
         """Return the raw Anthropic Message object."""
+        self._ensure_not_closed()
         payload = self._build_payload_for_call(messages, overrides)
-        resp = await self._aclient.messages.create(**payload)
+        resp, payload = await self._acreate_with_cache_fallback(payload)
         _record_anthropic_token_usage(self.model, _anthropic_usage_to_dict(getattr(resp, "usage", None)))
         _remember_tool_turn_from_response(resp, _replay_context_key(payload, payload.get("messages")))
         return resp
@@ -1075,7 +1461,7 @@ class ChatAnthropic:
     def invoke_raw(self, messages: Any, **overrides: Any):
         """Return the raw Anthropic Message object (sync)."""
         payload = self._build_payload_for_call(messages, overrides)
-        resp = self._client.messages.create(**payload)
+        resp, payload = self._create_with_cache_fallback(payload)
         _record_anthropic_token_usage(self.model, _anthropic_usage_to_dict(getattr(resp, "usage", None)))
         _remember_tool_turn_from_response(resp, _replay_context_key(payload, payload.get("messages")))
         return resp
@@ -1085,6 +1471,7 @@ class ChatAnthropic:
 
         Each entry carries ``id`` and, when the endpoint reports one, ``name``.
         """
+        self._ensure_not_closed()
         models: list[dict[str, str]] = []
         # Anthropic limits each page to 1000; the SDK's async for paginates automatically, and limit only controls page size.
         async for item in self._aclient.models.list(limit=max(1, min(limit, 1000))):
@@ -1096,14 +1483,49 @@ class ChatAnthropic:
                 break
         return models
 
+    @property
+    def is_closed(self) -> bool:
+        """Whether the underlying async SDK client has been closed."""
+        if getattr(self, "_closed", False):
+            return True
+        checker = getattr(self._aclient, "is_closed", None)
+        if callable(checker):
+            return bool(checker())
+        return bool(checker) if isinstance(checker, bool) else False
+
     async def aclose(self) -> None:
-        await self._aclient.close()
-        self._client.close()
-        self._client_finalizer.detach()
+        import asyncio
+
+        self._closed = True
+        if getattr(self, "_borrowed_async_http", False):
+            release = getattr(self, "_borrowed_http_release", None)
+            self._borrowed_http_release = None
+            close_task = None
+            try:
+                self._client.close()
+            finally:
+                if release is not None:
+                    close_task = release(defer_close=True)
+            self._client_finalizer.detach()
+            if close_task is not None:
+                await asyncio.shield(close_task)
+        else:
+            try:
+                await self._aclient.close()
+            finally:
+                self._client.close()
+            self._client_finalizer.detach()
 
     def close(self) -> None:
+        self._closed = True
         self._client.close()
-        _close_async_openai_client_from_sync_best_effort(self._aclient)
+        release = getattr(self, "_borrowed_http_release", None)
+        self._borrowed_http_release = None
+        if getattr(self, "_borrowed_async_http", False):
+            if release is not None:
+                release()
+        else:
+            _close_async_openai_client_from_sync_best_effort(self._aclient)
         self._client_finalizer.detach()
 
     async def __aenter__(self):

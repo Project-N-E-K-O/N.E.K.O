@@ -1853,40 +1853,8 @@ def test_badminton_event_sanitizer_keeps_bounded_current_state_attempts():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_badminton_quick_lines_returns_fallback_on_llm_failure(monkeypatch):
-    _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
-        "lanlan_name": "Lan",
-        "lanlan_prompt": "傲娇。",
-        "user_language": "zh",
-        "model": "fake",
-        "base_url": "http://fake",
-        "api_key": "fake",
-    })
-
-    async def fail_llm_async(*_args, **_kwargs):
-        raise RuntimeError("llm unavailable")
-
-    import utils.llm_client as llm_client
-    monkeypatch.setattr(llm_client, "create_chat_llm_async", fail_llm_async)
-
-    result = await gr_runtime.game_quick_lines(
-        "badminton",
-        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-1"}),
-    )
-
-    assert result["ok"] is True
-    assert result["fallback"] is True
-    assert "line_in" in result["lines"]
-    assert "shot_missed" in result["lines"]
-    assert "game_over" in result["lines"]
-    assert "close_to_record" in result["lines"]
-    assert "streak_15" in result["lines"]
-    assert "streak_20" in result["lines"]
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_badminton_quick_lines_fallback_uses_request_language(monkeypatch):
+@pytest.mark.parametrize("language_payload", ({}, {"i18n_language": "en-US"}, {"i18n_language": "ja-JP"}, {"i18n_language": "zh-TW"}))
+async def test_badminton_quick_lines_returns_empty_failure_on_llm_error(monkeypatch, language_payload):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "lanlan_prompt": "Tsundere but focused.",
@@ -1904,91 +1872,22 @@ async def test_badminton_quick_lines_fallback_uses_request_language(monkeypatch)
 
     result = await gr_runtime.game_quick_lines(
         "badminton",
-        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-1", "i18n_language": "en-US"}),
+        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-fail-1", "mode": "duel", **language_payload}),
     )
 
-    assert result["ok"] is True
-    assert result["fallback"] is True
-    assert result["lines"]["line_in"][0] == "On the line!"
-    assert result["lines"]["shot_missed"][0] == "Still in it"
+    assert result["ok"] is False
+    assert result["lines"] == {}
+    assert "fallback" not in result
+    assert "llm unavailable" in result["error"]
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_badminton_quick_lines_fallback_supports_japanese_request_language(monkeypatch):
-    _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
-        "lanlan_name": "Lan",
-        "lanlan_prompt": "Tsundere but focused.",
-        "user_language": "zh",
-        "model": "fake",
-        "base_url": "http://fake",
-        "api_key": "fake",
-    })
+def test_badminton_quick_lines_has_no_backend_duplicate_fallback_table():
+    from config.prompts import prompts_badminton
 
-    async def fail_llm_async(*_args, **_kwargs):
-        raise RuntimeError("llm unavailable")
-
-    import utils.llm_client as llm_client
-    monkeypatch.setattr(llm_client, "create_chat_llm_async", fail_llm_async)
-
-    result = await gr_runtime.game_quick_lines(
-        "badminton",
-        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-ja-1", "i18n_language": "ja-JP"}),
-    )
-
-    assert result["ok"] is True
-    assert result["fallback"] is True
-    assert result["lines"]["line_in"][0] == "ラインぎりぎり！"
-    assert result["lines"]["game_over"][1] == "この一本、覚えておくね"
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_badminton_quick_lines_fallback_preserves_traditional_chinese_request_language(monkeypatch):
-    _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
-        "lanlan_name": "Lan",
-        "lanlan_prompt": "Tsundere but focused.",
-        "user_language": "zh",
-        "model": "fake",
-        "base_url": "http://fake",
-        "api_key": "fake",
-    })
-
-    async def fail_llm_async(*_args, **_kwargs):
-        raise RuntimeError("llm unavailable")
-
-    import utils.llm_client as llm_client
-    monkeypatch.setattr(llm_client, "create_chat_llm_async", fail_llm_async)
-
-    result = await gr_runtime.game_quick_lines(
-        "badminton",
-        _FakeRequest({"lanlan_name": "Lan", "session_id": "bd-zh-tw-1", "i18n_language": "zh-TW"}),
-    )
-
-    assert result["ok"] is True
-    assert result["fallback"] is True
-    assert result["lines"]["line_in"][0] == "壓線，算你準"
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("language", "expected_line"),
-    (
-        ("zh-CN", "压线，算你准"),
-        ("zh-TW", "壓線，算你準"),
-        ("en", "On the line!"),
-        ("ja", "ラインぎりぎり！"),
-        ("ko", "라인에 걸쳤어!"),
-        ("ru", "По линии!"),
-        ("es", "¡En la línea!"),
-        ("pt", "Na linha!"),
-    ),
-)
-def test_badminton_quick_lines_fallback_supports_neko_core_languages(language, expected_line):
-    lines = gr_runtime._get_badminton_quick_lines_fallback(language)
-
-    assert lines["line_in"][0] == expected_line
-    assert set(lines) == gr_runtime._BADMINTON_QUICK_LINE_KEYS
+    assert not hasattr(prompts_badminton, "BADMINTON_QUICK_LINES_FALLBACKS")
+    assert not hasattr(prompts_badminton, "get_badminton_quick_lines_fallback")
+    assert not hasattr(gr_runtime, "_get_badminton_quick_lines_fallback")
 
 
 @pytest.mark.unit
@@ -7982,18 +7881,21 @@ async def test_project_speech_preload_rejects_non_object_manager_result(monkeypa
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_project_speech_preload_has_total_timeout_and_cleans_task(monkeypatch):
+    import inspect
+
     class BlockingPreloadManager(_FakeGameRouteManager):
         def __init__(self):
             super().__init__()
-            self.cancelled = False
+            self.preload = None
 
-        async def preload_game_speech_audio(self, _lines, *, render_language=""):
+        def preload_game_speech_audio(self, _lines, *, render_language=""):
             self.preload_render_languages.append(render_language)
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                self.cancelled = True
-                raise
+            # Keep the coroutine the route wraps in its task, to see how it ended.
+            self.preload = self._block()
+            return self.preload
+
+        async def _block(self):
+            await asyncio.Event().wait()
 
     mgr = BlockingPreloadManager()
     _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
@@ -8007,7 +7909,12 @@ async def test_project_speech_preload_has_total_timeout_and_cleans_task(monkeypa
 
     assert result["ok"] is False
     assert result["reason"] == "timeout"
-    assert mgr.cancelled is True
+    # The preload never finishes on its own, so a closed coroutine means the
+    # route cancelled its task. Checking the coroutine rather than a flag set
+    # in its ``except CancelledError`` also covers a stalled runner where the
+    # 10 ms timeout cancels the task before its first step: then the body
+    # never runs, but the task is still cleaned up.
+    assert inspect.getcoroutinestate(mgr.preload) == inspect.CORO_CLOSED
 
 
 @pytest.mark.unit
@@ -9855,3 +9762,85 @@ async def test_sdk_pregame_metadata_is_scoped_bounded_and_keeps_context_shape(mo
         stale = await gr_runtime.game_sdk_context_read("example-game", _FakeRequest(body))
         assert stale["ok"] is False
         assert "scope_metadata" not in stale
+
+
+@pytest.mark.unit
+def test_soccer_pregame_opening_line_limits_match_all_locale_prompts():
+    from config.prompts.prompts_soccer import (
+        SOCCER_OPENING_LINE_MAX_CHARS_CJK,
+        SOCCER_OPENING_LINE_MAX_CHARS_NON_CJK,
+        SOCCER_PREGAME_CONTEXT_PROMPTS,
+    )
+
+    assert SOCCER_OPENING_LINE_MAX_CHARS_CJK == 15
+    assert SOCCER_OPENING_LINE_MAX_CHARS_NON_CJK == 50
+
+    for locale in ("zh", "zh-TW", "ja", "ko"):
+        assert "15" in SOCCER_PREGAME_CONTEXT_PROMPTS[locale]
+    for locale in ("en", "ru", "es", "pt"):
+        assert "50" in SOCCER_PREGAME_CONTEXT_PROMPTS[locale]
+
+    for locale in ("en", "ru", "es", "pt"):
+        issues: list[dict] = []
+        line = "Let us have a great match today!"  # 32 chars
+        ctx, invalid = gr_pregame._normalize_soccer_pregame_context(
+            {"openingLine": line},
+            prompt_locale=locale,
+            validation_issues=issues,
+        )
+        assert invalid is False
+        assert issues == []
+        assert ctx["openingLine"] == line
+
+        too_long_issues: list[dict] = []
+        ctx2, invalid2 = gr_pregame._normalize_soccer_pregame_context(
+            {"openingLine": "A" * 51},
+            prompt_locale=locale,
+            validation_issues=too_long_issues,
+        )
+        assert invalid2 is True
+        assert ctx2["openingLine"] == ""
+        assert too_long_issues == [
+            {"field": "openingLine", "reason": "too_long", "actual_length": 51, "maximum": 50}
+        ]
+
+    for locale in ("zh", "zh-TW", "ja", "ko"):
+        cjk_issues: list[dict] = []
+        ctx_cjk, invalid_cjk = gr_pregame._normalize_soccer_pregame_context(
+            {"openingLine": "一二三四五六七八九十甲乙丙丁戊己"},
+            prompt_locale=locale,
+            validation_issues=cjk_issues,
+        )
+        assert invalid_cjk is True
+        assert ctx_cjk["openingLine"] == ""
+        assert cjk_issues == [
+            {"field": "openingLine", "reason": "too_long", "actual_length": 16, "maximum": 15}
+        ]
+
+
+@pytest.mark.unit
+def test_soccer_pregame_opening_line_non_cjk_locale_allows_cjk_names():
+    mixed_line = "Let's play soccer, 小明!"
+    for locale in ("en", "ru", "es", "pt"):
+        issues: list[dict] = []
+        ctx, had_invalid = gr_pregame._normalize_soccer_pregame_context(
+            {"openingLine": mixed_line},
+            prompt_locale=locale,
+            validation_issues=issues,
+        )
+        assert had_invalid is False
+        assert issues == []
+        assert ctx["openingLine"] == mixed_line
+
+    for locale in ("ja", "ko", "zh", None):
+        issues = []
+        ctx, had_invalid = gr_pregame._normalize_soccer_pregame_context(
+            {"openingLine": mixed_line},
+            prompt_locale=locale,
+            validation_issues=issues,
+        )
+        assert had_invalid is True
+        assert ctx["openingLine"] == ""
+        assert issues == [
+            {"field": "openingLine", "reason": "too_long", "actual_length": len(mixed_line), "maximum": 15}
+        ]

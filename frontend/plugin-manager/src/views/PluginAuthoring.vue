@@ -51,6 +51,9 @@
               >
             </template>
             <template v-else-if="!requestedProject">
+              <el-button @click="router.push('/workbench/feedback')">
+                {{ t('marketFeedback.title') }}
+              </el-button>
               <el-button
                 tag="a"
                 :href="tutorialUrl"
@@ -98,7 +101,6 @@
             :project-id="current.project_id"
             :plugin-name="current.name ?? ''"
             :plugin-description="current.description ?? ''"
-            :source-dir="current.source_dir"
           />
         </el-tab-pane>
       </el-tabs>

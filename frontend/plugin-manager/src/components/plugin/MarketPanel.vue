@@ -171,6 +171,7 @@
           <template #item="{ item }">
             <MarketPluginCard
               :plugin="item"
+              :awaiting-reply="awaitingReplyByPlugin.get(Number(item.rawId))"
               :installed="isInstalled(item)"
               :installing="installingId === item.id"
               :local-version="getLocalInstalledVersion(item)"
@@ -245,6 +246,7 @@
       :upgrading="upgradingId === selectedPlugin.id"
       @install="handleInstall"
       @upgrade="handleUpgrade"
+      @feedback-changed="refreshFeedbackBadges"
     />
   </div>
 </template>
@@ -276,7 +278,8 @@ import type {
   GroupChoiceDescriptor,
   LayoutChoiceDescriptor,
 } from '@/composables/workbenchDescriptors'
-import { fetchBridge, ensureBridgeToken, readErrorCode } from '@/api/marketBridge'
+import { fetchBridge, ensureBridgeToken, MARKET_AUTH_CHANGED_EVENT, readErrorCode } from '@/api/marketBridge'
+import { fetchMarketFeedback } from '@/api/marketFeedback'
 import {
   useMarketInstallTaskStore,
   type MarketInstallContext,
@@ -295,6 +298,7 @@ import {
   type MarketPluginAction,
 } from '@/utils/marketPluginInstallState'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { messageKeyReady } from '@/i18n'
 import { notifyPluginInstallOutcome } from '@/utils/pluginInstallResult'
 import { createStaleResponseGuard } from '@/utils/staleResponseGuard'
 import {
@@ -346,6 +350,24 @@ const { ensureDownloadPreferences } = useGithubMirrorSource()
 const TRANSPORT_THROWS = { throwOnTransportError: true } as const
 const detailDialogVisible = ref(false)
 const selectedPlugin = ref<MarketWorkbenchItem | null>(null)
+const awaitingReplyByPlugin = ref(new Map<number, number>())
+let feedbackRequest: AbortController | undefined
+let badgesMounted = false
+
+async function refreshFeedbackBadges() {
+  feedbackRequest?.abort()
+  awaitingReplyByPlugin.value = new Map()
+  if (!badgesMounted || !props.active || !marketAvailable.value) return
+  const request = new AbortController()
+  feedbackRequest = request
+  try {
+    const feedback = await fetchMarketFeedback({ kind: 'all', status: 'all', limit: 1 }, request.signal)
+    if (request.signal.aborted) return
+    awaitingReplyByPlugin.value = new Map(feedback.by_plugin.map(row => [row.plugin_id, row.awaiting_reply_total]))
+  } catch {
+    // Guest catalog browsing is independent of the signed-in feedback summary.
+  }
+}
 
 const installTask = useMarketInstallTaskStore()
 const installTaskDialogVisible = ref(false)
@@ -497,9 +519,10 @@ watch(
   },
 )
 
-function resolveApiErrorMessage(payload: unknown, fallbackKey = 'market.installFailed'): string {
+// Async: a permission-store failure names consent words, which load on demand.
+async function resolveApiErrorMessage(payload: unknown, fallbackKey = 'market.installFailed'): Promise<string> {
   const code = readErrorCode(payload)
-  return code ? t(resolvePluginInstallErrorKey(code)) : t(fallbackKey)
+  return code ? t(await messageKeyReady(resolvePluginInstallErrorKey(code))) : t(fallbackKey)
 }
 
 const sortBy = ref<'created_at' | 'download_count' | 'rating_average' | 'name'>('created_at')
@@ -943,7 +966,7 @@ async function handleInstall(plugin: MarketWorkbenchItem) {
       ElMessage.warning(t('market.pairRequired'))
     } else {
       const err = await res.json().catch(() => ({}))
-      ElMessage.error(resolveApiErrorMessage(err))
+      ElMessage.error(await resolveApiErrorMessage(err))
     }
   } catch {
     if (packageUrl) openExternalUrl(packageUrl)
@@ -1029,7 +1052,7 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       }
       if (!confirmationResponse.ok) {
         const error = await confirmationResponse.json().catch(() => ({}))
-        ElMessage.error(resolveApiErrorMessage(error))
+        ElMessage.error(await resolveApiErrorMessage(error))
         return
       }
       const confirmation = await confirmationResponse.json() as {
@@ -1057,7 +1080,7 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       }
       if (!confirmationResponse.ok) {
         const error = await confirmationResponse.json().catch(() => ({}))
-        ElMessage.error(resolveApiErrorMessage(error))
+        ElMessage.error(await resolveApiErrorMessage(error))
         return
       }
       const confirmation = await confirmationResponse.json() as {
@@ -1095,12 +1118,12 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       }
     } else if (res.status === 400) {
       const err = await res.json().catch(() => ({}))
-      ElMessage.error(resolveApiErrorMessage(err))
+      ElMessage.error(await resolveApiErrorMessage(err))
     } else if (res.status === 403) {
       ElMessage.warning(t('market.pairRequired'))
     } else {
       const err = await res.json().catch(() => ({}))
-      ElMessage.error(resolveApiErrorMessage(err))
+      ElMessage.error(await resolveApiErrorMessage(err))
     }
   } catch {
     ElMessage.error(t('market.installFailed'))
@@ -1131,6 +1154,7 @@ async function initialize() {
   marketBaseUrl.value = await getMarketUrl()
   await ensureBridgeToken()
   if (marketAvailable.value) {
+    void refreshFeedbackBadges()
     await loadPlugins()
     yankSweep().catch(() => {})
   }
@@ -1140,22 +1164,33 @@ async function initialize() {
 }
 
 onMounted(() => {
+  badgesMounted = true
+  window.addEventListener('focus', refreshFeedbackBadges)
+  window.addEventListener(MARKET_AUTH_CHANGED_EVENT, refreshFeedbackBadges)
   if (props.active !== false) initialize()
 })
 
 onBeforeUnmount(() => {
+  badgesMounted = false
   // 让在途 loadPlugins 的 mySeq 全部失效
   loadSeq++
+  feedbackRequest?.abort()
+  window.removeEventListener('focus', refreshFeedbackBadges)
+  window.removeEventListener(MARKET_AUTH_CHANGED_EVENT, refreshFeedbackBadges)
 })
 
 watch(
   () => props.active,
   (active) => {
-    if (!active) return
+    if (!active) {
+      void refreshFeedbackBadges()
+      return
+    }
     if (plugins.value.length === 0 && !loading.value) {
       void initialize()
-    } else if (marketInstalled.stale) {
-      void yankSweep().catch(() => undefined)
+    } else {
+      void refreshFeedbackBadges()
+      if (marketInstalled.stale) void yankSweep().catch(() => undefined)
     }
   },
 )

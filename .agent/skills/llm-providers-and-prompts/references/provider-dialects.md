@@ -12,7 +12,7 @@
 
 1. 它的线上形态和哪个现有常量相同？相同就复用，加进 `MODELS_EXTRA_BODY_MAP`。
 2. 只有关闭侧或开启侧任何一边真的不同，才另起常量。例：原生 Anthropic 的关闭形态和 `EXTRA_BODY_CLAUDE` 字面相同，但开启侧不同（新模型要求 `adaptive`，发 `enabled` 直接 400），所以单独有 `EXTRA_BODY_ANTHROPIC`，并且**故意不进** `_THINKING_ENABLE_FORM`：凝神时保持关思考，安全降级。
-3. 关不掉思考的模型（Step 的 flash 系列、MiniMax M2.x 等）登记「最低档」或「只改输出格式」的常量，同样不进配对表，凝神时原样保留。
+3. 关不掉思考的模型（Step 的 flash 系列、MiniMax M2.x、MiniMax-M3.1-Flash 等）登记「最低档」或「只改输出格式」的常量，同样不进配对表，凝神时原样保留。MiniMax 这类关不掉思考的模型还要带 `reasoning_split`，否则思考会以 `<think>` 混进正文。
 4. 完全不该发任何东西的模型不登记，`get_extra_body` 返回空 dict。
 
 连带机制：
@@ -86,7 +86,7 @@
 - **Qwen realtime 的 VAD**：`qwen3` 系列接受 `semantic_vad`；旧的 turbo realtime 模型收到后不回 `session.updated`。代码按模型名里有没有 `qwen3` 选 VAD 类型（`_transport.py`）。
 - **Qwen 混合思考模型**：3.5 / 3.6 / 3.7 把思考过程流进 `content`，需要 `ThinkingStreamStripper`；3.8 走 `reasoning_content`，`content` 是干净的，**不要**给它挂剥离器（会把回答憋到流结束，主动搭话会超时）。判定在 `leaks_thinking_in_content`。
 - **DeepSeek**：新一代 Flash 的官方调用名是 `deepseek-flash`，旧名仍被接受并在服务端路由到同一模型。
-- **MiniMax**：M3 支持关思考（`thinking.type`，复用 `EXTRA_BODY_CLAUDE`）；M2.x 关不掉，只能用 `reasoning_split` 把思考从正文里分出去。
+- **MiniMax**：M3 支持关思考（`thinking.type`，复用 `EXTRA_BODY_CLAUDE`）；M2.x 关不掉，只能用 `reasoning_split` 把思考从正文里分出去。M3.1-Flash 也关不掉：发 `thinking.type=disabled` 或 `reasoning_effort=none` 都返回 400，最低档是 `low`，登记为 `EXTRA_BODY_MINIMAX_LOW`（low 加 `reasoning_split`），别照 M3 的写法登记回关思考。
 - **原生 OpenAI**：Chat Completions 只认顶层 `reasoning_effort`，嵌套的 `reasoning:{effort}` 返回 400；可用的最低档因模型而异（有的没有 `none`，有的没有 `minimal`），所以关思考有两组常量。
 - **OpenRouter 上的 Gemini 3.5 及以后**：拒绝 `effort=none`，要用 `minimal` 或 `low`。
 - **Anthropic 的 OpenAI 兼容端点**没有 prompt caching，注入的 `cache_control` 被静默忽略。不要给它开 body 级缓存标记。
