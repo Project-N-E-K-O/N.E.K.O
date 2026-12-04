@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -635,6 +636,132 @@ def test_tool_registry_deterministic_sorted_order_across_reregistration() -> Non
     assert reg.specs_for(dialect="openai_chat") == chat_before
     assert reg.specs_for(dialect="openai_realtime") == rt_before
     assert reg.specs_for(dialect="gemini") == gem_before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_type", ["gpt", "qwen"])
+async def test_set_tools_sync_and_wire_serialization_stay_sorted_across_reregistration(
+    api_type: str,
+) -> None:
+    """Core set_tools sync and client wire serialization keep tools sorted across unregister/re-register."""
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.omni_offline_client import OmniOfflineClient
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    class _SyncManager(ToolCallingMixin):
+        def __init__(self, session, pending_session) -> None:
+            self.tool_registry = ToolRegistry()
+            self._tool_sync_lock = asyncio.Lock()
+            self.session = session
+            self.pending_session = pending_session
+
+    def _make_tool(name: str) -> ToolDefinition:
+        return ToolDefinition(
+            name=name,
+            description=f"tool {name}",
+            parameters={"type": "object", "properties": {}},
+            handler=lambda _: {},
+        )
+
+    def _rt_tool_names(tools_payload: list[dict]) -> list[str]:
+        if api_type == "qwen":
+            return [entry["function"]["name"] for entry in tools_payload]
+        return [entry["name"] for entry in tools_payload]
+
+    rt = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    rt._api_type = api_type
+    rt._is_gemini = False
+    rt._gemini_session = None
+    rt.ws = object()
+    rt._fatal_error_occurred = False
+    rt._tool_definitions = []
+    rt.on_tool_call = None
+    sent: list[dict] = []
+
+    async def _fake_send_event(event: dict) -> None:
+        sent.append(event)
+
+    rt.send_event = _fake_send_event
+
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._tool_definitions = []
+    offline.on_tool_call = None
+    offline._openai_tools_unsupported = False
+    offline._genai_tools_unsupported = False
+
+    manager = _SyncManager(session=rt, pending_session=offline)
+    expected_sorted = ["alpha_tool", "mid_tool", "zeta_tool"]
+    sample_msgs = [
+        SystemMessage(content="static system", metadata={CACHE_STATIC_SYSTEM_KEY: True}),
+        HumanMessage(content="hello"),
+    ]
+
+    openai_llm = create_chat_llm(
+        "qwen3.8-flash",
+        DASHSCOPE_URL,
+        "test-key",
+        max_tokens=64,
+        timeout=10,
+        explicit_cache=True,
+    )
+    anthropic_llm = create_chat_llm(
+        "claude-sonnet-4-6",
+        ANTHROPIC_URL,
+        "test-key",
+        provider_type="anthropic",
+        max_tokens=64,
+        timeout=10,
+        explicit_cache=True,
+    )
+    try:
+        for name in ("zeta_tool", "alpha_tool", "mid_tool"):
+            await manager.register_tool_and_sync(_make_tool(name))
+
+        assert manager.tool_registry.names() == ["zeta_tool", "alpha_tool", "mid_tool"]
+        assert sent[-1]["type"] == "session.update"
+        rt_tools_before = sent[-1]["session"]["tools"]
+        assert _rt_tool_names(rt_tools_before) == expected_sorted
+
+        offline_tools_before = offline._openai_tools_payload()
+        assert offline_tools_before is not None
+        assert [t["function"]["name"] for t in offline_tools_before] == expected_sorted
+
+        openai_wire_before = openai_llm._params(sample_msgs, tools=offline_tools_before)["tools"]
+        assert [t["function"]["name"] for t in openai_wire_before] == expected_sorted
+
+        anthropic_wire_before = anthropic_llm._build_payload_for_call(
+            sample_msgs, {"tools": offline_tools_before}
+        )["tools"]
+        assert [t["name"] for t in anthropic_wire_before] == expected_sorted
+
+        # Unregistering and re-registering alpha_tool shifts ToolRegistry.names() order,
+        # while the synced session.update and OpenAI/Anthropic wire payloads stay identical.
+        assert await manager.unregister_tool_and_sync("alpha_tool") is True
+        assert _rt_tool_names(sent[-1]["session"]["tools"]) == ["mid_tool", "zeta_tool"]
+        offline_mid = offline._openai_tools_payload()
+        assert offline_mid is not None
+        assert [t["function"]["name"] for t in offline_mid] == ["mid_tool", "zeta_tool"]
+
+        await manager.register_tool_and_sync(_make_tool("alpha_tool"))
+        assert manager.tool_registry.names() == ["zeta_tool", "mid_tool", "alpha_tool"]
+        assert sent[-1]["type"] == "session.update"
+        assert sent[-1]["session"]["tools"] == rt_tools_before
+
+        offline_tools_after = offline._openai_tools_payload()
+        assert offline_tools_after == offline_tools_before
+        assert (
+            openai_llm._params(sample_msgs, tools=offline_tools_after)["tools"]
+            == openai_wire_before
+        )
+        assert (
+            anthropic_llm._build_payload_for_call(
+                sample_msgs, {"tools": offline_tools_after}
+            )["tools"]
+            == anthropic_wire_before
+        )
+    finally:
+        openai_llm.close()
+        anthropic_llm.close()
 
 
 # ---------------------------------------------------------------------------
