@@ -34,6 +34,7 @@ EXPERIENCE_READERS = {
     "memory/analytics/export.py": "the user's own file export",
     "app/memory_server/runtime.py": "builds the store",
     "app/memory_server/experience_routes.py": "the structured channels",
+    "app/memory_server/legacy_ingame_cleanup.py": "historical game cards from legacy in-game cleanup and restore",
 }
 
 

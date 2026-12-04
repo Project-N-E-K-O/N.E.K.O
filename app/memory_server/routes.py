@@ -836,6 +836,29 @@ async def api_restore_legacy_dedup(request: Request, lanlan_name: str):
     return {"ok": True, "restored": restored, "restored_as_new_ids": True}
 
 
+@app.post("/internal/memory/{lanlan_name}/legacy_ingame_cleanup/restore")
+async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
+    """Undo legacy in-game fact consolidation for one character.
+
+    Deletes generated ``legacy:*`` historical cards, brings cold-archived facts
+    back under fresh ids, revives cleanup-retired ``pending`` reflections under
+    fresh ids, and opts the character out of automatic cleanup via
+    ``restoredOptOut`` (delete ``legacy_ingame_cleanup.json`` to re-enable).
+    """
+    from . import legacy_ingame_cleanup
+    if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
+        raise HTTPException(status_code=403, detail={"ok": False, "reason": "untrusted_origin"})
+    lanlan_name = validate_lanlan_name(lanlan_name)
+    result = await legacy_ingame_cleanup.restore(lanlan_name)
+    return {
+        "ok": True,
+        "restored": result["restored"],
+        "removed_cards": result["removed_cards"],
+        "revived_reflections": result["revived_reflections"],
+        "restored_as_new_ids": True,
+    }
+
+
 @app.post("/cache/{lanlan_name}")
 async def cache_conversation(request: HistoryRequest, lanlan_name: str):
     """The "lightweight persistence" endpoint at every turn end: writes recent.json +

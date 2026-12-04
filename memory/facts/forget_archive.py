@@ -439,6 +439,7 @@ class ForgetArchiveMixin:
         expected_losers: dict[tuple[object, str, str, str], dict] | None = None,
         archive_check: Callable[[list, list], bool] | None = None,
         archived_at: str | None = None,
+        _persist_lock_held: bool = False,
     ) -> int:
         """Move trust/dedup losers into cold storage with a cold-first two-file commit.
 
@@ -463,7 +464,11 @@ class ForgetArchiveMixin:
             raise ValueError("loser snapshots must match archive specs")
         if set(survivor_updates) != set(expected_survivors):
             raise ValueError("survivor updates require matching expected snapshots")
-        async with self._get_persist_alock(name):
+        persist_context = (
+            nullcontext()
+            if _persist_lock_held else self._get_persist_alock(name)
+        )
+        async with persist_context:
             def _archive() -> int:
                 with self._get_lock(name):
                     _facts_facade.assert_cloudsave_writable(

@@ -259,6 +259,7 @@ def test_scoped_prompt_in_every_language(lang):
     assert lang in MEMORY_INTROSPECTION_SCOPED_PROMPT
     text = get_memory_introspection_scoped_prompt(lang)
     for token in ("{AI_NAME}", "{MEMORY}", "{MAX_ACTIONS}", "[self_words]", "[5 P]",
+                  "[ingame_or_plot_detail]",
                   "======以下为当前注入的记忆======", "======以上为当前注入的记忆======"):
         assert token in text, (lang, token)
     for token in ("{MASTER_NAME}", "self_rule", "card_conflict"):
@@ -271,6 +272,15 @@ def test_self_words_retirement_blocks_restatement():
     assert "self_words" in ISSUE_CODES
     assert retirement_blocks_restatement({
         "permanent_suppression": {"at": _now_iso(), "reason": "x", "issue": "self_words"},
+    })
+
+
+def test_ingame_or_plot_detail_retirement_blocks_restatement():
+    from memory.introspection import ISSUE_CODES, retirement_blocks_restatement
+
+    assert "ingame_or_plot_detail" in ISSUE_CODES
+    assert retirement_blocks_restatement({
+        "permanent_suppression": {"at": _now_iso(), "reason": "x", "issue": "ingame_or_plot_detail"},
     })
 
 
