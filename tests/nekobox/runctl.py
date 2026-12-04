@@ -96,12 +96,20 @@ def clear_flag_set_before(run_dir: Path, flag: str, moment: float) -> bool:
         stale = aside.stat().st_mtime < moment
     except OSError:
         stale = True
-    if stale or path.exists():
-        # Old, or a newer request has taken its place already.
-        aside.unlink(missing_ok=True)
-        return stale
-    os.replace(aside, path)
-    return False
+    if not stale:
+        # Set since: it goes back, unless a newer request has taken its place
+        # meanwhile. Linked, not moved: a link is refused when the name is
+        # taken, so the newer request and what it says are never written over.
+        try:
+            os.link(aside, path)
+        except FileExistsError:
+            pass
+        except OSError:
+            if not path.exists():
+                os.replace(aside, path)  # a file system without links
+                return False
+    aside.unlink(missing_ok=True)
+    return stale
 
 
 def flag_is_set(run_dir: Path, flag: str) -> bool:
