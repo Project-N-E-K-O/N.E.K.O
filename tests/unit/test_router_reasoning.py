@@ -454,3 +454,24 @@ def test_router_reasoning_uses_env_resolved_endpoint(monkeypatch):
         assert params['reasoning_effort'] == 'low'
     finally:
         client.close()
+
+
+@pytest.mark.unit
+def test_env_only_client_resolves_output_cap_field_from_endpoint(monkeypatch):
+    """A base_url=None client picks the output-cap field off the resolved endpoint.
+
+    ``get_token_limit_field(None)`` falls back to ``max_completion_tokens``; the
+    resolved DeepSeek endpoint honours ``max_tokens``, so an env-only client must
+    not silently drop the cap to the field DeepSeek ignores.
+    """
+    from utils.llm_client import ChatOpenAI
+
+    monkeypatch.setenv('OPENAI_BASE_URL', 'https://api.deepseek.com/v1')
+    client = ChatOpenAI('deepseek-chat', None, 'test-key', max_completion_tokens=500)
+    try:
+        params = client._params([])
+        assert 'max_tokens' in params
+        assert 'max_completion_tokens' not in params
+        assert params['max_tokens'] == 500
+    finally:
+        client.close()

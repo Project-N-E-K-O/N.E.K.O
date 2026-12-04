@@ -350,8 +350,13 @@ class ChatOpenAI:
             self._borrowed_http_release,
         )
 
+    def _resolved_endpoint(self) -> str | None:
+        """Endpoint the SDK talks to; falls back to the constructor arg for bare instances."""
+        return getattr(self, "_effective_base_url", self.base_url)
+
     def _is_anthropic(self) -> bool:
-        return bool(self.base_url) and "api.anthropic.com" in str(self.base_url)
+        endpoint = self._resolved_endpoint()
+        return bool(endpoint) and "api.anthropic.com" in str(endpoint)
 
     def _token_limit_field(self) -> str:
         """Output-cap field for this endpoint, resolved on first use and cached
@@ -362,7 +367,7 @@ class ChatOpenAI:
                 field = "max_tokens"
             else:
                 from config.providers import get_token_limit_field
-                field = get_token_limit_field(self.base_url)
+                field = get_token_limit_field(self._resolved_endpoint())
             self._resolved_token_limit_field = field
         return field
 
@@ -551,7 +556,7 @@ class ChatOpenAI:
             if llm_prompt_audit.is_enabled():
                 llm_prompt_audit.record_llm_request(
                     model=self.model,
-                    base_url=self.base_url,
+                    base_url=self._resolved_endpoint(),
                     params=p,
                     field_name=limit_field,
                     field_value=limit_value,
