@@ -38,6 +38,8 @@ class RecordingMemoryBridge(NullMemoryBridge):
     def __init__(self, *, owner_accounts: set[str] | None = None) -> None:
         self.owner_accounts = set(owner_accounts or set())
         self.trust_fail = False
+        self.trust_loaded = True
+        self.actor_scope = "global"
         self.exp_calls: list[dict] = []
         self.memo_calls: list[dict] = []
         self.extract_calls: list[dict] = []
@@ -50,7 +52,14 @@ class RecordingMemoryBridge(NullMemoryBridge):
     async def get_trust_profile(self, account_id: str):
         if self.trust_fail:
             return None
-        return {"account_id": account_id, "is_owner": account_id in self.owner_accounts}
+        if not self.trust_loaded:
+            return {"account_id": account_id, "loaded": False, "is_owner": False}
+        return {
+            "account_id": account_id,
+            "loaded": True,
+            "is_owner": account_id in self.owner_accounts,
+            "platform_identity_scope": {"actor_scope": self.actor_scope},
+        }
 
     async def write_channel_experience(self, lanlan_name: str, **kwargs):
         self.exp_calls.append({"lanlan_name": lanlan_name, **kwargs})
@@ -791,6 +800,15 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
         assert "Alice prefers oat milk." in r_bob
         assert len(fork_calls) == 2
         assert fork_calls[1]["target_session_id"] == bob_room_sess.id
+
+        # U02: Non-global actor_scope platforms MUST refuse cross-session sender_id DM linking!
+        bridge.actor_scope = "conversation"
+        try:
+            r_local = await ask_dm({"participant_id": "bob", "question": "tea?", "consent_msg_ref": f"M{m_bob_ok}"})
+            assert "non_global_actor_scope" in r_local
+            assert len(fork_calls) == 2
+        finally:
+            bridge.actor_scope = "global"
     finally:
         await ledger.close()
 
@@ -932,6 +950,12 @@ async def test_channel_consolidation_review_regression_guards(tmp_path: Path):
         bridge.trust_fail = True
         r_unavail = await consolidator.consolidate_channel(dm_slug, now=t0)
         assert r_unavail["status"] == "trust_unavailable"
+        # U01 (Codex P2): HTTP 200 with loaded=False and is_owner=False MUST ALSO preserve cursor!
+        bridge.trust_fail = False
+        bridge.trust_loaded = False
+        r_unloaded = await consolidator.consolidate_channel(dm_slug, now=t0 + 1)
+        assert r_unloaded["status"] == "trust_unavailable"
+        bridge.trust_loaded = True
         cur_after_fail = await ledger.run(
             lambda conn: conn.execute(
                 "SELECT last_message_id, consecutive_failures FROM channel_consolidation_cursors WHERE channel_slug = ?",
@@ -939,13 +963,12 @@ async def test_channel_consolidation_review_regression_guards(tmp_path: Path):
             ).fetchone()
         )
         assert int(cur_after_fail["last_message_id"]) == 0
-        assert int(cur_after_fail["consecutive_failures"]) == 1
-        # Exponential backoff (5m after 1 failure) prevents immediate retry via run_due_channels!
-        bridge.trust_fail = False
-        clock.now = t0 + 60
+        assert int(cur_after_fail["consecutive_failures"]) == 2
+        # Exponential backoff (10m after 2 failures) prevents immediate retry via run_due_channels!
+        clock.now = t0 + 300
         r_backoff = await consolidator.run_due_channels()
         assert all(d.get("channel_slug") != dm_slug for d in r_backoff["details"])
-        clock.now = t0 + 360
+        clock.now = t0 + 700
 
         bridge.exp_calls.clear()
         bridge.extract_calls.clear()

@@ -462,7 +462,11 @@ class ChannelConsolidator:
             except Exception as exc:  # noqa: BLE001 - fail closed and preserve cursor
                 logger.warning("[ChannelConsolidation] trust lookup failed for %s: %s", channel_slug, type(exc).__name__)
                 profile = None
-            if not isinstance(profile, dict) or not isinstance(profile.get("is_owner"), bool):
+            if (
+                not isinstance(profile, dict)
+                or profile.get("loaded") is False
+                or not isinstance(profile.get("is_owner"), bool)
+            ):
                 await self._save_cursor(
                     channel_slug=channel_slug,
                     lanlan_name=lanlan_name,
@@ -758,14 +762,37 @@ class ChannelConsolidator:
                 nekopower_active = self._is_nekopower_enabled()
                 if nekopower_active:
                     for clean_item in clean_for_owner:
-                        await self._ledger.enqueue_owner_inbox(
-                            lanlan_name,
-                            clean_item,
-                            source_kind="channel_consolidation",
-                            source_channel=channel_slug,
-                            source_label=safe_source_label,
-                        )
-                        for_owner_enqueued += 1
+                        try:
+                            await self._ledger.enqueue_owner_inbox(
+                                lanlan_name,
+                                clean_item,
+                                source_kind="channel_consolidation",
+                                source_channel=channel_slug,
+                                source_label=safe_source_label,
+                            )
+                            for_owner_enqueued += 1
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001 - isolate channel error and preserve cursor
+                            logger.warning(
+                                "[ChannelConsolidation] owner_inbox enqueue failed for %s: %s",
+                                channel_slug,
+                                type(exc).__name__,
+                            )
+                            try:
+                                await self._save_cursor(
+                                    channel_slug=channel_slug,
+                                    lanlan_name=lanlan_name,
+                                    platform=platform,
+                                    external_chat_id=external_chat_id,
+                                    chat_type=chat_type,
+                                    last_message_id=cursor_id,
+                                    now=now,
+                                    succeeded=False,
+                                )
+                            except Exception:  # noqa: BLE001 - best-effort failure backoff write
+                                pass
+                            return {"channel_slug": channel_slug, "status": "owner_inbox_failed"}
                 else:
                     if self._ui_notice_fallback is None:
                         logger.warning(

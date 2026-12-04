@@ -3572,6 +3572,12 @@ class ExternalChannelAdapter:
                 if not consent_ok:
                     return f"ask_participant_dm refused ({consent_reason})."
 
+                # Fail closed on conversation-local / undeclared platforms: a group sender_id
+                # is only guaranteed to identify the same person across a DM when the platform
+                # declares global actor_scope.
+                if not await self._platform_has_global_actor_scope(platform, pid):
+                    return "ask_participant_dm refused (non_global_actor_scope)."
+
                 dm_channel_kind = f"ext_{platform}_dm"
 
                 def _resolve_dm_chat_id(conn: sqlite3.Connection) -> str:
