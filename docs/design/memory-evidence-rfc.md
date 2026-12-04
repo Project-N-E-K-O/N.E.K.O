@@ -139,14 +139,24 @@ The score maps to these derived tiers:
 | Score | Derived tier |
 |---:|---|
 | `>= 2.0` | `promoted` |
-| `>= 1.0` and `< 2.0` | `confirmed` |
-| `> -2.0` and `< 1.0` | `pending` |
+| `>= 0.95` and `< 2.0` | `confirmed` |
+| `> -2.0` and `< 0.95` | `pending` |
 | `<= -2.0` | `archive_candidate` |
+
+The confirmed threshold sits a little below one explicit confirmation (1.0).
+Decay starts the moment a signal is written, so a reflection confirmed once
+from a zero score is already slightly under 1.0 when the promotion pass reads
+it; a threshold of exactly 1.0 never let it through. A score of 1.0 stays at or
+above 0.95 for about 2.2 days after its last signal (`30 * log2(1 / 0.95)`),
+and the score-driven pass runs right after the surfaced-feedback check and
+every three minutes besides.
 
 The tier is a decision result, not always the literal stored `status` field.
 With powerful memory enabled:
 
-- a pending reflection at score 1.0 or higher becomes confirmed;
+- a pending reflection at score 0.95 or higher becomes confirmed; a confirmed
+  reflection whose score later decays below that stays confirmed (no pass
+  moves it back to pending);
 - a confirmed reflection at score 2.0 or higher enters merge-on-promote;
 - merge-on-promote may create a persona entry, merge into an existing entry,
   reject the merge, or place repeated failures in a `promote_blocked` state;

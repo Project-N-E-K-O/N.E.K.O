@@ -96,10 +96,11 @@ KNOWN_LOOP_CAUSES: dict[str, dict[str, str]] = {
     "auto_promote": {
         "kind": "product",
         "why": (
-            "反思要攒够证据分才升成人设：按 30 天半衰期衰减之后不低于 1.0 才算 confirmed，不低于 2.0 才升格"
+            "反思要攒够证据分才升成人设：按 30 天半衰期衰减之后不低于 0.95 才算 confirmed，不低于 2.0 才升格"
             "（config/memory_settings.py 的两个门槛，memory/reflection/promotion.py 里对 evidence_score 的判断，"
-            "memory/evidence.py 的 effective_reinforcement）。用户明确确认一次正好加 1.0 分，分数从确认的那一刻起就开始衰减，"
-            "下一次检查时已经低于 1.0，所以只确认过一次的反思仍是 pending；她的话间接印证一次加 0.5 分。"
+            "memory/evidence.py 的 effective_reinforcement）。用户明确确认一次加 1.0 分，确认后约 2.2 天内被检查到就算 confirmed"
+            "（对话后当场就查一次）；没被明确确认过的反思只有起步分（0 到 0.8）、接着话题聊一次加 0.3、被忽略一次减 0.2，多半攒不到。"
+            "confirmed 之后不再被主动搭话带出，靠她的话间接印证（一次加 0.5 分，第三次起加 1.0）攒到 2.0。"
             "没有反思攒到升格门槛的运行里就没有升格的尝试（升格这一步在这个循环之外，对话后、信号抽取后、"
             "开新会话时也会做，试过的都会记一行 [Promote] … outcome=…）；没到门槛的不打日志"
         ),

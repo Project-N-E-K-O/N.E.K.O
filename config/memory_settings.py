@@ -27,7 +27,14 @@ TIME_COMPRESSED_TABLE_NAME = "time_indexed_compressed"
 # changes behavior; see RFC §6.5 pre-merge reviewer gates.
 
 # §3.1.4 Derived-state thresholds.
-EVIDENCE_CONFIRMED_THRESHOLD = 1.0   # score ≥ 1 → confirmed
+# Confirmed sits a little below one explicit confirmation (USER_CONFIRM_DELTA).
+# Reinforcement decays from the moment it is written (read-time decay, half-life
+# EVIDENCE_REIN_HALF_LIFE_DAYS), so a reflection the user confirmed once from a
+# zero score is already a hair under 1.0 when the pass reads it, and a gate of
+# exactly 1.0 never let it through. At 0.95 a score of 1.0 counts while it is
+# read within 30 * log2(1 / 0.95) ≈ 2.2 days of its last signal; the score-driven
+# pass runs right after the feedback check and every few minutes besides.
+EVIDENCE_CONFIRMED_THRESHOLD = 0.95  # score ≥ 0.95 → confirmed
 EVIDENCE_PROMOTED_THRESHOLD = 2.0    # score ≥ 2 → promoted
 EVIDENCE_ARCHIVE_THRESHOLD = -2.0    # score ≤ -2 → archive_candidate
 
