@@ -557,3 +557,23 @@ test('a 503 while polling is retried; only a job that is gone ends the wait', as
     assert.equal(h.curtain.state().bgm, '/after-restart.ogg');
     h.stage({ kind: 'end', reason: 't' });
 });
+
+test('a drawing slot is kept after an unreadable answer, and given back after an explicit refusal', async () => {
+    const IMAGE_ON = { ...IMAGE_OFF, image: 'api', effective: { image: true, music: false } };
+    const replies = [{ _status: 502 }, { ok: false, reason: 'source_disabled', _status: 409 }];
+    const h = createHost({ sources: IMAGE_ON });
+    const orig = h.window.nekoTheaterTransport;
+    h.window.nekoTheaterTransport = { requestJson(url, opts) {
+        if (url === '/api/theater-numeric/stage/cg') return Promise.resolve(replies.shift());
+        return orig.requestJson(url, opts);
+    } };
+    h.stage(snapshot());
+    await settle();
+    h.stage({ kind: 'line', type: 'dialogue', revision: 3, index: 0, text: '她牵起你的手。' });
+    await settle();
+    assert.equal(h.curtain.state().cgCount, 1, 'a job may exist behind an unreadable answer: the slot stays taken');
+    h.stage({ kind: 'line', type: 'dialogue', revision: 3, index: 1, text: '他牵起我的手。' });
+    await settle();
+    assert.equal(h.curtain.state().cgCount, 1, 'the refused request gave its slot back');
+    h.stage({ kind: 'end', reason: 't' });
+});

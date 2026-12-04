@@ -73,3 +73,14 @@ test("bindings loaded for one model are not used after switching to another", as
     const repB = await h.api.play('gest.wave.right', { now: true });
     assert.equal(repB.usedBinding, null, "B never plays A's binding");
 });
+
+test('on a non-Yui model the fallback chain skips a gesture-only candidate it cannot play', async () => {
+    const other = await load({ foreign: true });
+    const rep = await other.api.play('gest.beckon', { now: true });
+    assert.equal(rep.fellBack, true);
+    assert.notEqual(rep.chain[rep.chain.length - 1], 'gest.wave.right', JSON.stringify(rep.chain));
+    const yui = await load({ foreign: false });
+    const rep2 = await yui.api.play('gest.beckon', { now: true });
+    // On Yui the wave is playable, so it stays the first choice when the pose cannot be covered.
+    assert.ok(!rep2.fellBack || rep2.chain[rep2.chain.length - 1] === 'gest.wave.right', JSON.stringify(rep2.chain));
+});

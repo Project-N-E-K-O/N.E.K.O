@@ -414,18 +414,30 @@
   // ---------------------------------------------------------------
   // Channel resolution: report how much of an action this model can actually express
   // ---------------------------------------------------------------
+  // Whether at least one compose step does something visible on the current model. On a non-Yui
+  // model vn-motion does not write Yui's gesture switches, so a gesture step only counts there
+  // when the model has a binding for the action; every other step (expression, tilt, blink,
+  // peek, shot, a nested action...) runs on any model.
+  function composeRunnable(action) {
+    var steps = action.compose || [];
+    var X = window.DemoVNExprAdapt;
+    var foreign = !!(X && typeof X.active === 'function' && safe(function () { return X.active(); }, false));
+    var bound = !!currentBindings()[action.id];
+    return steps.some(function (s) {
+      if (!s) return false;
+      if (s.use === 'gesture') return !!s.name && s.name !== 'none' && (!foreign || bound);
+      return true;
+    });
+  }
   function coverageOf(action) {
     var ad = adapter();
     var cm = coreModel();
     var channels = (action.pose && action.pose.channels) || {};
     var names = Object.keys(channels);
     if (!names.length) {
-      // No pose of its own: the action is its gestures. On a non-Yui model vn-motion does not
-      // write Yui's gesture switches, so without a binding nothing would happen: use the fallback.
-      var gestureOnly = (action.compose || []).some(function (s) { return s && s.use === 'gesture' && s.name && s.name !== 'none'; });
-      var X = window.DemoVNExprAdapt;
-      var foreign = !!(X && typeof X.active === 'function' && safe(function () { return X.active(); }, false));
-      if (gestureOnly && foreign && !currentBindings()[action.id]) return { resolved: 0, total: 1, ratio: 0 };
+      // No pose of its own: the action is its compose steps. If none of them can run on this
+      // model (only Yui gesture switches, see composeRunnable), use the fallback.
+      if ((action.compose || []).length && !composeRunnable(action)) return { resolved: 0, total: 1, ratio: 0 };
       return { resolved: 0, total: 0, ratio: 1 };
     }
     if (!ad || !cm || typeof ad.profile !== 'function') {
@@ -693,7 +705,9 @@
       var a = libIndex[list[i]];
       if (!a) continue;
       var cov = coverageOf(a);
-      var hasCompose = a.compose && a.compose.length;
+      // A candidate whose compose cannot run here (a Yui-only gesture on another model) is no
+      // better than the action it replaces: keep looking further down the chain.
+      var hasCompose = a.compose && a.compose.length && composeRunnable(a);
       if (cov.ratio >= 0.5 || hasCompose) return a.id;
       var deeper = findPlayableFallback(a, depth + 1);
       if (deeper) return deeper;

@@ -740,13 +740,17 @@
     S.cgLeft = kind === 'item' ? 2 : 3;
     // A possible new drawing takes its slot when the request is sent: an earlier request may
     // still be in flight after hideCg() let this one start, so counting on the answer could
-    // let a ninth through. The slot goes back when nothing is drawn (cache hit, refusal,
-    // network error), and only to the show that took it.
+    // let a ninth through. The slot goes back only when the backend says it started nothing:
+    // a cache hit, or a refusal it answered before creating a job (400 invalid, 409
+    // source_disabled, 503 the service / worker failed). A timeout, a network error or an
+    // unreadable answer keeps it: the job may exist and bill, so the cap errs on the safe side.
+    // Only the show that took the slot gets it back.
     var show = S.showId, reserved = !cacheOnly;
     if (reserved) S.cgCount += 1;
     function release() { if (reserved && S.showId === show) { S.cgCount = Math.max(0, S.cgCount - 1); } reserved = false; }
+    var NOT_STARTED = { 400: 1, 409: 1, 503: 1 };
     api('/cg', 'POST', body).then(function (b) {
-        if (!b.ok || b.cached) release();
+        if (b.cached || (b.ok === false && NOT_STARTED[b._status])) release();
         if (!b.ok) return null;
         if (b.cached) return b.result;
         // Given up (hidden, replaced, or the show ended): stop asking.
@@ -777,7 +781,7 @@
           mine.pending = false;
           showCg(kind, url);
         });
-      }).catch(function () { release(); if (S.cg === mine && mine.pending) hideCg(); });
+      }).catch(function () { if (S.cg === mine && mine.pending) hideCg(); });   // slot kept, see above
   }
 
   // ✕: ask the theater to end the show (same path as "End performance" in the chat box); when the
