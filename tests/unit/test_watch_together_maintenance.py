@@ -622,3 +622,41 @@ def test_the_eviction_decision_holds_the_opened_record_lock(tmp_path):
         assert worker.is_alive() and result == []  # Waits to read the opened records.
     worker.join(5)
     assert result and result[0]["evicted"] == 1
+
+
+_HOLD_LIBRARY_LOCK = """
+import sys
+from filelock import FileLock
+with FileLock(sys.argv[1], thread_local=False):
+    print("locked", flush=True)
+    sys.stdin.read()  # Held until the test closes stdin.
+"""
+
+
+def test_a_run_gives_up_while_a_separate_process_holds_the_library(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    library = Library(tmp_path / "data")
+    folder = staged(library.root / "preparations", JOB_A, "a")
+    age(folder, 2 * HOUR)
+    key = add(library, tmp_path, JOB_B, "b", imported=NOW - timedelta(days=8))
+    monkeypatch.setattr(maintenance, "MAINTENANCE_WAIT_SECONDS", 0.5)
+    holder = subprocess.Popen([sys.executable, "-I", "-c", _HOLD_LIBRARY_LOCK, str(library.root / "library.lock")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        reports = []
+        worker = threading.Thread(target=lambda: reports.append(maintenance.run_once(library)))
+        worker.start()
+        worker.join(15)
+        assert not worker.is_alive()
+    finally:
+        holder.stdin.close()
+        try:
+            holder.wait(10)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait(10)
+    [report] = reports
+    assert report["staging"]["skipped"] == "busy" and report["library"] == {"skipped": "busy"}
+    assert folder.exists() and objects_of(library, key)["video.mp4"].exists()
