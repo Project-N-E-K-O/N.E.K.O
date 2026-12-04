@@ -250,6 +250,8 @@ class Engine:
         #: The Ctrl-C that ended this run, if one did; raised again once the summary is written.
         self._interrupted: BaseException | None = None
         self._stop_requested = False
+        #: Real time at which this orchestrator came into being: what was asked of the run before is not asked of it.
+        self._came_up_real = time.time()
         self._neko_call_cursor = 0
         self._wake_cursor = 0
         self._call_seq_seen = 0
@@ -1656,12 +1658,18 @@ class Engine:
         failure = ""
         self._interrupted = None
         token_usage: dict[str, Any] = {}
-        runctl.clear_flag(self.run_dir, "stop")
+        # A stop asked of an earlier leg of this run is done with. One asked for
+        # since this orchestrator came up (while it was reading its keys or
+        # putting the data root back) is meant for it, and is not thrown away.
+        runctl.clear_flag_set_before(self.run_dir, "stop", self._came_up_real)
         if not self.resuming:
             self._frozen_sim = config.start.timestamp()
         try:
             self.log(f"[nekobox] run directory: {self.run_dir}")
             self._write_progress("starting")
+            if runctl.flag_is_set(self.run_dir, "stop"):
+                self._stop_requested = True
+                raise StopRequested("before the application was started")
             if self.resuming:
                 self.stack.boot = self._resume_boot
                 if self._resumed_running:

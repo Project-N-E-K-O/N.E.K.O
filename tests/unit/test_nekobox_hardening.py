@@ -169,6 +169,50 @@ async def test_a_wake_origin_is_not_numbered_for_good_before_its_record_is_writt
     assert rows[-1]["new_origins"] == {"0": "memory.idle_loop"} and engine._wake_origins == ["memory.idle_loop"]
 
 
+async def test_a_stop_asked_for_while_the_orchestrator_was_getting_ready_is_not_thrown_away(tmp_path, monkeypatch):
+    from tests.nekobox import engine as engine_module
+
+    def harness(where, while_preparing):
+        engine = _engine(where)
+        stack, page = engine.stack, engine.front
+        guard = SimpleNamespace(roots=lambda: [], take_recorded=lambda: [])
+        monkeypatch.setattr(engine_module.stack_process, "arm_write_guard", lambda: guard)
+        monkeypatch.setattr(
+            engine_module.stack_process, "reserve_ports", lambda plan, base: ({}, SimpleNamespace(release=lambda: None))
+        )
+        monkeypatch.setattr(engine_module.stack_process, "StackProcess", lambda *args, **kwargs: stack)
+        monkeypatch.setattr(engine_module, "HeadlessFrontend", lambda *args, **kwargs: page)
+        engine.prepare = while_preparing
+        engine.config.snapshots.enabled = False
+        engine.config.days = 1
+        engine.plan = [_session()]
+        engine._summarize = lambda **fields: {"failure": fields["failure"]}
+        ran = []
+
+        async def run_session(session) -> bool:
+            ran.append(session.session_id)
+            return True
+
+        engine._run_session = run_session
+        return engine, ran
+
+    # A stop left by an earlier leg of the run, from before this orchestrator came up: done with.
+    engine, ran = harness(tmp_path / "old", lambda: None)
+    stale = runctl.set_flag(engine.run_dir, "stop", note="asked of the leg before")
+    os.utime(stale, (engine._came_up_real - 60.0, engine._came_up_real - 60.0))
+    assert (await engine.run())["failure"] == "" and ran == ["d01-evening"]
+    assert not runctl.flag_is_set(engine.run_dir, "stop")
+
+    # One asked for while this orchestrator was getting ready is its to honour: before the
+    # application is started at all, and no session is run.
+    engine, ran = harness(tmp_path / "new", lambda: None)
+    engine.prepare = lambda: runctl.set_flag(engine.run_dir, "stop", note="asked while it was preparing")
+    summary = await engine.run()
+    assert summary["failure"].startswith("stopped on request") and "before the application was started" in summary["failure"]
+    assert ran == [] and not [step for step in engine.stack.lifecycle if step.startswith("start:")]
+    assert runctl.read_progress(engine.run_dir)["state"] == "stopped"
+
+
 def test_a_window_title_is_the_library_s_only_when_it_is_that_title():
     known = {"Stardew Valley", "运营后台 - 订单概览", 'He said "hi" - Notes', "x" * 150}
     assert title_is_from("Stardew Valley", known) and title_is_from("Stardew Valley (gaming/game)", known)

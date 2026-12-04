@@ -71,6 +71,23 @@ def clear_flag(run_dir: Path, flag: str) -> bool:
     return True
 
 
+def clear_flag_set_before(run_dir: Path, flag: str, moment: float) -> bool:
+    """Remove ``flag`` if it was set before ``moment`` (real time, seconds since the epoch). Returns whether it was.
+
+    A flag left by an earlier leg of a run is done with once the run is
+    taken up again. One set since this orchestrator came up is a request to
+    this orchestrator, made while it was still getting ready, and stays.
+    """
+    path = flag_path(run_dir, flag)
+    try:
+        if path.stat().st_mtime >= moment:
+            return False
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def flag_is_set(run_dir: Path, flag: str) -> bool:
     return flag_path(run_dir, flag).exists()
 
@@ -300,6 +317,7 @@ __all__ = [
     "PROGRESS_FILE",
     "RunControlError",
     "clear_flag",
+    "clear_flag_set_before",
     "control_dir",
     "flag_is_set",
     "flag_path",
