@@ -127,6 +127,15 @@ def _accent(seed: str, palette: tuple[tuple[int, int, int], ...]) -> tuple[int, 
 # --------------------------------------------------------------------- templates
 
 
+#: Layout of :func:`farm_day`, in pixels: how much height the earnings rows may
+#: take. Below them comes the sum (62 high with its gap), and the goal's line
+#: sits at 566 when there is one, so with a goal the rows end by 494.
+_FARM_ROWS_ROOM = 280
+_FARM_ROWS_ROOM_ABOVE_GOAL = 232
+#: Rows of 32-pixel text closer together than this run into each other.
+_FARM_ROW_LEAST = 36
+
+
 def farm_day(params: dict[str, Any]) -> tuple[Any, list[str]]:
     """End-of-day summary of a farming game."""
     date_label, earnings = _need(params, "date_label", "earnings")
@@ -144,7 +153,14 @@ def farm_day(params: dict[str, Any]) -> tuple[Any, list[str]]:
                 max_width=900)
     canvas.draw.line((200, 232, 1080, 232), fill=(196, 168, 120), width=3)
     y = 262
-    step = min(58, 280 // len(rows))
+    # The sum goes below the rows and, when there is one, above the goal's
+    # line: the rows get the room that leaves, and move closer together to fit.
+    room = _FARM_ROWS_ROOM_ABOVE_GOAL if isinstance(goal, dict) else _FARM_ROWS_ROOM
+    step = min(58, room // len(rows))
+    if step < _FARM_ROW_LEAST:
+        raise TemplateError(
+            f"{len(rows)} lines of earnings do not fit" + (" above the goal" if isinstance(goal, dict) else "")
+        )
     for label, amount in rows:
         canvas.text((230, y), label, 32, (70, 52, 30), max_width=520)
         canvas.text((1050, y), f"{_grouped(amount)} 金", 32, (70, 52, 30), anchor="ra")

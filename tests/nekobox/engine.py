@@ -98,6 +98,31 @@ _REAL_APPLICATION_PORTS = frozenset(range(48911, 48917))
 _PROMPT_NOW = re.compile(r"现在时间是[^。\\\"]{0,80}")
 _PROMPT_GAP = re.compile(r"距离上次[^。\\\"]{0,80}")
 _PROMPT_WINDOW = re.compile(r"(?:window_title|active_window): ([^\\\"]{1,120})")
+#: How much of a title the pattern above takes at most.
+_TITLE_CAPTURE_LIMIT = 120
+#: What the product puts after a window title when it says what kind of window
+#: it is: "Stardew Valley (gaming/game)".
+_TITLE_KIND_NOTE = re.compile(r" \([^()]{1,60}\)$")
+
+
+def title_is_from(title: str, known: set[str]) -> bool:
+    """Whether a window title found in a prompt is one of ``known``, the picture library's titles.
+
+    It is when it is one of them as it stands, or with the product's note of
+    the window's kind after it, or cut where the pattern that finds titles
+    stops: at its length limit, or at a character it does not cross. Sharing
+    a beginning with a library title is not enough: "Stardew Valley Wiki -
+    Browser" is not the game.
+    """
+    for candidate in (title, _TITLE_KIND_NOTE.sub("", title)):
+        if candidate in known:
+            return True
+        for name in known:
+            if name.startswith(candidate) and len(candidate) < len(name):
+                rest = name[len(candidate)]
+                if len(candidate) == _TITLE_CAPTURE_LIMIT or rest in ('"', "\\"):
+                    return True
+    return False
 
 
 class EngineError(RuntimeError):
@@ -247,8 +272,9 @@ class Engine:
             raw = json.loads(path.read_bytes().decode("utf-8"))
         except (OSError, ValueError) as exc:
             raise EngineError(f"{run_dir} is not a run that can be resumed: cannot read {path} ({exc})") from exc
-        for key in ("simuser_model", "source_path"):
-            raw.pop(key, None)
+        if isinstance(raw, dict):
+            # Anything else is left for the parser to refuse in its own words.
+            raw = {key: value for key, value in raw.items() if key not in ("simuser_model", "source_path")}
         return cls(parse_run_config(raw, source_path=str(path)), run_dir=run_dir, log=log, resume=True)
 
     # ------------------------------------------------------------------- clock
@@ -384,15 +410,19 @@ class Engine:
         origins, new_wakes, next_wake_cursor = list(wakes["origins"]), list(wakes["wakes"]), wakes["next"]
         # The child numbers its timer origins per boot; the run's own numbering
         # is by origin name, so wake-ups of every boot land in one table.
+        # New names get their numbers here and are entered in the tables below,
+        # once the record that carries them is written. Entered first, a write
+        # that failed would leave numbers in memory that no record explains,
+        # and the next pull, reading the same wake-ups again, would not send them.
         new_origins: dict[str, str] = {}
+        pending_numbers: dict[str, int] = {}
         translated: list[list[Any]] = []
         for stamp, index in new_wakes:
             origin = origins[index] if 0 <= index < len(origins) else "?"
-            number = self._wake_origin_index.get(origin)
+            number = self._wake_origin_index.get(origin, pending_numbers.get(origin))
             if number is None:
-                number = len(self._wake_origins)
-                self._wake_origins.append(origin)
-                self._wake_origin_index[origin] = number
+                number = len(self._wake_origins) + len(pending_numbers)
+                pending_numbers[origin] = number
                 new_origins[str(number)] = origin
             translated.append([stamp, number])
         for call in calls:
@@ -403,6 +433,9 @@ class Engine:
             self.recorder.append(
                 "wakes", {"boot": getattr(self.stack, "boot", 1), "new_origins": new_origins, "wakes": translated}
             )
+        for origin, number in sorted(pending_numbers.items(), key=lambda item: item[1]):
+            self._wake_origins.append(origin)
+            self._wake_origin_index[origin] = number
         self._wake_cursor = next_wake_cursor
 
     async def _read_child_audit(self) -> None:
@@ -464,10 +497,12 @@ class Engine:
                 "name": self.config.name,
                 "run_dir": str(self.run_dir),
                 "pid": os.getpid(),
+                "pid_started": runctl.process_started(os.getpid()),
                 "sim_time": self.sim_now().isoformat(timespec="seconds"),
                 "sim_day": logical_day(self.sim_now(), self.config.start),
                 "days": self.config.days,
-                "days_snapshotted": self._day_done,
+                "days_done": self._day_done,
+                "days_snapshotted": len(snapshots.list_days(self.run_dir)),
                 "sessions_done": self._next_session,
                 "sessions_total": len(self.plan),
                 "current_session": self._current_session,
@@ -601,8 +636,8 @@ class Engine:
         if owner is not None:
             owner.release()
 
-    def _prepare_resume(self) -> None:
-        """Put the run back to its latest end-of-day snapshot and take up its state from there."""
+    def _resumable_checkpoint(self) -> tuple[int, dict[str, Any]]:
+        """The checkpoint a resume starts from, after everything that can be checked without writing."""
         found = snapshots.latest_resumable(self.run_dir)
         if found is None:
             raise EngineError(f"{self.run_dir} has no end-of-day snapshot to resume from")
@@ -616,9 +651,30 @@ class Engine:
                 f"({checkpoint.get('plan_fingerprint')}): the code or the configuration changed since"
             )
         self.layout = provision.run_paths(self.run_dir)
-        # From here on the run directory is rewritten. Two resumes of one run
-        # started together would do that under each other: only one gets past this.
+        # What the checkpoint says was on record has to be there still. Memory
+        # put back to that day with half of that day's conversation gone would
+        # be a run that knows things its record cannot show.
+        try:
+            snapshots.check_streams(
+                self.layout.record, checkpoint["stream_offsets"], keep=_DOCUMENT_FILES | _RETIRED_ON_RESUME
+            )
+        except snapshots.SnapshotError as exc:
+            raise EngineError(f"the record of {self.run_dir} is not what the snapshot of day {day} left: {exc}") from exc
+        return day, checkpoint
+
+    def _prepare_resume(self) -> None:
+        """Put the run back to its latest end-of-day snapshot and take up its state from there."""
+        # The run directory is this orchestrator's from before the checkpoint is
+        # chosen. Chosen first, it could be a day behind by the time the lock is
+        # had: another orchestrator may have run a day and let go in between,
+        # and that finished day would be put back and run a second time.
         self._take_ownership()
+        try:
+            day, checkpoint = self._resumable_checkpoint()
+        except BaseException:
+            # Nothing was written; the directory is nobody's again.
+            self._release_ownership()
+            raise
         restored = snapshots.restore_root(self.run_dir, self.layout.root, day)
         discarded = snapshots.new_discard_dir(self.layout.record)
         cut = snapshots.cut_back_streams(
@@ -773,12 +829,15 @@ class Engine:
     async def _end_of_day(self, day: int) -> None:
         """Snapshot the data root as the end of ``day`` and note what changed in memory."""
         assert self.layout is not None and self.stack is not None
+        quiet = True
         if self.stack_up:
             try:
-                await self.stack.wait_quiet(SETTLE_SECONDS)
+                settled = await self.stack.wait_quiet(SETTLE_SECONDS)
+                quiet = bool(settled.get("quiet", True)) if isinstance(settled, dict) else True
                 await self._collect_from_child()
                 await self._read_child_audit()
             except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+                quiet = False
                 self._event("collect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
         self._day_done = day
         # Written before the checkpoint takes the streams' sizes, so that a run
@@ -793,8 +852,16 @@ class Engine:
                 sim_time=self.sim_now().isoformat(timespec="seconds"),
                 character_name=self.config.neko.character_name,
                 stack_running=self.stack_up,
-                checkpoint=self._checkpoint(day),
+                # A stack that was still at work may be writing while it is
+                # copied. The copy is kept for what it shows of the day (the
+                # counts, the difference to the day before), marked as taken
+                # that way, and it is not one a resume starts from.
+                checkpoint=self._checkpoint(day) if quiet else None,
+                quiet=quiet,
             )
+            if not quiet:
+                self._event("day_snapshot_while_busy", day=day)
+                self._counts["snapshots_while_busy"] += 1
             self._counts["snapshot_real_ms"] += int((time.monotonic() - started) * 1000)
             self._event("day_snapshot", day=day, snapshot=meta)
             self.log(
@@ -956,12 +1023,13 @@ class Engine:
         )
         return True
 
-    async def _rate_limited_total(self) -> int:
+    async def _rate_limited_total(self) -> int | None:
+        """How many rate-limit answers the stack has counted in this boot; None when that cannot be read."""
         assert self.stack is not None
         try:
             return int(((await self.stack.state()).get("totals") or {}).get("rate_limited", 0))
-        except (httpx.HTTPError, ValueError, TypeError):
-            return 0
+        except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError):
+            return None
 
     async def _user_turn(
         self, session: PlannedSession, *, turn_index: int, planned_turns: int, trigger: str
@@ -1019,7 +1087,6 @@ class Engine:
         # ledger before the wait for the answer: a run cut off during that wait
         # would otherwise leave the product knowing what the record does not.
         self._last_user_message_epoch = sent_at.timestamp()
-        await self._set_desktop(self._screen_scene, attended=True, touch=True)
         written = self.simuser.record(message, context)
         image_fields: dict[str, Any] = {}
         for picture in pictures:
@@ -1049,12 +1116,18 @@ class Engine:
             unknown_fact_ids=message.unknown_fact_ids, trigger=trigger,
             request_id=getattr(pending, "request_id", None), **image_fields,
         )
+        # Only now anything that waits: an interruption during it finds the message on record.
+        await self._set_desktop(self._screen_scene, attended=True, touch=True)
         reply = await self.front.wait_reply(pending, timeout=speed.turn_timeout_real_seconds)
         for turn in self.front.take_unsolicited():
             self._record_unsolicited(turn, session, kind="proactive")
         if reply.error or not reply.text:
+            # A status the page shows says so by itself. The stack's own count says so
+            # only by having grown, and that takes a reading before and one after: a
+            # reading that failed is no reading, not a zero that any later count exceeds.
+            limited_after = await self._rate_limited_total()
             limited = bool(LIMIT_STATUS_CODES.intersection(reply.statuses)) or (
-                await self._rate_limited_total() > limited_before
+                limited_before is not None and limited_after is not None and limited_after > limited_before
             )
             reason = reply.error or ("no text: " + ",".join(reply.statuses) if reply.statuses else "no text")
             self._event(
@@ -1227,6 +1300,10 @@ class Engine:
                 break
             await self._control_point(f"lingering in {session.session_id}")
             await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
+            if self.sim_epoch() >= end_epoch:
+                # Simulated time went on while the run was paused, and the window's
+                # time is up: the request that was due belongs to no window any more.
+                break
             if not self.front.connected:
                 self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
                 return
@@ -1676,20 +1753,22 @@ class Engine:
         window_titles: Counter[str] = Counter()
         requests = 0
         with_reply = 0
-        if path.exists():
-            with path.open(encoding="utf-8") as handle:
-                for line in handle:
-                    requests += 1
-                    if '"response": {' in line:
-                        with_reply += 1
-                    for match in _PROMPT_NOW.findall(line):
-                        if match not in now_lines:
-                            now_lines.append(match)
-                    for match in _PROMPT_GAP.findall(line):
-                        if match not in gap_lines:
-                            gap_lines.append(match)
-                    for match in _PROMPT_WINDOW.findall(line):
-                        window_titles[match.strip()] += 1
+        for call in records.iter_jsonl(path):
+            requests += 1
+            if isinstance(call.get("response"), dict):
+                with_reply += 1
+            # Only what was sent to the model is evidence of what the stack was
+            # shown. A reply that happens to say "window_title: ..." is the
+            # model talking, not the desktop.
+            prompt = json.dumps(call.get("request"), ensure_ascii=False)
+            for match in _PROMPT_NOW.findall(prompt):
+                if match not in now_lines:
+                    now_lines.append(match)
+            for match in _PROMPT_GAP.findall(prompt):
+                if match not in gap_lines:
+                    gap_lines.append(match)
+            for match in _PROMPT_WINDOW.findall(prompt):
+                window_titles[match.strip()] += 1
         # Every window title a prompt mentions has to come from the picture
         # library: one that does not would be the real machine showing through.
         known: set[str] = set()
@@ -1697,10 +1776,7 @@ class Engine:
             for scene in self.library.scenes:
                 if scene.screen is not None:
                     known.add(scene.screen.window_title)
-        foreign = sorted(
-            title for title in window_titles
-            if not any(title.startswith(name[:20]) or name.startswith(title[:20]) for name in known)
-        )
+        foreign = sorted(title for title in window_titles if not title_is_from(title, known))
         return {
             "requests_recorded": requests,
             "requests_with_reply_recorded": with_reply,
@@ -1775,7 +1851,8 @@ class Engine:
             "sim_start": config.start.isoformat(timespec="seconds"),
             "sim_end": self.sim_now().isoformat(timespec="seconds"),
             "days": config.days,
-            "days_snapshotted": self._day_done,
+            "days_done": self._day_done,
+            "days_snapshotted": len(snapshots.list_days(self.run_dir)),
             "free_route": config.neko.free_route,
             "content_region": config.neko.content_region,
             "real_seconds": self._real_seconds(),
@@ -1821,4 +1898,4 @@ class Engine:
         }
 
 
-__all__ = ["Engine", "EngineError", "StopRequested", "TurnOutcome", "plan_fingerprint", "preflight"]
+__all__ = ["Engine", "EngineError", "StopRequested", "TurnOutcome", "plan_fingerprint", "preflight", "title_is_from"]

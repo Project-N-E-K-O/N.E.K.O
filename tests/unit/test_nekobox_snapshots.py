@@ -188,8 +188,10 @@ def test_streams_are_cut_back_to_the_checkpoint_and_the_rest_is_kept_aside(tmp_p
     # that line, or the next line written would be joined to the half one and both be unreadable.
     torn = tmp_path / "torn" / "record"
     _write(torn / "calls.jsonl", b'{"seq": 1}' + NL + b'{"seq": 2}' + NL + b'{"se')
-    mid_line = snapshots.stream_offsets(torn)
-    assert mid_line == {"calls.jsonl": 26}
+    # What is taken down of a file like that is where its last whole line ends ...
+    assert snapshots.stream_offsets(torn) == {"calls.jsonl": 22}
+    # ... and a size from before that was so, in the middle of the line, is brought back to there.
+    mid_line = {"calls.jsonl": 26}
     with (torn / "calls.jsonl").open("ab") as handle:
         handle.write(b'q": 3}' + NL + b'{"seq": 4}' + NL)
     assert snapshots.cut_back_streams(torn, mid_line) == {"calls.jsonl": 22}

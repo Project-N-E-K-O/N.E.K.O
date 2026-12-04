@@ -70,29 +70,41 @@ def _truncate(value: Any, limit: int = _MAX_RECORDED_TEXT) -> Any:
     return value
 
 
-#: How much of the end of an index file is read for the highest call number.
-#: Calls are written when they finish, so the highest number is among the last
-#: lines but need not be the last one; this is hundreds of lines.
-_SEQ_TAIL_BYTES = 256 * 1024
-
-
 def _last_recorded_seq(index_path: str) -> int:
-    """The highest call number in an index file left by an earlier start of the stack; 0 if none."""
+    """The highest call number in an index file left by an earlier start of the stack; 0 if none.
+
+    The whole file is read, once per start of the stack. Calls are written
+    when they finish, so the highest number need not be on the last line, nor
+    within any fixed distance of it; an index is a line of a couple of
+    hundred bytes per call.
+    """
+    highest = 0
     try:
         with open(index_path, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            handle.seek(max(0, size - _SEQ_TAIL_BYTES))
-            tail = handle.read().decode("utf-8", errors="replace")
+            for raw in handle:
+                try:
+                    highest = max(highest, int(json.loads(raw)["seq"]))
+                except (ValueError, KeyError, TypeError):
+                    continue  # a line torn by a kill
     except OSError:
         return 0
-    highest = 0
-    for line in tail.splitlines():
-        try:
-            highest = max(highest, int(json.loads(line)["seq"]))
-        except (ValueError, KeyError, TypeError):
-            continue  # the cut-off first line of the tail, or a line torn by a kill
     return highest
+
+
+def _open_for_lines(path: str):
+    """Open a file to append lines to it, after ending a line that a killed process left unfinished.
+
+    Appended to as it is, the first new line would be joined to the torn one
+    and neither could be read.
+    """
+    handle = open(path, "a+b")  # noqa: SIM115 - kept open for the life of the process
+    handle.seek(0, os.SEEK_END)
+    if handle.tell():
+        handle.seek(-1, os.SEEK_END)
+        if handle.read(1) != b"\n":
+            handle.write(b"\n")
+            handle.flush()
+    return handle
 
 
 def _current_call_type() -> str:
@@ -253,8 +265,8 @@ class CallTracker:
             # from the last one on file, so a number names one call of the run.
             self._seq = max(self._seq, _last_recorded_seq(index_path))
             # Binary append: the index stores byte offsets into the calls file.
-            self._prompt_file = open(calls_path, "ab")  # noqa: SIM115 - kept open for the life of the process
-            self._index_file = open(index_path, "ab")  # noqa: SIM115 - same
+            self._prompt_file = _open_for_lines(calls_path)
+            self._index_file = _open_for_lines(index_path)
 
     # ------------------------------------------------------------ classification
 

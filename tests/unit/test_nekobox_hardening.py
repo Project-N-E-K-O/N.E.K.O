@@ -1,0 +1,473 @@
+"""Edges of a nekobox run that only show when something goes wrong at an awkward moment.
+
+A stack killed in the middle of a line, a record shorter than its checkpoint
+says, a process id handed to another program, a pause that outlasts an idle
+window, an answer of the wrong shape from a model. No stack, no network:
+the orchestrator runs on the stand-ins of the other nekobox tests.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import datetime as dt
+import json
+import os
+import re
+import sqlite3
+
+import httpx
+import pytest
+
+from tests.nekobox import keys, mcp_server, records, runctl, snapshots
+from tests.nekobox.clock.sim_clock import SimClock
+from tests.nekobox.config import RunConfigError
+from tests.nekobox.engine import Engine, title_is_from
+from tests.nekobox.stack import instrument
+from tests.nekobox.visuals import generate, templates
+from tests.nekobox.visuals.library import Library, _read_manifest
+from tests.unit.test_nekobox_downtime import SilentOnce, Tells, _engine, _events, _session
+from tests.unit.test_nekobox_engine import START, FakePage
+from tests.unit.test_nekobox_visuals import FakeProvider, key_file, persona  # noqa: F401 - fixtures
+
+CHAT_URL = "https://www.example.invalid/text/v1/chat/completions"
+
+
+# ------------------------------------------------------------------ the orchestrator
+
+
+async def test_a_message_that_went_out_is_on_record_before_anything_else_is_waited_for(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page)
+    await engine._open_page(_session())
+    sent = []
+    real_begin, real_desktop = page.begin_text, engine.stack.desktop
+
+    async def begin_text(text, *, images=None):
+        sent.append(text)
+        return await real_begin(text, images=images)
+
+    async def desktop(**fields):
+        if sent:
+            raise asyncio.CancelledError()  # Ctrl-C, in the first thing that waits after the send
+        return await real_desktop(**fields)
+
+    page.begin_text, engine.stack.desktop = begin_text, desktop
+    with pytest.raises(asyncio.CancelledError):
+        await engine._user_turn(_session(), turn_index=1, planned_turns=2, trigger="open")
+    # The stack has the message; so does the record.
+    rows = engine.recorder.read_stream("conversation")
+    assert [(row["role"], row["text"]) for row in rows] == [("user", "m1")] and sent == ["m1"]
+
+
+async def test_a_count_that_could_not_be_read_does_not_make_a_turn_look_rate_limited(tmp_path):
+    engine = _engine(tmp_path, page=SilentOnce({1}))
+    engine.stack.rate_limited = 3  # limits met earlier in this boot
+    await engine._open_page(_session())
+    real_state, reads = engine.stack.state, []
+
+    async def state() -> dict:
+        reads.append(1)
+        if len(reads) == 1:
+            raise httpx.ReadTimeout("the control channel did not answer")
+        return await real_state()
+
+    engine.stack.state = state
+    outcome = await engine._user_turn(_session(), turn_index=1, planned_turns=2, trigger="open")
+    # No reply, and nothing says a limit was met this time: the reading before the
+    # send failed, and the 3 after it is not "3 more than nothing".
+    assert outcome.replied is False and outcome.limited is False and len(reads) >= 2
+    assert _events(engine, "reply_failed")[0]["limited"] is False
+    # Two readings that both worked, the second higher: that is a limit.
+    engine = _engine(tmp_path / "second", page=SilentOnce({1}))
+    await engine._open_page(_session())
+    real_reply = engine.front.reply_to
+
+    async def reply_to(text, *, timeout=0.0):
+        engine.stack.rate_limited += 1
+        return await real_reply(text, timeout=timeout)
+
+    engine.front.reply_to = reply_to
+    assert (await engine._user_turn(_session(), turn_index=1, planned_turns=2, trigger="open")).limited is True
+
+
+async def test_a_pause_that_outlasts_the_idle_window_sends_no_request_into_it(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page)
+    engine.config.proactive.enabled = True
+    engine.config.proactive.max_requests_per_linger = 5
+    session = _session(linger=300.0)
+    await engine._open_page(session)
+    engine._last_user_message_epoch = engine.sim_epoch() - 600.0
+
+    async def paused_for_an_hour(where: str) -> None:
+        # Simulated time goes on at real speed while a run is paused.
+        engine.stack.sim_epoch += 3600.0
+        engine._note_clock(engine.stack._clock())
+
+    engine._control_point = paused_for_an_hour
+    await engine._linger(session)
+    assert page.log.count("proactive") == 0 and not _events(engine, "proactive_request")
+
+
+async def test_a_day_whose_stack_did_not_settle_is_copied_but_not_resumed_from(tmp_path):
+    engine = _engine(tmp_path, days=3)
+    engine._started_real = 1.0
+    engine.plan = [_session(), _session("d02-evening", day=2)]
+
+    async def still_busy(max_real_seconds=30.0) -> dict:
+        return {"quiet": False, "clock": engine.stack._clock()}
+
+    real_quiet, engine.stack.wait_quiet = engine.stack.wait_quiet, still_busy
+    await engine._reach(engine.day_end(1), why="test")
+    meta = snapshots.read_meta(engine.run_dir, 1)
+    # What the day came to is kept; a copy taken under a stack at work is not a state to go back to.
+    assert meta["quiet"] is False and meta["resumable"] is False and snapshots.latest_resumable(engine.run_dir) is None
+    assert _events(engine, "day_snapshot_while_busy") and engine._counts["snapshots_while_busy"] == 1
+    engine.stack.wait_quiet = real_quiet
+    await engine._reach(engine.day_end(2), why="test")
+    assert snapshots.read_meta(engine.run_dir, 2)["quiet"] is True and snapshots.latest_resumable(engine.run_dir)[0] == 2
+    with pytest.raises(snapshots.SnapshotError, match="cannot carry a checkpoint"):
+        snapshots.take(engine.run_dir, engine.layout.root, day=3, sim_time="t", character_name="x",
+                       stack_running=True, checkpoint={"version": 1}, quiet=False)
+
+
+async def test_days_gone_through_and_days_with_a_snapshot_are_told_apart(tmp_path):
+    engine = _engine(tmp_path, days=2)
+    engine._started_real = 1.0
+    engine.config.snapshots.enabled = False
+    await engine._reach(engine.day_end(1), why="test")
+    progress = runctl.read_progress(engine.run_dir)
+    assert progress["days_done"] == 1 and progress["days_snapshotted"] == 0
+    engine.config.snapshots.enabled = True
+    await engine._reach(engine.day_end(2), why="test")
+    assert runctl.read_progress(engine.run_dir)["days_snapshotted"] == 1
+
+
+async def test_a_wake_origin_is_not_numbered_for_good_before_its_record_is_written(tmp_path):
+    engine = _engine(tmp_path)
+
+    async def wakes(since=0) -> dict:
+        return {"next": since + 1, "origins": ["memory.idle_loop"], "wakes": [[START.timestamp(), 0]]}
+
+    engine.stack.wakes = wakes
+    real_append, failing = engine.recorder.append, [True]
+
+    def append(stream, row):
+        if stream == "wakes" and failing:
+            failing.clear()
+            raise OSError("disk full")
+        return real_append(stream, row)
+
+    engine.recorder.append = append
+    with pytest.raises(OSError):
+        await engine._collect_from_child()
+    # Nothing is remembered that no record explains, and the wake-ups are still to be fetched.
+    assert engine._wake_origins == [] and engine._wake_origin_index == {} and engine._wake_cursor == 0
+    await engine._collect_from_child()
+    rows = engine.recorder.read_stream("wakes")
+    assert rows[-1]["new_origins"] == {"0": "memory.idle_loop"} and engine._wake_origins == ["memory.idle_loop"]
+
+
+def test_a_window_title_is_the_library_s_only_when_it_is_that_title():
+    known = {"Stardew Valley", "运营后台 - 订单概览", 'He said "hi" - Notes', "x" * 150}
+    assert title_is_from("Stardew Valley", known) and title_is_from("Stardew Valley (gaming/game)", known)
+    # Sharing a beginning with a library title is another window.
+    assert not title_is_from("Stardew Valley Wiki - Browser", known)
+    assert not title_is_from("Stardew", known) and not title_is_from("运营后台", known)
+    # Cut where the pattern that finds titles stops: at its length, or at a character it does not cross.
+    assert title_is_from("x" * 120, known) and not title_is_from("x" * 119, known)
+    assert title_is_from("He said ", known) and not title_is_from("He sa", known)
+
+
+def test_only_what_was_sent_to_the_model_counts_as_what_the_stack_was_shown(tmp_path):
+    engine = _engine(tmp_path, library=True)
+    lines = [
+        # The model talks about a window title in its reply; the prompt showed the library's.
+        {"request": {"messages": [{"role": "user", "content": "window_title: Stardew Valley"}]},
+         "response": {"text": "window_title: Somebody's real browser tab - Chrome"}},
+        {"request": {"messages": [{"role": "user", "content": "active_window: Stardew Valley Wiki - Browser"}]}, "response": None},
+    ]
+    (engine.layout.record / "neko_llm_calls.jsonl").write_bytes(
+        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines).encode("utf-8") + b'{"request": {"mess'
+    )
+    evidence = engine._prompt_evidence()
+    assert evidence["requests_recorded"] == 2 and evidence["requests_with_reply_recorded"] == 1
+    assert evidence["window_titles_not_from_library"] == ["Stardew Valley Wiki - Browser"]
+    assert "Somebody's real browser tab - Chrome" not in evidence["window_titles_in_prompts"]
+
+
+def test_a_run_configuration_that_is_not_an_object_is_refused_as_a_configuration(tmp_path):
+    run = tmp_path / "run"
+    (run / "record").mkdir(parents=True)
+    (run / "record" / "run_config.json").write_bytes(b"[]")
+    with pytest.raises(RunConfigError):
+        Engine.for_resume(run)
+
+
+# ------------------------------------------------------------------- run control
+
+
+def test_a_process_id_given_to_another_program_is_not_the_orchestrator(tmp_path):
+    run = tmp_path / "run"
+    mine = runctl.process_started(os.getpid())
+    assert mine is not None
+    runctl.write_progress(run, {"state": "running", "pid": os.getpid(), "pid_started": mine})
+    assert runctl.read_progress(run)["state"] == "running"
+    # The same number, a process created at another time: the orchestrator is gone.
+    runctl.write_progress(run, {"state": "running", "pid": os.getpid(), "pid_started": mine - 3600.0})
+    assert runctl.read_progress(run)["state"] == "died"
+    # A progress file of before this was noted is judged by the number alone, as it was.
+    runctl.write_progress(run, {"state": "running", "pid": os.getpid()})
+    assert runctl.read_progress(run)["state"] == "running"
+    assert runctl.process_started(2 ** 22 + 31337) is None
+
+
+def test_a_progress_file_that_is_not_a_progress_document_is_unknown_not_a_crash(tmp_path):
+    run = tmp_path / "run"
+    (run / "record").mkdir(parents=True)
+    for content in (b"[]", b'"finished"', b"7", b"{not json"):
+        (run / "record" / runctl.PROGRESS_FILE).write_bytes(content)
+        assert runctl.read_progress(run)["state"] == "unknown"
+    (run / "record" / runctl.PROGRESS_FILE).write_bytes(b'{"state": "running", "pid": "many", "pid_started": {}}')
+    assert runctl.read_progress(run)["state"] == "died"
+
+
+def test_a_run_is_named_by_its_name_or_the_start_of_it_and_by_nothing_else(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(tmp_path))
+    runs = tmp_path / "runs"
+    for name in ("night1-20261204-010000", "night2-20261204-020000", "noon-20261204-120000"):
+        (runs / name / "record").mkdir(parents=True)
+    assert runctl.resolve_run_dir("noon").name == "noon-20261204-120000"
+    assert runctl.resolve_run_dir("night1-20261204-010000").name == "night1-20261204-010000"
+    with pytest.raises(runctl.RunControlError, match="matches 2 runs"):
+        runctl.resolve_run_dir("night")
+    # A pattern is not a name, and neither is the runs directory itself.
+    for not_a_name in ("night?", "n*", "[n]oon", ".", "", "../runs"):
+        with pytest.raises(runctl.RunControlError):
+            runctl.resolve_run_dir(not_a_name)
+
+
+def test_orchestrators_that_ended_are_let_go_of_whatever_their_runs_say(tmp_path, monkeypatch):
+    class Ended:
+        def poll(self):
+            return 0
+
+    class Running:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(runctl, "_children", {11: Ended(), 12: Running(), 13: Ended()})
+    run = tmp_path / "run"
+    runctl.write_progress(run, {"state": "finished", "pid": 11})
+    assert runctl.read_progress(run)["state"] == "finished"
+    assert sorted(runctl._children) == [12]
+
+
+# -------------------------------------------------------------- record and snapshots
+
+
+def test_a_record_shorter_than_its_checkpoint_is_noticed_before_anything_is_put_back(tmp_path):
+    record = tmp_path / "record"
+    record.mkdir()
+    (record / "conversation.jsonl").write_bytes(b'{"seq": 1}\n{"seq": 2}\n')
+    (record / "events.jsonl").write_bytes(b'{"event": "a"}\n')
+    (record / "plan.json").write_bytes(b"{}")
+    offsets = snapshots.stream_offsets(record)
+    snapshots.check_streams(record, offsets)  # as long as it was: fine
+    with (record / "events.jsonl").open("ab") as handle:
+        handle.write(b'{"event": "b"}\n')
+    snapshots.check_streams(record, offsets)  # longer: fine, that is what gets cut back
+    (record / "conversation.jsonl").write_bytes(b'{"seq": 1}\n')
+    (record / "events.jsonl").unlink()
+    with pytest.raises(snapshots.SnapshotError) as caught:
+        snapshots.check_streams(record, offsets)
+    assert "conversation.jsonl has 11 bytes, the checkpoint has 22" in str(caught.value)
+    assert "events.jsonl is missing" in str(caught.value)
+    # A file a resume does not go by is not asked about, and neither is one that was empty then.
+    snapshots.check_streams(record, {"plan.json": 99, "late.jsonl": 0}, keep=frozenset({"plan.json"}))
+
+
+def test_an_empty_data_root_is_a_state_that_can_be_put_back(tmp_path):
+    run_dir = tmp_path / "run"
+    root = run_dir / "root"
+    root.mkdir(parents=True)
+    meta = snapshots.take(run_dir, root, day=1, sim_time="t", character_name="奈奈", stack_running=False,
+                          checkpoint={"version": 1})
+    assert meta["resumable"] is True and (snapshots.day_dir(run_dir, 1) / "root").is_dir()
+    (root / "written_later.json").write_bytes(b"{}")
+    snapshots.restore_root(run_dir, root, 1)
+    assert list(root.iterdir()) == []
+
+
+def test_a_database_that_cannot_be_backed_up_is_copied_with_its_side_files(tmp_path):
+    source = tmp_path / "root" / "time_indexed.db"
+    source.parent.mkdir()
+    source.write_bytes(b"not a database, or one this build cannot read")
+    source.with_name("time_indexed.db-wal").write_bytes(b"committed, not merged yet")
+    target = tmp_path / "copy" / "time_indexed.db"
+    target.parent.mkdir()
+    snapshots._copy_sqlite(source, target)
+    assert target.read_bytes() == source.read_bytes()
+    assert target.with_name("time_indexed.db-wal").read_bytes() == b"committed, not merged yet"
+
+
+def test_a_database_below_a_directory_with_a_hash_in_its_name_is_read_over_mcp(tmp_path):
+    path = tmp_path / "run #7" / "time_indexed.db"
+    path.parent.mkdir()
+    database = sqlite3.connect(path)
+    database.execute("CREATE TABLE turns (id INTEGER PRIMARY KEY, text TEXT)")
+    database.execute("INSERT INTO turns (text) VALUES ('hello')")
+    database.commit()
+    database.close()
+    assert mcp_server._read_sqlite(path, None, 10)["tables"] == [{"table": "turns", "rows": 1}]
+    assert mcp_server._read_sqlite(path, "turns", 10)["rows"] == [{"id": 1, "text": "hello"}]
+
+
+def test_most_of_a_key_left_where_a_text_was_cut_is_taken_out_too(monkeypatch):
+    secret = "correct horse battery staple 0451"
+    monkeypatch.setattr(keys, "_handed_out", {secret})
+    marks = mcp_server._CUT_MARKS
+    # The stack cuts what it records without knowing this machine's keys.
+    cut_by_the_stack = "p" * 40 + secret[:-1] + "...<1 more chars>"
+    assert keys.scrub_cut_off(cut_by_the_stack, marks) == "p" * 40 + "<redacted>...<1 more chars>"
+    cleaned = mcp_server.redact({"response": {"text": cut_by_the_stack}, "other": "q" + secret[:12] + "…<21 more chars>"})
+    assert "correct" not in json.dumps(cleaned, ensure_ascii=False)
+    # A few characters that happen to begin a key are left alone, and so is a text that was not cut there.
+    assert keys.scrub_cut_off("the " + secret[:5] + "...<9 more chars>", marks) == "the corre...<9 more chars>"
+    assert keys.scrub_cut_off("no mark after " + secret[:20], marks) == "no mark after " + secret[:20]
+    monkeypatch.setattr(keys, "_handed_out", set())
+    assert keys.scrub_cut_off(cut_by_the_stack, marks) == cut_by_the_stack
+
+
+def test_the_stack_s_files_take_a_new_line_after_one_a_kill_left_unfinished(tmp_path):
+    body = json.dumps({"model": "m", "messages": []}).encode()
+    first = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True, boot=1)
+    first.end(first.begin("POST", CHAT_URL, body), status=200)
+    first._prompt_file.close()
+    first._index_file.close()
+    # Killed in the middle of the next call's lines.
+    for name in (instrument.LLM_CALLS_FILE, instrument.LLM_CALLS_INDEX_FILE):
+        with (tmp_path / name).open("ab") as handle:
+            handle.write(b'{"seq": 2, "half of a li')
+    second = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True, boot=2)
+    number = second.begin("POST", CHAT_URL, body)
+    second.end(number, status=200)
+    second._prompt_file.close()
+    second._index_file.close()
+    index = list(records.iter_jsonl(tmp_path / instrument.LLM_CALLS_INDEX_FILE))
+    # The call after the kill is on lines of its own, in both files, and found by its number.
+    assert [(row["boot"], row["seq"]) for row in index] == [(1, 1), (2, number)]
+    with (tmp_path / instrument.LLM_CALLS_FILE).open("rb") as handle:
+        handle.seek(index[-1]["offset"])
+        assert json.loads(handle.read(index[-1]["length"]))["seq"] == number
+    # The highest number is found wherever in the file it stands.
+    far = tmp_path / "far.jsonl"
+    far.write_bytes(b'{"seq": 9000}\n' + b"".join(b'{"seq": %d, "pad": "%s"}\n' % (n, b"x" * 400) for n in range(1, 900)))
+    assert far.stat().st_size > 256 * 1024 and instrument._last_recorded_seq(str(far)) == 9000
+
+
+def test_the_clock_journal_takes_a_new_line_after_one_a_kill_left_unfinished(tmp_path):
+    journal = tmp_path / "clock_journal.txt"
+    journal.write_bytes(b"100.0 1000.0\n200.0 ")  # killed while writing the second boundary
+    clock = SimClock()
+    assert clock.attach_journal(journal) == 1
+    clock._note_shift(300.0, 9000.0)
+    clock.flush_journal()
+    clock._note_shift(400.0, 9500.0)
+    clock.flush_journal()
+    assert journal.read_bytes() == b"100.0 1000.0\n200.0 \n300.0 9000.0\n400.0 9500.0\n"
+    assert SimClock().attach_journal(journal) == 3
+
+
+# --------------------------------------------------------------------------- pictures
+
+
+def test_a_budget_that_is_not_a_number_of_dollars_is_refused(persona, tmp_path, key_file):  # noqa: F811
+    library = Library(persona, directory=tmp_path / "lib", samples_dir=tmp_path / "no-samples")
+    for budget in (float("nan"), float("inf"), -1.0):
+        provider = FakeProvider()
+        with pytest.raises(generate.GenerateError, match="number of dollars"):
+            asyncio.run(generate.generate(
+                library, only=["d01-hamster-photo"], budget_usd=budget, transport=httpx.MockTransport(provider),
+                log=lambda _l: None,
+            ))
+        assert provider.image_requests == [] and provider.describe_requests == 0
+
+
+class OddDescriptions(FakeProvider):
+    """Answers the vision request with whatever ``observed`` it is given."""
+
+    def __init__(self, observed) -> None:
+        super().__init__()
+        self.observed = observed
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/images/generations"):
+            return super().__call__(request)
+        self.describe_requests += 1
+        content = self.observed if isinstance(self.observed, str) else json.dumps({"observed": self.observed}, ensure_ascii=False)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": content}}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "prompt_tokens_details": {"cache_write_tokens": 1000}},
+        })
+
+
+@pytest.mark.parametrize("observed", ['{"observed": "一块橙色"}', [], ["  "], [1, 2], "not json at all", '{"seen": []}'])
+def test_a_description_of_the_wrong_shape_is_not_kept_as_what_the_picture_shows(persona, tmp_path, key_file, observed):  # noqa: F811
+    directory = tmp_path / "lib"
+    library = Library(persona, directory=directory, samples_dir=tmp_path / "no-samples")
+    only = ["d01-hamster-photo"]
+    provider = OddDescriptions(observed)
+    result = asyncio.run(generate.generate(library, only=only, transport=httpx.MockTransport(provider), log=lambda _l: None))
+    # Not filed as described: the picture is kept and only the describing is done again.
+    assert result["made"] == [] and "only needs describing" in result["stopped"]
+    assert "d01-hamster-photo" not in _read_manifest(directory) and generate.plan(library, only=only).paid_for == only
+    # The answer that could not be used was paid for all the same.
+    image = 1132 * 30 / 1e6 + 90 * 5 / 1e6
+    assert result["spent_usd"] == pytest.approx(image + (1000 * 2.5 + 100 * 10) / 1e6, abs=1e-4)
+
+
+def test_a_library_sees_the_pictures_a_generation_pass_has_just_made(persona, tmp_path, key_file):  # noqa: F811
+    library = Library(persona, directory=tmp_path / "lib", samples_dir=tmp_path / "no-samples")
+    assert library.picture("d01-hamster-photo") is None  # looked up, and remembered as missing
+    asyncio.run(generate.generate(
+        library, only=["d01-hamster-photo"], transport=httpx.MockTransport(FakeProvider()), log=lambda _l: None,
+    ))
+    picture = library.picture("d01-hamster-photo")
+    assert picture is not None and picture.depicts == ("一块橙色", "没有文字")
+
+
+def test_the_sum_and_the_goal_of_a_farm_day_do_not_share_a_line():
+    def params(count: int, goal: bool) -> dict:
+        made = {"date_label": "第2年 夏 第9天", "earnings": [[f"作物{number}", 100 * number] for number in range(1, count + 1)]}
+        if goal:
+            made["goal"] = {"label": "修温室", "have": 23500, "need": 35000}
+        return made
+
+    sum_ink = (150, 60, 30)
+    for count in (3, 4, 5, 6):
+        image, depicts = templates.render("farm_day", params(count, goal=True))
+        assert any("合计" in line for line in depicts) and any("目标" in line for line in depicts)
+        # The sum's own colour is nowhere on the lines the goal is drawn on.
+        on_goal_lines = [
+            (x, y) for y in range(560, 604) for x in range(200, 1090, 2) if image.getpixel((x, y)) == sum_ink
+        ]
+        assert on_goal_lines == [], count
+        # ... and it is somewhere above them: it was drawn.
+        assert any(image.getpixel((x, y)) == sum_ink for y in range(300, 560) for x in range(220, 420, 2)), count
+    # More lines than fit above the goal are refused instead of drawn over it; without a goal there is more room.
+    with pytest.raises(templates.TemplateError, match="do not fit above the goal"):
+        templates.render("farm_day", params(7, goal=True))
+    templates.render("farm_day", params(7, goal=False))
+    with pytest.raises(templates.TemplateError, match="do not fit"):
+        templates.render("farm_day", params(8, goal=False))
+
+
+def test_the_marks_of_a_cut_text_are_the_ones_the_recorders_leave():
+    # The pattern the redaction goes by has to match what the stack and the server write where they cut.
+    cut = instrument._truncate("x" * 30, 10)
+    assert re.fullmatch(r"x{10}" + mcp_server._CUT_MARKS.pattern, cut)
+    assert mcp_server._CUT_MARKS.search(mcp_server._shorten("y" * 30, 10))
+    assert base64.b64encode(b"ok")  # the picture stand-ins of the other tests are importable here
+    assert dt.datetime(2027, 3, 1) < START
+    assert Tells is not None

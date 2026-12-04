@@ -57,6 +57,30 @@ def scrub(text: str) -> str:
     return text
 
 
+def scrub_cut_off(text: str, cut_marks: Any, *, least: int = 6) -> str:
+    """Replace the start of a known key that ends where ``text`` was cut.
+
+    A text shortened before anyone who knows the keys saw it can end in most
+    of a key: :func:`scrub` finds whole keys only. ``cut_marks`` is a compiled
+    pattern of the marks left where texts were cut; what stands right before
+    one and is the beginning of a key, ``least`` characters or more of it, is
+    replaced like a whole key.
+    """
+    if not _handed_out:
+        return text
+    for mark in reversed(list(cut_marks.finditer(text))):
+        head = text[: mark.start()]
+        longest = 0
+        for secret in _handed_out:
+            for length in range(min(len(secret) - 1, len(head)), max(least, longest + 1) - 1, -1):
+                if head.endswith(secret[:length]):
+                    longest = length
+                    break
+        if longest:
+            text = head[:-longest] + "<redacted>" + text[mark.start():]
+    return text
+
+
 def remember_file_secrets() -> int:
     """Make :func:`scrub` know every key in the local key file. Returns how many it holds.
 
@@ -162,4 +186,4 @@ def resolve_model_config(
     )
 
 
-__all__ = ["KEY_FILE_EXAMPLE", "KeyError_", "remember_file_secrets", "resolve_model_config", "scrub"]
+__all__ = ["KEY_FILE_EXAMPLE", "KeyError_", "remember_file_secrets", "resolve_model_config", "scrub", "scrub_cut_off"]

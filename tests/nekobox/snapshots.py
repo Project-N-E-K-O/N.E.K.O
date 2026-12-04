@@ -94,6 +94,13 @@ def _copy_sqlite(source: Path, target: Path) -> None:
             writer.close()
             writer = None
         shutil.copy2(source, target)
+        # If it is a database after all, what was committed and not yet merged
+        # into the main file is in its side files: without them the copy would
+        # be the database of some earlier moment.
+        for suffix in _SQLITE_SIDE_FILES:
+            side = source.with_name(source.name + suffix)
+            if side.is_file():
+                shutil.copy2(side, target.with_name(target.name + suffix))
     finally:
         for connection in (reader, writer):
             if connection is not None:
@@ -104,6 +111,9 @@ def copy_tree(source: Path, target: Path, *, skip_top_level: frozenset[str] = _S
     """Copy a data root. Databases are copied through SQLite; lock and side files are left out."""
     files = 0
     size = 0
+    # Also when there is nothing in it: a root with no files is a state too,
+    # and a snapshot of it has to be one that can be put back.
+    target.mkdir(parents=True, exist_ok=True)
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
         if relative.parts[0] in skip_top_level:
@@ -297,13 +307,19 @@ def take(
     character_name: str,
     stack_running: bool,
     checkpoint: dict[str, Any] | None = None,
+    quiet: bool = True,
 ) -> dict[str, Any]:
     """Snapshot the data root as the end of ``day``. Returns the snapshot's ``meta``.
 
-    The caller makes sure the stack is quiet (or stopped) first. A snapshot
+    The caller makes sure the stack is quiet (or stopped) first. When it
+    could not, it says so with ``quiet=False`` and gives no checkpoint: the
+    copy may have been taken while files were being written, so it is kept
+    for what it shows of the day and is not one to resume from. A snapshot
     directory left over from a run that was cut off while writing it is
     replaced.
     """
+    if not quiet and checkpoint is not None:
+        raise SnapshotError("a snapshot of a stack that was not quiet cannot carry a checkpoint")
     target = day_dir(run_dir, day)
     if target.exists():
         shutil.rmtree(target)
@@ -329,6 +345,7 @@ def take(
         "changes": diff["summary"],
         "against_day": diff["against_day"],
         "resumable": checkpoint is not None,
+        "quiet": quiet,
     }
     # Written last: a snapshot counts as complete once its meta file exists.
     atomic_write_json(target / "meta.json", meta)
@@ -339,13 +356,43 @@ def take(
 
 
 def stream_offsets(record_dir: Path) -> dict[str, int]:
-    """The size of every file directly in a directory (the record's, or the stack's logs), by name."""
+    """How far every file directly in a directory (the record's, or the stack's logs) goes, by name.
+
+    For a file written a line at a time that is the end of its last whole
+    line: the stack may be in the middle of one, and half a line is not
+    something a run can be taken up from.
+    """
     offsets: dict[str, int] = {}
     if record_dir.is_dir():
         for path in sorted(record_dir.iterdir()):
             if path.is_file():
-                offsets[path.name] = path.stat().st_size
+                size = path.stat().st_size
+                offsets[path.name] = _line_start(path, size) if path.suffix in _LINE_FILES else size
     return offsets
+
+
+def check_streams(record_dir: Path, offsets: dict[str, int], *, keep: frozenset[str] = frozenset()) -> None:
+    """See that every file a checkpoint knows is still there, at least as long as it was then.
+
+    Raises :class:`SnapshotError` naming what is missing or shorter. Asked
+    before a resume writes anything: cutting back would accept such a file
+    without a word, and the run would go on with part of its record gone.
+    ``keep`` names files a resume does not go by.
+    """
+    problems = []
+    for name, offset in sorted(offsets.items()):
+        if name in keep or not offset:
+            continue
+        path = record_dir / name
+        try:
+            size = path.stat().st_size
+        except OSError:
+            problems.append(f"{name} is missing (the checkpoint has {offset} bytes of it)")
+            continue
+        if size < offset:
+            problems.append(f"{name} has {size} bytes, the checkpoint has {offset}")
+    if problems:
+        raise SnapshotError("; ".join(problems))
 
 
 #: Files written a line at a time, by suffix: record streams, logs, the clock journal.
@@ -453,6 +500,7 @@ def latest_resumable(run_dir: Path) -> tuple[int, dict[str, Any]] | None:
 __all__ = [
     "HEADLINE_COLLECTIONS",
     "SnapshotError",
+    "check_streams",
     "collection_counts",
     "copy_tree",
     "cut_back_streams",

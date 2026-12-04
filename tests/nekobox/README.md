@@ -16,7 +16,7 @@ uv run python -m tests.nekobox plan --config eighteen_days # 只看日程，不�
 uv run python -m tests.nekobox run  --config one_day       # 跑一个模拟日
 uv run python -m tests.nekobox run  --config eighteen_days # 跑完整 18 天（几个小时）
 uv run python -m tests.nekobox status                      # 本机各次运行走到哪了
-uv run python -m tests.nekobox stop   --run <运行目录名>   # 让一次运行在下一个安全点收尾（之后可以续跑）
+uv run python -m tests.nekobox stop   --run <运行目录名>   # 让一次运行在下一个安全点收尾（已经存过每日快照的，之后可以续跑）
 uv run python -m tests.nekobox resume --run <运行目录名>   # 从最近一天的快照接着跑
 ```
 
@@ -91,7 +91,7 @@ NEKO 一侧不用配：沙箱给被测栈写的是免费版配置（`coreApi`、
 
 调用录制的体积：一次模型调用平均几 KB，1 个模拟日几百次，18 天几十 MB。图片不原样进记录，换成一行说明（类型、长度、摘要）；单个字符串超过 2 万字符会被截断并注明。
 
-`run` 和 `resume` 的退出码：0 正常；1 运行失败；130 被 Ctrl-C 打断（被测栈照常停掉，到那一刻为止的记录和 `summary.json` 照常写出。按一次一定如此；收尾还没完又接着连按，`summary.json` 可能来不及写，被测栈仍会自己停，它盯着父进程）；2 配置、key 或画面清单有问题，或者没有可续跑的快照；3 运行完成但真实数据目录有变化、有被拦下的写入，或者有目录没读到（核对不完整，`summary.json` 的 `real_data.unreadable` 列出是哪些）；4 按要求停下了（`stop`），可以续跑。
+`run` 和 `resume` 的退出码：0 正常；1 运行失败；130 被 Ctrl-C 打断（被测栈照常停掉，到那一刻为止的记录和 `summary.json` 照常写出。运行已经开始之后按一次是这样；还在启动准备阶段就按，或者收尾还没完又接着连按，`summary.json` 可能没有，被测栈仍会自己停，它盯着父进程）；2 配置、key 或画面清单有问题，或者没有可续跑的快照；3 运行完成但真实数据目录有变化、有被拦下的写入，或者有目录没读到（核对不完整，`summary.json` 的 `real_data.unreadable` 列出是哪些）；4 按要求停下了（`stop`）。这个退出码只说明是按要求停的；能不能续跑要看有没有至少一个完整的每日快照，关了快照或者第 1 天还没结束就停下的，`resume` 会因为没有可续跑的快照以 2 退出。
 
 ## 它是怎么搭的
 
@@ -208,7 +208,7 @@ NEKO 一侧不用配：沙箱给被测栈写的是免费版配置（`coreApi`、
 加到 Claude Code（把三处路径换成自己的；用绝对路径和 `PYTHONPATH`，不依赖它启动服务时的工作目录）：
 
 ```bash
-claude mcp add --transport stdio nekobox --env PYTHONPATH=<仓库根目录> --env NEKOBOX_DATA_DIR=<数据目录> -- <Python 解释器的绝对路径> -m tests.nekobox mcp
+claude mcp add --transport stdio nekobox --env "PYTHONPATH=<仓库根目录>" --env "NEKOBOX_DATA_DIR=<数据目录>" -- "<Python 解释器的绝对路径>" -m tests.nekobox mcp
 ```
 
 解释器用装了开发依赖的那个环境里的（`mcp` 包在 `pyproject.toml` 的 `dev` 分组，不进打包产物）。数据目录用默认位置时可以不带 `NEKOBOX_DATA_DIR`。加完用 `claude mcp list` 看是否连上。也可以在项目根放 `.mcp.json` 达到同样效果，但那个文件里是本机路径，**不要提交**。
@@ -248,5 +248,5 @@ claude mcp add --transport stdio nekobox --env PYTHONPATH=<仓库根目录> --en
 - 聊天里发的图只进对话模型的这一轮，产品不把图本身写进记忆；记忆里留下的是 NEKO 回复里提到的内容。
 - 主动搭话的视频、音乐、表情包模式会让被测栈去抓外部站点，这是产品自己的行为。
 - 模型调用之外的真实等待（文件忙重试、锁等待）不被快进，量很小。
-- 续跑不回退日志；续跑后那半天的后台循环「干活」行数会比实际多（旧的那半天也在日志里）。
+- 续跑时被测栈的日志也截回到检查点（多出来的部分在 `record/discarded/NN/logs/`）。只有早先版本写的、没记日志大小的检查点例外：从那样的检查点续跑，日志保持原样，那半天的后台循环「干活」行数会比实际多。
 - 只在 Windows 上跑过真实栈。

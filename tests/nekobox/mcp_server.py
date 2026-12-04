@@ -50,6 +50,10 @@ INSTRUCTIONS = (
 #: Longest text one answer carries for a single field before it is cut, with a note saying so.
 DEFAULT_MAX_CHARS = 20000
 _KEY_SHAPED = re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}")
+#: The marks left where a text was cut: by the stack when it recorded a call
+#: (it does not know this machine's keys, so it cuts without looking), and by
+#: this server. What stands right before one may be most of a key.
+_CUT_MARKS = re.compile(r"(?:\.\.\.|…)<\d+ more chars>")
 _SEVERITIES = ("note", "minor", "major", "critical")
 
 
@@ -72,7 +76,7 @@ def redact(value: Any) -> Any:
     recognised any more, and the caller could put them together again.
     """
     if isinstance(value, str):
-        return _KEY_SHAPED.sub("<redacted>", keys.scrub(value))
+        return _KEY_SHAPED.sub("<redacted>", keys.scrub_cut_off(keys.scrub(value), _CUT_MARKS))
     if isinstance(value, list):
         return [redact(item) for item in value]
     if isinstance(value, tuple):
@@ -294,7 +298,8 @@ def list_snapshot_files_impl(run: str, day: int) -> dict[str, Any]:
 
 
 def _read_sqlite(path: Path, table: str | None, limit: int) -> dict[str, Any]:
-    connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    # as_uri, for the same reason as in the snapshots: a "#" or "%" in the path is part of the path.
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         tables = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
         if table is None:

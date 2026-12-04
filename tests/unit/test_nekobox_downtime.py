@@ -620,7 +620,7 @@ async def test_the_stop_flag_ends_the_run_at_a_safe_point_and_pause_waits(tmp_pa
     assert runctl.read_progress(engine.run_dir)["state"] == "running"
 
 
-async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
+async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkeypatch):
     first = _engine(tmp_path, days=2)
     first._build_plan()
     first._started_real = 1.0
@@ -704,19 +704,44 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
     assert [(event["event"], event["day"]) for event in kept] == [("day_end", 1), ("day_snapshot", 1)]
     assert kept[1]["read_back"] is True and kept[1]["snapshot"]["counts"]["facts"] == 1
 
-    # A plan that is no longer the one the run was stopped in is refused, not silently walked.
+    assert set(resumed["cut_back_logs"]) == {"N.E.K.O_Memory_20270301.log", "N.E.K.O_Memory_20270302.log"}
+    # Once this orchestrator lets go, the run can be taken up by another.
+    second._release_ownership()
+
+    # A plan that is no longer the one the run was stopped in is refused, not silently walked,
+    # and the orchestrator that was refused does not keep the run directory to itself.
     third = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
     third._build_plan()
     third.plan = third.plan[:-1]
     assert plan_fingerprint(third.plan, third.downtimes) != plan_fingerprint(second.plan, second.downtimes)
     with pytest.raises(EngineError, match="not the plan this run was stopped in"):
         third._prepare_resume()
-    assert set(resumed["cut_back_logs"]) == {"N.E.K.O_Memory_20270301.log", "N.E.K.O_Memory_20270302.log"}
-    # Once this orchestrator lets go, the run can be taken up by another.
-    second._release_ownership()
-    later = runctl.hold_run(first.run_dir)
-    assert later is not None
-    later.release()
+    assert third._owner is None
+
+    # The checkpoint is chosen with the run directory already held: chosen before, it could be
+    # a day behind by the time the lock is had.
+    fourth = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
+    fourth._build_plan()
+    held_when_chosen = []
+    real_latest = snapshots.latest_resumable
+
+    def latest(run_dir):
+        held_when_chosen.append(fourth._owner is not None and runctl.hold_run(run_dir) is None)
+        return real_latest(run_dir)
+
+    monkeypatch.setattr(snapshots, "latest_resumable", latest)
+    # And what the checkpoint says was on record has to be there still, before anything is put back.
+    conversation = fourth.run_dir / "record" / "conversation.jsonl"
+    whole = conversation.read_bytes()
+    conversation.write_bytes(whole[: len(whole) // 2])
+    facts_before = facts.read_bytes()
+    with pytest.raises(EngineError, match="conversation.jsonl has"):
+        fourth._prepare_resume()
+    assert held_when_chosen == [True] and fourth._owner is None
+    assert facts.read_bytes() == facts_before and not (fourth.run_dir / "record" / "discarded" / "02").exists()
+    conversation.write_bytes(whole)
+    fourth._prepare_resume()
+    fourth._release_ownership()
 
 
 async def test_a_closure_on_its_way_when_the_day_ended_is_carried_out_after_a_resume(tmp_path):

@@ -31,6 +31,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -79,6 +80,14 @@ REQUEST_TIMEOUT_SECONDS = 300.0
 
 class GenerateError(RuntimeError):
     """Generation cannot start or had to stop."""
+
+
+class DescribeError(GenerateError):
+    """The vision model answered, and its answer is not a description that can be kept."""
+
+    def __init__(self, message: str, *, usage: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.usage = usage
 
 
 def _family(model: str) -> str:
@@ -247,13 +256,21 @@ async def describe(client: httpx.AsyncClient, model: Any, jpeg: bytes, scene: Sc
     if response.status_code != 200:
         raise GenerateError(f"describing {scene.id} failed: HTTP {response.status_code} {keys.scrub(response.text[:300])}")
     payload = response.json()
+    usage = payload.get("usage") or {}
     text = payload["choices"][0]["message"].get("content") or ""
     try:
         observed = json.loads(text).get("observed")
     except (ValueError, AttributeError):
         observed = None
-    lines = [str(line).strip() for line in observed or [] if str(line).strip()]
-    return lines, payload.get("usage") or {}
+    # A list of sentences, and at least one. Anything else is not kept as what
+    # the picture shows: a single string would become a list of its characters,
+    # and an empty answer would file the picture as described with nothing.
+    if not isinstance(observed, list) or not all(isinstance(line, str) for line in observed):
+        raise DescribeError(f"describing {scene.id} gave no list of statements", usage=usage)
+    lines = [line.strip() for line in observed if line.strip()]
+    if not lines:
+        raise DescribeError(f"describing {scene.id} gave an empty list of statements", usage=usage)
+    return lines, usage
 
 
 async def generate(
@@ -270,6 +287,10 @@ async def generate(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """Make the missing generated pictures. Returns what was made and what it cost."""
+    # A budget that is not a number of dollars is refused here: compared with
+    # anything, "not a number" is never exceeded, and nothing would stop the spending.
+    if not math.isfinite(budget_usd) or budget_usd < 0:
+        raise GenerateError(f"the budget must be a number of dollars, zero or more; got {budget_usd!r}")
     todo = plan(library, model=model, quality=quality, only=only, force=force, describe_pictures=describe_pictures)
     if todo.estimate_usd > budget_usd:
         raise GenerateError(
@@ -342,6 +363,8 @@ async def generate(
                 try:
                     observed, describe_usage = await describe(client, vision, prepared, scene)
                 except (GenerateError, httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+                    # An answer that could not be used was still paid for.
+                    spent += chat_usage_usd(getattr(exc, "usage", None) or {})
                     stopped = f"{keys.scrub(str(exc))[:300]}; the picture of {scene.id} is kept and only needs describing"
                     break
                 describe_cost = chat_usage_usd(describe_usage)
@@ -368,6 +391,8 @@ async def generate(
                 "cost_usd": round(image_cost + describe_cost, 5),
             }
             write_manifest(directory, manifest)
+            # The library given may have looked this picture up while it was missing.
+            library.forget_lookups()
             made.append(scene.id)
     return {
         "made": made,

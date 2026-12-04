@@ -79,13 +79,33 @@ def write_progress(run_dir: Path, progress: dict[str, Any]) -> None:
     atomic_write_json(run_dir / "record" / PROGRESS_FILE, progress)
 
 
+#: Two readings of one process's creation time differ by less than this.
+_SAME_START_SECONDS = 2.0
 #: Orchestrators this process started, by pid. Kept so that one which has ended
 #: can be seen to have ended: until its parent asks, a child that died is still
 #: in the process table, and its pid alone says "exists".
 _children: dict[int, subprocess.Popen] = {}
 
 
-def _pid_alive(pid: int) -> bool:
+def _collect_ended_children() -> None:
+    """Let go of the orchestrators this process started that have ended."""
+    for pid, child in list(_children.items()):
+        if child.poll() is not None:
+            del _children[pid]
+
+
+def process_started(pid: int) -> float | None:
+    """When the process with this id was created, as the system tells it; None when that cannot be asked."""
+    try:
+        import psutil
+
+        return float(psutil.Process(pid).create_time())
+    except Exception:  # noqa: BLE001 - no psutil, no such process, no permission: all "cannot tell"
+        return None
+
+
+def _pid_alive(pid: int, *, started: float | None = None) -> bool:
+    """Whether the orchestrator that wrote ``pid`` (and, if it did, ``started``) is still there."""
     if pid <= 0:
         return False
     child = _children.get(pid)
@@ -99,8 +119,15 @@ def _pid_alive(pid: int) -> bool:
     if not psutil.pid_exists(pid):
         return False
     try:
+        process = psutil.Process(pid)
         # Ended, and its parent (some other process) has not collected it yet.
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        if process.status() == psutil.STATUS_ZOMBIE:
+            return False
+        # A process id is given out again. One created at another time than the
+        # orchestrator said it was is some other program that got its number.
+        if started is not None and abs(float(process.create_time()) - float(started)) > _SAME_START_SECONDS:
+            return False
+        return True
     except psutil.NoSuchProcess:
         return False
     except psutil.Error:
@@ -130,22 +157,35 @@ def read_progress(run_dir: Path) -> dict[str, Any]:
         return {"state": "finished" if summary.exists() else "unknown", "run_dir": str(run_dir)}
     except ValueError:
         return {"state": "unknown", "run_dir": str(run_dir)}
-    if progress.get("state") in LIVE_STATES and not _pid_alive(int(progress.get("pid") or 0)):
+    if not isinstance(progress, dict):
+        return {"state": "unknown", "run_dir": str(run_dir)}  # JSON, but not a progress document
+    try:
+        pid = int(progress.get("pid") or 0)
+        started = float(progress["pid_started"]) if progress.get("pid_started") is not None else None
+    except (TypeError, ValueError):
+        pid, started = 0, None
+    if progress.get("state") in LIVE_STATES and not _pid_alive(pid, started=started):
         progress["state"] = "died"
         progress["note"] = "the orchestrator process is gone and left no summary; the run can be resumed"
+    # After the question above, which goes by the same handles: a run that
+    # ended in the ordinary way is never asked about, and its handle would stay.
+    _collect_ended_children()
     progress["flags"] = [flag for flag in FLAGS if flag_is_set(run_dir, flag)]
     return progress
 
 
 def resolve_run_dir(name: str) -> Path:
     """A run directory by its directory name (or an unambiguous start of it) below the runs directory."""
-    if not name or any(part in name for part in ("/", "\\", "..")):
+    if not name or name == "." or any(part in name for part in ("/", "\\", "..")):
         raise RunControlError(f"{name!r} is not a run name")
     base = paths.runs_dir()
-    exact = base / name
-    if exact.is_dir():
-        return exact
-    matches = sorted(item for item in base.glob(f"{name}*") if item.is_dir()) if base.is_dir() else []
+    # Compared with the names that are there, as text: "night?" is a name that
+    # no run has, not a pattern, and "." is not the runs directory itself.
+    present = sorted(item for item in base.iterdir() if item.is_dir()) if base.is_dir() else []
+    for item in present:
+        if item.name == name:
+            return item
+    matches = [item for item in present if item.name.startswith(name)]
     if len(matches) == 1:
         return matches[0]
     if not matches:
@@ -188,6 +228,7 @@ def spawn(arguments: list[str], *, log_name: str) -> dict[str, Any]:
             creationflags=flags,
             start_new_session=sys.platform != "win32",
         )
+    _collect_ended_children()
     _children[process.pid] = process
     return {"pid": process.pid, "log": str(log_path), "command": ["python", "-m", "tests.nekobox", *arguments]}
 
@@ -205,6 +246,7 @@ __all__ = [
     "flag_path",
     "hold_run",
     "list_run_dirs",
+    "process_started",
     "read_progress",
     "resolve_run_dir",
     "set_flag",

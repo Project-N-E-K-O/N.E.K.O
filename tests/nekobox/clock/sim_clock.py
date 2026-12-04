@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import bisect
 import datetime as dt
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -137,8 +138,16 @@ class SimClock:
             return
         pending, self._journal_pending = self._journal_pending, []
         self._journal.parent.mkdir(parents=True, exist_ok=True)
-        with self._journal.open("a", encoding="ascii") as handle:
-            handle.write("".join(pending))
+        with self._journal.open("a+b") as handle:
+            # A stack that was killed while writing leaves a line without its
+            # end. This boot's first line goes on a line of its own: joined to
+            # that one it would be three fields, and skipped with it.
+            handle.seek(0, os.SEEK_END)
+            if handle.tell():
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    handle.write(b"\n")
+            handle.write("".join(pending).encode("ascii"))
 
     # -------------------------------------------------------------------- clocks
 

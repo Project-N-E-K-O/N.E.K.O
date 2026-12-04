@@ -289,31 +289,96 @@ def test_a_probe_that_is_no_longer_there_stops_the_stack_instead_of_reading_the_
         desktop.install(desktop.SimDesktop())
 
 
-def _defines(relative: str, *names: str) -> set[str]:
-    """Which of ``names`` the product file at ``relative`` defines at module level or in a class."""
-    tree = ast.parse((paths.PROJECT_ROOT / relative).read_bytes().decode("utf-8"))
-    found = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in names:
-            found.add(node.name)
+#: A file shaped like the product's: names bound at module scope, in a try block, in a function, in a class.
+PRODUCT_LIKE_SOURCE = chr(10).join([
+    'import os',
+    'try:',
+    '    from somewhere import imported_hook',
+    'except ImportError:',
+    '    imported_hook = None',
+    'FLAG: bool = False',
+    'def module_hook():',
+    '    def nested():',
+    '        pass',
+    'class Collector:',
+    '    def method_hook(self):',
+    '        pass',
+    '',
+])
+
+
+def _module_scope(tree: ast.Module):
+    """The statements at module scope: the module's own, and those of the if/try/with blocks directly in it."""
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop(0)
+        yield node
+        if isinstance(node, (ast.If, ast.Try, ast.With)):
+            for field in ("body", "orelse", "finalbody"):
+                pending.extend(getattr(node, field, []))
+            for handler in getattr(node, "handlers", []):
+                pending.extend(handler.body)
+
+
+def _bound(statements) -> set[str]:
+    """The names these statements define: functions, classes, imports, assignments."""
+    names: set[str] = set()
+    for node in statements:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
         elif isinstance(node, ast.ImportFrom):
-            found.update(alias.asname or alias.name for alias in node.names if (alias.asname or alias.name) in names)
+            names.update(alias.asname or alias.name for alias in node.names)
         elif isinstance(node, ast.Assign):
-            found.update(target.id for target in node.targets if isinstance(target, ast.Name) and target.id in names)
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in names:
-            found.add(node.target.id)
+            names.update(target.id for target in node.targets if isinstance(target, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
+def _defines(relative: str, *names: str) -> set[str]:
+    """Which of ``names`` the product file at ``relative`` defines where the sandbox reaches for them.
+
+    A plain name has to be bound at module scope; ``Class.member`` has to be
+    in the body of that class. A method that became a function of the module
+    (or the other way round) is a rename as far as the sandbox is concerned:
+    it replaces the one, and the product would call the other.
+    """
+    tree = ast.parse((paths.PROJECT_ROOT / relative).read_bytes().decode("utf-8"))
+    module = list(_module_scope(tree))
+    at_module_scope = _bound(module)
+    classes = {node.name: node for node in module if isinstance(node, ast.ClassDef)}
+    found = set()
+    for name in names:
+        owner, _, member = name.partition(".")
+        if not member:
+            if name in at_module_scope:
+                found.add(name)
+        elif owner in classes and member in _bound(classes[owner].body):
+            found.add(name)
     return found
+
+
+def test_a_hook_is_looked_for_where_it_is_bound_not_just_by_its_name(tmp_path, monkeypatch):
+    source = PRODUCT_LIKE_SOURCE
+    (tmp_path / "product.py").write_bytes(source.encode("utf-8"))
+    monkeypatch.setattr(paths, "PROJECT_ROOT", tmp_path)
+    wanted = ("module_hook", "imported_hook", "FLAG", "Collector", "Collector.method_hook")
+    assert _defines("product.py", *wanted) == set(wanted)
+    # The same names in another place are not what the sandbox replaces.
+    assert _defines("product.py", "method_hook", "nested", "Collector.module_hook", "Missing.method_hook") == set()
 
 
 def test_the_product_still_has_what_the_sandbox_replaces_at_run_time():
     """Fails when the product renames a hook; then ``stack/desktop.py`` or ``stack/isolation.py`` has to follow."""
     expected = {
-        "main_logic/activity/system_signals.py": ("SystemSignalCollector", "_sync_read_all", "_read_gpu_utilization"),
+        "main_logic/activity/system_signals.py": (
+            "SystemSignalCollector", "SystemSignalCollector._sync_read_all", "SystemSignalCollector._read_gpu_utilization",
+        ),
         "main_logic/activity/system_presence.py": ("get_system_inactive_reason",),
         "utils/web_scraper/window_context.py": ("get_active_window_title",),
         "utils/desktop_capture.py": ("capture_desktop_screenshot",),
         "config/application.py": (isolation.FREE_ROUTE_OVERRIDE,),
-        "utils/config_manager/core_config.py": (isolation.FREE_ROUTE_OVERRIDE, "_check_non_mainland"),
+        "utils/config_manager/core_config.py": (isolation.FREE_ROUTE_OVERRIDE, "CoreConfigMixin._check_non_mainland"),
         "utils/token_tracker/call_context.py": ("_current_call_type",),
     }
     for relative, names in expected.items():
@@ -461,6 +526,15 @@ def test_port_blocks_reserved_at_the_same_moment_are_all_different(tmp_path, mon
 # ------------------------------------------------------------------ file locks
 
 
+def _first_line(child: subprocess.Popen, *, within: float = 60.0) -> str:
+    """The first line a child prints; empty when it prints none in time (stuck while starting, say)."""
+    lines: list[str] = []
+    reader = threading.Thread(target=lambda: lines.append(child.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(within)
+    return lines[0].strip() if lines else ""
+
+
 def test_a_lock_goes_to_one_holder_and_is_free_again_when_that_holder_is_gone(tmp_path):
     path = tmp_path / "locks" / "one.lock"
     first = filelock.try_hold(path, note={"who": "first"})
@@ -481,7 +555,7 @@ def test_a_lock_goes_to_one_holder_and_is_free_again_when_that_holder_is_gone(tm
         [sys.executable, "-c", code, str(path)], stdout=subprocess.PIPE, text=True, cwd=str(paths.PROJECT_ROOT)
     )
     try:
-        assert child.stdout.readline().strip() == "held"
+        assert _first_line(child) == "held"
         assert filelock.try_hold(path) is None and filelock.read_note(path) == {"who": "child"}
     finally:
         child.kill()

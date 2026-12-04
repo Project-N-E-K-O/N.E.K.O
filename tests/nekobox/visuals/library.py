@@ -282,6 +282,10 @@ class Library:
 
     # ------------------------------------------------------------------- lookup
 
+    def forget_lookups(self) -> None:
+        """Look every picture up anew from now on. For whoever has just written files into the library."""
+        self._pictures.clear()
+
     def picture(self, scene_id: str) -> Picture | None:
         """The picture of a scene, or None when no file for it exists anywhere."""
         if scene_id in self._pictures:
