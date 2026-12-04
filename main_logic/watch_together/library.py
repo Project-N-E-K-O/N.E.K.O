@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, unquote
 from collections import Counter, OrderedDict
 from functools import lru_cache
-from threading import Lock
+from threading import Lock, local
 
 from filelock import FileLock, Timeout
 
@@ -72,6 +72,11 @@ _library_lock = Lock()
 # See _exclusive. Library.mark_opened takes only this one, so a scene load never
 # waits on another process, only on a store or maintenance run in this one.
 _store_lock = Lock()
+# Whether this thread holds the library: a nested _exclusive would wait on itself.
+_holder = local()
+# Once the file lock is held, the in-process lock gets at least this long, so a
+# deadline that ran out meanwhile does not drop a run over a millisecond hold.
+_STORE_LOCK_MIN_WAIT = 1.0
 # How long maintenance waits for an import before skipping its run.
 MAINTENANCE_WAIT_SECONDS = 60.0
 
@@ -83,8 +88,11 @@ def _exclusive(root: Path, timeout: float = -1, stop=None):
 
     Covers other processes too (scripts/migrate_watch_together.py importing
     while the server runs). ``timeout`` < 0 waits for good. Raises
-    ``filelock.Timeout`` when not acquired in time or once ``stop`` is set.
+    ``filelock.Timeout`` when not acquired in time or within a second of ``stop``
+    being set, and RuntimeError when this thread already holds the library.
     """
+    if getattr(_holder, "held", False):
+        raise RuntimeError("the watch-together library lock is not reentrant")
     lock = FileLock(root / "library.lock", thread_local=False)
     deadline = None if timeout < 0 else time.monotonic() + timeout
     while True:
@@ -97,12 +105,23 @@ def _exclusive(root: Path, timeout: float = -1, stop=None):
             if (stop is not None and stop.is_set()) or (deadline is not None and time.monotonic() >= deadline):
                 raise
     try:
-        remaining = -1 if deadline is None else max(0.0, deadline - time.monotonic())
-        if not _store_lock.acquire(timeout=remaining):
-            raise Timeout(str(root / "library.lock"))
+        store_deadline = None if deadline is None else max(deadline, time.monotonic() + _STORE_LOCK_MIN_WAIT)
+        while True:
+            # Same short attempts: mark_opened may hold this lock while SQLite waits.
+            step = 1.0 if store_deadline is None else max(0.0, min(1.0, store_deadline - time.monotonic()))
+            if _store_lock.acquire(timeout=step):
+                break
+            if (stop is not None and stop.is_set()) or (
+                    store_deadline is not None and time.monotonic() >= store_deadline):
+                raise Timeout(str(root / "library.lock"))
         try:
+            if stop is not None and stop.is_set():
+                # Stopped while waiting: hand the locks back without starting the work.
+                raise Timeout(str(root / "library.lock"))
+            _holder.held = True
             yield
         finally:
+            _holder.held = False
             _store_lock.release()
     finally:
         lock.release()
@@ -797,14 +816,15 @@ class Library:
         analysis list; its video and reaction audio are deleted unless a kept
         version shares them. Analysis frames are always deleted, as are objects
         no manifest names and interrupted temporary copies older than a day.
-        Skipped (``{"skipped": "busy"}``) when an import holds the library for ``wait`` seconds.
+        Skipped (``{"skipped": "busy"}``) when an import holds the library for ``wait``
+        seconds, ``{"skipped": "stopped"}`` when ``stop`` ends the wait.
         """
         try:
             with _exclusive(self.root, timeout=wait, stop=stop):
                 return self._maintain(now, retention=retention, capacity=capacity, recent=recent,
                                       opened_within=opened_within, stop=stop)
         except Timeout:
-            return {"skipped": "busy"}
+            return {"skipped": "stopped" if stop is not None and stop.is_set() else "busy"}
 
     def _maintain(self, now, *, retention, capacity, recent, opened_within, stop) -> dict:
         with self.connect() as db:

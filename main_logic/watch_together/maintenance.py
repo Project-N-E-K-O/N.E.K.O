@@ -86,8 +86,9 @@ def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None,
                   wait: float = MAINTENANCE_WAIT_SECONDS) -> dict:
     """Delete staging copies the library holds; see the module docstring.
 
-    Gives up the whole run (``skipped``) when an import holds the library for
-    ``wait`` seconds or ``stop`` is set while waiting; folders stay for the next run.
+    Gives up the whole run (``skipped``: ``busy``) when an import holds the library
+    for ``wait`` seconds, or (``stopped``) when ``stop`` ends the wait; folders stay
+    for the next run.
     """
     report = {"removed": 0, "imported": 0, "kept": 0}
     repairs = library.root / "audio-repairs"
@@ -119,8 +120,9 @@ def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None,
                 elif age < STALE_STAGING.total_seconds():
                     continue
             except Timeout:
-                # Another process (the migration script) holds the library: try tomorrow.
-                report["skipped"] = "busy"
+                # An import (here or in the migration script) held the library for a
+                # minute, or a shutdown ended the wait: the rest waits for the next run.
+                report["skipped"] = "stopped" if stop is not None and stop.is_set() else "busy"
                 return report
             except Exception as error:
                 # Kept for the next run or a manual import; the type alone names the cause.
@@ -144,7 +146,8 @@ def run_once(library=None, *, now=None, active=frozenset(), stop=None) -> dict:
     now = now or datetime.now(timezone.utc)
     report = {"staging": sweep_staging(library, now=now, active=active, stop=stop, wait=MAINTENANCE_WAIT_SECONDS)}
     if report["staging"].get("skipped"):
-        report["library"] = {"skipped": "busy"}
+        # The library is as busy for the eviction step; it runs tomorrow too.
+        report["library"] = {"skipped": report["staging"]["skipped"]}
     elif stop is None or not stop.is_set():
         report["library"] = library.maintain(now, retention=RETENTION, capacity=CAPACITY_BYTES,
                                              recent=RECENT, opened_within=OPENED_PROTECTION, stop=stop,

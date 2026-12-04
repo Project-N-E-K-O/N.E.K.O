@@ -68,7 +68,7 @@ a day, on its own thread (`main_logic/watch_together/maintenance.py`):
 - Imports and the cleanup exclude each other through `library.lock`, across
   processes too (the migration script). A run that waits a minute for an import
   (staging checks included) is skipped until the next day; shutting down ends
-  the wait at once. A staging folder is deleted only after the
+  the wait within a second. A staging folder is deleted only after the
   library's objects match its files by content; damaged ones are restored first.
 
 Analysis history and actual viewing history are separate tables. Legacy

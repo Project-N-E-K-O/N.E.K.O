@@ -471,7 +471,7 @@ def test_stop_ends_a_wait_for_the_library(tmp_path):
         stop.set()
         worker.join(5)
         assert not worker.is_alive()
-    assert result == [{"skipped": "busy"}]
+    assert result == [{"skipped": "stopped"}]
 
 
 def test_unfreeable_files_do_not_count_toward_the_cap(tmp_path):
@@ -515,3 +515,83 @@ async def test_media_of_an_evicted_video_is_not_found(tmp_path, monkeypatch):
     assert missing.value.status_code == 404
     response = await router.media(*key, "cover.jpg")  # Kept after eviction.
     assert response.media_type == "image/jpeg"
+
+
+def test_a_sweep_ended_by_shutdown_is_reported_as_stopped(tmp_path):
+    from filelock import FileLock
+    library = Library(tmp_path / "data")
+    folder = staged(library.root / "preparations", JOB_A, "a")
+    age(folder, 2 * HOUR)
+    stop = threading.Event()
+    with FileLock(library.root / "library.lock", thread_local=False):
+        threading.Timer(0.3, stop.set).start()  # A shutdown while the sweep waits for the library.
+        report = maintenance.sweep_staging(library, now=datetime.now(timezone.utc), stop=stop, wait=30)
+    assert report["skipped"] == "stopped" and folder.exists()
+
+
+def test_a_brief_in_process_hold_does_not_drop_a_run(tmp_path):
+    library = Library(tmp_path / "data")
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with library_module._store_lock:
+            held.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+    threading.Timer(0.3, release.set).start()
+    # The deadline is already spent once the file lock is held; the in-process lock still gets a moment.
+    report = library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1), wait=0)
+    holder.join(5)
+    assert "skipped" not in report
+
+
+def test_nested_library_lock_fails_instead_of_hanging(tmp_path):
+    library = Library(tmp_path / "data")
+    with library_module._exclusive(library.root):
+        with pytest.raises(RuntimeError):
+            with library_module._exclusive(library.root, timeout=0):
+                pass
+    # Released properly: the next holder gets it.
+    with library_module._exclusive(library.root, timeout=1):
+        pass
+
+
+def test_stop_ends_a_wait_for_the_in_process_lock(tmp_path):
+    library = Library(tmp_path / "data")
+    stop, release, result = threading.Event(), threading.Event(), []
+    held = threading.Event()
+
+    def hold():
+        # As mark_opened does while SQLite waits for its write lock.
+        with library_module._store_lock:
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+    try:
+        worker = threading.Thread(target=lambda: result.append(library.maintain(
+            NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1), wait=60, stop=stop)))
+        worker.start()
+        time.sleep(0.3)
+        stop.set()
+        worker.join(5)
+        assert not worker.is_alive()
+    finally:
+        release.set()
+        holder.join(5)
+    assert result == [{"skipped": "stopped"}]
+
+
+def test_a_run_stopped_before_the_locks_does_no_work(tmp_path):
+    library = Library(tmp_path / "data")
+    key = add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
+    stop = threading.Event()
+    stop.set()
+    report = library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1), stop=stop)
+    assert report == {"skipped": "stopped"}
+    assert objects_of(library, key)["video.mp4"].exists()
