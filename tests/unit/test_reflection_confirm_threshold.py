@@ -204,6 +204,35 @@ async def test_two_indirect_reinforcements_reach_the_same_score(tmp_path, offset
     assert (await _statuses(engine))["r"] == expected
 
 
+def test_sync_pass_uses_the_same_gate(tmp_path):
+    """The deprecated sync twin (tests / CLI) reads the same constant."""
+    engine = _install(str(tmp_path))
+    now = datetime.now()
+    engine.save_reflections("小天", [
+        _reflection("tick", rein=1.0, signal_at=now - timedelta(seconds=180), confirms=1),
+        _reflection("late", rein=1.0, signal_at=now - timedelta(days=3), confirms=1),
+    ])
+    with _pass_at(now):
+        engine.auto_promote_stale("小天")
+    status = {r["id"]: r["status"] for r in engine.load_reflections("小天")}
+    assert status == {"tick": "confirmed", "late": "pending"}
+
+
+@pytest.mark.asyncio
+async def test_exactly_at_the_threshold_confirms(tmp_path):
+    """The gate is "not below": a score read at exactly the threshold passes."""
+    from config import EVIDENCE_CONFIRMED_THRESHOLD
+
+    engine = _install(str(tmp_path))
+    now = datetime.now()
+    await engine.asave_reflections("小天", [
+        _reflection("exact", rein=EVIDENCE_CONFIRMED_THRESHOLD, signal_at=now, confirms=1),
+    ])
+    with _pass_at(now):
+        await engine.aauto_promote_stale("小天")
+    assert (await _statuses(engine))["exact"] == "confirmed"
+
+
 @pytest.mark.asyncio
 async def test_below_one_confirmation_stays_pending(tmp_path):
     """Scores the feedback check can give without a confirmation stay pending."""
