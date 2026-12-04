@@ -26,7 +26,8 @@ concurrency:
 #
 #   Ruff                   → the ruff linter (its own deps: uv + ruff)
 #   Code safety            → runtime hazards in the backend (blocking-in-async,
-#                            banned imports, startup import cost)
+#                            banned imports, startup import cost, and
+#                            requirements.txt drifting from uv.lock)
 #   Prompts & i18n         → LLM-call discipline + localization/docstring rules
 #   API & layering         → HTTP/route + module-layer architecture rules
 #   Core package contracts → the main_logic/core mixin/facade structural gate
@@ -124,6 +125,16 @@ jobs:
         # background pre-import after ready. `# noqa: STARTUP_LAZY_IMPORT`
         # opts out with justification.
         run: python scripts/check_startup_import_lazy.py
+
+      - name: requirements.txt lists the same packages and versions as uv.lock
+        # requirements.txt is exported from uv.lock for `pip install -r` users;
+        # nothing in CI installs from it, so drift went unnoticed until #4464
+        # (a Dependabot batch, #4344, had edited 50 versions in it without the
+        # matching uv.lock change). Compares (package, version) pairs read from
+        # both files, ignoring environment-marker spelling, which differs
+        # between uv releases. Reads the two files only: no uv, no network.
+        # On failure it prints the export command that fixes it.
+        run: python scripts/check_requirements_lock_sync.py
 
   prompts-i18n:
     name: Prompts & i18n
