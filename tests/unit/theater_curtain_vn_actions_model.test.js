@@ -23,6 +23,7 @@ function load({ foreign = false, model = 'A', bindingsFor = {} } = {}) {
             gesture(n) { calls.push('gesture:' + n); },
             expression(n) { calls.push('expr:' + n); },
             shot() {}, tilt() {}, blink() {},
+            exit() { calls.push('exit'); },
         },
     };
     const ctx = vm.createContext({
@@ -83,4 +84,20 @@ test('on a non-Yui model the fallback chain skips a gesture-only candidate it ca
     const rep2 = await yui.api.play('gest.beckon', { now: true });
     // On Yui the wave is playable, so it stays the first choice when the pose cannot be covered.
     assert.ok(!rep2.fellBack || rep2.chain[rep2.chain.length - 1] === 'gest.wave.right', JSON.stringify(rep2.chain));
+});
+
+test("a fallback chosen for its binding plays that binding on a non-Yui model", async () => {
+    const h = await load({ foreign: true, model: 'A', bindingsFor: { A: { 'gest.wave.right': { gesture: 'heart' } } } });
+    await h.api.RELOAD();
+    const rep = await h.api.play('gest.beckon', { now: true });
+    assert.equal(rep.chain[rep.chain.length - 1], 'gest.wave.right', JSON.stringify(rep.chain));
+    assert.equal(rep.usedBinding, 'gesture:heart');
+    assert.ok(h.calls.includes('gesture:heart'));
+});
+
+test('an exit still takes her off stage when its wave falls back on a non-Yui model', async () => {
+    const h = await load({ foreign: true });
+    const rep = await h.api.play('stage.leave', { now: true });
+    assert.equal(rep.fellBack, true);
+    assert.ok(h.calls.includes('exit'), JSON.stringify(h.calls));
 });

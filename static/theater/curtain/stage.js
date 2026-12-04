@@ -98,7 +98,8 @@
         if (!live()) return drop();
         // The scene of a failed first try was dropped with it: apply the latest one now (the
         // curtain does not send the same act twice). Lines already passed are not replayed.
-        if (retried && S.lastScene) scene(S.lastScene);
+        // Only when no queued scene callback will apply it anyway (no double application).
+        if (retried && S.lastScene && S.sceneSeq > (S.sceneDone || 0)) { S.sceneDone = S.sceneSeq; scene(S.lastScene); }
         return ok;
       });
     });
@@ -169,10 +170,11 @@
     if (c) c.style.visibility = on ? 'hidden' : '';
   }
   function end() {
+    // Also after a failed begin (S.began is false then): the next show must not inherit its scene.
+    S.lastScene = null; S.beginFailed = false; S.sceneSeq = 0; S.sceneDone = 0;
     if (!S.began) return;
     showGen += 1;
     S.began = false; S.visible = false; S.lastEmo = null; S.env = null; S.userLaunch = false; beginP = null;
-    S.lastScene = null; S.beginFailed = false;
     hideForCg(false);
     safe(function () { FX().particles('none'); FX().filter('none', 0); });
     safe(function () { A().stop(); });
@@ -220,7 +222,13 @@
       if (d.resumed) whenBegun(function () { enterIfNeeded(S.lastEmo || 'neutral'); }); else begin();
     }
     else if (S.off) { if (d.kind === 'end') S.off = false; }
-    else if (d.kind === 'scene') { S.lastScene = d.scene || {}; whenBegun(function () { scene(d.scene || {}); }); }
+    else if (d.kind === 'scene') {
+      // Scenes are numbered: each is applied once, either by its own queued callback or by the
+      // replay after a failed begin, and a newer one is never overwritten by an older one.
+      var sc = d.scene || {}, seq = S.sceneSeq = (S.sceneSeq || 0) + 1;
+      S.lastScene = sc;
+      whenBegun(function () { if (seq <= (S.sceneDone || 0)) return; S.sceneDone = seq; scene(sc); });
+    }
     else if (d.kind === 'line') whenBegun(function () { line(d.type, d.text); });
     else if (d.kind === 'cg') hideForCg(!!d.full);
     else if (d.kind === 'end') end();

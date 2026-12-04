@@ -609,6 +609,41 @@
     });
   }
 
+  // Bindings: exp3 file (mapped to a vn-motion gesture/expression name) or motion3 (idle only).
+  // But if the action's compose declares an expression explicitly, that wins; otherwise the
+  // binding distorts the meaning (expr.surprised is bound to z2, which is "flustered", not surprised).
+  function applyBinding(id, action, report) {
+    var bind = currentBindings()[id];
+    if (!bind || !motion()) return;
+    var composeOwnsExpression = composeHasExpression(action);
+    if (bind.gesture) {
+      safe(function () { motion().gesture(bind.gesture); });
+      markGesture();
+      report.usedBinding = 'gesture:' + bind.gesture;
+    } else if (bind.exp3) {
+      var mapped = exp3ToMotion(bind.exp3);
+      if (mapped && mapped.kind === 'gesture') {
+        safe(function () { motion().gesture(mapped.name); });
+        markGesture();
+        report.usedBinding = 'exp3→gesture:' + mapped.name;
+      } else if (mapped && mapped.kind === 'expression' && composeOwnsExpression) {
+        // The action's own expression wins; skip the binding (recorded in the report for debugging)
+        report.bindingSkipped = 'exp3:' + bind.exp3 + '（动作自带 ' +
+          '(compose) 语义优先）';
+      } else if (mapped && mapped.kind === 'expression') {
+        safe(function () { motion().expression(mapped.name, { duration: 250 }); });
+        report.usedBinding = 'exp3→expression:' + mapped.name;
+      } else if (!mapped) {
+        // Unmapped (e.g. yyy dizzy eyes): don't force an expression, leave it to pose.channels
+        report.bindingSkipped = 'exp3:' + bind.exp3 + '（无对应表情）';
+      }
+    }
+    if (bind.motion3_group && action.category === 'idle') {
+      safe(function () { motion().motion(bind.motion3_group); });
+      report.usedBinding = 'motion:' + bind.motion3_group;
+    }
+  }
+
   function startAction(id, args) {
     args = args || {};
     var action = libIndex[id];
@@ -621,39 +656,8 @@
     var chain = [id];
     var report = { id: id, ok: true, chain: chain, coverage: null, fellBack: false, usedBinding: null };
 
-    // 1. Bindings first: exp3 file (mapped to a vn-motion gesture/expression name) or motion3 (idle only).
-    //    But if the action's compose declares an expression explicitly, that wins; otherwise the
-    //    binding distorts the meaning (expr.surprised is bound to z2, which is "flustered", not surprised).
-    var bind = currentBindings()[id];
-    if (bind && motion()) {
-      var composeOwnsExpression = composeHasExpression(action);
-      if (bind.gesture) {
-        safe(function () { motion().gesture(bind.gesture); });
-        markGesture();
-        report.usedBinding = 'gesture:' + bind.gesture;
-      } else if (bind.exp3) {
-        var mapped = exp3ToMotion(bind.exp3);
-        if (mapped && mapped.kind === 'gesture') {
-          safe(function () { motion().gesture(mapped.name); });
-          markGesture();
-          report.usedBinding = 'exp3→gesture:' + mapped.name;
-        } else if (mapped && mapped.kind === 'expression' && composeOwnsExpression) {
-          // The action's own expression wins; skip the binding (recorded in the report for debugging)
-          report.bindingSkipped = 'exp3:' + bind.exp3 + '（动作自带 ' +
-            '(compose) 语义优先）';
-        } else if (mapped && mapped.kind === 'expression') {
-          safe(function () { motion().expression(mapped.name, { duration: 250 }); });
-          report.usedBinding = 'exp3→expression:' + mapped.name;
-        } else if (!mapped) {
-          // Unmapped (e.g. yyy dizzy eyes): don't force an expression, leave it to pose.channels
-          report.bindingSkipped = 'exp3:' + bind.exp3 + '（无对应表情）';
-        }
-      }
-      if (bind.motion3_group && action.category === 'idle') {
-        safe(function () { motion().motion(bind.motion3_group); });
-        report.usedBinding = 'motion:' + bind.motion3_group;
-      }
-    }
+    // 1. Bindings first (see applyBinding); a fallback chosen below gets its own binding too.
+    applyBinding(id, action, report);
 
     // 2. Coverage: if more than half the channels can't be resolved, use the fallback chain
     var cov = coverageOf(action);
@@ -664,19 +668,24 @@
         chain.push(fb);
         report.fellBack = true;
         action = libIndex[fb] || action;
+        // The chosen fallback plays with its own binding (that is what made it playable here).
+        applyBinding(fb, action, report);
       }
     }
 
-    // 3. Stage-level actions: run the stage move first, then the pose one beat later
+    // 3. Stage-level actions: run the stage move first, then the pose one beat later.
+    //    The requested action's stage move is kept when its pose / gestures fall back: an exit
+    //    must still take her off stage on a model that cannot wave goodbye.
     var stageDur = 0;
-    if (action.stage) {
+    var stageOps = (libIndex[id] && libIndex[id].stage) || action.stage;
+    if (stageOps) {
       var mm2 = motion();
-      if (mm2 && action.stage.peek && typeof mm2.peek === 'function') {
-        stagePeek = { token: token, dir: action.stage.peek };
-        safe(function () { mm2.peek({ dir: action.stage.peek, duration: 600 }); }); stageDur = 650;
-      } else if (mm2 && action.stage.shot && typeof mm2.shot === 'function') {
-        safe(function () { mm2.shot(action.stage.shot, { duration: 400 }); }); stageDur = 450;
-      } else if (mm2 && action.stage.exit && typeof mm2.exit === 'function') {
+      if (mm2 && stageOps.peek && typeof mm2.peek === 'function') {
+        stagePeek = { token: token, dir: stageOps.peek };
+        safe(function () { mm2.peek({ dir: stageOps.peek, duration: 600 }); }); stageDur = 650;
+      } else if (mm2 && stageOps.shot && typeof mm2.shot === 'function') {
+        safe(function () { mm2.shot(stageOps.shot, { duration: 400 }); }); stageDur = 450;
+      } else if (mm2 && stageOps.exit && typeof mm2.exit === 'function') {
         safe(function () { mm2.exit({ dx: 40, scale: 0.92, duration: 1000 }); }); stageDur = 1050;
       }
     }

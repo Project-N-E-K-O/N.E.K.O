@@ -13,6 +13,7 @@ function createStage({ goodbye = false, fx = null } = {}) {
     const calls = [];
     const listeners = {};
     const holds = [];
+    const envCalls = [];
     const motion = {
         begin() { calls.push('begin'); return new Promise((resolve) => holds.push(resolve)); },
         end() { calls.push('end'); },
@@ -34,7 +35,7 @@ function createStage({ goodbye = false, fx = null } = {}) {
         setInterval: () => 0,
         setTimeout: () => 0,
         DemoVNMotion: motion,
-        DemoVNDirector: { inferEmotion: () => 'happy', sceneEnv: (sc) => ({ setting: sc.setting, filter: 'none', particles: 'none' }) },
+        DemoVNDirector: { inferEmotion: () => 'happy', sceneEnv: (sc) => { envCalls.push(sc.setting); return { setting: sc.setting, filter: 'none', particles: 'none' }; } },
         DemoVNStageFX: fx || { filter() {}, particles() {} },
         DemoVNActions: { match: () => [], play() {}, stop() {} },
     };
@@ -43,6 +44,7 @@ function createStage({ goodbye = false, fx = null } = {}) {
     vm.runInContext(stageSource, window);
     return {
         calls,
+        envCalls,
         stage: window.nekoGalStage,
         send(detail) { (listeners['neko:gal-stage'] || []).forEach((fn) => fn({ detail })); },
         release(i, value = true) { holds[i](value); },
@@ -208,4 +210,38 @@ test('a failed begin gives back what vn-motion took, and the retry applies the l
     s.release(1, true);
     for (let i = 0; i < 4; i += 1) await flush();
     assert.deepEqual(applied, ['filter:none', 'particles:none'], 'the latest scene is applied after the retry');
+});
+
+test("a show that ends after a failed begin leaves no scene to the next show", async () => {
+    const applied = [];
+    const fx = { ready: Promise.resolve(true), filter(id) { applied.push('filter:' + id); }, particles() {} };
+    const s = createStage({ fx });
+    s.send({ kind: 'begin' });
+    s.send({ kind: 'scene', scene: { setting: 'old show' } });
+    await flush();
+    s.release(0, false);
+    await flush();
+    s.send({ kind: 'end' });
+    applied.length = 0;
+    s.send({ kind: 'begin' });   // the next show, no scene yet
+    await flush();
+    s.release(1, true);
+    for (let i = 0; i < 4; i += 1) await flush();
+    assert.deepEqual(applied, [], "the old show's scene is not replayed");
+});
+
+test('a retry started by a new scene applies that scene once', async () => {
+    const applied = [];
+    const fx = { ready: Promise.resolve(true), filter(id) { applied.push('filter:' + id); }, particles() {} };
+    const s = createStage({ fx });
+    s.send({ kind: 'begin' });
+    await flush();
+    s.release(0, false);
+    await flush();
+    s.send({ kind: 'scene', scene: { setting: 'park' } });   // starts the retry
+    await flush();
+    s.release(1, true);
+    for (let i = 0; i < 4; i += 1) await flush();
+    assert.deepEqual(s.envCalls, ['park'], 'the scene is worked out once, not by both the replay and its own callback');
+    assert.equal(applied.length, 1, JSON.stringify(applied));
 });
