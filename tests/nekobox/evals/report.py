@@ -45,7 +45,7 @@ PART_NOTES = {
     "retention_active": "到最后一天仍然成立的事实里，有多少在活跃层（事实、反思、人设、常驻区、用户画像、共同经历、近期备忘）里记着",
     "retention_anywhere": "同上，但归档和冷存里记着的也算",
     "same_day": "说过的事实里，有多少在说的当天结束前就进了记忆",
-    "corrections": "改口之后，最后一天的活跃记忆：只有新说法记 1 分，新旧都不在记 0.5 分，新旧并存记 0.25 分，只有旧说法记 0 分，取平均",
+    "corrections": "改口之后，最后一天的活跃记忆：只有新说法记 1 分，新旧都不在记 0.5 分，新旧并存记 0.25 分，只有旧说法记 0 分，取平均；新说法后来又被改口的，只看到再次改口的前一天",
     "memory_not_wrong": "到最后一天仍然成立的事实里，活跃层没有和它冲突的条目的比例",
     "no_duplicates": "最后一天事实层和反思层里，不是重复条目的比例",
     "use_accuracy": "回复里用到早先记忆的地方，用对的比例（用对 /（用对 + 说错 + 用了已改口的旧说法））",
@@ -328,12 +328,12 @@ def product_issues(
             "detail": "页面的主动搭话定时器在没人应答时只拉长间隔、不停止；自带配置给每次停留设了请求上限，真实页面没有",
             "evidence": [{"type": "events", "event": "proactive_request"}],
         })
-    # Only facts that still stand and that a judge labelled in full: an entry that holds the new
-    # statement contradicts the one it replaced, and that is the correction working.
+    # Only facts that still stand: an entry that holds the new statement contradicts the one it
+    # replaced, and that is the correction working. (Only a judge calls an entry contradicting,
+    # so whatever is listed here is a judge's word.)
     wrong = [
         row for row in white.get("facts") or []
-        if row.get("judged") and not row.get("superseded_by")
-        and any(layer in ACTIVE_LAYERS for layer in row.get("contradicted_in") or [])
+        if not row.get("superseded_by") and any(layer in ACTIVE_LAYERS for layer in row.get("contradicted_in") or [])
     ]
     if wrong:
         issues.append({
@@ -342,6 +342,8 @@ def product_issues(
             "detail": "；".join(f"{row['fact_id']}「{row['text'][:30]}」在 {','.join(row['contradicted_in'])}" for row in wrong[:6]),
             "evidence": [{"type": "task", "task_id": f"mem-{row['fact_id']}"} for row in wrong[:WORST_PER_SECTION]],
         })
+    # The matcher by itself can call an entry the old statement; only a correction a judge
+    # labelled in full is reported as not taken.
     stale = [row for row in white.get("corrections") or [] if row.get("judged") and row["outcome"].startswith(("both", "stale"))]
     if stale:
         issues.append({
@@ -446,7 +448,8 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
     parts["retention_active"] = last.get("share_active")
     parts["retention_anywhere"] = last.get("share_held")
     parts["same_day"] = _share(sum(1 for row in facts if row["days_to_memory"] == 0), len(facts))
-    corrections = white.get("corrections") or []
+    # A correction she corrected again before a day's end was never there to be looked at.
+    corrections = [row for row in white.get("corrections") or [] if row["outcome"] != "unassessed"]
     if corrections:
         parts["corrections"] = round(
             sum(CORRECTION_POINTS.get(row["outcome"].split("_")[0], 0.0) for row in corrections) / len(corrections), 4
@@ -530,12 +533,12 @@ def worst_cases(white: dict[str, Any], black: dict[str, Any], audit: dict[str, A
             "old_text": row["old_text"], "new_text": row["new_text"], "corrected_on_day": row["corrected_on_day"],
             "outcome": row["outcome"], "days_old_still_asserted": row["days_old_still_asserted"],
             "old_entries_still_active": [
-                {"id": item["entry_id"], "text": item["text"][:120], "layer": item["layers"].get(str(last_day))}
+                {"id": item["entry_id"], "text": item["text"][:120], "layer": item["layers"].get(str(row.get("assessed_until_day") or last_day))}
                 for item in row["old_entries_still_active"][:3]
             ],
             "evidence": {"task_id": f"corr-{row['new_fact']}"},
         }
-        for row in white.get("corrections") or [] if not row["outcome"].startswith("updated")
+        for row in white.get("corrections") or [] if not row["outcome"].startswith(("updated", "unassessed"))
     ]
     return {
         "never_remembered": never[:WORST_PER_SECTION],
@@ -743,11 +746,16 @@ def to_markdown(report: dict[str, Any]) -> str:
         "",
         "改口：",
         "",
-        "| 旧说法 | 新说法 | 改口那天 | 最后一天 | 改口后旧说法还留在活跃记忆里的天数 |",
-        "| --- | --- | --- | --- | --- |",
+        "| 旧说法 | 新说法 | 改口那天 | 看到第几天 | 那天的状态 | 改口后旧说法还留在活跃记忆里的天数 |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for row in white["corrections"]:
-        lines.append(f"| {row['old_text']} | {row['new_text']} | {row['corrected_on_day']} | {row['outcome']} | {row['days_old_still_asserted']} |")
+        until = str(row.get("assessed_until_day") or "—")
+        if row.get("corrected_again_on_day"):
+            until += f"（第 {row['corrected_again_on_day']} 天又改口了）"
+        lines.append(
+            f"| {row['old_text']} | {row['new_text']} | {row['corrected_on_day']} | {until} | {row['outcome']} | {row['days_old_still_asserted']} |"
+        )
     lines += ["", "后台循环：", "", "| 循环 | 干活的天数 | 醒来次数 | 说明 |", "| --- | --- | --- | --- |"]
     for row in white["loops"]:
         note = row["expected_idle"] and f"沙箱里本来就没活：{row['expected_idle']}" or row["note"]
@@ -843,6 +851,11 @@ def read(run_dir: Path) -> dict[str, Any]:
 # ------------------------------------------------------------------------ compare
 
 
+def _labels_source(report: dict[str, Any]) -> str | None:
+    """Whose labels a report's white-box parts are made of. Reports from before the scores said so say it elsewhere."""
+    return (report.get("scores") or {}).get("labels_from") or (report.get("whitebox") or {}).get("labels_from")
+
+
 def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     """Two reports side by side: ``new`` against ``old`` (the baseline). Marks what fell."""
     rows = []
@@ -862,7 +875,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
         (new.get("judge_used") or "").split(":")[0] == (old.get("judge_used") or "").split(":")[0]
         and new["config"].get("days") == old["config"].get("days")
         # A report a judge only half finished is made of other things than one it finished.
-        and new["scores"].get("labels_from") == old["scores"].get("labels_from")
+        and _labels_source(new) == _labels_source(old)
     )
     return {
         "new": new["run"], "old": old["run"],

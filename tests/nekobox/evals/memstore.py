@@ -51,6 +51,10 @@ _KEPT_FIELDS = (
     "relation_type", "temporal_scope", "kind", "protected", "reinforcement", "user_confirm_count",
     "expire_at", "confidence",
 )
+#: Reflection statuses the product leaves out when it reads its active reflections (its
+#: ``REFLECTION_TERMINAL_STATUSES``). Reflections that got one of them stay in the main file
+#: for a while: rejected ones and promoted ones until they are old enough to be filed away.
+INACTIVE_REFLECTION_STATUSES = frozenset({"promoted", "denied", "archived", "merged", "promote_blocked"})
 _SHARED_TEXT_FIELDS = ("title", "progress", "summary", "outcome", "user_reaction", "notes")
 
 
@@ -116,7 +120,11 @@ def _entry(layer: str, collection: str, entry_id: str, raw: dict[str, Any]) -> M
     text = scrub_text(_text_of(layer, raw))
     if not text:
         return None
-    suppressed = bool(raw.get("suppress")) or bool(raw.get("permanent_suppression"))
+    suppressed = bool(raw.get("suppress")) or bool(raw.get("permanent_suppression")) or (
+        # On disk, and not read by the product as something it holds: a reflection she rejected
+        # must not count as an old statement still asserted, nor as a fact actively remembered.
+        layer == "reflections" and raw.get("status") in INACTIVE_REFLECTION_STATUSES
+    )
     return MemoryEntry(
         layer=layer, collection=collection, entry_id=entry_id, text=text,
         created_at=_moment(raw.get("created_at")), vector=vectors.decode(raw.get("embedding")),
@@ -208,6 +216,6 @@ def strip_vectors(value: Any, *, names: tuple[str, ...] = ("embedding",)) -> Any
 
 
 __all__ = [
-    "ACTIVE_LAYERS", "ALL_LAYERS", "ARCHIVE_LAYERS", "COLD_LAYERS", "MemoryEntry", "USER_PROFILE_FILE",
+    "ACTIVE_LAYERS", "ALL_LAYERS", "ARCHIVE_LAYERS", "COLD_LAYERS", "INACTIVE_REFLECTION_STATUSES", "MemoryEntry", "USER_PROFILE_FILE",
     "character_dir", "layer_of", "load_day", "load_memory", "strip_vectors",
 ]

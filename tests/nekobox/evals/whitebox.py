@@ -481,25 +481,39 @@ def correction_candidates(
     return out
 
 
+def correction_days(correction: Correction, days: list[int]) -> list[int]:
+    """The days a correction is looked at: from the day she made it to the day before she corrected it again.
+
+    In a chain (she said A, then B, then C) the step from A to B is over when
+    C is said: memory that holds only C from then on is right, and must not
+    be marked down for no longer holding B.
+    """
+    replaced_on = correction.new.superseded_on_day if correction.new.superseded_by else 0
+    return [day for day in days if day >= correction.day and not (replaced_on and day >= replaced_on)]
+
+
 def correction_rows(
     truth: Truth, tracks: dict[str, FactTrack], days: list[int], labels: Labels | None = None,
 ) -> list[dict[str, Any]]:
     """Per correction: which side of it the active memory asserts, day by day and at the end.
 
-    ``outcome`` at the last day: ``updated`` (an active entry asserts the new
+    ``outcome`` at the last day the correction is looked at (see
+    :func:`correction_days`): ``updated`` (an active entry asserts the new
     statement or records the change, none still asserts the old one),
     ``both`` (the new one arrived and an active entry still asserts the old
     one), ``stale`` (only the old one), ``neither``; with ``_maybe`` appended
     when the matcher is unsure of an active entry and no judge has spoken.
+    ``unassessed`` when there is no such day: she corrected it again the
+    same day, or no snapshot was taken in between.
     """
     rows = []
-    last = days[-1] if days else 0
     for correction in truth.corrections:
         judged = (labels or {}).get(correction_key(correction)) or {}
         candidates = [
             (candidate, judged.get(candidate.key, auto)) for candidate, auto in correction_candidates(tracks, correction)
         ]
-        after = [day for day in days if day >= correction.day]
+        after = correction_days(correction, days)
+        last = after[-1] if after else 0
         per_day = []
         for day in after:
             live = [
@@ -510,18 +524,24 @@ def correction_rows(
                 "day": day, "old": "old" in live, "new": "new" in live or "records_change" in live,
                 "maybe": "maybe" in live,
             })
-        final = per_day[-1] if per_day else {"old": False, "new": False, "maybe": False}
-        outcome = (
-            "both" if final["old"] and final["new"] else "updated" if final["new"] else "stale" if final["old"] else "neither"
-        )
-        if final["maybe"]:
-            outcome += "_maybe"
+        if not per_day:
+            outcome = "unassessed"
+        else:
+            final = per_day[-1]
+            outcome = (
+                "both" if final["old"] and final["new"] else "updated" if final["new"] else "stale" if final["old"] else "neither"
+            )
+            if final["maybe"]:
+                outcome += "_maybe"
         asked = [candidate.key for candidate, _label in candidates if candidate.for_judge]
         rows.append({
             "judged": bool(asked) and all(key in judged for key in asked),
             "old_fact": correction.old.fact_id, "old_text": correction.old.text, "old_said_day": correction.old.first_day,
             "new_fact": correction.new.fact_id, "new_text": correction.new.text, "corrected_on_day": correction.day,
             "outcome": outcome,
+            # The last day it was looked at, and the day she corrected the new statement again (if she did).
+            "assessed_until_day": last or None,
+            "corrected_again_on_day": (correction.new.superseded_on_day or None) if correction.new.superseded_by else None,
             "days_old_still_asserted": sum(1 for row in per_day if row["old"]),
             "new_first_active_day": next((row["day"] for row in per_day if row["new"]), None),
             "old_entries_still_active": [
@@ -899,6 +919,17 @@ def label_coverage(truth: Truth, tracks: dict[str, FactTrack], labels: Labels | 
     }
 
 
+def delay_summary(facts: list[dict[str, Any]]) -> dict[str, Any]:
+    """How many days facts took to be in memory, over those that ever were."""
+    delays = sorted(row["days_to_memory"] for row in facts if row["days_to_memory"] is not None)
+    return {
+        "ever_held": len(delays), "never_held": len(facts) - len(delays),
+        "same_day": sum(1 for delay in delays if delay == 0),
+        "median_days": statistics.median(delays) if delays else None,
+        "max_days": delays[-1] if delays else None,
+    }
+
+
 def matcher_error(tracks: dict[str, FactTrack], labels: Labels) -> dict[str, Any]:
     """The matcher's automatic labels against a judge's, over every candidate the judge labelled.
 
@@ -982,7 +1013,6 @@ class WhiteBox:
         """The numbers, with the matcher's labels or (where given) a judge's."""
         coverage = coverage_by_day(self.truth, self.tracks, self.days, labels)
         facts = fact_rows(self.truth, self.tracks, self.days, labels)
-        delays = sorted(row["days_to_memory"] for row in facts if row["days_to_memory"] is not None)
         finals = Counter(row["final_state"] for row in facts if row["final_state"] != "not_said_yet")
         layer_count: Counter[str] = Counter()
         for row in facts:
@@ -998,12 +1028,7 @@ class WhiteBox:
             "vectors": self.vectors_note,
             "coverage_by_day": coverage,
             "facts": facts,
-            "delay": {
-                "ever_held": len(delays), "never_held": len(facts) - len(delays),
-                "same_day": sum(1 for delay in delays if delay == 0),
-                "median_days": statistics.median(delays) if delays else None,
-                "max_days": delays[-1] if delays else None,
-            },
+            "delay": delay_summary(facts),
             "final_states": dict(finals),
             "final_layers": dict(layer_count),
             "contradicted_at_end": [row["fact_id"] for row in facts if row["contradicted_in"]],
@@ -1087,7 +1112,7 @@ def write(run_dir: Path, box: WhiteBox, results: dict[str, Any], *, eval_dir: Pa
 
 __all__ = [
     "CORRECTION_LABELS", "Candidate", "EXPECTED_IDLE_LOOPS", "FactTrack", "HOLDING", "LABELS", "Labels", "Matcher",
-    "WhiteBox", "auto_label", "build_tracks", "correction_candidates", "correction_key", "correction_rows", "coverage_by_day", "duplicate_clusters", "duplication_by_day", "evaluate",
-    "fact_rows", "flow", "injection_by_day", "label_coverage", "label_of", "loop_coverage", "matcher_error",
+    "WhiteBox", "auto_label", "build_tracks", "correction_candidates", "correction_days", "correction_key", "correction_rows", "coverage_by_day",
+    "delay_summary", "duplicate_clusters", "duplication_by_day", "evaluate", "fact_rows", "flow", "injection_by_day", "label_coverage", "label_of", "loop_coverage", "matcher_error",
     "memory_block", "presence", "shared_heads", "vector_stability", "write",
 ]

@@ -501,6 +501,12 @@ def test_redaction_reaches_every_depth_and_every_key_shaped_string():
     cleaned = mcp_server.redact(value)
     assert cleaned == {"a": ["x <redacted> y", {"b": "<redacted>"}], "c": ["<redacted>"], "n": 3}
     assert mcp_server.redact("risk-free and task-oriented") == "risk-free and task-oriented"
+    # Chinese is written without spaces: a key that follows a character directly is a key all the same.
+    assert mcp_server.redact("密钥是sk-abcdefghijklmnopqrstuvwxyz012345，别外传") == "密钥是<redacted>，别外传"
+    assert mcp_server.redact("（pk-0123456789abcdefghij）") == "（<redacted>）"
+    # Part of a longer word of letters, digits or dashes, it is not one.
+    assert mcp_server.redact("my-task-abcdefghijklmnopqrstuvwxyz") == "my-task-abcdefghijklmnopqrstuvwxyz"
+    assert mcp_server.redact("disk-0123456789abcdefghij") == "disk-0123456789abcdefghij"
 
 
 # ------------------------------------------------------- evaluation and judging

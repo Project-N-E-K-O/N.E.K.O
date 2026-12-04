@@ -30,8 +30,10 @@ from tests.nekobox import paths
 from tests.nekobox.model_config import ModelGroupConfig
 
 _handed_out: set[str] = set()
-#: What a key looks like when nobody has said that it is one.
-KEY_SHAPED = re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}")
+#: What a key looks like when nobody has said that it is one. It may follow anything but a
+#: letter, digit, dash or underscore of its own alphabet. A word boundary would not do: Chinese
+#: is written without spaces, and a Chinese character counts as a letter of a word.
+KEY_SHAPED = re.compile(r"(?<![A-Za-z0-9_\-])(?:sk|rk|pk)-[A-Za-z0-9_\-]{16,}")
 
 KEY_FILE_EXAMPLE = {
     "_note": "Local only. Never copy these values into tracked files, logs, PR text or notes.",

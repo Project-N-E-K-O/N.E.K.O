@@ -561,6 +561,8 @@ def agreement(run_dir: Path, judge_a: str, judge_b: str) -> dict[str, Any]:
         task = tasks.get(task_id)
         if row_b is None or task is None:
             continue
+        if task.get("digest") and not (covers(task, row_a) and covers(task, row_b)):
+            continue  # one of the two judged this session before it grew: they did not judge the same thing
         shared_tasks[task["kind"]] += 1
         units_a, units_b = _units(task, row_a), _units(task, row_b)
         bucket = by_kind.setdefault(task["kind"], {"exact": [], "coarse": []})
