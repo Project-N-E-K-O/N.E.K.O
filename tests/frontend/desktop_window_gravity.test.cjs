@@ -215,6 +215,7 @@ test('one Playground session recreates yarn across cycles and ignores a late pri
   r.context._startNekoIdleCat1PlaygroundPhysics = () => {};
   Object.assign(r.context, {
     _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_MASS: 1,
+    _readNekoIdleCat1PlaygroundYarnMass: () => 1,
     _NEKO_IDLE_CAT1_PLAYGROUND_YARN_GROUND_DAMPING_AT_60HZ: 0.9,
     _NEKO_IDLE_CAT1_PLAYGROUND_YARN_VISIBLE_INSET_RATIOS: {},
     _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_COLLISION_INSET_RATIOS: {},
@@ -2714,6 +2715,11 @@ function installPlaygroundPointerDrag(r) {
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX: 16,
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX: 24,
     _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_MS: 56,
+    _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC: 220,
+    _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_SPEED_FACTOR: 0.45,
+    _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_MIN_VELOCITY_PX_PER_SEC: 20,
+    _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SPEED_DECAY_AT_60HZ: 0.85,
+    _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_EJECT_MAX_PX: 24,
     _getNekoIdleCat1PlaygroundBodyVisibleInsetsPx: () => ({ left: 0, right: 0, top: 0, bottom: 0 }),
     _getNekoIdleCat1PlaygroundViewportBottomPx: () => r.window.innerHeight,
     _getNekoIdleCat1PlaygroundViewportTopPx: () => 0,
@@ -2729,6 +2735,7 @@ function installPlaygroundPointerDrag(r) {
     '_beginNekoIdleCat1PlaygroundCollisionDeformation',
     '_handleNekoIdleCat1PlaygroundPointerDownForBody',
     '_handleNekoIdleCat1PlaygroundPointerMove', '_resolveNekoIdleCat1PlaygroundBodyCollisions',
+    '_getNekoIdleCat1PlaygroundDragPushVelocity', '_getNekoIdleCat1PlaygroundDragResolveOptions',
     '_stepNekoIdleCat1PlaygroundPhysics', '_startNekoIdleCat1PlaygroundPhysics']) {
     const start = source.indexOf(`function ${name}(`);
     assert.notEqual(start, -1, name);
@@ -3605,6 +3612,7 @@ test('Playground yarn visual owns rotation and deformation while the positioning
   r.context._startNekoIdleCat1PlaygroundPhysics = () => {};
   Object.assign(r.context, {
     _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_MASS: 1,
+    _readNekoIdleCat1PlaygroundYarnMass: () => 1,
     _NEKO_IDLE_CAT1_PLAYGROUND_YARN_GROUND_DAMPING_AT_60HZ: 0.9,
     _NEKO_IDLE_CAT1_PLAYGROUND_YARN_VISIBLE_INSET_RATIOS: {},
     _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_COLLISION_INSET_RATIOS: {},

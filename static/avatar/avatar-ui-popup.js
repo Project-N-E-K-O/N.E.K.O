@@ -1114,11 +1114,14 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
         }
     });
 
-    // 毛线球重量滑块：Playground 毛线球（聊天最小化球）的物理质量，
-    // 与「重力猫猫」同一分组，实时生效并持久化到 localStorage。
+    // Yarn ball weight slider: physics mass of the Playground yarn ball, grouped
+    // with Gravity Cat. Applies live and persists through the playground state
+    // layer (localStorage), so a missing value keeps the original default mass.
     const yarnMassHost = window.nekoIdleCat1Playground;
+    let syncYarnMassDisplay = null;
     if (yarnMassHost && typeof yarnMassHost.getYarnMass === 'function'
         && typeof yarnMassHost.setYarnMass === 'function') {
+        const yarnMassLabelText = window.t ? window.t('settings.toggles.yarnMass') : '毛线球重量';
         const yarnMassWrap = document.createElement('div');
         Object.assign(yarnMassWrap.style, {
             display: 'flex',
@@ -1138,7 +1141,7 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
         });
 
         const yarnMassLabel = document.createElement('span');
-        yarnMassLabel.textContent = '毛线球重量';
+        yarnMassLabel.textContent = yarnMassLabelText;
         yarnMassLabel.setAttribute('data-i18n', 'settings.toggles.yarnMass');
         Object.assign(yarnMassLabel.style, {
             fontSize: '12px',
@@ -1160,34 +1163,34 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
 
         const yarnMassSlider = document.createElement('input');
         yarnMassSlider.type = 'range';
-        yarnMassSlider.min = '0.15';
+        // Keep in sync with _NEKO_IDLE_CAT1_YARN_MASS_SETTING_MIN/MAX in idle-playground.js.
+        yarnMassSlider.min = '0.2';
         yarnMassSlider.max = '5';
         yarnMassSlider.step = '0.05';
         yarnMassSlider.id = `${prefix}-yarn-mass`;
-        yarnMassSlider.setAttribute('aria-label', '毛线球重量');
-        yarnMassSlider.setAttribute('data-i18n-aria-label', 'settings.toggles.yarnMass');
-        Object.assign(yarnMassSlider.style, { width: '100%', margin: '0', cursor: 'pointer' });
+        yarnMassSlider.setAttribute('aria-label', yarnMassLabelText);
+        yarnMassSlider.setAttribute('data-i18n-aria', 'settings.toggles.yarnMass');
+        Object.assign(yarnMassSlider.style, {
+            width: '100%',
+            margin: '0',
+            cursor: 'pointer',
+            accentColor: 'var(--neko-popup-accent, #44b7fe)'
+        });
 
-        const syncYarnMassDisplay = () => {
-            const current = yarnMassHost.getYarnMass();
+        syncYarnMassDisplay = () => {
+            const current = Number(yarnMassHost.getYarnMass());
             yarnMassSlider.value = String(current);
-            yarnMassValue.textContent = Number(current).toFixed(2);
+            yarnMassValue.textContent = current.toFixed(2);
         };
         yarnMassSlider.addEventListener('input', () => {
-            const next = yarnMassHost.setYarnMass(Number.parseFloat(yarnMassSlider.value));
-            yarnMassValue.textContent = Number(next).toFixed(2);
+            const next = Number(yarnMassHost.setYarnMass(Number.parseFloat(yarnMassSlider.value)));
+            yarnMassValue.textContent = next.toFixed(2);
         });
 
         yarnMassWrap.appendChild(yarnMassLabelRow);
         yarnMassWrap.appendChild(yarnMassSlider);
         container.appendChild(yarnMassWrap);
         syncYarnMassDisplay();
-        // 展开面板时与其它开关一起重读存储值（双入口同步）
-        const originalExpandYarn = container._expand;
-        container._expand = () => {
-            if (typeof originalExpandYarn === 'function') originalExpandYarn();
-            syncYarnMassDisplay();
-        };
     }
 
     // 双入口同步：弹层 DOM 在页面加载时只创建一次，桌面壳聚合设置页回写状态层后
@@ -1215,6 +1218,7 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
     const originalExpand = container._expand;
     container._expand = () => {
         syncCheckedStates();
+        if (syncYarnMassDisplay) syncYarnMassDisplay();
         originalExpand();
     };
 
