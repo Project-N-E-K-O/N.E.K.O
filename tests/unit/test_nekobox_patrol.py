@@ -366,7 +366,17 @@ def test_a_scenario_with_an_interrupt_is_killed_after_its_day_and_resumed(tmp_pa
     monkeypatch.setattr(runctl, "launch_of", lambda run_dir: json.loads((run_dir / "control" / runctl.LAUNCH_FILE).read_bytes())["launch"])
     monkeypatch.setattr(runctl, "exit_code", lambda pid: 0)
     monkeypatch.setattr(runctl, "orchestrator_at_work", lambda run_dir: False)
-    monkeypatch.setattr(runctl, "stack_holder", lambda run_dir: {})
+    # The killed run's stack is still winding down the first two times the patrol asks.
+    asked = []
+    released = []
+
+    def hold_stack(run_dir):
+        asked.append(run_dir.name)
+        return None if len(asked) < 3 else type("Lock", (), {"release": lambda self: released.append(1)})()
+
+    monkeypatch.setattr(runctl, "hold_stack", hold_stack)
+    # A note left in the lock file by a stack that is gone says nothing either way.
+    monkeypatch.setattr(runctl, "stack_holder", lambda run_dir: {"pid": 1})
     monkeypatch.setattr(patrol.snapshots, "latest_resumable", lambda run_dir: (1, {}) if (run_dir / "snapshots" / "day-01").is_dir() else None)
     monkeypatch.setattr(patrol.os, "kill", lambda pid, _signal: (runs.killed.append(pid), runs.alive.update({pid - 4000: False}))[0])
     ticks = []
@@ -381,6 +391,7 @@ def test_a_scenario_with_an_interrupt_is_killed_after_its_day_and_resumed(tmp_pa
     assert [arguments[0] for arguments in runs.spawned] == ["run", "resume"]
     assert runs.spawned[1] == ["resume", "--run", "tiny-20261205-000000"] and runs.killed == [4100]
     assert result["interrupted_and_resumed"] is True and result["failure"] == "" and result["real_data_clean"] is True
+    assert len(asked) == 3 and released == [1], "the run is resumed once its stack's lock could be taken, and the lock is let go"
     written = json.loads((tmp_path / "stamp" / "run_config.json").read_bytes())
     assert written["name"] == "tiny" and written["days"] == 2 and runs.spawned[0][:2] == ["run", "--config"]
 
@@ -400,3 +411,20 @@ def test_a_run_that_ends_before_its_interrupt_or_leaves_no_directory_is_an_error
     monkeypatch.setattr(patrol, "START_WAIT_SECONDS", 0.0)
     with pytest.raises(patrol.PatrolError, match="made no run directory"):
         patrol.run_scenario(scenarios.parse(_scenario(name="other")), stamp_dir=tmp_path / "stamp2", log=lambda _line: None, sleep=lambda _seconds: None)
+
+
+def test_a_killed_run_whose_stack_never_goes_is_not_resumed(tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    (run_dir / "record").mkdir(parents=True)
+    (run_dir / "record" / "progress.json").write_bytes(json.dumps({"pid": 4242, "state": "running"}).encode("utf-8"))
+    killed = []
+    monkeypatch.setattr(patrol.os, "kill", lambda pid, _signal: killed.append(pid))
+    monkeypatch.setattr(runctl, "orchestrator_at_work", lambda run_dir: False)
+    monkeypatch.setattr(runctl, "hold_stack", lambda run_dir: None)
+    monkeypatch.setattr(patrol, "STACK_GONE_WAIT_SECONDS", 0.0)
+    with pytest.raises(patrol.PatrolError, match="stack is still there"):
+        patrol._kill_orchestrator(run_dir, sleep=lambda _seconds: None, log=lambda _line: None)
+    assert killed == [4242]
+    (run_dir / "record" / "progress.json").write_bytes(b"{}")
+    with pytest.raises(patrol.PatrolError, match="names no orchestrator"):
+        patrol._kill_orchestrator(run_dir, sleep=lambda _seconds: None, log=lambda _line: None)

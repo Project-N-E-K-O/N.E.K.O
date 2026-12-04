@@ -112,12 +112,22 @@ def _kill_orchestrator(run_dir: Path, *, sleep: Callable[[float], None], log: Ca
         os.kill(pid, signal.SIGTERM)  # on Windows this ends the process without a word to it
     except OSError as exc:
         raise PatrolError(f"could not kill the orchestrator: {exc}") from exc
-    gone = _wait(
-        lambda: not runctl.orchestrator_at_work(run_dir) and not runctl.stack_holder(run_dir),
-        seconds=STACK_GONE_WAIT_SECONDS, sleep=sleep,
-    )
-    if not gone:
+    if not _wait(lambda: not runctl.orchestrator_at_work(run_dir) and _stack_gone(run_dir), seconds=STACK_GONE_WAIT_SECONDS, sleep=sleep):
         raise PatrolError("the killed run's stack is still there; not resuming on top of it")
+
+
+def _stack_gone(run_dir: Path) -> bool:
+    """Whether no stack under test lives in ``run_dir`` any more: its lock can be taken (and is let go at once).
+
+    A killed orchestrator's stack notices seconds later and takes most of a
+    minute to wind down. What the lock file says is no answer: the note of
+    its last holder stays in it after that process is gone.
+    """
+    lock = runctl.hold_stack(run_dir)
+    if lock is None:
+        return False
+    lock.release()
+    return True
 
 
 def run_scenario(
