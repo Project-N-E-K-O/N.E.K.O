@@ -8367,5 +8367,28 @@
     "uploadUnknown": "Upload response interrupted. Acceptance is unknown. Check the model list before uploading again.",
     "previewRequested": "Preview requested. Check the displayed model, then apply it with the existing save button.",
     "stateUnavailable": "Model installation state is unavailable. Please try again later."
-  }
+  },
+    "terminalControl": {
+        "lockedHint": "Click \"Take control\" to interact",
+        "requestControl": "Take control",
+        "queued": "Queued: you get control when the other terminal finishes this turn",
+        "confirming": "Waiting for the other terminal to confirm (it has unsaved changes that must be handled there first)",
+        "cancelQueue": "Leave queue",
+        "takeNow": "Take now",
+        "hideCard": "Hide",
+        "deniedBusy": "The other terminal is running a task and can't switch right now",
+        "deniedDeclined": "The other terminal declined to switch",
+        "deniedTheater": "The other terminal is in a theater session; ask again when it ends",
+        "deniedGame": "The other terminal is playing a mini game; ask again when it ends",
+        "deniedAnotherRequest": "Another terminal is already asking; please try again later",
+        "handoverPending": "Another terminal is waiting; control passes to it after this turn",
+        "handoverBlocked": "Handing over to another terminal",
+        "becameReadonly": "Another terminal has control; this one is read-only",
+        "gainedControl": "You now have control",
+        "unsavedPrompt": "Another terminal is asking for control, and you have unsaved settings. Save them and switch?",
+        "unsavedTitle": "Switch terminal",
+        "save": "Save and switch",
+        "dontSave": "Not now",
+        "saveFailed": "Saving didn't finish; staying on this terminal"
+    }
 }

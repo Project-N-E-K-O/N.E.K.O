@@ -13,6 +13,24 @@ import main_routers.websocket_router as websocket_router
 from utils import external_route_registry
 from main_routers.websocket_router import _decode_binary_audio_frame
 from tests.fake_clock import patch_module_clock
+from main_routers import terminal_control
+
+
+@pytest.fixture(autouse=True)
+def _reset_terminal_roster():
+    terminal_control.reset_for_tests()
+    yield
+    terminal_control.reset_for_tests()
+
+
+def _same_page(*sockets) -> None:
+    """Mark sockets as reconnects of one page (same ``pid`` in the WS URL).
+
+    A reconnect of the same page takes over at once, exactly as before the
+    multi-terminal change; a socket from another page becomes read-only.
+    """
+    for socket in sockets:
+        socket.query_params = {"tid": "test-terminal", "pid": "test-page"}
 
 
 class _ProtocolManager:
@@ -1094,6 +1112,7 @@ async def test_reconnect_socket_claims_voice_connection_on_first_lease_sync(
 ) -> None:
     manager = _ProtocolManager()
     first_socket = _EventWebSocket([_LEASE_SYNC_MESSAGE, _PCM_MESSAGE])
+    _same_page(first_socket)
     _install_protocol_endpoint(
         monkeypatch,
         manager=manager,
@@ -1104,6 +1123,7 @@ async def test_reconnect_socket_claims_voice_connection_on_first_lease_sync(
     # Reconnect: the frontend force-sends lease_sync on open, which is the
     # engagement that claims the new connection identity.
     reconnect_socket = _EventWebSocket([_LEASE_SYNC_MESSAGE])
+    _same_page(reconnect_socket)
     await websocket_router.websocket_endpoint(reconnect_socket, "Lan")
 
     assert [name for name, _payload in manager.calls] == [
@@ -1181,6 +1201,7 @@ async def test_engaged_reconnect_lease_sync_still_claims_immediately(
 ) -> None:
     manager = _ProtocolManager()
     first_socket = _EventWebSocket([_ENGAGED_LEASE_SYNC_MESSAGE, _PCM_MESSAGE])
+    _same_page(first_socket)
     _install_protocol_endpoint(
         monkeypatch,
         manager=manager,
@@ -1192,6 +1213,7 @@ async def test_engaged_reconnect_lease_sync_still_claims_immediately(
     # stamped engaged: true (the window is still recording) and must claim
     # the new connection identity immediately, exactly as before.
     reconnect_socket = _EventWebSocket([_ENGAGED_LEASE_SYNC_MESSAGE])
+    _same_page(reconnect_socket)
     await websocket_router.websocket_endpoint(reconnect_socket, "Lan")
 
     assert [name for name, _payload in manager.calls] == [
@@ -1206,7 +1228,7 @@ async def test_engaged_reconnect_lease_sync_still_claims_immediately(
 
 
 @pytest.mark.asyncio
-async def test_idle_socket_that_starts_recording_claims_and_takes_over(
+async def test_second_terminal_starting_to_record_cannot_take_recording_over(
     monkeypatch,
 ) -> None:
     manager = _ProtocolManager()
@@ -1227,9 +1249,10 @@ async def test_idle_socket_that_starts_recording_claims_and_takes_over(
         lambda: "stream_data" in [name for name, _payload in manager.calls]
     )
 
-    # The auxiliary window opens idle (passive snapshot: no claim), then the
-    # user starts recording there: refreshMicLease sends an engaged owner
-    # sync, which claims the identity and takes the recording over.
+    # Multi-terminal rule (2026-12-01): a window of another page is a
+    # read-only terminal. Its idle snapshot and its engaged sync are both
+    # dropped, so it can neither claim the identity nor take the recording
+    # over; it has to ask for control first.
     takeover_socket = _TwoPhaseWebSocket(
         [_IDLE_LEASE_SYNC_MESSAGE, _ENGAGED_LEASE_SYNC_MESSAGE],
         [],
@@ -1237,9 +1260,9 @@ async def test_idle_socket_that_starts_recording_claims_and_takes_over(
     takeover_task = asyncio.create_task(
         websocket_router.websocket_endpoint(takeover_socket, "Lan")
     )
-    await _drain_until(
-        lambda: [name for name, _payload in manager.calls].count("begin") == 2
-    )
+    await _drain_until(lambda: takeover_socket._delivered == 2)
+    for _ in range(20):
+        await asyncio.sleep(0)
 
     recording_socket.release.set()
     await recording_task
@@ -1247,10 +1270,10 @@ async def test_idle_socket_that_starts_recording_claims_and_takes_over(
     await takeover_task
 
     controls = [payload for name, payload in manager.calls if name == "control"]
-    # The idle snapshot was dropped: only the recording socket's sync and
-    # the takeover socket's engaged sync were dispatched.
-    assert len(controls) == 2
-    assert controls[1]["generation"] == 2
+    # Only the recording socket's own sync was dispatched.
+    assert len(controls) == 1
+    assert [name for name, _payload in manager.calls].count("begin") == 1
+    assert recording_socket.closed is False
 
 
 @pytest.mark.asyncio
@@ -1290,6 +1313,7 @@ async def test_stale_socket_after_voice_takeover_is_closed_without_reclaim(
         [_LEASE_SYNC_MESSAGE, _PCM_MESSAGE],
         [_PCM_MESSAGE],
     )
+    _same_page(stale_socket)
     _install_protocol_endpoint(
         monkeypatch,
         manager=manager,
@@ -1306,6 +1330,7 @@ async def test_stale_socket_after_voice_takeover_is_closed_without_reclaim(
     # A newer, still-open socket engages voice: takeover semantics stay as
     # today (newest engaging connection wins).
     takeover_socket = _TwoPhaseWebSocket([_LEASE_SYNC_MESSAGE], [])
+    _same_page(takeover_socket)
     takeover_task = asyncio.create_task(
         websocket_router.websocket_endpoint(takeover_socket, "Lan")
     )
@@ -1367,7 +1392,7 @@ async def test_binary_pcm_frame_claims_voice_connection_before_dispatch(
 
 
 @pytest.mark.asyncio
-async def test_recording_survives_second_text_socket_and_its_text_message(
+async def test_recording_survives_readonly_text_socket_and_its_dropped_text(
     monkeypatch,
 ) -> None:
     manager = _ProtocolManager()
@@ -1395,8 +1420,10 @@ async def test_recording_survives_second_text_socket_and_its_text_message(
         lambda: "stream_data" in [name for name, _payload in manager.calls]
     )
 
-    # A chat window opens mid-recording, takes over the global session_id
-    # AND actually uses it: text session start plus a text message.
+    # A chat window of another page opens mid-recording and tries to use it:
+    # text session start plus a text message. Multi-terminal rule
+    # (2026-12-01): that window is read-only, so both are dropped and the
+    # recording socket stays the controller.
     chat_socket = _TwoPhaseWebSocket(
         [
             {"action": "start_session", "input_type": "text"},
@@ -1419,32 +1446,28 @@ async def test_recording_survives_second_text_socket_and_its_text_message(
         )
     )
 
-    # Negative validation: the superseded voice dispatch must not touch
-    # non-voice manager state even when the frame carries avatar_position
-    # (the normal dispatch path would overwrite this sentinel).
-    sentinel = object()
-    manager._avatar_position = sentinel
-
     recording_socket.release.set()
     await recording_task
 
-    # The recording socket kept streaming: its post-takeover PCM and lease
-    # control both dispatched, and it was never stale-closed.
+    # The recording socket kept streaming through the ordinary dispatch (it
+    # was never superseded): its later PCM and lease control both
+    # dispatched, it was never stale-closed, and its disconnect tore the
+    # session down at once.
     assert recording_socket.closed is False
     stream_payloads = [
         payload for name, payload in manager.calls if name == "stream_data"
     ]
-    assert superseded_pcm in stream_payloads
+    assert any(payload.get("data") == superseded_pcm["data"] for payload in stream_payloads)
     assert [name for name, _payload in manager.calls].count("control") == 2
-    assert manager._avatar_position is sentinel
+    assert manager._avatar_position == {"x": 1}
     assert _SWITCHING_TERMINAL_STATUS not in manager.statuses
     assert _SWITCHING_TERMINAL_STATUS not in _statuses_sent_to(recording_socket)
     assert _SWITCHING_TERMINAL_STATUS not in _statuses_sent_to(chat_socket)
+    assert manager.cleanup_calls == 1
 
-    # The chat window's text takeover worked unchanged: text session started
-    # and its text message dispatched, without ever claiming voice.
-    assert "start_session" in [name for name, _payload in manager.calls]
-    assert any(
+    # The read-only chat window's text never reached the manager.
+    assert "start_session" not in [name for name, _payload in manager.calls]
+    assert not any(
         payload.get("input_type") == "text" for payload in stream_payloads
     )
     assert [name for name, _payload in manager.calls].count("begin") == 1
@@ -1555,7 +1578,7 @@ async def test_chat_close_hands_identity_back_and_recording_keeps_dispatching(
 
 
 @pytest.mark.asyncio
-async def test_chat_close_after_recorder_left_still_tears_down(
+async def test_controller_recorder_leaving_first_tears_down_once(
     monkeypatch,
 ) -> None:
     manager = _ProtocolManager()
@@ -1582,28 +1605,22 @@ async def test_chat_close_after_recorder_left_still_tears_down(
     )
     await _drain_until(lambda: bool(chat_socket.sent_text))
 
-    # The recorder leaves FIRST (while superseded): no teardown yet — the
-    # chat window still owns the manager going forward.
+    # Multi-terminal rule (2026-12-01): the chat window of another page is
+    # read-only, so the recorder is still the controller. It leaves FIRST and
+    # its disconnect runs the full manager teardown at once (no superseded
+    # path, so no separate lease revoke is needed).
     recording_socket.release.set()
     await recording_task
-    assert manager.cleanup_calls == 0
-    # Codex P2: teardown is correctly skipped, but the dead socket's voice
-    # lease must still be revoked. Left armed it holds the realtime dispatch
-    # pause its turn took (no final can arrive to release it), which parks the
-    # arbiter worker before dequeuing and silently hangs every later response
-    # on the session the chat window is still using.
-    revoked = [name for name, _payload in manager.calls if name == "revoke"]
-    assert revoked == ["revoke"]
-    assert manager._voice_lease_connection_id == ""
+    assert manager.cleanup_calls == 1
+    assert [name for name, _payload in manager.calls if name == "revoke"] == []
+    assert "Lan" not in session_ids
 
-    # The chat window's later disconnect must not defer to the departed
-    # recorder: the stale voice registration is gone, so the full manager
-    # teardown runs and the session cannot leak.
+    # The read-only chat window's later disconnect tears nothing down again.
     chat_socket.release.set()
     await chat_task
     assert manager.cleanup_calls == 1
     assert "Lan" not in session_ids
-    assert manager.websocket is chat_socket
+    assert manager.websocket is recording_socket
 
 
 @pytest.mark.asyncio
@@ -1615,6 +1632,7 @@ async def test_superseded_voice_socket_control_rejection_goes_to_own_socket(
         [_PCM_MESSAGE],
         [_LEASE_SYNC_MESSAGE],
     )
+    _same_page(recording_socket)
     _install_protocol_endpoint(
         monkeypatch,
         manager=manager,
@@ -1629,6 +1647,7 @@ async def test_superseded_voice_socket_control_rejection_goes_to_own_socket(
     )
 
     chat_socket = _TwoPhaseWebSocket([{"action": "ping"}], [])
+    _same_page(chat_socket)
     chat_task = asyncio.create_task(
         websocket_router.websocket_endpoint(chat_socket, "Lan")
     )
@@ -1664,6 +1683,7 @@ async def test_superseded_voice_socket_non_voice_message_is_still_closed(
         [_LEASE_SYNC_MESSAGE, _PCM_MESSAGE],
         [{"action": "start_session", "input_type": "audio"}],
     )
+    _same_page(recording_socket)
     _install_protocol_endpoint(
         monkeypatch,
         manager=manager,
@@ -1678,6 +1698,7 @@ async def test_superseded_voice_socket_non_voice_message_is_still_closed(
     )
 
     chat_socket = _TwoPhaseWebSocket([{"action": "ping"}], [])
+    _same_page(chat_socket)
     chat_task = asyncio.create_task(
         websocket_router.websocket_endpoint(chat_socket, "Lan")
     )
@@ -1721,6 +1742,7 @@ async def test_superseded_recorder_pause_ends_the_session_without_a_stale_close(
         # the pause lands right behind it.
         [_LEASE_RELEASE_MESSAGE, _PAUSE_SESSION_MESSAGE],
     )
+    _same_page(recording_socket)
     _install_protocol_endpoint(
         monkeypatch,
         manager=manager,
@@ -1735,6 +1757,7 @@ async def test_superseded_recorder_pause_ends_the_session_without_a_stale_close(
     )
 
     chat_socket = _TwoPhaseWebSocket([{"action": "ping"}], [])
+    _same_page(chat_socket)
     chat_task = asyncio.create_task(
         websocket_router.websocket_endpoint(chat_socket, "Lan")
     )
@@ -1783,6 +1806,7 @@ async def test_superseded_recorder_pause_does_not_end_a_newer_text_session(
         [_LEASE_SYNC_MESSAGE, _PCM_MESSAGE],
         [_LEASE_RELEASE_MESSAGE, _PAUSE_SESSION_MESSAGE],
     )
+    _same_page(recording_socket)
     _install_protocol_endpoint(
         monkeypatch,
         manager=manager,
@@ -1797,6 +1821,7 @@ async def test_superseded_recorder_pause_does_not_end_a_newer_text_session(
     )
 
     chat_socket = _TwoPhaseWebSocket([{"action": "ping"}], [])
+    _same_page(chat_socket)
     chat_task = asyncio.create_task(
         websocket_router.websocket_endpoint(chat_socket, "Lan")
     )
@@ -1836,6 +1861,7 @@ async def test_pause_from_a_socket_that_lost_voice_is_still_a_character_switch(
         [_LEASE_SYNC_MESSAGE, _PCM_MESSAGE],
         [_PAUSE_SESSION_MESSAGE],
     )
+    _same_page(recording_socket)
     _install_protocol_endpoint(
         monkeypatch,
         manager=manager,
@@ -1851,6 +1877,7 @@ async def test_pause_from_a_socket_that_lost_voice_is_still_a_character_switch(
 
     # A newer socket ENGAGES voice, moving _voice_lease_connection_id.
     takeover_socket = _TwoPhaseWebSocket([_LEASE_SYNC_MESSAGE], [])
+    _same_page(takeover_socket)
     takeover_task = asyncio.create_task(
         websocket_router.websocket_endpoint(takeover_socket, "Lan")
     )
@@ -2201,6 +2228,7 @@ async def test_superseded_recording_socket_honours_route_audio_consumption(
         [_LEASE_SYNC_MESSAGE, _PCM_MESSAGE],
         [superseded_pcm],
     )
+    _same_page(recording_socket)
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=recording_socket)
     recording_task = asyncio.create_task(
         websocket_router.websocket_endpoint(recording_socket, "Lan")
@@ -2209,6 +2237,7 @@ async def test_superseded_recording_socket_honours_route_audio_consumption(
         lambda: "stream_data" in [name for name, _payload in manager.calls]
     )
     chat_socket = _TwoPhaseWebSocket([{"action": "ping"}], [])
+    _same_page(chat_socket)
     chat_task = asyncio.create_task(
         websocket_router.websocket_endpoint(chat_socket, "Lan")
     )
@@ -2610,10 +2639,12 @@ async def test_old_recording_socket_ignores_activity_and_continues_pcm(monkeypat
         {"action": "reviewed_input_activity", "lanlan_name": "Lan", "timestamp": 1000000},
         _PCM_MESSAGE,
     ])
+    _same_page(socket)
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
     recording = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
     await _drain_until(lambda: "stream_data" in [name for name, _ in manager.calls])
     chat = _TwoPhaseWebSocket([{"action": "ping"}], [])
+    _same_page(chat)
     displaying = asyncio.create_task(websocket_router.websocket_endpoint(chat, "Lan"))
     await _drain_until(lambda: bool(chat.sent_text))
     socket.release.set()
