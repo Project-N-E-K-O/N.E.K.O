@@ -171,14 +171,20 @@ describe('readGlassSceneTheme', () => {
     });
   });
 
-  it('uses panel and bubble tints only when chat tint is absent', () => {
+  it('prefers panel tint, then bubble tint, then the chat tint', () => {
     stubComputedStyle({
       '--nts-panel-glass-tint': '#ff0000',
       '--nts-bubble-glass-tint': '#00ff00',
+      '--nts-glass-tint': '#0000ff',
     }, false);
     expect(readGlassSceneTheme().tint).toEqual([1, 0, 0]);
-    stubComputedStyle({ '--nts-bubble-glass-tint': '#00ff00' }, false);
+    stubComputedStyle({
+      '--nts-bubble-glass-tint': '#00ff00',
+      '--nts-glass-tint': '#0000ff',
+    }, false);
     expect(readGlassSceneTheme().tint).toEqual([0, 1, 0]);
+    stubComputedStyle({ '--nts-glass-tint': '#0000ff' }, false);
+    expect(readGlassSceneTheme().tint).toEqual([0, 0, 1]);
   });
 
   it('treats transparent material colors as no override', () => {

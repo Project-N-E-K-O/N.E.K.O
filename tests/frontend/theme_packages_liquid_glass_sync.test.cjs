@@ -86,8 +86,8 @@ function broadcastBus() {
     return { BroadcastChannel, channels, wire };
 }
 
-function fixture(t, { useBroadcastChannel, initial = true } = {}) {
-    const backend = { value: initial };
+function fixture(t, { useBroadcastChannel, initial = true, configured = true, backendValue = initial } = {}) {
+    const backend = { value: backendValue, configured };
     const storage = sharedStorage({ [primaryKey]: initial ? '1' : '0' });
     const bus = broadcastBus();
     const errors = [];
@@ -110,27 +110,33 @@ function fixture(t, { useBroadcastChannel, initial = true } = {}) {
         if (useBroadcastChannel) window.BroadcastChannel = bus.BroadcastChannel;
         else window.BroadcastChannel = undefined;
         const puts = [];
+        const gets = [];
         window.fetch = async (url, options = {}) => {
             if (url === '/api/config/page_config') return response({ autostart_csrf_token: 'token' });
             if (url === '/api/theme-packages') {
                 return response({ packages: [], active: null, effects_enabled: false });
             }
-            if (url === '/api/theme-packages/webgl') {
+            if (url === '/api/theme-packages/webgl'
+                || url.startsWith('/api/theme-packages/webgl?')) {
                 if (options.method === 'PUT') {
                     const enabled = JSON.parse(options.body).webgl_enabled;
+                    const migration = url.includes('only_if_unconfigured=1');
                     return new Promise((resolve, reject) => {
                         puts.push({
-                            enabled,
+                            enabled, migration, url,
                             succeed() {
                                 backend.value = enabled;
+                                backend.configured = true;
                                 resolve(response(null, 204));
                             },
                             fail() { resolve(response({ error: 'failed' }, 503)); },
+                            conflict() { resolve(response({ error: 'changed' }, 409)); },
                             reject,
                         });
                     });
                 }
-                return response({ webgl_enabled: backend.value, webgl_configured: true });
+                gets.push(url);
+                return response({ webgl_enabled: backend.value, webgl_configured: backend.configured });
             }
             throw new Error(`unexpected fetch: ${url}`);
         };
@@ -139,7 +145,7 @@ function fixture(t, { useBroadcastChannel, initial = true } = {}) {
         const input = window.document.getElementById('theme-liquid-glass');
         const status = window.document.getElementById('theme-status');
         const result = {
-            label, dom, window, input, status, puts,
+            label, dom, window, input, status, puts, gets,
             checked: () => input.checked,
             message: () => status.dataset.message,
             toggle(enabled) {
@@ -221,5 +227,43 @@ for (const useBroadcastChannel of [true, false]) {
         assert.equal(first.checked(), false);
         assert.equal(peer.checked(), false, 'an older successful PUT cannot clear a newer remote selection');
         assert.equal(f.backend.value, false);
+    });
+
+    test(`failed Liquid Glass PUT re-reads the backend before rollback (${transport})`, async t => {
+        const f = fixture(t, { useBroadcastChannel });
+        const first = await f.surface('first');
+        const peer = await f.surface('peer');
+        const getsBefore = first.gets.length;
+
+        first.toggle(false);
+        await settle();
+        // Another partition changed the backend after this tab cached true.
+        f.backend.value = false;
+        first.puts[0].fail();
+        await settle();
+
+        assert.ok(first.gets.length > getsBefore, 'failure path performs a fresh GET');
+        assert.equal(first.checked(), false, 'origin adopts the actual backend value');
+        assert.equal(peer.checked(), false, 'peer receives the reconciled rollback');
+        assert.equal(first.message(), 'failed');
+        assert.equal(f.storage.get(primaryKey), '0', 'reconciled rollback is not persisted');
+    });
+
+    test(`Liquid Glass migration conflict adopts the remote configuration (${transport})`, async t => {
+        const f = fixture(t, { useBroadcastChannel, initial: false, configured: false, backendValue: true });
+        const first = await f.surface('first');
+        assert.equal(first.puts.length, 1);
+        assert.equal(first.puts[0].migration, true);
+        assert.equal(first.puts[0].url, '/api/theme-packages/webgl?only_if_unconfigured=1');
+
+        // A different tab wins the migration race before our conditional PUT.
+        f.backend.configured = true;
+        f.backend.value = true;
+        first.puts[0].conflict();
+        await settle();
+
+        assert.equal(first.checked(), true, 'remote configuration beats stale local migration');
+        assert.equal(f.storage.get(primaryKey), '1');
+        assert.equal(f.backend.value, true);
     });
 }

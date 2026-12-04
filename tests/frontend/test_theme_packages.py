@@ -486,11 +486,12 @@ def test_liquid_glass_migrates_existing_local_opt_out(page: Page, context: Brows
     with _serve_app(app) as origin:
         try:
             with page.expect_response(
-                lambda response: response.url.endswith('/api/theme-packages/webgl')
+                lambda response: response.url.split('?', 1)[0].endswith('/api/theme-packages/webgl')
                 and response.request.method == 'PUT',
             ) as saved:
                 page.goto(origin + "/settings/theme-packages")
             assert saved.value.status == 204
+            assert 'only_if_unconfigured=1' in saved.value.url
             expect(page.locator("#theme-liquid-glass")).not_to_be_checked()
             assert page.request.get(origin + "/api/theme-packages/webgl").json() == {
                 "webgl_enabled": False, "webgl_configured": True,

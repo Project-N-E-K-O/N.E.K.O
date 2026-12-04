@@ -405,7 +405,7 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     expect(Math.abs(last[0] - 400)).toBeLessThan(2);
     expect(Math.abs(last[1] - 300)).toBeLessThan(2);
     // gap decay ratio ≈ exp(-13*dt) for steady 60fps frames (dt=16.67ms → 0.805)
-    const gaps = pts.slice(2).map(p => 400 - p[0]).filter(g => g > 0.01);
+    const gaps = pts.slice(2).map(p => Math.abs(400 - p[0])).filter(g => g > 0.01);
     for (let i = 1; i < gaps.length; i++) {
       const ratio = gaps[i] / gaps[i - 1];
       expect(ratio).toBeGreaterThan(0.75);
@@ -446,17 +446,50 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     expect(pointer[1]).toBeCloseTo(375 + (562.5 - 375) * lerp, 10);
   });
 
-  it('suspends a zero-sized stage and resumes when layout returns', () => {
+  it('repaints scene artwork when DPR changes while rounded dimensions stay fixed', () => {
+    const h = createHarness();
+    vi.stubGlobal('devicePixelRatio', 1.25);
+    mockRect(h.stage, 0, 0, 8, 8);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const setScene = vi.spyOn(renderer, 'setScene');
+    renderer.startGPU();
+    expect(h.canvas.width).toBe(10);
+    expect(h.canvas.height).toBe(10);
+    expect(setScene).toHaveBeenCalledTimes(1);
+    expect(setScene).toHaveBeenLastCalledWith('aurora');
+    const textureAllocations = h.mock.textureAllocations.length;
+
+    vi.stubGlobal('devicePixelRatio', 1.3);
+    window.dispatchEvent(new Event('resize'));
+
+    expect(renderer.dpr).toBe(1.3);
+    expect(h.canvas.width).toBe(10);
+    expect(h.canvas.height).toBe(10);
+    expect(setScene).toHaveBeenCalledTimes(2);
+    expect(setScene).toHaveBeenLastCalledWith('aurora');
+    expect(h.mock.textureAllocations).toHaveLength(textureAllocations);
+  });
+
+  it('requires an active GPU lease before ResizeObserver resumes a zero-sized stage', () => {
+    const h = createHarness({ loseContextExtension: false });
     let resizeObserver!: ResizeObserverCallback;
+    let intersectionObserver!: IntersectionObserverCallback;
     vi.stubGlobal('ResizeObserver', class {
       constructor(callback: ResizeObserverCallback) { resizeObserver = callback; }
       observe() {}
       unobserve() {}
       disconnect() {}
     });
-    const h = createHarness({ loseContextExtension: false });
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) { intersectionObserver = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    });
     mockRect(h.stage, 0, 0, 0, 0);
     const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    const resume = vi.spyOn(renderer, 'resumeGPU');
     renderer.startGPU();
     expect(renderer.suspended).toBe(true);
     expect(h.canvas.hidden).toBe(true);
@@ -465,6 +498,15 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
 
     mockRect(h.stage, 0, 0, 800, 600);
     resizeObserver([], {} as ResizeObserver);
+    expect(resume).not.toHaveBeenCalled();
+    expect(renderer.suspended).toBe(true);
+    expect(h.canvas.hidden).toBe(true);
+
+    intersectionObserver(
+      [{ isIntersecting: true }] as unknown as IntersectionObserverEntry[],
+      {} as IntersectionObserver,
+    );
+    expect(resume).toHaveBeenCalledTimes(1);
     expect(renderer.suspended).toBe(false);
     expect(h.canvas.hidden).toBe(false);
     expect(h.stage.classList.contains('neko-lg-fallback')).toBe(false);
@@ -614,22 +656,33 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     renderer.destroy();
   });
 
-  it('scroll (capture) invalidates geometry; pointermove does not force a geometry re-read', () => {
+  it('scroll wakes an idle scene and re-reads geometry; pointermove only repaints', () => {
     const h = createHarness();
     glassChild(h.stage);
     const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
+    renderer.setScene('theme');
     h.driver.steps(12); // drain the initial window
+    expect(h.driver.pending).toBe(0);
+    const readGeometry = vi.spyOn(
+      renderer as unknown as { readGeometry(forceFull?: boolean): void },
+      'readGeometry',
+    );
     const scroller = document.createElement('div');
     h.stage.append(scroller);
     scroller.dispatchEvent(new Event('scroll')); // non-bubbling; must be caught via capture
     expect(renderer.rectDirty).toBe(true);
     expect(h.driver.pending).toBe(1);
-    h.driver.steps(12);
+    expect(readGeometry).not.toHaveBeenCalled();
+    h.driver.steps(1);
+    expect(readGeometry).toHaveBeenCalledTimes(1);
     expect(renderer.rectDirty).toBe(false);
+    expect(h.driver.pending).toBe(0);
     h.stage.dispatchEvent(pointerEvent('pointermove', 300, 300) as Event);
     expect(renderer.rectDirty).toBe(false); // invalidate(220, false) — no geometry rescan flag
     expect(h.driver.pending).toBe(1);
+    h.driver.steps(1);
+    expect(readGeometry).toHaveBeenCalledTimes(1);
     renderer.destroy();
   });
 
@@ -903,7 +956,7 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
     renderer.destroy();
   });
 
-  it('a freshly appended bubble gets one perimeter pulse (uFlow + halo), then goes quiet', async () => {
+  it('a freshly appended message-bubble pulses while a plain glass control stays quiet', async () => {
     const h = createHarness();
     const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
     renderer.startGPU();
@@ -911,6 +964,10 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
     h.driver.steps(12);
     expect(h.driver.pending).toBe(0);
 
+    const control = document.createElement('div');
+    control.dataset.glass = 'free';
+    h.stage.append(control);
+    mockRect(control, 40, 200, 120, 70);
     const bubble = document.createElement('div');
     bubble.className = 'message-bubble';
     bubble.dataset.glass = 'free';
@@ -923,9 +980,15 @@ describe('semantic glass: streaming fills, completion flash, fresh-bubble pulse'
     expect(kinds.length).toBeGreaterThan(0);
     expect(kinds.every(a => a[0] === 0)).toBe(true);
     const flows = series(h, 'lens', 'uFlow').map(a => a[0]);
-    expect(Math.max(...flows)).toBeGreaterThan(0.3); // the sweep
+    const controlFlows = flows.filter((_, index) => index % 2 === 0);
+    const bubbleFlows = flows.filter((_, index) => index % 2 === 1);
+    expect(controlFlows.every(value => value === -1)).toBe(true);
+    expect(Math.max(...bubbleFlows)).toBeGreaterThan(0.3); // the sweep
     const halos = series(h, 'lens', 'uOptic').map(a => a[2]);
-    expect(Math.max(...halos)).toBeGreaterThan(0.15); // emission halo rides the rim
+    const controlHalos = halos.filter((_, index) => index % 2 === 0);
+    const bubbleHalos = halos.filter((_, index) => index % 2 === 1);
+    expect(controlHalos.every(value => value === 0)).toBe(true);
+    expect(Math.max(...bubbleHalos)).toBeGreaterThan(0.15); // emission halo rides the rim
 
     h.driver.steps(80); // pulse (700ms) ages out
     const after = series(h, 'lens', 'uFlow').map(a => a[0]);

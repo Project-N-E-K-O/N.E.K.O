@@ -3,8 +3,10 @@ import io
 import json
 import stat
 import struct
+import threading
 import zipfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import FastAPI, Request
@@ -482,6 +484,37 @@ def test_webgl_preference_defaults_to_on_and_persists_across_store_instances(tmp
     assert store.webgl_configured() is False
 
 
+def test_webgl_migration_is_conditional_but_normal_writes_stay_unconditional(tmp_path):
+    store = ThemePackageStore(tmp_path)
+    store.migrate_webgl_enabled(False)
+    assert store.webgl_enabled() is False
+    assert store.webgl_configured() is True
+    with pytest.raises(ThemePackageError, match="changed"):
+        store.migrate_webgl_enabled(True)
+    assert store.webgl_enabled() is False
+    store.set_webgl_enabled(True)
+    assert store.webgl_enabled() is True
+
+
+def test_concurrent_webgl_migrations_have_one_winner(tmp_path):
+    store = ThemePackageStore(tmp_path)
+    start = threading.Barrier(2)
+
+    def migrate(enabled):
+        start.wait(timeout=5)
+        try:
+            store.migrate_webgl_enabled(enabled)
+            return True
+        except ThemePackageError as exc:
+            assert str(exc) == "changed"
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(migrate, [False, True]))
+    assert sorted(results) == [False, True]
+    assert store.webgl_configured() is True
+
+
 def test_webgl_api_is_local_strict_and_independent_of_theme_selection(tmp_path, monkeypatch):
     monkeypatch.setattr(theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path))
     app = FastAPI()
@@ -503,6 +536,43 @@ def test_webgl_api_is_local_strict_and_independent_of_theme_selection(tmp_path, 
         assert client.get(base + "/webgl").json() == {"webgl_enabled": True, "webgl_configured": True}
     with TestClient(app, client=("203.0.113.10", 12345)) as remote:
         assert remote.get(base + "/webgl").status_code == 404
+
+
+def test_webgl_migration_conflict_returns_409_and_json_cannot_bypass_normal_put(tmp_path, monkeypatch):
+    monkeypatch.setattr(theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path))
+    app = FastAPI()
+    app.include_router(theme_packages_router.router)
+    base = "/api/theme-packages"
+    headers = {
+        "Origin": "http://127.0.0.1:48911",
+        "Sec-Fetch-Site": "same-origin",
+        "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+    }
+    with TestClient(app, base_url="http://127.0.0.1:48911", client=("127.0.0.1", 12345)) as client:
+        migrated = client.put(
+            base + "/webgl?only_if_unconfigured=1",
+            json={"webgl_enabled": False}, headers=headers,
+        )
+        assert migrated.status_code == 204
+        conflict = client.put(
+            base + "/webgl?only_if_unconfigured=1",
+            json={"webgl_enabled": True}, headers=headers,
+        )
+        assert conflict.status_code == 409
+        assert conflict.json() == {"error": "changed"}
+        assert client.get(base + "/webgl").json() == {
+            "webgl_enabled": False, "webgl_configured": True,
+        }
+        # The conditional switch is a route parameter, not a public JSON field:
+        # an ordinary settings PUT must still replace an existing choice.
+        normal = client.put(
+            base + "/webgl",
+            json={"webgl_enabled": True, "only_if_unconfigured": True}, headers=headers,
+        )
+        assert normal.status_code == 204
+        assert client.get(base + "/webgl").json() == {
+            "webgl_enabled": True, "webgl_configured": True,
+        }
 
 
 @pytest.mark.asyncio

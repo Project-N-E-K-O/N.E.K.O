@@ -157,14 +157,16 @@
                         if (error?.message === 'stale') continue;
                         const isCurrent = write === liquidGlassWrite
                             && liquidGlassOperation?.operationId === operationId;
-                        let rollback = remoteLiquidGlassPreference;
-                        if (isCurrent) {
+                        // The cached value can predate another partition's
+                        // write. Re-read the backend before deciding what the
+                        // failed optimistic selection should roll back to.
+                        let rollback = await reconcileRemote();
+                        if (rollback === null) rollback = remoteLiquidGlassPreference;
+                        if (isCurrent && write === liquidGlassWrite
+                            && liquidGlassOperation?.operationId === operationId) {
                             liquidGlassOverride = null;
                             liquidGlassOperation = null;
-                            if (rollback === null) {
-                                await refreshLiquidGlass({ persist: false });
-                                rollback = remoteLiquidGlassPreference;
-                            } else {
+                            if (typeof rollback === 'boolean') {
                                 applyLiquidGlassRemote(rollback, { persist: false });
                             }
                             updateStatus(status, 'failed');
@@ -183,6 +185,19 @@
             }
         }
 
+        async function reconcileRemote() {
+            const write = liquidGlassWrite;
+            try {
+                const state = await request('/webgl');
+                if (write !== liquidGlassWrite || remoteWebglSeen
+                    || typeof state?.webgl_enabled !== 'boolean') return null;
+                remoteLiquidGlassPreference = state.webgl_enabled;
+                return state.webgl_enabled;
+            } catch {
+                return null;
+            }
+        }
+
         async function refreshLiquidGlass({ persist = true } = {}) {
             const write = liquidGlassWrite;
             try {
@@ -193,11 +208,23 @@
                     if (state.webgl_configured === false && storedLiquidGlassPreference !== null
                         && liquidGlassOverride === null) {
                         // Migrate the previous release's per-partition switch.
-                        await request('/webgl', {
-                            method: 'PUT', type: 'application/json', keepalive: true,
-                            body: JSON.stringify({ webgl_enabled: storedLiquidGlassPreference }),
-                            isCurrent: () => write === liquidGlassWrite,
-                        });
+                        try {
+                            await request('/webgl?only_if_unconfigured=1', {
+                                method: 'PUT', type: 'application/json', keepalive: true,
+                                body: JSON.stringify({ webgl_enabled: storedLiquidGlassPreference }),
+                                isCurrent: () => write === liquidGlassWrite,
+                            });
+                        } catch (error) {
+                            if (error?.message !== 'changed') throw error;
+                            // Another tab configured the backend after our GET.
+                            // Its value wins; never overwrite it with the stale
+                            // per-partition migration preference.
+                            const remote = await reconcileRemote();
+                            if (write === liquidGlassWrite && !remoteWebglSeen && remote !== null) {
+                                applyLiquidGlassRemote(remote, { persist });
+                            }
+                            return;
+                        }
                         if (write === liquidGlassWrite && !remoteWebglSeen) {
                             applyLiquidGlassRemote(storedLiquidGlassPreference, { persist });
                         }

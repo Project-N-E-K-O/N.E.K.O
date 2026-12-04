@@ -627,6 +627,96 @@ describe('useLiquidGlass mount gating', () => {
     unmount();
   });
 
+  it('lets a configured initial SSE snapshot replace a pending migration fallback', async () => {
+    setGlassTheme(true);
+    window.localStorage.setItem(LIQUID_GLASS_STORAGE_KEY, '0');
+    let resolveConfig!: (value: unknown) => void;
+    const puts: unknown[] = [];
+    fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/api/config/page_config') {
+        return new Promise(resolve => { resolveConfig = resolve; });
+      }
+      if (options?.method === 'PUT') {
+        puts.push(JSON.parse(String(options.body)));
+        return { ok: true };
+      }
+      return {
+        ok: true,
+        json: async () => ({ webgl_enabled: true, webgl_configured: false }),
+      };
+    });
+    const { stage } = setup();
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+
+    // This is the stream's first snapshot, but it is configured and therefore
+    // authoritative over the old localStorage value being migrated.
+    act(() => sources[0].emit('webgl', JSON.stringify({
+      webgl_enabled: true, webgl_configured: true,
+    })));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    await act(async () => {
+      resolveConfig({ ok: true, json: async () => ({ autostart_csrf_token: 'csrf' }) });
+    });
+    expect(puts).toEqual([]);
+    unmount();
+  });
+
+  it('lets a configured confirmation GET replace a pending migration fallback', async () => {
+    setGlassTheme(true);
+    window.localStorage.setItem(LIQUID_GLASS_STORAGE_KEY, '0');
+    let resolveConfig!: (value: unknown) => void;
+    let gets = 0;
+    const puts: unknown[] = [];
+    fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/api/config/page_config') {
+        return new Promise(resolve => { resolveConfig = resolve; });
+      }
+      if (options?.method === 'PUT') {
+        puts.push(JSON.parse(String(options.body)));
+        return { ok: true };
+      }
+      gets += 1;
+      if (gets === 1) throw Error('offline');
+      return {
+        ok: true,
+        json: async () => gets <= 3
+          ? { webgl_enabled: true, webgl_configured: false }
+          : { webgl_enabled: true, webgl_configured: true },
+      };
+    });
+    const { stage } = setup();
+    const stageRef = { current: stage };
+    const { rerender, unmount } = renderHook(
+      ({ enabled }) => useLiquidGlass(stageRef, enabled),
+      { initialProps: { enabled: true } },
+    );
+    await act(async () => {});
+
+    // The offline fallback seeded remote state. The remount's unconfigured GET
+    // then starts a migration, which arms the five-second confirmation read.
+    vi.useFakeTimers();
+    try {
+      rerender({ enabled: false });
+      rerender({ enabled: true });
+      await act(async () => {});
+      expect(gets).toBe(3); // startup read plus both sides of the surface remount
+      expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+      expect(gets).toBe(4);
+      expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+      await act(async () => {
+        resolveConfig({ ok: true, json: async () => ({ autostart_csrf_token: 'csrf' }) });
+      });
+      expect(puts).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    unmount();
+  });
+
   it('does not send the migration PUT after a newer local selection arrives', async () => {
     setGlassTheme(true);
     window.localStorage.setItem(LIQUID_GLASS_STORAGE_KEY, '0');
@@ -676,6 +766,20 @@ describe('useLiquidGlass mount gating', () => {
     document.documentElement.setAttribute('data-theme', 'light');
     await tick();
     expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull(); // torn down again
+    unmount();
+  });
+
+  it('refreshes artwork once when data-theme changes', async () => {
+    setGlassTheme(true);
+    const { stage } = setup();
+    const setScene = vi.spyOn(GlassRenderer.prototype, 'setScene');
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    setScene.mockClear();
+
+    document.documentElement.setAttribute('data-theme', 'dark');
+    await tick();
+    expect(setScene).toHaveBeenCalledTimes(1);
     unmount();
   });
 

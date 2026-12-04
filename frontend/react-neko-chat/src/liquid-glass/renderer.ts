@@ -593,7 +593,9 @@ export class GlassRenderer {
     stage.classList.add('neko-lg-fallback');
     this.resizeObserver = new ResizeObserver(() => {
       const rect = stage.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0 && this.suspended) this.resumeGPU();
+      // A nonzero layout is not enough to reacquire the GPU: an offscreen
+      // stage must wait for its IntersectionObserver lease to become active.
+      if (rect.width > 0 && rect.height > 0 && this.suspended && this.gpuLease?.active) this.resumeGPU();
       this.resize();
       this.invalidate(150);
     });
@@ -960,27 +962,30 @@ export class GlassRenderer {
     }
     const width = Math.max(1, Math.round(rect.width * this.dpr));
     const height = Math.max(1, Math.round(rect.height * this.dpr));
-    if (width === this.width && height === this.height) {
-      if (dprChanged) this.rectDirty = true;
-      return;
-    }
-    this.width = width;
-    this.height = height;
-    this.canvas.width = width;
-    this.canvas.height = height;
-    for (const target of this.targets) {
-      gl.bindTexture(gl.TEXTURE_2D, target.texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-        // ResizeObserver callbacks must never throw (global error);
-        // degrade to the CSS glass instead.
-        console.warn('Liquid glass framebuffer incomplete; falling back to CSS glass.');
-        this.suspendGPU();
-        return;
+    const sizeChanged = width !== this.width || height !== this.height;
+    if (!sizeChanged && !dprChanged) return;
+    if (sizeChanged) {
+      this.width = width;
+      this.height = height;
+      this.canvas.width = width;
+      this.canvas.height = height;
+      for (const target of this.targets) {
+        gl.bindTexture(gl.TEXTURE_2D, target.texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          // ResizeObserver callbacks must never throw (global error);
+          // degrade to the CSS glass instead.
+          console.warn('Liquid glass framebuffer incomplete; falling back to CSS glass.');
+          this.suspendGPU();
+          return;
+        }
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // DPR can change while rounded dimensions stay fixed (for example a
+    // quality-cap transition on a small stage). Repaint the baked scene so
+    // its device-pixel details match the new scale even without an FBO resize.
     this.setScene(this.settings.scene);
     this.rectDirty = true;
   }
@@ -1461,6 +1466,9 @@ export function paintPaletteScene(ctx: CanvasRenderingContext2D, { width: w, hei
     g.addColorStop(0.48, color2);
     g.addColorStop(1, p[5]);
     ctx.save();
+    // Scene-level softness is baked decoration, not the per-frame lens blur.
+    // The artwork canvas is already in device pixels, so both radii scale
+    // with DPR to keep the fallback scene visually stable across quality tiers.
     ctx.shadowColor = name === 'ocean' ? '#0b23484a' : '#38486830';
     ctx.shadowBlur = 27 * dpr;
     ctx.shadowOffsetY = -7 * dpr;

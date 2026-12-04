@@ -534,6 +534,9 @@ jobs:
         working-directory: frontend/react-neko-chat
         run: npm test
 
+      - name: Run Liquid Glass settings sync regression suite
+        run: node --test tests/frontend/theme_packages_liquid_glass_sync.test.cjs
+
       - name: Run click-guide and seven-day tutorial regression suites
         run: node --test --test-force-exit tests/frontend/click-guide.test.cjs tests/frontend/tutorial-seven-day-state.test.cjs
 

@@ -906,6 +906,17 @@ class ThemePackageStore:
         with _store_lock:
             atomic_write_text(self.root / "webgl", "1" if enabled else "0")
 
+    def migrate_webgl_enabled(self, enabled: bool) -> None:
+        """Persist a legacy partition preference only while still unconfigured.
+
+        The check and write share the normal settings lock so two tabs racing
+        to migrate cannot overwrite a choice that won between their GET/PUT.
+        """
+        with _store_lock:
+            if self.webgl_configured():
+                raise ThemePackageError("changed")
+            atomic_write_text(self.root / "webgl", "1" if enabled else "0")
+
     def set_active_package(self, digest: str | None, effects_enabled: bool = False) -> None:
         with _store_lock:
             if digest is not None:

@@ -153,8 +153,18 @@ def get_webgl_enabled():
 
 
 @router.put(f"{_API}/webgl", dependencies=[Depends(_require_settings_request)])
-async def set_webgl_enabled(selection: WebGLSelection, request: Request):
-    await run_in_threadpool(_store().set_webgl_enabled, selection.webgl_enabled)
+async def set_webgl_enabled(
+    selection: WebGLSelection,
+    request: Request,
+    only_if_unconfigured: Annotated[bool, Query()] = False,
+):
+    try:
+        if only_if_unconfigured:
+            await run_in_threadpool(_store().migrate_webgl_enabled, selection.webgl_enabled)
+        else:
+            await run_in_threadpool(_store().set_webgl_enabled, selection.webgl_enabled)
+    except ThemePackageError as exc:
+        return _error(exc)
     _notify_changed(request)
     return Response(status_code=204, headers=_NO_STORE)
 

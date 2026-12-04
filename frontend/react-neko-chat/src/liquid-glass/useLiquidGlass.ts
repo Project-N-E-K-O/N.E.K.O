@@ -157,7 +157,6 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
   const jelly = new JellyPressController(renderer, { intensity: 0.7 });
   const abort = new AbortController();
   let tagObserver: MutationObserver | null = null;
-  let themeObserver: MutationObserver | null = null;
   try {
     let nextTheme = theme;
     const applyTheme = () => renderer?.set({
@@ -194,10 +193,8 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
       }
     });
     tagObserver.observe(stage, { subtree: true, childList: true });
-    // Re-read the theme package variables whenever the active stylesheet or
-    // dark mode changes (theme-packages.js reloads the <link> on selection).
-    themeObserver = new MutationObserver(refreshTheme);
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    // The effect owns the stylesheet/data-theme observers so it can re-check
+    // mount gating before asking a surviving handle to refresh its artwork.
     function refreshTheme() {
       nextTheme = readGlassSceneTheme(document);
       applyTheme();
@@ -220,7 +217,6 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
       destroy() {
         abort.abort();
         tagObserver?.disconnect();
-        themeObserver?.disconnect();
         for (const element of jellyElements(stage)) jelly.unregister(element);
         jelly.destroy();
         untagGlassSurfaces(stage);
@@ -235,7 +231,6 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
     // not leak GPU state, observers or listeners into the fallback tier.
     abort.abort();
     tagObserver?.disconnect();
-    themeObserver?.disconnect();
     jelly.destroy();
     untagGlassSurfaces(stage);
     renderer?.destroy();
@@ -333,8 +328,11 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
             // confirmation. In particular, do not invalidate the CSRF/PUT
             // migration that is still carrying the old localStorage choice.
             if (state.webgl_configured === false && optimisticSource.current === 'migration') return;
-            if (state.webgl_enabled === requested) {
-              applyRemote(requested, true, false);
+            if (state.webgl_enabled === requested || optimisticSource.current === 'migration') {
+              // A configured backend supersedes a pending migration. Apply its
+              // value authoritatively even when it differs from the old local
+              // choice, and retire the migration's optimistic override.
+              applyRemote(state.webgl_enabled, true, false);
             } else {
               // The settings write may have failed while the backend still
               // reports the old value. Keep the user's explicit same-partition
@@ -358,7 +356,10 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
       if (disposed) return;
       remotePreference.current = value;
       remoteRevision.current += 1;
-      if (optimisticPreference.current === value || (authoritative && !initial)) {
+      if (optimisticPreference.current === value
+          || (authoritative && (!initial || optimisticSource.current === 'migration'))) {
+        // A configured initial SSE snapshot is authoritative over a migration
+        // fallback, but must not erase a newer same-partition local choice.
         clearOptimistic();
         lastKnownLiquidGlassPreference = value;
       } else if (optimisticPreference.current === null) {
