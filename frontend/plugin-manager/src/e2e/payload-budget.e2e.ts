@@ -62,6 +62,10 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // 905_000 (~891.9 KB measured, +1.5%): the zh-CN fallback and active en-US
   // packs each grew ~7 KB with the self-settings copy (#4391) plus ~3 KB of
   // ask metadata helpers, while SettingChangesTab and AskBox stay lazy-loaded.
-  expect(scriptBytes).toBeLessThan(905_000)
+  // Raised to 930_000 (~916.5 KB measured, +1.5%; main measured ~904.9 KB):
+  // the zh-CN fallback and active en-US packs each grew ~5.5 KB with the
+  // project dependency (Python package) words, while the dependency page and
+  // its components stay in the lazy authoring route.
+  expect(scriptBytes).toBeLessThan(930_000)
   expect(stylesheetBytes).toBeLessThan(120_000)
 })

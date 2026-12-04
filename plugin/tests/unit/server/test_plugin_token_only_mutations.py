@@ -1,5 +1,5 @@
-"""Plugin reloads, permission / consent decisions and the plugin project
-development state require ``X-CSRF-Token``.
+"""Plugin reloads, permission / consent decisions, the plugin project
+development state and project Python package writes require ``X-CSRF-Token``.
 
 Every caller must send the instance token, including an originless local
 one; a trusted page origin alone is not enough.
@@ -43,11 +43,23 @@ TOKEN_ONLY_ROUTES = [
     ("post", "/plugin-projects/register",
      {"source_dir": "/nonexistent", "in_development": True}, "register_project"),
     ("put", "/plugin-projects/demo-project/in-development", {"in_development": True}, "set_development"),
+    ("put", "/plugin-projects/demo-project/python-packages/requirements",
+     {"requirements": ["requests"], "revision": "r1"}, "save_requirements"),
+    ("post", "/plugin-projects/demo-project/python-packages/tasks",
+     {"operation": "sync", "revision": "r1"}, "start_package_task"),
+    ("post", "/plugin-projects/demo-project/python-packages/tasks/t1/cancel", {}, "cancel_package_task"),
 ]
 # The project services answer with a domain error, so an accepted request
 # reaches them without needing a real project on disk.
 _PROJECT_STOP = ServerDomainError(code="TEST_REACHED", message="reached", status_code=409)
-ACCEPTED_STATUS = {"create_project": 409, "register_project": 409, "set_development": 409}
+ACCEPTED_STATUS = {
+    "create_project": 409,
+    "register_project": 409,
+    "set_development": 409,
+    "save_requirements": 409,
+    "start_package_task": 409,
+    "cancel_package_task": 409,
+}
 ROUTE_IDS = [f"{method}-{path}" for method, path, _, _ in TOKEN_ONLY_ROUTES]
 
 
@@ -64,6 +76,9 @@ def effects(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "create_project": AsyncMock(side_effect=_PROJECT_STOP),
         "register_project": AsyncMock(side_effect=_PROJECT_STOP),
         "set_development": AsyncMock(side_effect=_PROJECT_STOP),
+        "save_requirements": AsyncMock(side_effect=_PROJECT_STOP),
+        "start_package_task": AsyncMock(side_effect=_PROJECT_STOP),
+        "cancel_package_task": AsyncMock(side_effect=_PROJECT_STOP),
     }
     monkeypatch.setattr(plugin_routes.lifecycle_service, "reload_plugin", mocks["reload_plugin"])
     monkeypatch.setattr(plugin_routes.lifecycle_service, "reload_all_plugins", mocks["reload_all_plugins"])
@@ -76,6 +91,9 @@ def effects(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     monkeypatch.setattr(project_routes.service, "create_and_register_project", mocks["create_project"])
     monkeypatch.setattr(project_routes.service, "register_project", mocks["register_project"])
     monkeypatch.setattr(project_routes.service, "set_project_development", mocks["set_development"])
+    monkeypatch.setattr(project_routes.python_packages, "save_project_requirements", mocks["save_requirements"])
+    monkeypatch.setattr(project_routes.python_packages, "start_task", mocks["start_package_task"])
+    monkeypatch.setattr(project_routes.python_packages, "cancel_task", mocks["cancel_package_task"])
     return mocks
 
 
