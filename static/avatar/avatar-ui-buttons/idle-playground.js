@@ -2820,7 +2820,7 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         ? event.timeStamp
         : sweepNow;
     const dragElapsedMs = Number.isFinite(state.dragSpeedSampledAt) && dragSampleAt > state.dragSpeedSampledAt
-        ? Math.min(100, Math.max(8, dragSampleAt - state.dragSpeedSampledAt))
+        ? Math.min(100, Math.max(4, dragSampleAt - state.dragSpeedSampledAt))
         : 1000 / 60;
     const dragStepDistance = Math.hypot(clampedX - body.x, clampedY - body.y);
     state.dragSpeedPxPerSec = Number.isFinite(dragStepDistance)
