@@ -1003,6 +1003,7 @@ class ChannelService:
             usage_sink["session_id"] = session.id
             usage_sink["tokens_used"] = 0
             usage_sink["duration_seconds"] = 0.0
+            usage_sink["started"] = False
         quota_exhausted = False
         ended_reason = ""
         error_reason = ""
@@ -1252,6 +1253,8 @@ class ChannelService:
                 nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used
                 nonlocal quota_exhausted, ended_reason, error_reason, first_counted_usage_seen
                 start_requested = True
+                if usage_sink is not None:
+                    usage_sink["started"] = True
                 await runtime.start(spec)
                 while True:
                     ev = await event_queue.get()
@@ -1390,81 +1393,83 @@ class ChannelService:
             except Exception:  # noqa: BLE001 - best-effort runtime session cleanup
                 pass
             finally:
-                # Fold and persist any final usage/model_capability events emitted during runtime.close()
-                # before detaching the listener so DialogueTurnResult, usage_sink, TokenTracker, and
-                # capability caches all see every event exactly once.
-                _close_usages, _close_caps = _drain_queued_usage_sync()
-                if _close_usages or _close_caps:
-                    try:
-                        await asyncio.wait_for(
-                            _flush_drained_events(_close_usages, _close_caps),
-                            timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                try:
+                    # Fold and persist any final usage/model_capability events emitted during runtime.close()
+                    # before detaching the listener so DialogueTurnResult, usage_sink, TokenTracker, and
+                    # capability caches all see every event exactly once.
+                    _close_usages, _close_caps = _drain_queued_usage_sync()
+                    if _close_usages or _close_caps:
+                        try:
+                            await asyncio.wait_for(
+                                _flush_drained_events(_close_usages, _close_caps),
+                                timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                            )
+                        except Exception:  # noqa: BLE001 - best-effort bounded flush on close
+                            pass
+                finally:
+                    if listener_registered:
+                        self._task_agents.unregister_dialogue_listener(session.id)
+                    if token_issued:
+                        self._gateway.revoke(turn_id)
+                    if ledger_marked_running and self._session_turn_gen.get(session.id) == turn_gen:
+                        close_write = asyncio.ensure_future(
+                            self._ledger.update_session(session.id, status="closed", last_active_at=time.time())
                         )
-                    except Exception:  # noqa: BLE001 - best-effort bounded flush on close
-                        pass
-                if listener_registered:
-                    self._task_agents.unregister_dialogue_listener(session.id)
-                if token_issued:
-                    self._gateway.revoke(turn_id)
-                if ledger_marked_running and self._session_turn_gen.get(session.id) == turn_gen:
-                    close_write = asyncio.ensure_future(
-                        self._ledger.update_session(session.id, status="closed", last_active_at=time.time())
-                    )
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.shield(close_write), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS
-                        )
-                    except asyncio.TimeoutError:
-                        self._track_cleanup_task(close_write)
-                    except asyncio.CancelledError:
-                        self._track_cleanup_task(close_write)
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.shield(close_write), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS
+                            )
+                        except asyncio.TimeoutError:
+                            self._track_cleanup_task(close_write)
+                        except asyncio.CancelledError:
+                            self._track_cleanup_task(close_write)
+                            if turn_claimed:
+                                release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
+                                if callable(release_turn):
+                                    release_turn(session.id)
+                            self._schedule_idle_after_close_write(
+                                session.id, turn_gen, close_write, turn_idle_stops
+                            )
+                            raise
+                        except Exception:  # noqa: BLE001 - best-effort status settle
+                            pass
                         if turn_claimed:
                             release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                             if callable(release_turn):
                                 release_turn(session.id)
-                        self._schedule_idle_after_close_write(
-                            session.id, turn_gen, close_write, turn_idle_stops
-                        )
-                        raise
-                    except Exception:  # noqa: BLE001 - best-effort status settle
-                        pass
-                    if turn_claimed:
+                        schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+                        if callable(schedule_idle) and not self._closing and not self._closed:
+                            try:
+                                if turn_idle_stops is not None:
+                                    try:
+                                        await schedule_idle(session.id, stops=turn_idle_stops)
+                                    except TypeError:
+                                        await schedule_idle(session.id)
+                                else:
+                                    await schedule_idle(session.id)
+                            except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
+                                pass
+                    elif turn_claimed:
                         release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                         if callable(release_turn):
                             release_turn(session.id)
-                    schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
-                    if callable(schedule_idle) and not self._closing and not self._closed:
-                        try:
-                            if turn_idle_stops is not None:
-                                try:
-                                    await schedule_idle(session.id, stops=turn_idle_stops)
-                                except TypeError:
+                        schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+                        if (
+                            callable(schedule_idle)
+                            and not compaction_still_running
+                            and not self._closing
+                            and not self._closed
+                        ):
+                            try:
+                                if turn_idle_stops is not None:
+                                    try:
+                                        await schedule_idle(session.id, stops=turn_idle_stops)
+                                    except TypeError:
+                                        await schedule_idle(session.id)
+                                else:
                                     await schedule_idle(session.id)
-                            else:
-                                await schedule_idle(session.id)
-                        except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
-                            pass
-                elif turn_claimed:
-                    release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
-                    if callable(release_turn):
-                        release_turn(session.id)
-                    schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
-                    if (
-                        callable(schedule_idle)
-                        and not compaction_still_running
-                        and not self._closing
-                        and not self._closed
-                    ):
-                        try:
-                            if turn_idle_stops is not None:
-                                try:
-                                    await schedule_idle(session.id, stops=turn_idle_stops)
-                                except TypeError:
-                                    await schedule_idle(session.id)
-                            else:
-                                await schedule_idle(session.id)
-                        except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
-                            pass
+                            except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
+                                pass
 
         elapsed_sec = max(0.0, time.monotonic() - turn_started_mono)
         if early_result_reason is not None:

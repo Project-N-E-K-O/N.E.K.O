@@ -3412,4 +3412,122 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     assert "(until UTC midnight)" in row_midnight["question"]["line"]
     assert row_midnight["question"]["detail"]["duration_hours"] is None
 
+    # (k) CodeRabbit PRRT_kwDOPD8VW86_oOUw: Empty event_id must NOT bind to an unrelated recent user turn.
+    conv.note("Xiao8", "user", "just chatting about weather", at=now[0] - 5.0, is_voice=False, event_id="evt-unrelated-chat")
+    empty_ev_res = await host.governance.execute_desktop_governance(
+        lanlan_name="Xiao8",
+        action_kind="policy_upsert",
+        payload={"scope_kind": "channel", "scope_value": grp_slug, "action_pattern": "search_web", "mode": "allow"},
+        event_id="",
+    )
+    assert empty_ev_res["ok"] is False
+    assert empty_ev_res["requires_approval"] is True
+    assert empty_ev_res["reason"] == "missing_desktop_turn_event_id"
+
+    # (l) CodeRabbit PRRT_kwDOPD8VW86_oOUn: Unexecuted session_busy turn charges zero duration budget.
+    await host.ledger.run(
+        lambda conn: conn.execute(
+            "DELETE FROM budget_usage_ledger WHERE scope_key = ? AND dimension = 'duration'", (grp_slug,)
+        )
+    )
+    orig_turn_l = host.channels.run_dialogue_turn
+
+    async def _busy_never_started(**kwargs: Any) -> DialogueTurnResult:
+        return DialogueTurnResult(ok=False, fallback=True, reason="session_busy")
+
+    host.channels.run_dialogue_turn = _busy_never_started  # type: ignore[method-assign]
+    try:
+        m_busy0 = await _seed_channel_message(
+            host, channel_slug=grp_slug, external_chat_id="g1", text="busy zero dur", created_at=now[0]
+        )
+        r_busy0 = await host.channel_adapter.process_batch(
+            [
+                {
+                    "id": m_busy0,
+                    "event_id": "evt_busy_zero_dur",
+                    "plugin_id": "qq-bridge",
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "g1",
+                    "channel_slug": grp_slug,
+                    "channel_kind": "ext_qq_group",
+                    "session_key": "g1",
+                    "lanlan_name": "Xiao8",
+                    "sender_id": "user_busy_zero",
+                    "sender_name": "BusyUser",
+                    "text": "busy zero dur",
+                    "mentioned": True,
+                }
+            ]
+        )
+        assert r_busy0 is not None and r_busy0.reason == "session_busy"
+    finally:
+        host.channels.run_dialogue_turn = orig_turn_l  # type: ignore[method-assign]
+    dur_row = await host.ledger.run(
+        lambda conn: conn.execute(
+            "SELECT COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "
+            "WHERE scope_key = ? AND dimension = 'duration'",
+            (grp_slug,),
+        ).fetchone()
+    )
+    assert float(dur_row["s"]) == 0.0
+
+    # (m) CodeRabbit PRRT_kwDOPD8VW86_oOUu: Cancelling during trailing runtime.close() usage flush
+    # still unregisters the dialogue listener and releases the turn cleanly.
+    flush_entered = asyncio.Event()
+    orig_rec_m = host.task_agents.record_dialogue_usage
+    orig_rt_m = host.task_agents.dialogue_runtime
+    orig_mod_m = host.task_agents.resolve_dialogue_model
+    orig_quo_m = host.task_agents.check_dialogue_quota
+    captured_sid_m: list[str] = []
+
+    async def _blocking_rec_m(*args: Any, **kwargs: Any) -> bool:
+        flush_entered.set()
+        await asyncio.sleep(30.0)
+        return True
+
+    class _CancelOnFlushRuntime:
+        async def start(self, spec: Any) -> None:
+            captured_sid_m.append(spec.session_id)
+            cb = host.task_agents._dialogue_listeners.get(spec.session_id)
+            assert cb is not None
+            cb({"type": "started"})
+
+        async def prompt(self, session_id: str, text: str, **kwargs: Any) -> None:
+            raise RuntimeError("trigger close flush")
+
+        async def abort(self, session_id: str) -> None:
+            pass
+
+        async def close(self, session_id: str) -> None:
+            cb = host.task_agents._dialogue_listeners.get(session_id)
+            if cb is not None:
+                cb({"type": "usage", "input": 10, "output": 20})
+
+    host.task_agents.record_dialogue_usage = _blocking_rec_m  # type: ignore[method-assign]
+    host.task_agents.dialogue_runtime = lambda: _CancelOnFlushRuntime()  # type: ignore[method-assign]
+    host.task_agents.resolve_dialogue_model = _fake_resolve_model  # type: ignore[method-assign]
+    host.task_agents.check_dialogue_quota = _fake_check_quota  # type: ignore[method-assign]
+    try:
+        t_cf = asyncio.create_task(
+            host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                channel_kind="ext_qq_group",
+                session_key="g1",
+                prompt_text="cancel during close flush",
+                timeout_seconds=5.0,
+            )
+        )
+        await asyncio.wait_for(flush_entered.wait(), timeout=5.0)
+        t_cf.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_cf
+        assert captured_sid_m
+        assert captured_sid_m[0] not in host.task_agents._dialogue_listeners
+    finally:
+        host.task_agents.record_dialogue_usage = orig_rec_m  # type: ignore[method-assign]
+        host.task_agents.dialogue_runtime = orig_rt_m  # type: ignore[method-assign]
+        host.task_agents.resolve_dialogue_model = orig_mod_m  # type: ignore[method-assign]
+        host.task_agents.check_dialogue_quota = orig_quo_m  # type: ignore[method-assign]
+
     await host.shutdown()

@@ -606,13 +606,17 @@ class NekoPowerHost:
         self._governance_reap_task: asyncio.Task[None] | None = asyncio.ensure_future(_reap_loop())
 
     async def _stop_governance_reaper(self) -> None:
-        """Stop the periodic governance/shared-artifacts reaper task before closing the ledger."""
+        """Stop the periodic governance/shared-artifacts reaper task with a bounded wait before closing the ledger."""
         task = getattr(self, "_governance_reap_task", None)
         self._governance_reap_task = None
         if task is not None and not task.done():
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+            except Exception:  # noqa: BLE001 - best-effort bounded shutdown stop
+                pass
 
     async def _look_at_trees_left(self) -> None:
         try:

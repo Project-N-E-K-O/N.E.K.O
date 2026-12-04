@@ -827,19 +827,34 @@ class GovernanceEngine:
                 downgrade_to_card=True,
             )
 
+        clean_event_id = str(event_id or "").strip()
+        if not clean_event_id:
+            await self.record_audit(
+                actor_channel_slug="desktop:main",
+                actor_trust_tier="T0",
+                action_kind=action_kind,
+                target_scope=target_scope,
+                evidence_ref="desktop:missing",
+                evidence_excerpt="desktop:missing",
+                decision="downgrade_to_card",
+                ok=False,
+                reason="missing_desktop_turn_event_id",
+            )
+            return EvidenceResult(
+                ok=False,
+                ref="",
+                trust_tier="T0",
+                reason="missing_desktop_turn_event_id",
+                downgrade_to_card=True,
+            )
+
         now = self._clock()
         turns = self._conversation.recent(lanlan_name)
         matched = None
-        if event_id:
-            for turn in reversed(turns):
-                if turn.event_id == event_id:
-                    matched = turn
-                    break
-        else:
-            for turn in reversed(turns):
-                if turn.role == ROLE_USER:
-                    matched = turn
-                    break
+        for turn in reversed(turns):
+            if turn.event_id == clean_event_id:
+                matched = turn
+                break
 
         if matched is None:
             await self.record_audit(

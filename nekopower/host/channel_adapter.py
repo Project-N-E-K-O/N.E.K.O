@@ -300,9 +300,9 @@ _REQUEST_LIMIT_RAISE_TOOL_DEF: dict[str, Any] = {
             "scope_key": {
                 "type": "string",
                 "description": (
-                    "Optional scope of the limit or budget to raise: omit or 'channel' for this channel, "
-                    "'global' for an all-channel rule, or this channel's 'platform:<platform>' / "
-                    "'chat_type:<chat_type>'."
+                    "Optional scope of the limit or budget to raise: for 'dialogue_external_max_requests', "
+                    "omit or 'channel' for this channel or 'global'; for 'channel_daily_*' budget limits, "
+                    "also accepts this channel's 'platform:<platform>' or 'chat_type:<chat_type>'."
                 ),
             },
             "reason": {
@@ -3505,7 +3505,8 @@ class ExternalChannelAdapter:
             if self._governance is not None:
                 cancel_tokens = int(turn_usage.get("tokens_used") or 0)
                 cancel_dur = float(turn_usage.get("duration_seconds") or 0.0)
-                if cancel_dur <= 0.0:
+                turn_started = bool(turn_usage.get("started")) or cancel_tokens > 0 or cancel_dur > 0.0
+                if turn_started and cancel_dur <= 0.0:
                     cancel_dur = max(0.0, time.monotonic() - turn_started_mono)
                 cancel_sid = str(turn_usage.get("session_id") or turn_state.get("session_id") or "dialogue_turn")
                 cancel_eff_id = consumed_effect_row_id
@@ -3550,16 +3551,9 @@ class ExternalChannelAdapter:
             raise
 
         # Record actual turn resource consumption (tokens / duration) into budget_usage_ledger
-        # so non-count budget dimensions accumulate across turns even on partial/failed runs.
+        # so non-count budget dimensions accumulate across turns even on partial/failed runs,
+        # without charging turns that never started (e.g. session_busy pre-checks).
         if self._governance is not None:
-            actual_duration = (
-                float(result.duration_seconds)
-                if getattr(result, "duration_seconds", 0.0) > 0.0
-                else (
-                    float(turn_usage.get("duration_seconds") or 0.0)
-                    or max(0.0, time.monotonic() - turn_started_mono)
-                )
-            )
             raw_tokens = max(
                 int(getattr(result, "tokens_used", 0) or 0),
                 int(turn_usage.get("tokens_used") or 0),
@@ -3568,6 +3562,22 @@ class ExternalChannelAdapter:
                 raw_tokens
                 if raw_tokens > 0
                 else (incoming_tokens + count_tokens(result.text) if result.ok else 0)
+            )
+            reported_dur = (
+                float(result.duration_seconds)
+                if getattr(result, "duration_seconds", 0.0) > 0.0
+                else float(turn_usage.get("duration_seconds") or 0.0)
+            )
+            turn_executed = bool(
+                result.ok
+                or reported_dur > 0.0
+                or actual_tokens > 0
+                or turn_usage.get("started")
+            )
+            actual_duration = (
+                reported_dur
+                if reported_dur > 0.0
+                else (max(0.0, time.monotonic() - turn_started_mono) if turn_executed else 0.0)
             )
             usage_entries: list[tuple[str, float]] = []
             if actual_tokens > 0:
