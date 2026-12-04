@@ -357,13 +357,15 @@ async def test_delete_rollback_at_launch_restores_memory_that_appeared_after_the
         late_file.write_text("written late", encoding="utf-8")
         return records
 
+    # Killed right after the memory is gone, before any later step rewrites the marker.
     with (
         patch.object(crud, "_snapshot_existing_paths", snapshot_then_late_write),
-        _kill_on_save(cm, lambda roster: "Gone" not in roster),
+        patch.object(crud, "_find_card_asset_co_owner_sync", side_effect=_ProcessKilled()),
         pytest.raises(_ProcessKilled),
     ):
         await crud.delete_catgirl("Gone")
     assert not late_file.exists()
+    assert _journal(cm)["step"] == "memory_deleted"
 
     reports = recover_pending_character_operations(cm)
 
