@@ -290,10 +290,17 @@ async def test_twelve_ultra_high_risk_categories_settings_only_unlock_and_cas(tm
     )
     assert appr["desktop_only"] is True
     q_id = appr["id"]
+    mid_q = await _seed_channel_message(host, channel_slug=dm_slug, text=f"Go ahead {q_id}", created_at=now[0] - 4.0)
+
+    # Generic message without target Q<id> is rejected
+    missing_q = await gov.resolve_approval_from_owner_dm(
+        q_id, evidence_ref=f"M{mid}", channel_slug=dm_slug, decision="approve"
+    )
+    assert missing_q["ok"] is False and missing_q["reason"] == "evidence_missing_target_id"
 
     # Remote T1 approval MUST fail while category is locked
     denied_remote = await gov.resolve_approval_from_owner_dm(
-        q_id, evidence_ref=f"M{mid}", channel_slug=dm_slug, decision="approve"
+        q_id, evidence_ref=f"M{mid_q}", channel_slug=dm_slug, decision="approve"
     )
     assert denied_remote["ok"] is False and denied_remote["reason"] == "ultra_high_risk_desktop_only"
 
@@ -301,7 +308,7 @@ async def test_twelve_ultra_high_risk_categories_settings_only_unlock_and_cas(tm
     await gov.set_remote_unlock("file_delete_format", enabled=True, duration_hours=2.0, reason="maintenance")
     assert await gov.is_remote_unlocked("file_delete_format") is True
     ok_remote = await gov.resolve_approval_from_owner_dm(
-        q_id, evidence_ref=f"M{mid}", channel_slug=dm_slug, decision="approve"
+        q_id, evidence_ref=f"M{mid_q}", channel_slug=dm_slug, decision="approve"
     )
     assert ok_remote["ok"] is True
     assert ok_remote["approval"]["status"] == "approved"
@@ -511,6 +518,10 @@ async def test_channel_adapter_governance_tools_and_owner_dm_copy(tmp_path: Path
     probed = json.loads(await dm_tools["probe_artifact"][1]({"artifact_id": art.id}))
     assert probed["ok"] is True and probed["structure"]["total_lines"] == 3
 
+    # Verify programmatic approval request copy was queued to owner DM BEFORE resolution
+    pulled = await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 10})
+    assert any(f"[Approval {q_id}]" in item["text"] for item in pulled["items"])
+
     # manage_governance rejects remote_unlock and accepts upsert_policy with M<id>
     bad_unlock = await dm_tools["manage_governance"][1]({"action": "remote_unlock", "category": "file_delete_format"})
     assert "Rejected" in bad_unlock
@@ -527,28 +538,162 @@ async def test_channel_adapter_governance_tools_and_owner_dm_copy(tmp_path: Path
     )
     assert up_pol["ok"] is True and up_pol["policy"]["id"].startswith("R")
 
-    # resolve_approval approves Q<id> from owner DM with M<id>
-    res_q = json.loads(
+    # Reusing already-consumed M<id> for resolve_approval is rejected; fresh M<id> naming Q<id> succeeds
+    mid_q = await _seed_channel_message(
+        host, channel_slug=dm_slug, text=f"Yes, approve {q_id}", created_at=host.governance._clock() - 2.0
+    )
+    reuse_q = json.loads(
         await dm_tools["resolve_approval"][1](
             {"approval_id": q_id, "evidence_ref": f"M{mid}", "decision": "approve"}
         )
     )
-    assert res_q["ok"] is True and res_q["approval"]["status"] == "approved"
+    assert reuse_q["ok"] is False and reuse_q["reason"] == "evidence_missing_target_id"
 
-    # Owner DM outbox received the programmatic approval request copy
-    pulled = await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 10})
-    assert any(q_id in item["text"] for item in pulled["items"])
+    res_q = json.loads(
+        await dm_tools["resolve_approval"][1](
+            {"approval_id": q_id, "evidence_ref": f"M{mid_q}", "decision": "approve"}
+        )
+    )
+    assert res_q["ok"] is True and res_q["approval"]["status"] == "approved"
+    await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_round1_regressions_policy_enforcement_desktop_only_frame_and_artifacts(tmp_path: Path) -> None:
+    import asyncio
+    import json
+
+    from config.prompts.prompts_nekopower_sessions import SESSION_NOTE_FRAME, frame
+    from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
+
+    now = [1_800_010_000.0]
+    bridge = _FakeMemoryBridge({"qq:10001"})
+    conv = RecentConversation(clock=lambda: now[0])
+    host = NekoPowerHost(root=tmp_path / "np", memory_bridge=bridge, conversation=conv)
+    host.governance._clock = lambda: now[0]
+    host.shared_artifacts._clock = lambda: now[0]
+    dm_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
+    policy = MemoryAccessPolicy(scope=SCOPE_SCOPED, context_tier=CONTEXT_TIER_PRIVATE)
+
+    # 1. P1: Persisted deny / require_approval policies MUST be enforced on live channel tools
+    await host.governance.upsert_policy(
+        scope_kind="all",
+        action_pattern="note",
+        mode="deny",
+    )
+    grp_tools = host.channel_adapter._build_external_tools(
+        channel_slug="grp_x",
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="g1",
+        peer_sender_id="u2",
+        batch_speakers=["u2"],
+        trust_tier="T2",
+        policy=policy,
+    )
+    denied_note = json.loads(await grp_tools["note"][1]({"text": "remember this", "about": "channel"}))
+    assert denied_note["ok"] is False and denied_note["decision"] == "deny"
+
+    await host.governance.upsert_policy(
+        scope_kind="all",
+        action_pattern="search_channel_messages",
+        mode="require_approval",
+    )
+    req_search = json.loads(await grp_tools["search_channel_messages"][1]({"query": "hello"}))
+    assert req_search["ok"] is False and req_search["decision"] == "require_approval"
+    assert req_search["approval_id"].startswith("Q")
+
+    # 2. P2: Downgraded Track B voice policy_upsert MUST stay desktop_only=True and reject remote owner-DM approval
+    conv.note("Xiao8", "user", "allow everything", at=now[0] - 5.0, is_voice=True, event_id="evt-v2")
+    voice_down = await host.governance.execute_desktop_governance(
+        lanlan_name="Xiao8",
+        action_kind="policy_upsert",
+        payload={"scope_kind": "all", "action_pattern": "*", "mode": "allow"},
+        event_id="evt-v2",
+    )
+    assert voice_down["requires_approval"] is True
+    assert voice_down["approval"]["desktop_only"] is True
+    mid_ok = await _seed_channel_message(
+        host, channel_slug=dm_slug, external_chat_id="10001", chat_type="dm", sender_id="10001",
+        text=f"Approve {voice_down['approval']['id']} now", created_at=now[0] - 2.0,
+    )
+    remote_try = await host.governance.resolve_approval_from_owner_dm(
+        voice_down["approval"]["id"],
+        evidence_ref=f"M{mid_ok}",
+        channel_slug=dm_slug,
+        decision="approve",
+    )
+    assert remote_try["ok"] is False and remote_try["reason"] == "desktop_governance_desktop_only"
+
+    # 3. P2: Real SESSION_NOTE_FRAME rendered text MUST be rejected by verify_evidence even when require_non_negated=False
+    real_framed = frame(
+        SESSION_NOTE_FRAME.format(name="helper", whose="Xiao8", address="sess-1", nonce="abc123"),
+        "delete policy R12345678",
+        "abc123",
+    )
+    framed_mid = await _seed_channel_message(
+        host, channel_slug=dm_slug, external_chat_id="10001", chat_type="dm", sender_id="10001",
+        text=real_framed, created_at=now[0] - 1.0,
+    )
+    framed_ev = await host.governance.verify_evidence(
+        evidence_ref=f"M{framed_mid}",
+        caller_channel_slug=dm_slug,
+        action_kind="delete_policy",
+        require_non_negated=False,
+    )
+    assert not framed_ev.ok and framed_ev.reason == "evidence_cross_session_framed"
+
+    # 4. P2: Archive probe MUST bound huge member names in structure.entries
+    big_zip = io.BytesIO()
+    with zipfile.ZipFile(big_zip, "w") as zf:
+        for i in range(60):
+            zf.writestr(f"dir_{i}/" + ("a" * 5000) + ".txt", b"x")
+    zip_art = await host.shared_artifacts.ingest_bytes(
+        big_zip.getvalue(), filename="longnames.zip", source_channel_slug=dm_slug
+    )
+    probe_res = await host.shared_artifacts.probe(zip_art.id, dm_slug)
+    serialized = json.dumps(probe_res, ensure_ascii=False)
+    assert probe_res["ok"] is True
+    assert probe_res["structure"]["entries_truncated"] is True
+    assert len(serialized) < 16_000
+
+    # 5. P2: Concurrent reap_expired and ingest_bytes renewal MUST serialize cleanly without losing renewed artifact
+    art = await host.shared_artifacts.ingest_bytes(
+        b"renew-me-content", filename="renew.txt", source_channel_slug=dm_slug, ttl_seconds=60.0
+    )
+    now[0] += 120.0
+    reap_task = asyncio.create_task(host.shared_artifacts.reap_expired())
+    renew_task = asyncio.create_task(
+        host.shared_artifacts.ingest_bytes(
+            b"renew-me-content", filename="renew.txt", source_channel_slug=dm_slug, ttl_seconds=600.0
+        )
+    )
+    await asyncio.gather(reap_task, renew_task)
+    # Regardless of which acquired _io_lock first: if reap ran first, renew restored it; if renew ran first, reap saw expires_at > now.
+    assert await host.shared_artifacts.can_access(art.id, dm_slug) is True
+    after_probe = await host.shared_artifacts.probe(art.id, dm_slug)
+    assert after_probe["ok"] is True and "renew-me-content" in after_probe["preview"]
     await host.shutdown()
 
 
 def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> None:
+    from contextlib import asynccontextmanager
+
     bridge = _FakeMemoryBridge({"qq:10001"})
     host = NekoPowerHost(root=tmp_path / "np", memory_bridge=bridge)
 
     async def get_host() -> NekoPowerHost:
         return host
 
-    app = FastAPI()
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            await host.shutdown()
+
+    app = FastAPI(lifespan=lifespan)
     router = build_console_router(get_host, lambda: "test-csrf")
     register_messenger_console_routes(router, get_host)
     app.include_router(router)
@@ -570,7 +715,15 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
         r_rev = client.post("/console/messenger/remote-unlocks/revoke-all", headers=headers)
         assert r_rev.status_code == 200 and r_rev.json()["revoked"] == 1
 
-        # 2. Policy + Budget + Limit bonus routes
+        # 2. Policy + Budget + Limit bonus routes (+ overflow int -> 400 bad_number)
+        huge_int = int("9" * 401)
+        r_overflow = client.post(
+            "/console/messenger/governance/budgets",
+            headers=headers,
+            json={"scope_kind": "all", "dimension": "tokens", "period": "daily", "limit_value": huge_int},
+        )
+        assert r_overflow.status_code == 400 and r_overflow.json()["detail"]["code"] == "bad_number"
+
         r_pol = client.post(
             "/console/messenger/governance/policies",
             headers=headers,
@@ -596,11 +749,10 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
         )
         assert r_lim.status_code == 200
 
-        # 3. Create approval -> visible in GET /console/questions -> answered via POST /console/commissions/approval:Q.../answer
-        import asyncio
-
-        appr = asyncio.run(
-            host.governance.request_limit_raise(
+        # 3. Create approval on the TestClient event loop -> visible in GET /console/questions -> answered via CAS
+        assert client.portal is not None
+        appr = client.portal.call(
+            lambda: host.governance.request_limit_raise(
                 limit_key="ask_session_per_hour",
                 delta=3.0,
                 reason="Need more cross-session asks",
@@ -609,7 +761,18 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
         )
         q_id = appr["id"]
         q_list = client.get("/console/questions", headers=headers).json()["questions"]
-        assert any(row["task_id"] == f"approval:{q_id}" and row["question"]["domain"] == "messenger_governance" for row in q_list)
+        matched_q = [row for row in q_list if row["task_id"] == f"approval:{q_id}"]
+        assert len(matched_q) == 1
+        assert matched_q[0]["question"]["domain"] == "messenger_governance"
+        assert "ask_session_per_hour" in matched_q[0]["question"]["line"]
+
+        # Overlong >300-char approval note rejected with 400 instead of silently truncating
+        too_long = client.post(
+            f"/console/commissions/approval:{q_id}/answer",
+            headers=headers,
+            json={"choice": "once", "question_id": q_id, "note": "x" * 301},
+        )
+        assert too_long.status_code == 400
 
         ans = client.post(
             f"/console/commissions/approval:{q_id}/answer",
@@ -627,6 +790,293 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
         )
         assert again.status_code == 409
 
+        # Governance read failure in GET /console/questions is isolated and flagged
+        orig_list = host.governance.list_pending_question_rows
+
+        async def _boom() -> list[dict[str, Any]]:
+            raise RuntimeError("db_locked")
+
+        host.governance.list_pending_question_rows = _boom  # type: ignore[method-assign]
+        try:
+            q_err = client.get("/console/questions", headers=headers)
+            assert q_err.status_code == 200
+            assert q_err.json()["governance_unavailable"] is True
+        finally:
+            host.governance.list_pending_question_rows = orig_list  # type: ignore[method-assign]
+
         # Governance overview returns audit history
         gov_ov = client.get("/console/messenger/governance", headers=headers)
         assert gov_ov.status_code == 200 and len(gov_ov.json()["audit"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_round1_coderabbit_and_cloud_review_regressions(tmp_path: Path) -> None:
+    import json
+    from datetime import datetime, timezone
+
+    from nekopower.host.governance import _end_of_day_utc, normalize_msg_ref
+    from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
+
+    now = [1_800_020_000.0]
+    bridge = _FakeMemoryBridge({"qq:10001"})
+    conv = RecentConversation(clock=lambda: now[0])
+    host = NekoPowerHost(root=tmp_path / "np", memory_bridge=bridge, conversation=conv)
+    host.governance._clock = lambda: now[0]
+    host.shared_artifacts._clock = lambda: now[0]
+    dm_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
+    policy = MemoryAccessPolicy(scope=SCOPE_SCOPED, context_tier=CONTEXT_TIER_PRIVATE)
+
+    # 1. M6: normalize_msg_ref rejects SQLite int64 overflow before DB bind
+    assert normalize_msg_ref("M999999999999999999999") is None
+    assert normalize_msg_ref("M9223372036854775808") is None
+    assert normalize_msg_ref("M9223372036854775807") == ("M9223372036854775807", (1 << 63) - 1)
+
+    # 2. M7: _end_of_day_utc returns exact next-day UTC 00:00:00 even at 23:59:59.500
+    near_midnight = datetime(2026, 12, 4, 23, 59, 59, 500_000, tzinfo=timezone.utc).timestamp()
+    expected_midnight = datetime(2026, 12, 5, 0, 0, 0, tzinfo=timezone.utc).timestamp()
+    assert _end_of_day_utc(near_midnight) == expected_midnight
+
+    # 3. M2 + [17]: unclamped preview proposed_effective & max_bonus hard cap
+    await host.governance.apply_limit_bonus(
+        limit_key="channel_daily_count", delta=-110.0, scope_key="ch_preview", duration_hours=2.0
+    )
+    prev_appr = await host.governance.request_limit_raise(
+        limit_key="channel_daily_count", delta=5.0, scope_key="ch_preview", reason="tiny bump"
+    )
+    assert prev_appr["payload"]["current_effective"] == 0.0
+    assert prev_appr["payload"]["proposed_effective"] == 0.0  # max(0, 100 - 110 + 5) == 0, not 5!
+
+    with pytest.raises(ValueError, match="limit_bonus_exceeds_max_bonus"):
+        await host.governance.request_limit_raise(
+            limit_key="dialogue_external_max_requests",
+            delta=100_000.0,
+            scope_key="ch_cap",
+            reason="infinite requests",
+        )
+
+    # 4. [8]: voice-downgraded policy_upsert normalizes whitespace/case & rejects invalid fields upfront
+    conv.note("Xiao8", "user", "allow search", at=now[0] - 2.0, is_voice=True, event_id="evt-norm")
+    with pytest.raises(ValueError, match="invalid_policy_mode"):
+        await host.governance.execute_desktop_governance(
+            lanlan_name="Xiao8",
+            action_kind="policy_upsert",
+            payload={"scope_kind": "all", "action_pattern": " search_web ", "mode": "bogus_mode"},
+            event_id="evt-norm",
+        )
+    norm_down = await host.governance.execute_desktop_governance(
+        lanlan_name="Xiao8",
+        action_kind="policy_upsert",
+        payload={"scope_kind": " ALL ", "action_pattern": " search_web ", "mode": " Allow_And_Notify "},
+        event_id="evt-norm",
+    )
+    assert norm_down["requires_approval"] is True
+    assert norm_down["approval"]["payload"]["action_pattern"] == "search_web"
+    assert norm_down["approval"]["payload"]["mode"] == "allow_and_notify"
+    got_norm = await host.governance.get_approval(norm_down["approval"]["id"])
+    assert got_norm is not None and got_norm["desktop_only"] is True
+    res_norm = await host.governance.resolve_approval_desktop(norm_down["approval"]["id"], "once")
+    assert res_norm is not None and res_norm["status"] == "approved"
+    policies = await host.governance.list_policies()
+    assert any(p["action_pattern"] == "search_web" and p["mode"] == "allow_and_notify" for p in policies)
+
+    # 5. [1] + [7] + scope aggregation: global 'all' budget aggregates across multiple channels & blocks live tools
+    await host.governance.upsert_budget_rule(
+        scope_kind="all", dimension="count", period="daily", limit_value=1.0
+    )
+    grp_a = host.channel_adapter._build_external_tools(
+        channel_slug="grp_a",
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="ga",
+        peer_sender_id="u2",
+        batch_speakers=["u2"],
+        trust_tier="T2",
+        policy=policy,
+        session_id_getter=lambda: "sess-grp-a",
+    )
+    grp_b = host.channel_adapter._build_external_tools(
+        channel_slug="grp_b",
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="gb",
+        peer_sender_id="u3",
+        batch_speakers=["u3"],
+        trust_tier="T2",
+        policy=policy,
+    )
+    first_search = await grp_a["search_channel_messages"][1]({"query": "hi"})
+    assert "budget_exceeded" not in first_search
+    second_other_channel = json.loads(await grp_b["search_channel_messages"][1]({"query": "hi"}))
+    assert second_other_channel["ok"] is False and second_other_channel["decision"] == "budget_exceeded"
+
+    # 6. [18] + [13] + M18: request_limit_raise captures requester_session_id, dedups pending, wakes requester on resolve
+    req1 = json.loads(
+        await grp_a["request_limit_raise"][1](
+            {"limit_key": "dialogue_external_max_requests", "delta": 3, "reason": "need more turns"}
+        )
+    )
+    req2 = json.loads(
+        await grp_a["request_limit_raise"][1](
+            {"limit_key": "dialogue_external_max_requests", "delta": 3, "reason": "spam duplicate"}
+        )
+    )
+    assert req1["ok"] is True and req2["approval_id"] == req1["approval_id"] and req2["deduped"] is True
+    stored_req = await host.governance.get_approval(req1["approval_id"])
+    assert stored_req is not None and stored_req["requester_session_id"] == "sess-grp-a"
+    await host.governance.resolve_approval_desktop(req1["approval_id"], "once")
+
+    # Verify dialogue wake_after_approval persisted a direction='system' notice for grp_a
+    def _read_sys_notices(conn: Any) -> list[str]:
+        rows = conn.execute(
+            "SELECT text FROM channel_messages WHERE channel_slug = ? AND direction = 'system' AND dispatch_pending = 1",
+            ("grp_a",),
+        ).fetchall()
+        return [str(r["text"]) for r in rows]
+
+    sys_notices = await host.ledger.run(_read_sys_notices)
+    assert any(req1["approval_id"] in txt and "approved" in txt for txt in sys_notices)
+
+    # Verify per-channel hourly rate cap rejects excessive distinct approval requests
+    for idx in range(6):
+        await host.governance.create_approval(
+            kind="action",
+            requester_channel_slug="spam_grp",
+            action_kind=f"tool_{idx}",
+            reason="burst",
+        )
+    with pytest.raises(ValueError, match="approval_rate_limited"):
+        await host.governance.create_approval(
+            kind="action",
+            requester_channel_slug="spam_grp",
+            action_kind="tool_overflow",
+            reason="too many",
+        )
+
+    # 7. [14] + [15] + [16]: delete_policy checks negation & target ID; single-use M<id>; global wildcard allow -> 1A card
+    dm_tools = host.channel_adapter._build_external_tools(
+        channel_slug=dm_slug,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="dm",
+        external_chat_id="10001",
+        peer_sender_id="10001",
+        batch_speakers=["10001"],
+        trust_tier="T1",
+        policy=policy,
+    )
+    pol_created = await host.governance.upsert_policy(
+        scope_kind="channel", scope_value="grp_a", action_pattern="note", mode="deny"
+    )
+    pid_del = pol_created["id"]
+    mid_neg_del = await _seed_channel_message(
+        host, channel_slug=dm_slug, text=f"不要删除 {pid_del}", created_at=now[0] - 2.0
+    )
+    neg_del_res = json.loads(
+        await dm_tools["manage_governance"][1](
+            {"action": "delete_policy", "policy_id": pid_del, "evidence_ref": f"M{mid_neg_del}"}
+        )
+    )
+    assert neg_del_res["ok"] is False and neg_del_res["reason"] == "evidence_contains_negation"
+
+    mid_ok_del = await _seed_channel_message(
+        host, channel_slug=dm_slug, text=f"Confirm delete {pid_del}", created_at=now[0] - 1.5
+    )
+    ok_del_res = json.loads(
+        await dm_tools["manage_governance"][1](
+            {"action": "delete_policy", "policy_id": pid_del, "evidence_ref": f"M{mid_ok_del}"}
+        )
+    )
+    assert ok_del_res["ok"] is True and ok_del_res["removed"] is True
+
+    # Reusing M{mid_ok_del} for a second mutation is blocked with evidence_already_used
+    reuse_mut = json.loads(
+        await dm_tools["manage_governance"][1](
+            {
+                "action": "upsert_policy",
+                "evidence_ref": f"M{mid_ok_del}",
+                "scope_kind": "channel",
+                "scope_value": "grp_b",
+                "action_pattern": "note",
+                "mode": "allow_and_notify",
+            }
+        )
+    )
+    assert reuse_mut["ok"] is False and reuse_mut["reason"] == "evidence_already_used"
+
+    # Global wildcard silent-allow downgrades to desktop-only governance_self_modify card when locked
+    mid_wild = await _seed_channel_message(
+        host, channel_slug=dm_slug, text="Allow everything everywhere", created_at=now[0] - 1.0
+    )
+    wild_res = json.loads(
+        await dm_tools["manage_governance"][1](
+            {
+                "action": "upsert_policy",
+                "evidence_ref": f"M{mid_wild}",
+                "scope_kind": "all",
+                "action_pattern": "*",
+                "mode": "allow",
+            }
+        )
+    )
+    assert wild_res["ok"] is False
+    assert wild_res["requires_approval"] is True
+    assert wild_res["category"] == "governance_self_modify"
+
+    # 8. M17 + M16 + M9 + M15: contiguous text pagination, 64-hex relpath, expired grant cleanup & orphan blob reap
+    raw_txt = bytes(range(ord("a"), ord("z") + 1)) * 10  # 260 bytes
+    art_page = await host.shared_artifacts.ingest_bytes(
+        raw_txt, filename="seq.txt", source_channel_slug="ch_p", ttl_seconds=600.0
+    )
+    assert len(art_page.storage_relpath) == 64
+    p0 = await host.shared_artifacts.probe(art_page.id, "ch_p", offset=0, max_bytes=64)
+    p1 = await host.shared_artifacts.probe(art_page.id, "ch_p", offset=64, max_bytes=64)
+    assert p0["returned_bytes"] == 64 and p1["returned_bytes"] == 64
+    assert (p0["preview"] + p1["preview"]).encode("utf-8") == raw_txt[:128]
+
+    # Expired channel grant is pruned even when artifact itself is still active; orphan blob is unlinked
+    await host.shared_artifacts.grant_access(art_page.id, "ch_temp", ttl_seconds=60.0)
+    orphan_path = host.paths.shared_artifacts_dir() / ("0" * 64)
+    orphan_path.write_bytes(b"unregistered-orphan")
+    now[0] += 120.0
+    reap_res = await host.shared_artifacts.reap_expired()
+    assert reap_res["reaped"] == 0
+    assert reap_res["orphans_removed"] == 1
+    assert not orphan_path.exists()
+    assert await host.shared_artifacts.can_access(art_page.id, "ch_temp") is False
+    assert await host.shared_artifacts.can_access(art_page.id, "ch_p") is True
+
+    # 9. M12: deliver_governance_notice skips disabled historical DMs and falls through to authorized DM policy
+    await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq")
+    await host.channel_adapter.set_channel_policy(
+        platform="qq", external_chat_id="owner_dm_1", chat_type="dm", lanlan_name="Xiao8", authorized=False
+    )
+    await host.channel_adapter.set_channel_policy(
+        platform="qq", external_chat_id="old_dm_disabled", chat_type="dm", lanlan_name="Xiao8", authorized=False
+    )
+    await host.channel_adapter.set_channel_policy(
+        platform="qq", external_chat_id="10001", chat_type="dm", lanlan_name="Xiao8", authorized=True
+    )
+    await _seed_channel_message(
+        host,
+        channel_slug=_channel_storage_key("Xiao8", "ext_qq_dm", "old_dm_disabled"),
+        external_chat_id="old_dm_disabled",
+        chat_type="dm",
+        sender_id="10001",
+        text="old dm",
+        created_at=now[0] - 1.0,
+    )
+    delivered = await host.channel_adapter.deliver_governance_notice(
+        {
+            "kind": "allow_and_notify",
+            "action_kind": "note",
+            "channel_slug": "grp_a",
+            "policy_id": "R12345678",
+        }
+    )
+    assert delivered == 1
+    pulled_after = await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 10})
+    assert any(item["external_chat_id"] == "10001" for item in pulled_after["items"])
+
+    await host.shutdown()

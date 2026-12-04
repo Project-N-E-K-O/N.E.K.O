@@ -47,8 +47,9 @@ EXTERNAL_DM_SYSTEM_GUIDANCE = (
     "Use ``search_channel_messages`` to look up earlier messages in this channel (up to 30 days), "
     "``probe_artifact`` to inspect ``F<hash16>`` shared artifacts, and ``check_limits`` / ``request_limit_raise`` "
     "when a numeric cap is reached. "
-    "In a bound account DM, ``manage_governance`` and ``resolve_approval`` require an exact inbound message reference "
-    "``M<id>`` as procedural evidence; never attempt to unlock ultra-high-risk remote categories remotely."
+    "In a bound owner DM, governance write actions in ``manage_governance`` and all ``resolve_approval`` calls "
+    "require an exact inbound message reference ``M<id>`` as procedural evidence (read-only list actions do not); "
+    "never attempt to unlock ultra-high-risk remote categories remotely."
 )
 
 GROUP_PREFILTER_SYSTEM_PROMPT = (

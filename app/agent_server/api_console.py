@@ -1345,11 +1345,14 @@ def build_console_router(
             governance = getattr(host, "governance", None)
             if governance is None:
                 raise _refuse(409, "not_taken")
+            effective_note = (note or (text if choice else "")).strip()
+            if len(effective_note) > 300:
+                raise _refuse(400, "bad_text", field="note")
             try:
                 resolved = await governance.resolve_approval_desktop(
                     q_id,
                     choice or text,
-                    note=note or (text if choice else ""),
+                    note=effective_note,
                 )
             except ValueError:
                 raise _refuse(400, "bad_text", field="choice") from None
@@ -1432,12 +1435,20 @@ def build_console_router(
             if commission.question()
         ]
         governance = getattr(host, "governance", None)
+        governance_unavailable = False
         if governance is not None and callable(getattr(governance, "list_pending_question_rows", None)):
-            questions.extend(await governance.list_pending_question_rows())
-        return {
+            try:
+                questions.extend(await governance.list_pending_question_rows())
+            except Exception:  # noqa: BLE001 - isolate governance read failures from regular commission questions
+                logger.warning("reading pending governance approval cards failed", exc_info=True)
+                governance_unavailable = True
+        body: dict[str, Any] = {
             "success": True,
             "questions": questions,
         }
+        if governance_unavailable:
+            body["governance_unavailable"] = True
+        return body
 
     @router.post("/commissions/{commission_id}/stop")
     async def stop_commission(commission_id: str) -> dict[str, Any]:

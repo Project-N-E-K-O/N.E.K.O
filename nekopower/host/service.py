@@ -58,6 +58,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from config import nekopower_settings as settings
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
 from nekopower.host.channel import ChannelService, DialogueTurnResult
@@ -560,12 +561,43 @@ class NekoPowerHost:
             self._cron_kicked = True
             self.cron.kick()
             self.channel_adapter.kick_recovery()
+            self._start_governance_reaper()
         if self._trees_looked_at is not None:
             return
         # Likewise the git worktrees an earlier run left: gone through in the
         # background (it runs git once for every repository a project is in),
         # as a task the task agents stop with the rest when the host shuts down.
         self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
+
+    def _start_governance_reaper(self) -> None:
+        """Start the host-managed periodic sweep for expired governance rows and shared artifacts."""
+        if self._shut_down or getattr(self, "_governance_reap_task", None) is not None:
+            return
+        interval = max(60.0, float(settings.MESSENGER_GOVERNANCE_REAP_INTERVAL_SECONDS))
+
+        async def _reap_loop() -> None:
+            while not self._shut_down:
+                try:
+                    await asyncio.sleep(interval)
+                    if self._shut_down:
+                        break
+                    await self.governance.cleanup_expired()
+                    await self.shared_artifacts.reap_expired()
+                except asyncio.CancelledError:
+                    break
+                except Exception:  # noqa: BLE001 - periodic cleanup must never kill host loop
+                    logger.warning("periodic governance/shared-artifacts reap failed", exc_info=True)
+
+        self._governance_reap_task: asyncio.Task[None] | None = asyncio.ensure_future(_reap_loop())
+
+    async def _stop_governance_reaper(self) -> None:
+        """Stop the periodic governance/shared-artifacts reaper task before closing the ledger."""
+        task = getattr(self, "_governance_reap_task", None)
+        self._governance_reap_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     async def _look_at_trees_left(self) -> None:
         try:
@@ -3270,6 +3302,8 @@ class NekoPowerHost:
             ("wakes", self.wakes.close),
             ("cron", self.cron.close),
             ("external channels", self.channel_adapter.shutdown),
+            ("governance reaper", self._stop_governance_reaper),
+            ("governance hooks", self.governance.aclose),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),

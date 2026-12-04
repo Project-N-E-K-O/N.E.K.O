@@ -90,6 +90,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="hours",
             scope="channel",
             min_value=1.0,
+            max_bonus=168.0,
         ),
         LimitSpec(
             key="consolidation_input_max_tokens",
@@ -97,6 +98,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="tokens",
             scope="channel",
             min_value=500.0,
+            max_bonus=12_000.0,
         ),
         LimitSpec(
             key="channel_experience_max_active",
@@ -104,6 +106,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="cards",
             scope="global",
             min_value=5.0,
+            max_bonus=160.0,
         ),
         LimitSpec(
             key="dialogue_external_max_requests",
@@ -111,6 +114,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="requests",
             scope="channel",
             min_value=1.0,
+            max_bonus=float(settings.MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS),
         ),
         LimitSpec(
             key="message_session_per_hour",
@@ -118,6 +122,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="messages/hour",
             scope="session",
             min_value=1.0,
+            max_bonus=100.0,
         ),
         LimitSpec(
             key="message_session_cooldown_seconds",
@@ -125,6 +130,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="seconds",
             scope="session",
             min_value=0.0,
+            max_bonus=3_600.0,
         ),
         LimitSpec(
             key="message_session_max_tokens",
@@ -132,6 +138,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="tokens",
             scope="session",
             min_value=200.0,
+            max_bonus=4_500.0,
         ),
         LimitSpec(
             key="ask_session_per_hour",
@@ -139,6 +146,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="asks/hour",
             scope="session",
             min_value=1.0,
+            max_bonus=50.0,
         ),
         LimitSpec(
             key="ask_session_dialogue_max_requests",
@@ -146,6 +154,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="requests",
             scope="session",
             min_value=1.0,
+            max_bonus=5.0,
         ),
         LimitSpec(
             key="cross_session_max_depth",
@@ -153,6 +162,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="hops",
             scope="global",
             min_value=1.0,
+            max_bonus=4.0,
         ),
         LimitSpec(
             key="main_side_answer_per_hour",
@@ -160,6 +170,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="asks/hour",
             scope="session",
             min_value=1.0,
+            max_bonus=30.0,
         ),
         LimitSpec(
             key="owner_dm_extraction_max_batches",
@@ -167,6 +178,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="batches",
             scope="channel",
             min_value=1.0,
+            max_bonus=12.0,
         ),
         LimitSpec(
             key="channel_daily_tokens",
@@ -174,6 +186,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="tokens",
             scope="channel",
             min_value=0.0,
+            max_bonus=2_000_000.0,
         ),
         LimitSpec(
             key="channel_daily_count",
@@ -181,6 +194,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="count",
             scope="channel",
             min_value=0.0,
+            max_bonus=1_000.0,
         ),
         LimitSpec(
             key="channel_daily_duration_seconds",
@@ -188,6 +202,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="seconds",
             scope="channel",
             min_value=0.0,
+            max_bonus=43_200.0,
         ),
         LimitSpec(
             key="channel_daily_money_usd",
@@ -195,6 +210,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             unit="usd",
             scope="channel",
             min_value=0.0,
+            max_bonus=100.0,
         ),
     )
     return {spec.key: spec for spec in specs}

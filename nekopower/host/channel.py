@@ -708,11 +708,15 @@ class ChannelService:
             low=settings.DIALOGUE_TURN_MIN_OUTPUT_TOKENS,
             high=settings.DIALOGUE_TURN_MAX_OUTPUT_TOKENS,
         )
+        hard_ceiling = (
+            int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
+            + int(settings.MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS)
+        )
         effective_ceiling = _clamp_int(
             max_requests_ceiling,
             default=settings.DIALOGUE_TURN_MAX_REQUESTS,
             low=1,
-            high=settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS,
+            high=hard_ceiling,
         )
         clamped_reqs = _clamp_int(
             max_requests,

@@ -44,7 +44,7 @@ import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from config import nekopower_settings as settings
@@ -73,12 +73,29 @@ _BUDGET_ID_RE = re.compile(r"^[Bb][0-9a-fA-F]{6,16}$")
 _SAFE_SCOPE_RE = re.compile(r"^[A-Za-z0-9_.:@/*-]{1,128}$")
 
 # Cross-session framing markers that must NEVER be accepted as owner evidence (check #8).
-_CROSS_SESSION_FRAME_MARKERS: tuple[str, ...] = (
-    "[session note",
-    "from another session",
-    "SESSION_NOTE_FRAME",
-    "--- message from",
+# Dynamically include the real prefixes emitted by ``prompts_nekopower_sessions`` so
+# host-framed colleague notes can never pass formal credential checks.
+from config.prompts.prompts_nekopower_sessions import (
+    AGENT_PAST_NOTICE as _AGENT_PAST_NOTICE,
+    SESSION_NOTE_FRAME as _SESSION_NOTE_FRAME,
+    SESSION_NOTE_FRAME_NO_ANSWER as _SESSION_NOTE_FRAME_NO_ANSWER,
 )
+
+_CROSS_SESSION_FRAME_MARKERS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        (
+            _SESSION_NOTE_FRAME.split("{", 1)[0].strip().lower(),
+            _SESSION_NOTE_FRAME_NO_ANSWER.split("{", 1)[0].strip().lower(),
+            _AGENT_PAST_NOTICE.split("{", 1)[0].strip().lower(),
+            "a note from another task agent session",
+            "does not speak for the user: it approves nothing",
+            "[session note",
+            "from another session",
+            "--- message from",
+        )
+    )
+)
+_FRAME_NONCE_LINE_RE = re.compile(r"(?m)^={6,}\s+\S+\s+={6,}$")
 
 # 8-language negation guard for remote DM approval / consent messages (includes Traditional Chinese).
 _NEGATION_LATIN_RE = re.compile(
@@ -131,16 +148,153 @@ def normalize_approval_id(raw: str) -> str:
     return "Q" + cleaned[1:].lower()
 
 
+_SQLITE_MAX_INT64 = (1 << 63) - 1
+_EXT_CHANNEL_SLUG_RE = re.compile(r"(?:^|__)ext_([A-Za-z0-9_.-]+)_(dm|group)(?:__|[:/]|$)", re.IGNORECASE)
+
+
 def normalize_msg_ref(raw: str) -> tuple[str, int] | None:
-    """Parse ``M<id>`` into ``('M<id>', int_id)`` or return None if malformed."""
+    """Parse ``M<id>`` into ``('M<id>', int_id)`` or return None if malformed or out of int64 range."""
     cleaned = str(raw or "").strip()
     match = _MSG_REF_RE.fullmatch(cleaned)
     if match is None:
         return None
-    msg_id = int(match.group(1))
-    if msg_id <= 0:
+    digits = match.group(1)
+    if len(digits) > 19:
+        return None
+    msg_id = int(digits)
+    if msg_id <= 0 or msg_id > _SQLITE_MAX_INT64:
         return None
     return f"M{msg_id}", msg_id
+
+
+def _normalize_policy_fields(
+    *,
+    scope_kind: Any,
+    scope_value: Any = "",
+    action_pattern: Any,
+    mode: Any,
+    policy_id: Any = "",
+    expires_at: Any = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Validate and normalize governance policy fields consistently across direct and approval paths."""
+    clean_scope_kind = str(scope_kind or "").strip().lower()
+    clean_scope_value = str(scope_value or "").strip()
+    clean_action = str(action_pattern or "").strip().lower()
+    clean_mode = str(mode or "").strip().lower()
+    if clean_scope_kind not in POLICY_SCOPE_KINDS:
+        raise ValueError("invalid_scope_kind")
+    if clean_scope_kind == "all":
+        clean_scope_value = ""
+    elif not clean_scope_value or not _SAFE_SCOPE_RE.fullmatch(clean_scope_value):
+        raise ValueError("invalid_scope_value")
+    if not clean_action or not _SAFE_SCOPE_RE.fullmatch(clean_action):
+        raise ValueError("invalid_action_pattern")
+    if clean_mode not in POLICY_MODES:
+        raise ValueError("invalid_policy_mode")
+    raw_pid = str(policy_id or "").strip()
+    if raw_pid:
+        if not _POLICY_ID_RE.fullmatch(raw_pid):
+            raise ValueError("invalid_policy_id")
+        rid = "R" + raw_pid[1:].lower()
+    else:
+        rid = ""
+    exp_val: float | None = None
+    if expires_at is not None:
+        if isinstance(expires_at, bool):
+            raise ValueError("invalid_expires_at")
+        try:
+            exp_num = float(expires_at)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("invalid_expires_at") from None
+        if not math.isfinite(exp_num) or (now is not None and exp_num <= now):
+            raise ValueError("invalid_expires_at")
+        exp_val = exp_num
+    return {
+        "policy_id": rid,
+        "scope_kind": clean_scope_kind,
+        "scope_value": clean_scope_value,
+        "action_pattern": clean_action,
+        "mode": clean_mode,
+        "expires_at": exp_val,
+    }
+
+
+def _normalize_budget_fields(
+    *,
+    scope_kind: Any,
+    scope_value: Any = "",
+    actor_key: Any = "",
+    dimension: Any,
+    period: Any,
+    limit_value: Any,
+    rule_id: Any = "",
+) -> dict[str, Any]:
+    """Validate and normalize budget rule fields consistently across direct and approval paths."""
+    clean_scope_kind = str(scope_kind or "").strip().lower()
+    clean_scope_value = str(scope_value or "").strip()
+    clean_actor = str(actor_key or "").strip()
+    clean_dim = str(dimension or "").strip().lower()
+    clean_period = str(period or "").strip().lower()
+    if clean_scope_kind not in POLICY_SCOPE_KINDS:
+        raise ValueError("invalid_scope_kind")
+    if clean_scope_kind == "all":
+        clean_scope_value = ""
+    elif not clean_scope_value or not _SAFE_SCOPE_RE.fullmatch(clean_scope_value):
+        raise ValueError("invalid_scope_value")
+    if clean_dim not in BUDGET_DIMENSIONS:
+        raise ValueError("invalid_budget_dimension")
+    if clean_period not in BUDGET_PERIODS:
+        raise ValueError("invalid_budget_period")
+    if isinstance(limit_value, bool):
+        raise ValueError("invalid_limit_value")
+    try:
+        val = float(limit_value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("invalid_limit_value") from None
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError("invalid_limit_value")
+    raw_bid = str(rule_id or "").strip()
+    if raw_bid:
+        if not _BUDGET_ID_RE.fullmatch(raw_bid):
+            raise ValueError("invalid_budget_id")
+        bid = "B" + raw_bid[1:].lower()
+    else:
+        bid = ""
+    return {
+        "rule_id": bid,
+        "scope_kind": clean_scope_kind,
+        "scope_value": clean_scope_value,
+        "actor_key": clean_actor,
+        "dimension": clean_dim,
+        "period": clean_period,
+        "limit_value": val,
+    }
+
+
+def _usage_scope_matches(
+    row_scope_key: str,
+    scope_kind: str,
+    scope_value: str,
+    *,
+    current_slug: str,
+) -> bool:
+    """Return True if a ``budget_usage_ledger.scope_key`` row belongs to the rule's scope."""
+    if scope_kind == "all":
+        return True
+    if scope_kind == "channel":
+        return row_scope_key == scope_value
+    if row_scope_key == current_slug:
+        return True
+    match = _EXT_CHANNEL_SLUG_RE.search(row_scope_key)
+    if match is None:
+        return False
+    row_plat, row_chat_type = match.group(1).lower(), match.group(2).lower()
+    if scope_kind == "platform":
+        return row_plat == scope_value.lower()
+    if scope_kind == "chat_type":
+        return row_chat_type == scope_value.lower()
+    return False
 
 
 def format_evidence_excerpt(ref: str, text: str) -> str:
@@ -169,18 +323,18 @@ def contains_negation(text: str) -> bool:
 
 def is_cross_session_framed(text: str) -> bool:
     """Return True if ``text`` carries cross-session note framing (formal check #8)."""
-    lowered = str(text or "").lstrip().lower()
-    return any(lowered.startswith(marker.lower()) or marker.lower() in lowered[:120] for marker in _CROSS_SESSION_FRAME_MARKERS)
+    raw = str(text or "")
+    lowered = raw.lstrip().lower()
+    if any(marker and (lowered.startswith(marker) or marker in lowered[:400]) for marker in _CROSS_SESSION_FRAME_MARKERS):
+        return True
+    return _FRAME_NONCE_LINE_RE.search(raw) is not None
 
 
 def _end_of_day_utc(now: float) -> float:
-    """Return epoch timestamp of 23:59:59 UTC for the day containing ``now``."""
+    """Return exclusive epoch timestamp of next-day 00:00:00 UTC for the day containing ``now``."""
     dt = datetime.fromtimestamp(now, tz=timezone.utc)
-    eod = dt.replace(hour=23, minute=59, second=59, microsecond=0)
-    ts = eod.timestamp()
-    if ts <= now:
-        return now + 3600.0
-    return ts
+    next_midnight = dt.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return next_midnight.timestamp()
 
 
 def _period_window_start(period: str, now: float) -> float:
@@ -279,6 +433,13 @@ class GovernanceEngine:
         self._on_approval_closed = on_approval_closed
         self._on_owner_notify = on_owner_notify
         self._on_requester_wake = on_requester_wake
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    async def aclose(self) -> None:
+        """Drain any shielded post-commit notification tasks before ledger shutdown."""
+        if not self._bg_tasks:
+            return
+        await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
 
     def set_hooks(
         self,
@@ -407,6 +568,8 @@ class GovernanceEngine:
         target_scope: str = "",
         require_non_negated: bool = False,
         require_owner_dm: bool = True,
+        required_target_id: str = "",
+        disallow_reuse: bool = True,
     ) -> EvidenceResult:
         """Verify an external ``M<id>`` message against all formal procedural checks.
 
@@ -418,6 +581,7 @@ class GovernanceEngine:
         5. Audit denial recorded on every rejection (#6) with ``ref: text[:60]`` (#7)
         6. Cross-session frames rejected (#8)
         7. Optional 8-language negation rejection for remote approval / consent
+        8. Target ID binding (when ``required_target_id`` is specified) and single-use check
         """
         parsed = normalize_msg_ref(evidence_ref)
         if parsed is None:
@@ -503,6 +667,22 @@ class GovernanceEngine:
             return await _fail("evidence_not_owner")
         if require_non_negated and contains_negation(msg_text):
             return await _fail("evidence_contains_negation", tier="T1")
+        clean_target = str(required_target_id or "").strip()
+        if clean_target and clean_target.lower() not in msg_text.lower():
+            return await _fail("evidence_missing_target_id", tier="T1")
+        if disallow_reuse:
+            def _already_used(conn: sqlite3.Connection) -> bool:
+                hit = conn.execute(
+                    "SELECT 1 FROM governance_audit "
+                    "WHERE evidence_ref = ? AND ok = 1 "
+                    "AND decision NOT IN ('pending', 'allow_and_notify') "
+                    "AND action_kind NOT LIKE 'approval_created:%' LIMIT 1",
+                    (canonical_ref,),
+                ).fetchone()
+                return hit is not None
+
+            if await self._ledger.run(_already_used):
+                return await _fail("evidence_already_used", tier="T1")
         return EvidenceResult(
             ok=True,
             ref=canonical_ref,
@@ -797,33 +977,22 @@ class GovernanceEngine:
         enabled: bool = True,
     ) -> dict[str, Any]:
         """Create or update a composable governance policy ``R<id>``."""
-        clean_scope_kind = str(scope_kind or "").strip().lower()
-        clean_scope_value = str(scope_value or "").strip()
-        clean_action = str(action_pattern or "").strip().lower()
-        clean_mode = str(mode or "").strip().lower()
-        if clean_scope_kind not in POLICY_SCOPE_KINDS:
-            raise ValueError("invalid_scope_kind")
-        if clean_scope_kind == "all":
-            clean_scope_value = ""
-        elif not clean_scope_value or not _SAFE_SCOPE_RE.fullmatch(clean_scope_value):
-            raise ValueError("invalid_scope_value")
-        if not clean_action or not _SAFE_SCOPE_RE.fullmatch(clean_action):
-            raise ValueError("invalid_action_pattern")
-        if clean_mode not in POLICY_MODES:
-            raise ValueError("invalid_policy_mode")
-        if policy_id:
-            if not _POLICY_ID_RE.fullmatch(policy_id.strip()):
-                raise ValueError("invalid_policy_id")
-            rid = "R" + policy_id.strip()[1:].lower()
-        else:
-            rid = f"R{secrets.token_hex(4)}"
         now = self._clock()
-        exp_val: float | None = None
-        if expires_at is not None:
-            exp_num = float(expires_at)
-            if not math.isfinite(exp_num) or exp_num <= now:
-                raise ValueError("invalid_expires_at")
-            exp_val = exp_num
+        norm = _normalize_policy_fields(
+            scope_kind=scope_kind,
+            scope_value=scope_value,
+            action_pattern=action_pattern,
+            mode=mode,
+            policy_id=policy_id,
+            expires_at=expires_at,
+            now=now,
+        )
+        clean_scope_kind = norm["scope_kind"]
+        clean_scope_value = norm["scope_value"]
+        clean_action = norm["action_pattern"]
+        clean_mode = norm["mode"]
+        rid = norm["policy_id"] or f"R{secrets.token_hex(4)}"
+        exp_val = norm["expires_at"]
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
             conn.execute(
@@ -879,7 +1048,14 @@ class GovernanceEngine:
         )
         return row
 
-    async def delete_policy(self, policy_id: str, *, actor: str = "desktop_ui") -> bool:
+    async def delete_policy(
+        self,
+        policy_id: str,
+        *,
+        actor: str = "desktop_ui",
+        evidence_ref: str = "",
+        evidence_excerpt: str = "",
+    ) -> bool:
         """Delete a governance policy ``R<id>``."""
         clean = str(policy_id or "").strip()
         if not _POLICY_ID_RE.fullmatch(clean):
@@ -896,6 +1072,8 @@ class GovernanceEngine:
             actor_trust_tier="T0" if actor == "desktop_ui" else "T1",
             action_kind="policy_delete",
             target_scope=rid,
+            evidence_ref=evidence_ref,
+            evidence_excerpt=evidence_excerpt,
             decision="allow" if removed else "not_found",
             ok=removed,
         )
@@ -950,30 +1128,22 @@ class GovernanceEngine:
         enabled: bool = True,
     ) -> dict[str, Any]:
         """Create or update an external-channel governance budget rule ``B<id>``."""
-        clean_scope_kind = str(scope_kind or "").strip().lower()
-        clean_scope_value = str(scope_value or "").strip()
-        clean_actor = str(actor_key or "").strip()
-        clean_dim = str(dimension or "").strip().lower()
-        clean_period = str(period or "").strip().lower()
-        if clean_scope_kind not in POLICY_SCOPE_KINDS:
-            raise ValueError("invalid_scope_kind")
-        if clean_scope_kind == "all":
-            clean_scope_value = ""
-        elif not clean_scope_value or not _SAFE_SCOPE_RE.fullmatch(clean_scope_value):
-            raise ValueError("invalid_scope_value")
-        if clean_dim not in BUDGET_DIMENSIONS:
-            raise ValueError("invalid_budget_dimension")
-        if clean_period not in BUDGET_PERIODS:
-            raise ValueError("invalid_budget_period")
-        val = float(limit_value)
-        if not math.isfinite(val) or val < 0.0:
-            raise ValueError("invalid_limit_value")
-        if rule_id:
-            if not _BUDGET_ID_RE.fullmatch(rule_id.strip()):
-                raise ValueError("invalid_budget_id")
-            bid = "B" + rule_id.strip()[1:].lower()
-        else:
-            bid = f"B{secrets.token_hex(4)}"
+        norm = _normalize_budget_fields(
+            scope_kind=scope_kind,
+            scope_value=scope_value,
+            actor_key=actor_key,
+            dimension=dimension,
+            period=period,
+            limit_value=limit_value,
+            rule_id=rule_id,
+        )
+        clean_scope_kind = norm["scope_kind"]
+        clean_scope_value = norm["scope_value"]
+        clean_actor = norm["actor_key"]
+        clean_dim = norm["dimension"]
+        clean_period = norm["period"]
+        val = norm["limit_value"]
+        bid = norm["rule_id"] or f"B{secrets.token_hex(4)}"
         now = self._clock()
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -1033,7 +1203,14 @@ class GovernanceEngine:
         )
         return row
 
-    async def delete_budget_rule(self, rule_id: str, *, actor: str = "desktop_ui") -> bool:
+    async def delete_budget_rule(
+        self,
+        rule_id: str,
+        *,
+        actor: str = "desktop_ui",
+        evidence_ref: str = "",
+        evidence_excerpt: str = "",
+    ) -> bool:
         """Delete a budget rule ``B<id>``."""
         clean = str(rule_id or "").strip()
         if not _BUDGET_ID_RE.fullmatch(clean):
@@ -1050,6 +1227,8 @@ class GovernanceEngine:
             actor_trust_tier="T0" if actor == "desktop_ui" else "T1",
             action_kind="budget_delete",
             target_scope=bid,
+            evidence_ref=evidence_ref,
+            evidence_excerpt=evidence_excerpt,
             decision="allow" if removed else "not_found",
             ok=removed,
         )
@@ -1127,15 +1306,22 @@ class GovernanceEngine:
     # Unified numeric limit registry + limit_bonuses
     # ------------------------------------------------------------------
 
-    async def effective_limit(self, limit_key: str, scope_key: str = "global") -> float:
-        """Return ``max(min_value, default + sum(active limit_bonuses))`` for ``(limit_key, scope_key)``."""
+    @staticmethod
+    def _clamp_limit_value(spec: Any, raw_total: float) -> float:
+        bounded = max(spec.min_value, raw_total)
+        if spec.max_bonus is not None:
+            bounded = min(spec.default + spec.max_bonus, bounded)
+        return bounded
+
+    async def _effective_limit_parts(self, limit_key: str, scope_key: str = "global") -> tuple[float, float, float]:
+        """Return ``(raw_total, active_bonus_sum, clamped_effective)`` for ``(limit_key, scope_key)``."""
         spec = LIMIT_REGISTRY.get(limit_key)
         if spec is None:
             raise ValueError(f"unknown_limit_key:{limit_key}")
-        now = self._clock()
         clean_scope = str(scope_key or "global").strip() or "global"
 
-        def work(conn: sqlite3.Connection) -> float:
+        def work(conn: sqlite3.Connection) -> tuple[float, float, float]:
+            now = self._clock()
             scopes = (clean_scope,) if clean_scope == "global" else ("global", clean_scope)
             placeholders = ",".join("?" for _ in scopes)
             row = conn.execute(
@@ -1145,9 +1331,15 @@ class GovernanceEngine:
                 (limit_key, *scopes, now),
             ).fetchone()
             bonus = float(row["total"]) if row is not None and row["total"] is not None else 0.0
-            return max(spec.min_value, spec.default + bonus)
+            raw_total = spec.default + bonus
+            return raw_total, bonus, self._clamp_limit_value(spec, raw_total)
 
         return await self._ledger.run(work)
+
+    async def effective_limit(self, limit_key: str, scope_key: str = "global") -> float:
+        """Return clamped ``default + sum(active limit_bonuses)`` bounded by ``[min_value, default + max_bonus]``."""
+        _raw, _bonus, effective = await self._effective_limit_parts(limit_key, scope_key)
+        return effective
 
     async def apply_limit_bonus(
         self,
@@ -1165,22 +1357,33 @@ class GovernanceEngine:
         clean_key = str(limit_key or "").strip()
         if clean_key in NON_RAISABLE_LIMITS:
             raise ValueError(f"limit_not_raisable:{clean_key}")
-        if clean_key not in LIMIT_REGISTRY:
+        spec = LIMIT_REGISTRY.get(clean_key)
+        if spec is None:
             raise ValueError(f"unknown_limit_key:{clean_key}")
         num_delta = float(delta)
         if not math.isfinite(num_delta) or num_delta == 0.0:
             raise ValueError("invalid_limit_delta")
         clean_scope = str(scope_key or "global").strip() or "global"
-        now = self._clock()
-        if duration_hours is None:
-            expires_at = _end_of_day_utc(now)
-        else:
+        hours: float | None = None
+        if duration_hours is not None:
             hours = float(duration_hours)
             if not math.isfinite(hours) or hours <= 0.0 or hours > 720.0:
                 raise ValueError("invalid_duration_hours")
-            expires_at = now + (hours * 3600.0)
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            now = self._clock()
+            expires_at = _end_of_day_utc(now) if hours is None else now + (hours * 3600.0)
+            scopes = (clean_scope,) if clean_scope == "global" else ("global", clean_scope)
+            placeholders = ",".join("?" for _ in scopes)
+            b_row = conn.execute(
+                f"SELECT COALESCE(SUM(delta), 0.0) AS total FROM limit_bonuses "
+                f"WHERE limit_key = ? AND scope_key IN ({placeholders}) "
+                f"AND revoked_at IS NULL AND expires_at > ?",
+                (clean_key, *scopes, now),
+            ).fetchone()
+            active_bonus = float(b_row["total"]) if b_row is not None and b_row["total"] is not None else 0.0
+            if spec.max_bonus is not None and num_delta > 0.0 and (active_bonus + num_delta) > spec.max_bonus:
+                raise ValueError(f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}")
             cur = conn.execute(
                 "INSERT INTO limit_bonuses "
                 "(limit_key, scope_key, delta, reason, approval_id, evidence_ref, granted_by, created_at, expires_at) "
@@ -1197,6 +1400,7 @@ class GovernanceEngine:
                     expires_at,
                 ),
             )
+            effective = self._clamp_limit_value(spec, spec.default + active_bonus + num_delta)
             return {
                 "id": int(cur.lastrowid),
                 "limit_key": clean_key,
@@ -1208,11 +1412,12 @@ class GovernanceEngine:
                 "granted_by": str(granted_by or "desktop_ui"),
                 "created_at": now,
                 "expires_at": expires_at,
+                "effective": effective,
             }
 
         entry = await self._ledger.run(work)
-        effective = await self.effective_limit(clean_key, clean_scope)
-        entry["effective"] = effective
+        effective = float(entry["effective"])
+        expires_at = float(entry["expires_at"])
         await self.record_audit(
             actor_channel_slug=str(granted_by or "desktop_ui"),
             actor_trust_tier="T0" if granted_by == "desktop_ui" else "T1",
@@ -1272,7 +1477,8 @@ class GovernanceEngine:
                     "key": spec.key,
                     "default": spec.default,
                     "bonus": bonus,
-                    "effective": max(spec.min_value, spec.default + bonus),
+                    "effective": self._clamp_limit_value(spec, spec.default + bonus),
+                    "max_bonus": spec.max_bonus,
                     "unit": spec.unit,
                     "scope": spec.scope,
                 }
@@ -1320,6 +1526,7 @@ class GovernanceEngine:
         proposed_usage: dict[str, float] | None = None,
         evidence_ref: str = "",
         evidence_excerpt: str = "",
+        default_decision: str = "require_approval",
     ) -> EvaluationResult:
         """Evaluate an action against 12 ultra-high-risk rules, budget rules, and composable policies."""
         clean_action = str(action_kind or "").strip().lower()
@@ -1419,21 +1626,23 @@ class GovernanceEngine:
 
         matched_policies = await self._ledger.run(find_policies)
         if not matched_policies:
+            fallback = "allow" if default_decision == "allow" else "require_approval"
             res = EvaluationResult(
-                decision="require_approval",
-                reason="no_matching_policy",
+                decision=fallback,
+                reason="default_allow" if fallback == "allow" else "no_matching_policy",
             )
-            await self.record_audit(
-                actor_channel_slug=channel_slug,
-                actor_trust_tier=trust_tier,
-                action_kind=clean_action,
-                target_scope=channel_slug,
-                evidence_ref=evidence_ref,
-                evidence_excerpt=evidence_excerpt,
-                decision=res.decision,
-                ok=False,
-                reason=res.reason,
-            )
+            if fallback != "allow":
+                await self.record_audit(
+                    actor_channel_slug=channel_slug,
+                    actor_trust_tier=trust_tier,
+                    action_kind=clean_action,
+                    target_scope=channel_slug,
+                    evidence_ref=evidence_ref,
+                    evidence_excerpt=evidence_excerpt,
+                    decision=res.decision,
+                    ok=False,
+                    reason=res.reason,
+                )
             return res
 
         winner = max(matched_policies, key=lambda r: _MODE_PRIORITY.get(str(r["mode"]), 0))
@@ -1511,34 +1720,81 @@ class GovernanceEngine:
                     chat_type=chat_type,
                 ):
                     continue
+                rule_scope_kind = str(r["scope_kind"])
+                rule_scope_value = str(r["scope_value"])
                 rule_actor = str(r["actor_key"] or "")
                 if rule_actor and rule_actor != actor_key:
                     continue
                 win_start = _period_window_start(str(r["period"]), now)
-                if rule_actor:
-                    used_row = conn.execute(
-                        "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
-                        "WHERE dimension = ? AND scope_key = ? AND actor_key = ? AND recorded_at >= ?",
-                        (dim, channel_slug, rule_actor, win_start),
-                    ).fetchone()
+                if rule_scope_kind == "all":
+                    if rule_actor:
+                        used_row = conn.execute(
+                            "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
+                            "WHERE dimension = ? AND actor_key = ? AND recorded_at >= ?",
+                            (dim, rule_actor, win_start),
+                        ).fetchone()
+                    else:
+                        used_row = conn.execute(
+                            "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
+                            "WHERE dimension = ? AND recorded_at >= ?",
+                            (dim, win_start),
+                        ).fetchone()
+                    used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
+                    bonus_scopes: tuple[str, ...] = ("global",)
+                elif rule_scope_kind == "channel":
+                    if rule_actor:
+                        used_row = conn.execute(
+                            "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
+                            "WHERE dimension = ? AND scope_key = ? AND actor_key = ? AND recorded_at >= ?",
+                            (dim, channel_slug, rule_actor, win_start),
+                        ).fetchone()
+                    else:
+                        used_row = conn.execute(
+                            "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
+                            "WHERE dimension = ? AND scope_key = ? AND recorded_at >= ?",
+                            (dim, channel_slug, win_start),
+                        ).fetchone()
+                    used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
+                    bonus_scopes = ("global", channel_slug)
                 else:
-                    used_row = conn.execute(
-                        "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
-                        "WHERE dimension = ? AND scope_key = ? AND recorded_at >= ?",
-                        (dim, channel_slug, win_start),
-                    ).fetchone()
-                used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
-                # Include active temporary limit bonuses for this dimension & scope.
+                    if rule_actor:
+                        u_rows = conn.execute(
+                            "SELECT scope_key, amount FROM budget_usage_ledger "
+                            "WHERE dimension = ? AND actor_key = ? AND recorded_at >= ?",
+                            (dim, rule_actor, win_start),
+                        ).fetchall()
+                    else:
+                        u_rows = conn.execute(
+                            "SELECT scope_key, amount FROM budget_usage_ledger "
+                            "WHERE dimension = ? AND recorded_at >= ?",
+                            (dim, win_start),
+                        ).fetchall()
+                    used = sum(
+                        float(ur["amount"])
+                        for ur in u_rows
+                        if _usage_scope_matches(
+                            str(ur["scope_key"]),
+                            rule_scope_kind,
+                            rule_scope_value,
+                            current_slug=channel_slug,
+                        )
+                    )
+                    bonus_scopes = ("global", f"{rule_scope_kind}:{rule_scope_value}")
+                # Include active temporary limit bonuses scoped to this rule's coverage.
                 limit_key = dim_to_limit_key.get(dim, "")
                 bonus = 0.0
                 if limit_key:
+                    b_placeholders = ",".join("?" for _ in bonus_scopes)
                     b_row = conn.execute(
-                        "SELECT COALESCE(SUM(delta), 0.0) AS total FROM limit_bonuses "
-                        "WHERE limit_key = ? AND scope_key IN ('global', ?) "
-                        "AND revoked_at IS NULL AND expires_at > ?",
-                        (limit_key, channel_slug, now),
+                        f"SELECT COALESCE(SUM(delta), 0.0) AS total FROM limit_bonuses "
+                        f"WHERE limit_key = ? AND scope_key IN ({b_placeholders}) "
+                        f"AND revoked_at IS NULL AND expires_at > ?",
+                        (limit_key, *bonus_scopes, now),
                     ).fetchone()
                     bonus = float(b_row["total"]) if b_row is not None and b_row["total"] is not None else 0.0
+                    spec = LIMIT_REGISTRY.get(limit_key)
+                    if spec is not None and spec.max_bonus is not None:
+                        bonus = min(bonus, spec.max_bonus)
                 effective_cap = max(0.0, float(r["limit_value"]) + bonus)
                 delta = float(proposed_usage[dim])
                 if used + delta > effective_cap:
@@ -1563,6 +1819,17 @@ class GovernanceEngine:
         kind = str(approval["kind"])
         payload = approval.get("payload") if isinstance(approval.get("payload"), dict) else {}
         ultra_cat = str(approval.get("ultra_high_risk_category") or "")
+        reason_text = str(approval.get("reason") or "")
+        if kind == "limit_raise" and payload.get("limit_key"):
+            lk = str(payload.get("limit_key") or "")
+            raw_delta = payload.get("delta")
+            unit = str(payload.get("unit") or "").strip()
+            delta_str = f"{float(raw_delta):+g}" if isinstance(raw_delta, (int, float)) else str(raw_delta or "")
+            unit_part = f" {unit}" if unit else ""
+            change_summary = f"{lk} {delta_str}{unit_part}".strip()
+            line = f"{change_summary} — {reason_text}" if reason_text and change_summary not in reason_text else change_summary
+        else:
+            line = str(reason_text or approval.get("action_kind") or q_id)
         return {
             "task_id": f"{APPROVAL_TASK_PREFIX}{q_id}",
             "title": str(approval.get("action_kind") or kind),
@@ -1574,7 +1841,7 @@ class GovernanceEngine:
                 "domain": "messenger_governance",
                 "category": ultra_cat or kind,
                 "options": ["once", "deny"],
-                "line": str(approval.get("reason") or approval.get("action_kind") or q_id),
+                "line": line,
                 "detail": {
                     "approval_id": q_id,
                     "approval_kind": kind,
@@ -1607,6 +1874,9 @@ class GovernanceEngine:
         evidence_ref: str = "",
         evidence_excerpt: str = "",
         ttl_seconds: float | None = None,
+        desktop_only: bool = False,
+        dedup_pending: bool = False,
+        enforce_rate_limit: bool = True,
     ) -> dict[str, Any]:
         """Register a single-use ``Q<id>`` approval request and push to desktop + bound owner DMs."""
         clean_kind = str(kind or "action").strip().lower()
@@ -1633,21 +1903,50 @@ class GovernanceEngine:
         if clean_cat and clean_cat not in ULTRA_HIGH_RISK_CATEGORY_SET:
             raise ValueError(f"unknown_ultra_high_risk_category:{clean_cat}")
 
-        desktop_only = False
-        if clean_cat:
-            desktop_only = not await self.is_remote_unlocked(clean_cat)
-        elif clean_kind == "desktop_governance":
-            desktop_only = True
+        forced_desktop_only = bool(desktop_only or clean_kind == "desktop_governance")
+        effective_desktop_only = forced_desktop_only or (
+            bool(clean_cat) and not await self.is_remote_unlocked(clean_cat)
+        )
 
         q_id = f"Q{secrets.token_hex(4)}"
-        now = self._clock()
         ttl = float(settings.MESSENGER_APPROVAL_TTL_SECONDS) if ttl_seconds is None else max(60.0, float(ttl_seconds))
-        expires_at = now + ttl
-        clean_payload = dict(payload or {})
+        clean_payload = {k: v for k, v in (payload or {}).items() if k != "_desktop_only"}
+        if forced_desktop_only:
+            clean_payload["_desktop_only"] = True
         payload_json = json.dumps(clean_payload, ensure_ascii=False)
         clean_reason = str(reason or "").strip()[:300]
+        clean_requester = str(requester_channel_slug or "").strip()
+        rate_cap = max(1, int(settings.MESSENGER_APPROVAL_REQUESTS_PER_CHANNEL_HOUR))
 
-        def work(conn: sqlite3.Connection) -> dict[str, Any]:
+        def work(conn: sqlite3.Connection) -> tuple[dict[str, Any] | None, bool, str]:
+            now = self._clock()
+            expires_at = now + ttl
+            if dedup_pending and clean_requester:
+                existing_row = conn.execute(
+                    "SELECT * FROM approval_requests "
+                    "WHERE requester_channel_slug = ? AND kind = ? AND action_kind = ? "
+                    "AND status = 'pending' AND expires_at > ? "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (clean_requester, clean_kind, clean_action, now),
+                ).fetchone()
+                if existing_row is not None:
+                    item = self._row_to_approval(existing_row, now=now)
+                    item["desktop_only"] = bool(
+                        item["kind"] == "desktop_governance"
+                        or item["payload"].get("_desktop_only") is True
+                        or effective_desktop_only
+                    )
+                    item["deduped"] = True
+                    return item, True, ""
+            if enforce_rate_limit and clean_requester and not clean_requester.startswith("desktop:"):
+                cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM approval_requests "
+                    "WHERE requester_channel_slug = ? AND created_at >= ?",
+                    (clean_requester, now - 3600.0),
+                ).fetchone()
+                recent_count = int(cnt_row["cnt"]) if cnt_row is not None else 0
+                if recent_count >= rate_cap:
+                    return None, False, "approval_rate_limited"
             conn.execute(
                 "INSERT INTO approval_requests "
                 "(id, kind, lanlan_name, requester_channel_slug, requester_session_id, "
@@ -1658,7 +1957,7 @@ class GovernanceEngine:
                     q_id,
                     clean_kind,
                     str(lanlan_name or ""),
-                    str(requester_channel_slug or ""),
+                    clean_requester,
                     str(requester_session_id or ""),
                     clean_action,
                     str(target_scope or "global"),
@@ -1671,28 +1970,47 @@ class GovernanceEngine:
                     expires_at,
                 ),
             )
-            return {
-                "id": q_id,
-                "kind": clean_kind,
-                "lanlan_name": str(lanlan_name or ""),
-                "requester_channel_slug": str(requester_channel_slug or ""),
-                "requester_session_id": str(requester_session_id or ""),
-                "action_kind": clean_action,
-                "target_scope": str(target_scope or "global"),
-                "ultra_high_risk_category": clean_cat,
-                "desktop_only": desktop_only,
-                "payload": clean_payload,
-                "reason": clean_reason,
-                "evidence_ref": str(evidence_ref or ""),
-                "evidence_excerpt": str(evidence_excerpt or "")[:200],
-                "status": "pending",
-                "created_at": now,
-                "expires_at": expires_at,
-            }
+            return (
+                {
+                    "id": q_id,
+                    "kind": clean_kind,
+                    "lanlan_name": str(lanlan_name or ""),
+                    "requester_channel_slug": clean_requester,
+                    "requester_session_id": str(requester_session_id or ""),
+                    "action_kind": clean_action,
+                    "target_scope": str(target_scope or "global"),
+                    "ultra_high_risk_category": clean_cat,
+                    "desktop_only": effective_desktop_only,
+                    "payload": clean_payload,
+                    "reason": clean_reason,
+                    "evidence_ref": str(evidence_ref or ""),
+                    "evidence_excerpt": str(evidence_excerpt or "")[:200],
+                    "status": "pending",
+                    "created_at": now,
+                    "expires_at": expires_at,
+                },
+                False,
+                "",
+            )
 
-        approval = await self._ledger.run(work)
+        approval, was_deduped, err_reason = await self._ledger.run(work)
+        if approval is None:
+            await self.record_audit(
+                actor_channel_slug=clean_requester,
+                actor_trust_tier="T2",
+                action_kind=f"approval_created:{clean_action}",
+                target_scope=target_scope,
+                evidence_ref=evidence_ref,
+                evidence_excerpt=evidence_excerpt,
+                decision="deny",
+                ok=False,
+                reason=err_reason or "approval_rejected",
+            )
+            raise ValueError(err_reason or "approval_rejected")
+        if was_deduped:
+            return approval
         await self.record_audit(
-            actor_channel_slug=requester_channel_slug,
+            actor_channel_slug=clean_requester,
             actor_trust_tier="T0" if clean_kind == "desktop_governance" else "T2",
             action_kind=f"approval_created:{clean_action}",
             target_scope=target_scope,
@@ -1701,7 +2019,7 @@ class GovernanceEngine:
             decision="pending",
             ok=True,
             reason=clean_reason,
-            detail={"approval_id": q_id, "desktop_only": desktop_only},
+            detail={"approval_id": q_id, "desktop_only": effective_desktop_only},
         )
         card = self.build_desktop_question_row(approval)
         await _invoke_hook(self._on_approval_opened, card, "on_approval_opened")
@@ -1741,7 +2059,8 @@ class GovernanceEngine:
                 reason=f"limit_not_raisable:{clean_key}",
             )
             raise ValueError(f"limit_not_raisable:{clean_key}")
-        if clean_key not in LIMIT_REGISTRY:
+        spec = LIMIT_REGISTRY.get(clean_key)
+        if spec is None:
             raise ValueError(f"unknown_limit_key:{clean_key}")
         num_delta = float(delta)
         if not math.isfinite(num_delta) or num_delta == 0.0:
@@ -1753,8 +2072,10 @@ class GovernanceEngine:
         else:
             hours = None
         clean_scope = str(scope_key or "global").strip() or "global"
-        current_effective = await self.effective_limit(clean_key, clean_scope)
-        spec = LIMIT_REGISTRY[clean_key]
+        raw_total, active_bonus, current_effective = await self._effective_limit_parts(clean_key, clean_scope)
+        if spec.max_bonus is not None and num_delta > 0.0 and (active_bonus + num_delta) > spec.max_bonus:
+            raise ValueError(f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}")
+        proposed_effective = self._clamp_limit_value(spec, raw_total + num_delta)
         return await self.create_approval(
             kind="limit_raise",
             lanlan_name=lanlan_name,
@@ -1769,15 +2090,16 @@ class GovernanceEngine:
                 "duration_hours": hours,
                 "unit": spec.unit,
                 "current_effective": current_effective,
-                "proposed_effective": max(spec.min_value, current_effective + num_delta),
+                "proposed_effective": proposed_effective,
             },
             reason=reason or f"Raise {clean_key} by {num_delta:g} {spec.unit}",
             evidence_ref=evidence_ref,
             evidence_excerpt=evidence_excerpt,
+            dedup_pending=True,
         )
 
     async def get_approval(self, approval_id: str) -> dict[str, Any] | None:
-        """Fetch one ``Q<id>`` approval record by ID."""
+        """Fetch one ``Q<id>`` approval record by ID with computed ``desktop_only`` flag."""
         q_id = normalize_approval_id(approval_id)
         if not q_id:
             return None
@@ -1790,7 +2112,21 @@ class GovernanceEngine:
             ).fetchone()
             if r is None:
                 return None
-            return self._row_to_approval(r, now=now)
+            item = self._row_to_approval(r, now=now)
+            cat = item["ultra_high_risk_category"]
+            cat_unlocked = False
+            if cat:
+                u = conn.execute(
+                    "SELECT 1 FROM remote_unlocks WHERE category = ? AND expires_at > ?",
+                    (cat, now),
+                ).fetchone()
+                cat_unlocked = u is not None
+            item["desktop_only"] = bool(
+                item["kind"] == "desktop_governance"
+                or item["payload"].get("_desktop_only") is True
+                or (cat and not cat_unlocked)
+            )
+            return item
 
         return await self._ledger.run(work)
 
@@ -1865,30 +2201,43 @@ class GovernanceEngine:
             await _invoke_hook(self._on_approval_closed, item, "on_approval_closed")
         return expired
 
-    async def list_approvals(self, *, status: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
-        """List approval requests (expiring overdue pending ones first)."""
+    async def list_approvals(self, *, status: str | None = None, limit: int | None = 50) -> list[dict[str, Any]]:
+        """List approval requests (expiring overdue pending ones first). Pass ``limit=None`` for all rows."""
         await self.expire_stale_approvals()
         now = self._clock()
-        capped = max(1, min(int(limit), 200))
+        capped = max(1, min(int(limit), 200)) if limit is not None else None
         unlocked_set = {u["category"] for u in await self.list_remote_unlocks() if u["unlocked"]}
 
         def work(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            if status:
-                rows = conn.execute(
-                    "SELECT * FROM approval_requests WHERE status = ? ORDER BY created_at ASC LIMIT ?",
-                    (status, capped),
-                ).fetchall()
+            if status == "pending":
+                sql = "SELECT * FROM approval_requests WHERE status = 'pending' AND expires_at > ? ORDER BY created_at ASC"
+                params: tuple[Any, ...] = (now,)
+                if capped is not None:
+                    sql += " LIMIT ?"
+                    params = (now, capped)
+                rows = conn.execute(sql, params).fetchall()
+            elif status:
+                sql = "SELECT * FROM approval_requests WHERE status = ? ORDER BY created_at ASC"
+                params = (status,)
+                if capped is not None:
+                    sql += " LIMIT ?"
+                    params = (status, capped)
+                rows = conn.execute(sql, params).fetchall()
             else:
-                rows = conn.execute(
-                    "SELECT * FROM approval_requests ORDER BY created_at DESC LIMIT ?",
-                    (capped,),
-                ).fetchall()
+                sql = "SELECT * FROM approval_requests ORDER BY created_at DESC"
+                params = ()
+                if capped is not None:
+                    sql += " LIMIT ?"
+                    params = (capped,)
+                rows = conn.execute(sql, params).fetchall()
             out: list[dict[str, Any]] = []
             for r in rows:
                 item = self._row_to_approval(r, now=now)
                 cat = item["ultra_high_risk_category"]
                 item["desktop_only"] = bool(
-                    item["kind"] == "desktop_governance" or (cat and cat not in unlocked_set)
+                    item["kind"] == "desktop_governance"
+                    or item["payload"].get("_desktop_only") is True
+                    or (cat and cat not in unlocked_set)
                 )
                 out.append(item)
             return out
@@ -1896,8 +2245,8 @@ class GovernanceEngine:
         return await self._ledger.run(work)
 
     async def list_pending_question_rows(self) -> list[dict[str, Any]]:
-        """Return all pending ``Q<id>`` approvals formatted for ``GET /console/questions``."""
-        pending = await self.list_approvals(status="pending", limit=50)
+        """Return all non-expired pending ``Q<id>`` approvals formatted for ``GET /console/questions``."""
+        pending = await self.list_approvals(status="pending", limit=None)
         return [self.build_desktop_question_row(item) for item in pending]
 
     async def resolve_approval_desktop(
@@ -1952,6 +2301,8 @@ class GovernanceEngine:
             target_scope=q_id,
             require_non_negated=(norm_dec == "approved"),
             require_owner_dm=True,
+            required_target_id=q_id,
+            disallow_reuse=True,
         )
         if not ev.ok:
             return {"ok": False, "reason": ev.reason, "evidence_ref": ev.ref}
@@ -1971,8 +2322,11 @@ class GovernanceEngine:
             )
             return {"ok": False, "reason": "approval_not_pending"}
 
-        # Track B desktop governance confirmation cards are desktop-only.
-        if existing["kind"] == "desktop_governance" and norm_dec == "approved":
+        # Track B desktop governance confirmation cards (including downgraded policy/budget/limit mutations) are desktop-only.
+        if (
+            existing["kind"] == "desktop_governance"
+            or (isinstance(existing.get("payload"), dict) and existing["payload"].get("_desktop_only") is True)
+        ) and norm_dec == "approved":
             await self.record_audit(
                 actor_channel_slug=channel_slug,
                 actor_trust_tier="T1",
@@ -2020,6 +2374,35 @@ class GovernanceEngine:
             return {"ok": False, "reason": "approval_not_pending"}
         return {"ok": True, "approval": committed}
 
+    async def _dispatch_approval_post_commit(
+        self,
+        approval: dict[str, Any],
+        *,
+        decision: str,
+        is_remote: bool,
+        decided_channel_slug: str,
+    ) -> None:
+        """Broadcast close across desktop surfaces, copy receipt to owner DMs, and wake requester."""
+        await _invoke_hook(self._on_approval_closed, approval, "on_approval_closed")
+        await _invoke_hook(
+            self._on_owner_notify,
+            {
+                "kind": "approval_resolved",
+                "approval": approval,
+                "is_remote": is_remote,
+                "decided_channel_slug": decided_channel_slug,
+                "force_notify": bool(is_remote and approval["ultra_high_risk_category"] and decision == "approved"),
+            },
+            "on_owner_notify",
+        )
+        await _invoke_hook(self._on_requester_wake, approval, "on_requester_wake")
+
+    def _track_bg_task(self, coro: Awaitable[Any]) -> asyncio.Task[Any]:
+        task = asyncio.ensure_future(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
+
     async def _commit_approval_cas(
         self,
         *,
@@ -2035,9 +2418,35 @@ class GovernanceEngine:
         require_remote_unlock_category: str = "",
     ) -> dict[str, Any] | None:
         """Atomically transition ``approval_requests`` from pending -> approved/denied and apply side effects."""
-        now = self._clock()
 
         def cas_work(conn: sqlite3.Connection) -> tuple[dict[str, Any] | None, str]:
+            # Capture timestamp inside the active SQLite transaction (after BEGIN IMMEDIATE).
+            now = self._clock()
+            if is_remote and decided_evidence_ref.startswith("M"):
+                reused = conn.execute(
+                    "SELECT 1 FROM governance_audit "
+                    "WHERE evidence_ref = ? AND ok = 1 "
+                    "AND decision NOT IN ('pending', 'allow_and_notify') "
+                    "AND action_kind NOT LIKE 'approval_created:%' LIMIT 1",
+                    (decided_evidence_ref,),
+                ).fetchone()
+                if reused is not None:
+                    return None, "evidence_already_used"
+            if is_remote and decision == "approved":
+                pre = conn.execute(
+                    "SELECT kind, payload_json FROM approval_requests WHERE id = ? AND status = 'pending' AND expires_at > ?",
+                    (q_id, now),
+                ).fetchone()
+                if pre is None:
+                    return None, "approval_not_pending"
+                try:
+                    pre_payload = json.loads(pre["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    pre_payload = {}
+                if str(pre["kind"]) == "desktop_governance" or (
+                    isinstance(pre_payload, dict) and pre_payload.get("_desktop_only") is True
+                ):
+                    return None, "desktop_governance_desktop_only"
             if require_remote_unlock_category:
                 unlocked = conn.execute(
                     "SELECT 1 FROM remote_unlocks WHERE category = ? AND expires_at > ?",
@@ -2063,35 +2472,61 @@ class GovernanceEngine:
                 payload = approval["payload"]
                 kind = approval["kind"]
                 if kind == "limit_raise":
-                    lk = str(payload.get("limit_key") or "")
-                    if lk in LIMIT_REGISTRY and lk not in NON_RAISABLE_LIMITS:
+                    lk = str(payload.get("limit_key") or "").strip()
+                    spec = LIMIT_REGISTRY.get(lk)
+                    if spec is not None and lk not in NON_RAISABLE_LIMITS:
                         delta = float(payload.get("delta") or 0.0)
-                        scope_key = str(payload.get("scope_key") or approval["target_scope"] or "global")
-                        dur = payload.get("duration_hours")
-                        exp = _end_of_day_utc(now) if dur is None else now + (float(dur) * 3600.0)
-                        conn.execute(
-                            "INSERT INTO limit_bonuses "
-                            "(limit_key, scope_key, delta, reason, approval_id, evidence_ref, granted_by, created_at, expires_at) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (
-                                lk,
-                                scope_key,
-                                delta,
-                                approval["reason"][:240],
-                                q_id,
-                                decided_evidence_ref,
-                                decided_by,
-                                now,
-                                exp,
-                            ),
-                        )
-                        conn.execute(
-                            "INSERT INTO owner_effects (approval_id, effect_kind, target_key, payload_json, applied_at) "
-                            "VALUES (?, 'limit_bonus', ?, ?, ?)",
-                            (q_id, f"{lk}@{scope_key}", json.dumps({"delta": delta, "expires_at": exp}), now),
-                        )
+                        scope_key = str(payload.get("scope_key") or approval["target_scope"] or "global").strip() or "global"
+                        scopes = (scope_key,) if scope_key == "global" else ("global", scope_key)
+                        placeholders = ",".join("?" for _ in scopes)
+                        b_row = conn.execute(
+                            f"SELECT COALESCE(SUM(delta), 0.0) AS total FROM limit_bonuses "
+                            f"WHERE limit_key = ? AND scope_key IN ({placeholders}) "
+                            f"AND revoked_at IS NULL AND expires_at > ?",
+                            (lk, *scopes, now),
+                        ).fetchone()
+                        active_bonus = float(b_row["total"]) if b_row is not None and b_row["total"] is not None else 0.0
+                        if spec.max_bonus is not None and delta > 0.0:
+                            remaining = spec.max_bonus - active_bonus
+                            if remaining <= 0.0:
+                                delta = 0.0
+                            else:
+                                delta = min(delta, remaining)
+                        if math.isfinite(delta) and delta != 0.0:
+                            dur = payload.get("duration_hours")
+                            exp = _end_of_day_utc(now) if dur is None else now + (float(dur) * 3600.0)
+                            conn.execute(
+                                "INSERT INTO limit_bonuses "
+                                "(limit_key, scope_key, delta, reason, approval_id, evidence_ref, granted_by, created_at, expires_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (
+                                    lk,
+                                    scope_key,
+                                    delta,
+                                    approval["reason"][:240],
+                                    q_id,
+                                    decided_evidence_ref,
+                                    decided_by,
+                                    now,
+                                    exp,
+                                ),
+                            )
+                            conn.execute(
+                                "INSERT INTO owner_effects (approval_id, effect_kind, target_key, payload_json, applied_at) "
+                                "VALUES (?, 'limit_bonus', ?, ?, ?)",
+                                (q_id, f"{lk}@{scope_key}", json.dumps({"delta": delta, "expires_at": exp}), now),
+                            )
                 elif kind == "policy_upsert":
-                    rid = str(payload.get("policy_id") or f"R{secrets.token_hex(4)}")
+                    norm = _normalize_policy_fields(
+                        scope_kind=payload.get("scope_kind") or "all",
+                        scope_value=payload.get("scope_value") or "",
+                        action_pattern=payload.get("action_pattern") or "*",
+                        mode=payload.get("mode") or "allow_and_notify",
+                        policy_id=payload.get("policy_id") or "",
+                        expires_at=payload.get("expires_at"),
+                        now=None,
+                    )
+                    rid = norm["policy_id"] or f"R{secrets.token_hex(4)}"
                     conn.execute(
                         "INSERT INTO governance_policies "
                         "(id, scope_kind, scope_value, action_pattern, mode, evidence_ref, evidence_excerpt, "
@@ -2104,25 +2539,34 @@ class GovernanceEngine:
                         "expires_at = excluded.expires_at, enabled = 1",
                         (
                             rid,
-                            str(payload.get("scope_kind") or "all"),
-                            str(payload.get("scope_value") or ""),
-                            str(payload.get("action_pattern") or "*"),
-                            str(payload.get("mode") or "allow_and_notify"),
+                            norm["scope_kind"],
+                            norm["scope_value"],
+                            norm["action_pattern"],
+                            norm["mode"],
                             decided_evidence_ref,
                             decided_evidence_excerpt[:200],
                             decided_by,
                             now,
                             now,
-                            payload.get("expires_at"),
+                            norm["expires_at"],
                         ),
                     )
                     conn.execute(
                         "INSERT INTO owner_effects (approval_id, effect_kind, target_key, payload_json, applied_at) "
                         "VALUES (?, 'policy_upsert', ?, ?, ?)",
-                        (q_id, rid, json.dumps(payload, ensure_ascii=False), now),
+                        (q_id, rid, json.dumps({**norm, "policy_id": rid}, ensure_ascii=False), now),
                     )
                 elif kind == "budget_upsert":
-                    bid = str(payload.get("rule_id") or f"B{secrets.token_hex(4)}")
+                    norm_b = _normalize_budget_fields(
+                        scope_kind=payload.get("scope_kind") or "all",
+                        scope_value=payload.get("scope_value") or "",
+                        actor_key=payload.get("actor_key") or "",
+                        dimension=payload.get("dimension") or "count",
+                        period=payload.get("period") or "daily",
+                        limit_value=payload.get("limit_value") if payload.get("limit_value") is not None else 0.0,
+                        rule_id=payload.get("rule_id") or "",
+                    )
+                    bid = norm_b["rule_id"] or f"B{secrets.token_hex(4)}"
                     conn.execute(
                         "INSERT INTO budget_rules "
                         "(id, scope_kind, scope_value, actor_key, dimension, period, limit_value, "
@@ -2135,12 +2579,12 @@ class GovernanceEngine:
                         "evidence_excerpt = excluded.evidence_excerpt, updated_at = excluded.updated_at, enabled = 1",
                         (
                             bid,
-                            str(payload.get("scope_kind") or "all"),
-                            str(payload.get("scope_value") or ""),
-                            str(payload.get("actor_key") or ""),
-                            str(payload.get("dimension") or "count"),
-                            str(payload.get("period") or "daily"),
-                            float(payload.get("limit_value") or 0.0),
+                            norm_b["scope_kind"],
+                            norm_b["scope_value"],
+                            norm_b["actor_key"],
+                            norm_b["dimension"],
+                            norm_b["period"],
+                            norm_b["limit_value"],
                             decided_evidence_ref,
                             decided_evidence_excerpt[:200],
                             decided_by,
@@ -2151,7 +2595,7 @@ class GovernanceEngine:
                     conn.execute(
                         "INSERT INTO owner_effects (approval_id, effect_kind, target_key, payload_json, applied_at) "
                         "VALUES (?, 'budget_upsert', ?, ?, ?)",
-                        (q_id, bid, json.dumps(payload, ensure_ascii=False), now),
+                        (q_id, bid, json.dumps({**norm_b, "rule_id": bid}, ensure_ascii=False), now),
                     )
                 else:
                     conn.execute(
@@ -2159,9 +2603,60 @@ class GovernanceEngine:
                         "VALUES (?, ?, ?, ?, ?)",
                         (q_id, kind, approval["target_scope"], json.dumps(payload, ensure_ascii=False), now),
                     )
+            # Write resolution audit atomically inside the same SQLite transaction so cancellation
+            # after commit can never lose the audit trail.
+            audit_detail = json.dumps(
+                {
+                    "approval_id": q_id,
+                    "decided_by": decided_by,
+                    "ultra_high_risk_category": approval["ultra_high_risk_category"],
+                },
+                ensure_ascii=False,
+            )
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    now,
+                    str(decided_channel_slug or ""),
+                    str(decided_trust_tier or "T2"),
+                    f"approval_{decision}:{approval['action_kind']}",
+                    str(approval["target_scope"] or ""),
+                    str(decided_evidence_ref or ""),
+                    str(decided_evidence_excerpt or "")[:200],
+                    str(decision or ""),
+                    1 if decision == "approved" else 0,
+                    str(note or ""),
+                    audit_detail,
+                ),
+            )
             return approval, ""
 
-        approval, fail_reason = await self._ledger.run(cas_work)
+        ledger_task = asyncio.ensure_future(self._ledger.run(cas_work))
+        try:
+            approval, fail_reason = await asyncio.shield(ledger_task)
+        except asyncio.CancelledError:
+            # If the caller cancels while the SQLite transaction is in flight, still deliver
+            # close/notify/wake once the transaction finishes committing.
+            def _on_late_commit(fut: asyncio.Future[Any]) -> None:
+                if fut.cancelled() or fut.exception() is not None:
+                    return
+                late_approval, _ = fut.result()
+                if late_approval is not None:
+                    self._track_bg_task(
+                        self._dispatch_approval_post_commit(
+                            late_approval,
+                            decision=decision,
+                            is_remote=is_remote,
+                            decided_channel_slug=decided_channel_slug,
+                        )
+                    )
+
+            ledger_task.add_done_callback(_on_late_commit)
+            raise
+
         if approval is None:
             await self.expire_stale_approvals()
             await self.record_audit(
@@ -2177,37 +2672,15 @@ class GovernanceEngine:
             )
             return None
 
-        await self.record_audit(
-            actor_channel_slug=decided_channel_slug,
-            actor_trust_tier=decided_trust_tier,
-            action_kind=f"approval_{decision}:{approval['action_kind']}",
-            target_scope=approval["target_scope"],
-            evidence_ref=decided_evidence_ref,
-            evidence_excerpt=decided_evidence_excerpt,
-            decision=decision,
-            ok=(decision == "approved"),
-            reason=note,
-            detail={
-                "approval_id": q_id,
-                "decided_by": decided_by,
-                "ultra_high_risk_category": approval["ultra_high_risk_category"],
-            },
+        hook_task = self._track_bg_task(
+            self._dispatch_approval_post_commit(
+                approval,
+                decision=decision,
+                is_remote=is_remote,
+                decided_channel_slug=decided_channel_slug,
+            )
         )
-        # Broadcast close across all desktop/Electron windows + copy receipt to other bound owner DMs.
-        await _invoke_hook(self._on_approval_closed, approval, "on_approval_closed")
-        await _invoke_hook(
-            self._on_owner_notify,
-            {
-                "kind": "approval_resolved",
-                "approval": approval,
-                "is_remote": is_remote,
-                "decided_channel_slug": decided_channel_slug,
-                "force_notify": bool(is_remote and approval["ultra_high_risk_category"] and decision == "approved"),
-            },
-            "on_owner_notify",
-        )
-        # Wake the requesting session/channel on approval or denial.
-        await _invoke_hook(self._on_requester_wake, approval, "on_requester_wake")
+        await asyncio.shield(hook_task)
         return approval
 
     # ------------------------------------------------------------------
@@ -2238,6 +2711,62 @@ class GovernanceEngine:
             )
             return {"ok": False, "reason": "remote_unlock_settings_only"}
 
+        # Normalize & validate mutation payload identically before either direct execution or Q<id> card creation.
+        normalized_payload: dict[str, Any] = dict(payload or {})
+        now = self._clock()
+        if action_kind == "policy_upsert":
+            normalized_payload = _normalize_policy_fields(
+                scope_kind=normalized_payload.get("scope_kind") or "all",
+                scope_value=normalized_payload.get("scope_value") or "",
+                action_pattern=normalized_payload.get("action_pattern") or "*",
+                mode=normalized_payload.get("mode") or "allow_and_notify",
+                policy_id=normalized_payload.get("policy_id") or "",
+                expires_at=normalized_payload.get("expires_at"),
+                now=now,
+            )
+        elif action_kind == "budget_upsert":
+            normalized_payload = _normalize_budget_fields(
+                scope_kind=normalized_payload.get("scope_kind") or "all",
+                scope_value=normalized_payload.get("scope_value") or "",
+                actor_key=normalized_payload.get("actor_key") or "",
+                dimension=normalized_payload.get("dimension") or "count",
+                period=normalized_payload.get("period") or "daily",
+                limit_value=normalized_payload.get("limit_value") if normalized_payload.get("limit_value") is not None else 0.0,
+                rule_id=normalized_payload.get("rule_id") or "",
+            )
+        elif action_kind == "limit_raise":
+            clean_key = str(normalized_payload.get("limit_key") or "").strip()
+            if clean_key in NON_RAISABLE_LIMITS:
+                raise ValueError(f"limit_not_raisable:{clean_key}")
+            spec = LIMIT_REGISTRY.get(clean_key)
+            if spec is None:
+                raise ValueError(f"unknown_limit_key:{clean_key}")
+            raw_delta = normalized_payload.get("delta")
+            if isinstance(raw_delta, bool) or not isinstance(raw_delta, (int, float)):
+                raise ValueError("invalid_limit_delta")
+            num_delta = float(raw_delta)
+            if not math.isfinite(num_delta) or num_delta == 0.0:
+                raise ValueError("invalid_limit_delta")
+            clean_scope = str(normalized_payload.get("scope_key") or target_scope or "global").strip() or "global"
+            _raw_tot, active_bonus, _eff = await self._effective_limit_parts(clean_key, clean_scope)
+            if spec.max_bonus is not None and num_delta > 0.0 and (active_bonus + num_delta) > spec.max_bonus:
+                raise ValueError(f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}")
+            raw_dur = normalized_payload.get("duration_hours")
+            clean_dur: float | None = None
+            if raw_dur is not None:
+                if isinstance(raw_dur, bool) or not isinstance(raw_dur, (int, float)):
+                    raise ValueError("invalid_duration_hours")
+                clean_dur = float(raw_dur)
+                if not math.isfinite(clean_dur) or clean_dur <= 0.0 or clean_dur > 720.0:
+                    raise ValueError("invalid_duration_hours")
+            normalized_payload = {
+                "limit_key": clean_key,
+                "delta": num_delta,
+                "scope_key": clean_scope,
+                "duration_hours": clean_dur,
+                "unit": spec.unit,
+            }
+
         ev = await self.verify_desktop_turn_evidence(
             lanlan_name=lanlan_name,
             action_kind=action_kind,
@@ -2259,10 +2788,11 @@ class GovernanceEngine:
                 action_kind=action_kind,
                 target_scope=target_scope,
                 ultra_high_risk_category=ultra_high_risk_category,
-                payload=payload,
+                payload=normalized_payload,
                 reason=reason or f"Confirm desktop governance action: {action_kind}",
                 evidence_ref=ev.ref,
                 evidence_excerpt=ev.excerpt,
+                desktop_only=True,
             )
             return {
                 "ok": False,
@@ -2274,26 +2804,26 @@ class GovernanceEngine:
         # Verified typed desktop turn (is_voice == False) for non-ultra-high-risk governance mutation.
         if action_kind == "policy_upsert":
             policy = await self.upsert_policy(
-                scope_kind=str(payload.get("scope_kind") or "all"),
-                scope_value=str(payload.get("scope_value") or ""),
-                action_pattern=str(payload.get("action_pattern") or "*"),
-                mode=str(payload.get("mode") or "allow_and_notify"),
-                policy_id=str(payload.get("policy_id") or ""),
+                scope_kind=normalized_payload["scope_kind"],
+                scope_value=normalized_payload["scope_value"],
+                action_pattern=normalized_payload["action_pattern"],
+                mode=normalized_payload["mode"],
+                policy_id=normalized_payload["policy_id"],
                 evidence_ref=ev.ref,
                 evidence_excerpt=ev.excerpt,
                 created_by="desktop_text",
-                expires_at=payload.get("expires_at"),
+                expires_at=normalized_payload["expires_at"],
             )
             return {"ok": True, "policy": policy, "evidence_ref": ev.ref}
         if action_kind == "budget_upsert":
             rule = await self.upsert_budget_rule(
-                scope_kind=str(payload.get("scope_kind") or "all"),
-                scope_value=str(payload.get("scope_value") or ""),
-                actor_key=str(payload.get("actor_key") or ""),
-                dimension=str(payload.get("dimension") or "count"),
-                period=str(payload.get("period") or "daily"),
-                limit_value=float(payload.get("limit_value") or 0.0),
-                rule_id=str(payload.get("rule_id") or ""),
+                scope_kind=normalized_payload["scope_kind"],
+                scope_value=normalized_payload["scope_value"],
+                actor_key=normalized_payload["actor_key"],
+                dimension=normalized_payload["dimension"],
+                period=normalized_payload["period"],
+                limit_value=normalized_payload["limit_value"],
+                rule_id=normalized_payload["rule_id"],
                 evidence_ref=ev.ref,
                 evidence_excerpt=ev.excerpt,
                 created_by="desktop_text",
@@ -2301,10 +2831,10 @@ class GovernanceEngine:
             return {"ok": True, "budget_rule": rule, "evidence_ref": ev.ref}
         if action_kind == "limit_raise":
             bonus = await self.apply_limit_bonus(
-                limit_key=str(payload.get("limit_key") or ""),
-                delta=float(payload.get("delta") or 0.0),
-                scope_key=str(payload.get("scope_key") or target_scope or "global"),
-                duration_hours=payload.get("duration_hours"),
+                limit_key=normalized_payload["limit_key"],
+                delta=normalized_payload["delta"],
+                scope_key=normalized_payload["scope_key"],
+                duration_hours=normalized_payload["duration_hours"],
                 reason=reason,
                 evidence_ref=ev.ref,
                 granted_by="desktop_text",

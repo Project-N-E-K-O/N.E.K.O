@@ -396,7 +396,12 @@
               </el-tag>
             </td>
             <td class="mono small">{{ req.target_scope }}</td>
-            <td class="small">{{ req.reason }}</td>
+            <td class="small">
+              <div v-if="approvalChangeDetail(req)" class="mono" :data-testid="`approval-detail-${req.id}`">
+                {{ approvalChangeDetail(req) }}
+              </div>
+              <div>{{ req.reason }}</div>
+            </td>
             <td class="act">
               <el-button
                 size="small"
@@ -444,6 +449,7 @@ import {
   unbindMessengerPlugin,
 } from '@/api/messenger'
 import type {
+  MessengerApprovalRequest,
   MessengerChannelPolicy,
   MessengerChatType,
   MessengerOverview,
@@ -664,6 +670,35 @@ function removeShareNo(entityKey: string) {
   void runAction(`share-no:del:${entityKey}`, async () => {
     await setMessengerShareNo({ entity_key: entityKey, blocked: false })
   })
+}
+
+function approvalChangeDetail(req: MessengerApprovalRequest): string {
+  const payload = req.payload && typeof req.payload === 'object' ? req.payload : {}
+  if (req.kind === 'limit_raise') {
+    const key = typeof payload.limit_key === 'string' ? payload.limit_key : ''
+    const delta = typeof payload.delta === 'number' ? `${payload.delta > 0 ? '+' : ''}${payload.delta}` : ''
+    const unit = typeof payload.unit === 'string' ? payload.unit : ''
+    const dur = typeof payload.duration_hours === 'number' ? ` (${payload.duration_hours}h)` : ''
+    return [key, delta, unit].filter(Boolean).join(' ') + dur
+  }
+  if (req.kind === 'policy_upsert') {
+    const scopeKind = typeof payload.scope_kind === 'string' ? payload.scope_kind : ''
+    const scopeValue = typeof payload.scope_value === 'string' ? payload.scope_value : ''
+    const pattern = typeof payload.action_pattern === 'string' ? payload.action_pattern : ''
+    const mode = typeof payload.mode === 'string' ? payload.mode : ''
+    const scopePart = scopeValue ? `${scopeKind}:${scopeValue}` : scopeKind
+    return [scopePart, pattern, mode ? `-> ${mode}` : ''].filter(Boolean).join(' ')
+  }
+  if (req.kind === 'budget_upsert') {
+    const dim = typeof payload.dimension === 'string' ? payload.dimension : ''
+    const period = typeof payload.period === 'string' ? payload.period : ''
+    const lim = typeof payload.limit_value === 'number' ? `<= ${payload.limit_value}` : ''
+    return [dim, period, lim].filter(Boolean).join(' ')
+  }
+  if (typeof payload.tool === 'string' && payload.tool) {
+    return payload.tool
+  }
+  return ''
 }
 
 function decideApproval(approvalId: string, choice: 'once' | 'deny') {

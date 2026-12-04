@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -24,6 +25,24 @@ from fastapi import APIRouter, HTTPException
 
 def _default_refuse(status: int, code: str, **more: Any) -> HTTPException:
     return HTTPException(status, {"code": code, **more})
+
+
+def _parse_finite_float(
+    raw: Any,
+    *,
+    field: str,
+    refuse: Callable[..., HTTPException],
+) -> float:
+    """Convert JSON numeric input to a finite float, mapping overflow/non-finite to 400."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise refuse(400, "bad_number", field=field)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        raise refuse(400, "bad_number", field=field) from None
+    if not math.isfinite(value):
+        raise refuse(400, "bad_number", field=field)
+    return value
 
 
 def register_messenger_console_routes(
@@ -202,9 +221,7 @@ def register_messenger_console_routes(
         raw_expires = body.get("expires_at")
         expires_at: float | None = None
         if raw_expires is not None:
-            if isinstance(raw_expires, bool) or not isinstance(raw_expires, (int, float)):
-                raise refuse(400, "bad_number", field="expires_at")
-            expires_at = float(raw_expires)
+            expires_at = _parse_finite_float(raw_expires, field="expires_at", refuse=refuse)
         host = await get_host()
         try:
             policy = await host.governance.upsert_policy(
@@ -238,9 +255,7 @@ def register_messenger_console_routes(
         actor_key = str(body.get("actor_key") or "").strip()
         dimension = str(body.get("dimension") or "").strip().lower()
         period = str(body.get("period") or "daily").strip().lower()
-        raw_limit = body.get("limit_value")
-        if isinstance(raw_limit, bool) or not isinstance(raw_limit, (int, float)):
-            raise refuse(400, "bad_number", field="limit_value")
+        limit_value = _parse_finite_float(body.get("limit_value"), field="limit_value", refuse=refuse)
         rule_id = str(body.get("rule_id") or "").strip()
         host = await get_host()
         try:
@@ -250,7 +265,7 @@ def register_messenger_console_routes(
                 actor_key=actor_key,
                 dimension=dimension,
                 period=period,
-                limit_value=float(raw_limit),
+                limit_value=limit_value,
                 rule_id=rule_id,
                 evidence_ref="desktop_ui",
                 evidence_excerpt=str(body.get("reason") or "Local console budget update")[:200],
@@ -285,9 +300,7 @@ def register_messenger_console_routes(
         raw_hours = body.get("duration_hours")
         duration_hours: float | None = None
         if raw_hours is not None:
-            if isinstance(raw_hours, bool) or not isinstance(raw_hours, (int, float)):
-                raise refuse(400, "bad_number", field="duration_hours")
-            duration_hours = float(raw_hours)
+            duration_hours = _parse_finite_float(raw_hours, field="duration_hours", refuse=refuse)
         reason = str(body.get("reason") or "").strip()
         host = await get_host()
         try:
@@ -339,21 +352,17 @@ def register_messenger_console_routes(
         body = payload or {}
         limit_key = str(body.get("limit_key") or "").strip()
         scope_key = str(body.get("scope_key") or "global").strip() or "global"
-        raw_delta = body.get("delta")
-        if isinstance(raw_delta, bool) or not isinstance(raw_delta, (int, float)):
-            raise refuse(400, "bad_number", field="delta")
+        delta_val = _parse_finite_float(body.get("delta"), field="delta", refuse=refuse)
         raw_hours = body.get("duration_hours")
         duration_hours: float | None = None
         if raw_hours is not None:
-            if isinstance(raw_hours, bool) or not isinstance(raw_hours, (int, float)):
-                raise refuse(400, "bad_number", field="duration_hours")
-            duration_hours = float(raw_hours)
+            duration_hours = _parse_finite_float(raw_hours, field="duration_hours", refuse=refuse)
         reason = str(body.get("reason") or "").strip()
         host = await get_host()
         try:
             bonus = await host.governance.apply_limit_bonus(
                 limit_key=limit_key,
-                delta=float(raw_delta),
+                delta=delta_val,
                 scope_key=scope_key,
                 duration_hours=duration_hours,
                 reason=reason,

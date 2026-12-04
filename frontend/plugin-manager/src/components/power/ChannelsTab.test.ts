@@ -333,6 +333,10 @@ describe('ChannelsTab', () => {
     await flush()
     expect(root.querySelector('[data-testid="policy-disabled-hint"]')).toBeTruthy()
 
+    const detailEl = root.querySelector('[data-testid="approval-detail-Qabc12345"]')
+    expect(detailEl?.textContent).toContain('dialogue_external_max_requests')
+    expect(detailEl?.textContent).toContain('+4')
+
     const approveBtn = root.querySelector('[data-testid="approval-approve-Qabc12345"]') as HTMLButtonElement
     expect(approveBtn).toBeTruthy()
     approveBtn.click()

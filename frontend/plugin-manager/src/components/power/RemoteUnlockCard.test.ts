@@ -120,4 +120,30 @@ describe('RemoteUnlockCard', () => {
     expect(api.revokeAllMessengerRemoteUnlocks).toHaveBeenCalledTimes(1)
     expect(revokeAllBtn.disabled).toBe(true)
   })
+
+  it('refreshes unlock state automatically once an active unlock expires', async () => {
+    vi.useFakeTimers()
+    try {
+      const nowSec = Math.floor(Date.now() / 1000)
+      const expiring = makeUnlocks(['package_management']).map(item =>
+        item.category === 'package_management' ? { ...item, expires_at: nowSec + 1 } : item,
+      )
+      api.getMessengerRemoteUnlocks
+        .mockResolvedValueOnce({ unlocks: expiring })
+        .mockResolvedValueOnce({ unlocks: makeUnlocks() })
+
+      const root = await mountCard()
+      expect(root.querySelector('[data-testid="remote-unlock-status-package_management"]')?.textContent).toContain(
+        words.remoteUnlock.statusUnlocked,
+      )
+      await vi.advanceTimersByTimeAsync(1500)
+      await flush()
+      expect(api.getMessengerRemoteUnlocks).toHaveBeenCalledTimes(2)
+      expect(root.querySelector('[data-testid="remote-unlock-status-package_management"]')?.textContent).toContain(
+        words.remoteUnlock.statusDesktopOnly,
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -78,7 +78,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   getMessengerRemoteUnlocks,
@@ -89,6 +89,7 @@ import type { MessengerRemoteUnlockItem } from '@/api/messenger'
 import { describeConsoleError } from './powerFormat'
 
 const DURATION_OPTIONS = [1, 4, 24, 72] as const
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 const { t, te } = useI18n()
 const unlocks = ref<MessengerRemoteUnlockItem[]>([])
@@ -98,8 +99,35 @@ const loaded = ref(false)
 const busy = ref('')
 const error = ref('')
 const note = ref('')
+let expiryTimer: ReturnType<typeof setTimeout> | null = null
 
 const unlockedCount = computed(() => unlocks.value.filter(item => item.unlocked).length)
+
+function clearExpiryTimer() {
+  if (expiryTimer !== null) {
+    clearTimeout(expiryTimer)
+    expiryTimer = null
+  }
+}
+
+function scheduleNextExpiryRefresh() {
+  clearExpiryTimer()
+  const nowMs = Date.now()
+  let earliestMs: number | null = null
+  for (const item of unlocks.value) {
+    if (!item.unlocked || typeof item.expires_at !== 'number') continue
+    const targetMs = item.expires_at * 1000
+    if (earliestMs === null || targetMs < earliestMs) {
+      earliestMs = targetMs
+    }
+  }
+  if (earliestMs === null) return
+  const delayMs = Math.min(MAX_TIMEOUT_MS, Math.max(50, earliestMs - nowMs + 50))
+  expiryTimer = setTimeout(() => {
+    expiryTimer = null
+    void load()
+  }, delayMs)
+}
 
 function categoryTitle(category: string): string {
   const key = `power.remoteUnlock.categories.${category}.title`
@@ -124,6 +152,7 @@ async function load() {
   try {
     const res = await getMessengerRemoteUnlocks()
     unlocks.value = Array.isArray(res.unlocks) ? res.unlocks : []
+    scheduleNextExpiryRefresh()
     error.value = ''
     loaded.value = true
   } catch (failure) {
@@ -144,7 +173,10 @@ async function toggleCategory(category: string, enabled: boolean) {
       enabled,
       ...(enabled ? { duration_hours: durationHours.value } : {}),
     })
-    if (Array.isArray(res.unlocks)) unlocks.value = res.unlocks
+    if (Array.isArray(res.unlocks)) {
+      unlocks.value = res.unlocks
+      scheduleNextExpiryRefresh()
+    }
     note.value = enabled ? t('power.remoteUnlock.unlockedNote') : t('power.remoteUnlock.revokedNote')
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
@@ -160,7 +192,10 @@ async function revokeAll() {
   note.value = ''
   try {
     const res = await revokeAllMessengerRemoteUnlocks()
-    if (Array.isArray(res.unlocks)) unlocks.value = res.unlocks
+    if (Array.isArray(res.unlocks)) {
+      unlocks.value = res.unlocks
+      scheduleNextExpiryRefresh()
+    }
     note.value = t('power.remoteUnlock.revokedAllNote')
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
@@ -171,6 +206,10 @@ async function revokeAll() {
 
 onMounted(() => {
   void load()
+})
+
+onUnmounted(() => {
+  clearExpiryTimer()
 })
 </script>
 

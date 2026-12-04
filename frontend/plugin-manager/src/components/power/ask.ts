@@ -434,9 +434,15 @@ export function askLines(ask: BoardAsk, t: Translate, te: Exists): string[] {
   if (isGovernanceApprovalAsk(ask)) {
     const detail = ask.detail ?? {}
     const approvalId = text(detail.approval_id) || text(ask.id)
-    const reason = text(detail.reason) || text((ask as { line?: unknown }).line)
+    const askLine = text((ask as { line?: unknown }).line)
+    const detailReason = text(detail.reason)
+    const summary = askLine
+      ? detailReason && !askLine.includes(detailReason)
+        ? `${askLine} (${detailReason})`
+        : askLine
+      : detailReason
     const actionKind = text(detail.action_kind) || text(detail.approval_kind)
-    const parts = [approvalId, actionKind, reason].filter(Boolean)
+    const parts = [approvalId, actionKind, summary].filter(Boolean)
     if (parts.length) return [parts.join(' · ')]
   }
   if (isPlanApprovalAsk(ask)) {

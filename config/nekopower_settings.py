@@ -2762,6 +2762,15 @@ MESSENGER_EVIDENCE_TTL_SECONDS = 24 * 3600
 MESSENGER_APPROVAL_TTL_SECONDS = 24 * 3600
 """Time-to-live (seconds) for pending single-use ``Q<id>`` governance/limit-raise approval requests."""
 
+MESSENGER_APPROVAL_REQUESTS_PER_CHANNEL_HOUR = 6
+"""Per-channel hourly cap on newly created external ``Q<id>`` approval requests (anti-spam)."""
+
+MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS = 15
+"""Hard maximum cumulative bonus above ``DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS`` allowed via ``limit_bonuses``."""
+
+MESSENGER_GOVERNANCE_REAP_INTERVAL_SECONDS = 900.0
+"""Host-managed periodic sweep interval (15 minutes) for expired governance rows and shared artifacts."""
+
 MESSENGER_EVIDENCE_EXCERPT_CHARS = 60
 """Fixed prefix length persisted in ``governance_audit`` for evidence traceability (``ref: text[:60]``)."""
 

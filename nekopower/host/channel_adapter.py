@@ -92,6 +92,7 @@ class _TrustStoreUnavailableError(RuntimeError):
 _PRE_EXECUTION_RETRIABLE_REASONS = frozenset({
     "host_shutting_down",
     "trust_store_unavailable",
+    "governance_unavailable",
     "nekopower_disabled",
     "agent_api_not_ready",
     "quota_exhausted",
@@ -2251,6 +2252,7 @@ class ExternalChannelAdapter:
         trust_tier: str,
         policy: MemoryAccessPolicy,
         actor_scope_global: bool = False,
+        session_id_getter: Callable[[], str] | None = None,
     ) -> dict[str, tuple[dict[str, Any], CustomToolHandler]]:
         team_check_senders = tuple(batch_speakers) if batch_speakers else ((peer_sender_id,) if peer_sender_id else ())
         local_dm_scope = f"dm:{_encode_subject_component(external_chat_id)}"
@@ -2401,9 +2403,95 @@ class ExternalChannelAdapter:
                 lines.append(f"- [M{row['id']}] {who}: {snippet}")
             return truncate_to_tokens("\n".join(lines), settings.MESSENGER_SEARCH_MAX_TOKENS)
 
+        actor_key = _canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else ""
+
+        def _wrap_governed_tool(tool_name: str, handler: CustomToolHandler) -> CustomToolHandler:
+            if self._governance is None:
+                return handler
+            governance = self._governance
+
+            async def _governed(args: dict[str, Any]) -> str:
+                eval_res = await governance.evaluate_action(
+                    action_kind=tool_name,
+                    channel_slug=channel_slug,
+                    platform=platform,
+                    chat_type=chat_type,
+                    actor_key=actor_key,
+                    trust_tier=trust_tier,
+                    proposed_usage={"count": 1.0},
+                    default_decision="allow",
+                )
+                if eval_res.decision == "deny":
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "decision": "deny",
+                            "reason": eval_res.reason,
+                            "policy_id": eval_res.policy_id,
+                        },
+                        ensure_ascii=False,
+                    )
+                if eval_res.decision == "budget_exceeded":
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "decision": "budget_exceeded",
+                            "reason": eval_res.reason,
+                            "budget_rule_id": eval_res.budget_rule_id,
+                            "hint": eval_res.hint,
+                        },
+                        ensure_ascii=False,
+                    )
+                if eval_res.decision == "require_approval":
+                    try:
+                        appr = await governance.create_approval(
+                            kind="action",
+                            lanlan_name=lanlan_name,
+                            requester_channel_slug=channel_slug,
+                            requester_session_id=session_id_getter() if session_id_getter is not None else "",
+                            action_kind=tool_name,
+                            target_scope=channel_slug,
+                            payload={"tool": tool_name},
+                            reason=f"Policy {eval_res.policy_id or 'governance'} requires approval for {tool_name}",
+                            dedup_pending=True,
+                        )
+                    except ValueError as exc:
+                        return json.dumps(
+                            {
+                                "ok": False,
+                                "decision": "deny",
+                                "reason": str(exc),
+                                "policy_id": eval_res.policy_id,
+                            },
+                            ensure_ascii=False,
+                        )
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "decision": "require_approval",
+                            "approval_id": appr["id"],
+                            "policy_id": eval_res.policy_id,
+                        },
+                        ensure_ascii=False,
+                    )
+                outcome = await handler(args)
+                await governance.record_budget_usage(
+                    scope_key=channel_slug,
+                    dimension="count",
+                    amount=1.0,
+                    actor_key=actor_key,
+                    reference_id=tool_name,
+                )
+                return outcome
+
+            return _governed
+
         tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] = {
-            "note": (_NOTE_TOOL_DEF, _note),
-            "search_channel_messages": (_SEARCH_CHANNEL_MESSAGES_TOOL_DEF, _search_channel_messages),
+            "note": (_NOTE_TOOL_DEF, _wrap_governed_tool("note", _note)),
+            "search_channel_messages": (
+                _SEARCH_CHANNEL_MESSAGES_TOOL_DEF,
+                _wrap_governed_tool("search_channel_messages", _search_channel_messages),
+            ),
         }
 
         if self._governance is not None:
@@ -2438,6 +2526,7 @@ class ExternalChannelAdapter:
                         reason=reason,
                         lanlan_name=lanlan_name,
                         requester_channel_slug=channel_slug,
+                        requester_session_id=session_id_getter() if session_id_getter is not None else "",
                     )
                 except ValueError as exc:
                     return f"Limit raise rejected: {exc}"
@@ -2446,6 +2535,7 @@ class ExternalChannelAdapter:
                         "ok": True,
                         "approval_id": approval["id"],
                         "status": approval["status"],
+                        "deduped": bool(approval.get("deduped", False)),
                         "limit_key": limit_key,
                         "delta": float(raw_delta),
                         "expires_at": approval["expires_at"],
@@ -2488,7 +2578,17 @@ class ExternalChannelAdapter:
                         return f"Governance action rejected: unsupported action '{action}'."
 
                     evidence_ref = str(args.get("evidence_ref") or "").strip()
-                    require_non_negated = action in ("upsert_policy", "upsert_budget")
+                    # Every state-changing governance action (including deletes) requires non-negated,
+                    # single-use owner-DM evidence; explicit rule IDs must appear in the evidence text.
+                    required_target_id = ""
+                    if action == "delete_policy":
+                        required_target_id = str(args.get("policy_id") or "").strip()
+                    elif action == "delete_budget":
+                        required_target_id = str(args.get("rule_id") or "").strip()
+                    elif action == "upsert_policy" and str(args.get("policy_id") or "").strip():
+                        required_target_id = str(args.get("policy_id") or "").strip()
+                    elif action == "upsert_budget" and str(args.get("rule_id") or "").strip():
+                        required_target_id = str(args.get("rule_id") or "").strip()
                     target_scope = str(
                         args.get("policy_id")
                         or args.get("rule_id")
@@ -2501,8 +2601,10 @@ class ExternalChannelAdapter:
                         caller_channel_slug=channel_slug,
                         action_kind=action,
                         target_scope=target_scope,
-                        require_non_negated=require_non_negated,
+                        require_non_negated=True,
                         require_owner_dm=True,
+                        required_target_id=required_target_id,
+                        disallow_reuse=True,
                     )
                     if not ev.ok:
                         return json.dumps(
@@ -2511,11 +2613,54 @@ class ExternalChannelAdapter:
                         )
                     try:
                         if action == "upsert_policy":
+                            req_scope_kind = str(args.get("scope_kind") or "all").strip().lower()
+                            req_scope_value = str(args.get("scope_value") or "").strip()
+                            req_pattern = str(args.get("action_pattern") or "*").strip().lower()
+                            req_mode = str(args.get("mode") or "allow_and_notify").strip().lower()
+                            # Global wildcard silent-allow is a root governance override (1A: governance_self_modify)
+                            # and requires an active Settings remote unlock; otherwise downgrade to a desktop Q<id> card.
+                            if (
+                                req_scope_kind == "all"
+                                and req_mode == "allow"
+                                and "*" in req_pattern
+                                and not await governance.is_remote_unlocked("governance_self_modify")
+                            ):
+                                appr = await governance.create_approval(
+                                    kind="policy_upsert",
+                                    lanlan_name=lanlan_name,
+                                    requester_channel_slug=channel_slug,
+                                    requester_session_id=session_id_getter() if session_id_getter is not None else "",
+                                    action_kind="policy_upsert",
+                                    target_scope="all",
+                                    ultra_high_risk_category="governance_self_modify",
+                                    payload={
+                                        "scope_kind": req_scope_kind,
+                                        "scope_value": req_scope_value,
+                                        "action_pattern": req_pattern,
+                                        "mode": req_mode,
+                                        "policy_id": str(args.get("policy_id") or "").strip(),
+                                    },
+                                    reason="Global wildcard silent-allow requires desktop approval (governance_self_modify).",
+                                    evidence_ref=ev.ref,
+                                    evidence_excerpt=ev.excerpt,
+                                    desktop_only=True,
+                                    dedup_pending=True,
+                                )
+                                return json.dumps(
+                                    {
+                                        "ok": False,
+                                        "requires_approval": True,
+                                        "reason": "ultra_high_risk_desktop_only",
+                                        "category": "governance_self_modify",
+                                        "approval_id": appr["id"],
+                                    },
+                                    ensure_ascii=False,
+                                )
                             policy_row = await governance.upsert_policy(
-                                scope_kind=str(args.get("scope_kind") or "all"),
-                                scope_value=str(args.get("scope_value") or ""),
-                                action_pattern=str(args.get("action_pattern") or "*"),
-                                mode=str(args.get("mode") or "allow_and_notify"),
+                                scope_kind=req_scope_kind,
+                                scope_value=req_scope_value,
+                                action_pattern=req_pattern,
+                                mode=req_mode,
                                 policy_id=str(args.get("policy_id") or ""),
                                 evidence_ref=ev.ref,
                                 evidence_excerpt=ev.excerpt,
@@ -2526,6 +2671,8 @@ class ExternalChannelAdapter:
                             removed = await governance.delete_policy(
                                 str(args.get("policy_id") or ""),
                                 actor=f"owner_dm:{channel_slug}",
+                                evidence_ref=ev.ref,
+                                evidence_excerpt=ev.excerpt,
                             )
                             return json.dumps({"ok": True, "removed": bool(removed)}, ensure_ascii=False)
                         if action == "upsert_budget":
@@ -2548,6 +2695,8 @@ class ExternalChannelAdapter:
                         removed = await governance.delete_budget_rule(
                             str(args.get("rule_id") or ""),
                             actor=f"owner_dm:{channel_slug}",
+                            evidence_ref=ev.ref,
+                            evidence_excerpt=ev.excerpt,
                         )
                         return json.dumps({"ok": True, "removed": bool(removed)}, ensure_ascii=False)
                     except ValueError as exc:
@@ -2596,7 +2745,7 @@ class ExternalChannelAdapter:
                 )
                 return json.dumps(res, ensure_ascii=False)
 
-            tools["probe_artifact"] = (_PROBE_ARTIFACT_TOOL_DEF, _probe_artifact)
+            tools["probe_artifact"] = (_PROBE_ARTIFACT_TOOL_DEF, _wrap_governed_tool("probe_artifact", _probe_artifact))
 
         return tools
 
@@ -2780,6 +2929,8 @@ class ExternalChannelAdapter:
             "rendered_profile": "",
             "profile_sig": "",
             "profile_complete": False,
+            "session_id": "",
+            "system_notice_ids": [],
         }
 
         memseen_slug = _channel_storage_key(lanlan_name, channel_kind, session_key)
@@ -2787,6 +2938,7 @@ class ExternalChannelAdapter:
         async def _build_prompt(_session_id: str, session_rotated: bool) -> str:
             # Runs inside ChannelService after claim_dialogue_turn + stop_dialogue_compacting
             # so any in-flight idle compaction has already settled and cleared memseen_state.
+            turn_state["session_id"] = str(_session_id or "")
             if session_rotated:
                 await self.forget_seen(memseen_slug)
             rendered_profile = await self._memory_bridge.get_scoped_context(
@@ -2810,7 +2962,23 @@ class ExternalChannelAdapter:
             turn_state["profile_sig"] = profile_sig
             turn_state["profile_complete"] = False
 
+            def _fetch_system_notices(conn: sqlite3.Connection) -> list[tuple[int, str]]:
+                rows = conn.execute(
+                    "SELECT id, text FROM channel_messages "
+                    "WHERE channel_slug = ? AND direction = 'system' AND dispatch_pending = 1 "
+                    "ORDER BY id ASC LIMIT 20",
+                    (channel_slug,),
+                ).fetchall()
+                return [(int(r["id"]), str(r["text"] or "")) for r in rows]
+
+            sys_notices = await self._ledger.run(_fetch_system_notices)
+            turn_state["system_notice_ids"] = [nid for nid, _ in sys_notices]
+
             prompt_parts: list[str] = []
+            if sys_notices:
+                notice_block = "\n".join(text for _, text in sys_notices if text)
+                if notice_block:
+                    prompt_parts.append(f"[Governance updates]\n{notice_block}")
             if profile_block:
                 profile_section = f"{CHANNEL_PROFILE_INTRO}\n{profile_block}"
                 profile_budget = max(0, total_budget - incoming_tokens - 32)
@@ -2839,6 +3007,7 @@ class ExternalChannelAdapter:
             trust_tier=trust_tier,
             policy=policy,
             actor_scope_global=actor_scope_global,
+            session_id_getter=lambda: str(turn_state.get("session_id") or ""),
         )
 
         effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
@@ -2848,8 +3017,13 @@ class ExternalChannelAdapter:
                     1,
                     int(await self._governance.effective_limit("dialogue_external_max_requests", channel_slug)),
                 )
-            except Exception:  # noqa: BLE001 - fall back to configured default on transient read error
-                effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
+            except Exception as exc:  # noqa: BLE001 - fail closed so transient errors never loosen governance caps
+                logger.warning(
+                    "[Messenger] governance effective_limit unavailable for %s (exc_type=%s); retaining batch",
+                    channel_slug,
+                    type(exc).__name__,
+                )
+                return DialogueTurnResult(ok=False, fallback=False, reason="governance_unavailable")
 
         result = await self._channels.run_dialogue_turn(
             lanlan_name=lanlan_name,
@@ -2878,6 +3052,20 @@ class ExternalChannelAdapter:
                 await asyncio.sleep(0.15)
                 return await self.process_batch(batch, _retried=True)
             return result
+
+        consumed_notice_ids = list(turn_state.get("system_notice_ids") or ())
+        if consumed_notice_ids:
+            def _mark_notices_consumed(conn: sqlite3.Connection) -> None:
+                placeholders = ",".join("?" for _ in consumed_notice_ids)
+                conn.execute(
+                    f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
+                    tuple(consumed_notice_ids),
+                )
+
+            try:
+                await self._ledger.run(_mark_notices_consumed)
+            except Exception as exc:  # noqa: BLE001 - best-effort consumption ack
+                logger.warning("[Messenger] failed to ack system notices (exc_type=%s)", type(exc).__name__)
 
         if (
             turn_state["profile_complete"]
@@ -3557,9 +3745,13 @@ class ExternalChannelAdapter:
 
         def _lookup_dm_target(conn: sqlite3.Connection, platform: str, actor: str) -> tuple[str, str, str]:
             row = conn.execute(
-                "SELECT external_chat_id, channel_slug, lanlan_name FROM channel_messages "
-                "WHERE platform = ? AND chat_type = 'dm' AND direction = 'in' AND sender_id = ? "
-                "ORDER BY id DESC LIMIT 1",
+                "SELECT m.external_chat_id, m.channel_slug, m.lanlan_name "
+                "FROM channel_messages m "
+                "LEFT JOIN channel_policies p "
+                "  ON p.platform = m.platform AND p.external_chat_id = m.external_chat_id "
+                "WHERE m.platform = ? AND m.chat_type = 'dm' AND m.direction = 'in' AND m.sender_id = ? "
+                "  AND (p.external_chat_id IS NULL OR (p.authorized = 1 AND p.chat_type = 'dm')) "
+                "ORDER BY m.id DESC LIMIT 1",
                 (platform, actor),
             ).fetchone()
             if row is not None:
@@ -3585,51 +3777,104 @@ class ExternalChannelAdapter:
             plugin_id = bindings.get(plat)
             if not plugin_id or not actor:
                 continue
-            target_chat_id, target_slug, target_lanlan = await self._ledger.run(
-                lambda conn, p=plat, a=actor: _lookup_dm_target(conn, p, a)
-            )
-            if not target_lanlan:
-                target_lanlan = str(approval.get("lanlan_name") or "")
-            if not target_slug:
-                target_slug = _channel_storage_key(target_lanlan, f"ext_{plat}_dm", target_chat_id)
-            if kind == "approval_resolved" and not force_notify and decided_slug and decided_slug == target_slug:
+            try:
+                target_chat_id, target_slug, target_lanlan = await self._ledger.run(
+                    lambda conn, p=plat, a=actor: _lookup_dm_target(conn, p, a)
+                )
+                if not target_lanlan:
+                    target_lanlan = str(approval.get("lanlan_name") or "")
+                if not target_slug:
+                    target_slug = _channel_storage_key(target_lanlan, f"ext_{plat}_dm", target_chat_id)
+                if kind == "approval_resolved" and not force_notify and decided_slug and decided_slug == target_slug:
+                    continue
+                enq = await self.enqueue_outbound(
+                    channel_slug=target_slug,
+                    plugin_id=plugin_id,
+                    platform=plat,
+                    external_chat_id=target_chat_id,
+                    chat_type="dm",
+                    peer_sender_id=actor,
+                    text=notice_text,
+                    semantic_key=f"{sem_prefix}:{plat}:{target_chat_id}",
+                    expected_lanlan_name=target_lanlan,
+                )
+            except Exception as exc:  # noqa: BLE001 - isolate per-recipient failures so remaining owners are notified
+                logger.warning(
+                    "[Messenger] deliver_governance_notice failed for %s:%s (exc_type=%s)",
+                    plat,
+                    actor,
+                    type(exc).__name__,
+                )
                 continue
-            enq = await self.enqueue_outbound(
-                channel_slug=target_slug,
-                plugin_id=plugin_id,
-                platform=plat,
-                external_chat_id=target_chat_id,
-                chat_type="dm",
-                peer_sender_id=actor,
-                text=notice_text,
-                semantic_key=f"{sem_prefix}:{plat}:{target_chat_id}",
-                expected_lanlan_name=target_lanlan,
-            )
             if enq.get("queued"):
                 delivered += 1
         return delivered
 
     async def wake_after_approval(self, approval: dict[str, Any]) -> None:
-        """Record an audit-friendly wake note when a pending approval is resolved for an active session."""
+        """Deliver an approval resolution wake note to the requesting task-agent or dialogue channel."""
         if self._closed or not isinstance(approval, dict):
             return
         session_id = str(approval.get("requester_session_id") or "").strip()
-        if not session_id:
+        channel_slug = str(approval.get("requester_channel_slug") or "").strip()
+        q_id = str(approval.get("id") or "").strip()
+        status = str(approval.get("status") or approval.get("decision") or "").strip()
+        if not q_id or (not session_id and not channel_slug):
             return
-        q_id = str(approval.get("id") or "")
-        status = str(approval.get("status") or "")
         note_body = f"Approval {q_id} ({approval.get('action_kind', '')}) resolved: {status}."
         try:
-            session = await self._ledger.get_session(session_id)
+            session = await self._ledger.get_session(session_id) if session_id else None
             if session is not None:
-                await self._ledger.add_note(
-                    to_session_id=session_id,
-                    from_session_id=session_id,
-                    body=note_body,
-                    kind="approval_resolved",
-                )
-        except Exception as exc:  # noqa: BLE001 - best-effort wake note
-            logger.debug("[Messenger] wake_after_approval skipped (exc_type=%s)", type(exc).__name__)
+                from nekopower.host.ledger import MessageLimits
+                from nekopower.host.task_agents.types import _ADDRESSED_KINDS
+
+                if session.kind in _ADDRESSED_KINDS:
+                    await self._ledger.message_add(
+                        from_session=session.id,
+                        from_commission=None,
+                        to_session=session.id,
+                        body=note_body,
+                        depth=0,
+                        notify_when_done=False,
+                        notice_after=0.0,
+                        limits=MessageLimits(
+                            target_interval=0.0,
+                            per_hour=100,
+                            queue_max=50,
+                            dedup_seconds=60.0,
+                        ),
+                    )
+                    return
+            if channel_slug and not channel_slug.startswith("desktop:"):
+                now = self._clock()
+                lanlan = str(approval.get("lanlan_name") or "")
+
+                def _insert_system_notice(conn: sqlite3.Connection) -> None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO channel_messages "
+                        "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, "
+                        "direction, sender_id, sender_name, text, trust_tier, is_owner, mentioned, "
+                        "chat_type, lanlan_name, dispatch_pending, created_at) "
+                        "VALUES (?, 'governance', 'governance', ?, ?, 'system', 'governance', 'governance', "
+                        "?, 'T0', 0, 0, 'system', ?, 1, ?)",
+                        (
+                            channel_slug,
+                            channel_slug,
+                            f"approval_resolved:{q_id}",
+                            note_body,
+                            lanlan,
+                            now,
+                        ),
+                    )
+
+                await self._ledger.run(_insert_system_notice)
+        except Exception as exc:  # noqa: BLE001 - wake failure must not break commit, but must be visible
+            logger.warning(
+                "[Messenger] wake_after_approval failed for %s (session=%s, channel=%s, exc_type=%s)",
+                q_id,
+                session_id,
+                channel_slug,
+                type(exc).__name__,
+            )
 
     # ------------------------------------------------------------------
     # Console management overview

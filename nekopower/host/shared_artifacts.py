@@ -47,6 +47,7 @@ from nekopower.host.media_artifacts import (
     has_forbidden_path_syntax,
     is_path_within_approved_roots,
     is_within_root,
+    normalize_approved_roots,
     read_regular_file_bounded,
     sniff_image_mime,
     validate_image_bytes,
@@ -56,7 +57,9 @@ from nekopower.host.paths import HostPaths
 logger = logging.getLogger(__name__)
 
 SHARED_ARTIFACT_ID_RE = re.compile(r"^F[0-9a-f]{16}$")
-_SAFE_STORAGE_NAME_RE = re.compile(r"^[0-9a-f]{16}$")
+_SAFE_STORAGE_NAME_RE = re.compile(r"^[0-9a-f]{16,64}$")
+_ORPHAN_TMP_RE = re.compile(r"^\.art_[0-9a-f]{16}\.tmp$")
+_ORPHAN_TMP_STALE_SECONDS = 300.0
 _TEXT_EXT_MIMES: dict[str, str] = {
     ".json": "application/json",
     ".csv": "text/csv",
@@ -86,6 +89,8 @@ _TEXT_MIMES: frozenset[str] = frozenset(
 )
 _ARCHIVE_RATIO_MIN_UNCOMPRESSED = 65_536
 _PROBE_MAX_ARCHIVE_ENTRIES = 60
+_PROBE_MAX_ENTRY_NAME_CHARS = 200
+_PROBE_MAX_STRUCTURE_CHARS = 4_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,11 +294,14 @@ def _write_blob_atomic(artifacts_dir: Path, relpath: str, data: bytes, expected_
     if dest.is_symlink():
         raise OSError("artifact_dest_is_symlink")
     if dest.exists():
-        existing, err = read_regular_file_bounded(dest, max_bytes=len(data))
-        if existing is not None and not err and hmac.compare_digest(hashlib.sha256(existing).hexdigest(), expected_sha256):
-            resolved_existing = dest.resolve(strict=True)
-            if is_within_root(resolved_existing, resolved_dir):
-                return resolved_existing
+        existing, err = read_regular_file_bounded(dest, max_bytes=int(settings.SHARED_ARTIFACT_MAX_BYTES))
+        if existing is not None and not err:
+            if hmac.compare_digest(hashlib.sha256(existing).hexdigest(), expected_sha256):
+                resolved_existing = dest.resolve(strict=True)
+                if is_within_root(resolved_existing, resolved_dir):
+                    return resolved_existing
+            # Never overwrite an existing blob that holds different content (prefix collision defense).
+            raise ValueError("artifact_id_collision")
 
     tmp_path: Path | None = None
     try:
@@ -352,19 +360,11 @@ def _build_probe_payload(
     if artifact.mime in _TEXT_MIMES:
         total_lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
         structure = {"kind": "text", "total_lines": total_lines, "total_bytes": len(data)}
-        if safe_offset == 0 and len(data) > safe_max:
-            head_len = safe_max // 2
-            tail_len = safe_max - head_len
-            head = data[:head_len].decode("utf-8", errors="replace")
-            tail = data[-tail_len:].decode("utf-8", errors="replace")
-            preview = f"{head}\n...[omitted {len(data) - head_len - tail_len} bytes]...\n{tail}"
-            returned_bytes = head_len + tail_len
-            has_more = True
-        else:
-            chunk = data[safe_offset : safe_offset + safe_max]
-            preview = chunk.decode("utf-8", errors="replace")
-            returned_bytes = len(chunk)
-            has_more = (safe_offset + returned_bytes) < len(data)
+        # Always return a contiguous slice from safe_offset so sequential pagination never skips or duplicates bytes.
+        chunk = data[safe_offset : safe_offset + safe_max]
+        preview = chunk.decode("utf-8", errors="replace")
+        returned_bytes = len(chunk)
+        has_more = (safe_offset + returned_bytes) < len(data)
     elif artifact.mime in SUPPORTED_MEDIA_MIMES:
         checked_mime, width_or_err, height = validate_image_bytes(data)
         structure = {
@@ -378,14 +378,25 @@ def _build_probe_payload(
         entries: list[dict[str, Any]] = []
         total_entries = 0
         total_uncompressed = 0
+        structure_chars = 0
         with contextlib.suppress(zipfile.BadZipFile, OSError):
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 infos = zf.infolist()
                 total_entries = len(infos)
                 for info in infos:
                     total_uncompressed += max(0, info.file_size)
-                    if len(entries) < _PROBE_MAX_ARCHIVE_ENTRIES:
-                        entries.append({"name": info.filename, "size": info.file_size})
+                    if len(entries) < _PROBE_MAX_ARCHIVE_ENTRIES and structure_chars < _PROBE_MAX_STRUCTURE_CHARS:
+                        raw_name = str(info.filename or "")
+                        bounded_name = (
+                            raw_name[: _PROBE_MAX_ENTRY_NAME_CHARS - 1] + "…"
+                            if len(raw_name) > _PROBE_MAX_ENTRY_NAME_CHARS
+                            else raw_name
+                        )
+                        entry_cost = len(bounded_name) + 24
+                        if entries and (structure_chars + entry_cost) > _PROBE_MAX_STRUCTURE_CHARS:
+                            continue
+                        entries.append({"name": bounded_name, "size": info.file_size})
+                        structure_chars += entry_cost
         structure = {
             "kind": "zip",
             "total_entries": total_entries,
@@ -399,6 +410,7 @@ def _build_probe_payload(
         entries = []
         total_entries = 0
         total_uncompressed = 0
+        structure_chars = 0
         is_tar = False
         with contextlib.suppress(tarfile.TarError, OSError, EOFError):
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
@@ -406,8 +418,18 @@ def _build_probe_payload(
                 for member in tf:
                     total_entries += 1
                     total_uncompressed += max(0, member.size)
-                    if len(entries) < _PROBE_MAX_ARCHIVE_ENTRIES:
-                        entries.append({"name": member.name, "size": member.size})
+                    if len(entries) < _PROBE_MAX_ARCHIVE_ENTRIES and structure_chars < _PROBE_MAX_STRUCTURE_CHARS:
+                        raw_name = str(member.name or "")
+                        bounded_name = (
+                            raw_name[: _PROBE_MAX_ENTRY_NAME_CHARS - 1] + "…"
+                            if len(raw_name) > _PROBE_MAX_ENTRY_NAME_CHARS
+                            else raw_name
+                        )
+                        entry_cost = len(bounded_name) + 24
+                        if entries and (structure_chars + entry_cost) > _PROBE_MAX_STRUCTURE_CHARS:
+                            continue
+                        entries.append({"name": bounded_name, "size": member.size})
+                        structure_chars += entry_cost
         if is_tar:
             structure = {
                 "kind": "tar",
@@ -462,6 +484,151 @@ def _row_to_artifact(row: Any) -> SharedArtifact:
     )
 
 
+def _win32_final_path_for_fd(fd: int) -> Path | None:
+    """Resolve the canonical filesystem path of an open file descriptor on Windows."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(fd)
+        get_final = ctypes.windll.kernel32.GetFinalPathNameByHandleW
+        get_final.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32]
+        get_final.restype = ctypes.c_uint32
+        needed = int(get_final(handle, None, 0, 0))
+        if needed <= 0 or needed > 32_768:
+            return None
+        buf = ctypes.create_unicode_buffer(needed + 1)
+        written = int(get_final(handle, buf, needed + 1, 0))
+        if written <= 0 or written > needed:
+            return None
+        raw = buf.value
+        if raw.startswith("\\\\?\\UNC\\"):
+            raw = "\\\\" + raw[8:]
+        elif raw.startswith("\\\\?\\"):
+            raw = raw[4:]
+        return Path(raw)
+    except Exception:  # noqa: BLE001 - fail closed if final handle path cannot be resolved
+        return None
+
+
+def _read_fd_bounded(fd: int, *, max_bytes: int) -> tuple[bytes | None, str]:
+    """Read a regular open file descriptor up to ``max_bytes``."""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "not_regular_file"
+        if st.st_size <= 0:
+            return None, "empty_file"
+        if st.st_size > max_bytes:
+            return None, "too_large"
+        chunks: list[bytes] = []
+        total = 0
+        limit = max_bytes + 1
+        while total < limit:
+            chunk = os.read(fd, min(65_536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total == 0:
+            return None, "empty_file"
+        if total > max_bytes:
+            return None, "too_large"
+        return b"".join(chunks), ""
+    except OSError:
+        return None, "read_error"
+
+
+def _read_file_within_approved_roots_bounded(
+    raw_path: str,
+    allowed_roots: Iterable[str | os.PathLike[str]],
+    *,
+    max_bytes: int,
+) -> tuple[bytes | None, str, str]:
+    """Open and read ``raw_path`` without intermediate-directory symlink swap TOCTOU.
+
+    On POSIX, walks every relative component from the matched approved root via
+    ``dir_fd`` with ``O_DIRECTORY | O_NOFOLLOW``. On Windows, verifies the opened
+    OS file handle's final path via ``GetFinalPathNameByHandleW`` lies strictly
+    inside the matched approved root before reading a single byte.
+    """
+    roots = normalize_approved_roots(allowed_roots)
+    if not roots:
+        return None, "", "outside_approved_roots"
+    resolved = is_path_within_approved_roots(raw_path, roots)
+    if resolved is None:
+        return None, "", "outside_approved_roots"
+    matched_root = next((r for r in roots if is_within_root(resolved, r)), None)
+    if matched_root is None:
+        return None, "", "outside_approved_roots"
+
+    # POSIX: walk relative components using dir_fd + O_NOFOLLOW so an intermediate dir swap cannot escape.
+    if os.name != "nt" and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
+        try:
+            rel_parts = resolved.relative_to(matched_root).parts
+        except ValueError:
+            return None, "", "outside_approved_roots"
+        if not rel_parts:
+            return None, "", "outside_approved_roots"
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        file_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        cur_fd: int | None = None
+        leaf_fd: int | None = None
+        try:
+            cur_fd = os.open(str(matched_root), dir_flags)
+            for part in rel_parts[:-1]:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                os.close(cur_fd)
+                cur_fd = next_fd
+            leaf_fd = os.open(rel_parts[-1], file_flags, dir_fd=cur_fd)
+            data, err = _read_fd_bounded(leaf_fd, max_bytes=max_bytes)
+            return data, resolved.name, err
+        except OSError:
+            return None, "", "unreadable"
+        finally:
+            if leaf_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(leaf_fd)
+            if cur_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(cur_fd)
+
+    # Windows (or platforms without O_DIRECTORY/dir_fd): verify final handle path on the opened fd before reading.
+    try:
+        pre_st = os.lstat(resolved)
+    except OSError:
+        return None, "", "unreadable"
+    if not stat.S_ISREG(pre_st.st_mode):
+        return None, "", "not_regular_file"
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(str(resolved), open_flags)
+    except OSError:
+        return None, "", "unreadable"
+    try:
+        if os.name == "nt":
+            final_path = _win32_final_path_for_fd(fd)
+            if final_path is None or not is_within_root(final_path, matched_root):
+                return None, "", "outside_approved_roots"
+        else:
+            st = os.fstat(fd)
+            if pre_st.st_ino or st.st_ino:
+                if st.st_dev != pre_st.st_dev or st.st_ino != pre_st.st_ino:
+                    return None, "", "identity_mismatch"
+        data, err = _read_fd_bounded(fd, max_bytes=max_bytes)
+        return data, resolved.name, err
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
 class SharedArtifactStore:
     """Zero-copy content-addressed artifact store with per-channel grants and bounded probing."""
 
@@ -475,6 +642,8 @@ class SharedArtifactStore:
         self._ledger = ledger
         self._paths = paths
         self._clock = clock
+        # Serializes blob writes/renewals against expiry reaping across disk + SQLite.
+        self._io_lock = asyncio.Lock()
 
     async def ingest_bytes(
         self,
@@ -495,66 +664,67 @@ class SharedArtifactStore:
             raise ValueError(f"artifact_rejected:{err}")
 
         digest = hashlib.sha256(raw).hexdigest()
-        relpath = digest[:16]
-        artifact_id = f"F{relpath}"
-        now = float(self._clock())
+        relpath = digest
+        artifact_id = f"F{digest[:16]}"
         ttl = (
             float(settings.SHARED_ARTIFACT_TTL_SECONDS)
             if ttl_seconds is None
             else max(60.0, float(ttl_seconds))
         )
-        expires_at = now + ttl
         artifacts_dir = self._paths.shared_artifacts_dir()
-        await asyncio.to_thread(_write_blob_atomic, artifacts_dir, relpath, raw, digest)
-
         channel_slug = str(source_channel_slug or "").strip()
 
-        def _upsert(conn: Any) -> SharedArtifact:
-            existing = conn.execute(
-                "SELECT * FROM shared_artifacts WHERE id = ?",
-                (artifact_id,),
-            ).fetchone()
-            if existing is not None:
-                if str(existing["sha256"]) != digest:
-                    raise ValueError("artifact_id_collision")
-                new_expires = max(float(existing["expires_at"]), expires_at)
-                conn.execute(
-                    "UPDATE shared_artifacts SET expires_at = ?, deleted_at = NULL WHERE id = ?",
-                    (new_expires, artifact_id),
-                )
-            else:
-                conn.execute(
-                    "INSERT INTO shared_artifacts "
-                    "(id, sha256, filename, mime, size_bytes, storage_relpath, source_channel_slug, created_at, expires_at, deleted_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-                    (
-                        artifact_id,
-                        digest,
-                        safe_name,
-                        mime,
-                        len(raw),
-                        relpath,
-                        channel_slug,
-                        now,
-                        expires_at,
-                    ),
-                )
-            if channel_slug:
-                conn.execute(
-                    "INSERT INTO artifact_grants (artifact_id, channel_slug, granted_by, created_at, expires_at) "
-                    "VALUES (?, ?, ?, ?, ?) "
-                    "ON CONFLICT(artifact_id, channel_slug) DO UPDATE SET "
-                    "granted_by = excluded.granted_by, "
-                    "expires_at = CASE "
-                    "WHEN artifact_grants.expires_at IS NULL OR excluded.expires_at IS NULL THEN NULL "
-                    "WHEN excluded.expires_at > artifact_grants.expires_at THEN excluded.expires_at "
-                    "ELSE artifact_grants.expires_at END",
-                    (artifact_id, channel_slug, str(granted_by or "ingest"), now, expires_at),
-                )
-            row = conn.execute("SELECT * FROM shared_artifacts WHERE id = ?", (artifact_id,)).fetchone()
-            return _row_to_artifact(row)
+        async with self._io_lock:
+            now = float(self._clock())
+            expires_at = now + ttl
+            await asyncio.to_thread(_write_blob_atomic, artifacts_dir, relpath, raw, digest)
 
-        return await self._ledger.run(_upsert)
+            def _upsert(conn: Any) -> SharedArtifact:
+                existing = conn.execute(
+                    "SELECT * FROM shared_artifacts WHERE id = ?",
+                    (artifact_id,),
+                ).fetchone()
+                if existing is not None:
+                    if str(existing["sha256"]) != digest:
+                        raise ValueError("artifact_id_collision")
+                    new_expires = max(float(existing["expires_at"]), expires_at)
+                    conn.execute(
+                        "UPDATE shared_artifacts SET expires_at = ?, deleted_at = NULL, storage_relpath = ? WHERE id = ?",
+                        (new_expires, relpath, artifact_id),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO shared_artifacts "
+                        "(id, sha256, filename, mime, size_bytes, storage_relpath, source_channel_slug, created_at, expires_at, deleted_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                        (
+                            artifact_id,
+                            digest,
+                            safe_name,
+                            mime,
+                            len(raw),
+                            relpath,
+                            channel_slug,
+                            now,
+                            expires_at,
+                        ),
+                    )
+                if channel_slug:
+                    conn.execute(
+                        "INSERT INTO artifact_grants (artifact_id, channel_slug, granted_by, created_at, expires_at) "
+                        "VALUES (?, ?, ?, ?, ?) "
+                        "ON CONFLICT(artifact_id, channel_slug) DO UPDATE SET "
+                        "granted_by = excluded.granted_by, "
+                        "expires_at = CASE "
+                        "WHEN artifact_grants.expires_at IS NULL OR excluded.expires_at IS NULL THEN NULL "
+                        "WHEN excluded.expires_at > artifact_grants.expires_at THEN excluded.expires_at "
+                        "ELSE artifact_grants.expires_at END",
+                        (artifact_id, channel_slug, str(granted_by or "ingest"), now, expires_at),
+                    )
+                row = conn.execute("SELECT * FROM shared_artifacts WHERE id = ?", (artifact_id,)).fetchone()
+                return _row_to_artifact(row)
+
+            return await self._ledger.run(_upsert)
 
     async def ingest_file(
         self,
@@ -572,13 +742,14 @@ class SharedArtifactStore:
             raise ValueError("artifact_rejected:invalid_path")
 
         def _read_checked() -> tuple[bytes, str]:
-            resolved = is_path_within_approved_roots(raw_path, allowed_roots)
-            if resolved is None:
-                raise ValueError("artifact_rejected:outside_approved_roots")
-            data, err = read_regular_file_bounded(resolved, max_bytes=int(settings.SHARED_ARTIFACT_MAX_BYTES))
+            data, resolved_name, err = _read_file_within_approved_roots_bounded(
+                raw_path,
+                allowed_roots,
+                max_bytes=int(settings.SHARED_ARTIFACT_MAX_BYTES),
+            )
             if data is None:
                 raise ValueError(f"artifact_rejected:{err or 'unreadable'}")
-            return data, filename or resolved.name
+            return data, filename or resolved_name
 
         data, resolved_name = await asyncio.to_thread(_read_checked)
         return await self.ingest_bytes(
@@ -731,7 +902,12 @@ class SharedArtifactStore:
             target = resolved_dir / artifact.storage_relpath
             if target.is_symlink() or not target.exists():
                 return {"ok": False, "error": "blob_missing", "artifact_id": artifact.id}
-            resolved_target = target.resolve(strict=True)
+            try:
+                resolved_target = target.resolve(strict=True)
+            except FileNotFoundError:
+                return {"ok": False, "error": "blob_missing", "artifact_id": artifact.id}
+            except OSError:
+                return {"ok": False, "error": "unreadable", "artifact_id": artifact.id}
             if not is_within_root(resolved_target, resolved_dir):
                 return {"ok": False, "error": "blob_escaped_root", "artifact_id": artifact.id}
             data, err = read_regular_file_bounded(
@@ -747,69 +923,120 @@ class SharedArtifactStore:
         return await asyncio.to_thread(_read_and_probe)
 
     async def reap_expired(self, now: float | None = None) -> dict[str, int]:
-        """Remove expired shared artifact blobs from disk and mark their rows deleted."""
-        ts = float(self._clock()) if now is None else float(now)
+        """Remove expired blobs, unregistered orphan blobs, and expired grants under ``_io_lock``."""
+        async with self._io_lock:
+            ts = float(self._clock()) if now is None else float(now)
 
-        def _select_expired(conn: Any) -> list[tuple[str, str]]:
-            rows = conn.execute(
-                "SELECT id, storage_relpath FROM shared_artifacts "
-                "WHERE deleted_at IS NULL AND expires_at <= ?",
-                (ts,),
-            ).fetchall()
-            return [(str(r["id"]), str(r["storage_relpath"])) for r in rows]
+            def _select_state(conn: Any) -> tuple[list[tuple[str, str]], set[str]]:
+                exp_rows = conn.execute(
+                    "SELECT id, storage_relpath FROM shared_artifacts "
+                    "WHERE deleted_at IS NULL AND expires_at <= ?",
+                    (ts,),
+                ).fetchall()
+                expired_list = [(str(r["id"]), str(r["storage_relpath"])) for r in exp_rows]
+                live_rows = conn.execute(
+                    "SELECT storage_relpath FROM shared_artifacts "
+                    "WHERE deleted_at IS NULL AND expires_at > ?",
+                    (ts,),
+                ).fetchall()
+                live_relpaths = {str(r["storage_relpath"]) for r in live_rows}
+                return expired_list, live_relpaths
 
-        expired = await self._ledger.run(_select_expired)
-        if not expired:
-            return {"reaped": 0, "freed_bytes": 0}
+            expired, live_relpaths = await self._ledger.run(_select_state)
+            artifacts_dir = self._paths.shared_artifacts_dir()
+            # Use wall clock for filesystem mtime checks on temp files.
+            fs_now = time.time()
 
-        artifacts_dir = self._paths.shared_artifacts_dir()
-
-        def _unlink_blobs() -> tuple[list[str], int]:
-            reaped_ids: list[str] = []
-            freed = 0
-            if not artifacts_dir.exists() or artifacts_dir.is_symlink():
-                return [aid for aid, _ in expired], 0
-            resolved_dir = artifacts_dir.resolve(strict=True)
-            for aid, relpath in expired:
-                if not _SAFE_STORAGE_NAME_RE.fullmatch(relpath):
-                    reaped_ids.append(aid)
-                    continue
-                target = resolved_dir / relpath
-                try:
-                    st = os.lstat(target)
-                except FileNotFoundError:
-                    reaped_ids.append(aid)
-                    continue
-                except OSError:
-                    continue
-                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                    continue
-                try:
-                    resolved = target.resolve(strict=True)
-                    if not is_within_root(resolved, resolved_dir):
+            def _unlink_blobs_and_orphans() -> tuple[list[str], int, int]:
+                reaped_ids: list[str] = []
+                freed = 0
+                orphans_removed = 0
+                if not artifacts_dir.exists() or artifacts_dir.is_symlink():
+                    return [aid for aid, _ in expired], 0, 0
+                resolved_dir = artifacts_dir.resolve(strict=True)
+                expired_relpaths: set[str] = set()
+                for aid, relpath in expired:
+                    if not _SAFE_STORAGE_NAME_RE.fullmatch(relpath):
+                        reaped_ids.append(aid)
                         continue
-                    os.unlink(resolved)
-                    freed += int(st.st_size)
-                    reaped_ids.append(aid)
-                except FileNotFoundError:
-                    reaped_ids.append(aid)
+                    expired_relpaths.add(relpath)
+                    target = resolved_dir / relpath
+                    try:
+                        st = os.lstat(target)
+                    except FileNotFoundError:
+                        reaped_ids.append(aid)
+                        continue
+                    except OSError:
+                        continue
+                    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                        continue
+                    try:
+                        resolved = target.resolve(strict=True)
+                        if not is_within_root(resolved, resolved_dir):
+                            continue
+                        os.unlink(resolved)
+                        freed += int(st.st_size)
+                        reaped_ids.append(aid)
+                    except FileNotFoundError:
+                        reaped_ids.append(aid)
+                    except OSError:
+                        logger.warning("failed to unlink expired shared artifact %s", aid)
+
+                # Sweep unregistered orphan blobs (e.g. crash between atomic disk write and SQLite upsert)
+                # and stale temp files. Safe because _io_lock serializes ingest_bytes with reap_expired.
+                try:
+                    with os.scandir(resolved_dir) as it:
+                        for entry in it:
+                            name = entry.name
+                            if name in live_relpaths or name in expired_relpaths:
+                                continue
+                            is_orphan_blob = _SAFE_STORAGE_NAME_RE.fullmatch(name) is not None
+                            is_orphan_tmp = _ORPHAN_TMP_RE.fullmatch(name) is not None
+                            if not is_orphan_blob and not is_orphan_tmp:
+                                continue
+                            try:
+                                st = entry.stat(follow_symlinks=False)
+                            except OSError:
+                                continue
+                            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                                continue
+                            if is_orphan_tmp and (fs_now - float(st.st_mtime)) < _ORPHAN_TMP_STALE_SECONDS:
+                                continue
+                            try:
+                                cand = Path(entry.path).resolve(strict=True)
+                                if not is_within_root(cand, resolved_dir):
+                                    continue
+                                os.unlink(cand)
+                                freed += int(st.st_size)
+                                orphans_removed += 1
+                            except FileNotFoundError:
+                                continue
+                            except OSError:
+                                logger.warning("failed to unlink orphan shared artifact blob %s", name)
                 except OSError:
-                    logger.warning("failed to unlink expired shared artifact %s", aid)
-            return reaped_ids, freed
+                    pass
+                return reaped_ids, freed, orphans_removed
 
-        reaped_ids, freed_bytes = await asyncio.to_thread(_unlink_blobs)
+            reaped_ids, freed_bytes, orphans_removed = await asyncio.to_thread(_unlink_blobs_and_orphans)
 
-        def _mark_deleted(conn: Any) -> None:
-            for aid in reaped_ids:
+            def _mark_deleted(conn: Any) -> None:
+                for aid in reaped_ids:
+                    cur = conn.execute(
+                        "UPDATE shared_artifacts SET deleted_at = ? "
+                        "WHERE id = ? AND deleted_at IS NULL AND expires_at <= ?",
+                        (ts, aid, ts),
+                    )
+                    if cur.rowcount > 0:
+                        conn.execute("DELETE FROM artifact_grants WHERE artifact_id = ?", (aid,))
+                # Always prune expired channel grants even when no artifacts expired in this pass.
                 conn.execute(
-                    "UPDATE shared_artifacts SET deleted_at = ? WHERE id = ?",
-                    (ts, aid),
+                    "DELETE FROM artifact_grants WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                    (ts,),
                 )
-                conn.execute("DELETE FROM artifact_grants WHERE artifact_id = ?", (aid,))
-            conn.execute(
-                "DELETE FROM artifact_grants WHERE expires_at IS NOT NULL AND expires_at <= ?",
-                (ts,),
-            )
 
-        await self._ledger.run(_mark_deleted)
-        return {"reaped": len(reaped_ids), "freed_bytes": freed_bytes}
+            await self._ledger.run(_mark_deleted)
+            return {
+                "reaped": len(reaped_ids),
+                "freed_bytes": freed_bytes,
+                "orphans_removed": orphans_removed,
+            }
