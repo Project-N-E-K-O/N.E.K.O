@@ -81,6 +81,7 @@ from utils.config_manager import get_config_manager, reset_config_manager_cache
 from utils.storage_layout import clear_storage_layout_env, export_storage_layout_to_env, resolve_storage_layout
 from utils.storage_migration import run_pending_storage_migration
 from utils.storage_policy import paths_equal
+from services.character_operation_journal import recover_pending_character_operations
 
 
 def _configure_multiprocessing_executable(project_dir: str) -> None:
@@ -373,6 +374,23 @@ def emit_frontend_event(event_type: str, payload: dict | None = None):
     print(f"NEKO_EVENT {json.dumps(envelope, ensure_ascii=True, separators=(',', ':'))}", flush=True)
 
 
+def _recover_interrupted_character_operations(config_manager) -> None:
+    """Finish or undo a character rename / delete the previous run died in the middle of.
+
+    Runs here, before any server process or thread exists: nothing holds the
+    character's memory files open yet, and nothing has read the half-changed
+    state. With nothing pending this is one directory listing. It never
+    fails the launch: what cannot be recovered is logged and left in place.
+    """
+    try:
+        reports = recover_pending_character_operations(config_manager)
+    except Exception as exc:
+        print(f"[Launcher] Warning: character operation recovery failed: {exc}", flush=True)
+        return
+    for report in reports:
+        print(f"[Launcher] Character operation recovery: {report}", flush=True)
+
+
 def _resolve_storage_layout_for_launch() -> dict:
     # A normal launch must resolve storage from the committed policy, not from
     # layout variables inherited from a parent process.  An intentionally
@@ -395,6 +413,10 @@ def _resolve_storage_layout_for_launch() -> dict:
         )
     reset_config_manager_cache()
     config_manager = get_config_manager(APP_NAME, migrate=False)
+
+    # Before a pending storage migration: the journal and its backups live in
+    # the scratch directory of this root, which a migration does not copy.
+    _recover_interrupted_character_operations(config_manager)
 
     try:
         migration_result = run_pending_storage_migration(

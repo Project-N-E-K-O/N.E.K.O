@@ -1,0 +1,799 @@
+"""Launch recovery of a character rename / delete the process died in the middle of.
+
+The transactions are the real ones in ``characters_router/crud.py``. A death
+is simulated by raising a ``BaseException`` that none of their handlers
+catches from one of their own steps: the in-process rollback does not run,
+and the disk is left exactly as a killed process would leave it.
+"""
+
+import importlib
+import json
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from main_routers.shared_state import init_shared_state
+from services.character_operation_journal import (
+    BACKUP_ROOT_DIRNAME,
+    JOURNAL_FILENAME,
+    JOURNAL_SCHEMA,
+    JOURNALED_DIR_TAG,
+    MAX_RECOVERY_ATTEMPTS,
+    OPERATION_RENAME,
+    CharacterOperationJournal,
+    recover_pending_character_operations,
+)
+from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+from utils.config_manager import ConfigManager, ensure_catgirl_character_id
+
+
+class _ProcessKilled(BaseException):
+    """Stands for the process dying: not an Exception, so no rollback handler runs."""
+
+
+class _DummyRequest:
+    def __init__(self, payload):
+        self._payload = payload
+
+    async def json(self):
+        return self._payload
+
+
+def _make_config_manager(tmp_root: Path):
+    with patch.object(ConfigManager, "_get_documents_directory", return_value=tmp_root), patch.object(
+        ConfigManager, "_get_standard_data_directory_candidates", return_value=[tmp_root],
+    ), patch.object(
+        ConfigManager, "get_legacy_app_root_candidates", return_value=[],
+    ), patch.object(
+        ConfigManager, "_get_project_root", return_value=tmp_root,
+    ):
+        config_manager = ConfigManager("N.E.K.O")
+    config_manager._get_standard_data_directory_candidates = lambda: [tmp_root]
+    config_manager.get_legacy_app_root_candidates = lambda: []
+    config_manager.project_memory_dir = tmp_root / "memory" / "store"
+    return config_manager
+
+
+async def _noop(*_args, **_kwargs):
+    return None
+
+
+@pytest.fixture
+def stage(tmp_path):
+    """A real config manager on a temporary root, with the crud module bound to it."""
+    cm = _make_config_manager(tmp_path)
+    bootstrap_local_cloudsave_environment(cm)
+    with patch("utils.config_manager._config_manager", cm):
+        init_shared_state(
+            role_state={},
+            steamworks=None,
+            templates=None,
+            config_manager=cm,
+            initialize_character_data=_noop,
+            switch_current_catgirl_fast=_noop,
+            init_one_catgirl=_noop,
+            remove_one_catgirl=_noop,
+        )
+        crud = importlib.reload(importlib.import_module("main_routers.characters_router.crud"))
+        with (
+            patch.object(crud, "release_memory_server_character", AsyncMock(return_value=True)),
+            patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=True)),
+        ):
+            yield SimpleNamespace(cm=cm, crud=crud, root=Path(cm.app_docs_dir))
+
+
+def _add_character(cm, name: str, *, memory: str = "history") -> None:
+    characters = cm.load_characters()
+    entry = {"昵称": name}
+    # Every stored card carries its immutable id (assigned at load in the app).
+    ensure_catgirl_character_id(entry)
+    characters.setdefault("猫娘", {})[name] = entry
+    cm.save_characters(characters, bypass_write_fence=True)
+    memory_dir = Path(cm.memory_dir) / name
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    (memory_dir / "recent.json").write_text("[]", encoding="utf-8")
+    (memory_dir / "facts.json").write_text(json.dumps({"note": memory}), encoding="utf-8")
+    cm.card_faces_dir.mkdir(parents=True, exist_ok=True)
+    (cm.card_faces_dir / f"{name}.png").write_bytes(b"face-of-" + name.encode())
+    cm.card_face_meta_path(name).write_text(json.dumps({"owner": name}), encoding="utf-8")
+
+
+def _roster_on_disk(cm) -> dict:
+    path = Path(cm.get_runtime_config_path("characters.json"))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _journal_dirs(cm) -> list[Path]:
+    root = Path(cm.app_docs_dir) / BACKUP_ROOT_DIRNAME
+    if not root.is_dir():
+        return []
+    return sorted(entry for entry in root.iterdir() if JOURNALED_DIR_TAG in entry.name)
+
+
+def _journal(cm) -> dict:
+    (directory,) = _journal_dirs(cm)
+    return json.loads((directory / JOURNAL_FILENAME).read_text(encoding="utf-8"))
+
+
+def _tombstoned(cm) -> set[str]:
+    state = cm.load_character_tombstones_state()
+    return {str(entry.get("character_name")) for entry in state.get("tombstones") or []}
+
+
+def _kill_on_save(cm, should_kill):
+    original_save = cm.save_characters
+
+    def save(data, character_json_path=None, *, bypass_write_fence=False):
+        if not bypass_write_fence and should_kill(data.get("猫娘") or {}):
+            raise _ProcessKilled
+        return original_save(
+            data, character_json_path=character_json_path, bypass_write_fence=bypass_write_fence,
+        )
+
+    return patch.object(cm, "save_characters", side_effect=save)
+
+
+def _facts(cm, name: str) -> dict:
+    return json.loads((Path(cm.memory_dir) / name / "facts.json").read_text(encoding="utf-8"))
+
+
+# -- rename ---------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rename_killed_before_roster_write_is_rolled_back_at_launch(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+
+    with _kill_on_save(cm, lambda roster: "New" in roster), pytest.raises(_ProcessKilled):
+        await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+
+    # What a killed process leaves: the memory already under the new name,
+    # the roster still on the old one.
+    assert not (Path(cm.memory_dir) / "Old").exists()
+    assert _facts(cm, "New") == {"note": "three years"}
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    journal = _journal(cm)
+    assert journal["operation"] == OPERATION_RENAME
+    assert (journal["old_name"], journal["new_name"], journal["step"]) == ("Old", "New", "memory_renamed")
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["rolled_back"]
+    assert _facts(cm, "Old") == {"note": "three years"}
+    assert not (Path(cm.memory_dir) / "New").exists()
+    roster = _roster_on_disk(cm)["猫娘"]
+    assert "Old" in roster and "New" not in roster
+    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+    assert not (cm.card_faces_dir / "New.png").exists()
+    assert json.loads(cm.card_face_meta_path("Old").read_text(encoding="utf-8")) == {"owner": "Old"}
+    assert _journal_dirs(cm) == []
+    # A second launch finds nothing left to do.
+    assert recover_pending_character_operations(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rename_killed_after_roster_write_is_completed_at_launch(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+
+    with (
+        patch.object(crud, "update_numeric_v2_character_bindings", AsyncMock(side_effect=_ProcessKilled())),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+
+    assert "New" in _roster_on_disk(cm)["猫娘"]
+    assert (cm.card_faces_dir / "Old.png").exists(), "the card had not been moved yet"
+    assert _journal(cm)["step"] == "config_saved"
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["completed"]
+    roster = _roster_on_disk(cm)["猫娘"]
+    assert "New" in roster and "Old" not in roster
+    assert _facts(cm, "New") == {"note": "three years"}
+    assert not (Path(cm.memory_dir) / "Old").exists()
+    assert (cm.card_faces_dir / "New.png").read_bytes() == b"face-of-Old"
+    assert not (cm.card_faces_dir / "Old.png").exists()
+    assert json.loads(cm.card_face_meta_path("New").read_text(encoding="utf-8")) == {"owner": "Old"}
+    assert not cm.card_face_meta_path("Old").exists()
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rename_completed_at_launch_rebinds_theater_data(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old")
+    (stage.root / "theater" / "numeric_v2").mkdir(parents=True)
+
+    with (
+        patch.object(crud, "update_numeric_v2_character_bindings", AsyncMock(side_effect=_ProcessKilled())),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    character_id = _journal(cm)["character_id"]
+    assert character_id
+
+    rebind_sessions = AsyncMock(return_value=0)
+    with (
+        patch("services.theater.numeric_v2_store.update_numeric_v2_character_bindings", rebind_sessions),
+        patch(
+            "services.theater.numeric_v2_archive.NumericV2ArchiveStore.update_character_binding",
+            return_value={},
+        ) as rebind_archives,
+    ):
+        reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["completed"]
+    kwargs = rebind_sessions.await_args.kwargs
+    assert kwargs["character_id"] == character_id
+    assert kwargs["legacy_catgirl_name"] == "Old"
+    assert kwargs["catgirl_binding"]["catgirl_name"] == "New"
+    rebind_archives.assert_called_once_with(
+        character_id=character_id, legacy_catgirl_name="Old", catgirl_name="New",
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rename_killed_inside_its_own_rollback_is_rolled_back_at_launch(stage):
+    """The roster already says "New", but the process had started undoing the rename."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Before")
+    _add_character(cm, "Old", memory="three years")
+    _add_character(cm, "After")
+    characters = cm.load_characters()
+    characters["当前猫娘"] = "Old"
+    cm.save_characters(characters, bypass_write_fence=True)
+    entry_before = _roster_on_disk(cm)["猫娘"]["Old"]
+
+    with (
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=_ProcessKilled()),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+
+    on_disk = _roster_on_disk(cm)
+    assert "New" in on_disk["猫娘"] and on_disk["当前猫娘"] == "New"
+    assert (cm.card_faces_dir / "New.png").exists()
+    assert _journal(cm)["step"] == "rolling_back"
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["rolled_back"]
+    on_disk = _roster_on_disk(cm)
+    assert on_disk["当前猫娘"] == "Old"
+    names = [name for name in on_disk["猫娘"] if name in ("Before", "Old", "After", "New")]
+    assert names == ["Before", "Old", "After"], "the entry goes back to its old position"
+    assert on_disk["猫娘"]["Old"] == entry_before, "without the rename event the rename had added"
+    assert _facts(cm, "Old") == {"note": "three years"}
+    assert not (Path(cm.memory_dir) / "New").exists()
+    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+    assert not (cm.card_faces_dir / "New.png").exists()
+    assert _journal_dirs(cm) == []
+
+
+# -- delete ---------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_delete_killed_before_roster_write_is_rolled_back_at_launch(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Gone", memory="three years")
+
+    with _kill_on_save(cm, lambda roster: "Gone" not in roster), pytest.raises(_ProcessKilled):
+        await crud.delete_catgirl("Gone")
+
+    # What a killed process leaves: memory and card removed, tombstone written,
+    # the character still listed.
+    assert not (Path(cm.memory_dir) / "Gone").exists()
+    assert not (cm.card_faces_dir / "Gone.png").exists()
+    assert "Gone" in _tombstoned(cm)
+    assert "Gone" in _roster_on_disk(cm)["猫娘"]
+    assert _journal(cm)["step"] == "tombstone_saved"
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["rolled_back"]
+    assert _facts(cm, "Gone") == {"note": "three years"}
+    assert (cm.card_faces_dir / "Gone.png").read_bytes() == b"face-of-Gone"
+    assert json.loads(cm.card_face_meta_path("Gone").read_text(encoding="utf-8")) == {"owner": "Gone"}
+    assert "Gone" not in _tombstoned(cm)
+    assert "Gone" in _roster_on_disk(cm)["猫娘"]
+    assert _facts(cm, "Keep") == {"note": "history"}
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_delete_rollback_at_launch_keeps_an_older_tombstone_of_the_same_name(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Gone")
+    older = {"character_name": "Gone", "deleted_at": "2026-01-01T00:00:00Z", "sequence_number": 1}
+    other = {"character_name": "Other", "deleted_at": "2026-01-02T00:00:00Z", "sequence_number": 2}
+    state = cm.load_character_tombstones_state()
+    state["tombstones"] = [older, other]
+    cm.save_character_tombstones_state(state)
+
+    with _kill_on_save(cm, lambda roster: "Gone" not in roster), pytest.raises(_ProcessKilled):
+        await crud.delete_catgirl("Gone")
+    assert older not in cm.load_character_tombstones_state()["tombstones"]
+
+    recover_pending_character_operations(cm)
+
+    assert cm.load_character_tombstones_state()["tombstones"] == [older, other]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_delete_killed_after_roster_write_is_completed_at_launch(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Gone")
+
+    async def killed(_name):
+        raise _ProcessKilled
+
+    with patch.object(crud, "get_remove_one_catgirl", lambda: killed), pytest.raises(_ProcessKilled):
+        await crud.delete_catgirl("Gone")
+    assert "Gone" not in _roster_on_disk(cm)["猫娘"]
+    assert _journal(cm)["step"] == "config_saved"
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["completed"]
+    assert "Gone" not in _roster_on_disk(cm)["猫娘"]
+    assert not (Path(cm.memory_dir) / "Gone").exists()
+    assert not (cm.card_faces_dir / "Gone.png").exists()
+    assert "Gone" in _tombstoned(cm)
+    assert _facts(cm, "Keep") == {"note": "history"}
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_delete_killed_inside_its_own_rollback_is_rolled_back_at_launch(stage):
+    """The roster no longer lists her, but the process had started undoing the delete."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Before")
+    _add_character(cm, "Gone", memory="three years")
+    _add_character(cm, "After")
+    entry_before = _roster_on_disk(cm)["猫娘"]["Gone"]
+
+    with (
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=_ProcessKilled()),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.delete_catgirl("Gone")
+    assert "Gone" not in _roster_on_disk(cm)["猫娘"]
+    assert _journal(cm)["step"] == "rolling_back"
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["rolled_back"]
+    roster = _roster_on_disk(cm)["猫娘"]
+    assert [name for name in roster if name in ("Before", "Gone", "After")] == ["Before", "Gone", "After"]
+    assert roster["Gone"] == entry_before
+    assert _facts(cm, "Gone") == {"note": "three years"}
+    assert (cm.card_faces_dir / "Gone.png").read_bytes() == b"face-of-Gone"
+    assert "Gone" not in _tombstoned(cm)
+    assert _journal_dirs(cm) == []
+
+
+# -- outcomes reached inside the process leave nothing behind ---------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_finished_operations_leave_no_journal(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old")
+    _add_character(cm, "Failing")
+    _add_character(cm, "Gone")
+
+    renamed = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    assert renamed["success"] is True
+    assert _journal_dirs(cm) == []
+
+    with patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)):
+        failed = await crud.rename_catgirl("Failing", _DummyRequest({"new_name": "Never"}))
+    assert failed.status_code == 500
+    assert "Failing" in _roster_on_disk(cm)["猫娘"]
+    assert _journal_dirs(cm) == [], "a rollback the process finished is not replayed at launch"
+
+    deleted = await crud.delete_catgirl("Gone")
+    assert deleted["success"] is True
+    assert _journal_dirs(cm) == []
+    assert recover_pending_character_operations(cm) == []
+
+
+# -- recovery never makes things worse ---------------------------------------
+
+
+def _interrupted_rename(tmp_path: Path):
+    """A hand-made data root in the state of a rename killed after the memory move."""
+    root = tmp_path / "data"
+    config_dir = root / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "characters.json").write_text(
+        json.dumps({"猫娘": {"Old": {"昵称": "Old"}}, "当前猫娘": "Old"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    cm = SimpleNamespace(
+        app_docs_dir=root,
+        memory_dir=root / "memory",
+        project_memory_dir=None,
+        get_runtime_config_path=lambda name: config_dir / name,
+    )
+    old_dir = root / "memory" / "Old"
+    old_dir.mkdir(parents=True)
+    (old_dir / "facts.json").write_text("old", encoding="utf-8")
+
+    journal = CharacterOperationJournal(cm, "neko-rename-character-")
+    backup = journal.path / "00" / "Old"
+    shutil.copytree(old_dir, backup)
+    records = [
+        {"target": old_dir, "backup": backup},
+        {"target": root / "memory" / "New", "backup": None},
+    ]
+    journal.begin(OPERATION_RENAME, records, old_name="Old", new_name="New", roster={"Old": {"昵称": "Old"}})
+    old_dir.rename(root / "memory" / "New")
+    return cm, journal, root
+
+
+def _read_journal(journal: CharacterOperationJournal) -> dict:
+    return json.loads((journal.path / JOURNAL_FILENAME).read_text(encoding="utf-8"))
+
+
+@pytest.mark.unit
+def test_hand_made_interrupted_rename_is_rolled_back(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["rolled_back"]
+    assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert not (root / "memory" / "New").exists()
+    assert not journal.path.exists()
+
+
+@pytest.mark.unit
+def test_missing_backup_removes_nothing(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    shutil.rmtree(journal.path / "00")
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["abandoned"]
+    # The only copy left is the one under the new name: it must still be there.
+    assert (root / "memory" / "New" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert journal.path.is_dir()
+    # Later launches leave it alone as well.
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["abandoned"]
+    assert (root / "memory" / "New" / "facts.json").exists()
+
+
+@pytest.mark.unit
+def test_journal_target_outside_the_data_root_is_refused(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    payload = _read_journal(journal)
+    payload["records"].append({"target": {"base": "data_root", "path": "../outside"}, "backup": None})
+    payload["records"].append({"target": {"base": "absolute", "path": str(outside)}, "backup": None})
+    (journal.path / JOURNAL_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["abandoned"]
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert (root / "memory" / "New" / "facts.json").exists(), "nothing is touched once a path is refused"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("roster", ({"Old": {}, "New": {}}, {"Other": {}}))
+def test_roster_that_matches_neither_outcome_is_left_alone(tmp_path, roster):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    cm.get_runtime_config_path("characters.json").write_text(
+        json.dumps({"猫娘": roster}, ensure_ascii=False), encoding="utf-8",
+    )
+
+    for _ in range(MAX_RECOVERY_ATTEMPTS + 1):
+        assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["undecided"]
+
+    assert (root / "memory" / "New" / "facts.json").exists()
+    assert _read_journal(journal)["recovery_attempts"] == 0, "an undecidable roster is not a failed attempt"
+
+
+@pytest.mark.unit
+def test_unreadable_roster_is_left_alone(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    cm.get_runtime_config_path("characters.json").write_text("{broken", encoding="utf-8")
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["undecided"]
+    assert (root / "memory" / "New" / "facts.json").exists()
+    assert journal.path.is_dir()
+
+
+@pytest.mark.unit
+def test_failed_recovery_is_retried_then_given_up(tmp_path, monkeypatch):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    import services.character_operation_journal as journal_module
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(journal_module.shutil, "copytree", refuse)
+    outcomes = [
+        recover_pending_character_operations(cm)[0]["outcome"]
+        for _ in range(MAX_RECOVERY_ATTEMPTS)
+    ]
+    assert outcomes == ["failed"] * (MAX_RECOVERY_ATTEMPTS - 1) + ["abandoned"]
+    assert _read_journal(journal)["recovery_attempts"] == MAX_RECOVERY_ATTEMPTS
+
+    # The lock is gone, but so much may have been written since that the old
+    # backup is no longer put back without a person looking at it.
+    monkeypatch.undo()
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["abandoned"]
+    assert journal.path.is_dir()
+    assert (journal.path / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.unit
+def test_retry_does_not_restore_a_record_twice(tmp_path, monkeypatch):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    import services.character_operation_journal as journal_module
+
+    real_remove = journal_module._remove_path
+
+    def fail_on_new(path):
+        if Path(path).name == "New":
+            raise PermissionError("locked")
+        return real_remove(path)
+
+    monkeypatch.setattr(journal_module, "_remove_path", fail_on_new)
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["failed"]
+    assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+
+    # Something is written to the restored directory before the next launch.
+    (root / "memory" / "Old" / "facts.json").write_text("newer", encoding="utf-8")
+    monkeypatch.undo()
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+
+    assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "newer"
+    assert not (root / "memory" / "New").exists()
+
+
+@pytest.mark.unit
+def test_planned_backup_that_was_never_taken_leaves_the_target_alone(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    face = root / "card_faces" / "Old.png"
+    face.parent.mkdir(parents=True)
+    face.write_bytes(b"face")
+    journal.sync_records(
+        [{"target": root / "memory" / "Old", "backup": journal.path / "00" / "Old"}],
+        planned=((face, journal.path / "late_face" / "Old.png"),),
+    )
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+    assert face.read_bytes() == b"face"
+
+
+@pytest.mark.unit
+def test_directory_without_marker_is_dropped_and_untagged_directory_is_kept(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    journal.settle()
+    scratch = root / BACKUP_ROOT_DIRNAME
+    # Died while backups were being taken: tagged, no marker, nothing changed yet.
+    half_prepared = scratch / f"neko-rename-character-{JOURNALED_DIR_TAG}half"
+    (half_prepared / "00").mkdir(parents=True)
+    # Left by a build that predates the journal: may be the only copy of a memory.
+    legacy = scratch / "neko-rename-character-abcd1234"
+    (legacy / "00" / "Old").mkdir(parents=True)
+    (legacy / "00" / "Old" / "facts.json").write_text("precious", encoding="utf-8")
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["discarded"]
+    assert not half_prepared.exists()
+    assert (legacy / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "precious"
+
+
+@pytest.mark.unit
+def test_marker_is_kept_only_when_the_process_dies(tmp_path):
+    cm = SimpleNamespace(app_docs_dir=tmp_path)
+
+    def run(error):
+        journal = CharacterOperationJournal(cm, "neko-delete-character-")
+        try:
+            with journal:
+                journal.begin("delete", [], old_name="Gone")
+                if error is not None:
+                    raise error
+        except BaseException:  # noqa: BLE001 - the outcome is what is asserted
+            pass
+        return journal.path
+
+    assert not run(None).exists()
+    assert not run(RuntimeError("rolled back and reported")).exists()
+    killed = run(_ProcessKilled())
+    payload = json.loads((killed / JOURNAL_FILENAME).read_text(encoding="utf-8"))
+    assert (payload["schema"], payload["state"]) == (JOURNAL_SCHEMA, "active")
+
+
+@pytest.mark.unit
+def test_begin_failure_stops_before_anything_is_changed(tmp_path, monkeypatch):
+    import services.character_operation_journal as journal_module
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    journal = CharacterOperationJournal(SimpleNamespace(app_docs_dir=tmp_path), "neko-rename-character-")
+    monkeypatch.setattr(journal_module, "atomic_write_json", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        journal.begin(OPERATION_RENAME, [], old_name="Old", new_name="New")
+    # A progress note that cannot be written never fails the operation.
+    journal.advance("memory_renamed")
+
+
+@pytest.mark.unit
+def test_backups_are_flushed_to_disk_before_the_marker_names_them(tmp_path, monkeypatch):
+    """After a power loss the marker must never outlive the bytes of a backup it names."""
+    import services.character_operation_journal as journal_module
+
+    cm = SimpleNamespace(app_docs_dir=tmp_path)
+    journal = CharacterOperationJournal(cm, "neko-delete-character-")
+    first = journal.path / "00" / "Gone"
+    first.mkdir(parents=True)
+    (first / "facts.json").write_text("facts", encoding="utf-8")
+    (first / "nested").mkdir()
+    (first / "nested" / "store.db").write_bytes(b"db")
+    late = journal.path / "late_memory" / "00" / "recent_Gone.json"
+    late.parent.mkdir(parents=True)
+    late.write_text("[]", encoding="utf-8")
+
+    events = []
+    real_flush, real_write = journal_module._flush_file, journal_module.atomic_write_json
+    monkeypatch.setattr(
+        journal_module, "_flush_file",
+        lambda path: (events.append(("flush", Path(path).name)), real_flush(path))[1],
+    )
+    monkeypatch.setattr(
+        journal_module, "atomic_write_json",
+        lambda path, payload, **kwargs: (events.append(("marker", len(payload["records"]))), real_write(path, payload, **kwargs))[1],
+    )
+
+    records = [{"target": tmp_path / "memory" / "Gone", "backup": first}]
+    journal.begin("delete", records, old_name="Gone")
+    assert sorted(events[:2]) == [("flush", "facts.json"), ("flush", "store.db")]
+    assert events[2:] == [("marker", 1)]
+
+    del events[:]
+    records.append({"target": tmp_path / "memory" / "recent_Gone.json", "backup": late})
+    journal.sync_records(records)
+    assert events == [("flush", "recent_Gone.json"), ("marker", 2)], "only the new backup is flushed again"
+
+
+@pytest.mark.unit
+def test_backup_that_cannot_be_flushed_stops_before_the_marker(tmp_path, monkeypatch):
+    import services.character_operation_journal as journal_module
+
+    journal = CharacterOperationJournal(SimpleNamespace(app_docs_dir=tmp_path), "neko-rename-character-")
+    backup = journal.path / "00" / "Old"
+    backup.mkdir(parents=True)
+    (backup / "facts.json").write_text("facts", encoding="utf-8")
+
+    def unflushable(_path):
+        raise OSError("flush refused")
+
+    monkeypatch.setattr(journal_module, "_flush_file", unflushable)
+    with pytest.raises(OSError, match="flush refused"):
+        journal.begin(
+            OPERATION_RENAME, [{"target": tmp_path / "memory" / "Old", "backup": backup}],
+            old_name="Old", new_name="New",
+        )
+    assert not (journal.path / JOURNAL_FILENAME).exists()
+
+
+@pytest.mark.unit
+def test_read_only_backup_file_is_flushed_and_stays_read_only(tmp_path):
+    import os
+    import stat
+
+    journal = CharacterOperationJournal(SimpleNamespace(app_docs_dir=tmp_path), "neko-rename-character-")
+    backup = journal.path / "00" / "Old"
+    backup.mkdir(parents=True)
+    locked = backup / "facts.json"
+    locked.write_text("facts", encoding="utf-8")
+    os.chmod(locked, stat.S_IREAD)
+    try:
+        journal.begin(
+            OPERATION_RENAME, [{"target": tmp_path / "memory" / "Old", "backup": backup}],
+            old_name="Old", new_name="New",
+        )
+        assert not os.access(locked, os.W_OK)
+    finally:
+        os.chmod(locked, stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.unit
+def test_rename_is_not_completed_while_memory_remains_under_the_old_name(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    # The roster says the rename went through, yet the old directory is back.
+    cm.get_runtime_config_path("characters.json").write_text(
+        json.dumps({"猫娘": {"New": {}}}, ensure_ascii=False), encoding="utf-8",
+    )
+    stray = root / "memory" / "Old"
+    stray.mkdir()
+    (stray / "facts.json").write_text("which one is real?", encoding="utf-8")
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["undecided"]
+    assert (stray / "facts.json").exists() and (root / "memory" / "New" / "facts.json").exists()
+    assert journal.path.is_dir()
+
+
+@pytest.mark.unit
+def test_recovery_never_raises(tmp_path):
+    assert recover_pending_character_operations(SimpleNamespace()) == []
+    assert recover_pending_character_operations(SimpleNamespace(app_docs_dir=tmp_path / "missing")) == []
+    assert recover_pending_character_operations(SimpleNamespace(app_docs_dir=object())) == []
+
+
+@pytest.mark.unit
+def test_launcher_recovers_before_the_storage_migration(monkeypatch, tmp_path):
+    from launcher_core import runtime as launcher
+
+    order = []
+    config_manager = SimpleNamespace(app_docs_dir=tmp_path)
+    for key in ("NEKO_STORAGE_SELECTED_ROOT", "NEKO_STORAGE_ANCHOR_ROOT", "NEKO_STORAGE_CLOUDSAVE_ROOT"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(launcher, "reset_config_manager_cache", lambda: None)
+    monkeypatch.setattr(launcher, "get_config_manager", lambda _app_name, **_kwargs: config_manager)
+    monkeypatch.setattr(
+        launcher,
+        "recover_pending_character_operations",
+        lambda manager: order.append(("recover", manager)) or [],
+    )
+    monkeypatch.setattr(
+        launcher,
+        "run_pending_storage_migration",
+        lambda manager: order.append(("migrate", manager)) or {"attempted": False, "completed": False},
+    )
+    layout = {
+        "selected_root": str(tmp_path),
+        "anchor_root": str(tmp_path),
+        "cloudsave_root": str(tmp_path / "cloudsave"),
+        "source": "policy",
+    }
+    monkeypatch.setattr(launcher, "resolve_storage_layout", lambda _manager: layout)
+    monkeypatch.setattr(launcher, "export_storage_layout_to_env", lambda _layout: None)
+
+    launcher._resolve_storage_layout_for_launch()
+
+    assert order == [("recover", config_manager), ("migrate", config_manager)]
+
+
+@pytest.mark.unit
+def test_launcher_survives_a_recovery_that_raises(monkeypatch, capsys):
+    from launcher_core import runtime as launcher
+
+    def explode(_manager):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(launcher, "recover_pending_character_operations", explode)
+
+    launcher._recover_interrupted_character_operations(SimpleNamespace())
+
+    assert "character operation recovery failed" in capsys.readouterr().out
