@@ -91,6 +91,12 @@ def uv(monkeypatch, plugin_dir):
         return ToolRuntime(sys.executable, "uv", {"UV_INDEX_URL": "https://dev.invalid"}, None, False)
 
     monkeypatch.setattr(deps, "ensure_tool_runtime", runtime)
+
+    async def official_index():
+        return "https://pypi.org/simple"
+
+    # Never the user's saved choice or a network probe.
+    monkeypatch.setattr(deps, "plugin_dependency_index_url", official_index)
     monkeypatch.setattr(deps, "_plugin_dir", lambda _plugin_id: plugin_dir)
     monkeypatch.setattr(deps, "_refresh_registry", refresh)
     monkeypatch.setattr(operation_lock, "serialized_plugin_operation", passthrough)
@@ -122,17 +128,43 @@ def test_plan_lists_packages_with_sizes_and_waits_for_confirmation(uv, plugin_di
     assert not (plugin_dir / "vendor").exists()
 
 
-def test_uv_gets_one_index_from_the_hook(uv, monkeypatch):
-    monkeypatch.setattr(deps, "plugin_dependency_index_url", lambda: "https://mirror.example/simple")
-    asyncio.run(_run())
+def test_uv_gets_one_index_from_the_hook(uv, monkeypatch, plugin_dir):
+    chosen = iter(["https://mirror-a.example/simple", "https://mirror-b.example/simple"])
 
+    async def index_url():
+        return next(chosen)
+
+    monkeypatch.setattr(deps, "plugin_dependency_index_url", index_url)
+    planned = asyncio.run(_run())
+    asyncio.run(_run(planned["lock_sha256"]))
+
+    # Chosen again for the install, after the user confirmed the plan.
+    assert [env["UV_DEFAULT_INDEX"] for env in uv.envs] == [
+        "https://mirror-a.example/simple", "https://mirror-a.example/simple",
+        "https://mirror-b.example/simple", "https://mirror-b.example/simple",
+    ]
     for env in uv.envs:
-        assert env["UV_DEFAULT_INDEX"] == "https://mirror.example/simple"
         assert "UV_INDEX_URL" not in env
 
 
-def test_default_index_is_official_pypi():
-    assert deps.plugin_dependency_index_url() == "https://pypi.org/simple"
+def test_the_index_is_the_users_pypi_choice(monkeypatch):
+    from plugin.server.infrastructure import package_sources
+
+    async def select(preferences=None):
+        return "https://mirrors.example/pypi/simple"
+
+    monkeypatch.setattr(package_sources, "select_pypi_index_url", select)
+    assert asyncio.run(deps.plugin_dependency_index_url()) == "https://mirrors.example/pypi/simple"
+
+
+def test_a_failed_index_choice_falls_back_to_official_pypi(monkeypatch):
+    from plugin.server.infrastructure import package_sources
+
+    async def select(preferences=None):
+        raise OSError("statistics unreadable")
+
+    monkeypatch.setattr(package_sources, "select_pypi_index_url", select)
+    assert asyncio.run(deps.plugin_dependency_index_url()) == "https://pypi.org/simple"
 
 
 def test_confirmed_install_swaps_vendor_in_and_records_the_lock(uv, plugin_dir):

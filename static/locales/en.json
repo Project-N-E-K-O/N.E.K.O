@@ -4927,6 +4927,18 @@
             "heavyPermissionHint": "Review full details before deciding",
             "heavyQuestionsHint": "Multiple choices required — finish in chat",
             "heavyQuestionsSummary": "{{count}} questions waiting",
+            "governance": {
+                "title": "Approval required",
+                "scopeLabel": "Scope",
+                "desktopOnly": "Desktop only",
+                "ultraHighRisk": "High risk",
+                "limitAdjustment": "Temporary limit adjustment",
+                "atRequestTime": "at request time",
+                "durationLabel": "Duration",
+                "durationHours": "{{hours}}h",
+                "untilUtcMidnight": "until UTC midnight",
+                "evidenceLabel": "Evidence"
+            },
             "settings": {
                 "title": "Change setting",
                 "categories": {

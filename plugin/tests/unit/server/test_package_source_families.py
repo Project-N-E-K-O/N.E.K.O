@@ -141,7 +141,16 @@ def test_a_file_from_before_the_families_reads_as_the_github_mirror():
         '{"mode": "specified", "specified_source_id": "edgeone-gh-proxy-org"}', encoding="utf-8")
     assert sources.load_preferences() == (sources.DownloadPreferences(
         mode="specified", specified_source_id="edgeone-gh-proxy-org",
-        specified_pypi_source_id=sources.PYPI_FAMILY.default_mirror_id), True)
+        specified_pypi_source_id=sources.PYPI_AUTO_SOURCE_ID), True)
+
+
+def test_the_default_pypi_choice_measures_the_routes_rather_than_naming_a_mirror():
+    assert sources.DownloadPreferences().specified_pypi_source_id == sources.PYPI_AUTO_SOURCE_ID
+    assert sources.validate_preferences("specified", "gh-proxy-org").specified_pypi_source_id == (
+        sources.PYPI_AUTO_SOURCE_ID)
+    # Saved and read back like a mirror id.
+    sources.save_preferences(sources.DownloadPreferences(mode="specified", specified_pypi_source_id="pypi-auto"))
+    assert sources.load_preferences()[0].specified_pypi_source_id == "pypi-auto"
 
 
 def test_saved_file_round_trips_and_keeps_the_keys_old_versions_read():
@@ -166,7 +175,7 @@ def test_an_unusable_pypi_mirror_keeps_the_github_choice(pypi_value):
 def test_a_retired_pypi_mirror_falls_back_to_the_default(monkeypatch):
     retiring = dataclasses.replace(sources.PYPI_FAMILY, retired_ids=frozenset({"pypi-old"}))
     monkeypatch.setattr(sources, "PYPI_FAMILY", retiring)
-    assert sources.validate_preferences("auto", "gh-proxy-com", "pypi-old").specified_pypi_source_id == "pypi-tuna"
+    assert sources.validate_preferences("auto", "gh-proxy-com", "pypi-old").specified_pypi_source_id == "pypi-auto"
     with pytest.raises(ValueError):
         sources.validate_preferences("auto", "gh-proxy-com", "pypi-unknown")
 
@@ -238,6 +247,23 @@ async def test_direct_and_specified_modes_do_not_probe(index):
     assert await sources.select_pypi_index_url(sources.DownloadPreferences(
         mode="specified", specified_pypi_source_id="pypi-aliyun")) == "https://mirrors.aliyun.com/pypi/simple"
     assert index.requests == []
+
+
+async def test_specified_mode_with_the_default_pypi_choice_probes_like_auto(index):
+    index.delay = {key: 0.0 if key == "pypi-ustc" else 0.15 for key in PYPI_IDS}
+    url = await sources.select_pypi_index_url(sources.DownloadPreferences(
+        mode="specified", specified_source_id="gh-proxy-org"))
+    assert url == "https://mirrors.ustc.edu.cn/pypi/simple"
+    assert sorted(index.requests) == sorted(base + "iniconfig/" for _, base in sources.PYPI_INDEX_SOURCES)
+
+
+async def test_a_file_without_a_pypi_choice_probes_in_specified_mode(index):
+    # A user who picked a GitHub mirror before the PyPI family existed.
+    sources.preferences_path().write_text(
+        '{"mode": "specified", "specified_source_id": "gh-proxy-org"}', encoding="utf-8")
+    index.delay = {key: 0.0 if key == "pypi-aliyun" else 0.15 for key in PYPI_IDS}
+    assert await sources.select_pypi_index_url() == "https://mirrors.aliyun.com/pypi/simple"
+    assert index.requests
 
 
 async def test_saved_preferences_are_used_when_none_are_given(index):
@@ -585,3 +611,34 @@ async def test_a_first_write_over_an_invalid_github_choice_keeps_the_valid_pypi_
     assert seeded.json()["specified_pypi_source_id"] == "pypi-ustc"
     assert sources.load_preferences() == (sources.DownloadPreferences(
         mode="specified", specified_source_id="cdn-gh-proxy-org", specified_pypi_source_id="pypi-ustc"), True)
+
+
+async def _first_write(body: dict) -> dict:
+    app = FastAPI()
+    app.include_router(bridge.router)
+    params = {"token": bridge.get_bridge_token()}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://local") as client:
+        response = await client.put("/market/download-preferences", params=params, json={**body, "initialize_only": True})
+    assert response.status_code == 200
+    return response.json()
+
+
+async def test_a_first_write_seeds_the_browsers_pypi_mirror_into_a_server_without_settings():
+    # The plugin state directory was reset: the browser still remembers the choice.
+    seeded = await _first_write({
+        "mode": "specified", "specified_source_id": "gh-proxy-org", "specified_pypi_source_id": "pypi-tencent",
+    })
+    assert seeded["specified_pypi_source_id"] == "pypi-tencent"
+    assert sources.load_preferences() == (sources.DownloadPreferences(
+        mode="specified", specified_source_id="gh-proxy-org", specified_pypi_source_id="pypi-tencent"), True)
+
+
+async def test_a_first_write_does_not_replace_a_valid_pypi_choice_in_a_damaged_file():
+    sources.preferences_path().write_text(json.dumps({
+        "mode": "sometimes", "specified_source_id": "gh-proxy-com", "specified_pypi_source_id": "pypi-ustc",
+    }), encoding="utf-8")
+    seeded = await _first_write({
+        "mode": "specified", "specified_source_id": "cdn-gh-proxy-org", "specified_pypi_source_id": "pypi-tencent",
+    })
+    assert seeded["specified_pypi_source_id"] == "pypi-ustc"
+    assert sources.load_preferences()[0].specified_pypi_source_id == "pypi-ustc"

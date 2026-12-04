@@ -418,12 +418,30 @@
             || asked.category === 'self_setting'
             || asked.category === 'self_persona';
         var isSelfPersona = Boolean(settingChange && settingChange.isPersona) || asked.category === 'self_persona';
+        var isGovernanceApproval = asked.domain === 'messenger_governance' || Boolean(text(detail.approval_id));
+        var governanceApproval = isGovernanceApproval ? {
+            approvalId: text(detail.approval_id) || text(asked.id),
+            approvalKind: text(detail.approval_kind),
+            actionKind: text(detail.action_kind),
+            targetScope: text(detail.target_scope),
+            ultraHighRiskCategory: text(detail.ultra_high_risk_category),
+            desktopOnly: detail.desktop_only === true,
+            limitKey: text(detail.limit_key),
+            delta: typeof detail.delta === 'number' ? detail.delta : null,
+            proposedEffective: typeof detail.proposed_effective === 'number' ? detail.proposed_effective : null,
+            durationHours: (typeof detail.duration_hours === 'number' && isFinite(detail.duration_hours) && detail.duration_hours > 0)
+                ? detail.duration_hours
+                : null,
+            unit: text(detail.unit),
+            reason: text(detail.reason) || text(asked.line),
+            evidenceExcerpt: text(detail.evidence_excerpt)
+        } : null;
         var rawOptions = Array.isArray(asked.options) && asked.options.length > 0
             ? asked.options
             : (Array.isArray(asked.choices) ? asked.choices : []);
         var options = rawOptions.filter(function (option) {
             if (!WORDS[option]) return false;
-            if (isSelfSetting && SETTING_CHOICES.indexOf(option) === -1) return false;
+            if ((isSelfSetting || isGovernanceApproval) && SETTING_CHOICES.indexOf(option) === -1) return false;
             return true;
         });
         var questions = questionsOf(asked);
@@ -478,6 +496,8 @@
             settingChange: settingChange,
             isSelfSetting: isSelfSetting,
             isSelfPersona: isSelfPersona,
+            governanceApproval: governanceApproval,
+            isGovernanceApproval: isGovernanceApproval,
             options: options,
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
@@ -494,6 +514,10 @@
         var asked = question && typeof question === 'object' ? question : {};
         var s = shown || view(asked);
         if (s.planApproval || Boolean(s.planText)) return 'heavy';
+        if (s.isGovernanceApproval && s.shape === 'permission') {
+            if (s.governanceApproval && s.governanceApproval.ultraHighRiskCategory) return 'heavy';
+            return 'light';
+        }
         if (s.isSelfSetting && s.shape === 'permission') {
             if (
                 s.isSelfPersona
@@ -589,7 +613,14 @@
             var response = got.response;
             var result = got.result;
             if (response.ok) return { ok: true, stale: false, noteLost: Boolean(result && result.note_taken === false) };
-            if (response.status !== 504) return { ok: false, stale: response.status === 409, noteLost: false };
+            var errCode = result && (result.code || (result.detail && result.detail.code));
+            if (response.status !== 504) {
+                return {
+                    ok: false,
+                    stale: response.status === 409 && errCode !== 'approval_conflict',
+                    noteLost: false
+                };
+            }
         } catch (_) {
             // The connection broke after the answer was sent: it may have been taken all the same.
             // Looked into as below, and not said to have failed.
@@ -616,6 +647,15 @@
             || Boolean(shown && shown.isSelfSetting);
     }
 
+    function isGovernanceApprovalAsk(options, shown) {
+        var taskId = text(options && options.taskId != null ? String(options.taskId) : '');
+        return taskId.indexOf('approval:') === 0 || Boolean(shown && shown.isGovernanceApproval);
+    }
+
+    function isGovernanceTaskId(taskId) {
+        return typeof taskId === 'string' && taskId.indexOf('approval:') === 0;
+    }
+
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
     async function whetherWaits(taskId, questionId) {
         var snapshot = await readWaiting();
@@ -624,6 +664,7 @@
             return row && String(row.task_id) === String(taskId) && view(row.question).id === (questionId || '');
         });
         if (!found && snapshot.agentUnreadable && !isLocalTaskId(taskId)) return null;
+        if (!found && snapshot.governanceUnavailable && isGovernanceTaskId(String(taskId))) return null;
         return found;
     }
 
@@ -664,7 +705,8 @@
                     var result = await response.json();
                     return {
                         rows: Array.isArray(result && result.questions) ? result.questions : [],
-                        agentUnreadable: Boolean(result && result.agent_unreadable)
+                        agentUnreadable: Boolean(result && result.agent_unreadable),
+                        governanceUnavailable: Boolean(result && result.governance_unavailable)
                     };
                 }
                 // Main endpoint preserves non-2xx (e.g. 502) when NekoPower is ON and agent_server
@@ -675,7 +717,8 @@
                 var localResult = await localResponse.json();
                 return {
                     rows: Array.isArray(localResult && localResult.questions) ? localResult.questions : [],
-                    agentUnreadable: true
+                    agentUnreadable: true,
+                    governanceUnavailable: true
                 };
             } catch (_) {
                 return null;
@@ -714,8 +757,9 @@
     var ROW = { display: 'flex', flexWrap: 'wrap', gap: '4px' };
 
     function buildDetailRef(options, shown) {
-        // Self-settings confirmation cards belong to main_server, never to familiar CommissionDetail.vue (404).
-        if (isSelfSettingsAsk(options, shown)) return null;
+        // Self-settings and messenger governance approval cards are not familiar commissions:
+        // never route them to CommissionDetail.vue (which would 404).
+        if (isSelfSettingsAsk(options, shown) || isGovernanceApprovalAsk(options, shown)) return null;
         if (options && options.detailRef && typeof options.detailRef === 'object' && options.detailRef.page) {
             return options.detailRef;
         }
@@ -1046,6 +1090,36 @@
             }
             var settingBlock = buildSettingChangeBlock();
             if (settingBlock) box.appendChild(settingBlock);
+            if (shown.governanceApproval) {
+                var gov = shown.governanceApproval;
+                var govMeta = el('div', { display: 'flex', flexWrap: 'wrap', gap: '4px', fontSize: '11px', opacity: '0.88' });
+                govMeta.className = 'task-ask-governance-meta';
+                govMeta.dataset.askGovernance = gov.approvalId || 'true';
+                if (gov.approvalId) govMeta.appendChild(el('span', { fontFamily: 'monospace' }, gov.approvalId));
+                if (gov.targetScope) govMeta.appendChild(el('span', null, tr('agent.ask.governance.scopeLabel', 'Scope') + ': ' + gov.targetScope));
+                if (gov.approvalKind === 'limit_raise' && gov.limitKey && gov.delta != null) {
+                    var sign = gov.delta >= 0 ? '+' : '';
+                    var deltaText = gov.limitKey + ' ' + sign + gov.delta + (gov.unit ? ' ' + gov.unit : '');
+                    if (gov.proposedEffective != null) {
+                        deltaText += ' → ' + gov.proposedEffective + (gov.unit ? ' ' + gov.unit : '')
+                            + ' (' + tr('agent.ask.governance.atRequestTime', 'at request time') + ')';
+                    }
+                    govMeta.appendChild(el('span', { fontFamily: 'monospace' }, deltaText));
+                }
+                if (gov.approvalKind === 'limit_raise') {
+                    var durationText = tr('agent.ask.governance.durationLabel', 'Duration') + ': '
+                        + (gov.durationHours != null
+                            ? tr('agent.ask.governance.durationHours', '{{hours}}h', { hours: gov.durationHours })
+                            : tr('agent.ask.governance.untilUtcMidnight', 'until UTC midnight'));
+                    var durEl = el('span', null, durationText);
+                    durEl.setAttribute('data-governance-duration', 'true');
+                    govMeta.appendChild(durEl);
+                }
+                if (gov.desktopOnly) {
+                    govMeta.appendChild(el('span', { color: 'var(--neko-popup-error, #dc2626)' }, tr('agent.ask.governance.desktopOnly', 'Desktop only')));
+                }
+                box.appendChild(govMeta);
+            }
             var quickRow = el('div', ROW);
             if (shown.shape === 'permission') {
                 shown.options.forEach(function (option) {
@@ -1356,7 +1430,9 @@
             ? tr(text(question.title_key), text(title))
             : (shown.isSelfSetting
                 ? tr('agent.ask.settings.title', text(title) || 'Confirm setting change')
-                : text(title));
+                : (shown.isGovernanceApproval
+                    ? tr('agent.ask.governance.title', text(title) || 'Approval required')
+                    : text(title)));
         var message = {
             id: PREFIX + taskId + '-' + (shown.id || now.getTime()),
             role: 'system',
@@ -1479,6 +1555,7 @@
             if (snapshot && mine === character()) {
                 var rows = snapshot.rows;
                 var agentUnreadable = snapshot.agentUnreadable;
+                var governanceUnavailable = snapshot.governanceUnavailable;
                 var asked = new Map();
                 rows.forEach(function (row) {
                     if (row && row.task_id && row.question) asked.set(String(row.task_id), row);
@@ -1506,6 +1583,9 @@
                     // Partial response (agent_server unreadable, only local cards returned): never
                     // prematurely close non-local task-agent cards that were absent from the read.
                     if (agentUnreadable && !isLocalTaskId(taskId)) return;
+                    // Governance approvals could not be read: preserve open approval cards rather than
+                    // treating the partial list as "no pending approvals".
+                    if (governanceUnavailable && isGovernanceTaskId(taskId)) return;
                     if (!row || view(row.question).id !== open.get(taskId).questionId) close(taskId);
                 });
                 // What waits for the chat window to be there, likewise: one that is over is not shown then.
@@ -1513,6 +1593,7 @@
                     var row = asked.get(args[0]);
                     if (ofAnother(mine, (row && row.lanlan_name) || args[4])) return false;
                     if (agentUnreadable && !isLocalTaskId(args[0])) return true;
+                    if (governanceUnavailable && isGovernanceTaskId(args[0])) return true;
                     if (fresh(args[0]) || (row && view(row.question).id === view(args[2]).id)) return true;
                     // The read lists it no more: it is over, and a late report of it is not shown.
                     setOver(view(args[2]).id);

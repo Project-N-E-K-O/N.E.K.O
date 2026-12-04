@@ -244,8 +244,10 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # (lanlan_name, channel_kind, session_key) 1:1 to a dialogue task agent
 # session. 17: external channel tables (plugin bindings, channel policies,
 # quarantine rejections, messages, outbox, pairing codes, memseen_state,
-# share_no_entities) and ``commissions.origin_trust_tier``.)
-_SCHEMA_VERSION = 17
+# share_no_entities) and ``commissions.origin_trust_tier``. 18: composable
+# messenger governance, unified limit bonuses, single-use Q<id> approvals,
+# remote 1A unlocks, audit, and zero-copy shared artifacts / grants.)
+_SCHEMA_VERSION = 18
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -1859,8 +1861,9 @@ class Ledger:
             # As the ledger was left: 0 for one that is made now.
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             from nekopower.host.channel_adapter import EXTERNAL_CHANNEL_SCHEMA
+            from nekopower.host.governance_schema import GOVERNANCE_SCHEMA
 
-            conn.executescript(_SCHEMA + call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA)
+            conn.executescript(_SCHEMA + call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA + GOVERNANCE_SCHEMA)
             self._add_columns(conn)
             # Not in the script above: in a ledger of an earlier build the
             # column is only there once it was added.
@@ -1931,10 +1934,13 @@ class Ledger:
                              ("channel_policies", (("expand_cross_group", "INTEGER NOT NULL DEFAULT 0"),)),
                              ("channel_messages", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                    ("lanlan_name", "TEXT NOT NULL DEFAULT ''"),
-                                                   ("dispatch_pending", "INTEGER NOT NULL DEFAULT 0"))),
+                                                   ("dispatch_pending", "INTEGER NOT NULL DEFAULT 0"),
+                                                   ("prefilter_passed", "INTEGER NOT NULL DEFAULT 0"))),
                              ("channel_outbox", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                  ("peer_sender_id", "TEXT NOT NULL DEFAULT ''"),
-                                                 ("lease_token", "TEXT NOT NULL DEFAULT ''")))):
+                                                 ("lease_token", "TEXT NOT NULL DEFAULT ''"))),
+                             ("budget_usage_ledger", (("platform", "TEXT NOT NULL DEFAULT ''"),
+                                                      ("chat_type", "TEXT NOT NULL DEFAULT ''")))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:
@@ -2293,10 +2299,11 @@ class Ledger:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 result = work(conn)
+                conn.execute("COMMIT")
             except BaseException:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
-            conn.execute("COMMIT")
             if written is not None:
                 written(result)
             return result
@@ -2320,10 +2327,11 @@ class Ledger:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 result = work(conn)
+                conn.execute("COMMIT")
             except BaseException:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
-            conn.execute("COMMIT")
             return result
 
         return executor.submit(call).result()

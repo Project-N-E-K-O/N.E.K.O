@@ -591,6 +591,7 @@ export default {
     autoPending: 'As rotas são escolhidas com o pacote real e ajustadas durante o download.',
     githubSource: 'Proxy do GitHub',
     pypiSource: 'Espelho do PyPI (dependências de plugins)',
+    pypiAuto: 'Automático (medir e escolher o mais rápido)',
     resetHistory: 'Escolher fontes novamente na próxima instalação',
     resetSuccess: 'Histórico recente limpo; a próxima instalação escolherá as fontes novamente.',
     resetFailed: 'Não foi possível limpar o histórico recente de downloads.',

@@ -15,6 +15,7 @@ required-markers = [
 constraints = [
     { name = "brotli", specifier = ">=1.2.1" },
     { name = "fsspec", specifier = ">=2026.6.0" },
+    { name = "huggingface-hub", specifier = "<2" },
     { name = "oauthlib", specifier = ">=4.0.0" },
     { name = "pyasn1", specifier = ">=0.6.5" },
     { name = "soupsieve", marker = "python_full_version >= '3.11.5'", specifier = ">=4.1.1" },
@@ -1514,7 +1515,7 @@ plugin-tools = [
 [package.metadata]
 requires-dist = [
     { name = "aiotieba", specifier = ">=4.8.0" },
-    { name = "anthropic" },
+    { name = "anthropic", specifier = "<1" },
     { name = "anyio", specifier = ">=4.14.2,<5" },
     { name = "av", specifier = "==16.1.0" },
     { name = "backoff" },
@@ -1527,7 +1528,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.141.1,<0.142.0" },
     { name = "faster-whisper", marker = "extra == 'local-asr'", specifier = ">=1.1.0" },
     { name = "filelock", specifier = ">=4.2.1" },
-    { name = "google-genai", specifier = ">=1.56.0" },
+    { name = "google-genai", specifier = ">=1.56.0,<2" },
     { name = "googletrans", specifier = ">=4.0.2" },
     { name = "httpx", extras = ["socks"], specifier = ">=0.28.1" },
     { name = "imagehash", specifier = ">=4.3.2" },
@@ -1537,7 +1538,7 @@ requires-dist = [
     { name = "mss" },
     { name = "numpy", specifier = "~=1.26.4" },
     { name = "onnxruntime" },
-    { name = "openai" },
+    { name = "openai", specifier = "<3" },
     { name = "orjson", specifier = ">=3.11.8" },
     { name = "ormsgpack", specifier = ">=1.4.0" },
     { name = "packaging", specifier = ">=25.0" },
@@ -1603,7 +1604,7 @@ plugin-tools = [
     { name = "fastapi" },
     { name = "filelock" },
     { name = "httpx", extras = ["socks"] },
-    { name = "openai" },
+    { name = "openai", specifier = "<3" },
     { name = "orjson" },
     { name = "ormsgpack" },
     { name = "packaging" },
