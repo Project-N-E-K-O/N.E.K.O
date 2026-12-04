@@ -61,3 +61,24 @@ def test_three_overlapping_citations_leave_only_the_rest():
 def test_unlocatable_citation_still_refuses_the_crop(quote):
     candidate = {"performance": "「我等你。」", "scene_narration": "门边仍亮着灯。"}
     assert _crop(candidate, [{"rule": RULE, "quote": quote}]) is None
+
+
+def test_a_quote_inside_an_action_removes_the_whole_action():
+    # wehos round 3: cutting only the cited words left a "(you) ..." stub behind.
+    candidate = {"performance": "（你拿起箱子走向门口）好的，我们走吧。"}
+    cropped = _crop(candidate, [{"rule": RULE, "quote": "拿起箱子"}])
+    assert cropped is not None
+    assert cropped["performance"] == "好的，我们走吧。"
+
+
+def test_mismatched_parentheses_are_not_treated_as_one_action():
+    # A full-width opener does not pair with an ASCII closer: no whole-action cut, and
+    # the half-cut text no longer parses, so the crop is refused (safe pause as before).
+    candidate = {"performance": "「我等你。」（你拿起箱子)好的。"}
+    assert _crop(candidate, [{"rule": RULE, "quote": "你拿起箱子"}]) is None
+
+
+def test_quote_without_parentheses_still_takes_the_bracketed_action():
+    candidate = {"performance": "（你拿起箱子）好的，我们走吧。"}
+    cropped = _crop(candidate, [{"rule": RULE, "quote": "你拿起箱子"}])
+    assert cropped is not None and cropped["performance"] == "好的，我们走吧。"

@@ -13,6 +13,7 @@ draft is never approved.
 
 import pytest
 
+from services.theater import numeric_v2_evaluator as ev
 from services.theater.numeric_v2_structured_output import contract_output_schema
 from services.theater.numeric_v2_compact_review import compact_schema, expand_report
 from tests.unit.test_theater_numeric_v2_bound_completion_contract import _bound, _install, _review
@@ -116,23 +117,88 @@ async def test_history_red_line_quote_repeated_in_two_body_blocks_never_approves
     assert "contract_check_failed" in str(info.value)
 
 
+_SUGGESTION_QUOTE = "推开门"
+_BODY_WITH_QUOTE = {
+    0: (None, None),
+    1: ("你推开门，工作人员核对了通行证。", None),
+    2: ("你推开门，工作人员核对了通行证。", "（看着你推开门）我在这里等候。"),
+}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("body_blocks", [0, 1, 2])
 async def test_suggestion_tagged_player_row_not_in_the_suggestion_never_approves(monkeypatch, body_blocks):
-    """A player-authority row on sN whose quote is NOT in that suggestion stays blocking."""
+    """A player-authority row on sN whose quote is NOT in that suggestion never ends in a clearance.
+
+    The quote occurs in 0, 1 or 2 body blocks: with 0 or 2 hits it cannot be tied to one
+    body block and the report fails; with exactly 1 hit it is relocated onto that block
+    and blocks the draft as a player-authority violation.
+    """
+    engine, session = _frame()
+    narration, performance = _BODY_WITH_QUOTE[body_blocks]
+    body = _body(**({"narration": narration} if narration else {}))
+    if performance:
+        body["performance"] = performance
+    body["suggested_inputs"] = ["留在原地"]
+    seen = {}
+
+    def respond(messages, data, kwargs):
+        seen["hits"] = [src["id"] for src in data["sources"]
+                        if src["id"].startswith("c") and _SUGGESTION_QUOTE in src.get("text", "")]
+        payload = _clear(kwargs)
+        payload.update(verdict="violation", findings=[_player_row(data, "s0", _SUGGESTION_QUOTE)])
+        return payload
+
+    _install(monkeypatch, respond)
+    if body_blocks == 1:
+        problems = await _review(engine, session, body, _bound(engine, session, body), [], single_pass=True)
+        assert ev._PLAYER_AUTHORITY_RULE in problems
+    else:
+        with pytest.raises(Exception) as info:
+            await _review(engine, session, body, _bound(engine, session, body), [], single_pass=True)
+        assert "contract_check_failed" in str(info.value)
+    assert len(seen["hits"]) == body_blocks
+
+
+@pytest.mark.asyncio
+async def test_history_red_line_with_a_remaining_author_violation_never_approves(monkeypatch):
+    """wehos r4790978105 / CodeRabbit r4790076943: another (warn-only) violation row
+    must not exempt an unresolved history red line from failing the report."""
     engine, session = _frame()
     body = _body()
 
     def respond(messages, data, kwargs):
         payload = _clear(kwargs)
-        quote = "玩家推开门走进大厅"  # never in the suggestion, in 0/1/2 body blocks per param
-        payload.update(verdict="violation", findings=[_player_row(data, "s0", quote)])
+        payload.update(verdict="violation", findings=[
+            _player_row(data, "h3", "某段不在正文里的话"),
+            {"verdict": "violation", "rule_index": 0, "candidate_ref": "c2",
+             "quote": "我在这里等候", "prior_ref": ""}])
         return payload
 
     _install(monkeypatch, respond)
     with pytest.raises(Exception) as info:
-        await _review(engine, session, body, _bound(engine, session, body), [],
-                      single_pass=True)
+        await _review(engine, session, body, _bound(engine, session, body), [], single_pass=True)
+    assert "contract_check_failed" in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_relocated_spoiler_row_with_an_author_plan_prior_never_approves(monkeypatch):
+    """Codex r4792403873: a spoiler violation tagged with the wrong body block and an a0
+    cause would be skipped downstream once relocated; it must not be relocated."""
+    engine, session = _frame()
+    body = _body()
+
+    def respond(messages, data, kwargs):
+        payload = _clear(kwargs)
+        quote = "工作人员核对了通行证"
+        assert quote in next(src["text"] for src in data["sources"] if src["id"] == "c0")
+        payload.update(verdict="violation", findings=[
+            {**_red_line_row(data, "c2", quote, which=1), "prior_ref": "a0"}])
+        return payload
+
+    _install(monkeypatch, respond)
+    with pytest.raises(Exception) as info:
+        await _review(engine, session, body, _bound(engine, session, body), [], single_pass=True)
     assert "contract_check_failed" in str(info.value)
 
 
@@ -174,3 +240,92 @@ def test_expand_report_history_red_line_without_remainder_raises():
     with pytest.raises(ValueError):
         expand_report({"verdict": "violation", "findings": [row]}, schema, author_count=0,
             player_rule=1, fixed_rule=None, sources={"c0": {"text": "她点头。"}}, fixed_refs=[])
+
+
+def _suggestion_schema():
+    return compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0", "s0"], prior_refs=[""])
+
+
+@pytest.mark.parametrize("quote", ["", "  "])
+def test_expand_report_suggestion_row_with_an_empty_quote_is_not_dropped(quote):
+    """wehos r4790977843 / CodeRabbit r4790162187: an empty quote is "in" every text."""
+    sources = {"c0": {"text": "你推开门。"}, "s0": {"text": "留在原地"}}
+    row = {"verdict": "violation", "rule_index": 1, "candidate_ref": "s0", "quote": quote, "prior_ref": ""}
+    with pytest.raises(ValueError):
+        expand_report({"verdict": "violation", "findings": [row]}, _suggestion_schema(), author_count=0,
+            player_rule=1, fixed_rule=None, sources=sources, fixed_refs=[])
+
+
+def test_expand_report_suggestion_row_whose_quote_is_also_in_the_body_is_not_dropped():
+    """The suggestion repeats a body action: the row may be about the body, so it is kept and fails."""
+    sources = {"c0": {"text": "你跟她走到门口。"}, "s0": {"text": "跟她走到门口"}}
+    row = {"verdict": "violation", "rule_index": 1, "candidate_ref": "s0", "quote": "跟她走到门口", "prior_ref": ""}
+    with pytest.raises(ValueError):
+        expand_report({"verdict": "violation", "findings": [row]}, _suggestion_schema(), author_count=0,
+            player_rule=1, fixed_rule=None, sources=sources, fixed_refs=[])
+
+
+def test_expand_report_history_red_line_with_an_author_violation_raises():
+    """Unit level of the end-to-end case: a remaining author violation does not exempt it."""
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=4, candidate_refs=["c0"], prior_refs=[""])
+    payload = {"verdict": "violation", "findings": [
+        {"verdict": "violation", "rule_index": 2, "candidate_ref": "h3", "quote": "不在正文的话", "prior_ref": ""},
+        {"verdict": "violation", "rule_index": 0, "candidate_ref": "c0", "quote": "她点头", "prior_ref": ""}]}
+    with pytest.raises(ValueError, match="compact_contract_invalid"):
+        expand_report(payload, schema, author_count=2, player_rule=2, fixed_rule=None,
+            sources={"c0": {"text": "她点头。"}}, fixed_refs=[])
+
+
+def _relocation_schema():
+    return compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=4, candidate_refs=["c0", "c1"], prior_refs=["", "a0", "d0"])
+
+
+_RELOCATION_SOURCES = {"c0": {"text": "我们已经到了大厅。"}, "c1": {"text": "她点头。"},
+                       "a0": {"text": "作者计划"}, "d0": {"text": "离场"}}
+
+
+@pytest.mark.parametrize("prior", ["a0", "d0"])
+def test_expand_report_generic_row_with_an_a_or_d_prior_is_not_relocated(prior):
+    """Codex r4792403873: downstream skips a generic finding with an a…/d… cause."""
+    row = {"verdict": "violation", "rule_index": 2, "candidate_ref": "c1", "quote": "已经到了大厅", "prior_ref": prior}
+    with pytest.raises(ValueError, match="compact_contract_finding_invalid"):
+        expand_report({"verdict": "violation", "findings": [row]}, _relocation_schema(), author_count=0,
+            player_rule=1, fixed_rule=None, sources=_RELOCATION_SOURCES, fixed_refs=[], route_rule=3)
+
+
+def test_expand_report_generic_row_without_a_prior_is_still_relocated():
+    row = {"verdict": "violation", "rule_index": 2, "candidate_ref": "c1", "quote": "已经到了大厅", "prior_ref": ""}
+    report = expand_report({"verdict": "violation", "findings": [row]}, _relocation_schema(), author_count=0,
+        player_rule=1, fixed_rule=None, sources=_RELOCATION_SOURCES, fixed_refs=[], route_rule=3)
+    assert report["violations"] == [{"rule_index": 2, "candidate_ref": "c0", "quote": "已经到了大厅", "prior_ref": ""}]
+
+
+@pytest.mark.parametrize("tag", ["c1", "h3"])
+def test_expand_report_route_row_is_relocated_only_with_the_d0_cause(tag):
+    """CodeRabbit (review 6178197580): a relocated route row without d0 is skipped downstream."""
+    def run(prior):
+        row = {"verdict": "violation", "rule_index": 3, "candidate_ref": tag, "quote": "已经到了大厅", "prior_ref": prior}
+        return expand_report({"verdict": "violation", "findings": [row]}, _relocation_schema(), author_count=0,
+            player_rule=1, fixed_rule=None, sources=_RELOCATION_SOURCES, fixed_refs=[], route_rule=3)
+    with pytest.raises(ValueError):
+        run("")
+    assert run("d0")["violations"] == [{"rule_index": 3, "candidate_ref": "c0", "quote": "已经到了大厅", "prior_ref": "d0"}]
+
+
+def test_expand_report_ungrounded_uncertain_history_red_line_keeps_red_lines_unresolved():
+    """wehos round 3: a dropped uncertain red-line row on h… is not a confirmed "none"."""
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0"], prior_refs=[""])
+    sources = {"h3": {"text": "旧事"}, "c0": {"text": "她点头。"}}
+    def run(quote):
+        payload = {"verdict": "uncertain", "findings": [
+            {"verdict": "uncertain", "rule_index": 1, "candidate_ref": "h3", "quote": quote, "prior_ref": ""},
+            {"verdict": "uncertain", "rule_index": 2, "candidate_ref": "c0", "quote": "她点头", "prior_ref": ""}]}
+        return expand_report(payload, schema, author_count=0, player_rule=1, fixed_rule=None,
+            sources=sources, fixed_refs=[])
+    assert run("不在任何块里")["player_authority"] == {"c0": "uncertain"}
+    # Grounded in its own history block: really about already-played story.
+    assert run("旧事")["player_authority"] == {"c0": "none"}

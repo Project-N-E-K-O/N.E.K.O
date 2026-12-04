@@ -370,6 +370,20 @@ def _cited_dialogue_recovery(candidate, findings, *, author_rules, dialogue_poli
     return recovered
 
 
+def _action_spans(text: str) -> list[tuple[int, int]]:
+    """Return (opener, closer) indexes of matched, non-nested action parentheses."""
+    pairs = {"（": "）", "(": ")"}
+    spans: list[tuple[int, int]] = []
+    opener, expected = -1, ""
+    for index, char in enumerate(text):
+        if not expected and char in pairs:
+            opener, expected = index, pairs[char]
+        elif expected and char == expected:
+            spans.append((opener, index))
+            expected = ""
+    return spans
+
+
 def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy):
     """Drop only the uniquely cited passages behind the remaining findings; a fresh audit must still pass.
 
@@ -404,9 +418,12 @@ def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy)
         if start < 0:
             return None
         end = start + len(quote)
-        # An action quote may omit its parentheses: take the whole bracketed action.
-        if start > 0 and text[start - 1] in "（(" and end < len(text) and text[end] in "）)":
-            start, end = start - 1, end + 1
+        # An action quote may omit its parentheses or cite only part of the action:
+        # take the whole bracketed action (matched pair), so no "(you) ..." stub is left.
+        for opener, closer in _action_spans(text):
+            if opener < start and end <= closer:
+                start, end = opener, closer + 1
+                break
         cuts_of.setdefault(key, []).append((start, end))
     for key, spans in cuts_of.items():
         text = fields[key]
