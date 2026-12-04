@@ -53,7 +53,8 @@ INSTRUCTIONS = (
     "simulated days), plus starting, pausing and stopping runs and writing findings. Start with list_runs, then "
     "run_status or run_summary. Times are simulated time unless a field says real. Days are simulated days, "
     "counted from 1, rolling over at 04:00. To judge a run: evaluate_run once, then list_judge_tasks, "
-    "read_judge_task for each task (it carries the instructions and the evidence), submit_verdict; "
+    "read_judge_task for each task (it carries the instructions and the evidence), submit_verdict with the "
+    "judged_as value the task came with; "
     "read_report with rebuild=true shows the scores with your verdicts in."
 )
 #: Longest text one answer carries for a single field before it is cut, with a note saying so.
@@ -492,16 +493,18 @@ def read_judge_task_impl(run: str, task_id: str, max_chars: int) -> dict[str, An
         "correction_state": 'submit_verdict(labels={"<candidate key>": "<label>", ...}, rationale=...): one label for every candidate',
         "conversation_audit": 'submit_verdict(items=[{"seq": n, "verdict": "...", "fact_id": "...", "note": "..."}], rationale=...): only NEKO\'s messages that show memory at work; an empty list when none does',
         "probe_answer": 'submit_verdict(verdict="...", rationale=...)',
-    }[task["kind"]]
+    }[task["kind"]] + "; always with judged_as as given here"
     return {
         "run": run_dir.name, **_shorten(task, max(500, min(max_chars, 200_000))),
         # The same instructions the model judge is given, so that two judges answer the same question.
         "instructions": judge_model.PROMPTS[task["kind"]], "how_to_submit": how,
+        # Handed back with the verdict: a task that was built again in between shows other things.
+        "judged_as": judge_tasks.fingerprint(task),
     }
 
 
 def submit_verdict_impl(
-    run: str, task_id: str, judge: str, labels: dict[str, str] | None, items: list[dict[str, Any]] | None,
+    run: str, task_id: str, judge: str, judged_as: str, labels: dict[str, str] | None, items: list[dict[str, Any]] | None,
     verdict: str | None, rationale: str,
 ) -> dict[str, Any]:
     run_dir = _run(run)
@@ -512,7 +515,7 @@ def submit_verdict_impl(
         payload["items"] = items
     if verdict is not None:
         payload["verdict"] = verdict
-    row = judge_tasks.submit_verdict(run_dir, task_id, judge_tasks.judge_name("mcp", judge), redact(payload))
+    row = judge_tasks.submit_verdict(run_dir, task_id, judge_tasks.judge_name("mcp", judge), redact(payload), judged_as=judged_as)
     return {"run": run_dir.name, "stored": row}
 
 
@@ -795,13 +798,14 @@ def build_server() -> Any:
         run: Run,
         task_id: Annotated[str, Field(description="The task this verdict is for")],
         judge: Annotated[str, Field(description="Your name as a judge (letters, digits, '-', '_', '.'); stored as mcp:<name>")],
+        judged_as: Annotated[str, Field(description="The judged_as value read_judge_task gave with this task; a verdict on a task that has changed since is refused")],
         labels: Annotated[dict[str, str] | None, Field(description="memory_presence and correction_state: candidate key -> label, one for every candidate")] = None,
         items: Annotated[list[dict[str, Any]] | None, Field(description="conversation_audit: [{seq, verdict, fact_id?, note?}] for NEKO's messages that show memory at work")] = None,
         verdict: Annotated[str | None, Field(description="probe_answer: correct, partial, wrong or dodged")] = None,
         rationale: Annotated[str, Field(description="A sentence or two on what the verdict rests on")] = "",
     ) -> dict[str, Any]:
         """Hand in a verdict. It is checked against its task and stored where the model judge's verdicts are; a second one for the same task replaces your first."""
-        return answer(submit_verdict_impl, run, task_id, judge, labels, items, verdict, rationale)
+        return answer(submit_verdict_impl, run, task_id, judge, judged_as, labels, items, verdict, rationale)
 
     @server.tool(annotations=read_only)
     def judge_progress(run: Run) -> dict[str, Any]:

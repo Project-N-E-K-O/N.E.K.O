@@ -288,6 +288,16 @@ def patrol(
         result["judge_problem"] = f"{type(exc).__name__}: {exc}"[:300]
         evaluated = pipeline.evaluate_run(run_dir, judge=None, log=log)
     result.update(evaluated=True, scores=evaluated["scores"], judge=evaluated["judge"], judge_used=evaluated["judge_used"], report=evaluated["report"])
+    judged = evaluated["judge"] or {}
+    left = int(judged.get("tasks_failed") or 0) + int(judged.get("tasks_left") or 0)
+    if left:
+        # A judge that ran and got nowhere (a network that fails call by call raises nothing) or
+        # stopped at its budget: the report is made of less than the scenario asked for.
+        result["judge_problem"] = (
+            f"the model judge left {left} of {judged.get('tasks_asked')} task(s) without a verdict"
+            + (f" ({judged['stopped']})" if judged.get("stopped") else "")
+        )
+        log(f"[nekobox patrol] {result['judge_problem']}")
     report = report_module.read(run_dir)
     against = baseline or read_baseline(scenario.name)
     if against and against != run_dir.name:
@@ -301,7 +311,10 @@ def patrol(
             (directory / "compare.json").write_bytes(json.dumps(comparison, ensure_ascii=False, indent=1).encode("utf-8"))
             (directory / "compare.md").write_bytes(report_module.comparison_markdown(comparison).encode("utf-8"))
             result["comparison"] = comparison
-            if comparison["regressions"] and comparison["comparable"] and not exit_code:
+            # Part by part: what fell among the parts that can be set against each other, whether
+            # or not the two reports as wholes can (a judge that did not run this time leaves the
+            # parts that need none as they were).
+            if comparison["regressions"] and not exit_code:
                 exit_code = EXIT_REGRESSION
             log(
                 f"[nekobox patrol] against {against}: total {comparison['total']['new']} vs {comparison['total']['old']}; "
@@ -316,8 +329,8 @@ def patrol(
         result["baseline_not_set"] = "the run did not end well; the baseline stays where it was"
         log(f"[nekobox patrol] not made the baseline: {result['baseline_not_set']}")
     elif set_baseline or (
-        # Not by itself after a judge that could not run: a baseline without verdicts would make
-        # every later run with them one that cannot be compared, and no fall would be reported again.
+        # Not by itself after a judge that could not run or did not get through: against a baseline
+        # with verdicts missing, the parts a judge makes could not be called fallen in any later run.
         not read_baseline(scenario.name) and not exit_code and not baseline and not result.get("judge_problem")
     ):
         lost = named_baseline(scenario.name)

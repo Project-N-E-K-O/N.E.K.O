@@ -308,7 +308,8 @@ def cost_so_far(run_dir: Path, judge: str | None = None) -> dict[str, Any]:
     return {
         # A task whose first answer failed the check is asked a second time: tasks and calls differ.
         "tasks": len(rows), "failed": sum(1 for row in rows if not row.get("ok")),
-        "calls": sum(int(row.get("model_calls") or 1) for row in rows),
+        # A task that failed before any call went out (no address, no model name) made none.
+        "calls": sum(1 if row.get("model_calls") is None else int(row["model_calls"]) for row in rows),
         "cost_usd": round(sum(float(row.get("cost_usd") or 0.0) for row in rows), 4),
         "task_seconds": round(sum(float(row.get("real_seconds") or 0.0) for row in rows), 1),
         "prompt_tokens": sum(int(row.get("prompt_tokens") or 0) for row in rows),

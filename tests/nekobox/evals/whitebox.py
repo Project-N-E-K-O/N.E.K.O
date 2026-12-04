@@ -706,7 +706,6 @@ def loop_coverage(run_dir: Path, *, total_days: int) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- prompt injection
 
 
-#: A memo that is a message of its own starts within this many characters of the message.
 #: An entry longer than this is looked for by its opening words; a shorter one has to be there whole.
 PROMPT_HEAD_CHARS = 24
 
@@ -854,6 +853,27 @@ def _around_day(candidate: Candidate, day: int) -> bool:
     return day in candidate.layers or (day - 1) in candidate.layers
 
 
+def _active_around_day(candidate: Candidate, day: int) -> bool:
+    """Whether an entry was then in a layer prompts are made from, and not held back by the product itself."""
+    return any(
+        candidate.layers.get(when) in ACTIVE_LAYERS and when not in candidate.suppressed_days for when in (day - 1, day)
+    )
+
+
+def _carried_as(
+    candidate: Candidate, day: int, block_norm: str, ambiguous: frozenset[str], wordings: dict[str, set[str]],
+) -> str:
+    """How an entry was in a prompt of ``day``: like :func:`_in_block`, with what the day itself rules out.
+
+    An opening is told apart among the entries prompts are made from. An
+    archived entry that opens like one of those is not what the prompt had:
+    the other one is. An archived entry whose words stand there whole is
+    another matter; the prompt says what it says.
+    """
+    how = _in_block(candidate, block_norm, ambiguous, wordings)
+    return "" if how == "opening" and not _active_around_day(candidate, day) else how
+
+
 def wordings_of(entries: Iterable[MemoryEntry]) -> dict[str, set[str]]:
     """Per entry id, the wordings it has among ``entries``, as a prompt would render them."""
     found: dict[str, set[str]] = {}
@@ -864,15 +884,23 @@ def wordings_of(entries: Iterable[MemoryEntry]) -> dict[str, set[str]]:
 
 def injection_by_day(
     run_dir: Path, truth: Truth, tracks: dict[str, FactTrack], days: list[int],
-    labels: Labels | None = None, *, calls_per_day: int = 4, memory: dict[int, list[MemoryEntry]] | None = None,
+    labels: Labels | None = None, *, memory: dict[int, list[MemoryEntry]], calls_per_day: int = 4,
 ) -> list[dict[str, Any]]:
     """Per day: how much of what she had told by then was in the memory the conversation prompts carried.
+
+    ``memory``: every day's entries. An entry that is known in a prompt by
+    its opening words alone is told from the others of those days by them.
 
     Looks at up to ``calls_per_day`` conversation calls of a day, spread over
     it. A fact counts as carried when the text of an entry that holds it is
     in the prompt's memory part; ``maybe`` entries count towards the ceiling.
     A fact she told earlier *the same day* is not asked for: memory has had
     no time to take it up, and the conversation itself still shows it.
+
+    Only conversation prompts are read. What the product keeps of her and
+    puts into other prompts alone (the interests of her profile go into the
+    prompts it speaks up by itself from, not into these) is not carried here
+    however actively it is remembered.
     """
     start = records.run_start(run_dir)
     by_day: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -899,7 +927,7 @@ def injection_by_day(
         stale_hits: Counter[str] = Counter()
         examples: list[dict[str, Any]] = []
         # What the prompts of a day were rendered from lies between the snapshot before it and its own.
-        around = [*(memory or {}).get(day - 1, []), *(memory or {}).get(day, [])]
+        around = [*memory.get(day - 1, []), *memory.get(day, [])]
         ambiguous = shared_heads(around)
         wordings = wordings_of(around)
         read_seqs: list[Any] = []
@@ -924,7 +952,7 @@ def injection_by_day(
                 for candidate in around:
                     said_of.setdefault(candidate.entry_id, {})[_as_rendered(candidate.text)] = label_of(candidate, fact.fact_id, labels)
                 for candidate in around:
-                    how = _in_block(candidate, block_norm, ambiguous, wordings)
+                    how = _carried_as(candidate, day, block_norm, ambiguous, wordings)
                     if not how:
                         continue
                     label = label_of(candidate, fact.fact_id, labels)
@@ -947,7 +975,7 @@ def injection_by_day(
                 for candidate, label in sides:
                     said_old.setdefault(candidate.entry_id, {})[_as_rendered(candidate.text)] = label
                 for candidate, label in sides:
-                    how = _in_block(candidate, block_norm, ambiguous, wordings) if label == "old" else ""
+                    how = _carried_as(candidate, day, block_norm, ambiguous, wordings) if label == "old" else ""
                     # By its opening alone it is the old statement only if every wording it had then is.
                     if how == "whole" or (how == "opening" and _wordings_agree(candidate, said_old, wordings, frozenset({"old"}))):
                         stale_hits[correction.old.fact_id] += 1

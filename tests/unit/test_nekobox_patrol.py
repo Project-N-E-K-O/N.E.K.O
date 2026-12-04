@@ -234,7 +234,10 @@ def patrolled(tmp_path, monkeypatch):
         directory.mkdir(parents=True, exist_ok=True)
         (directory / report_module.REPORT_JSON).write_bytes(json.dumps(report).encode("utf-8"))
         (directory / report_module.REPORT_MD).write_bytes(b"# report")
-        return {"scores": report["scores"], "judge": None, "judge_used": report["judge_used"], "report": {"markdown": "report.md", "json": "report.json"}}
+        return {
+            "scores": report["scores"], "judge": state.get("judge_stats") if judge is not None else None,
+            "judge_used": report["judge_used"], "report": {"markdown": "report.md", "json": "report.json"},
+        }
 
     monkeypatch.setattr(patrol, "run_scenario", run_scenario)
     monkeypatch.setattr(patrol.pipeline, "evaluate_run", evaluate_run)
@@ -244,7 +247,10 @@ def patrolled(tmp_path, monkeypatch):
 
 def _go(state, total, parts, **kwargs):
     name = f"smoke-run{len(state['runs']) + 1}"
-    state["reports"][name] = _report(name, total, parts, **{key: kwargs.pop(key) for key in ("days", "issues") if key in kwargs})
+    described = {key: kwargs.pop(key) for key in ("days", "issues") if key in kwargs}
+    if "judged_by" in kwargs:
+        described["judge"] = kwargs.pop("judged_by")
+    state["reports"][name] = _report(name, total, parts, **described)
     return patrol.patrol("smoke", log=lambda _line: None, sleep=lambda _seconds: None, **kwargs)
 
 
@@ -296,9 +302,43 @@ def test_a_run_that_failed_is_evaluated_but_is_no_baseline_and_says_so_in_its_ex
 
 def test_runs_that_cannot_be_compared_fairly_do_not_fail_the_patrol(patrolled):
     _go(patrolled, 80.0, {"retention_active": 0.8})
-    other = _go(patrolled, 60.0, {"retention_active": 0.5}, days=9)
-    assert other["comparison"]["comparable"] is False and other["comparison"]["regressions"] == ["retention_active"]
+    other = _go(patrolled, 60.0, {"retention_active": 0.5, "no_duplicates": 0.5}, days=9)
+    # A run of another length: nothing in it is set against the baseline.
+    assert other["comparison"]["comparable"] is False and other["comparison"]["regressions"] == []
     assert other["exit_code"] == 0
+
+
+def test_a_fall_in_what_needs_no_judge_fails_the_patrol_whoever_judged(patrolled):
+    _go(patrolled, 80.0, {"retention_active": 0.8, "no_duplicates": 0.95})
+    # No judge's verdicts in this report (its judge did not run): what a judge makes is not set against the baseline ...
+    without = _go(patrolled, 60.0, {"retention_active": 0.5, "no_duplicates": 0.95}, judged_by=None)
+    assert without["comparison"]["comparable"] is False and without["comparison"]["regressions"] == [] and without["exit_code"] == 0
+    # ... and a count that needs no judge is what it was: fallen is fallen.
+    fell = _go(patrolled, 60.0, {"retention_active": 0.8, "no_duplicates": 0.7}, judged_by=None)
+    assert fell["comparison"]["comparable"] is False and fell["comparison"]["regressions"] == ["no_duplicates"]
+    assert fell["exit_code"] == patrol.EXIT_REGRESSION
+
+
+def test_a_first_patrol_whose_judge_came_back_with_nothing_is_no_baseline(patrolled):
+    # A network that fails call by call raises nothing: the judge comes back having judged nothing.
+    patrolled["judge_stats"] = {"tasks_asked": 5, "tasks_judged": 0, "tasks_failed": 5, "tasks_left": 0, "stopped": ""}
+    first = _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert first["exit_code"] == 0 and first["judge_problem"] == "the model judge left 5 of 5 task(s) without a verdict"
+    assert "baseline_set" not in first and patrol.read_baseline("smoke") == ""
+    # Stopped at its budget with tasks still to do: the same.
+    patrolled["judge_stats"] = {"tasks_asked": 5, "tasks_judged": 3, "tasks_failed": 0, "tasks_left": 2, "stopped": "budget: $0.30 spent of $0.30"}
+    second = _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert second["judge_problem"] == "the model judge left 2 of 5 task(s) without a verdict (budget: $0.30 spent of $0.30)"
+    assert "baseline_set" not in second and patrol.read_baseline("smoke") == ""
+    # Whoever chooses to patrol without a judge gets a baseline without one.
+    chosen = _go(patrolled, 80.0, {"retention_active": 0.8}, judge="none")
+    assert "judge_problem" not in chosen and chosen["baseline_set"] == "smoke-run3"
+
+
+def test_a_first_patrol_whose_judge_got_through_is_the_baseline(patrolled):
+    patrolled["judge_stats"] = {"tasks_asked": 5, "tasks_judged": 5, "tasks_failed": 0, "tasks_left": 0, "stopped": ""}
+    first = _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert "judge_problem" not in first and first["baseline_set"] == "smoke-run1"
 
 
 def test_the_model_judge_runs_when_the_scenario_or_the_caller_says_so(patrolled):

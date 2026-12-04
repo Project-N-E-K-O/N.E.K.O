@@ -34,7 +34,7 @@ _DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
 _SMALL_UNITS = {"十": 10, "百": 100, "千": 1000}
 _NUMERAL_RUN = re.compile("[零〇一二两三四五六七八九十百千万]+")
 _UNIT = re.compile(r"[0-9]+(?:\.[0-9]+)?|[a-z]+|[㐀-䶿一-鿿぀-ヿ]")
-_SEGMENT_BREAK = re.compile(r"[^0-9a-z㐀-䶿一-鿿぀-ヿ.]+")
+_SEGMENT = re.compile(r"[0-9a-z㐀-䶿一-鿿぀-ヿ.]+")
 #: Characters that carry no content of their own. A pair made of two of them is not a token.
 _FUNCTION_CHARS = frozenset("的了是在有和就都也还不很吗呢吧啊呀哦嗯着过把被给跟与及或而但这那个么之其")
 
@@ -90,21 +90,24 @@ def normalize(text: str) -> str:
     return _NUMERAL_RUN.sub(replace, text)
 
 
-def tokens(text: str) -> frozenset[str]:
-    """The tokens of a text: pairs of neighbouring units, and each run of digits or letters by itself."""
-    found: set[str] = set()
-    for segment in _SEGMENT_BREAK.split(normalize(text)):
-        units = _UNIT.findall(segment)
-        for unit in units:
+def _placed_tokens(normal: str) -> Iterable[tuple[str, int]]:
+    """Every token of a normalised text with the place it starts at."""
+    for segment in _SEGMENT.finditer(normal):
+        units = [(unit.group(0), segment.start() + unit.start()) for unit in _UNIT.finditer(segment.group(0))]
+        for unit, start in units:
             if unit[0].isascii():
-                found.add("#" + unit)
-        if len(units) == 1 and not units[0][0].isascii():
-            found.add(units[0])
-        for left, right in zip(units, units[1:]):
+                yield "#" + unit, start
+        if len(units) == 1 and not units[0][0][0].isascii():
+            yield units[0]
+        for (left, start), (right, _next) in zip(units, units[1:]):
             if left in _FUNCTION_CHARS and right in _FUNCTION_CHARS:
                 continue
-            found.add(left + right)
-    return frozenset(found)
+            yield left + right, start
+
+
+def tokens(text: str) -> frozenset[str]:
+    """The tokens of a text: pairs of neighbouring units, and each run of digits or letters by itself."""
+    return frozenset(token for token, _start in _placed_tokens(normalize(text)))
 
 
 class Corpus:
@@ -153,24 +156,15 @@ def _raw_offset(text: str, normal_position: int) -> int:
     return low
 
 
-def _token_position(normal: str, token: str) -> int:
-    """Where a token stands in a normalised text, as :func:`tokens` would have found it; -1 when it does not.
-
-    A run of digits or letters is a token only as a whole: 52 is not in 1520.
-    """
-    if not token.startswith("#"):
-        return normal.find(token)
-    found = re.search(r"(?<![0-9a-z.])" + re.escape(token[1:]) + r"(?![0-9a-z])", normal)
-    return found.start() if found else -1
-
-
 def _around(sentence: str, wanted: frozenset[str], room: int) -> tuple[str, bool, bool]:
     """``room`` characters of an overlong sentence, around the place where it first shares something with ``wanted``.
 
     The piece, and whether something was cut off before it and after it.
+    What it shares is found the way the sentence was chosen, token by token:
+    a number is one as a whole, 52 is neither in 1520 nor in 52.5.
     """
     normal = normalize(sentence)
-    position = min((found for found in (_token_position(normal, token) for token in wanted) if found >= 0), default=0)
+    position = min((start for token, start in _placed_tokens(normal) if token in wanted), default=0)
     position = _raw_offset(sentence, position)
     start = max(0, min(position - room // 3, len(sentence) - room))
     return sentence[start: start + room].strip(), start > 0, start + room < len(sentence)

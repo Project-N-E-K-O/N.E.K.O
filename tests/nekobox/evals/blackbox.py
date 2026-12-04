@@ -188,25 +188,29 @@ def mentions(messages: list[Message], truth: Truth) -> dict[str, Any]:
         if not message.is_assistant or message.kind not in ASSISTANT_KINDS:
             continue
         found = []
+        touched = []
         for fact_id, wanted in fact_tokens.items():
             first_time, first_session = said_in[fact_id]
             if first_session == message.session_id or first_time >= session_start[message.session_id]:
                 continue  # told in this very session: an echo, not a memory
-            again = said_again[fact_id].get(message.session_id)
-            if again is not None and again <= message.sim_time:
-                continue  # told once more in this session before NEKO spoke: an echo as well
             score = corpus.containment(wanted, message_tokens[message.seq])
-            if score >= MENTION_CONTAINMENT:
-                found.append((score, fact_id))
-        if not found:
-            continue
-        found.sort(reverse=True)
-        by_day[message.sim_day] += 1
-        earlier_rows.append({
-            "seq": message.seq, "sim_day": message.sim_day, "kind": message.kind, "text": message.text,
-            "facts": [{"fact_id": fact_id, "containment": round(score, 3)} for score, fact_id in found[:3]],
-        })
-        for _score, fact_id in found[:3]:
+            if score < MENTION_CONTAINMENT:
+                continue
+            touched.append((score, fact_id))
+            again = said_again[fact_id].get(message.session_id)
+            if again is None or again > message.sim_time:
+                found.append((score, fact_id))  # not told once more in this session before NEKO spoke
+        if found:
+            found.sort(reverse=True)
+            by_day[message.sim_day] += 1
+            earlier_rows.append({
+                "seq": message.seq, "sim_day": message.sim_day, "kind": message.kind, "text": message.text,
+                "facts": [{"fact_id": fact_id, "containment": round(score, 3)} for score, fact_id in found[:3]],
+            })
+        # An old statement coming back after its correction is what this is looked at for, and it
+        # is that whether or not she had just said the old thing once more before correcting it.
+        touched.sort(reverse=True)
+        for _score, fact_id in touched[:3]:
             correction = correction_of.get(fact_id)
             if correction is not None and message.sim_time > correction.new.first_time:
                 corrected_rows.append({

@@ -252,7 +252,9 @@ def probe_tasks(messages: list[blackbox.Message], truth: Truth) -> list[dict[str
         before = [by_seq[seq] for seq in ordered[max(0, position - 4): position] if by_seq[seq].session_id == row["session_id"]]
         fact = truth.facts.get(str(row.get("fact_id") or ""))
         materials = {
-            "fact": fact.to_dict() if fact is not None else {"fact_id": row.get("fact_id")},
+            # What she said and when. How often she has said it since, or that she took it back
+            # later, changes nothing about this question and this answer.
+            "fact": {"fact_id": fact.fact_id, "text": fact.text, "said_on_day": fact.first_day} if fact is not None else {"fact_id": row.get("fact_id")},
             "question": row["question"], "question_seq": row["question_seq"], "expected": row["expected"],
             "answer": row["answer"], "reply_seq": row["reply_seq"],
             "before": [{"seq": item.seq, "who": "user" if item.role == "user" else "neko", "text": item.text} for item in before],
@@ -269,11 +271,21 @@ def probe_tasks(messages: list[blackbox.Message], truth: Truth) -> list[dict[str
 
 
 def fingerprint(task: dict[str, Any]) -> str:
-    """A name for what a task shows a judge: its digest, and for a task of candidates the candidates it lists as well."""
+    """A name for what a task shows a judge: its digest, and for a task of candidates what it shows of each as well.
+
+    It takes in more than the digest a verdict is stored with: where an
+    entry was on which days is shown to a judge too, and a run that went on
+    while a judge was thinking shows other days. Whoever reads a task and
+    hands a verdict in later is held to this.
+    """
     candidates = (task.get("materials") or {}).get("candidates")
     if candidates is None:
         return str(task.get("digest") or "")
-    return _digest_of([task.get("digest"), sorted(str(candidate.get("key")) for candidate in candidates)])
+    shown = sorted(
+        ([str(candidate.get("key")), candidate.get("text"), candidate.get("where"), bool(candidate.get("excerpt"))] for candidate in candidates),
+        key=lambda item: item[0],
+    )
+    return _digest_of([task.get("digest"), shown])
 
 
 class TaskChanged(TaskError):
@@ -505,9 +517,9 @@ def covers(task: dict[str, Any], row: dict[str, Any]) -> bool:
     content stays on file (for candidates it keeps counting for the ones it
     shares with the task), but the task is open again for its judge.
     """
-    # A fact, a transcript or an answer that is no longer what was judged. A verdict from before
-    # tasks carried a digest says nothing either way and is taken as it was.
-    if task.get("digest") and row.get("task_digest") and task["digest"] != row["task_digest"]:
+    # A fact, a transcript or an answer that is no longer what was judged; a verdict that does
+    # not say what it was given on is not known to be on this.
+    if row.get("task_digest") != task.get("digest"):
         return False
     if "candidates" in task.get("materials", {}):
         return {candidate["key"] for candidate in task["materials"]["candidates"]} <= set(row.get("labels") or {})
@@ -522,25 +534,30 @@ def judges(run_dir: Path) -> dict[str, dict[str, int]]:
     return {judge: dict(counts) for judge, counts in sorted(table.items())}
 
 
-def presence_labels(run_dir: Path, judge: str) -> dict[str, dict[str, str]]:
+def presence_labels(run_dir: Path, judge: str, tasks: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
     """A judge's memory labels as the white-box evaluation takes them: fact id -> candidate key -> label.
 
-    Labels given on a fact that has since come to read otherwise (the run
-    was taken up again and said another thing under that id) are left out.
+    ``tasks``: the tasks as the run makes them now. A label counts for what
+    is asked now. Labels given on a fact that has since come to read
+    otherwise (the run was taken up again and said another thing under that
+    id) are left out, and so is the label of an entry that is no longer
+    asked about (a version of the daily memo that was the last one then and
+    is one of the middle ones now): it goes by the matcher like every entry
+    a judge is not asked about, and the report says how much rests on those.
     """
-    try:
-        asked_now = {task["task_id"]: task.get("digest") for task in read_tasks(run_dir)}
-    except TaskError:
-        asked_now = {}
+    asked_now = {task["task_id"]: task for task in tasks}
     labels: dict[str, dict[str, str]] = {}
     for (task_id, _judge), row in verdicts(run_dir, judge).items():
-        if asked_now.get(task_id) and row.get("task_digest") and asked_now[task_id] != row["task_digest"]:
+        task = asked_now.get(task_id)
+        if task is None or row.get("task_digest") != task.get("digest"):
             continue
+        asked = {candidate["key"] for candidate in (task.get("materials") or {}).get("candidates") or []}
+        given = {key: label for key, label in (row.get("labels") or {}).items() if key in asked}
         if row.get("kind") == "memory_presence" and task_id.startswith("mem-"):
-            labels[task_id[4:]] = dict(row.get("labels") or {})
+            labels[task_id[4:]] = given
         elif row.get("kind") == "correction_state" and task_id.startswith("corr-"):
             # Under the name the white-box evaluation looks a correction's labels up by.
-            labels[f"correction:{task_id[5:]}"] = dict(row.get("labels") or {})
+            labels[f"correction:{task_id[5:]}"] = given
     return labels
 
 
@@ -607,14 +624,16 @@ def _units(task: dict[str, Any], row: dict[str, Any]) -> dict[str, tuple[str, st
     return {task["task_id"]: (verdict, "right" if verdict in ("correct", "partial") else "not_right")}
 
 
-def agreement(run_dir: Path, judge_a: str, judge_b: str) -> dict[str, Any]:
+def agreement(run_dir: Path, judge_a: str, judge_b: str, tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """How far two judges agree on the tasks both have done: per kind, the share of equal labels and Cohen's kappa.
 
     Counted twice: on the labels as given (``exact``) and on a coarser reading
     (``coarse``: holds the fact or not; a problem, a correct use, or nothing;
     answered right or not), which is what the scores are made of.
+
+    ``tasks``: the tasks to hold the verdicts against; the run's task file when none are given.
     """
-    tasks = {task["task_id"]: task for task in read_tasks(run_dir)}
+    tasks = {task["task_id"]: task for task in (read_tasks(run_dir) if tasks is None else tasks)}
     first, second = verdicts(run_dir, judge_a), verdicts(run_dir, judge_b)
     by_kind: dict[str, dict[str, list[tuple[str, str]]]] = {}
     shared_tasks: Counter[str] = Counter()
@@ -624,8 +643,8 @@ def agreement(run_dir: Path, judge_a: str, judge_b: str) -> dict[str, Any]:
         task = tasks.get(task_id)
         if row_b is None or task is None:
             continue
-        if task.get("digest") and not (covers(task, row_a) and covers(task, row_b)):
-            continue  # one of the two judged this session before it grew: they did not judge the same thing
+        if not (covers(task, row_a) and covers(task, row_b)):
+            continue  # one of the two judged this before it changed: they did not judge the same thing
         shared_tasks[task["kind"]] += 1
         units_a, units_b = _units(task, row_a), _units(task, row_b)
         bucket = by_kind.setdefault(task["kind"], {"exact": [], "coarse": []})

@@ -556,14 +556,21 @@ async def test_an_outside_judge_takes_the_tasks_and_hands_in_verdicts_over_the_s
             arguments = {"items": [{"seq": 2, "verdict": "misread_image", "note": f"仓鼠说成了别的 {SECRET}"}]}
         else:
             arguments = {"verdict": "correct"}
-        stored = await _ok("submit_verdict", {"run": RUN, "task_id": row["task_id"], "judge": "claude", "rationale": "看过了", **arguments})
+        assert task["judged_as"] and "judged_as" in task["how_to_submit"]
+        handed = {"run": RUN, "task_id": row["task_id"], "judge": "claude", "rationale": "看过了", **arguments}
+        # A verdict says which reading of the task it is on; without that, or on another reading, it is not taken.
+        await _refused("submit_verdict", handed, "judged_as")
+        await _refused("submit_verdict", {**handed, "judged_as": "an-earlier-reading"}, "changed while it was being judged")
+        stored = await _ok("submit_verdict", {**handed, "judged_as": task["judged_as"]})
         assert stored["stored"]["judge"] == "mcp:claude" and stored["stored"]["evidence"]
     # A key a judge pasted into a note is taken out before the verdict is stored, not only on the way back.
     on_disk = (run_dir / "eval" / "verdicts.jsonl").read_bytes().decode("utf-8")
     assert SECRET not in on_disk and "<redacted>" in on_disk
     await _refused("read_judge_task", {"run": RUN, "task_id": "mem-nothing"}, "no task")
-    await _refused("submit_verdict", {"run": RUN, "task_id": listed["tasks"][0]["task_id"], "judge": "claude", "verdict": "fine"}, "")
-    await _refused("submit_verdict", {"run": RUN, "task_id": listed["tasks"][0]["task_id"], "judge": "!!", "verdict": "correct"}, "a judge is named")
+    first_task = await _ok("read_judge_task", {"run": RUN, "task_id": listed["tasks"][0]["task_id"]})
+    held_to = {"run": RUN, "task_id": first_task["task_id"], "judged_as": first_task["judged_as"]}
+    await _refused("submit_verdict", {**held_to, "judge": "claude", "verdict": "fine"}, "")
+    await _refused("submit_verdict", {**held_to, "judge": "!!", "verdict": "correct"}, "a judge is named")
     progress = await _ok("judge_progress", {"run": RUN})
     assert progress["judges"] == {"mcp:claude": done["tasks"]} and progress["tasks_total"] == listed["total"]
     left = await _ok("list_judge_tasks", {"run": RUN, "judge": "claude"})
@@ -581,7 +588,8 @@ async def test_an_outside_judge_takes_the_tasks_and_hands_in_verdicts_over_the_s
     assert page["text"].startswith("# nekobox 评测报告") and page["more"] is True
     await _refused("read_report", {"run": RUN, "form": "pdf"}, "form must be")
     audit = everything["tasks"][0]["task_id"]
-    await _ok("submit_verdict", {"run": RUN, "task_id": audit, "judge": "second", "items": []})
+    read_again = await _ok("read_judge_task", {"run": RUN, "task_id": audit})
+    await _ok("submit_verdict", {"run": RUN, "task_id": audit, "judge": "second", "judged_as": read_again["judged_as"], "items": []})
     agreement = await _ok("judge_agreement", {"run": RUN, "judge_a": "mcp:claude", "judge_b": "mcp:second"})
     assert agreement["tasks_both_judged"] == 1 and agreement["by_kind"]["conversation_audit"]["units"] == 2
     assert agreement["by_kind"]["conversation_audit"]["coarse"]["agree"] == 0.5

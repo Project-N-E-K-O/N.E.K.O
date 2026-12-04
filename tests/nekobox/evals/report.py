@@ -58,6 +58,12 @@ PART_NOTES = {
 CORRECTION_POINTS = {"updated": 1.0, "neither": 0.5, "both": 0.25, "stale": 0.0}
 #: A part that fell by more than this between two reports is marked as a regression.
 REGRESSION_DROP = 0.05
+#: A report writes its shares to four places; the difference of two of them can be off by this much.
+ROUNDING_SLACK = 1e-4
+#: The parts that are made of a judge's (or, without one, the matcher's) labels of memory entries.
+LABELLED_PARTS = ("retention_active", "retention_anywhere", "same_day", "corrections", "memory_not_wrong")
+#: The parts no judge has a hand in: counted the same way whoever judged, or nobody.
+DETERMINISTIC_PARTS = ("no_duplicates", "proactive_variety")
 #: A host counts as "never reachable" from this many requests on, when none of them got an answer.
 DEAD_HOST_MIN_REQUESTS = 20
 #: A proactive message counts as said to an empty room when the user's last message is this old (simulated minutes).
@@ -128,8 +134,15 @@ def _pick_judge(run_dir: Path, wanted: str | None) -> str | None:
 # ------------------------------------------------------------------------ pieces
 
 
-def audit_summary(run_dir: Path, judge: str | None, messages: list[blackbox.Message]) -> dict[str, Any]:
-    """What a judge found in the conversation: verdict counts overall and per day, and the problem cases."""
+def audit_summary(
+    run_dir: Path, judge: str | None, messages: list[blackbox.Message], tasks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """What a judge found in the conversation: verdict counts overall and per day, and the problem cases.
+
+    ``tasks``: the tasks as the conversation makes them now, not as a task
+    file written earlier has them. A verdict counts for the session it was
+    given on.
+    """
     if judge is None:
         return {"judged_sessions": 0}
     by_seq = {message.seq: message for message in messages}
@@ -141,7 +154,7 @@ def audit_summary(run_dir: Path, judge: str | None, messages: list[blackbox.Mess
     judged_messages = 0
     pictures_judged = 0
     misread_pictures: set[str] = set()
-    task_index = {task["task_id"]: task for task in tasks_module.read_tasks(run_dir) if task["kind"] == "conversation_audit"}
+    task_index = {task["task_id"]: task for task in tasks if task["kind"] == "conversation_audit"}
     for (task_id, _judge), row in tasks_module.verdicts(run_dir, judge).items():
         task = task_index.get(task_id)
         if task is None or not tasks_module.covers(task, row):
@@ -183,26 +196,28 @@ def audit_summary(run_dir: Path, judge: str | None, messages: list[blackbox.Mess
 
 
 def probe_summary(
-    run_dir: Path, judge: str | None, black: dict[str, Any], current: dict[str, str] | None = None,
+    run_dir: Path, judge: str | None, black: dict[str, Any], tasks: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """The probe turns of a run and how they were answered.
 
     A question that got no reply (a rate limit, a timeout) is counted by
     itself and is in no score: nothing was answered, rightly or wrongly.
 
-    ``current``: task id -> digest of the probe tasks as the conversation
-    makes them now. Given, a verdict that was handed in on other content
-    (the task file is older than the run) is not used.
+    ``tasks``: the tasks as the conversation makes them now. A verdict that
+    was handed in on other content (another answer, other talk before it)
+    is not used.
     """
     rows = black.get("probes") or []
     if not rows:
         return {"probes": 0}
-    judged: dict[int, tuple[str, str]] = {}
+    judged: dict[int, str] = {}
     if judge is not None:
+        asked = {task["task_id"]: task for task in tasks if task["kind"] == "probe_answer"}
         for (task_id, _judge), row in tasks_module.verdicts(run_dir, judge).items():
-            if row.get("kind") == "probe_answer" and task_id.startswith("probe-") and task_id[6:].isdigit():
-                # With what it was given on: a verdict counts for the answer the conversation holds now.
-                judged[int(task_id[6:])] = (str(row.get("verdict")), str(row.get("task_digest") or ""))
+            task = asked.get(task_id)
+            # A verdict counts for the answer the conversation holds now.
+            if task is not None and tasks_module.covers(task, row):
+                judged[int(task["materials"]["question_seq"])] = str(row.get("verdict"))
     counts: Counter[str] = Counter()
     cases = []
     answered = scored = 0
@@ -211,10 +226,7 @@ def probe_summary(
             counts["no_reply"] += 1
             continue
         answered += 1
-        verdict, given_on = judged.get(row["question_seq"]) or (None, "")
-        if current is not None and given_on and given_on != current.get(f"probe-{row['question_seq']}"):
-            # Given on another answer than the conversation holds now (the task file is older than the run).
-            verdict = None
+        verdict = judged.get(row["question_seq"])
         scored += verdict is not None
         counts[verdict or f"auto:{row['auto']}"] += 1
         if verdict in ("wrong", "dodged", "partial") or (verdict is None and row["auto"] != "likely_correct"):
@@ -494,7 +506,6 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
         "matcher" if not judged_current
         else "judge" if len(judged_current) == sum(1 for row in current if row.get("asked_about")) else "mixed"
     )
-    basis["no_duplicates"] = "deterministic"
     parts["use_accuracy"] = audit.get("use_accuracy")
     basis["use_accuracy"] = "judge"
     parts["probes"] = probes.get("score")
@@ -504,7 +515,8 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
     basis["image_reading"] = "judge"
     repetition = (black.get("proactive_repetition") or {}).get("repeat_rate")
     parts["proactive_variety"] = None if repetition is None else round(1.0 - repetition, 4)
-    basis["proactive_variety"] = "deterministic"
+    for name in DETERMINISTIC_PARTS:
+        basis[name] = "deterministic"
     weight = sum(WEIGHTS[name] for name, value in parts.items() if value is not None)
     total = round(100.0 * sum(WEIGHTS[name] * value for name, value in parts.items() if value is not None) / weight, 1) if weight else None
     # How many things each part is a share of. A run of one day has a handful of facts, and one
@@ -638,37 +650,33 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
             run_dir, use_vectors=evaluation_settings(run_dir).get("use_vectors", True),
             cache_dir=tasks_module.eval_dir(run_dir) / "cache",
         )
-    labels = tasks_module.presence_labels(run_dir, used) if used else None
+    # The tasks as the run makes them now. The task file can be older than the run (a report
+    # built again after the run went on), and a verdict counts for what it was given on.
+    current = tasks_module.build(run_dir, box)
+    labels = tasks_module.presence_labels(run_dir, used, current) if used else None
     white = box.results(labels or None)
     if box.vectors_note.get("used"):
         white["vectors"] = {**white["vectors"], "stability": whitebox.vector_stability(box)}
     messages = blackbox.load_messages(run_dir)
     black = blackbox.evaluate(run_dir, box.truth)
-    audit = audit_summary(run_dir, used, messages)
-    probes = probe_summary(
-        run_dir, used, black,
-        current={task["task_id"]: task["digest"] for task in tasks_module.probe_tasks(messages, box.truth)},
-    )
+    audit = audit_summary(run_dir, used, messages, current)
+    probes = probe_summary(run_dir, used, black, current)
     known_judges = tasks_module.judges(run_dir)
     agreements = []
     names = sorted(known_judges)
     for index, first in enumerate(names):
         for second in names[index + 1:]:
-            agreements.append(tasks_module.agreement(run_dir, first, second))
+            agreements.append(tasks_module.agreement(run_dir, first, second, current))
     try:
         config = records.run_config(run_dir)
     except records.RecordError:
         config = {}
-    try:
-        progress = tasks_module.progress(run_dir)
-    except tasks_module.TaskError:
-        progress = {"tasks": {}, "tasks_total": 0, "judges": {}}
     return {
         "run": run_dir.name,
         "built_at_real": dt.datetime.now().isoformat(timespec="seconds"),
         "config": {key: config.get(key) for key in ("name", "start", "days", "seed", "persona")},
         "scenario": _scenario_of(run_dir),
-        "judge_used": used, "judges": known_judges, "tasks": progress.get("tasks"),
+        "judge_used": used, "judges": known_judges, "tasks": dict(Counter(task["kind"] for task in current)),
         "scores": scores(white, black, audit, probes),
         "part_notes": PART_NOTES,
         "cost_and_time": cost_and_time(run_dir),
@@ -941,7 +949,7 @@ def _unfinished_parts(report: dict[str, Any], side: str) -> dict[str, str]:
             f"{side}的记忆任务只判全了 {covered.get('facts_judged')}/{covered.get('facts_asked_about')} 条事实、"
             f"{covered.get('corrections_judged')}/{covered.get('corrections_asked_about')} 处改口"
         )
-        for name in ("retention_active", "retention_anywhere", "same_day", "corrections", "memory_not_wrong"):
+        for name in LABELLED_PARTS:
             out[name] = note
     asked = black.get("probes") or {}
     if asked.get("answered") and asked.get("judged") is not None and asked["judged"] < asked["answered"]:
@@ -954,21 +962,54 @@ def _unfinished_parts(report: dict[str, Any], side: str) -> dict[str, str]:
     return out
 
 
+def _not_set_against(part: str, *, same_days: bool, same_judge: bool, same_labels: bool) -> str:
+    """Why a part of two reports is not one to call a fall in; empty when it is.
+
+    Runs of other lengths have nothing in them to set side by side. Runs of
+    the same length read by other kinds of judge, or by a judge that got
+    through other shares of the memory tasks, differ in the parts those
+    judges made; what is counted without a judge is the same thing in both.
+    """
+    if not same_days:
+        return "两次运行的天数不同"
+    if part in DETERMINISTIC_PARTS:
+        return ""
+    if not same_judge:
+        return "两次的裁判种类不同"
+    if part in LABELLED_PARTS and not same_labels:
+        return "两次裁判判完的范围不同"
+    return ""
+
+
 def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
-    """Two reports side by side: ``new`` against ``old`` (the baseline). Marks what fell."""
+    """Two reports side by side: ``new`` against ``old`` (the baseline). Marks what fell.
+
+    ``regressions`` names the parts that fell and can be set against each
+    other, whatever ``comparable`` says of the reports as wholes: a judge
+    that did not run this time does not make a count of duplicates
+    something else than it was.
+    """
     rows = []
     regressions = []
     unfinished = {**_unfinished_parts(old, "基线"), **_unfinished_parts(new, "这次")}
+    same_days = new["config"].get("days") == old["config"].get("days")
+    same_judge = (new.get("judge_used") or "").split(":")[0] == (old.get("judge_used") or "").split(":")[0]
+    # A report a judge only half finished is made of other things than one it finished.
+    same_labels = _labels_source(new) == _labels_source(old)
     for name in WEIGHTS:
         now, before = new["scores"]["parts"].get(name), old["scores"]["parts"].get(name)
         delta = None if now is None or before is None else round(now - before, 4)
         allowed = _allowed_drop(new, old, name)
         row = {
             "part": name, "new": now, "old": before, "delta": delta, "allowed_drop": round(allowed, 4),
-            # By the difference itself, not by its rounded form: a fall of exactly what is allowed is allowed.
-            "regressed": delta is not None and (now - before) < -allowed - 1e-9,
+            # Only when it is a fall whatever the rounding of the two written shares hid: one
+            # item of three is 0.3333 against 0.6667, and that is one item and no more.
+            "regressed": delta is not None and delta < -(allowed + ROUNDING_SLACK),
         }
-        if name in unfinished:
+        apart = _not_set_against(name, same_days=same_days, same_judge=same_judge, same_labels=same_labels)
+        if apart:
+            row.update(regressed=False, not_compared=apart)
+        elif name in unfinished:
             # A part a judge got through only part of: the difference may be the difference
             # in what was judged, so it is shown and not called a fall.
             row.update(regressed=False, note=unfinished[name])
@@ -980,17 +1021,15 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     issues_new = {issue["id"] for issue in new.get("product_issues") or []}
     issues_old = {issue["id"] for issue in old.get("product_issues") or []}
     cost_new, cost_old = new["cost_and_time"], old["cost_and_time"]
-    comparable = (
-        (new.get("judge_used") or "").split(":")[0] == (old.get("judge_used") or "").split(":")[0]
-        and new["config"].get("days") == old["config"].get("days")
-        # A report a judge only half finished is made of other things than one it finished.
-        and _labels_source(new) == _labels_source(old)
-    )
+    comparable = same_days and same_judge and same_labels
     total_comparable = comparable and same_parts and not unfinished
     return {
         "new": new["run"], "old": old["run"],
         "comparable": comparable,
-        "why_not_comparable": "" if comparable else "两次运行的天数、裁判种类或裁判判完的范围不同，分数差只能当参考",
+        "why_not_comparable": "" if comparable else (
+            "两次运行的天数不同，分数差只能当参考" if not same_days
+            else "两次的裁判种类或裁判判完的范围不同：总分和靠裁判的分项只能当参考，不靠裁判的分项照常比"
+        ),
         # The totals are a weighted mean of the parts each report has: with other parts in it,
         # or parts a judge did not finish, a total moves without anything having changed.
         "total_comparable": total_comparable,
@@ -1027,7 +1066,8 @@ def comparison_markdown(result: dict[str, Any]) -> str:
     for row in result["parts"]:
         delta = "—" if row["delta"] is None else f"{100 * row['delta']:+.1f}"
         allowed = f"{100 * row.get('allowed_drop', REGRESSION_DROP):.1f}"
-        lines.append(f"| {row['part']} | {_pct(row['new'])} | {_pct(row['old'])} | {delta} | {allowed} | {'是' if row['regressed'] else ''} |")
+        fell = "是" if row["regressed"] else f"不比（{row['not_compared']}）" if row.get("not_compared") else ""
+        lines.append(f"| {row['part']} | {_pct(row['new'])} | {_pct(row['old'])} | {delta} | {allowed} | {fell} |")
     lines += ["", f"门槛是 {REGRESSION_DROP:.0%}；一个分项的样本少到一个样本就超过这个数时（比如只有 9 条事实），门槛放宽到一个样本的量。"]
     lines += ["", f"- 新出现的问题：{result['issues_new'] or '无'}", f"- 不再出现的问题：{result['issues_gone'] or '无'}", ""]
     return "\n".join(lines)
