@@ -83,6 +83,12 @@ _MSG_REF_RE = re.compile(r"^[Mm](\d+)$")
 _RESPOND_MODES = frozenset({"mention_only", "prefilter", "always"})
 _CHAT_TYPES = frozenset({"dm", "group"})
 _OUTBOX_ACK_STATUSES = frozenset({"delivered", "failed", "unknown_delivery"})
+
+
+class _TrustStoreUnavailableError(RuntimeError):
+    """Raised when a trust-store lookup fails transiently and cannot establish policy scope."""
+
+
 _PRE_EXECUTION_RETRIABLE_REASONS = frozenset({
     "host_shutting_down",
     "trust_store_unavailable",
@@ -90,7 +96,6 @@ _PRE_EXECUTION_RETRIABLE_REASONS = frozenset({
     "agent_api_not_ready",
     "quota_exhausted",
     "session_busy",
-    "agent_dismissed",
 })
 
 
@@ -718,6 +723,11 @@ class ExternalChannelAdapter:
             ).fetchone()
             if other is not None:
                 raise ValueError(f"platform_already_bound:{other['plugin_id']}")
+            prev = conn.execute(
+                "SELECT platform FROM plugin_platform_bindings WHERE plugin_id = ?",
+                (clean_plugin,),
+            ).fetchone()
+            prev_platform = str(prev["platform"]) if prev is not None else None
             conn.execute(
                 "INSERT INTO plugin_platform_bindings (plugin_id, platform, enabled, updated_at) "
                 "VALUES (?, ?, ?, ?) "
@@ -730,6 +740,12 @@ class ExternalChannelAdapter:
                     "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_disabled' "
                     "WHERE plugin_id = ? AND status = 'pending'",
                     (clean_plugin,),
+                )
+            elif prev_platform and prev_platform != clean_platform:
+                conn.execute(
+                    "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_rebound' "
+                    "WHERE plugin_id = ? AND platform = ? AND status = 'pending'",
+                    (clean_plugin, prev_platform),
                 )
             return {
                 "plugin_id": clean_plugin,
@@ -1109,14 +1125,24 @@ class ExternalChannelAdapter:
         return loaded and is_owner
 
     async def _resolve_live_trust_tier(
-        self, *, platform: str, chat_type: str, sender_ids: Sequence[str]
+        self,
+        *,
+        platform: str,
+        chat_type: str,
+        sender_ids: Sequence[str],
+        raise_on_unavailable: bool = False,
     ) -> str:
         """Re-resolve ``T1`` vs ``T2`` live from ``trust_store`` (never trusts cached tier)."""
         unique_senders = [s for s in dict.fromkeys(sender_ids) if s]
         if chat_type != "dm" or not unique_senders:
             return "T2"
         for sid in unique_senders:
-            if not await self._is_live_owner(platform, sid):
+            is_owner, loaded = await self._live_owner_status(platform, sid)
+            if not loaded:
+                if raise_on_unavailable:
+                    raise _TrustStoreUnavailableError("trust_profile_unavailable")
+                return "T2"
+            if not is_owner:
                 return "T2"
         return "T1"
 
@@ -1851,6 +1877,11 @@ class ExternalChannelAdapter:
                         if not self._closed and fail_reason != "host_shutting_down":
                             self._schedule_pending_retry()
                     else:
+                        if fail_reason == "agent_dismissed":
+                            logger.info(
+                                "[Messenger] skipped dispatch for %s: messenger session dismissed",
+                                channel_slug,
+                            )
                         self._pending_retry_streak = 0
                         await self._mark_batch_dispatched(batch)
         finally:
@@ -1885,6 +1916,8 @@ class ExternalChannelAdapter:
         sender_id: str,
         blocked: set[str],
         cache: dict[str, bool],
+        *,
+        raise_on_unavailable: bool = False,
     ) -> bool:
         """Return True if ``sender_id``, its trust entity, or any linked account is in ``share:no``."""
         if not blocked:
@@ -1898,12 +1931,16 @@ class ExternalChannelAdapter:
         matched = False
         try:
             profile = await self._memory_bridge.get_trust_profile(account_id)
-        except Exception:  # noqa: BLE001 - fail-closed when trust profile cannot be read
+        except Exception as exc:  # noqa: BLE001 - fail-closed when trust profile cannot be read
+            if raise_on_unavailable:
+                raise _TrustStoreUnavailableError("trust_profile_unavailable") from exc
             cache[account_id] = True
             return True
         if not isinstance(profile, dict) or profile.get("loaded", True) is False:
+            if raise_on_unavailable:
+                raise _TrustStoreUnavailableError("trust_profile_unavailable")
             # Fail-closed: when share:no entries exist and linked identity cannot be resolved,
-            # exclude cross-group participant subject so stale session history rotates safely.
+            # exclude cross-group participant subject rather than widening access.
             cache[account_id] = True
             return True
         ent = str(profile.get("entity_id") or "").strip()
@@ -1919,15 +1956,23 @@ class ExternalChannelAdapter:
         return matched
 
     async def _platform_has_global_actor_scope(
-        self, platform: str, sample_sender_id: str = "0"
+        self,
+        platform: str,
+        sample_sender_id: str = "0",
+        *,
+        raise_on_unavailable: bool = False,
     ) -> bool:
         """Return True only if ``platform`` is explicitly declared with ``actor_scope == 'global'``."""
         account_id = _canonical_account_id(f"{platform}:{sample_sender_id or '0'}")
         try:
             profile = await self._memory_bridge.get_trust_profile(account_id)
-        except Exception:  # noqa: BLE001 - fail-closed when platform identity scope cannot be verified
+        except Exception as exc:  # noqa: BLE001 - fail-closed when platform identity scope cannot be verified
+            if raise_on_unavailable:
+                raise _TrustStoreUnavailableError("trust_profile_unavailable") from exc
             return False
         if not isinstance(profile, dict) or profile.get("loaded", True) is False:
+            if raise_on_unavailable:
+                raise _TrustStoreUnavailableError("trust_profile_unavailable")
             return False
         scope_info = profile.get("platform_identity_scope")
         return bool(isinstance(scope_info, dict) and scope_info.get("actor_scope") == "global")
@@ -1943,6 +1988,7 @@ class ExternalChannelAdapter:
         share_no: set[str] | None = None,
         expand_cross_group: bool = False,
         actor_scope_global: bool | None = None,
+        raise_on_unavailable: bool = False,
     ) -> MemoryAccessPolicy:
         blocked = await self._share_no_set() if share_no is None else share_no
         team_subj = reserved_team_subject()
@@ -1950,7 +1996,9 @@ class ExternalChannelAdapter:
             batch_speakers[0] if batch_speakers else (external_chat_id if chat_type == "dm" else "0")
         )
         if actor_scope_global is None:
-            actor_scope_global = await self._platform_has_global_actor_scope(platform, sample_sender)
+            actor_scope_global = await self._platform_has_global_actor_scope(
+                platform, sample_sender, raise_on_unavailable=raise_on_unavailable
+            )
         if chat_type == "dm":
             peer_id = batch_speakers[0] if batch_speakers else external_chat_id
             if actor_scope_global:
@@ -1987,14 +2035,18 @@ class ExternalChannelAdapter:
 
             async def _probe_speaker(sid: str) -> None:
                 async with sem:
-                    await self._speaker_is_share_no(platform, sid, blocked, blocked_cache)
+                    await self._speaker_is_share_no(
+                        platform, sid, blocked, blocked_cache, raise_on_unavailable=raise_on_unavailable
+                    )
 
             await asyncio.gather(*(_probe_speaker(sid) for sid in all_speakers))
 
         boundary: list[MemorySubjectSpec] = [group_subj, team_subj]
         for sid in all_speakers:
             boundary.append(_subject_group_participant(platform, external_chat_id, sid))
-            if actor_scope_global and not await self._speaker_is_share_no(platform, sid, blocked, blocked_cache):
+            if actor_scope_global and not await self._speaker_is_share_no(
+                platform, sid, blocked, blocked_cache, raise_on_unavailable=raise_on_unavailable
+            ):
                 boundary.append(_subject_participant(platform, sid))
 
         # Per-turn <= 8 subjects: group first, team second, then active batch speakers.
@@ -2006,7 +2058,9 @@ class ExternalChannelAdapter:
             if (
                 actor_scope_global
                 and len(turn_subjects) < 8
-                and not await self._speaker_is_share_no(platform, sid, blocked, blocked_cache)
+                and not await self._speaker_is_share_no(
+                    platform, sid, blocked, blocked_cache, raise_on_unavailable=raise_on_unavailable
+                )
             ):
                 turn_subjects.append(_subject_participant(platform, sid))
 
@@ -2142,7 +2196,8 @@ class ExternalChannelAdapter:
 
                 def lookup_ref(conn: sqlite3.Connection) -> str | None:
                     row = conn.execute(
-                        "SELECT sender_id FROM channel_messages WHERE id = ? AND channel_slug = ?",
+                        "SELECT sender_id FROM channel_messages "
+                        "WHERE id = ? AND channel_slug = ? AND direction = 'in'",
                         (ref_id, channel_slug),
                     ).fetchone()
                     return str(row["sender_id"]) if row is not None else None
@@ -2159,7 +2214,7 @@ class ExternalChannelAdapter:
                 if sender_filter is not None:
                     rows = conn.execute(
                         "SELECT id, direction, sender_id, sender_name, text, created_at FROM channel_messages "
-                        "WHERE channel_slug = ? AND created_at >= ? AND sender_id = ? "
+                        "WHERE channel_slug = ? AND created_at >= ? AND direction = 'in' AND sender_id = ? "
                         "AND text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
                         (channel_slug, cutoff, sender_filter, like_pattern, limit),
                     ).fetchall()
@@ -2309,22 +2364,32 @@ class ExternalChannelAdapter:
                         return None
 
         # Rule 6: external channels unconditionally enforce CONTEXT_TIER_PRIVATE.
-        # Refresh owner trust live at dispatch (never rely on inbound-cached trust_tier).
-        trust_tier = await self._resolve_live_trust_tier(
-            platform=platform, chat_type=chat_type, sender_ids=batch_speakers
-        )
+        # Refresh owner trust and platform identity scope live at dispatch; on transient
+        # trust-store failures defer the batch rather than narrowing policy and rotating the session.
         share_no = await self._share_no_set()
-        actor_scope_global = await self._platform_has_global_actor_scope(platform, peer_sender_id)
-        policy = await self._build_channel_policy(
-            channel_slug=channel_slug,
-            platform=platform,
-            chat_type=chat_type,
-            external_chat_id=external_chat_id,
-            batch_speakers=batch_speakers,
-            share_no=share_no,
-            expand_cross_group=live_expand_cross_group,
-            actor_scope_global=actor_scope_global,
-        )
+        try:
+            trust_tier = await self._resolve_live_trust_tier(
+                platform=platform,
+                chat_type=chat_type,
+                sender_ids=batch_speakers,
+                raise_on_unavailable=True,
+            )
+            actor_scope_global = await self._platform_has_global_actor_scope(
+                platform, peer_sender_id, raise_on_unavailable=True
+            )
+            policy = await self._build_channel_policy(
+                channel_slug=channel_slug,
+                platform=platform,
+                chat_type=chat_type,
+                external_chat_id=external_chat_id,
+                batch_speakers=batch_speakers,
+                share_no=share_no,
+                expand_cross_group=live_expand_cross_group,
+                actor_scope_global=actor_scope_global,
+                raise_on_unavailable=True,
+            )
+        except _TrustStoreUnavailableError:
+            return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
 
         msg_lines = [
             f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
@@ -2655,12 +2720,24 @@ class ExternalChannelAdapter:
                 ),
             )
             # Also record outbound turn in channel_messages for channel history continuity.
+            out_lanlan = expected_lanlan or (str(prow["lanlan_name"]) if prow is not None and prow["lanlan_name"] else "")
             conn.execute(
                 "INSERT OR IGNORE INTO channel_messages "
-                "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, direction, "
-                "sender_id, sender_name, text, trust_tier, is_owner, mentioned, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 'out', 'assistant', '', ?, 'T0', 0, 0, ?)",
-                (channel_slug, plugin_id, platform, external_chat_id, f"out:{semantic_key}", guard.text, now),
+                "(channel_slug, plugin_id, platform, external_chat_id, chat_type, lanlan_name, "
+                "external_message_id, direction, sender_id, sender_name, text, trust_tier, "
+                "is_owner, mentioned, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'out', 'assistant', '', ?, 'T0', 0, 0, ?)",
+                (
+                    channel_slug,
+                    plugin_id,
+                    platform,
+                    external_chat_id,
+                    clean_type,
+                    out_lanlan,
+                    f"out:{semantic_key}",
+                    guard.text,
+                    now,
+                ),
             )
             # Atomically clear dispatch_pending in the same transaction as outbox persistence
             # so a crash/shutdown after enqueue can never replay an already-replied message.

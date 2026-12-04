@@ -206,4 +206,59 @@ describe('ChannelsTab', () => {
     expect(root.textContent).toContain('qq:fresh')
     expect(root.textContent).not.toContain('qq:stale')
   })
+
+  it('normalizes platform case and preserves existing authorized/display_name/expand_cross_group on policy save', async () => {
+    api.getMessengerOverview.mockResolvedValueOnce(
+      sampleOverview({
+        channels: [
+          {
+            platform: 'qq',
+            external_chat_id: 'g_disabled',
+            chat_type: 'group',
+            lanlan_name: 'Xiao8',
+            authorized: false,
+            respond_mode: 'mention_only',
+            display_name: 'Disabled Group',
+            expand_cross_group: true,
+            updated_at: 1_800_000_000,
+          },
+        ],
+      }),
+    )
+    api.setMessengerChannelPolicy.mockResolvedValueOnce({
+      channel: {
+        platform: 'qq',
+        external_chat_id: 'g_disabled',
+        chat_type: 'group',
+        lanlan_name: 'Xiao8',
+        authorized: false,
+        respond_mode: 'mention_only',
+        display_name: 'Disabled Group',
+        expand_cross_group: true,
+        updated_at: 1_800_000_010,
+      },
+    })
+    const root = await mountTab()
+    const platInput = root.querySelector('[data-testid="policy-platform-input"]') as HTMLInputElement
+    const chatInput = root.querySelector('[data-testid="policy-chat-input"]') as HTMLInputElement
+    platInput.value = 'QQ'
+    platInput.dispatchEvent(new Event('input', { bubbles: true }))
+    chatInput.value = 'g_disabled'
+    chatInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    ;(root.querySelector('[data-testid="policy-save-btn"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.setMessengerChannelPolicy).toHaveBeenCalledWith({
+      platform: 'qq',
+      external_chat_id: 'g_disabled',
+      chat_type: 'group',
+      respond_mode: 'mention_only',
+      lanlan_name: 'Xiao8',
+      authorized: false,
+      display_name: 'Disabled Group',
+      expand_cross_group: true,
+    })
+  })
 })

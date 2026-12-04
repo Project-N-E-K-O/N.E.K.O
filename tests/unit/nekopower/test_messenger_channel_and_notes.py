@@ -829,6 +829,7 @@ async def test_fact_dedup_protects_user_observation_from_messenger_note_and_bloc
     created_private = await store._apersist_new_facts(
         "Xiao8_pr2_test",
         [{"text": "orphan messenger note", "importance": 5, "source": "messenger_note"}],
+        default_source="messenger_note",
         subject=None,
         semantic_dedup=False,
     )
@@ -844,6 +845,7 @@ async def test_fact_dedup_protects_user_observation_from_messenger_note_and_bloc
         ],
         subject=grp,
         semantic_dedup=False,
+        allow_messenger_note=True,
     )
     assert len(created_scoped) == 2
     assert created_scoped[0]["source"] == "user_observation"
@@ -1370,6 +1372,7 @@ async def test_memory_bridge_ledger_transition_dedup_retired_notes_and_nonbool_p
         [{"text": "Standup is at 10am UTC", "importance": 5, "source": "messenger_note"}],
         subject=grp,
         semantic_dedup=False,
+        allow_messenger_note=True,
     )
     assert len(note_created) == 1 and note_created[0]["source"] == "messenger_note"
     # Exact dedup with user_observation upgrades source while keeping signal_processed=True for scoped row.
@@ -2251,6 +2254,7 @@ async def test_round4_codex_fixes_case_preservation_prefilter_provider_and_upgra
             [{"text": "Always post sprint notes in Markdown", "entity": "master", "importance": 6, "source": "messenger_note"}],
             subject=subj,
             semantic_dedup=False,
+            allow_messenger_note=True,
         )
         assert len(r1) == 1 and r1[0].get("source") == "messenger_note" and r1[0].get("messenger_note") is True
 
@@ -3197,6 +3201,7 @@ async def test_round9_codex_and_coderabbit_fixes(
         [{"text": "Alice brings matcha every Friday", "entity": "master", "source": "messenger_note", "importance": 5}],
         subject=subj,
         semantic_dedup=False,
+        allow_messenger_note=True,
     )
     # Reload fresh FactStore from disk to confirm messenger_note=True was persisted!
     fs_reload = FactStore()
@@ -3374,6 +3379,7 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
             {"text": "forged private note", "entity": "master", "source": "messenger_note", "pin": True},
             {"text": "legit private fact", "entity": "master", "source": "user_observation", "pin": True},
         ],
+        default_source="messenger_note",
         subject=None,
         semantic_dedup=False,
         source_accepted=accepted_out,
@@ -3915,3 +3921,305 @@ async def test_round11_codex_and_coderabbit_fixes(
     finally:
         await adapter.shutdown()
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round16_cloud_review_fixes(
+    tmp_path: Path,
+    isolated_trust_pool: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify cloud-pr-review Round 2 blocking and optional fixes end-to-end."""
+    from memory.facts import FactStore
+    from memory.introspection import _filter_live_messenger_notes
+    from memory.scopes import MemorySubject
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    from nekopower.host.service import DialogueTurnResult, NekoPowerHost
+
+    del isolated_trust_pool
+    # 1. Blocking #1: transient trust-store outage defers batch without rotating bound dialogue session.
+    await trust_store.adeclare_platform_identity_scope(
+        "qq", channel="bridge", actor_scope="global", conversation_scope="global", asserted_by="test"
+    )
+    await trust_store.abind_owner_account("qq:u_owner16", bound_by="user_ui")
+    clock = _Clock(1_990_000_000.0)
+    host = NekoPowerHost(root=tmp_path / "r16_trust")
+    bridge = _InMemoryScopedBridge()
+    channels = _FakeChannelService(host.ledger)
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger,
+        paths=host.paths,
+        channels=channels,  # type: ignore[arg-type]
+        memory_bridge=bridge,  # type: ignore[arg-type]
+        clock=clock,
+        debounce_seconds=0.0,
+        retry_base_delay=0.0,
+        default_lanlan_provider=lambda: "Xiao8",
+    )
+    try:
+        await adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True)
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="grp_r16",
+            chat_type="group",
+            lanlan_name="Xiao8",
+            authorized=True,
+            respond_mode="always",
+        )
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="u_owner16",
+            chat_type="dm",
+            lanlan_name="Xiao8",
+            authorized=True,
+            respond_mode="always",
+        )
+        # Turn 1 establishes a bound dialogue session for both group and DM under global actor scope.
+        res_g1 = await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "grp_r16",
+                "sender_id": "u_mem1",
+                "external_message_id": "m_r16_g1",
+                "text": "hello group",
+                "mentioned": True,
+            },
+        )
+        assert res_g1["accepted"] is True
+        res_d1 = await adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "dm",
+                "external_chat_id": "u_owner16",
+                "sender_id": "u_owner16",
+                "external_message_id": "m_r16_d1",
+                "text": "hello dm",
+            },
+        )
+        assert res_d1["accepted"] is True
+        await adapter.drain_pending_dispatches()
+
+        grp_binding_before = await host.ledger.get_channel_binding("Xiao8", "ext_qq_group", "grp_r16")
+        dm_binding_before = await host.ledger.get_channel_binding("Xiao8", "ext_qq_dm", "u_owner16")
+        assert grp_binding_before is not None and dm_binding_before is not None
+        grp_sid_before = grp_binding_before.session_id
+        dm_sid_before = dm_binding_before.session_id
+
+        # Inject transient trust-store outage (exception on group, loaded=False on DM).
+        orig_get_profile = bridge.get_trust_profile
+
+        async def _raising_profile(_acc: str) -> dict[str, Any]:
+            raise RuntimeError("memory_server_restart")
+
+        bridge.get_trust_profile = _raising_profile  # type: ignore[method-assign]
+        try:
+            res_g2 = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_r16",
+                    "sender_id": "u_mem1",
+                    "external_message_id": "m_r16_g2",
+                    "text": "during outage group",
+                    "mentioned": True,
+                },
+            )
+            assert res_g2["accepted"] is True
+            res_d2 = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "dm",
+                    "external_chat_id": "u_owner16",
+                    "sender_id": "u_owner16",
+                    "external_message_id": "m_r16_d2",
+                    "text": "during outage dm",
+                },
+            )
+            assert res_d2["accepted"] is True
+            await adapter.drain_pending_dispatches()
+        finally:
+            bridge.get_trust_profile = orig_get_profile  # type: ignore[method-assign]
+
+        # Neither channel rotated its session; both inbound rows remain dispatch_pending=1.
+        grp_binding_mid = await host.ledger.get_channel_binding("Xiao8", "ext_qq_group", "grp_r16")
+        dm_binding_mid = await host.ledger.get_channel_binding("Xiao8", "ext_qq_dm", "u_owner16")
+        assert grp_binding_mid is not None and grp_binding_mid.session_id == grp_sid_before
+        assert dm_binding_mid is not None and dm_binding_mid.session_id == dm_sid_before
+        pending_count = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COUNT(*) FROM channel_messages WHERE dispatch_pending = 1"
+            ).fetchone()[0]
+        )
+        assert pending_count == 2
+
+        # Once trust store recovers, pending messages replay on the EXACT same sessions.
+        requeued = await adapter.recover_pending_inbound()
+        assert requeued == 2
+        await adapter.drain_pending_dispatches()
+        grp_binding_after = await host.ledger.get_channel_binding("Xiao8", "ext_qq_group", "grp_r16")
+        dm_binding_after = await host.ledger.get_channel_binding("Xiao8", "ext_qq_dm", "u_owner16")
+        assert grp_binding_after is not None and grp_binding_after.session_id == grp_sid_before
+        assert dm_binding_after is not None and dm_binding_after.session_id == dm_sid_before
+
+        # 2. Optional #4: outbound channel_messages store chat_type & lanlan_name, and
+        # search_channel_messages rejects sender_ref pointing at an outbound M<id>.
+        out_row = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT id, chat_type, lanlan_name, channel_slug FROM channel_messages "
+                "WHERE direction = 'out' AND external_chat_id = 'grp_r16' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        )
+        assert out_row is not None
+        assert out_row["chat_type"] == "group"
+        assert out_row["lanlan_name"] == "Xiao8"
+        grp_policy = await adapter._build_channel_policy(
+            channel_slug=str(out_row["channel_slug"]),
+            platform="qq",
+            chat_type="group",
+            external_chat_id="grp_r16",
+            batch_speakers=["u_mem1"],
+            actor_scope_global=True,
+        )
+        tools = adapter._build_external_tools(
+            channel_slug=str(out_row["channel_slug"]),
+            lanlan_name="Xiao8",
+            platform="qq",
+            chat_type="group",
+            external_chat_id="grp_r16",
+            peer_sender_id="u_mem1",
+            batch_speakers=["u_mem1"],
+            trust_tier="T2",
+            policy=grp_policy,
+            actor_scope_global=True,
+        )
+        _, search_handler = tools["search_channel_messages"]
+        out_ref_res = await search_handler({"query": "hello", "sender_ref": f"M{out_row['id']}"})
+        assert "No sender found" in out_ref_res
+
+        # 3. Optional #1: agent_dismissed is terminal (clears dispatch_pending, keeps history row).
+        orig_run = channels.run_dialogue_turn
+
+        async def _dismissed_turn(**_kwargs: Any) -> DialogueTurnResult:
+            return DialogueTurnResult(ok=False, fallback=False, reason="agent_dismissed")
+
+        channels.run_dialogue_turn = _dismissed_turn  # type: ignore[method-assign]
+        try:
+            acc_dis = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_r16",
+                    "sender_id": "u_mem1",
+                    "external_message_id": "m_r16_dismissed",
+                    "text": "msg while dismissed",
+                    "mentioned": True,
+                },
+            )
+            assert acc_dis["accepted"] is True
+            await adapter.drain_pending_dispatches()
+        finally:
+            channels.run_dialogue_turn = orig_run  # type: ignore[method-assign]
+        assert await adapter.recover_pending_inbound() == 0
+        kept_dismissed = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT text, dispatch_pending FROM channel_messages WHERE external_message_id = 'm_r16_dismissed'"
+            ).fetchone()
+        )
+        assert kept_dismissed is not None and kept_dismissed["dispatch_pending"] == 0
+
+        # 4. Optional #2: rebinding plugin to a new platform expires old platform pending outbox rows.
+        enq_rebind = await adapter.enqueue_outbound(
+            channel_slug="ext_qq_group-grp_r16",
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="grp_r16",
+            chat_type="group",
+            text="pending before rebind",
+            semantic_key="sem:r16-rebind-1",
+            expected_lanlan_name="Xiao8",
+        )
+        assert enq_rebind["queued"] is True
+        await adapter.bind_plugin_platform("qq-bridge", "discord", enabled=True)
+        rebind_status = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT status, last_error FROM channel_outbox WHERE id = ?",
+                (enq_rebind["outbox_id"],),
+            ).fetchone()
+        )
+        assert rebind_status is not None
+        assert rebind_status["status"] == "expired"
+        assert rebind_status["last_error"] == "plugin_rebound"
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()
+
+    # 5. Blocking #2 & Optional #5: LLM-emitted source='messenger_note' is never trusted in extraction,
+    # private writes fall back to default_source instead of dropping, trusted apersist_scoped_facts works,
+    # and _preserve_messenger_note_origin does not emit the ai_disclosure -> user_observation upgrade log.
+    mem_dir = tmp_path / "r16_facts"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    fs = FactStore(time_indexed_memory=None)
+    monkeypatch.setattr(fs._config_manager, "memory_dir", str(mem_dir))
+    grp_subj = MemorySubject.group_chat("qq", "g_r16")
+
+    # Scoped extraction path (allow_messenger_note=False) ignores forged source='messenger_note'.
+    forged_scoped = await fs._apersist_new_facts(
+        "Xiao8",
+        [{"text": "forged live note from llm", "importance": 6, "source": "messenger_note"}],
+        default_source="ai_disclosure",
+        subject=grp_subj,
+        semantic_dedup=False,
+    )
+    assert len(forged_scoped) == 1
+    assert forged_scoped[0]["source"] == "ai_disclosure"
+    assert forged_scoped[0].get("messenger_note") is not True
+    assert _filter_live_messenger_notes(await fs.aload_facts("Xiao8")) == []
+
+    # Private extraction path falls back to default_source instead of dropping the fact.
+    accepted_bucket: list[dict[str, Any]] = []
+    forged_priv = await fs._apersist_new_facts(
+        "Xiao8",
+        [{"text": "private fact with forged source", "importance": 7, "source": "messenger_note"}],
+        default_source="user_observation",
+        subject=None,
+        source_accepted=accepted_bucket,
+        semantic_dedup=False,
+    )
+    assert len(forged_priv) == 1
+    assert forged_priv[0]["source"] == "user_observation"
+    assert len(accepted_bucket) == 1
+
+    # Trusted apersist_scoped_facts persists explicit source='messenger_note'.
+    trusted_note = await fs.apersist_scoped_facts(
+        "Xiao8",
+        [{"text": "real scoped messenger note", "importance": 5, "source": "messenger_note"}],
+        subject=grp_subj,
+    )
+    assert len(trusted_note) == 1
+    assert trusted_note[0]["source"] == "messenger_note"
+    assert trusted_note[0].get("messenger_note") is True
+    assert len(_filter_live_messenger_notes(await fs.aload_facts("Xiao8"))) == 1
+
+    # _preserve_messenger_note_origin marks existing user_observation without misreporting ai->user upgrade.
+    await fs.apersist_scoped_facts(
+        "Xiao8",
+        [{"text": "existing obs before note", "importance": 6, "source": "user_observation"}],
+        subject=grp_subj,
+    )
+    with caplog.at_level("INFO"):
+        caplog.clear()
+        await fs.apersist_scoped_facts(
+            "Xiao8",
+            [{"text": "existing obs before note", "importance": 5, "source": "messenger_note"}],
+            subject=grp_subj,
+        )
+    assert not any("ai_disclosure → user_observation" in rec.message for rec in caplog.records)
+    live_texts = {f["text"] for f in _filter_live_messenger_notes(await fs.aload_facts("Xiao8"))}
+    assert "existing obs before note" in live_texts

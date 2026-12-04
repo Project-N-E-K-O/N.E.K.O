@@ -514,11 +514,11 @@ function syncChannelLocally(updated: MessengerChannelPolicy | undefined) {
 
 function savePolicy() {
   const rawChat = policyForm.external_chat_id
-  const platform = policyForm.platform.trim()
+  const platform = policyForm.platform.trim().toLowerCase()
   const external_chat_id = rawChat.trim()
   if (!platform || !external_chat_id) return
   const existing = overview.value?.channels.find(
-    (c) => c.platform === platform && c.external_chat_id === external_chat_id,
+    (c) => c.platform.toLowerCase() === platform && c.external_chat_id === external_chat_id,
   )
   void runAction('policy:save', async () => {
     const res = await setMessengerChannelPolicy({
@@ -527,7 +527,7 @@ function savePolicy() {
       chat_type: policyForm.chat_type,
       respond_mode: policyForm.respond_mode,
       lanlan_name: policyForm.lanlan_name.trim() || existing?.lanlan_name || undefined,
-      authorized: true,
+      authorized: existing ? existing.authorized : true,
       display_name: existing?.display_name ?? '',
       expand_cross_group: policyForm.chat_type === 'group' ? Boolean(existing?.expand_cross_group) : false,
     })
