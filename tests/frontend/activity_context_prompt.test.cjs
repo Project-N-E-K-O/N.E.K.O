@@ -399,3 +399,18 @@ test('a signal before settings are merged waits for the merged switch value', as
   await tick();
   assert.equal(off.prompts.length, 0);
 });
+test('a tutorial ending before settings are merged keeps the waiting signal', async () => {
+  const h = boot({enabled: false, ready: false});
+  h.events.get('neko:home-tutorial-features-suppressed')({detail: {active: true}});
+  await h.window.appContextPrompt.handle('work');
+  h.events.get('neko:home-tutorial-features-suppressed')({detail: {active: false}});
+  await tick();
+  assert.equal(h.prompts.length, 0);
+  h.window.appState.activityContextPromptEnabled = true;
+  h.window.nekoTelemetryBranch = 'main';
+  h.events.get('neko:telemetry-branch-resolved')();
+  await tick();
+  assert.equal(h.prompts.length, 1);
+  h.prompts[0].resolve('decline');
+  await tick();
+});

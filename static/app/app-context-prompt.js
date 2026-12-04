@@ -364,6 +364,10 @@
     // （重放途中新攒的事件由当前弹窗 finally 再触发一次 drain 接住）。
     function _drainPending() {
         if (_pendingContexts.size === 0) return;
+        // Before settings are merged (e.g. a tutorial ends first), keep the
+        // signals: the switch value is still a local copy, and
+        // neko:telemetry-branch-resolved drains them once it is merged.
+        if (typeof window.nekoTelemetryBranch === 'undefined') return;
         const generation = _pendingGeneration;
         const pend = Array.from(_pendingContexts);
         _pendingContexts.clear();
