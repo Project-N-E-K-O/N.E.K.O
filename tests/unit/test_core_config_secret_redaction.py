@@ -20,6 +20,7 @@ _ASSIST_API_KEY_FIELDS = (
     'assistApiKeyRequesty',
     'assistApiKeyOpper',
     'assistApiKeyAtlascloud',
+    'assistApiKeyStandardcompute',
 )
 
 _MODEL_TYPES = (
@@ -272,29 +273,34 @@ def test_opper_readback_uses_only_its_dedicated_key(
 
 @pytest.mark.unit
 @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
-@pytest.mark.parametrize('atlascloud_key', ['', 'apikey-atlascloud-dedicated'])
-def test_atlascloud_readback_uses_only_its_dedicated_key(
-    config_manager, core_config_router, core_provider, atlascloud_key,
+@pytest.mark.parametrize(('assist_provider', 'key_field'), [
+    ('atlascloud', 'assistApiKeyAtlascloud'),
+    ('standardcompute', 'assistApiKeyStandardcompute'),
+])
+@pytest.mark.parametrize('use_dedicated_key', [False, True])
+def test_assist_only_gateway_readback_uses_only_its_dedicated_key(
+    config_manager, core_config_router, core_provider, assist_provider, key_field, use_dedicated_key,
 ):
-    """An unrelated core credential must not appear as a configured Atlas Cloud key."""
+    """An unrelated core credential must not appear as a configured assist-only gateway key."""
     core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+    dedicated_key = f'apikey-{assist_provider}-dedicated' if use_dedicated_key else ''
     _write_core_config(config_manager, {
         'coreApi': core_provider,
         'coreApiKey': core_key,
-        'assistApi': 'atlascloud',
-        'assistApiKeyAtlascloud': atlascloud_key,
+        'assistApi': assist_provider,
+        key_field: dedicated_key,
     })
     response = asyncio.run(core_config_router.get_core_config_api())
     assert response['success'] is True
-    assert response['assistApi'] == 'atlascloud'
-    assert response['assistApiKeyAtlascloud'] == (
-        core_config_router.CORE_CONFIG_SECRET_SENTINEL if atlascloud_key else ''
+    assert response['assistApi'] == assist_provider
+    assert response[key_field] == (
+        core_config_router.CORE_CONFIG_SECRET_SENTINEL if dedicated_key else ''
     )
     assert response['assist_api_key_display'] == (
-        core_config_router.mask_core_config_secret_for_display(atlascloud_key)
+        core_config_router.mask_core_config_secret_for_display(dedicated_key)
     )
     assert 'sk-other-core' not in json.dumps(response)
-    assert 'apikey-atlascloud-dedicated' not in json.dumps(response)
+    assert f'apikey-{assist_provider}-dedicated' not in json.dumps(response)
 
 
 @pytest.mark.unit
@@ -502,6 +508,50 @@ def test_placeholder_promotes_same_provider_key_when_core_key_is_empty(
     assert response['success'] is True
     saved = config_manager.load_json_config('core_config.json', {})
     assert saved['coreApiKey'] == 'sk-qwen-from-key-book'
+
+
+@pytest.mark.unit
+def test_standardcompute_key_survives_save_and_placeholder_resave(
+    config_manager,
+    core_config_router,
+):
+    """Saving through the settings route keeps the Standard Compute key and uses it for assist tasks."""
+    _write_core_config(config_manager, {
+        'coreApiKey': 'sk-qwen-core',
+        'coreApi': 'qwen',
+        'assistApi': 'qwen',
+        'enableCustomApi': False,
+    })
+
+    response = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        'coreApiKey': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        'coreApi': 'qwen',
+        'assistApi': 'standardcompute',
+        'assistApiKeyStandardcompute': 'sk-sc-saved',
+        'enableCustomApi': False,
+    })))
+    assert response['success'] is True
+    saved = config_manager.load_json_config('core_config.json', {})
+    assert saved['assistApi'] == 'standardcompute'
+    assert saved['assistApiKeyStandardcompute'] == 'sk-sc-saved'
+    assert saved['coreApiKey'] == 'sk-qwen-core'
+
+    # A page reload posts the placeholder back; the stored key must stay.
+    response = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        'coreApiKey': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        'coreApi': 'qwen',
+        'assistApi': 'standardcompute',
+        'assistApiKeyStandardcompute': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        'enableCustomApi': False,
+    })))
+    assert response['success'] is True
+    saved = config_manager.load_json_config('core_config.json', {})
+    assert saved['assistApiKeyStandardcompute'] == 'sk-sc-saved'
+
+    resolved = config_manager.get_model_api_config('conversation')
+    assert resolved['api_key'] == 'sk-sc-saved'
+    assert resolved['base_url'] == 'https://api.stdcmpt.com/v1'
+    assert resolved['model'] == 'StandardCompute'
 
 
 @pytest.mark.unit

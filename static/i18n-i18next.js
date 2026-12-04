@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging 8-locale i18n boundary cleanup keys with theme packages on main.
-    const LOCALE_VERSION = '2026-12-04-gravity-cat-yarn-mass';
+    // Refresh caches after merging the Standard Compute assist provider names (8 locales) with main.
+    const LOCALE_VERSION = '2026-12-04-standardcompute-assist-provider-main-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
