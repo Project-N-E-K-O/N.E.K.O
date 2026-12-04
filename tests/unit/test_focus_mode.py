@@ -588,6 +588,26 @@ def test_step_reasoning_effort_stays_low():
         assert focus_extra_body(model) == {"reasoning_effort": "low"}
 
 
+def test_minimax_m31_flash_never_sends_thinking_disabled():
+    """MiniMax-M3.1-Flash rejects thinking.type=disabled and effort none with 400.
+
+    It is the M Plan default for every tier, so a disabled body breaks the whole
+    subscription. low is the floor on direct calls and through routers alike.
+    """
+    from config.providers import (
+        EXTRA_BODY_STEP_LOW, MODELS_EXTRA_BODY_MAP, clamp_reasoning_effort,
+        focus_extra_body, get_extra_body,
+    )
+
+    model = "MiniMax-M3.1-Flash"
+    assert MODELS_EXTRA_BODY_MAP[model] is EXTRA_BODY_STEP_LOW
+    assert get_extra_body(model) == {"reasoning_effort": "low"}
+    assert focus_extra_body(model) == {"reasoning_effort": "low"}
+    assert clamp_reasoning_effort("minimax/minimax-m3.1-flash", "none") == "low"
+    # M3 still turns thinking off; only the Flash floor moved.
+    assert get_extra_body("MiniMax-M3") == {"thinking": {"type": "disabled"}}
+
+
 def test_kimi_preset_slots_disable_thinking_and_focus_at_low_effort():
     """Every shipped Kimi preset slot must name a model registered with the K3 body.
 

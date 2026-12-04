@@ -198,8 +198,11 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "MiniMax-M2.5": EXTRA_BODY_MINIMAX,
     "MiniMax-M2.7": EXTRA_BODY_MINIMAX,
     "MiniMax-M3": EXTRA_BODY_CLAUDE,
-    # MiniMax M Plan default; same dialect as M3, not yet tested with a real plan key.
-    "MiniMax-M3.1-Flash": EXTRA_BODY_CLAUDE,
+    # MiniMax M Plan default. Thinking cannot be turned off: thinking.type=disabled (and
+    # reasoning_effort=none) returns 400 code 2013 "requires adaptive thinking"; accepted
+    # efforts are low / medium / high / xhigh / max (observed 2026-12-04, api.minimax.io).
+    # low is the floor, for ordinary and focused turns alike.
+    "MiniMax-M3.1-Flash": EXTRA_BODY_STEP_LOW,
     # MiMo V2.6 (V2.5 was retired 2026-10-21). MiMo documents a `thinking` request
     # field; the thinking.type form is assumed, not yet tested with a real key.
     "mimo-v2.6-pro": EXTRA_BODY_CLAUDE,
@@ -394,6 +397,7 @@ UPSTREAM_REASONING_FLOOR: dict[str, str] = {
     "gemini-3.7-flash": "low",
     "gemini-3.8-flash": "low",
     "gpt-5-nano": "minimal",
+    "minimax-m3.1-flash": "low",
 }
 UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
     ("claude-", "low"),
