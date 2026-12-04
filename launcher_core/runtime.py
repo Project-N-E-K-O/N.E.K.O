@@ -79,7 +79,7 @@ from utils.cloudsave_runtime import (
 from utils.cloudsave_autocloud import get_cloudsave_manager
 from utils.config_manager import get_config_manager, reset_config_manager_cache
 from utils.storage_layout import clear_storage_layout_env, export_storage_layout_to_env, resolve_storage_layout
-from utils.storage_migration import run_pending_storage_migration
+from utils.storage_migration import load_storage_migration, run_pending_storage_migration
 from utils.storage_policy import paths_equal
 from services.character_operation_journal import (
     carry_pending_character_operations,
@@ -394,6 +394,38 @@ def _recover_interrupted_character_operations(config_manager) -> None:
         print(f"[Launcher] Character operation recovery: {report}", flush=True)
 
 
+def _carry_character_operation_journals(config_manager, migration_result: dict, **checkpoint_kwargs) -> None:
+    """Move character operation journals a storage migration left in the old root to the new one.
+
+    A journal the recovery could not finish must not stay behind: later
+    launches only look in the root they run from, and cleaning the old root
+    deletes its scratch directory. The move is also tried on later launches,
+    from the checkpoint of the completed migration: the launch that committed
+    it may have died before this ran, or the move may have failed.
+    """
+    try:
+        if migration_result.get("completed") is True:
+            source_root = migration_result.get("source_root")
+            target_root = migration_result.get("target_root")
+        else:
+            checkpoint = load_storage_migration(config_manager, **checkpoint_kwargs) or {}
+            if str(checkpoint.get("status") or "").strip().lower() != "completed":
+                return
+            source_root = checkpoint.get("retained_source_root") or checkpoint.get("source_root")
+            target_root = checkpoint.get("target_root")
+            # Only into the root this launch runs from.
+            if not target_root or not paths_equal(target_root, config_manager.app_docs_dir):
+                return
+        if not source_root or not target_root:
+            return
+        carried = carry_pending_character_operations(source_root, target_root)
+    except Exception as exc:
+        print(f"[Launcher] Warning: carrying character operation journals failed: {exc}", flush=True)
+        return
+    if carried:
+        print(f"[Launcher] Carried {carried} pending character operation journal(s) to the new storage root", flush=True)
+
+
 def _resolve_storage_layout_for_launch() -> dict:
     # A normal launch must resolve storage from the committed policy, not from
     # layout variables inherited from a parent process.  An intentionally
@@ -434,17 +466,13 @@ def _resolve_storage_layout_for_launch() -> dict:
             "error_message": str(exc),
         }
 
-    if migration_result.get("completed") is True and migration_result.get("target_root"):
-        # A journal the recovery above could not finish must not stay behind in
-        # the old root: later launches only look in the root they run from.
-        carried = carry_pending_character_operations(
-            config_manager.app_docs_dir, migration_result["target_root"],
-        )
-        if carried:
-            print(f"[Launcher] Carried {carried} pending character operation journal(s) to the new storage root", flush=True)
-
     reset_config_manager_cache()
     resolved_config_manager = get_config_manager(APP_NAME, migrate=False)
+    _carry_character_operation_journals(
+        resolved_config_manager,
+        migration_result,
+        **({"anchor_root": isolated_anchor_root} if isolated_runtime_dir and isolated_selected_root else {}),
+    )
     if isolated_runtime_dir and isolated_selected_root:
         # The inherited selected-root override intentionally pins an isolated instance,
         # but a migration completed above has just committed a newer selected root.  The

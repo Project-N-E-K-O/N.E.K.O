@@ -1508,6 +1508,9 @@ def _unlink_unshared_card_asset_sync(
             _copy_path_to_backup_sync(asset_path, partial_path)
             _flush_backup_to_disk_sync(partial_path)
             os.replace(partial_path, backup_path)
+            # The new name has to be on disk before the original goes: with the
+            # rename lost and the removal kept there would be neither.
+            _flush_backup_to_disk_sync(backup_path, up_to=backup_root)
             asset_path.unlink()
         target_key = _snapshot_target_key(asset_path)
         existing_record = next(
@@ -2992,24 +2995,35 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                     await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
                 raise
             except MaintenanceModeError as exc:
-                rollback_error = await _rollback_character_operation(
-                    _config_manager,
-                    characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
-                    memory_snapshot_records=memory_snapshot_records,
-                    journal=journal,
-                    reason=f"维护模式：救援删除非法角色名回滚 {name}",
+                # Finished before a cancellation goes up, like the rollbacks of
+                # the main paths: leaving this block drops the journal, so a
+                # rollback cut short here would have nothing to resume from.
+                rollback_error, rollback_cancelled = await _await_coroutine_to_completion(
+                    _rollback_character_operation(
+                        _config_manager,
+                        characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
+                        memory_snapshot_records=memory_snapshot_records,
+                        journal=journal,
+                        reason=f"维护模式：救援删除非法角色名回滚 {name}",
+                    )
                 )
+                if rollback_cancelled:
+                    raise asyncio.CancelledError
                 if rollback_error:
                     raise exc from RuntimeError(rollback_error)
                 raise
             except Exception as exc:
-                rollback_error = await _rollback_character_operation(
-                    _config_manager,
-                    characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
-                    memory_snapshot_records=memory_snapshot_records,
-                    journal=journal,
-                    reason=f"救援删除非法角色名回滚: {name}",
+                rollback_error, rollback_cancelled = await _await_coroutine_to_completion(
+                    _rollback_character_operation(
+                        _config_manager,
+                        characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
+                        memory_snapshot_records=memory_snapshot_records,
+                        journal=journal,
+                        reason=f"救援删除非法角色名回滚: {name}",
+                    )
                 )
+                if rollback_cancelled:
+                    raise asyncio.CancelledError
                 logger.exception("救援删除非法角色名失败，已尝试回滚: %s", name)
                 error_message = f"救援删除非法角色名失败: {exc}"
                 if rollback_error:

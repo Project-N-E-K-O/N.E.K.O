@@ -85,6 +85,8 @@ SET_ASIDE_DIR_PREFIX = "set-aside-"
 # A journal on its way to another data root (see
 # ``carry_pending_character_operations``); only the finished copy gets the tag.
 _CARRYING_DIR_PREFIX = "carrying-"
+# A journal whose marker could not be written during recovery; kept, never scanned again.
+_RETIRED_DIR_PREFIX = "unwritable-"
 
 OPERATION_RENAME = "rename"
 OPERATION_DELETE = "delete"
@@ -196,7 +198,28 @@ def _flush_parents(path: Path, up_to: Path | None) -> None:
         _flush_directory(parent)
 
 
-def _flush_tree(path: Path, *, up_to: Path | None = None) -> None:
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def _measure_tree(path: Path) -> dict[str, int] | None:
+    """Count the regular files under ``path`` and their bytes (``None`` for a symlink or nothing)."""
+    if not os.path.lexists(path) or path.is_symlink():
+        return None
+    files = size = 0
+    if path.is_dir():
+        for current, _dirnames, filenames in os.walk(path, onerror=_raise_walk_error):
+            for filename in filenames:
+                file_path = Path(current) / filename
+                if not file_path.is_symlink():
+                    files += 1
+                    size += os.lstat(file_path).st_size
+    else:
+        files, size = 1, os.lstat(path).st_size
+    return {"files": files, "bytes": size}
+
+
+def _flush_tree(path: Path, *, up_to: Path | None = None) -> dict[str, int] | None:
     """Force a copied file or directory tree to disk, with the directory entries leading to it.
 
     The marker is flushed on every write, a plain copy is not: after a power
@@ -206,13 +229,15 @@ def _flush_tree(path: Path, *, up_to: Path | None = None) -> None:
     put back is flushed before the marker calls that record done (the
     backup is deleted once every record is). ``up_to`` names the highest
     directory that was created along the way: every directory from the parent
-    of ``path`` up to it is flushed too.
+    of ``path`` up to it is flushed too. Returns what ``_measure_tree`` sees
+    afterwards, which the marker keeps as evidence of the whole backup.
     """
     if not os.path.lexists(path):
-        return
+        return None
     if not path.is_symlink():
         if path.is_dir():
-            for current, _dirnames, filenames in os.walk(path):
+            # A directory that cannot be listed fails the flush; os.walk would skip it.
+            for current, _dirnames, filenames in os.walk(path, onerror=_raise_walk_error):
                 for filename in filenames:
                     file_path = Path(current) / filename
                     if not file_path.is_symlink():
@@ -221,16 +246,23 @@ def _flush_tree(path: Path, *, up_to: Path | None = None) -> None:
         else:
             _flush_file(path)
     _flush_parents(path, up_to)
+    return _measure_tree(path)
 
 
-def flush_tree(path: Path) -> None:
+def flush_tree(path: Path, *, up_to: Path | None = None) -> None:
     """Public form of the flush for a backup the caller copies itself before removing the original."""
-    _flush_tree(Path(path))
+    _flush_tree(Path(path), up_to=up_to)
 
 
 def _write_journal(directory: Path, payload: dict[str, Any]) -> None:
     payload["updated_at"] = _utc_now_iso()
-    atomic_write_json(directory / JOURNAL_FILENAME, payload, ensure_ascii=False, indent=2)
+    # strict_dir_sync: without it a failed sync of the directory after the
+    # replace is only logged, and the caller would go on relying on a marker
+    # whose entry may not be on disk. Filesystems that cannot sync a directory
+    # are still let through by atomic_write_json.
+    atomic_write_json(
+        directory / JOURNAL_FILENAME, payload, ensure_ascii=False, indent=2, strict_dir_sync=True,
+    )
 
 
 def _settle_directory(directory: Path) -> None:
@@ -302,7 +334,8 @@ class CharacterOperationJournal:
             tempfile.mkdtemp(prefix=f"{prefix}{JOURNALED_DIR_TAG}", dir=str(backup_root))
         )
         self._payload: dict[str, Any] | None = None
-        self._flushed: set[str] = set()
+        # Backups already flushed, with what was counted in each.
+        self._flushed: dict[str, dict[str, int] | None] = {}
         self._lock = threading.Lock()
 
     def __enter__(self) -> str:
@@ -338,14 +371,18 @@ class CharacterOperationJournal:
         for record in records:
             target = self._encode_target(Path(record["target"]))
             backup = record.get("backup")
-            encoded_backup = None
+            item: dict[str, Any] = {"target": target, "backup": None}
             if backup is not None:
                 backed_up.add(json.dumps(target, sort_keys=True))
                 encoded_backup = self._encode_backup(Path(backup))
                 if encoded_backup not in self._flushed:
-                    _flush_tree(Path(backup), up_to=self._data_root)
-                    self._flushed.add(encoded_backup)
-            encoded.append({"target": target, "backup": encoded_backup})
+                    self._flushed[encoded_backup] = _flush_tree(Path(backup), up_to=self._data_root)
+                item["backup"] = encoded_backup
+                if self._flushed[encoded_backup] is not None:
+                    # How many files and bytes the whole backup has: a backup
+                    # that lost some of them later is not put back.
+                    item["evidence"] = self._flushed[encoded_backup]
+            encoded.append(item)
         for target_path, backup_path in planned:
             target = self._encode_target(Path(target_path))
             key = json.dumps(target, sort_keys=True)
@@ -512,10 +549,13 @@ def _is_plain_name(name: Any) -> bool:
 
 
 class _Recovery:
-    def __init__(self, config_manager, directory: Path, payload: dict[str, Any]):
+    def __init__(self, config_manager, directory: Path, payload: dict[str, Any], *, deferred: bool = False):
         self.config_manager = config_manager
         self.directory = directory
         self.payload = payload
+        # An earlier launch already started on this journal, so the application
+        # may have run since: nothing found at a target is deleted (see _set_aside).
+        self.deferred = deferred
         self.data_root = Path(config_manager.app_docs_dir)
         self.operation = str(payload.get("operation") or "")
         self.old_name = payload.get("old_name")
@@ -542,6 +582,13 @@ class _Recovery:
                 )
             present = self.new_name if has_new else self.old_name
             self._require_same_character(names[present], present)
+            if has_new and not rollback_started and self._renamed_memory_is_missing():
+                # The roster is written after the memory moved. Her memory under
+                # neither name while its backup exists means the in-process
+                # rollback had begun (it clears the new name first) and its
+                # note never reached the disk: completing the rename now would
+                # drop the only copy left.
+                rollback_started = True
             if has_new and not rollback_started:
                 self._finish_rename()
                 return "completed"
@@ -554,6 +601,24 @@ class _Recovery:
             return "completed"
         self._roll_back(None if self.old_name in names else characters)
         return "rolled_back"
+
+    def _renamed_memory_is_missing(self) -> bool:
+        memory_dir = getattr(self.config_manager, "memory_dir", None)
+        if not memory_dir or not (_is_plain_name(self.old_name) and _is_plain_name(self.new_name)):
+            return False
+        if os.path.lexists(Path(memory_dir) / self.new_name):
+            return False
+        old_directory = os.path.normcase(os.path.abspath(Path(memory_dir) / self.old_name))
+        for item in self.payload.get("records") or []:
+            if not isinstance(item, dict) or item.get("backup") is None:
+                continue
+            try:
+                target = self._decode_target(item.get("target"))
+            except _Unrecoverable:
+                continue
+            if os.path.normcase(os.path.abspath(target)) == old_directory:
+                return True
+        return False
 
     def _require_same_character(self, entry: Any, name: str) -> None:
         """Refuse to act when the roster entry called ``name`` is not the journaled character.
@@ -635,7 +700,24 @@ class _Recovery:
             number += 1
             candidate = destination.with_name(f"{destination.name}.{number}")
         candidate.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(os.fspath(target), os.fspath(candidate))
+        try:
+            os.replace(target, candidate)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            # Another filesystem: the copy has to be whole and on disk before
+            # the original goes.
+            if target.is_dir() and not target.is_symlink():
+                shutil.copytree(target, candidate, symlinks=True)
+            else:
+                shutil.copy2(target, candidate, follow_symlinks=False)
+            _flush_tree(candidate, up_to=self.directory.parent)
+            _remove_path(target)
+        # Both ends of the move reach the disk before the record is marked
+        # done: the kept copy with the new directories leading to it, and the
+        # entry it left.
+        _flush_tree(candidate, up_to=self.directory.parent)
+        _flush_directory(target.parent)
         logger.warning(
             "character operation recovery found %s in place of what it has to restore; kept as %s",
             target, candidate,
@@ -667,8 +749,16 @@ class _Recovery:
         ]
         if missing:
             raise _Unrecoverable(f"backup missing for {missing}")
+        damaged = [
+            str(target)
+            for item, target, backup in records
+            if not item.get("done") and backup is not None and isinstance(item.get("evidence"), dict)
+            and os.path.lexists(backup) and _measure_tree(backup) != item["evidence"]
+        ]
+        if damaged:
+            raise _Unrecoverable(f"backup incomplete for {damaged}")
 
-        deferred = bool(self.payload.get("deferred"))
+        deferred = self.deferred
         failures: list[BaseException] = []
         for item, target, backup in records:
             if item.get("done") or backup is None:
@@ -698,7 +788,10 @@ class _Recovery:
             if item.get("done") or backup is not None:
                 continue
             try:
-                _remove_path(target)
+                if deferred:
+                    self._set_aside(target)
+                else:
+                    _remove_path(target)
                 self._mark_done(item)
             except Exception as exc:  # noqa: BLE001 - collected, the first one is raised below
                 failures.append(exc)
@@ -861,6 +954,17 @@ class _Recovery:
             raise failures[0]
 
 
+def _retire_directory(directory: Path) -> Path:
+    """Rename a journal directory so that no launch scans it again; its content is kept."""
+    retired = directory.with_name(directory.name.replace(JOURNALED_DIR_TAG, _RETIRED_DIR_PREFIX, 1))
+    try:
+        os.replace(directory, retired)
+    except OSError:
+        logger.error("character operation journal %s could not be taken out of the scan", directory, exc_info=True)
+        return directory
+    return retired
+
+
 def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
     report: dict[str, Any] = {"directory": directory.name}
     journal_path = directory / JOURNAL_FILENAME
@@ -903,28 +1007,49 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
         report["outcome"] = "unreadable"
         return report
 
+    # The attempt goes into the marker before anything is touched. Whatever
+    # happens next (a failure, an undecidable roster, the launcher dying
+    # halfway), the following launch knows that this one started and that the
+    # application may have run in between, and counts it.
+    was_deferred = bool(payload.get("deferred"))
     try:
-        outcome = _Recovery(config_manager, directory, payload).run()
+        attempts = int(payload.get("recovery_attempts") or 0) + 1
+    except (TypeError, ValueError):
+        attempts = MAX_RECOVERY_ATTEMPTS + 1
+    payload["recovery_attempts"] = attempts
+    payload["deferred"] = True
+    if attempts > MAX_RECOVERY_ATTEMPTS:
+        # Earlier launches used up the attempts without being able to say so.
+        payload["state"] = STATE_ABANDONED
+    try:
+        _write_journal(directory, payload)
+    except Exception:  # noqa: BLE001 - handled by taking the journal out of the scan
+        # A journal that cannot record the attempt is not acted on at all: the
+        # next launch would take its targets for untouched since the operation.
+        logger.error("character operation journal %s cannot be written; it is kept and no longer scanned", directory, exc_info=True)
+        retired = _retire_directory(directory)
+        report.update({"outcome": "abandoned", "reason": "the journal cannot be written", "path": str(retired)})
+        return report
+    if payload["state"] == STATE_ABANDONED:
+        report.update({"outcome": "abandoned", "reason": str(payload.get("last_error") or "")[:200], "path": str(directory)})
+        return report
+
+    try:
+        outcome = _Recovery(config_manager, directory, payload, deferred=was_deferred).run()
     except Exception as exc:  # noqa: BLE001 - recovery must never fail the launch
         # A launch that cannot decide counts like one that failed: a journal
         # must not stay ready to act for weeks while the roster changes under it.
         undecided = isinstance(exc, _Undecidable)
-        try:
-            attempts = int(payload.get("recovery_attempts") or 0) + 1
-        except (TypeError, ValueError):
-            attempts = MAX_RECOVERY_ATTEMPTS
         abandoned = isinstance(exc, _Unrecoverable) or attempts >= MAX_RECOVERY_ATTEMPTS
-        payload["recovery_attempts"] = attempts
         payload["last_error"] = str(exc)[:500] if undecided else repr(exc)[:500]
-        # The application starts with this journal still in place, so from now
-        # on a target may hold something written after the interrupted operation.
-        payload["deferred"] = True
         if abandoned:
             payload["state"] = STATE_ABANDONED
         try:
             _write_journal(directory, payload)
-        except Exception:  # noqa: BLE001 - the marker stays as it was
-            logger.warning("character operation journal %s could not record the failed recovery", directory, exc_info=True)
+        except Exception:  # noqa: BLE001 - the attempt itself is already on disk
+            logger.warning("character operation journal %s could not record how the recovery ended", directory, exc_info=True)
+            if abandoned:
+                directory = _retire_directory(directory)
         logger.log(
             logging.WARNING if undecided else logging.ERROR,
             "interrupted character %s of %r could not be recovered (launch %d, %s): %s; backups stay in %s",

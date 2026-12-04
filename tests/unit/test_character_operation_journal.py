@@ -6,12 +6,14 @@ catches from one of their own steps: the in-process rollback does not run,
 and the disk is left exactly as a killed process would leave it.
 """
 
+import asyncio
 import errno
 import importlib
 import json
 import os
 import shutil
 import stat
+import threading
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -353,6 +355,43 @@ async def test_rename_killed_inside_its_own_rollback_is_rolled_back_at_launch(st
     assert _journal_dirs(cm) == []
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rename_rollback_whose_note_never_reached_the_disk_is_still_rolled_back(stage):
+    """Memory under neither name while its backup exists: completing the rename would drop the last copy."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+    real_advance = CharacterOperationJournal.advance
+
+    def advance_that_cannot_note_the_rollback(self, step, records=None):
+        if step != "rolling_back":
+            real_advance(self, step, records)
+
+    def killed_between_clearing_the_new_name_and_restoring_the_old(_records):
+        # The in-process restore clears memory/New before it puts memory/Old back.
+        shutil.rmtree(Path(cm.memory_dir) / "New")
+        raise _ProcessKilled
+
+    with (
+        patch.object(CharacterOperationJournal, "advance", advance_that_cannot_note_the_rollback),
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(crud, "_restore_snapshot_paths", killed_between_clearing_the_new_name_and_restoring_the_old),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    assert "New" in _roster_on_disk(cm)["猫娘"]
+    assert _journal(cm)["step"] != "rolling_back"
+    assert not (Path(cm.memory_dir) / "Old").exists() and not (Path(cm.memory_dir) / "New").exists()
+
+    reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["rolled_back"]
+    assert _facts(cm, "Old") == {"note": "three years"}
+    roster = _roster_on_disk(cm)["猫娘"]
+    assert "Old" in roster and "New" not in roster
+    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+
+
 # -- delete ---------------------------------------------------------------
 
 
@@ -447,6 +486,55 @@ async def test_delete_killed_while_copying_the_card_across_filesystems_keeps_the
 
     assert [report["outcome"] for report in reports] == ["rolled_back"]
     assert face.read_bytes() == b"face-of-Gone"
+
+
+@pytest.mark.unit
+def test_card_copied_across_filesystems_is_on_disk_under_its_backup_name_before_the_original_goes(tmp_path, monkeypatch):
+    from main_routers.characters_router import crud
+
+    card = tmp_path / "card_faces" / "Gone.png"
+    card.parent.mkdir()
+    card.write_bytes(b"face")
+    backup_root = tmp_path / "journal"
+    backup = backup_root / "late_face" / "Gone.png"
+    events = []
+    real_replace = os.replace
+
+    def replace(source, destination, *args, **kwargs):
+        if Path(source) == card:
+            raise OSError(errno.EXDEV, "cross-device link")
+        events.append(("rename", Path(source).name, Path(destination).name))
+        return real_replace(source, destination, *args, **kwargs)
+
+    def flush(path, **kwargs):
+        if fail_on == Path(path).name:
+            raise OSError("flush refused")
+        events.append(("flush", Path(path).name, card.exists()))
+
+    monkeypatch.setattr(crud.os, "replace", replace)
+    monkeypatch.setattr(crud, "_flush_backup_to_disk_sync", flush)
+    monkeypatch.setattr(crud, "_find_card_asset_co_owner_sync", lambda *_args, **_kwargs: None)
+
+    fail_on = "Gone.png"
+    with pytest.raises(OSError, match="flush refused"):
+        crud._unlink_unshared_card_asset_sync(
+            SimpleNamespace(), "Gone", card, is_meta=False, backup_root=backup_root, snapshot_records=[],
+        )
+    assert card.read_bytes() == b"face", "the original stays until its backup is on disk under the final name"
+
+    fail_on = None
+    del events[:]
+    records = []
+    crud._unlink_unshared_card_asset_sync(
+        SimpleNamespace(), "Gone", card, is_meta=False, backup_root=backup_root, snapshot_records=records,
+    )
+    assert events == [
+        ("flush", "Gone.png.partial", True),
+        ("rename", "Gone.png.partial", "Gone.png"),
+        ("flush", "Gone.png", True),
+    ]
+    assert not card.exists() and backup.read_bytes() == b"face"
+    assert records == [{"target": card, "backup": backup}]
 
 
 @pytest.mark.unit
@@ -554,6 +642,45 @@ async def test_delete_killed_inside_its_own_rollback_is_rolled_back_at_launch(st
     assert _facts(cm, "Gone") == {"note": "three years"}
     assert (cm.card_faces_dir / "Gone.png").read_bytes() == b"face-of-Gone"
     assert "Gone" not in _tombstoned(cm)
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rescue_delete_finishes_its_rollback_before_cancellation_goes_up(stage):
+    """Leaving the transaction drops the journal, so its rollback must not be cut short."""
+    cm, crud = stage.cm, stage.crud
+    characters = cm.load_characters()
+    characters["猫娘"]["."] = {"昵称": "unsafe", "_reserved": {"character_id": "unsafe-delete-id"}}
+    cm.save_characters(characters, bypass_write_fence=True)
+    entered, release = threading.Event(), threading.Event()
+    real_restore = crud._restore_snapshot_paths
+    restored = []
+
+    def slow_restore(records):
+        entered.set()
+        assert release.wait(5)
+        real_restore(records)
+        restored.append(True)
+
+    reload_memory = AsyncMock(return_value=True)
+    with (
+        patch.object(crud, "purge_numeric_v2_character_data", AsyncMock(side_effect=RuntimeError("purge failed"))),
+        patch.object(crud, "_restore_snapshot_paths", slow_restore),
+        patch.object(crud, "notify_memory_server_reload", reload_memory),
+    ):
+        operation = asyncio.create_task(crud.delete_catgirl_by_body(_DummyRequest({"name": "."})))
+        assert await asyncio.to_thread(entered.wait, 5)
+        operation.cancel()
+        await asyncio.sleep(0.05)
+        assert not operation.done(), "the rollback is still putting files back"
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+
+    assert restored == [True]
+    assert reload_memory.await_count == 1, "the rollback ran to its last step"
+    assert "." in _roster_on_disk(cm)["猫娘"]
     assert _journal_dirs(cm) == []
 
 
@@ -687,7 +814,7 @@ def test_journal_backup_outside_the_journal_directory_is_refused(tmp_path, escap
     # Something does exist where the "../" spellings point: without the check
     # it would be taken for the backup and put in place of the memory.
     planted = journal.path.parent / "outside.json"
-    planted.write_text("planted", encoding="utf-8")
+    planted.write_text("old", encoding="utf-8")  # as many files and bytes as the real backup
     payload = _read_journal(journal)
     payload["records"][0]["backup"] = escaping
     (journal.path / JOURNAL_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
@@ -695,7 +822,7 @@ def test_journal_backup_outside_the_journal_directory_is_refused(tmp_path, escap
     assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["abandoned"]
     assert (root / "memory" / "New" / "facts.json").exists()
     assert not (root / "memory" / "Old").exists()
-    assert planted.read_text(encoding="utf-8") == "planted"
+    assert planted.read_text(encoding="utf-8") == "old"
 
 
 @pytest.mark.unit
@@ -831,6 +958,9 @@ def test_retry_keeps_what_was_written_to_an_unrestored_target_in_between(tmp_pat
     kept = [entry for entry in (root / BACKUP_ROOT_DIRNAME).iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
     assert len(kept) == 1
     assert (kept[0] / "memory" / "Old" / "recent.json").read_text(encoding="utf-8") == "written in between"
+    # Not even what the operation created is deleted once a launch was deferred.
+    assert not (root / "memory" / "New").exists()
+    assert (kept[0] / "memory" / "New" / "facts.json").read_text(encoding="utf-8") == "old"
     # No later launch takes the kept directory for a journal.
     assert recover_pending_character_operations(cm) == []
     assert (kept[0] / "memory" / "Old" / "recent.json").exists()
@@ -853,6 +983,161 @@ def test_first_decidable_launch_after_an_undecided_one_also_keeps_in_between_wri
     kept = [entry for entry in (root / BACKUP_ROOT_DIRNAME).iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
     assert (kept[0] / "memory" / "Old" / "recent.json").read_text(encoding="utf-8") == "written in between"
     assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.unit
+def test_journal_that_cannot_record_the_attempt_is_not_acted_on(tmp_path, monkeypatch):
+    """Otherwise the next launch would act as if the application had not run since."""
+    cm, journal, root = _interrupted_rename(tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(journal_module, "_write_journal", refuse)
+    reports = recover_pending_character_operations(cm)
+    monkeypatch.undo()
+
+    assert [report["outcome"] for report in reports] == ["abandoned"]
+    assert not journal.path.exists()
+    assert (root / "memory" / "New" / "facts.json").exists() and not (root / "memory" / "Old").exists()
+    kept = Path(reports[0]["path"])
+    assert JOURNALED_DIR_TAG not in kept.name
+    assert (kept / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+
+    written = root / "memory" / "Old" / "recent.json"
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("written in between", encoding="utf-8")
+    assert recover_pending_character_operations(cm) == []
+    assert written.read_text(encoding="utf-8") == "written in between"
+    assert (root / "memory" / "New" / "facts.json").exists()
+
+
+@pytest.mark.unit
+def test_backup_missing_some_of_its_files_is_refused(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    backup = journal.path / "00" / "Old"
+    (backup / "second.json").write_text("second", encoding="utf-8")
+    fresh = CharacterOperationJournal(cm, "neko-rename-character-")
+    shutil.copytree(backup, fresh.path / "00" / "Old")
+    fresh.begin(
+        OPERATION_RENAME,
+        [
+            {"target": root / "memory" / "Old", "backup": fresh.path / "00" / "Old"},
+            {"target": root / "memory" / "New", "backup": None},
+        ],
+        old_name="Old", new_name="New", roster={"Old": {}},
+    )
+    journal.settle()
+    # Half of the backup disappears afterwards.
+    (fresh.path / "00" / "Old" / "second.json").unlink()
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["abandoned"]
+    assert (root / "memory" / "New" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert not (root / "memory" / "Old").exists()
+
+
+@pytest.mark.unit
+def test_attempt_is_on_disk_before_recovery_touches_anything(tmp_path, monkeypatch):
+    """The launcher dies in the middle of a recovery; the next launch must know one was started."""
+    cm, journal, root = _interrupted_rename(tmp_path)
+
+    def launcher_dies(*_args, **_kwargs):
+        raise _ProcessKilled
+
+    monkeypatch.setattr(journal_module.shutil, "copytree", launcher_dies)
+    with pytest.raises(_ProcessKilled):
+        recover_pending_character_operations(cm)
+    monkeypatch.undo()
+    payload = _read_journal(journal)
+    assert (payload["recovery_attempts"], payload["deferred"], payload["state"]) == (1, True, "active")
+
+    written = root / "memory" / "Old" / "recent.json"
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("written in between", encoding="utf-8")
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+    kept = [entry for entry in (root / BACKUP_ROOT_DIRNAME).iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
+    assert (kept[0] / "memory" / "Old" / "recent.json").read_text(encoding="utf-8") == "written in between"
+    assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.unit
+def test_journal_whose_attempts_ran_out_unrecorded_is_given_up_without_acting(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    payload = _read_journal(journal)
+    payload["recovery_attempts"] = MAX_RECOVERY_ATTEMPTS
+    (journal.path / JOURNAL_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["abandoned"]
+    assert (root / "memory" / "New" / "facts.json").exists() and not (root / "memory" / "Old").exists()
+    assert _read_journal(journal)["state"] == "abandoned"
+
+
+@pytest.mark.unit
+def test_what_is_set_aside_reaches_the_disk_before_its_record_is_marked_done(tmp_path, monkeypatch):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    payload = _read_journal(journal)
+    payload["deferred"] = True
+    (journal.path / JOURNAL_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
+    written = root / "memory" / "Old" / "recent.json"
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("written in between", encoding="utf-8")
+
+    events = []
+    real_flush, real_write = journal_module._flush_file, journal_module.atomic_write_json
+
+    def flush(path):
+        events.append(("flush", Path(path)))
+        return real_flush(path)
+
+    def write(path, payload, **kwargs):
+        events.append(("marker", [bool(item.get("done")) for item in payload.get("records") or []]))
+        return real_write(path, payload, **kwargs)
+
+    monkeypatch.setattr(journal_module, "_flush_file", flush)
+    monkeypatch.setattr(journal_module, "atomic_write_json", write)
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+
+    first_done = next(index for index, event in enumerate(events) if event[0] == "marker" and any(event[1]))
+    flushed_before = [event[1] for event in events[:first_done] if event[0] == "flush"]
+    assert any(
+        entry.name == "recent.json" and any(part.startswith(SET_ASIDE_DIR_PREFIX) for part in entry.parts)
+        for entry in flushed_before
+    )
+
+
+@pytest.mark.unit
+def test_setting_aside_across_filesystems_copies_before_it_removes(tmp_path, monkeypatch):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    payload = _read_journal(journal)
+    payload["deferred"] = True
+    (journal.path / JOURNAL_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
+    target = root / "memory" / "Old"
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "recent.json").write_text("written in between", encoding="utf-8")
+    real_replace = os.replace
+    seen = []
+
+    def replace(source, destination, *args, **kwargs):
+        if Path(source) == target:
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_replace(source, destination, *args, **kwargs)
+
+    real_remove = journal_module._remove_path
+
+    def remove(entry):
+        if Path(entry) == target:
+            kept = [item for item in (root / BACKUP_ROOT_DIRNAME).iterdir() if item.name.startswith(SET_ASIDE_DIR_PREFIX)]
+            seen.append((kept[0] / "memory" / "Old" / "recent.json").read_text(encoding="utf-8"))
+        return real_remove(entry)
+
+    monkeypatch.setattr(journal_module.os, "replace", replace)
+    monkeypatch.setattr(journal_module, "_remove_path", remove)
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+    assert seen == ["written in between"], "the copy was complete when the original was removed"
+    assert (target / "facts.json").read_text(encoding="utf-8") == "old"
 
 
 @pytest.mark.unit
@@ -994,27 +1279,30 @@ def test_new_directories_are_flushed_up_to_the_data_root_before_the_marker(tmp_p
 def test_directory_flush_passes_real_errors_and_tolerates_unsupported(tmp_path, monkeypatch):
     directory = tmp_path / "backups"
     directory.mkdir()
-    stand_in = tmp_path / "stand-in"
-    stand_in.write_text("", encoding="utf-8")
-    real_open, real_fsync = os.open, os.fsync
-    handles = []
+    real_open, real_fsync, real_close = os.open, os.fsync, os.close
+    # A directory cannot be opened on every platform this test runs on, so the
+    # directory gets a descriptor number that is never a real one.
+    directory_descriptor = -4471
     failure = {}
 
     def fake_open(path, flags, *args, **kwargs):
         if Path(path) == directory:
-            # A directory cannot be opened on every platform this test runs on.
-            handles.append(real_open(stand_in, os.O_RDONLY))
-            return handles[-1]
+            return directory_descriptor
         return real_open(path, flags, *args, **kwargs)
 
     def fake_fsync(descriptor):
-        if descriptor in handles:
+        if descriptor == directory_descriptor:
             raise OSError(failure["errno"], "directory sync failed")
         return real_fsync(descriptor)
+
+    def fake_close(descriptor):
+        if descriptor != directory_descriptor:
+            real_close(descriptor)
 
     monkeypatch.setattr(journal_module, "_DIRECTORY_SYNC_AVAILABLE", True)
     monkeypatch.setattr(journal_module.os, "open", fake_open)
     monkeypatch.setattr(journal_module.os, "fsync", fake_fsync)
+    monkeypatch.setattr(journal_module.os, "close", fake_close)
 
     failure["errno"] = errno.EIO
     with pytest.raises(OSError) as raised:
@@ -1023,6 +1311,48 @@ def test_directory_flush_passes_real_errors_and_tolerates_unsupported(tmp_path, 
 
     failure["errno"] = errno.EINVAL
     journal_module._flush_directory(directory)
+
+
+@pytest.mark.unit
+def test_directory_that_cannot_be_listed_fails_the_flush(tmp_path, monkeypatch):
+    """os.walk skips what it cannot list; a flush must not report such a tree as done."""
+    journal = CharacterOperationJournal(SimpleNamespace(app_docs_dir=tmp_path), "neko-rename-character-")
+    backup = journal.path / "00" / "Old"
+    unreadable = backup / "nested"
+    unreadable.mkdir(parents=True)
+    (unreadable / "store.db").write_bytes(b"db")
+    real_scandir = os.scandir
+
+    def scandir(target="."):
+        if Path(target) == unreadable:
+            raise PermissionError("cannot list")
+        return real_scandir(target)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(PermissionError, match="cannot list"):
+        journal.begin(
+            OPERATION_RENAME, [{"target": tmp_path / "memory" / "Old", "backup": backup}],
+            old_name="Old", new_name="New",
+        )
+    monkeypatch.undo()
+    assert not (journal.path / JOURNAL_FILENAME).exists()
+
+
+@pytest.mark.unit
+def test_marker_whose_directory_entry_cannot_be_synced_fails_begin(tmp_path, monkeypatch):
+    """The marker file is replaced, but its entry may not be on disk: the caller must not go on."""
+    import utils.file_utils as file_utils
+
+    journal = CharacterOperationJournal(SimpleNamespace(app_docs_dir=tmp_path), "neko-rename-character-")
+
+    def directory_sync_fails(_path):
+        raise OSError(errno.EIO, "directory sync failed")
+
+    monkeypatch.setattr(file_utils, "_fsync_directory", directory_sync_fails)
+    with pytest.raises(OSError):
+        journal.begin(OPERATION_RENAME, [], old_name="Old", new_name="New")
+    # A progress note is still best effort.
+    journal.advance("memory_renamed")
 
 
 @pytest.mark.unit
@@ -1176,14 +1506,11 @@ def test_carrying_journals_never_raises(tmp_path):
     assert carry_pending_character_operations(object(), tmp_path) == 0
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("completed", (True, False))
-def test_launcher_carries_journals_only_after_a_completed_migration(monkeypatch, tmp_path, completed):
+def _launcher_for_carrying(monkeypatch, tmp_path, *, current_root, migration_result, checkpoint):
     from launcher_core import runtime as launcher
 
-    old_root, new_root = tmp_path / "old", tmp_path / "new"
     calls = []
-    config_manager = SimpleNamespace(app_docs_dir=old_root)
+    config_manager = SimpleNamespace(app_docs_dir=current_root)
     for key in ("NEKO_STORAGE_SELECTED_ROOT", "NEKO_STORAGE_ANCHOR_ROOT", "NEKO_STORAGE_CLOUDSAVE_ROOT"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(launcher, "reset_config_manager_cache", lambda: None)
@@ -1191,24 +1518,68 @@ def test_launcher_carries_journals_only_after_a_completed_migration(monkeypatch,
     monkeypatch.setattr(launcher, "recover_pending_character_operations", lambda _manager: [])
     monkeypatch.setattr(
         launcher, "carry_pending_character_operations",
-        lambda source, target: calls.append((source, target)) or 0,
+        lambda source, target: calls.append((str(source), str(target))) or 0,
     )
-    monkeypatch.setattr(
-        launcher, "run_pending_storage_migration",
-        lambda _manager: {"attempted": True, "completed": completed, "target_root": str(new_root)},
-    )
+    monkeypatch.setattr(launcher, "run_pending_storage_migration", lambda _manager: migration_result)
+    monkeypatch.setattr(launcher, "load_storage_migration", lambda _manager, **_kwargs: checkpoint)
     layout = {
-        "selected_root": str(new_root),
+        "selected_root": str(current_root),
         "anchor_root": str(tmp_path),
         "cloudsave_root": str(tmp_path / "cloudsave"),
         "source": "policy",
     }
     monkeypatch.setattr(launcher, "resolve_storage_layout", lambda _manager: layout)
     monkeypatch.setattr(launcher, "export_storage_layout_to_env", lambda _layout: None)
-
     launcher._resolve_storage_layout_for_launch()
+    return calls
 
-    assert calls == ([(old_root, str(new_root))] if completed else [])
+
+@pytest.mark.unit
+def test_launcher_carries_journals_when_the_migration_completes(monkeypatch, tmp_path):
+    old_root, new_root = tmp_path / "old", tmp_path / "new"
+    calls = _launcher_for_carrying(
+        monkeypatch, tmp_path, current_root=new_root,
+        migration_result={"attempted": True, "completed": True, "source_root": str(old_root), "target_root": str(new_root)},
+        checkpoint=None,
+    )
+    assert calls == [(str(old_root), str(new_root))]
+
+
+@pytest.mark.unit
+def test_launcher_tries_the_carry_again_on_launches_after_the_migration(monkeypatch, tmp_path):
+    """The launch that committed the migration may have died before the carry, or the carry failed."""
+    old_root, new_root = tmp_path / "old", tmp_path / "new"
+    calls = _launcher_for_carrying(
+        monkeypatch, tmp_path, current_root=new_root,
+        migration_result={"attempted": False, "completed": False},
+        checkpoint={"status": "completed", "retained_source_root": str(old_root), "target_root": str(new_root)},
+    )
+    assert calls == [(str(old_root), str(new_root))]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "checkpoint",
+    (
+        None,
+        {"status": "pending", "source_root": "old", "target_root": "new"},
+        # A completed migration into some other root: nothing is carried into this one.
+        {"status": "completed", "source_root": "old", "target_root": "elsewhere"},
+    ),
+)
+def test_launcher_carries_nothing_without_a_completed_migration_into_this_root(monkeypatch, tmp_path, checkpoint):
+    if checkpoint is not None:
+        checkpoint = {
+            **checkpoint,
+            "source_root": str(tmp_path / checkpoint["source_root"]),
+            "target_root": str(tmp_path / checkpoint["target_root"]),
+        }
+    calls = _launcher_for_carrying(
+        monkeypatch, tmp_path, current_root=tmp_path / "new",
+        migration_result={"attempted": False, "completed": False},
+        checkpoint=checkpoint,
+    )
+    assert calls == []
 
 
 @pytest.mark.unit
