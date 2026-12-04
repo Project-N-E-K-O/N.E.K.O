@@ -57,6 +57,39 @@ def scrub(text: str) -> str:
     return text
 
 
+def remember_file_secrets() -> int:
+    """Make :func:`scrub` know every key in the local key file. Returns how many it holds.
+
+    For a process that hands run records to somebody else (the MCP server)
+    without ever resolving a model itself: whatever key the file holds must
+    not leave, even if it had found its way into a record. The values are
+    only remembered for scrubbing; nothing is returned.
+    """
+    path = paths.keys_file()
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return 0
+    found = 0
+
+    def walk(value: Any) -> None:
+        nonlocal found
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(item, str) and "key" in str(key).lower() and "model" not in str(key).lower():
+                    before = len(_handed_out)
+                    _remember(item)
+                    found += len(_handed_out) - before
+                else:
+                    walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(data)
+    return found
+
+
 def _from_file(section: str) -> dict[str, Any]:
     path = paths.keys_file()
     if not path.exists():
@@ -129,4 +162,4 @@ def resolve_model_config(
     )
 
 
-__all__ = ["KEY_FILE_EXAMPLE", "KeyError_", "resolve_model_config", "scrub"]
+__all__ = ["KEY_FILE_EXAMPLE", "KeyError_", "remember_file_secrets", "resolve_model_config", "scrub"]

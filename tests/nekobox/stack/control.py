@@ -14,6 +14,8 @@ Routes (all under ``/nekobox``):
 - ``GET  /calls``       -- outbound calls finished since a cursor
 - ``GET  /wakes``       -- wake points fired since a cursor
 - ``GET  /net``         -- host names resolved and addresses connected to
+- ``GET  /desktop``     -- the simulated user's desktop as the product is shown it
+- ``POST /desktop``     -- set it: window title, process, picture on screen, last input
 - ``POST /shutdown``    -- stop the servers in order and exit
 """
 from __future__ import annotations
@@ -29,6 +31,7 @@ from pydantic import BaseModel
 
 from tests.nekobox.clock.sim_clock import SimClock
 from tests.nekobox.clock.sim_loop import SimEventLoop
+from tests.nekobox.stack.desktop import SimDesktop
 from tests.nekobox.stack.instrument import CallTracker, NetAudit
 
 
@@ -42,6 +45,8 @@ class ChildState:
     audit: NetAudit
     ports: dict[str, int]
     shims: list[str] = field(default_factory=list)
+    desktop: SimDesktop = field(default_factory=SimDesktop)
+    boot: int = 1
     ready: bool = False
     failure: str = ""
     shutdown_requested: asyncio.Event | None = None
@@ -68,6 +73,18 @@ class ShutdownRequest(BaseModel):
     reason: str = "orchestrator"
 
 
+class DesktopRequest(BaseModel):
+    """Only the fields that are sent change. ``touch`` marks a key press or click now."""
+
+    window_title: str | None = None
+    process_name: str | None = None
+    screenshot_path: str | None = None
+    gpu_utilization: float | None = None
+    cpu_percent: float | None = None
+    attended: bool | None = None
+    touch: bool = False
+
+
 def build_control_app(state: ChildState) -> FastAPI:
     app = FastAPI(title="nekobox control", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -75,6 +92,7 @@ def build_control_app(state: ChildState) -> FastAPI:
     async def get_state() -> dict[str, Any]:
         return {
             "pid": os.getpid(),
+            "boot": state.boot,
             "ready": state.ready,
             "failure": state.failure,
             "ports": state.ports,
@@ -125,6 +143,22 @@ def build_control_app(state: ChildState) -> FastAPI:
     @app.get("/nekobox/net")
     async def net() -> dict[str, Any]:
         return state.audit.snapshot()
+
+    @app.get("/nekobox/desktop")
+    async def get_desktop() -> dict[str, Any]:
+        return state.desktop.snapshot()
+
+    @app.post("/nekobox/desktop")
+    async def set_desktop(request: DesktopRequest) -> dict[str, Any]:
+        fields = request.model_dump(exclude_unset=True)
+        if fields.get("cpu_percent") is None:
+            fields.pop("cpu_percent", None)
+        if fields.get("attended") is None:
+            fields.pop("attended", None)
+        try:
+            return state.desktop.update(fields)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/nekobox/shutdown")
     async def shutdown(request: ShutdownRequest) -> dict[str, Any]:

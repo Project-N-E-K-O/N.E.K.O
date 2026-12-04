@@ -23,12 +23,20 @@ reads the OS clock (SQLite, OpenSSL), sleeps inside threads, and file
 modification times, which the OS stamps in real time. For the last one
 :meth:`SimClock.sim_time_of_real` maps a real timestamp to the simulated time
 that was current when it was taken.
+
+A run can stop its stack and start it again later in simulated time (the
+application closed for the night). Each start is a new process with a new
+shift, so a file written before the stop has to be mapped with the shift of
+its own time. The shifts are therefore kept in a journal file of the run
+(:meth:`SimClock.attach_journal`): read when a process starts, appended to
+as its clock jumps.
 """
 from __future__ import annotations
 
 import bisect
 import datetime as dt
 import time
+from pathlib import Path
 from typing import Any
 
 _real_monotonic = time.monotonic
@@ -49,6 +57,13 @@ class SimClock:
         # Parallel lists: real wall time of each jump, total jumped after it.
         self._jump_real: list[float] = []
         self._jump_total: list[float] = []
+        # Earlier starts of the stack within the same run: real wall time from
+        # which a shift applied, and that shift. Read from the journal.
+        self._past_real: list[float] = []
+        self._past_shift: list[float] = []
+        self._install_real = 0.0
+        self._journal: Path | None = None
+        self._journal_pending: list[str] = []
         self.installed = False
 
     # ------------------------------------------------------------------ install
@@ -73,10 +88,55 @@ class SimClock:
         # With tick=True the first read pins "now" to the destination.
         sim_now = time.time()
         self._base_shift = sim_now - real_before
+        self._install_real = real_before
 
         time.monotonic = self.monotonic
         time.monotonic_ns = self.monotonic_ns
         self.installed = True
+        self._note_shift(real_before, self._base_shift)
+        self.flush_journal()
+
+    # ------------------------------------------------------------------ journal
+
+    def attach_journal(self, path: Path) -> int:
+        """Use ``path`` as this run's shift journal. Call before :meth:`install`.
+
+        Reads what earlier starts of the stack left there and returns how many
+        entries that was; from then on this clock's own shifts are appended.
+        """
+        if self.installed:
+            raise RuntimeError("attach the journal before installing the clock")
+        self._journal = path
+        try:
+            lines = path.read_bytes().decode("ascii", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            try:
+                real, shift = float(parts[0]), float(parts[1])
+            except ValueError:
+                continue
+            if self._past_real and real < self._past_real[-1]:
+                continue  # a line out of order tells nothing bisect could use
+            self._past_real.append(real)
+            self._past_shift.append(shift)
+        return len(self._past_real)
+
+    def _note_shift(self, real_from: float, shift: float) -> None:
+        if self._journal is not None:
+            self._journal_pending.append(f"{real_from:.3f} {shift:.3f}" + chr(10))
+
+    def flush_journal(self) -> None:
+        """Write the shifts noted since the last flush. Cheap when there are none."""
+        if self._journal is None or not self._journal_pending:
+            return
+        pending, self._journal_pending = self._journal_pending, []
+        self._journal.parent.mkdir(parents=True, exist_ok=True)
+        with self._journal.open("a", encoding="ascii") as handle:
+            handle.write("".join(pending))
 
     # -------------------------------------------------------------------- clocks
 
@@ -116,11 +176,17 @@ class SimClock:
         delta_ns = round(seconds * NANOS)
         self._offset_ns += delta_ns
         self._traveller.shift(delta_ns / NANOS)
-        self._jump_real.append(self.real_time())
+        real_now = self.real_time()
+        self._jump_real.append(real_now)
         self._jump_total.append(self._offset_ns / NANOS)
+        self._note_shift(real_now, self._base_shift + self._offset_ns / NANOS)
 
     def shift_at_real(self, real_timestamp: float) -> float:
         """``sim wall - real wall`` as it was at ``real_timestamp``."""
+        if self._past_real and real_timestamp < self._install_real:
+            # Before this process existed: an earlier start of the stack.
+            index = bisect.bisect_right(self._past_real, real_timestamp)
+            return self._past_shift[max(index - 1, 0)]
         index = bisect.bisect_right(self._jump_real, real_timestamp)
         jumped = self._jump_total[index - 1] if index else 0.0
         return self._base_shift + jumped

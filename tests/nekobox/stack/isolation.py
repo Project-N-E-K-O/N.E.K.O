@@ -29,6 +29,8 @@ from typing import Any
 from tests.nekobox.clock.sim_clock import SimClock
 
 STEAM_DISABLED_MESSAGE = "Steam is disabled inside nekobox"
+#: The product's region override; see :func:`force_free_route`.
+FREE_ROUTE_OVERRIDE = "GEOIP_FORCE_NON_MAINLAND"
 
 
 def isolate_config_manager(app_data_dir: Path) -> None:
@@ -43,6 +45,33 @@ def isolate_config_manager(app_data_dir: Path) -> None:
     ConfigManager._get_legacy_document_candidates = lambda self: []
     ConfigManager.get_legacy_app_root_candidates = lambda self: []
     ConfigManager._nekobox_isolated = True
+
+
+def force_free_route(non_mainland: bool | None) -> list[str]:
+    """Pin the free tier's entry to one region, or leave the choice to the product.
+
+    The product picks the mainland or the overseas entry from this machine's
+    exit address, and has a debug override for it in ``config/application.py``
+    (None: detect, False: mainland, True: not mainland). The value is copied
+    into the modules that read it when they are imported, so the copies are
+    what gets set here. Returns the names that were set; empty for None.
+    """
+    if non_mainland is None:
+        return []
+    import config
+    import config.application
+    import utils.config_manager
+    import utils.config_manager.core_config as core_config
+
+    changed = []
+    for module in (config.application, config, core_config, utils.config_manager):
+        if hasattr(module, FREE_ROUTE_OVERRIDE):
+            setattr(module, FREE_ROUTE_OVERRIDE, bool(non_mainland))
+            changed.append(f"{module.__name__}.{FREE_ROUTE_OVERRIDE}")
+    if f"{core_config.__name__}.{FREE_ROUTE_OVERRIDE}" not in changed:
+        # The module that decides no longer reads the override under this name.
+        raise RuntimeError(f"{core_config.__name__} has no {FREE_ROUTE_OVERRIDE}; the free route cannot be forced")
+    return changed
 
 
 def disable_log_retention_sweep() -> None:
@@ -122,9 +151,11 @@ def install_mtime_shims(clock: SimClock) -> list[str]:
 
 
 __all__ = [
+    "FREE_ROUTE_OVERRIDE",
     "STEAM_DISABLED_MESSAGE",
     "disable_log_retention_sweep",
     "disable_steam",
+    "force_free_route",
     "install_mtime_shims",
     "isolate_config_manager",
 ]

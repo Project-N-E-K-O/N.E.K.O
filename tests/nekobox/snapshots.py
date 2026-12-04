@@ -1,0 +1,406 @@
+"""End-of-day snapshots of a run, their day-to-day differences, and resuming from one.
+
+At the end of every simulated day the orchestrator copies the stack's data
+root (everything but the logs) to ``<run dir>/snapshots/day-NN/root`` and
+writes next to it:
+
+- ``index.json``  -- every memory entry of the character by collection (facts,
+  reflections, persona, pinned facts, shared experiences ...): its id, its
+  text and a digest of the whole entry;
+- ``diff.json``   -- what changed since the snapshot before: entries added,
+  removed and changed per collection, files added, removed and changed;
+- ``meta.json``   -- the simulated time, entry counts, whether the stack was
+  running;
+- ``checkpoint.json`` -- what a resumed run needs: where each record stream
+  stood (byte offsets) and the orchestrator's own state.
+
+Resuming goes back to the latest complete snapshot: the data root is restored
+from it, every record stream is cut back to its offset (what is cut off is
+kept under ``record/discarded/``), and the stack is started at the snapshot's
+simulated time. To the product that is the application having been closed
+and opened again at the end of that day.
+
+Parent side, standard library only.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from tests.nekobox.atomic_io import atomic_write_json
+
+SNAPSHOTS_DIR_NAME = "snapshots"
+#: Top-level entries of the data root that are not copied: logs only grow,
+#: and they stay in place across a resume as the evidence they are.
+_SKIPPED_TOP_LEVEL = frozenset({"logs"})
+_SQLITE_SUFFIXES = (".db", ".sqlite3", ".sqlite")
+_SQLITE_SIDE_FILES = ("-wal", "-shm", "-journal")
+#: The collections the day-to-day summary names first; any other is reported after them.
+HEADLINE_COLLECTIONS = ("facts", "reflections", "persona")
+
+
+class SnapshotError(RuntimeError):
+    """A snapshot could not be taken, read or restored."""
+
+
+def snapshots_dir(run_dir: Path) -> Path:
+    return run_dir / SNAPSHOTS_DIR_NAME
+
+
+def day_dir(run_dir: Path, day: int) -> Path:
+    return snapshots_dir(run_dir) / f"day-{day:02d}"
+
+
+def list_days(run_dir: Path) -> list[int]:
+    """Days that have a complete snapshot (its checkpoint is the last file written)."""
+    days = []
+    base = snapshots_dir(run_dir)
+    if base.is_dir():
+        for item in base.iterdir():
+            if item.is_dir() and item.name.startswith("day-") and (item / "meta.json").is_file():
+                try:
+                    days.append(int(item.name[4:]))
+                except ValueError:
+                    continue
+    return sorted(days)
+
+
+# ------------------------------------------------------------------------ copying
+
+
+def _copy_sqlite(source: Path, target: Path) -> None:
+    """A consistent copy of a database that another process may have open."""
+    reader = writer = None
+    try:
+        reader = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True, timeout=10.0)
+        writer = sqlite3.connect(str(target))
+        reader.backup(writer)
+        writer.commit()
+    except sqlite3.Error:
+        # Not a database after all, or one this build cannot read: the bytes will do.
+        if writer is not None:
+            writer.close()
+            writer = None
+        shutil.copy2(source, target)
+    finally:
+        for connection in (reader, writer):
+            if connection is not None:
+                connection.close()
+
+
+def copy_tree(source: Path, target: Path, *, skip_top_level: frozenset[str] = _SKIPPED_TOP_LEVEL) -> dict[str, int]:
+    """Copy a data root. Databases are copied through SQLite; lock and side files are left out."""
+    files = 0
+    size = 0
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        if relative.parts[0] in skip_top_level:
+            continue
+        destination = target / relative
+        if path.is_dir():
+            destination.mkdir(parents=True, exist_ok=True)
+            continue
+        name = path.name
+        if name.endswith(".lock") or name.endswith(_SQLITE_SIDE_FILES) or ".tmp" in name:
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if name.endswith(_SQLITE_SUFFIXES):
+                _copy_sqlite(path, destination)
+            else:
+                shutil.copy2(path, destination)
+        except FileNotFoundError:
+            continue  # replaced by an atomic write between the listing and the copy
+        files += 1
+        size += destination.stat().st_size
+    return {"files": files, "bytes": size}
+
+
+# ----------------------------------------------------------------------- indexing
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _entries(value: Any) -> dict[str, dict[str, Any]] | None:
+    """``value`` as id -> entry when it is a list of objects that each have an id."""
+    if not isinstance(value, list) or not value:
+        return None
+    if not all(isinstance(item, dict) and item.get("id") for item in value):
+        return None
+    return {str(item["id"]): item for item in value}
+
+
+def _collections_of(data: Any, name: str) -> dict[str, dict[str, dict[str, Any]]]:
+    """The entry collections inside one parsed memory file, named ``file`` or ``file/key`` or ``file/key/key``."""
+    found: dict[str, dict[str, dict[str, Any]]] = {}
+    direct = _entries(data)
+    if direct is not None:
+        found[name] = direct
+        return found
+    if not isinstance(data, dict):
+        return found
+    for key, value in data.items():
+        entries = _entries(value)
+        if entries is not None:
+            found[f"{name}/{key}"] = entries
+        elif isinstance(value, dict):
+            for inner_key, inner in value.items():
+                entries = _entries(inner)
+                if entries is not None:
+                    found[f"{name}/{key}/{inner_key}"] = entries
+    return found
+
+
+def memory_index(character_dir: Path) -> dict[str, Any]:
+    """Every memory entry of one character, by collection, and every file with its size and digest."""
+    collections: dict[str, dict[str, dict[str, str]]] = {}
+    files: dict[str, dict[str, Any]] = {}
+    if not character_dir.is_dir():
+        return {"collections": collections, "files": files}
+    for path in sorted(character_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(character_dir).as_posix()
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        files[relative] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()[:16]}
+        if path.suffix != ".json":
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            continue
+        # Named after the file's place in the directory, so two files of the same name do not merge.
+        for name, entries in _collections_of(data, relative[: -len(path.suffix)]).items():
+            collections[name] = {
+                entry_id: {"text": str(entry.get("text") or entry.get("title") or "")[:400], "digest": _digest(entry)}
+                for entry_id, entry in entries.items()
+            }
+    return {"collections": collections, "files": files}
+
+
+def collection_counts(index: dict[str, Any]) -> dict[str, int]:
+    """Entries per headline collection (``persona`` adds up its parts) and per other collection."""
+    counts: dict[str, int] = {name: 0 for name in HEADLINE_COLLECTIONS}
+    for name, entries in (index.get("collections") or {}).items():
+        head = name.split("/", 1)[0]
+        counts[head if head in HEADLINE_COLLECTIONS else name] = counts.get(
+            head if head in HEADLINE_COLLECTIONS else name, 0
+        ) + len(entries)
+    return counts
+
+
+def diff_indexes(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[str, Any]:
+    """What changed between two indexes. ``before`` None: everything in ``after`` is new."""
+    before_collections = (before or {}).get("collections") or {}
+    after_collections = after.get("collections") or {}
+    collections: dict[str, Any] = {}
+    for name in sorted(set(before_collections) | set(after_collections)):
+        old, new = before_collections.get(name) or {}, after_collections.get(name) or {}
+        added = [entry_id for entry_id in new if entry_id not in old]
+        removed = [entry_id for entry_id in old if entry_id not in new]
+        changed = [entry_id for entry_id in new if entry_id in old and new[entry_id]["digest"] != old[entry_id]["digest"]]
+        reworded = [entry_id for entry_id in changed if new[entry_id]["text"] != old[entry_id]["text"]]
+        if added or removed or changed:
+            collections[name] = {
+                "added": len(added),
+                "removed": len(removed),
+                "changed": len(changed),
+                "reworded": len(reworded),
+                "added_entries": [{"id": entry_id, "text": new[entry_id]["text"]} for entry_id in added],
+                "removed_entries": [{"id": entry_id, "text": old[entry_id]["text"]} for entry_id in removed],
+                "reworded_entries": [
+                    {"id": entry_id, "before": old[entry_id]["text"], "after": new[entry_id]["text"]}
+                    for entry_id in reworded
+                ],
+                "changed_ids": changed,
+            }
+    before_files = (before or {}).get("files") or {}
+    after_files = after.get("files") or {}
+    files = {
+        "added": sorted(name for name in after_files if name not in before_files),
+        "removed": sorted(name for name in before_files if name not in after_files),
+        "changed": sorted(
+            name for name in after_files
+            if name in before_files and after_files[name]["sha256"] != before_files[name]["sha256"]
+        ),
+    }
+    headline: dict[str, dict[str, int]] = {name: {"added": 0, "removed": 0, "changed": 0} for name in HEADLINE_COLLECTIONS}
+    for name, row in collections.items():
+        head = name.split("/", 1)[0]
+        if head in headline:
+            for key in ("added", "removed", "changed"):
+                headline[head][key] += row[key]
+    return {"summary": headline, "collections": collections, "files": files}
+
+
+# ------------------------------------------------------------------- taking one
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SnapshotError(f"cannot read {path}: {exc}") from exc
+
+
+def read_index(run_dir: Path, day: int) -> dict[str, Any]:
+    return _read_json(day_dir(run_dir, day) / "index.json")
+
+
+def read_meta(run_dir: Path, day: int) -> dict[str, Any]:
+    return _read_json(day_dir(run_dir, day) / "meta.json")
+
+
+def read_diff(run_dir: Path, day: int) -> dict[str, Any]:
+    return _read_json(day_dir(run_dir, day) / "diff.json")
+
+
+def take(
+    run_dir: Path,
+    root: Path,
+    *,
+    day: int,
+    sim_time: str,
+    character_name: str,
+    stack_running: bool,
+    checkpoint: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Snapshot the data root as the end of ``day``. Returns the snapshot's ``meta``.
+
+    The caller makes sure the stack is quiet (or stopped) first. A snapshot
+    directory left over from a run that was cut off while writing it is
+    replaced.
+    """
+    target = day_dir(run_dir, day)
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    copied = copy_tree(root, target / "root")
+    index = memory_index(target / "root" / "memory" / character_name)
+    earlier = [number for number in list_days(run_dir) if number < day]
+    previous = read_index(run_dir, earlier[-1]) if earlier else None
+    diff = diff_indexes(previous, index)
+    diff["against_day"] = earlier[-1] if earlier else None
+    atomic_write_json(target / "index.json", index)
+    atomic_write_json(target / "diff.json", diff)
+    if checkpoint is not None:
+        atomic_write_json(target / "checkpoint.json", checkpoint)
+    meta = {
+        "day": day,
+        "sim_time": sim_time,
+        "stack_running": stack_running,
+        "character_name": character_name,
+        "copied_files": copied["files"],
+        "copied_bytes": copied["bytes"],
+        "counts": collection_counts(index),
+        "changes": diff["summary"],
+        "against_day": diff["against_day"],
+        "resumable": checkpoint is not None,
+    }
+    # Written last: a snapshot counts as complete once its meta file exists.
+    atomic_write_json(target / "meta.json", meta)
+    return meta
+
+
+# ---------------------------------------------------------------------- resuming
+
+
+def stream_offsets(record_dir: Path) -> dict[str, int]:
+    """The size of every file directly in the record directory, by name."""
+    offsets: dict[str, int] = {}
+    if record_dir.is_dir():
+        for path in sorted(record_dir.iterdir()):
+            if path.is_file():
+                offsets[path.name] = path.stat().st_size
+    return offsets
+
+
+def cut_back_streams(record_dir: Path, offsets: dict[str, int], *, keep: frozenset[str] = frozenset()) -> dict[str, int]:
+    """Cut every record stream back to its checkpoint offset. Returns the bytes cut per file.
+
+    What is cut off is not deleted: it goes to ``record/discarded/<n>/`` under
+    the same file name, so the part of the run that is being run again can
+    still be looked at. Files the checkpoint does not know (written after it)
+    are moved there whole. ``keep`` names files that are left as they are.
+    """
+    discarded_base = record_dir / "discarded"
+    number = 1
+    while (discarded_base / f"{number:02d}").exists():
+        number += 1
+    discarded = discarded_base / f"{number:02d}"
+    cut: dict[str, int] = {}
+    for path in sorted(record_dir.iterdir()):
+        if not path.is_file() or path.name in keep:
+            continue
+        size = path.stat().st_size
+        offset = offsets.get(path.name)
+        if offset is None:
+            discarded.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(path), str(discarded / path.name))
+            cut[path.name] = size
+        elif size > offset:
+            discarded.mkdir(parents=True, exist_ok=True)
+            with path.open("rb") as source:
+                source.seek(offset)
+                (discarded / path.name).write_bytes(source.read())
+            with path.open("r+b") as handle:
+                handle.truncate(offset)
+            cut[path.name] = size - offset
+    return cut
+
+
+def restore_root(run_dir: Path, root: Path, day: int) -> dict[str, int]:
+    """Put the data root back to how the snapshot of ``day`` has it. The logs stay."""
+    source = day_dir(run_dir, day) / "root"
+    if not source.is_dir():
+        raise SnapshotError(f"snapshot of day {day} has no data root at {source}")
+    resolved_root, resolved_run = root.resolve(), run_dir.resolve()
+    if resolved_run not in resolved_root.parents:
+        raise SnapshotError(f"{root} is not inside the run directory {run_dir}; refusing to replace it")
+    for item in list(root.iterdir()):
+        if item.name in _SKIPPED_TOP_LEVEL:
+            continue
+        if item.is_dir():
+            shutil.rmtree(item)
+        else:
+            item.unlink()
+    return copy_tree(source, root, skip_top_level=frozenset())
+
+
+def latest_resumable(run_dir: Path) -> tuple[int, dict[str, Any]] | None:
+    """The latest snapshot a run can resume from, with its checkpoint; None when there is none."""
+    for day in reversed(list_days(run_dir)):
+        path = day_dir(run_dir, day) / "checkpoint.json"
+        if path.is_file():
+            return day, _read_json(path)
+    return None
+
+
+__all__ = [
+    "HEADLINE_COLLECTIONS",
+    "SnapshotError",
+    "collection_counts",
+    "copy_tree",
+    "cut_back_streams",
+    "day_dir",
+    "diff_indexes",
+    "latest_resumable",
+    "list_days",
+    "memory_index",
+    "read_diff",
+    "read_index",
+    "read_meta",
+    "restore_root",
+    "snapshots_dir",
+    "stream_offsets",
+    "take",
+]

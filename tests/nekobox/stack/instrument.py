@@ -5,7 +5,9 @@ Three things need this:
 - **Fast-forward** must not jump the clock while a model call is in flight, so
   it asks :meth:`CallTracker.busy_reason`.
 - **The run record** wants every outbound call on the NEKO side: where to,
-  which model, how long, what status, and the prompt when asked for.
+  which model, how long, what status, and for model calls the prompt, the
+  reply, the product's own call type and the simulated time
+  (``record/neko_llm_calls.jsonl`` with a one-line-per-call index next to it).
 - **Evidence** that nothing unexpected was contacted (no speech synthesis, no
   telemetry): every host name the process resolved and every address it
   connected to.
@@ -21,6 +23,8 @@ Standard library only at import. Library modules are imported inside
 """
 from __future__ import annotations
 
+import datetime as dt
+import hashlib
 import json
 import os
 import sys
@@ -43,11 +47,21 @@ IN_FLIGHT_STALE_AFTER = 900.0
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _CHAT_PATH_SUFFIXES = ("/chat/completions", "/responses", "/messages", "/embeddings")
 _MAX_RECORDED_TEXT = 20000
+#: Most bytes of one streamed reply that are kept for the record.
+_MAX_STREAM_CAPTURE = 2_000_000
+LLM_CALLS_FILE = "neko_llm_calls.jsonl"
+LLM_CALLS_INDEX_FILE = "neko_llm_calls.index.jsonl"
+_IMAGE_DATA_PREFIX = "data:image/"
 
 
 def _truncate(value: Any, limit: int = _MAX_RECORDED_TEXT) -> Any:
-    """Shorten long strings (base64 images) anywhere inside a JSON-like value."""
+    """Shorten long strings anywhere inside a JSON-like value; pictures become a one-line stub."""
     if isinstance(value, str):
+        if value.startswith(_IMAGE_DATA_PREFIX) and len(value) > 256:
+            # A picture is megabytes of base64 that nobody reads in a record.
+            # Its kind, size and a digest say which picture it was.
+            digest = hashlib.sha256(value.encode("ascii", errors="replace")).hexdigest()[:16]
+            return f"<{value[5:value.find(';')] if ';' in value[:40] else 'image'}, {len(value)} base64 chars, sha256 {digest}>"
         return value if len(value) <= limit else value[:limit] + f"...<{len(value) - limit} more chars>"
     if isinstance(value, list):
         return [_truncate(item, limit) for item in value]
@@ -56,27 +70,184 @@ def _truncate(value: Any, limit: int = _MAX_RECORDED_TEXT) -> Any:
     return value
 
 
+def _last_recorded_seq(index_path: str) -> int:
+    """The highest call number in an index file left by an earlier start of the stack; 0 if none."""
+    try:
+        with open(index_path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 4096))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return 0
+    for line in reversed(tail.splitlines()):
+        try:
+            return int(json.loads(line)["seq"])
+        except (ValueError, KeyError, TypeError):
+            continue
+    return 0
+
+
+def _current_call_type() -> str:
+    """The product's own label for the model call being made in this context.
+
+    The token tracker keeps it in a context variable that the calling code
+    sets (``conversation``, ``emotion``, ``memory_fact_extraction`` ...). Read,
+    never set, and only once the product has imported the module itself.
+    """
+    module = sys.modules.get("utils.token_tracker.call_context")
+    variable = getattr(module, "_current_call_type", None)
+    if variable is None:
+        return "unknown"
+    try:
+        return str(variable.get("unknown"))
+    except Exception:  # noqa: BLE001 - a label is not worth failing a request for
+        return "unknown"
+
+
+def reply_from_json(data: Any) -> dict[str, Any] | None:
+    """What a non-streamed chat completion answered, in the record's shape."""
+    if not isinstance(data, dict):
+        return None
+    reply: dict[str, Any] = {}
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        message = choices[0].get("message")
+        if isinstance(message, dict):
+            content = message.get("content")
+            reply["text"] = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False) if content else ""
+            if message.get("reasoning_content"):
+                reply["reasoning"] = message["reasoning_content"]
+            if message.get("tool_calls"):
+                reply["tool_calls"] = message["tool_calls"]
+        reply["finish_reason"] = choices[0].get("finish_reason")
+    if isinstance(data.get("usage"), dict):
+        reply["usage"] = data["usage"]
+    if isinstance(data.get("error"), (dict, str)):
+        reply["error"] = data["error"]
+    return reply or None
+
+
+def reply_from_stream(raw: bytes, *, truncated: bool = False) -> dict[str, Any] | None:
+    """What a streamed chat completion answered, put together from its server-sent events."""
+    if not raw:
+        return None
+    text_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tool_calls: dict[int, dict[str, Any]] = {}
+    reply: dict[str, Any] = {}
+    events = 0
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        events += 1
+        if isinstance(chunk.get("usage"), dict):
+            reply["usage"] = chunk["usage"]
+        if isinstance(chunk.get("error"), (dict, str)):
+            reply["error"] = chunk["error"]
+        choices = chunk.get("choices")
+        if not (isinstance(choices, list) and choices and isinstance(choices[0], dict)):
+            continue
+        choice = choices[0]
+        if choice.get("finish_reason"):
+            reply["finish_reason"] = choice["finish_reason"]
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            continue
+        if isinstance(delta.get("content"), str):
+            text_parts.append(delta["content"])
+        if isinstance(delta.get("reasoning_content"), str):
+            reasoning_parts.append(delta["reasoning_content"])
+        for call in delta.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            slot = tool_calls.setdefault(int(call.get("index") or 0), {"name": "", "arguments": ""})
+            function = call.get("function") if isinstance(call.get("function"), dict) else {}
+            slot["name"] += str(function.get("name") or "")
+            slot["arguments"] += str(function.get("arguments") or "")
+    if not events:
+        # Not server-sent events after all (an error page, a plain JSON body).
+        try:
+            return reply_from_json(json.loads(raw))
+        except ValueError:
+            return {"raw": raw[:2000].decode("utf-8", errors="replace")}
+    reply["text"] = "".join(text_parts)
+    if reasoning_parts:
+        reply["reasoning"] = "".join(reasoning_parts)
+    if tool_calls:
+        reply["tool_calls"] = [tool_calls[index] for index in sorted(tool_calls)]
+    if truncated:
+        reply["capture_truncated"] = True
+    return reply
+
+
+class _StreamCapture:
+    """Keeps a copy of the bytes a caller reads from a streamed response, up to a limit."""
+
+    __slots__ = ("chunks", "size", "truncated")
+
+    def __init__(self) -> None:
+        self.chunks: list[bytes] = []
+        self.size = 0
+        self.truncated = False
+
+    def add(self, chunk: bytes) -> None:
+        if self.size >= _MAX_STREAM_CAPTURE:
+            self.truncated = True
+            return
+        self.chunks.append(chunk)
+        self.size += len(chunk)
+
+    def reply(self) -> dict[str, Any] | None:
+        return reply_from_stream(b"".join(self.chunks), truncated=self.truncated)
+
+
 class CallTracker:
     """Counts outbound calls in flight and keeps a log of finished ones."""
 
-    def __init__(self, *, own_ports: set[int], record_dir: str | None, record_prompts: bool) -> None:
+    def __init__(
+        self,
+        *,
+        own_ports: set[int],
+        record_dir: str | None,
+        record_prompts: bool,
+        boot: int = 1,
+        seq_base: int = 0,
+    ) -> None:
         self._own_ports = set(own_ports)
         self._lock = threading.Lock()
-        self._seq = 0
+        #: Which start of the stack this is within its run; 1 for the first.
+        self.boot = boot
+        self._seq = seq_base
         self._inflight: dict[int, dict[str, Any]] = {}
         self._hold_until = 0.0
         self.calls: list[dict[str, Any]] = []
         self.totals: Counter[str] = Counter()
         self._record_prompts = record_prompts
         self._prompt_file = None
+        self._index_file = None
         #: Called (from any thread) whenever a call finishes; the child entry
         #: points it at the loop so a waiting fast-forward looks again at once.
         self.on_change = None
         if record_dir and record_prompts:
             os.makedirs(record_dir, exist_ok=True)
-            self._prompt_file = open(  # noqa: SIM115 - kept open for the life of the process
-                os.path.join(record_dir, "neko_llm_requests.jsonl"), "a", encoding="utf-8"
-            )
+            calls_path = os.path.join(record_dir, LLM_CALLS_FILE)
+            index_path = os.path.join(record_dir, LLM_CALLS_INDEX_FILE)
+            # A stack started again within the same run numbers its calls on
+            # from the last one on file, so a number names one call of the run.
+            self._seq = max(self._seq, _last_recorded_seq(index_path))
+            # Binary append: the index stores byte offsets into the calls file.
+            self._prompt_file = open(calls_path, "ab")  # noqa: SIM115 - kept open for the life of the process
+            self._index_file = open(index_path, "ab")  # noqa: SIM115 - same
 
     # ------------------------------------------------------------ classification
 
@@ -112,6 +283,7 @@ class CallTracker:
             if isinstance(payload, dict):
                 info["model"] = payload.get("model")
                 info["stream"] = bool(payload.get("stream"))
+                info["call_type"] = _current_call_type()
                 if self._prompt_file is not None:
                     info["_payload"] = payload
         with self._lock:
@@ -120,7 +292,15 @@ class CallTracker:
             self._inflight[token] = info
         return token
 
-    def end(self, token: int, *, status: int | None = None, error: str | None = None, usage: Any = None) -> None:
+    def end(
+        self,
+        token: int,
+        *,
+        status: int | None = None,
+        error: str | None = None,
+        usage: Any = None,
+        reply: dict[str, Any] | None = None,
+    ) -> None:
         now_real = _real_monotonic()
         with self._lock:
             info = self._inflight.pop(token, None)
@@ -134,8 +314,12 @@ class CallTracker:
                 elif failed:
                     self._hold_until = max(self._hold_until, now_real + HOLD_AFTER_ERROR)
             payload = info.pop("_payload", None)
+            if usage is None and isinstance(reply, dict) and isinstance(reply.get("usage"), dict):
+                usage = reply["usage"]
             record = {
                 "seq": token,
+                "boot": self.boot,
+                "call_type": info.get("call_type"),
                 "sim_time": info["started_sim"],
                 "method": info["method"],
                 "host": info["host"],
@@ -160,22 +344,65 @@ class CallTracker:
                 self.calls.append(record)
             prompt_file = self._prompt_file if payload is not None else None
             if prompt_file is not None:
-                line = json.dumps(
-                    {
-                        "seq": token,
-                        "sim_time": info["started_sim"],
-                        "host": info["host"],
-                        "path": info["path"],
-                        "status": status,
-                        "request": _truncate(payload),
-                    },
-                    ensure_ascii=False,
-                )
-                prompt_file.write(line + "\n")
-                prompt_file.flush()
+                self._write_llm_call(prompt_file, token, info, payload, record, reply)
         notify = self.on_change
         if notify is not None:
             notify()
+
+    def _write_llm_call(
+        self, prompt_file: Any, token: int, info: dict[str, Any], payload: dict[str, Any],
+        record: dict[str, Any], reply: dict[str, Any] | None,
+    ) -> None:
+        """One model call: the whole of it to the calls file, one short line to the index. Lock held."""
+        sim_iso = dt.datetime.fromtimestamp(info["started_sim"]).isoformat(timespec="seconds")
+        request = _truncate(payload)
+        response = _truncate(reply) if reply is not None else None
+        body = json.dumps(
+            {
+                "seq": token,
+                "boot": self.boot,
+                "sim_time": sim_iso,
+                "sim_epoch": round(info["started_sim"], 3),
+                "call_type": info.get("call_type") or "unknown",
+                "host": info["host"],
+                "path": info["path"],
+                "model": info.get("model"),
+                "stream": info.get("stream"),
+                "status": record["status"],
+                "error": record["error"],
+                "duration_ms": record["duration_ms"],
+                "request": request,
+                "response": response,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8") + b"\n"
+        offset = prompt_file.tell()
+        prompt_file.write(body)
+        prompt_file.flush()
+        index_file = self._index_file
+        if index_file is None:
+            return
+        reply_text = response.get("text") if isinstance(response, dict) else None
+        index_file.write(
+            json.dumps(
+                {
+                    "seq": token,
+                    "boot": self.boot,
+                    "sim_time": sim_iso,
+                    "call_type": info.get("call_type") or "unknown",
+                    "model": info.get("model"),
+                    "status": record["status"],
+                    "error": bool(record["error"]),
+                    "duration_ms": record["duration_ms"],
+                    "request_chars": len(json.dumps(request, ensure_ascii=False)),
+                    "reply_chars": len(reply_text) if isinstance(reply_text, str) else 0,
+                    "offset": offset,
+                    "length": len(body),
+                },
+                ensure_ascii=False,
+            ).encode("utf-8") + b"\n"
+        )
+        index_file.flush()
 
     # -------------------------------------------------------------------- busy
 
@@ -252,15 +479,16 @@ def _patch_httpx(tracker: CallTracker) -> None:
         except Exception:  # noqa: BLE001 - a streaming request body has no content yet
             return None
 
-    def _usage_of(response) -> Any:
+    def _reply_of(response) -> dict[str, Any] | None:
         try:
             if "json" in response.headers.get("content-type", ""):
-                data = response.json()
-                if isinstance(data, dict):
-                    return data.get("usage")
+                return reply_from_json(response.json())
         except Exception:  # noqa: BLE001 - the body is the caller's to read; never fail on it here
             return None
         return None
+
+    def _is_model_call(request) -> bool:
+        return str(request.url.path).endswith(_CHAT_PATH_SUFFIXES)
 
     async def async_send(self, request, *args, stream=False, **kwargs):
         token = tracker.begin(request.method, str(request.url), _body_of(request))
@@ -270,11 +498,23 @@ def _patch_httpx(tracker: CallTracker) -> None:
             tracker.end(token, error=f"{type(exc).__name__}: {exc}"[:300])
             raise
         if not stream or response.is_closed:
-            tracker.end(token, status=response.status_code, usage=_usage_of(response))
+            tracker.end(token, status=response.status_code, reply=_reply_of(response))
             return response
         # A streamed response is in flight until its body is closed.
         original_aclose = response.aclose
         closed = False
+        capture = _StreamCapture() if _is_model_call(request) else None
+        if capture is not None:
+            # Every way of reading the body goes through aiter_bytes(); the
+            # caller gets the same chunks, the record gets a copy.
+            original_aiter_bytes = response.aiter_bytes
+
+            async def aiter_bytes(chunk_size=None):
+                async for chunk in original_aiter_bytes(chunk_size):
+                    capture.add(chunk)
+                    yield chunk
+
+            response.aiter_bytes = aiter_bytes
 
         async def aclose():
             nonlocal closed
@@ -283,7 +523,9 @@ def _patch_httpx(tracker: CallTracker) -> None:
             finally:
                 if not closed:
                     closed = True
-                    tracker.end(token, status=response.status_code)
+                    tracker.end(
+                        token, status=response.status_code, reply=capture.reply() if capture is not None else None
+                    )
 
         response.aclose = aclose
         return response
@@ -296,10 +538,20 @@ def _patch_httpx(tracker: CallTracker) -> None:
             tracker.end(token, error=f"{type(exc).__name__}: {exc}"[:300])
             raise
         if not stream or response.is_closed:
-            tracker.end(token, status=response.status_code, usage=_usage_of(response))
+            tracker.end(token, status=response.status_code, reply=_reply_of(response))
             return response
         original_close = response.close
         closed = False
+        capture = _StreamCapture() if _is_model_call(request) else None
+        if capture is not None:
+            original_iter_bytes = response.iter_bytes
+
+            def iter_bytes(chunk_size=None):
+                for chunk in original_iter_bytes(chunk_size):
+                    capture.add(chunk)
+                    yield chunk
+
+            response.iter_bytes = iter_bytes
 
         def close():
             nonlocal closed
@@ -308,7 +560,9 @@ def _patch_httpx(tracker: CallTracker) -> None:
             finally:
                 if not closed:
                     closed = True
-                    tracker.end(token, status=response.status_code)
+                    tracker.end(
+                        token, status=response.status_code, reply=capture.reply() if capture is not None else None
+                    )
 
         response.close = close
         return response
@@ -359,9 +613,13 @@ def _patch_requests(tracker: CallTracker) -> None:
     requests.Session.send = send
 
 
-def install(*, own_ports: set[int], record_dir: str | None, record_prompts: bool) -> tuple[CallTracker, NetAudit]:
+def install(
+    *, own_ports: set[int], record_dir: str | None, record_prompts: bool, boot: int = 1, seq_base: int = 0
+) -> tuple[CallTracker, NetAudit]:
     """Wrap the HTTP libraries and arm the network audit hook. Call once."""
-    tracker = CallTracker(own_ports=own_ports, record_dir=record_dir, record_prompts=record_prompts)
+    tracker = CallTracker(
+        own_ports=own_ports, record_dir=record_dir, record_prompts=record_prompts, boot=boot, seq_base=seq_base
+    )
     audit = NetAudit()
     sys.addaudithook(audit.hook)
     _patch_httpx(tracker)
@@ -370,4 +628,12 @@ def install(*, own_ports: set[int], record_dir: str | None, record_prompts: bool
     return tracker, audit
 
 
-__all__ = ["CallTracker", "NetAudit", "install"]
+__all__ = [
+    "CallTracker",
+    "LLM_CALLS_FILE",
+    "LLM_CALLS_INDEX_FILE",
+    "NetAudit",
+    "install",
+    "reply_from_json",
+    "reply_from_stream",
+]

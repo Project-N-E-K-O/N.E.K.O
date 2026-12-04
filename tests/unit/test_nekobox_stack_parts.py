@@ -1,0 +1,508 @@
+"""Phase-2 pieces around the stack under test: recorded replies, the simulated desktop, the free route, ports, the clock journal.
+
+No stack is started and no product module is imported: where a piece reaches
+into the product at run time, it is given stand-in modules here, and a
+separate test reads the product's source to see that the names it reaches
+for are still there.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+import types
+
+import httpx
+import pytest
+
+from tests.nekobox import paths, records, runctl
+from tests.nekobox.clock.sim_clock import SimClock
+from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfigError, load_run_config, parse_run_config
+from tests.nekobox.frontend.proactive import ProactiveTimer
+from tests.nekobox.stack import desktop, instrument, isolation, process, provision
+
+CHAT_URL = "https://www.example.invalid/text/v1/chat/completions"
+
+
+# ----------------------------------------------------------- recorded model calls
+
+
+def _recorded(directory):
+    bodies = [json.loads(line) for line in (directory / instrument.LLM_CALLS_FILE).read_bytes().decode("utf-8").splitlines()]
+    index = [json.loads(line) for line in (directory / instrument.LLM_CALLS_INDEX_FILE).read_bytes().decode("utf-8").splitlines()]
+    return bodies, index
+
+
+def test_a_model_call_is_recorded_with_its_reply_its_call_type_and_its_simulated_time(tmp_path, monkeypatch):
+    # The product's own label for a call, as its token tracker keeps it.
+    import contextvars
+
+    label = contextvars.ContextVar("label", default="unknown")
+    module = types.ModuleType("utils.token_tracker.call_context")
+    module._current_call_type = label
+    monkeypatch.setitem(sys.modules, "utils.token_tracker.call_context", module)
+    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True, boot=3)
+    body = json.dumps({"model": "free-model", "messages": [{"role": "user", "content": "早"}]}).encode()
+    label.set("conversation")
+    token = tracker.begin("POST", CHAT_URL, body)
+    label.set("something later")  # the label is read when the call starts
+    tracker.end(token, status=200, reply={"text": "早。", "finish_reason": "stop", "usage": {"prompt_tokens": 7}})
+    bodies, index = _recorded(tmp_path)
+    call = bodies[0]
+    assert call["call_type"] == "conversation" and call["boot"] == 3 and call["status"] == 200
+    assert call["request"]["messages"][0]["content"] == "早" and call["response"]["text"] == "早。"
+    assert call["sim_time"] == index[0]["sim_time"] and "T" in call["sim_time"]
+    assert index[0]["call_type"] == "conversation" and index[0]["reply_chars"] == 2 and index[0]["seq"] == call["seq"]
+    # The index says where the body is; reading by number goes straight there.
+    raw = (tmp_path / instrument.LLM_CALLS_FILE).read_bytes()
+    assert json.loads(raw[index[0]["offset"]: index[0]["offset"] + index[0]["length"]]) == call
+    # Usage found in the reply goes to the outbound-call log as before.
+    assert tracker.calls_since(0)["calls"][0]["usage"] == {"prompt_tokens": 7}
+    assert tracker.calls_since(0)["calls"][0]["call_type"] == "conversation"
+
+    # Without the product's module the label is simply unknown.
+    monkeypatch.delitem(sys.modules, "utils.token_tracker.call_context")
+    token = tracker.begin("POST", CHAT_URL, body)
+    tracker.end(token, error="ConnectError: refused")
+    bodies, index = _recorded(tmp_path)
+    assert bodies[1]["call_type"] == "unknown" and bodies[1]["response"] is None and bodies[1]["error"].startswith("ConnectError")
+    assert index[1]["error"] is True and index[1]["reply_chars"] == 0
+
+
+def test_call_numbers_go_on_from_one_start_of_the_stack_to_the_next(tmp_path):
+    body = json.dumps({"model": "m", "messages": []}).encode()
+    first = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True, boot=1)
+    for _ in range(3):
+        first.end(first.begin("POST", CHAT_URL, body), status=200)
+    first._prompt_file.close()
+    first._index_file.close()
+    # The next boot reads the last number on file, whatever base it was handed.
+    second = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True, boot=2, seq_base=1)
+    second.end(second.begin("POST", CHAT_URL, body), status=200)
+    _bodies, index = _recorded(tmp_path)
+    assert [(row["boot"], row["seq"]) for row in index] == [(1, 1), (1, 2), (1, 3), (2, 4)]
+    # A base ahead of the file (calls that were not model calls) is kept.
+    third = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True, boot=3, seq_base=40)
+    assert third.begin("GET", "https://www.example.invalid/x") == 41
+    assert instrument._last_recorded_seq(str(tmp_path / "absent.jsonl")) == 0
+
+
+def test_a_streamed_reply_is_put_together_from_its_events():
+    events = [
+        {"choices": [{"delta": {"role": "assistant", "content": ""}}]},
+        {"choices": [{"delta": {"content": "哼，"}}]},
+        {"choices": [{"delta": {"reasoning_content": "想一下"}}]},
+        {"choices": [{"delta": {"content": "又跑了。"}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "look", "arguments": "{\"a\""}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": ": 1}"}}]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 5}},
+    ]
+    raw = "".join(f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events) + "data: [DONE]\n\n"
+    reply = instrument.reply_from_stream(raw.encode("utf-8"))
+    assert reply == {
+        "text": "哼，又跑了。", "reasoning": "想一下", "finish_reason": "stop",
+        "usage": {"prompt_tokens": 12, "completion_tokens": 5},
+        "tool_calls": [{"name": "look", "arguments": "{\"a\": 1}"}],
+    }
+    assert instrument.reply_from_stream(b"") is None
+    assert instrument.reply_from_stream(raw.encode("utf-8"), truncated=True)["capture_truncated"] is True
+    # A body that is not an event stream after all: an error object, or plain text.
+    assert instrument.reply_from_stream(b'{"error": {"message": "quota"}}') == {"error": {"message": "quota"}}
+    assert instrument.reply_from_stream(b"<html>bad gateway</html>") == {"raw": "<html>bad gateway</html>"}
+
+
+def test_a_plain_reply_is_read_from_its_json():
+    data = {"choices": [{"message": {"content": "好的", "tool_calls": [{"id": "c1"}]}, "finish_reason": "tool_calls"}], "usage": {"total_tokens": 9}}
+    assert instrument.reply_from_json(data) == {
+        "text": "好的", "tool_calls": [{"id": "c1"}], "finish_reason": "tool_calls", "usage": {"total_tokens": 9},
+    }
+    assert instrument.reply_from_json({"error": "nope"}) == {"error": "nope"}
+    assert instrument.reply_from_json([1, 2]) is None and instrument.reply_from_json({}) is None
+
+
+def test_a_picture_in_a_recorded_request_becomes_a_one_line_stub():
+    picture = "data:image/jpeg;base64," + "A" * 60000
+    shortened = instrument._truncate({"messages": [{"content": [{"image_url": {"url": picture}}, {"text": "看这张图"}]}]})
+    stub = shortened["messages"][0]["content"][0]["image_url"]["url"]
+    assert stub.startswith("<image/jpeg, 60023 base64 chars, sha256 ") and len(stub) < 80
+    assert shortened["messages"][0]["content"][1] == {"text": "看这张图"}
+    assert instrument._truncate("data:image/png;base64,AAAA") == "data:image/png;base64,AAAA"  # too short to be worth a stub
+
+
+async def test_the_caller_reads_a_streamed_body_unchanged_while_a_copy_is_recorded(tmp_path, monkeypatch):
+    real_async_send, real_sync_send = httpx.AsyncClient.send, httpx.Client.send
+    monkeypatch.setattr(httpx.AsyncClient, "send", real_async_send)
+    monkeypatch.setattr(httpx.Client, "send", real_sync_send)
+    tracker = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True)
+    instrument._patch_httpx(tracker)
+    chunks = [b'data: {"choices": [{"delta": {"content": "A"}}]}\n\n', b'data: {"choices": [{"delta": {"content": "B"}}]}\n\n', b"data: [DONE]\n\n"]
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in chunks:
+                yield chunk
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Body())
+
+    payload = {"model": "free-model", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        request = client.build_request("POST", CHAT_URL, json=payload)
+        response = await client.send(request, stream=True)
+        assert tracker.busy_reason() == "http"  # in flight until the body is closed
+        read = b"".join([chunk async for chunk in response.aiter_bytes()])
+        await response.aclose()
+    assert read == b"".join(chunks) and tracker.busy_reason() == ""
+    bodies, index = _recorded(tmp_path)
+    assert bodies[0]["response"] == {"text": "AB"} and bodies[0]["stream"] is True and index[0]["reply_chars"] == 2
+
+    # A plain JSON reply is recorded as well, and a call that is not a model call is not.
+    def plain(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(plain)) as client:
+        await client.post(CHAT_URL, json={"model": "free-mini-model", "messages": []})
+        await client.get("https://www.example.invalid/search?q=x")
+    bodies, _index = _recorded(tmp_path)
+    assert len(bodies) == 2 and bodies[1]["response"] == {"text": "ok", "finish_reason": "stop"}
+    assert len(tracker.calls_since(0)["calls"]) == 3
+
+
+# ------------------------------------------------------------- simulated desktop
+
+
+def test_the_simulated_desktop_answers_like_the_probes_it_replaces(tmp_path):
+    sim = desktop.SimDesktop()
+    assert sim.active_window_title() is None and sim.read_signals()[2:] == (None, None)
+    with pytest.raises(RuntimeError, match="shows no picture"):
+        sim.capture_screenshot()
+    from PIL import Image
+
+    picture = tmp_path / "screen.jpg"
+    Image.new("RGB", (64, 36), (10, 120, 60)).save(picture, format="JPEG")
+    sim.update({
+        "window_title": "一个很长很长很长很长很长很长很长很长很长很长很长的窗口标题 - 浏览器", "process_name": "chrome.exe",
+        "screenshot_path": str(picture), "gpu_utilization": 72.0, "attended": True, "touch": True,
+    })
+    idle, cpu, title, name = sim.read_signals()
+    assert idle <= desktop.ATTENDED_IDLE_SECONDS and cpu == desktop.DEFAULT_CPU_PERCENT and name == "chrome.exe"
+    # The product's own shapes: thirty characters and an ellipsis, or both forms on request.
+    short = sim.active_window_title()
+    assert short == title[:30] + "..." and sim.active_window_title(include_raw=True) == {"sanitized": short, "raw": title}
+    assert sim.capture_screenshot().size == (64, 36)
+    # Once she is away the idle time is the time since her last input.
+    sim.last_input_epoch -= 900.0
+    assert sim.idle_seconds() <= desktop.ATTENDED_IDLE_SECONDS
+    sim.update({"attended": False})
+    assert 899.0 <= sim.idle_seconds() <= 905.0
+    sim.update({"window_title": None, "process_name": None, "screenshot_path": None, "gpu_utilization": None})
+    assert sim.active_window_title() is None and sim.snapshot()["reads"] == 2
+    with pytest.raises(ValueError, match="unknown desktop fields"):
+        sim.update({"wallpaper": "x"})
+
+
+def _fake_product(monkeypatch):
+    """Stand-in modules where :func:`desktop.install` reaches into the product."""
+
+    def module(name, **attributes):
+        made = types.ModuleType(name)
+        for key, value in attributes.items():
+            setattr(made, key, value)
+        monkeypatch.setitem(sys.modules, name, made)
+        return made
+
+    class Collector:
+        def __init__(self):
+            self._os_signals_available = False
+            self.read = "the real machine"
+
+        def _sync_read_all(self):
+            return (1.0, 99.0, "REAL WINDOW", "real.exe")
+
+        def _read_gpu_utilization(self):
+            return 5.0
+
+    def get_system_inactive_reason(*, voice_session_active=False):
+        return "display_off"
+
+    def get_active_window_title(include_raw=False):
+        return "REAL WINDOW"
+
+    def capture_desktop_screenshot(**_kwargs):
+        return "REAL SCREEN"
+
+    signals = module("main_logic.activity.system_signals", SystemSignalCollector=Collector, _singleton=None)
+    presence = module("main_logic.activity.system_presence", get_system_inactive_reason=get_system_inactive_reason)
+    module("main_logic.activity", system_signals=signals, system_presence=presence)
+    module("main_logic", activity=sys.modules["main_logic.activity"])
+    capture = module("utils.desktop_capture", capture_desktop_screenshot=capture_desktop_screenshot)
+    context = module("utils.web_scraper.window_context", get_active_window_title=get_active_window_title)
+    module("utils.web_scraper", window_context=context, get_active_window_title=get_active_window_title)
+    module("utils", desktop_capture=capture, web_scraper=sys.modules["utils.web_scraper"])
+    # Modules that took a copy of the function with ``from ... import``.
+    router = module("main_routers.system_router.proactive_chat_flow", get_system_inactive_reason=get_system_inactive_reason)
+    proactive = module("main_logic.core.proactive", capture_desktop_screenshot=capture_desktop_screenshot)
+    return Collector, router, proactive, context
+
+
+def test_installing_the_desktop_replaces_every_copy_of_every_probe(monkeypatch):
+    collector_class, router, proactive, context = _fake_product(monkeypatch)
+    sim = desktop.SimDesktop()
+    sim.update({"window_title": "Stardew Valley", "process_name": "Stardew Valley.exe", "attended": True, "touch": True})
+    replaced = desktop.install(sim)
+    collector = collector_class()
+    assert collector._os_signals_available is True
+    assert collector._sync_read_all()[2:] == ("Stardew Valley", "Stardew Valley.exe") and collector._read_gpu_utilization() is None
+    # The copies other modules hold are replaced too, not only the definitions.
+    assert router.get_system_inactive_reason(voice_session_active=True) is None
+    assert sys.modules["utils.web_scraper"].get_active_window_title() == "Stardew Valley"
+    assert context.get_active_window_title(include_raw=True)["raw"] == "Stardew Valley"
+    with pytest.raises(RuntimeError, match="shows no picture"):
+        proactive.capture_desktop_screenshot()
+    assert "main_routers.system_router.proactive_chat_flow.get_system_inactive_reason" in replaced
+    assert "main_logic.core.proactive.capture_desktop_screenshot" in replaced
+
+
+def test_a_probe_that_is_no_longer_there_stops_the_stack_instead_of_reading_the_real_machine(monkeypatch):
+    _fake_product(monkeypatch)
+    # The product renamed one of them: nothing in the process is that function any more.
+    original = sys.modules["utils.web_scraper.window_context"].get_active_window_title
+
+    def get_foreground_title(include_raw=False):
+        return "REAL WINDOW"
+
+    sys.modules["utils.web_scraper.window_context"].get_active_window_title = get_foreground_title
+    for name in ("utils.web_scraper",):
+        sys.modules[name].get_active_window_title = get_foreground_title
+    assert desktop.replace_everywhere(original, lambda: None) == []
+    monkeypatch.setattr(desktop, "replace_everywhere", lambda original, replacement: [])
+    with pytest.raises(RuntimeError, match="not in place"):
+        desktop.install(desktop.SimDesktop())
+
+
+def _defines(relative: str, *names: str) -> set[str]:
+    """Which of ``names`` the product file at ``relative`` defines at module level or in a class."""
+    tree = ast.parse((paths.PROJECT_ROOT / relative).read_bytes().decode("utf-8"))
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in names:
+            found.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            found.update(alias.asname or alias.name for alias in node.names if (alias.asname or alias.name) in names)
+        elif isinstance(node, ast.Assign):
+            found.update(target.id for target in node.targets if isinstance(target, ast.Name) and target.id in names)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in names:
+            found.add(node.target.id)
+    return found
+
+
+def test_the_product_still_has_what_the_sandbox_replaces_at_run_time():
+    """Fails when the product renames a hook; then ``stack/desktop.py`` or ``stack/isolation.py`` has to follow."""
+    expected = {
+        "main_logic/activity/system_signals.py": ("SystemSignalCollector", "_sync_read_all", "_read_gpu_utilization"),
+        "main_logic/activity/system_presence.py": ("get_system_inactive_reason",),
+        "utils/web_scraper/window_context.py": ("get_active_window_title",),
+        "utils/desktop_capture.py": ("capture_desktop_screenshot",),
+        "config/application.py": (isolation.FREE_ROUTE_OVERRIDE,),
+        "utils/config_manager/core_config.py": (isolation.FREE_ROUTE_OVERRIDE, "_check_non_mainland"),
+        "utils/token_tracker/call_context.py": ("_current_call_type",),
+    }
+    for relative, names in expected.items():
+        assert _defines(relative, *names) == set(names), relative
+    # The content-region switch is an environment variable the product reads itself.
+    assert process.CONTENT_REGION_ENV in (paths.PROJECT_ROOT / "utils" / "language_utils.py").read_bytes().decode("utf-8")
+
+
+# ------------------------------------------------------------------ free route
+
+
+def test_the_free_route_is_forced_in_every_module_that_holds_a_copy(monkeypatch):
+    def module(name, **attributes):
+        made = types.ModuleType(name)
+        for key, value in attributes.items():
+            setattr(made, key, value)
+        monkeypatch.setitem(sys.modules, name, made)
+        return made
+
+    application = module("config.application", GEOIP_FORCE_NON_MAINLAND=None)
+    config = module("config", application=application, GEOIP_FORCE_NON_MAINLAND=None)
+    core = module("utils.config_manager.core_config", GEOIP_FORCE_NON_MAINLAND=None)
+    manager = module("utils.config_manager", core_config=core, GEOIP_FORCE_NON_MAINLAND=None)
+    module("utils", config_manager=manager)
+    assert isolation.force_free_route(None) == []
+    assert core.GEOIP_FORCE_NON_MAINLAND is None  # "auto" leaves the product to decide
+    changed = isolation.force_free_route(False)
+    assert len(changed) == 4 and "utils.config_manager.core_config.GEOIP_FORCE_NON_MAINLAND" in changed
+    assert (application.GEOIP_FORCE_NON_MAINLAND, config.GEOIP_FORCE_NON_MAINLAND, core.GEOIP_FORCE_NON_MAINLAND) == (False, False, False)
+    isolation.force_free_route(True)
+    assert core.GEOIP_FORCE_NON_MAINLAND is True and manager.GEOIP_FORCE_NON_MAINLAND is True
+    # The module that decides lost the name: refuse, rather than quietly detect.
+    del core.GEOIP_FORCE_NON_MAINLAND
+    with pytest.raises(RuntimeError, match="cannot be forced"):
+        isolation.force_free_route(False)
+
+
+def test_the_route_and_the_content_region_are_run_configuration():
+    assert FREE_ROUTES == {"auto": None, "mainland": False, "overseas": True}
+    assert CONTENT_REGIONS == {"auto": None, "china": True, "other": False}
+    for name in ("one_day", "eighteen_days"):
+        config = load_run_config(name)
+        assert (config.neko.free_route, config.neko.content_region) == ("mainland", "china"), name
+    raw = {"name": "x", "start": "2027-03-01T07:30:00"}
+    assert parse_run_config(raw).neko.free_route == "auto" and parse_run_config(raw).neko.content_region == "auto"
+    with pytest.raises(RunConfigError, match="free_route"):
+        parse_run_config({**raw, "neko": {"free_route": "domestic"}})
+    with pytest.raises(RunConfigError, match="content_region"):
+        parse_run_config({**raw, "neko": {"content_region": "cn"}})
+    with pytest.raises(RunConfigError, match="away_days"):
+        parse_run_config({**raw, "days": 3, "app_closed": {"away_days": [1]}})
+    with pytest.raises(RunConfigError, match="max_requests_per_linger"):
+        parse_run_config({**raw, "proactive": {"max_requests_per_linger": -1}})
+    with pytest.raises(RunConfigError, match="wait lists"):
+        parse_run_config({**raw, "resilience": {"no_reply_waits": []}})
+    # What a run writes down of its configuration reads back as the same configuration.
+    shipped = load_run_config("eighteen_days")
+    record = json.loads(json.dumps(shipped.to_record()))
+    record.pop("source_path")
+    again = parse_run_config(record)
+    assert again.app_closed == shipped.app_closed and again.routine == shipped.routine and again.resilience == shipped.resilience
+
+
+def test_the_childs_environment_carries_the_content_region_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEKO_TEST_REAL_DATA_ROOTS", os.pathsep.join([str(tmp_path / "real")]))
+    monkeypatch.setenv(process.CONTENT_REGION_ENV, "0")  # whatever the caller's shell says
+    layout = provision.run_paths(tmp_path / "run")
+    ports = load_run_config("one_day").ports.plan()
+    from tests import real_data_write_guard
+
+    monkeypatch.setattr(real_data_write_guard.core, "carry_into", lambda env: env)
+    china = process.build_child_env(layout, ports, language="zh-CN", instance_id="i", china_region=True)
+    other = process.build_child_env(layout, ports, language="zh-CN", instance_id="i", china_region=False)
+    auto = process.build_child_env(layout, ports, language="zh-CN", instance_id="i", china_region=None)
+    assert (china[process.CONTENT_REGION_ENV], other[process.CONTENT_REGION_ENV]) == ("1", "0")
+    assert process.CONTENT_REGION_ENV not in auto  # left to the product, not to the caller's shell
+
+
+# ----------------------------------------------------------------------- ports
+
+
+def test_two_runs_started_together_do_not_get_the_same_ports(tmp_path):
+    plan_for = load_run_config("one_day").ports.plan
+    first_plan, first = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    second_plan, second = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    assert first_plan["main"] == 39011 and second_plan["main"] == 39111
+    first.release()
+    third_plan, third = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    assert third_plan["main"] == 39011
+    for reservation in (second, third):
+        reservation.release()
+    assert list(tmp_path.iterdir()) == []
+    # A reservation left by a process that is gone is taken over; one whose holder cannot be read as well.
+    (tmp_path / "39000.json").write_bytes(json.dumps({"pid": 2 ** 22 + 4321}).encode())
+    plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    assert plan["main"] == 39011 and json.loads((tmp_path / "39000.json").read_bytes())["pid"] == os.getpid()
+    reservation.release()
+    reservation.release()  # releasing twice is harmless
+    with pytest.raises(process.StackError, match="no free port block"):
+        process.reserve_ports(plan_for, 70000, attempts=1, lock_dir=tmp_path)
+
+
+# --------------------------------------------------------------- clock journal
+
+
+def test_shifts_of_an_earlier_start_of_the_stack_are_read_from_the_journal(tmp_path):
+    journal = tmp_path / "record" / "clock_journal.txt"
+    journal.parent.mkdir()
+    # Boot 1: a shift of 1000 s from real time 100, 5000 s from 200. Then a line that cannot be read.
+    journal.write_bytes(b"100.000 1000.000\n200.000 5000.000\ngarbage\n150.000 7.000\n")
+    clock = SimClock()
+    assert clock.attach_journal(journal) == 2  # the unreadable and the out-of-order line are left out
+    clock._install_real = 10_000.0  # this boot began at real time 10000 ...
+    clock._base_shift = 90_000.0    # ... with a shift of 90000 s
+    clock._journal_pending.clear()
+    # A file stamped while boot 1 ran is dated with boot 1's shift of that moment.
+    assert clock.sim_time_of_real(150.0) == 1150.0 and clock.sim_time_of_real(250.0) == 5250.0
+    assert clock.sim_time_of_real(50.0) == 1050.0      # before the first entry: the first shift
+    assert clock.sim_time_of_real(10_500.0) == 100_500.0  # stamped by this boot
+    # This boot's own shifts go to the same file, for the boot after it.
+    clock._note_shift(10_000.0, 90_000.0)
+    clock._note_shift(10_600.0, 93_600.0)
+    clock.flush_journal()
+    clock.flush_journal()  # nothing pending: nothing written
+    lines = journal.read_bytes().decode("ascii").splitlines()
+    assert lines[-2:] == ["10000.000 90000.000", "10600.000 93600.000"] and len(lines) == 6
+    later = SimClock()
+    assert later.attach_journal(journal) == 4
+    with pytest.raises(RuntimeError, match="before installing"):
+        clock.installed = True
+        clock.attach_journal(journal)
+
+
+# --------------------------------------------------------------- proactive timer
+
+
+def test_the_proactive_timer_goes_to_a_fixed_interval_when_the_backend_says_so():
+    import random
+
+    timer = ProactiveTimer(15.0, random.Random(3))
+    timer.next_delay()
+    for _ in range(5):
+        timer.request_sent(status=200, reason_code="CHAT_DELIVERED")
+    assert timer.level == 5 and timer.fixed_mode is False
+    # Only a real boolean changes the mode; a missing field leaves it as it was.
+    timer.request_sent(status=200, reason_code="CHAT_DELIVERED", next_schedule_fixed_mode="true")
+    assert timer.fixed_mode is False and timer.level == 6
+    assert timer.request_sent(status=200, reason_code="CHAT_DELIVERED", next_schedule_fixed_mode=True) is False
+    assert timer.fixed_mode is True
+    assert timer.next_delay() == 15.0 and timer.next_delay() == 15.0 and timer.level == 0  # no jitter, no back-off
+    timer.request_sent(status=200, reason_code="PASS_RESTRICTED_SCREEN_ONLY")
+    assert timer.fixed_mode is True and timer.level == 0
+    timer.request_sent(status=200, reason_code="CHAT_DELIVERED", next_schedule_fixed_mode=False)
+    assert timer.fixed_mode is False and timer.level == 1
+    assert timer.next_delay() != 15.0
+
+
+# ------------------------------------------------------------ run control files
+
+
+def test_progress_and_flags_are_plain_files_in_the_run_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(tmp_path))
+    run = tmp_path / "runs" / "night-20261204-010101"
+    (run / "record").mkdir(parents=True)
+    assert runctl.read_progress(run)["state"] == "unknown"
+    runctl.write_progress(run, {"state": "running", "pid": os.getpid(), "sim_day": 3})
+    assert runctl.read_progress(run)["state"] == "running" and runctl.read_progress(run)["flags"] == []
+    runctl.set_flag(run, "pause", note="lunch")
+    assert runctl.flag_is_set(run, "pause") and runctl.read_progress(run)["flags"] == ["pause"]
+    assert runctl.clear_flag(run, "pause") is True and runctl.clear_flag(run, "pause") is False
+    with pytest.raises(runctl.RunControlError, match="unknown control flag"):
+        runctl.set_flag(run, "explode")
+    assert runctl.resolve_run_dir("night") == run and runctl.resolve_run_dir(run.name) == run
+    (tmp_path / "runs" / "night-20261205-020202" / "record").mkdir(parents=True)
+    with pytest.raises(runctl.RunControlError, match="matches 2 runs"):
+        runctl.resolve_run_dir("night")
+    with pytest.raises(runctl.RunControlError, match="no run named"):
+        runctl.resolve_run_dir("day")
+    for bad in ("", "../x", "a/b", "a\\b"):
+        with pytest.raises(runctl.RunControlError, match="not a run name"):
+            runctl.resolve_run_dir(bad)
+    assert [item.name for item in runctl.list_run_dirs()] == ["night-20261204-010101", "night-20261205-020202"]
+    # A summary without a progress file is a run from before progress files: finished.
+    (run / "record" / "progress.json").unlink()
+    (run / "record" / "summary.json").write_bytes(b"{}")
+    assert runctl.read_progress(run)["state"] == "finished"
+
+
+def test_days_roll_over_at_four_in_the_morning(tmp_path):
+    import datetime as dt
+
+    start = dt.datetime(2027, 3, 1, 7, 30)
+    assert records.day_of("2027-03-01T07:30:00", start) == 1 and records.day_of("2027-03-02T03:59:59", start) == 1
+    assert records.day_of("2027-03-02T04:00:00", start) == 2 and records.day_of("2027-03-18 23:00:00", start) == 18
+    # A line a run was cut off in is skipped, not fatal.
+    path = tmp_path / "events.jsonl"
+    path.write_bytes(b'{"event": "a"}\n{"event": "b"\n\n[1, 2]\n{"event": "c"}\n')
+    assert [row["event"] for row in records.iter_jsonl(path)] == ["a", "c"]
+    assert list(records.iter_jsonl(tmp_path / "absent.jsonl")) == []

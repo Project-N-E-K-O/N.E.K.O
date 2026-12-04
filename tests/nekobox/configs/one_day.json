@@ -15,7 +15,9 @@
     "core_api": "free",
     "assist_api": "free",
     "character_name": "奈奈",
-    "language": "zh-CN"
+    "language": "zh-CN",
+    "free_route": "mainland",
+    "content_region": "china"
   },
   "routine": {
     "noon_probability": 1.0,

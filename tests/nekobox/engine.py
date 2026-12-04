@@ -7,39 +7,55 @@ surface of the real main server and through the control channel of the child.
 The life of a run:
 
 1. Arm the real-data write guard and list the real data directories.
-2. Load the persona, resolve the simulated user's model, build the session
-   plan, lay out the run directory.
+2. Load the persona and its picture library, resolve the simulated user's
+   model, build the plan (sessions, and when the application is closed), lay
+   out the run directory. A resumed run restores the latest end-of-day
+   snapshot instead and picks the plan up after it.
 3. Start the stack; simulated time begins at the configured start.
-4. For each planned session: fast-forward to its start, open the page,
-   exchange turns (the simulated user writes each message with one model
-   call; reading and typing time are spent by moving the simulated clock),
-   linger with the proactive timer running, close the page.
-5. Fast-forward to the end of the last simulated day, collect what the child
-   observed, stop the stack, check the real data directories again, and write
-   ``record/summary.json``.
+4. Walk the plan in time order:
+
+   - a **session**: fast-forward to its start, open the page, exchange turns
+     (the simulated user writes each message with one model call and may
+     attach a picture; reading and typing time are spent by moving the
+     simulated clock), linger with the proactive timer running and her
+     screen visible to it, close the page;
+   - the **application closed**: the stack is stopped (in order, or killed)
+     and started again later in simulated time, on the same data;
+   - the **end of a simulated day**: the data root is copied as that day's
+     snapshot, with a summary of what changed in memory and a checkpoint to
+     resume from.
+
+5. Collect what the child observed, stop the stack, check the real data
+   directories again, and write ``record/summary.json``.
+
+At every safe point the run looks at its control flags
+(:mod:`tests.nekobox.runctl`) and rewrites ``record/progress.json``.
 """
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import importlib.util
 import json
+import os
 import random
 import re
 import time
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from tests.nekobox import keys, loops, paths, realroot
-from tests.nekobox.config import RunConfig
+from tests.nekobox import keys, loops, paths, realroot, records, runctl, snapshots
+from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfig, parse_run_config
 from tests.nekobox.frontend.headless import FrontendError, HeadlessFrontend, Turn
 from tests.nekobox.frontend.proactive import MIN_SECONDS_AFTER_USER_INPUT, ProactiveTimer
 from tests.nekobox.llm import LlmCallRecord, LlmError
 from tests.nekobox.recorder import RunRecorder
-from tests.nekobox.schedule import PlannedSession, build_schedule, summarize
+from tests.nekobox.schedule import PlannedDowntime, PlannedSession, build_downtimes, build_schedule, summarize
 from tests.nekobox.simuser.ledger import Ledger
 from tests.nekobox.simuser.persona import Persona, load_persona
 from tests.nekobox.simuser.simulated_user import (
@@ -52,6 +68,7 @@ from tests.nekobox.simuser.simulated_user import (
 )
 from tests.nekobox.stack import process as stack_process
 from tests.nekobox.stack import provision
+from tests.nekobox.visuals.library import Library, Picture, Scene
 
 SESSION_KIND_LABEL = {"morning": "早上", "noon": "中午", "evening": "晚上", "late_night": "深夜"}
 MAX_EXTRA_TURNS = 4
@@ -60,14 +77,43 @@ MAX_CONSECUTIVE_SESSION_FAILURES = 2
 #: How long (real seconds) a run that stopped inside a session lets the stack
 #: settle after its window is closed, before the last figures are taken.
 WIND_DOWN_QUIET_SECONDS = 30.0
+#: Real seconds the stack is given to settle before it is stopped in order or snapshotted.
+SETTLE_SECONDS = 90.0
 EMBEDDING_MODEL_FILE = Path("data") / "embedding_models" / "local-text-retrieval-v1" / "onnx" / "model_quantized.onnx"
+#: Status codes the page shows when the provider pushed back on rate or quota.
+LIMIT_STATUS_CODES = frozenset({"API_QUOTA_TIME", "API_RATE_LIMIT", "API_RATE_LIMIT_SESSION", "API_ARREARS"})
+#: What the stack is told the graphics card is doing while a game is in front.
+GAMING_GPU_PERCENT = 72.0
+CHECKPOINT_VERSION = 1
+#: Record files that are whole documents, not streams: a resume leaves them alone.
+_DOCUMENT_FILES = frozenset(
+    {"run_config.json", "plan.json", "progress.json", "summary.json", "wakes.json", records.FINDINGS_FILE}
+)
 
 _PROMPT_NOW = re.compile(r"现在时间是[^。\\\"]{0,80}")
 _PROMPT_GAP = re.compile(r"距离上次[^。\\\"]{0,80}")
+_PROMPT_WINDOW = re.compile(r"(?:window_title|active_window): ([^\\\"]{1,120})")
 
 
 class EngineError(RuntimeError):
     """The run cannot continue."""
+
+
+class StopRequested(Exception):
+    """The ``stop`` control flag was set: wind down, write the summary, leave the run resumable."""
+
+
+@dataclass
+class TurnOutcome:
+    """What became of one exchange."""
+
+    message: SimUserMessage | None = None
+    #: The message reached the stack (it is in the conversation whatever followed).
+    sent: bool = False
+    replied: bool = False
+    #: The provider answered with a rate limit or a quota error.
+    limited: bool = False
+    reason: str = ""
 
 
 def preflight(config: RunConfig, persona: Persona) -> list[str]:
@@ -113,10 +159,20 @@ def _quiet_closed_socket_noise(loop: asyncio.AbstractEventLoop) -> None:
     loop.set_exception_handler(handler)
 
 
+def plan_fingerprint(sessions: list[PlannedSession], downtimes: list[PlannedDowntime]) -> str:
+    """A digest of a plan: a resumed run must be walking the plan it was stopped in."""
+    payload = json.dumps(
+        [[session.to_dict() for session in sessions], [downtime.to_dict() for downtime in downtimes]],
+        ensure_ascii=False, sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 class Engine:
-    def __init__(self, config: RunConfig, *, run_dir: Path | None = None, log=print) -> None:
+    def __init__(self, config: RunConfig, *, run_dir: Path | None = None, log=print, resume: bool = False) -> None:
         self.config = config
         self.log = log
+        self.resuming = resume
         self.persona = load_persona(config.persona)
         self.rng = random.Random(config.seed)
         self.run_dir = run_dir or provision.new_run_dir(config.name)
@@ -126,29 +182,73 @@ class Engine:
         self.front: HeadlessFrontend | None = None
         self.ledger: Ledger | None = None
         self.simuser: SimulatedUser | None = None
+        self.library: Library | None = None
         self.plan: list[PlannedSession] = []
+        self.downtimes: list[PlannedDowntime] = []
         self.dialogue: list[dict[str, Any]] = []
         self._shift = 0.0
+        #: Simulated time while the stack is stopped: nothing moves it but the orchestrator.
+        self._frozen_sim: float | None = None
+        #: When a stopped stack is started again; None when it is running, or stopped for good.
+        self._down_until: dt.datetime | None = None
+        self._down_kind = ""
         self._conversation_seq = 0
+        #: Index into the plan of the next session to run, and the last day whose end was handled.
+        self._next_session = 0
+        self._day_done = 0
         #: The session whose window is open right now, if any, and whether that
         #: window is still loading (what it pushes then is the greeting).
         self._page_session: PlannedSession | None = None
         self._page_opening = False
+        self._screen_scene: Scene | None = None
         #: The Ctrl-C that ended this run, if one did; raised again once the summary is written.
         self._interrupted: BaseException | None = None
+        self._stop_requested = False
         self._neko_call_cursor = 0
         self._wake_cursor = 0
-        self._wake_log: dict[str, Any] = {"origins": [], "wakes": []}
-        self._simuser_calls: list[LlmCallRecord] = []
+        self._call_seq_seen = 0
+        self._wake_origins: list[str] = []
+        self._wake_origin_index: dict[str, int] = {}
         self._advance_totals: Counter[str] = Counter()
         self._counts: Counter[str] = Counter()
+        #: What the child's network audit and call totals said, per boot: the
+        #: boots that are over added up, and the latest reading of the one running.
+        self._net_done: Counter[str] = Counter()
+        self._net_current: dict[str, int] = {}
+        self._totals_done: Counter[str] = Counter()
+        self._totals_current: dict[str, int] = {}
         self._last_user_message_epoch = 0.0
         self._warnings: list[str] = []
         self._started_real = 0.0
+        #: Real seconds this run had already taken before it was resumed.
+        self._real_seconds_before = 0.0
+        #: From the checkpoint of a resumed run: the last boot number, and whether the stack was up.
+        self._resume_boot = 0
+        self._resumed_running = True
+        self._state = "starting"
+        self._current_session = ""
+
+    @classmethod
+    def for_resume(cls, run_dir: Path, *, log=print) -> "Engine":
+        """The orchestrator of an existing run, to be resumed from its latest end-of-day snapshot."""
+        path = run_dir / "record" / "run_config.json"
+        try:
+            raw = json.loads(path.read_bytes().decode("utf-8"))
+        except (OSError, ValueError) as exc:
+            raise EngineError(f"{run_dir} is not a run that can be resumed: cannot read {path} ({exc})") from exc
+        for key in ("simuser_model", "source_path"):
+            raw.pop(key, None)
+        return cls(parse_run_config(raw, source_path=str(path)), run_dir=run_dir, log=log, resume=True)
 
     # ------------------------------------------------------------------- clock
 
+    @property
+    def stack_up(self) -> bool:
+        return self._frozen_sim is None
+
     def sim_epoch(self) -> float:
+        if self._frozen_sim is not None:
+            return self._frozen_sim
         return time.time() + self._shift
 
     def sim_now(self) -> dt.datetime:
@@ -156,6 +256,11 @@ class Engine:
 
     def _note_clock(self, clock: dict[str, Any]) -> None:
         self._shift = float(clock["sim_epoch"]) - float(clock["real_epoch"])
+
+    def day_end(self, day: int) -> dt.datetime:
+        """The moment simulated day ``day`` ends: 04:00 of the morning after."""
+        first_midnight = self.config.start.replace(hour=0, minute=0, second=0, microsecond=0)
+        return first_midnight + dt.timedelta(days=day, hours=DAY_ROLLOVER_HOUR)
 
     def _label(self, moment: dt.datetime, session: PlannedSession) -> str:
         return (
@@ -168,6 +273,8 @@ class Engine:
         assert self.stack is not None and self.recorder is not None
         if by is not None and by <= 0:
             return
+        if not self.stack_up:
+            raise EngineError(f"cannot fast-forward ({why}) while the application is closed")
         target = to.timestamp() if to is not None else self.sim_epoch() + float(by or 0.0)
         stalled = 0
         while target - self.sim_epoch() > 0.05:
@@ -211,12 +318,14 @@ class Engine:
         assert self.recorder is not None
         self._conversation_seq += 1
         self._counts[f"{role}:{kind}"] += 1
+        label = self._label(moment, session)
         self.recorder.append(
             "conversation",
             {
                 "seq": self._conversation_seq,
                 "sim_time": moment.isoformat(timespec="seconds"),
                 "sim_day": logical_day(moment, self.config.start),
+                "sim_label": label,
                 "session_id": session.session_id,
                 "role": role,
                 "kind": kind,
@@ -224,13 +333,13 @@ class Engine:
                 **extra,
             },
         )
-        self.dialogue.append(
-            {"role": role, "text": text, "session_id": session.session_id, "sim_label": self._label(moment, session)}
-        )
+        item = {"role": role, "text": text, "session_id": session.session_id, "sim_label": label}
+        if extra.get("image_caption"):
+            item["image"] = extra["image_caption"]
+        self.dialogue.append(item)
 
     def _on_simuser_call(self, record: LlmCallRecord) -> None:
         assert self.recorder is not None
-        self._simuser_calls.append(record)
         self.recorder.append("simuser_calls", {"sim_time": self.sim_now().isoformat(timespec="seconds"), **record.to_dict()})
 
     async def _collect_from_child(self) -> None:
@@ -245,31 +354,123 @@ class Engine:
             for call in batch["calls"]
         ]
         next_call_cursor = batch["next"]
+        wakes = await self.stack.wakes(self._wake_cursor)
+        origins, new_wakes, next_wake_cursor = list(wakes["origins"]), list(wakes["wakes"]), wakes["next"]
+        # The child numbers its timer origins per boot; the run's own numbering
+        # is by origin name, so wake-ups of every boot land in one table.
+        new_origins: dict[str, str] = {}
+        translated: list[list[Any]] = []
+        for stamp, index in new_wakes:
+            origin = origins[index] if 0 <= index < len(origins) else "?"
+            number = self._wake_origin_index.get(origin)
+            if number is None:
+                number = len(self._wake_origins)
+                self._wake_origins.append(origin)
+                self._wake_origin_index[origin] = number
+                new_origins[str(number)] = origin
+            translated.append([stamp, number])
         for call in calls:
             self.recorder.append("neko_calls", call)
+            self._call_seq_seen = max(self._call_seq_seen, int(call.get("seq") or 0))
         self._neko_call_cursor = next_call_cursor
-        wakes = await self.stack.wakes(self._wake_cursor)
-        origins, new_wakes, next_wake_cursor = wakes["origins"], list(wakes["wakes"]), wakes["next"]
-        self._wake_log["origins"] = origins
-        self._wake_log["wakes"].extend(new_wakes)
+        if translated:
+            self.recorder.append(
+                "wakes", {"boot": getattr(self.stack, "boot", 1), "new_origins": new_origins, "wakes": translated}
+            )
         self._wake_cursor = next_wake_cursor
+
+    async def _read_child_audit(self) -> None:
+        """Take the running boot's network audit and call totals, for the run's own sums."""
+        assert self.stack is not None
+        net = await self.stack.net()
+        self._net_current = {str(host): int(count) for host, count in (net.get("resolved") or {}).items()}
+        totals = (await self.stack.state()).get("totals") or {}
+        self._totals_current = {str(name): int(count) for name, count in totals.items()}
+
+    def _boot_is_over(self) -> None:
+        """The running boot ended: what was read of it joins the sums of the boots before."""
+        self._net_done.update(self._net_current)
+        self._totals_done.update(self._totals_current)
+        self._net_current = {}
+        self._totals_current = {}
+
+    def _net_resolved(self) -> dict[str, int]:
+        return dict(self._net_done + Counter(self._net_current))
+
+    def _child_totals(self) -> dict[str, int]:
+        return dict(self._totals_done + Counter(self._totals_current))
+
+    def _wake_log(self) -> dict[str, Any]:
+        """Every wake-up of the run, as one table, read back from the record."""
+        assert self.recorder is not None
+        origins: dict[int, str] = {}
+        wakes: list[list[Any]] = []
+        for row in self.recorder.read_stream("wakes"):
+            for number, origin in (row.get("new_origins") or {}).items():
+                origins[int(number)] = origin
+            wakes.extend(row.get("wakes") or [])
+        return {"origins": [origins.get(index, "?") for index in range(max(origins, default=-1) + 1)], "wakes": wakes}
+
+    def _real_seconds(self) -> float:
+        if not self._started_real:
+            return round(self._real_seconds_before, 1)
+        return round(self._real_seconds_before + (time.monotonic() - self._started_real), 1)
+
+    def _write_progress(self, state: str | None = None, **extra: Any) -> None:
+        if state is not None:
+            self._state = state
+        if self.layout is None:
+            return
+        runctl.write_progress(
+            self.run_dir,
+            {
+                "state": self._state,
+                "name": self.config.name,
+                "run_dir": str(self.run_dir),
+                "pid": os.getpid(),
+                "sim_time": self.sim_now().isoformat(timespec="seconds"),
+                "sim_day": logical_day(self.sim_now(), self.config.start),
+                "days": self.config.days,
+                "days_snapshotted": self._day_done,
+                "sessions_done": self._next_session,
+                "sessions_total": len(self.plan),
+                "current_session": self._current_session,
+                "application_running": self.stack_up,
+                "application_closed_until": self._down_until.isoformat(timespec="seconds") if self._down_until else None,
+                "boot": getattr(self.stack, "boot", 0) if self.stack is not None else 0,
+                "control_port": (getattr(self.stack, "ports", None) or {}).get("control") if self.stack is not None else None,
+                "real_seconds": self._real_seconds(),
+                "updated_at": dt.datetime.now().isoformat(timespec="seconds"),
+                "counts": {key: self._counts[key] for key in sorted(self._counts) if not key.endswith("_real_ms")},
+                **extra,
+            },
+        )
+
+    async def _control_point(self, where: str) -> None:
+        """A safe place to stop or to wait: honour the control flags, then say where the run is."""
+        if runctl.flag_is_set(self.run_dir, "stop"):
+            self._stop_requested = True
+            raise StopRequested(where)
+        if runctl.flag_is_set(self.run_dir, "pause"):
+            self._event("run_paused", where=where)
+            self._write_progress("paused", paused_at=where)
+            self.log(f"[nekobox] paused ({where}); remove {runctl.flag_path(self.run_dir, 'pause')} to go on")
+            while runctl.flag_is_set(self.run_dir, "pause"):
+                if runctl.flag_is_set(self.run_dir, "stop"):
+                    self._stop_requested = True
+                    raise StopRequested(where)
+                await asyncio.sleep(1.0)
+            if self.stack_up and self.stack is not None:
+                # Simulated time went on at real speed meanwhile.
+                self._note_clock((await self.stack.state())["clock"])
+            self._event("run_continued", where=where)
+        self._write_progress("running")
 
     # ------------------------------------------------------------------- set-up
 
-    def prepare(self) -> None:
-        """Everything before the stack starts: checks, keys, plan, run directory."""
+    def _build_plan(self) -> None:
         config = self.config
-        self._warnings = preflight(config, self.persona)
-        for warning in self._warnings:
-            self.log(f"[nekobox] warning: {warning}")
-        model = keys.resolve_model_config(
-            provider=config.simuser.provider,
-            model=config.simuser.model,
-            key_source=config.simuser.key_source,
-            max_tokens=config.simuser.max_tokens,
-            timeout=config.simuser.timeout,
-        )
-        self.plan = build_schedule(
+        sessions = build_schedule(
             config.routine,
             run_start=config.start,
             days=config.days,
@@ -277,26 +478,345 @@ class Engine:
             close_linger_seconds=config.proactive.linger_seconds,
             walk_away_linger_seconds=config.routine.walk_away_linger_seconds,
         )
-        paths.ensure_data_dirs()
-        self.layout = provision.provision(
-            self.run_dir,
-            core_api=config.neko.core_api,
-            assist_api=config.neko.assist_api,
-            character_name=config.neko.character_name,
-            language=config.neko.language,
-            user_profile=self.persona.profile,
-            core_config_overrides=config.neko.core_config_overrides,
+        self.downtimes, self.plan = build_downtimes(
+            config.app_closed, sessions, run_start=config.start, days=config.days, seed=config.seed
         )
-        self.recorder = RunRecorder(self.layout.record)
-        self.ledger = Ledger(self.persona, path=self.recorder.path("ledger.jsonl"))
+
+    def _plan_summary(self) -> dict[str, Any]:
+        return summarize(self.plan, days=self.config.days, downtimes=self.downtimes)
+
+    def _load_library(self) -> None:
+        visuals = self.config.visuals
+        if not visuals.enabled:
+            return
+        directory = Path(visuals.library_dir).expanduser() if visuals.library_dir else None
+        self.library = Library(self.persona, directory=directory)
+        drawn = self.library.render_templates()
+        summary = self.library.summary()
+        self.log(
+            f"[nekobox] picture library {summary['directory']}: {summary['pictures_on_disk']} of "
+            f"{summary['scenes']} scenes have a picture" + (f" ({len(drawn)} drawn now)" if drawn else "")
+        )
+        if summary["missing"]:
+            self._warnings.append(
+                f"{len(summary['missing'])} scenes have no picture and will not be used: {summary['missing']} "
+                "(generated pictures are made with `python -m tests.nekobox visuals generate`)"
+            )
+
+    def prepare(self) -> None:
+        """Everything before the stack starts: checks, keys, plan, run directory."""
+        config = self.config
+        self._warnings = preflight(config, self.persona)
+        model = keys.resolve_model_config(
+            provider=config.simuser.provider,
+            model=config.simuser.model,
+            key_source=config.simuser.key_source,
+            max_tokens=config.simuser.max_tokens,
+            timeout=config.simuser.timeout,
+        )
+        self._build_plan()
+        self._load_library()
+        for warning in self._warnings:
+            self.log(f"[nekobox] warning: {warning}")
+        paths.ensure_data_dirs()
+        if self.resuming:
+            self._prepare_resume()
+        else:
+            self.layout = provision.provision(
+                self.run_dir,
+                core_api=config.neko.core_api,
+                assist_api=config.neko.assist_api,
+                character_name=config.neko.character_name,
+                language=config.neko.language,
+                user_profile=self.persona.profile,
+                core_config_overrides=config.neko.core_config_overrides,
+            )
+            self.recorder = RunRecorder(self.layout.record)
+            self.ledger = Ledger(self.persona, path=self.recorder.path("ledger.jsonl"))
+            self.recorder.write_json("run_config.json", {**config.to_record(), "simuser_model": model.summary()})
+        assert self.recorder is not None and self.ledger is not None
         self.simuser = SimulatedUser(
             self.persona, self.ledger, model, extra_body=config.simuser.extra_body, on_call=self._on_simuser_call
         )
-        self.recorder.write_json("run_config.json", {**config.to_record(), "simuser_model": model.summary()})
         self.recorder.write_json(
             "plan.json",
-            {"summary": summarize(self.plan, days=config.days), "sessions": [session.to_dict() for session in self.plan]},
+            {
+                "summary": self._plan_summary(),
+                "fingerprint": plan_fingerprint(self.plan, self.downtimes),
+                "sessions": [session.to_dict() for session in self.plan],
+                "app_closed": [downtime.to_dict() for downtime in self.downtimes],
+                "pictures": self.library.summary() if self.library is not None else None,
+            },
         )
+
+    def _prepare_resume(self) -> None:
+        """Put the run back to its latest end-of-day snapshot and take up its state from there."""
+        found = snapshots.latest_resumable(self.run_dir)
+        if found is None:
+            raise EngineError(f"{self.run_dir} has no end-of-day snapshot to resume from")
+        day, checkpoint = found
+        if checkpoint.get("version") != CHECKPOINT_VERSION:
+            raise EngineError(f"snapshot of day {day} was written by another version of nekobox")
+        fingerprint = plan_fingerprint(self.plan, self.downtimes)
+        if checkpoint.get("plan_fingerprint") != fingerprint:
+            raise EngineError(
+                f"the plan built now ({fingerprint}) is not the plan this run was stopped in "
+                f"({checkpoint.get('plan_fingerprint')}): the code or the configuration changed since"
+            )
+        self.layout = provision.run_paths(self.run_dir)
+        restored = snapshots.restore_root(self.run_dir, self.layout.root, day)
+        cut = snapshots.cut_back_streams(self.layout.record, checkpoint["stream_offsets"], keep=_DOCUMENT_FILES)
+        self.recorder = RunRecorder(self.layout.record)
+        self.ledger = Ledger.load(self.persona, self.recorder.path("ledger.jsonl"))
+        for row in self.recorder.read_stream("conversation"):
+            item = {"role": row["role"], "text": row["text"], "session_id": row["session_id"], "sim_label": row.get("sim_label", "")}
+            if row.get("image_caption"):
+                item["image"] = row["image_caption"]
+            self.dialogue.append(item)
+        for row in self.recorder.read_stream("wakes"):
+            for number, origin in (row.get("new_origins") or {}).items():
+                while len(self._wake_origins) <= int(number):
+                    self._wake_origins.append("?")
+                self._wake_origins[int(number)] = origin
+                self._wake_origin_index[origin] = int(number)
+        state = checkpoint["rng_state"]
+        self.rng.setstate((state[0], tuple(state[1]), state[2]))
+        self._counts = Counter(checkpoint["counts"])
+        self._advance_totals = Counter(checkpoint["advance_totals"])
+        self._conversation_seq = int(checkpoint["conversation_seq"])
+        self._last_user_message_epoch = float(checkpoint["last_user_message_epoch"])
+        self._next_session = int(checkpoint["next_session"])
+        self._day_done = day
+        self._call_seq_seen = int(checkpoint.get("call_seq_seen") or 0)
+        self._net_done = Counter(checkpoint.get("net_resolved") or {})
+        self._totals_done = Counter(checkpoint.get("child_totals") or {})
+        self._real_seconds_before = float(checkpoint.get("real_seconds") or 0.0)
+        self._frozen_sim = float(checkpoint["sim_epoch"])
+        down_until = checkpoint.get("down_until")
+        self._down_until = dt.datetime.fromisoformat(down_until) if down_until else None
+        self._down_kind = str(checkpoint.get("down_kind") or "")
+        self._resume_boot = int(checkpoint.get("boot") or 0)
+        self._resumed_running = bool(checkpoint.get("stack_running"))
+        self._counts["resumes"] += 1
+        self._event(
+            "run_resumed", from_day=day, checkpoint_sim_time=checkpoint["sim_time"], next_session=self._next_session,
+            restored_files=restored["files"], cut_back=cut,
+        )
+        self.log(
+            f"[nekobox] resuming after day {day} ({checkpoint['sim_time']}); "
+            f"{len(self.plan) - self._next_session} of {len(self.plan)} sessions to go"
+        )
+
+    def _checkpoint(self, day: int) -> dict[str, Any]:
+        assert self.layout is not None and self.stack is not None
+        state = self.rng.getstate()
+        return {
+            "version": CHECKPOINT_VERSION,
+            "day": day,
+            "sim_time": self.sim_now().isoformat(timespec="seconds"),
+            "sim_epoch": self.sim_epoch(),
+            "stack_running": self.stack_up,
+            "down_until": self._down_until.isoformat(timespec="seconds") if self._down_until else None,
+            "down_kind": self._down_kind,
+            "next_session": self._next_session,
+            "plan_fingerprint": plan_fingerprint(self.plan, self.downtimes),
+            "rng_state": [state[0], list(state[1]), state[2]],
+            "counts": dict(self._counts),
+            "advance_totals": dict(self._advance_totals),
+            "conversation_seq": self._conversation_seq,
+            "last_user_message_epoch": self._last_user_message_epoch,
+            "call_seq_seen": self._call_seq_seen,
+            "net_resolved": self._net_resolved(),
+            "child_totals": self._child_totals(),
+            "boot": getattr(self.stack, "boot", 1),
+            "real_seconds": self._real_seconds(),
+            "stream_offsets": snapshots.stream_offsets(self.layout.record),
+        }
+
+    # ------------------------------------------------- the application, on and off
+
+    async def _start_stack(self, at: dt.datetime, *, why: str) -> None:
+        """Start the stack with simulated time at ``at``."""
+        assert self.stack is not None
+        self.stack.call_seq_base = self._call_seq_seen
+        started = time.monotonic()
+        state = await self.stack.start(start_iso=at.isoformat(timespec="seconds"))
+        self._frozen_sim = None
+        self._down_until = None
+        self._down_kind = ""
+        self._note_clock(state["clock"])
+        self._neko_call_cursor = 0
+        self._wake_cursor = 0
+        self._screen_scene = None
+        self._counts["boots"] += 1
+        self._counts["boot_real_ms"] += int((time.monotonic() - started) * 1000)
+        self._event(
+            "app_started", boot=self.stack.boot, why=why, real_seconds=round(time.monotonic() - started, 1),
+            shims=len(state.get("shims") or []),
+        )
+        self.log(f"[nekobox] application started (boot {self.stack.boot}, {why}), simulated time {state['clock']['sim_now']}")
+        await self._set_desktop(None, attended=False)
+
+    async def _stop_stack(self, *, kind: str, killed: bool, until: dt.datetime | None) -> None:
+        """Stop the stack: in order, or killed. Simulated time stands still until it is started again."""
+        assert self.stack is not None
+        exit_code: int | None
+        if killed:
+            try:
+                await self._collect_from_child()
+                await self._read_child_audit()
+            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+                self._event("collect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+            frozen_at = self.sim_epoch()
+            exit_code = await self.stack.kill()
+        else:
+            try:
+                await self.stack.wait_quiet(SETTLE_SECONDS)
+                await self._collect_from_child()
+                await self._read_child_audit()
+            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+                self._event("collect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+            frozen_at = self.sim_epoch()
+            exit_code = await self.stack.stop(reason=f"nekobox:{kind}")
+        self._boot_is_over()
+        self._frozen_sim = frozen_at
+        self._down_until = until
+        self._down_kind = kind
+        self._counts[f"app_closed:{kind}"] += 1
+        self._event(
+            "app_stopped", kind=kind, killed=killed, exit_code=exit_code, boot=self.stack.boot,
+            until=until.isoformat(timespec="seconds") if until else None,
+        )
+        self.log(
+            f"[nekobox] application {'killed' if killed else 'closed'} ({kind}) at "
+            f"{self.sim_now().strftime('%m-%d %H:%M')}" + (f", back at {until.strftime('%m-%d %H:%M')}" if until else "")
+        )
+
+    async def _end_of_day(self, day: int) -> None:
+        """Snapshot the data root as the end of ``day`` and note what changed in memory."""
+        assert self.layout is not None and self.stack is not None
+        if self.stack_up:
+            try:
+                await self.stack.wait_quiet(SETTLE_SECONDS)
+                await self._collect_from_child()
+                await self._read_child_audit()
+            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+                self._event("collect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+        self._day_done = day
+        if self.config.snapshots.enabled:
+            started = time.monotonic()
+            meta = snapshots.take(
+                self.run_dir,
+                self.layout.root,
+                day=day,
+                sim_time=self.sim_now().isoformat(timespec="seconds"),
+                character_name=self.config.neko.character_name,
+                stack_running=self.stack_up,
+                checkpoint=self._checkpoint(day),
+            )
+            self._counts["snapshot_real_ms"] += int((time.monotonic() - started) * 1000)
+            self._event("day_end", day=day, snapshot=meta)
+            self.log(
+                f"[nekobox] end of day {day}: " + ", ".join(
+                    f"{name} {meta['counts'].get(name, 0)} (+{change['added']} -{change['removed']} ~{change['changed']})"
+                    for name, change in meta["changes"].items()
+                )
+            )
+        else:
+            self._event("day_end", day=day, snapshot=None)
+        self._write_progress()
+
+    async def _reach(self, target: dt.datetime, *, why: str) -> None:
+        """Bring the run to ``target``, handling on the way every day that ends and every reopening that is due."""
+        while True:
+            due: list[tuple[dt.datetime, int, str]] = []
+            if self._day_done < self.config.days:
+                boundary = self.day_end(self._day_done + 1)
+                if boundary <= target:
+                    due.append((boundary, 0, "day_end"))
+            if not self.stack_up and self._down_until is not None and self._down_until <= target:
+                due.append((self._down_until, 1, "reopen"))
+            if not due:
+                break
+            moment, _order, what = min(due)
+            await self._control_point(what)
+            if what == "reopen":
+                await self._start_stack(max(moment, self.sim_now()), why=f"reopened after {self._down_kind}")
+                continue
+            if self.stack_up:
+                if moment > self.sim_now():
+                    await self._advance(to=moment, why="until_day_end")
+            else:
+                self._frozen_sim = max(self.sim_epoch(), moment.timestamp())
+            await self._end_of_day(self._day_done + 1)
+        if self.stack_up:
+            if target > self.sim_now():
+                await self._advance(to=target, why=why)
+        else:
+            self._frozen_sim = max(self.sim_epoch(), target.timestamp())
+
+    # ------------------------------------------------------------------- pictures
+
+    async def _set_desktop(self, scene: Scene | None, *, attended: bool, touch: bool = False) -> None:
+        """Tell the stack what is on her machine: the scene in front, and whether she is at it."""
+        assert self.stack is not None
+        picture = self.library.picture(scene.id) if scene is not None and self.library is not None else None
+        screen = scene.screen if scene is not None else None
+        try:
+            await self.stack.desktop(
+                window_title=screen.window_title if screen else None,
+                process_name=screen.process_name if screen else None,
+                screenshot_path=str(picture.path) if picture else None,
+                gpu_utilization=GAMING_GPU_PERCENT if screen and screen.gaming else None,
+                attended=attended,
+                touch=touch,
+            )
+        except httpx.HTTPError as exc:
+            self._event("desktop_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+
+    async def _show_screen(self, session: PlannedSession, *, attended: bool, touch: bool = False) -> None:
+        """Put the picture that belongs to this moment on her screen, for the page and for the stack."""
+        assert self.front is not None
+        scene: Scene | None = None
+        if self.library is not None:
+            scene = self.library.screen_scene(
+                sim_day=logical_day(self.sim_now(), self.config.start), moment=self.sim_now(), session_kind=session.kind
+            )
+        changed = (scene.id if scene else "") != (self._screen_scene.id if self._screen_scene else "")
+        self._screen_scene = scene
+        picture = self.library.picture(scene.id) if scene is not None and self.library is not None else None
+        if changed:
+            self.front.set_screen(picture.read() if picture is not None else None)
+            self._event(
+                "screen_changed", session_id=session.session_id, scene=scene.id if scene else None,
+                window_title=scene.screen.window_title if scene and scene.screen else None,
+            )
+        await self._set_desktop(scene, attended=attended, touch=touch)
+
+    def _pictures_on_hand(self) -> dict[str, str]:
+        """Fact id to caption, for every picture she could send now and has not sent."""
+        if self.library is None or self.ledger is None or not self.config.visuals.send_images:
+            return {}
+        sent = self.ledger.sent_image_ids()
+        on_hand: dict[str, str] = {}
+        for scene in self.library.scenes:
+            if scene.chat and scene.id not in sent and self.library.picture(scene.id) is not None:
+                for fact_id in scene.facts:
+                    on_hand.setdefault(fact_id, scene.caption)
+        return on_hand
+
+    def _picture_for(self, message: SimUserMessage) -> Picture | None:
+        """The picture that goes out with this message: the first unsent one of a fact it tells."""
+        if self.library is None or self.ledger is None or not self.config.visuals.send_images:
+            return None
+        sent = self.ledger.sent_image_ids()
+        for scene in self.library.chat_scenes_for(message.revealed):
+            if scene.id in sent:
+                continue
+            picture = self.library.picture(scene.id)
+            if picture is not None:
+                return picture
+        return None
 
     # ------------------------------------------------------------------ sessions
 
@@ -304,8 +824,10 @@ class Engine:
         assert self.front is not None and self.stack is not None
         if self.front.connected:
             return
+        self.front.vision_enabled = bool(self.config.proactive.vision and self.library is not None)
         await self.front.open()
         self._event("page_opened", session_id=session.session_id)
+        await self._show_screen(session, attended=True, touch=True)
         if not self.config.greeting:
             return
         await self.front.greeting_check()
@@ -348,9 +870,18 @@ class Engine:
         )
         return True
 
-    async def _user_turn(self, session: PlannedSession, *, turn_index: int, planned_turns: int, trigger: str) -> SimUserMessage | None:
-        """One exchange: the simulated user writes, NEKO answers. None when the exchange failed."""
-        assert self.front is not None and self.simuser is not None and self.stack is not None
+    async def _rate_limited_total(self) -> int:
+        assert self.stack is not None
+        try:
+            return int(((await self.stack.state()).get("totals") or {}).get("rate_limited", 0))
+        except (httpx.HTTPError, ValueError, TypeError):
+            return 0
+
+    async def _user_turn(
+        self, session: PlannedSession, *, turn_index: int, planned_turns: int, trigger: str
+    ) -> TurnOutcome:
+        """One exchange: the simulated user writes, NEKO answers."""
+        assert self.front is not None and self.simuser is not None and self.stack is not None and self.ledger is not None
         speed = self.config.speed
         moment = self.sim_now()
         context = TurnContext(
@@ -365,41 +896,69 @@ class Engine:
         )
         generation_started = time.monotonic()
         try:
-            message = await self.simuser.next_message(context, self.dialogue)
+            message = await self.simuser.next_message(context, self.dialogue, pictures=self._pictures_on_hand())
         except LlmError as exc:
             self._event("simuser_failed", session_id=session.session_id, error=str(exc)[:300])
             self._counts["simuser_failures"] += 1
-            return None
+            return TurnOutcome(reason="simuser_failed")
         # Typing takes simulated time; the real seconds the model took are part of it.
         typing = min(max(len(message.text) * speed.type_seconds_per_char, speed.type_seconds_bounds[0]), speed.type_seconds_bounds[1])
         await self._advance(by=typing - (time.monotonic() - generation_started), why="typing")
         sent_at = self.sim_now()
         context.sim_now = sent_at
         context.sim_day = logical_day(sent_at, self.config.start)
+        picture = self._picture_for(message)
+        limited_before = await self._rate_limited_total()
         try:
-            pending = await self.front.begin_text(message.text)
+            if picture is not None:
+                pending = await self.front.begin_text(message.text, images=[picture.read()])
+            else:
+                pending = await self.front.begin_text(message.text)
         except FrontendError as exc:
             self._event("send_failed", session_id=session.session_id, error=str(exc)[:300])
             self._counts["turn_failures"] += 1
-            return None
+            return TurnOutcome(message=message, reason="send_failed")
         # The message is with NEKO now. It goes into the conversation and the
         # ledger before the wait for the answer: a run cut off during that wait
         # would otherwise leave the product knowing what the record does not.
         self._last_user_message_epoch = sent_at.timestamp()
+        await self._set_desktop(self._screen_scene, attended=True, touch=True)
         written = self.simuser.record(message, context)
+        image_fields: dict[str, Any] = {}
+        if picture is not None:
+            self.ledger.record_image(
+                image_id=picture.scene.id, caption=picture.scene.caption, depicts=list(picture.depicts),
+                depicts_source=picture.depicts_source,
+                facts=[fact for fact in picture.scene.facts if fact in message.revealed],
+                sim_time=sent_at, sim_day=context.sim_day, session_id=session.session_id,
+                turn_index=turn_index, message=message.text,
+            )
+            self._counts["images_sent"] += 1
+            image_fields = {**picture.to_record(), "image_caption": picture.scene.caption}
         self._say(
             role="user", kind="message", text=message.text, session=session, moment=sent_at,
             turn_index=turn_index, revealed=message.revealed, improvised=message.improvised,
             ledger_entries=written, end_session=message.end_session, parse_error=message.parse_error,
-            unknown_fact_ids=message.unknown_fact_ids,
+            unknown_fact_ids=message.unknown_fact_ids, trigger=trigger,
+            request_id=getattr(pending, "request_id", None), **image_fields,
         )
         reply = await self.front.wait_reply(pending, timeout=speed.turn_timeout_real_seconds)
         for turn in self.front.take_unsolicited():
             self._record_unsolicited(turn, session, kind="proactive")
         if reply.error or not reply.text:
-            self._event("reply_failed", session_id=session.session_id, turn=reply.to_dict())
+            limited = bool(LIMIT_STATUS_CODES.intersection(reply.statuses)) or (
+                await self._rate_limited_total() > limited_before
+            )
+            reason = reply.error or ("no text: " + ",".join(reply.statuses) if reply.statuses else "no text")
+            self._event(
+                "reply_failed", session_id=session.session_id, turn_index=turn_index, limited=limited,
+                reason=reason[:200], request_id=getattr(pending, "request_id", None), turn=reply.to_dict(),
+            )
             self._counts["turn_failures"] += 1
-            return None
+            self._counts["turns_without_reply"] += 1
+            if limited:
+                self._counts["turns_rate_limited"] += 1
+            return TurnOutcome(message=message, sent=True, limited=limited, reason=reason[:200])
         self._say(
             role="assistant", kind="reply", text=reply.text, session=session, moment=self.sim_now(),
             turn_index=turn_index, real_seconds=round(reply.real_seconds, 2),
@@ -412,47 +971,144 @@ class Engine:
             self._event("emotion_failed", session_id=session.session_id, result=emotion)
         reading = min(max(len(reply.text) * speed.read_seconds_per_char, speed.read_seconds_bounds[0]), speed.read_seconds_bounds[1])
         await self._advance(by=reading, why="reading")
-        return message
+        return TurnOutcome(message=message, sent=True, replied=True)
 
-    async def _converse(self, session: PlannedSession, *, planned_turns: int, first_trigger: str, hard_cap: int) -> bool:
-        """Exchange turns until the simulated user leaves. Returns False when it broke down."""
+    async def _wait_real(self, seconds: float, *, why: str, session: PlannedSession) -> None:
+        """Wait in real time (the provider's limits live there), then read the clock again."""
+        assert self.stack is not None
+        self._event("waiting", session_id=session.session_id, why=why, real_seconds=seconds)
+        self._counts["waits"] += 1
+        self._counts[f"waits:{why}"] += 1
+        self._counts["wait_real_ms"] += int(seconds * 1000)
+        if seconds >= 1.0:
+            self.log(f"[nekobox] waiting {seconds:.0f}s ({why})")
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if runctl.flag_is_set(self.run_dir, "stop"):
+                self._stop_requested = True
+                raise StopRequested(why)
+            await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+        self._note_clock((await self.stack.state())["clock"])
+
+    async def _converse(
+        self, session: PlannedSession, *, planned_turns: int, first_trigger: str, hard_cap: int,
+        crash: PlannedDowntime | None = None,
+    ) -> bool:
+        """Exchange turns until the simulated user leaves. Returns False when it broke down.
+
+        A turn that gets no answer is not sent again as it was: the message is
+        with the stack (the product keeps it in its history), so the simulated
+        user is told that nothing came back and writes whatever she writes
+        next. After a rate-limit or quota answer the run first waits, in real
+        time, for as long as the configuration says.
+        """
+        assert self.front is not None
+        resilience = self.config.resilience
         trigger = first_trigger
         failures = 0
+        limited_waits = 0
         turn_index = 0
+        exchanges = 0
+        unanswered = 0
         while turn_index < hard_cap:
+            await self._control_point(f"session {session.session_id}")
             turn_index += 1
-            message = await self._user_turn(session, turn_index=turn_index, planned_turns=planned_turns, trigger=trigger)
-            if message is None:
-                failures += 1
-                if failures >= 2:
-                    return False
+            # A message that got nothing back was not an exchange: it does not
+            # use up one of the turns she meant to have.
+            outcome = await self._user_turn(
+                session, turn_index=turn_index, planned_turns=planned_turns + unanswered, trigger=trigger
+            )
+            if not outcome.replied:
+                unanswered += 1
+                if outcome.limited:
+                    limited_waits += 1
+                    if limited_waits > resilience.rate_limit_attempts:
+                        self._event("session_gave_up", session_id=session.session_id, why="rate limited too often")
+                        return False
+                    waits = resilience.rate_limit_waits
+                    await self._wait_real(waits[min(limited_waits, len(waits)) - 1], why="rate_limit", session=session)
+                else:
+                    failures += 1
+                    if failures > len(resilience.no_reply_waits):
+                        self._event("session_gave_up", session_id=session.session_id, why=outcome.reason)
+                        return False
+                    await self._wait_real(resilience.no_reply_waits[failures - 1], why="no_reply", session=session)
+                if not self.front.connected:
+                    # The socket went with the failure; the page reconnects.
+                    await self._reopen_after_drop(session)
+                # She saw that nothing came back; what she does about it is hers.
+                if outcome.sent:
+                    trigger = "no_reply"
+                hard_cap += 1
                 continue
             failures = 0
+            limited_waits = 0
+            exchanges += 1
             trigger = "chat"
-            if message.end_session:
+            assert outcome.message is not None
+            if outcome.message.end_session:
                 break
+            if crash is not None and exchanges == crash.after_turn:
+                await self._crash_and_reopen(session, crash)
+                crash = None
+                trigger = "crash_reopen"
         return True
+
+    async def _reopen_after_drop(self, session: PlannedSession) -> None:
+        assert self.front is not None
+        leftover = await self.front.close() or []
+        for turn in leftover:
+            self._record_unsolicited(turn, session, kind="proactive", taken_at="drop")
+        self._event("page_reconnecting", session_id=session.session_id)
+        self._page_opening = True
+        await self._open_page(session)
+        self._page_opening = False
+
+    async def _crash_and_reopen(self, session: PlannedSession, crash: PlannedDowntime) -> None:
+        """The application dies in the middle of a session and she opens it again a few minutes later."""
+        assert self.front is not None
+        self._event("app_crash", session_id=session.session_id, downtime=crash.to_dict())
+        await self._stop_stack(kind="crash", killed=True, until=None)
+        leftover = await self.front.close() or []
+        for turn in leftover:
+            self._record_unsolicited(turn, session, kind="proactive", taken_at="crash")
+        self._event(
+            "page_closed", session_id=session.session_id, ending="app_crash", ok=True, closed_by="server",
+            server_close=self.front.closed_by_server,
+        )
+        reopen_at = self.sim_now() + dt.timedelta(seconds=crash.downtime_seconds)
+        await self._start_stack(reopen_at, why="reopened after crash")
+        self._page_opening = True
+        await self._open_page(session)
+        self._page_opening = False
 
     async def _linger(self, session: PlannedSession) -> None:
         """The window stays open with the user idle; the proactive timer runs."""
         assert self.front is not None and self.stack is not None
         proactive = self.config.proactive
         end_epoch = self.sim_epoch() + session.linger_seconds
+        # Someone who walked away is not at the machine; someone who stays is using it.
+        attended = session.ending != "walk_away"
+        await self._show_screen(session, attended=attended)
         timer = ProactiveTimer(proactive.base_interval_seconds, self.rng)
         requests = 0
+        cap = proactive.max_requests_per_linger
         while True:
             delay = timer.next_delay()
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
             fire_at = max(self.sim_epoch() + delay, earliest)
-            if not proactive.enabled or requests >= proactive.max_requests_per_linger or fire_at >= end_epoch:
+            if not proactive.enabled or (cap and requests >= cap) or fire_at >= end_epoch:
                 break
+            await self._control_point(f"lingering in {session.session_id}")
             await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if not self.front.connected:
                 self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
                 return
+            await self._show_screen(session, attended=attended)
             request_started = time.monotonic()
             result = await self.front.proactive_chat(
-                enabled_modes=list(proactive.enabled_modes), base_interval_seconds=proactive.base_interval_seconds
+                enabled_modes=list(proactive.enabled_modes), base_interval_seconds=proactive.base_interval_seconds,
+                now=self.sim_epoch(),
             )
             request_seconds = time.monotonic() - request_started
             self._counts["proactive_real_ms"] += int(request_seconds * 1000)
@@ -460,12 +1116,22 @@ class Engine:
             body = result.get("body") if isinstance(result.get("body"), dict) else {}
             action = str(body.get("action") or "")
             reason = str(body.get("reason_code") or "")
-            timer.request_sent(status=result.get("status"), reason_code=reason)
+            timer.request_sent(
+                status=result.get("status"), reason_code=reason,
+                next_schedule_fixed_mode=body.get("next_schedule_fixed_mode"),
+            )
+            sent = result.get("sent") or {}
             self._counts[f"proactive:{action or result.get('status')}"] += 1
+            self._counts["proactive_requests"] += 1
+            if sent.get("screenshot"):
+                self._counts["proactive_with_screenshot"] += 1
+            scene_id = self._screen_scene.id if self._screen_scene else None
             self._event(
                 "proactive_request", session_id=session.session_id, status=result.get("status"), action=action,
-                reason_code=reason, level=timer.level, source_mode=body.get("source_mode"), error=result.get("error"),
-                real_seconds=round(request_seconds, 2),
+                reason_code=reason, level=timer.level, fixed_mode=timer.fixed_mode,
+                source_mode=body.get("source_mode"), error=result.get("error"),
+                real_seconds=round(request_seconds, 2), modes=sent.get("enabled_modes"),
+                screenshot=bool(sent.get("screenshot")), window_title=sent.get("window_title"), scene=scene_id,
             )
             if action != "chat":
                 continue
@@ -478,7 +1144,14 @@ class Engine:
                 await asyncio.sleep(0.2)
             # Record every turn before asking whether any was delivered: any() over
             # a generator would stop at the first and drop the rest.
-            recorded = [self._record_unsolicited(turn, session, kind="proactive") for turn in turns]
+            recorded = [
+                self._record_unsolicited(
+                    turn, session, kind="proactive", source_mode=body.get("source_mode"),
+                    with_screenshot=bool(sent.get("screenshot")),
+                    scene=scene_id if sent.get("screenshot") else None,
+                )
+                for turn in turns
+            ]
             delivered = any(recorded)
             # Someone who walked away is not looking at the screen: nothing is answered.
             answers = session.ending != "walk_away" and self.rng.random() < proactive.reply_probability
@@ -497,8 +1170,12 @@ class Engine:
 
     async def _run_session(self, session: PlannedSession) -> bool:
         assert self.front is not None and self.stack is not None
-        if session.start > self.sim_now():
-            await self._advance(to=session.start, why="until_session")
+        await self._reach(session.start, why="until_session")
+        if not self.stack_up:
+            # The plan never puts a session inside a closure; one that ran late can.
+            await self._start_stack(self.sim_now(), why=f"reopened for {session.session_id}")
+        await self._control_point(f"before {session.session_id}")
+        self._current_session = session.session_id
         self.log(
             f"[nekobox] {self.sim_now().strftime('%m-%d %H:%M')} session {session.session_id} "
             f"(~{session.planned_turns} turns, ends by {session.ending})"
@@ -518,16 +1195,33 @@ class Engine:
             # What it had pushed by then is the greeting that was asked for.
             await self._close_page(session, ok=False, ending="open_failed", unsolicited_kind="greeting")
             return False
+        crash = next(
+            (item for item in self.downtimes if item.kind == "crash" and item.session_id == session.session_id), None
+        )
         ok = await self._converse(
             session,
             planned_turns=session.planned_turns,
             first_trigger="chat" if was_open else "open",
             hard_cap=session.planned_turns + MAX_EXTRA_TURNS,
+            crash=crash,
         )
         if ok:
             await self._linger(session)
         await self._close_page(session, ok=ok, ending=session.ending)
+        self._current_session = ""
         return ok
+
+    async def _after_session(self, session: PlannedSession) -> None:
+        """Close the application if the plan says it is closed after this session."""
+        for downtime in self.downtimes:
+            if downtime.kind == "crash" or downtime.session_id != session.session_id or not self.stack_up:
+                continue
+            stop_at = self.sim_now() + dt.timedelta(seconds=downtime.stop_delay_seconds)
+            if downtime.until is not None and stop_at >= downtime.until:
+                self._event("app_closed_skipped", downtime=downtime.to_dict(), why="the session ran past the reopening")
+                continue
+            await self._reach(stop_at, why="until_app_closed")
+            await self._stop_stack(kind=downtime.kind, killed=downtime.killed, until=downtime.until)
 
     async def _close_page(
         self, session: PlannedSession, *, ok: bool, ending: str, unsolicited_kind: str = "proactive"
@@ -549,6 +1243,7 @@ class Engine:
             self._record_unsolicited(turn, session, kind=unsolicited_kind, taken_at="close")
         self._page_session = None
         self._page_opening = False
+        self._screen_scene = None
         if was_open:
             self._event(
                 "page_closed", session_id=session.session_id, ending=ending, ok=ok,
@@ -560,6 +1255,8 @@ class Engine:
             self._event("collect_skipped", session_id=session.session_id, reason="the stack is not running")
             return
         try:
+            # The window is closed: nobody is at this machine for the stack to see.
+            await self._set_desktop(None, attended=False)
             await self._collect_from_child()
         except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
             # A transport error or an answer of the wrong shape. Bookkeeping
@@ -569,7 +1266,7 @@ class Engine:
 
     # ----------------------------------------------------------------------- run
 
-    async def _wind_down(self) -> tuple[int | None, dict[str, Any], dict[str, Any], dict[str, Any]]:
+    async def _wind_down(self) -> tuple[int | None, dict[str, Any]]:
         """The end of a run: close a window still open, last figures from the child, stop the stack.
 
         The window comes first: closing it can make the product end the
@@ -580,8 +1277,7 @@ class Engine:
         """
         assert self.stack is not None and self.front is not None
         token_usage: dict[str, Any] = {}
-        net: dict[str, Any] = {}
-        child_totals: dict[str, Any] = {}
+        exit_code: int | None = None
         # The session whose window is still open, if the run stopped inside one,
         # and what its unsolicited messages are: the greeting while it loads.
         stopped_in = self._page_session
@@ -606,8 +1302,7 @@ class Engine:
             if self.stack.alive():
                 try:
                     await self._collect_from_child()
-                    net = await self.stack.net()
-                    child_totals = (await self.stack.state()).get("totals", {})
+                    await self._read_child_audit()
                     async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
                         response = await client.get(f"{self.stack.main_url}/api/token-usage", params={"days": 90})
                         if response.status_code == 200:
@@ -639,10 +1334,13 @@ class Engine:
                 while True:
                     try:
                         exit_code = await self.stack.stop()
+                        closer = getattr(self.stack, "aclose", None)
+                        if closer is not None:
+                            await closer()
                         break
                     except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                         self._note_interruption(exc, during="wind_down")
-        return exit_code, token_usage, net, child_totals
+        return exit_code, token_usage
 
     def _note_interruption(self, exc: BaseException, *, during: str) -> None:
         """Remember the first Ctrl-C of a run; run() raises it again after the summary."""
@@ -660,6 +1358,16 @@ class Engine:
             # Through _event like every other event, so it carries the simulated time.
             self._event("wind_down_failed", step=step, error=problem)
 
+    def _token_usage_from_disk(self) -> dict[str, Any]:
+        """The product's own usage file, for a run that ends with the application closed."""
+        assert self.layout is not None
+        path = self.layout.root / "config" / "token_usage.json"
+        try:
+            data = json.loads(path.read_bytes().decode("utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
     async def run(self) -> dict[str, Any]:
         guard = stack_process.arm_write_guard()
         roots = guard.roots()
@@ -668,7 +1376,7 @@ class Engine:
         self.prepare()
         assert self.layout is not None and self.recorder is not None
         config = self.config
-        ports = stack_process.pick_ports(config.ports.plan, config.ports.base)
+        ports, reservation = stack_process.reserve_ports(config.ports.plan, config.ports.base)
         self.stack = stack_process.StackProcess(
             self.layout,
             ports,
@@ -677,6 +1385,8 @@ class Engine:
             wake_min_delay=config.speed.wake_min_delay,
             coalesce_seconds=config.speed.coalesce_seconds,
             record_prompts=config.record.prompts,
+            non_mainland=FREE_ROUTES[config.neko.free_route],
+            china_region=CONTENT_REGIONS[config.neko.content_region],
         )
         self.front = HeadlessFrontend(
             self.stack.main_url, config.neko.character_name, language=config.neko.language, rng=self.rng
@@ -686,26 +1396,41 @@ class Engine:
         failure = ""
         self._interrupted = None
         token_usage: dict[str, Any] = {}
-        net: dict[str, Any] = {}
-        child_totals: dict[str, Any] = {}
+        runctl.clear_flag(self.run_dir, "stop")
+        if not self.resuming:
+            self._frozen_sim = config.start.timestamp()
         try:
             self.log(f"[nekobox] run directory: {self.run_dir}")
-            state = await self.stack.start()
-            self._note_clock(state["clock"])
-            self.log(f"[nekobox] stack ready, simulated time {state['clock']['sim_now']}, {len(self.plan)} sessions planned")
+            self._write_progress("starting")
+            if self.resuming:
+                self.stack.boot = self._resume_boot
+                if self._resumed_running:
+                    await self._start_stack(self.sim_now(), why="resumed")
+            else:
+                await self._start_stack(config.start, why="run start")
+            self.log(
+                f"[nekobox] {len(self.plan) - self._next_session} sessions to run, "
+                f"application closed {len(self.downtimes)} times in the plan"
+            )
             consecutive_failures = 0
-            for session in self.plan:
+            for index in range(self._next_session, len(self.plan)):
+                session = self.plan[index]
                 ok = await self._run_session(session)
                 self._counts["sessions_ok" if ok else "sessions_failed"] += 1
+                self._next_session = index + 1
                 consecutive_failures = 0 if ok else consecutive_failures + 1
                 if consecutive_failures >= MAX_CONSECUTIVE_SESSION_FAILURES:
                     raise EngineError(f"{consecutive_failures} sessions in a row failed; stopping the run")
-            run_end = config.start.replace(hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(
-                days=config.days, hours=DAY_ROLLOVER_HOUR
-            )
-            if run_end > self.sim_now():
-                await self._advance(to=run_end, why="until_run_end")
-            await self.stack.wait_quiet(120.0)
+                await self._after_session(session)
+                self._write_progress()
+            await self._reach(self.day_end(config.days), why="until_run_end")
+            if self.stack_up:
+                await self.stack.wait_quiet(120.0)
+            self._write_progress("finishing")
+        except StopRequested as exc:
+            failure = f"stopped on request ({exc})"
+            self.log(f"[nekobox] {failure}; the run can be resumed")
+            self._event("run_stopped", where=str(exc))
         except Exception as exc:  # noqa: BLE001 - whatever stopped the run, the record and summary are still written
             import traceback
 
@@ -719,7 +1444,10 @@ class Engine:
             failure = "interrupted"
             self._note_interruption(exc, during="run")
         finally:
-            exit_code, token_usage, net, child_totals = await self._wind_down()
+            try:
+                exit_code, token_usage = await self._wind_down()
+            finally:
+                reservation.release()
         if self._interrupted is not None and not failure:
             # The sessions were all done; the Ctrl-C came while winding down.
             failure = "interrupted while winding down"
@@ -727,10 +1455,7 @@ class Engine:
         summary = self._summarize(
             failure=failure,
             exit_code=exit_code,
-            token_usage=token_usage,
-            wake_log=self._wake_log,
-            net=net,
-            child_totals=child_totals,
+            token_usage=token_usage or self._token_usage_from_disk(),
             real_data=realroot.report(
                 roots=roots,
                 before=before,
@@ -740,8 +1465,13 @@ class Engine:
                 real_app_ports_after=realroot.real_app_ports_in_use(),
             ),
         )
-        self.recorder.write_json("wakes.json", self._wake_log)
+        self.recorder.write_json("wakes.json", self._wake_log())
         self.recorder.write_json("summary.json", summary)
+        self._write_progress(
+            "interrupted" if self._interrupted is not None else "stopped" if self._stop_requested
+            else "failed" if failure else "finished",
+            failure=failure,
+        )
         if self._interrupted is not None:
             raise self._interrupted
         return summary
@@ -771,26 +1501,47 @@ class Engine:
         }
 
     def _prompt_evidence(self) -> dict[str, Any]:
+        """What the recorded prompts say about time and about the desktop the stack was shown."""
         assert self.layout is not None
-        path = self.layout.record / "neko_llm_requests.jsonl"
+        path = self.layout.record / records.LLM_CALLS_FILE
         now_lines: list[str] = []
         gap_lines: list[str] = []
+        window_titles: Counter[str] = Counter()
         requests = 0
+        with_reply = 0
         if path.exists():
             with path.open(encoding="utf-8") as handle:
                 for line in handle:
                     requests += 1
+                    if '"response": {' in line:
+                        with_reply += 1
                     for match in _PROMPT_NOW.findall(line):
                         if match not in now_lines:
                             now_lines.append(match)
                     for match in _PROMPT_GAP.findall(line):
                         if match not in gap_lines:
                             gap_lines.append(match)
+                    for match in _PROMPT_WINDOW.findall(line):
+                        window_titles[match.strip()] += 1
+        # Every window title a prompt mentions has to come from the picture
+        # library: one that does not would be the real machine showing through.
+        known: set[str] = set()
+        if self.library is not None:
+            for scene in self.library.scenes:
+                if scene.screen is not None:
+                    known.add(scene.screen.window_title)
+        foreign = sorted(
+            title for title in window_titles
+            if not any(title.startswith(name[:20]) or name.startswith(title[:20]) for name in known)
+        )
         return {
             "requests_recorded": requests,
+            "requests_with_reply_recorded": with_reply,
             "current_time_lines": now_lines[:3] + now_lines[-3:] if len(now_lines) > 6 else now_lines,
             "distinct_current_time_lines": len(now_lines),
             "chat_gap_lines": gap_lines[:12],
+            "window_titles_in_prompts": dict(window_titles.most_common(40)),
+            "window_titles_not_from_library": foreign,
         }
 
     def _memory_evidence(self) -> dict[str, Any]:
@@ -815,19 +1566,20 @@ class Engine:
             "facts_count": len(stamps),
             "facts_created_at_first": stamps[0] if stamps else None,
             "facts_created_at_last": stamps[-1] if stamps else None,
+            "counts": snapshots.collection_counts(snapshots.memory_index(character_dir)),
         }
 
     def _summarize(self, **parts: Any) -> dict[str, Any]:
-        assert self.layout is not None and self.ledger is not None
+        assert self.layout is not None and self.ledger is not None and self.recorder is not None
         config = self.config
+        simuser_rows = self.recorder.read_stream("simuser_calls")
         simuser = {
-            "calls": len(self._simuser_calls),
-            "failed_calls": sum(1 for record in self._simuser_calls if not record.ok),
-            "prompt_tokens": sum(record.prompt_tokens for record in self._simuser_calls),
-            "completion_tokens": sum(record.completion_tokens for record in self._simuser_calls),
-            "cached_tokens": sum(record.cached_tokens for record in self._simuser_calls),
-            "reasoning_tokens": sum(record.reasoning_tokens for record in self._simuser_calls),
-            "total_tokens": sum(record.total_tokens for record in self._simuser_calls),
+            "calls": len(simuser_rows),
+            "failed_calls": sum(1 for row in simuser_rows if not row.get("ok")),
+            **{
+                key: sum(int(row.get(key) or 0) for row in simuser_rows)
+                for key in ("prompt_tokens", "completion_tokens", "cached_tokens", "reasoning_tokens", "total_tokens")
+            },
             "model": self.simuser.model.model if self.simuser else "",
         }
         token_usage = parts["token_usage"] or {}
@@ -842,18 +1594,32 @@ class Engine:
                     target["calls"] += int(row.get("call_count", 0))
                     target["prompt_tokens"] += int(row.get("prompt_tokens", 0))
                     target["completion_tokens"] += int(row.get("completion_tokens", 0))
-        resolved = sorted((parts["net"] or {}).get("resolved", {}).items())
+        resolved = sorted(self._net_resolved().items())
+        wake_log = self._wake_log()
+        log_dir = self.layout.root / "logs"
         return {
             "name": config.name,
             "run_dir": str(self.run_dir),
             "failure": parts["failure"],
+            "stopped_on_request": self._stop_requested,
             "child_exit_code": parts["exit_code"],
             "warnings": self._warnings,
             "sim_start": config.start.isoformat(timespec="seconds"),
             "sim_end": self.sim_now().isoformat(timespec="seconds"),
             "days": config.days,
-            "real_seconds": round(time.monotonic() - self._started_real, 1),
-            "plan": summarize(self.plan, days=config.days),
+            "days_snapshotted": self._day_done,
+            "free_route": config.neko.free_route,
+            "content_region": config.neko.content_region,
+            "real_seconds": self._real_seconds(),
+            "real_seconds_by_part": {
+                "fast_forward": round(self._advance_totals["real_ms"] / 1000.0, 1),
+                "proactive_requests": round(self._counts["proactive_real_ms"] / 1000.0, 1),
+                "starting_the_application": round(self._counts["boot_real_ms"] / 1000.0, 1),
+                "snapshots": round(self._counts["snapshot_real_ms"] / 1000.0, 1),
+                "waiting_on_limits_and_retries": round(self._counts["wait_real_ms"] / 1000.0, 1),
+                "simulated_user_calls": round(sum(int(row.get("duration_ms") or 0) for row in simuser_rows) / 1000.0, 1),
+            },
+            "plan": self._plan_summary(),
             "counts": dict(self._counts),
             "fast_forward": {
                 "calls": self._advance_totals["calls"],
@@ -864,19 +1630,22 @@ class Engine:
             "simuser": simuser,
             "neko_tokens": neko_tokens,
             "neko_calls": self._neko_call_stats(),
-            "child_totals": parts["child_totals"],
+            "child_totals": self._child_totals(),
             "ledger": self.ledger.summary(),
-            "loops": loops.loop_report(parts["wake_log"] or {}, self.layout.root / "logs"),
-            "wake_origins": loops.summarize_wakes(parts["wake_log"] or {}),
+            "by_day": records.daily_table(self.run_dir, start=config.start, days=config.days),
+            "loops": loops.loop_report(wake_log, log_dir),
+            "loops_by_day": records.loop_activity_by_day(self.run_dir, start=config.start),
+            "wake_origins": loops.summarize_wakes(wake_log),
             "prompt_evidence": self._prompt_evidence(),
             "memory_evidence": self._memory_evidence(),
+            "pictures": self.library.summary() if self.library is not None else None,
             "speech": {
                 "tts_models_in_token_usage": sorted(name for name in neko_tokens["by_model"] if name.startswith("tts:")),
-                "log_lines": {name: len(stamps) for name, stamps in loops.scan_logs(self.layout.root / "logs", {"tts": loops.TTS_PATTERNS}).items()},
+                "log_lines": {name: len(stamps) for name, stamps in loops.scan_logs(log_dir, {"tts": loops.TTS_PATTERNS}).items()},
             },
             "hosts_resolved": [f"{host} x{count}" for host, count in resolved],
             "real_data": parts["real_data"],
         }
 
 
-__all__ = ["Engine", "EngineError", "preflight"]
+__all__ = ["Engine", "EngineError", "StopRequested", "TurnOutcome", "plan_fingerprint", "preflight"]

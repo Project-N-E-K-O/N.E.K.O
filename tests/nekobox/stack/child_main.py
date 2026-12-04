@@ -9,9 +9,15 @@ server, plus the nekobox control app. The order below matters:
    ``datetime.now()`` calls already read simulated time.
 2. Outbound-call tracking and the network audit hook.
 3. Isolation that has no switch in the product (legacy data sweep, Steam,
-   file modification times).
-4. Import the two server packages, then serve them on a
+   file modification times, which entry of the free tier).
+4. Import the two server packages, hand the product's desktop probes the
+   simulated user's desktop, then serve on a
    :class:`~tests.nekobox.clock.sim_loop.SimEventLoop`.
+
+A run may start this process more than once (the application is closed for a
+while and opened again). Each start gets the simulated time to begin at, its
+number within the run (``boot``), and the run's clock journal, so that files
+written by an earlier start are still dated correctly.
 
 Differences from the packaged launcher, all deliberate:
 
@@ -230,6 +236,10 @@ def main(argv: list[str] | None = None) -> int:
     from tests.nekobox.clock.sim_loop import SimEventLoop
 
     clock = SimClock()
+    boot = int(config.get("boot") or 1)
+    if config.get("clock_journal"):
+        earlier = clock.attach_journal(Path(config["clock_journal"]))
+        _log(f"boot {boot}: clock journal holds {earlier} earlier shift(s)")
     clock.install(dt.datetime.fromisoformat(config["start"]))
     _log(f"simulated time starts at {clock.now().isoformat(timespec='seconds')}")
 
@@ -241,12 +251,16 @@ def main(argv: list[str] | None = None) -> int:
         own_ports={ports["main"], ports["memory"]},
         record_dir=config.get("record_dir"),
         record_prompts=bool(config.get("record_prompts")),
+        boot=boot,
+        seq_base=int(config.get("call_seq_base") or 0),
     )
 
     # 3. Isolation without a product switch.
     isolation.disable_log_retention_sweep()
     isolation.isolate_config_manager(Path(config["run_dir"]) / "appdata")
     isolation.disable_steam()
+    forced = isolation.force_free_route(config.get("non_mainland"))
+    _log(f"free route: {'forced, non-mainland=' + str(config.get('non_mainland')) if forced else 'left to the product'}")
     shims = isolation.install_mtime_shims(clock)
 
     # 4. The servers, imported with no loop running, as the launcher does.
@@ -259,6 +273,12 @@ def main(argv: list[str] | None = None) -> int:
 
     _log(f"servers imported in {time.perf_counter() - started:.1f}s")
 
+    # The product's desktop probes answer for the simulated user from here on.
+    from tests.nekobox.stack import desktop as desktop_shims
+
+    sim_desktop = desktop_shims.SimDesktop()
+    shims.extend(desktop_shims.install(sim_desktop))
+
     from tests.nekobox.stack.control import ChildState
 
     loop = SimEventLoop(
@@ -270,7 +290,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     asyncio.set_event_loop(loop)
     tracker.on_change = loop.nb_poke
-    state = ChildState(clock=clock, loop=loop, tracker=tracker, audit=audit, ports=ports, shims=shims)
+    state = ChildState(
+        clock=clock, loop=loop, tracker=tracker, audit=audit, ports=ports, shims=shims, desktop=sim_desktop, boot=boot
+    )
 
     def request_stop(reason: str) -> None:
         loop.call_soon_threadsafe(state.request_shutdown, reason)
@@ -291,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
             loop.run_until_complete(loop.shutdown_asyncgens())
         finally:
             loop.close()
+            clock.flush_journal()
     _log("stopped")
     return 1 if state.failure else 0
 

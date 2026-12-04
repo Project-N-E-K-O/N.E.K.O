@@ -40,6 +40,13 @@ class SimUserModel:
     extra_body: dict[str, Any] = field(default_factory=dict)
 
 
+#: What ``neko.free_route`` may say, and what each makes of the product's
+#: region override (None: detect, False: mainland, True: not mainland).
+FREE_ROUTES: dict[str, bool | None] = {"auto": None, "mainland": False, "overseas": True}
+#: What ``neko.content_region`` may say, and whether each is the Chinese content region.
+CONTENT_REGIONS: dict[str, bool | None] = {"auto": None, "china": True, "other": False}
+
+
 @dataclass
 class NekoSide:
     """The stack under test. The defaults are the product's free tier."""
@@ -48,6 +55,16 @@ class NekoSide:
     assist_api: str = "free"
     character_name: str = "奈奈"
     language: str = "zh-CN"
+    #: Which entry of the free tier the stack talks to: ``"auto"`` lets the
+    #: product decide from this machine's exit address, as the application
+    #: does; ``"mainland"`` and ``"overseas"`` force one. Set in the child
+    #: process through the product's own debug override, at run time.
+    free_route: str = "auto"
+    #: Which content region the product takes the user to be in: the sites
+    #: proactive chat reads and the search engine it uses. ``"auto"`` goes by
+    #: the machine's locale, as the application does; ``"china"`` and
+    #: ``"other"`` set the product's own environment switch for the child.
+    content_region: str = "auto"
     #: Extra keys merged into the provisioned core_config.json (rarely needed).
     core_config_overrides: dict[str, Any] = field(default_factory=dict)
 
@@ -113,15 +130,71 @@ class Proactive:
     #: After a session's last turn, how long the window stays open with the
     #: user idle (simulated seconds), giving proactive chat room to fire.
     linger_seconds: tuple[float, float] = (120.0, 900.0)
-    #: Cap on proactive requests per lingering period. The page has no such
-    #: cap; an unanswered request is delivered every time, so this bounds how
-    #: many unanswered messages (and model calls) one idle window produces.
-    max_requests_per_linger: int = 3
+    #: Cap on proactive requests per lingering period; 0 means none, which is
+    #: what the page does: it keeps asking, at growing intervals, for as long
+    #: as the window stays open.
+    max_requests_per_linger: int = 0
+    #: She lets NEKO look at the screen (the page's privacy switch; on by
+    #: default for a first start in China). Proactive requests then carry a
+    #: screenshot and the window title, taken from the picture library.
+    vision: bool = True
+
+
+@dataclass
+class Visuals:
+    """Pictures: what she sends in the conversation and what is on her screen."""
+
+    enabled: bool = True
+    #: Where the picture library is. Empty: ``<data dir>/visuals/<persona>``.
+    library_dir: str = ""
+    #: Attach the picture that belongs to a fact when she first tells it.
+    send_images: bool = True
+
+
+@dataclass
+class AppClosed:
+    """When the application is not running at all (the stack is really stopped)."""
+
+    #: Chance that she shuts the computer down after the last session of a day
+    #: and starts it the next morning.
+    overnight_probability: float = 0.25
+    #: When the computer is started again after such a night.
+    morning_start: str = "07:20"
+    #: Days (1-based) on which the application stays closed from the night
+    #: before until ``away_until``: she is out of town with the machine off.
+    away_days: tuple[int, ...] = ()
+    away_until: str = "21:45"
+    #: How many times the application is killed in the middle of a session
+    #: (no shutdown, nothing settled) and opened again a few minutes later.
+    crashes: int = 0
+    #: Simulated seconds from such a kill to the reopening.
+    crash_downtime_seconds: tuple[float, float] = (120.0, 600.0)
+
+
+@dataclass
+class Snapshots:
+    """A copy of the stack's data at the end of every simulated day, and the point a run can resume from."""
+
+    enabled: bool = True
+
+
+@dataclass
+class Resilience:
+    """What the run does when the free tier pushes back or the network drops."""
+
+    #: Real seconds to wait before a turn is tried again after a rate-limit or
+    #: quota answer; one entry per attempt, the last one repeats.
+    rate_limit_waits: tuple[float, ...] = (60.0, 180.0, 600.0, 1800.0)
+    #: How many such waits one turn may take before the run gives up on it.
+    rate_limit_attempts: int = 8
+    #: Real seconds to wait before a turn that got no reply is tried again.
+    no_reply_waits: tuple[float, ...] = (5.0, 30.0, 120.0)
 
 
 @dataclass
 class Record:
-    #: Save the body of every model request the stack sends (prompts included).
+    #: Save every model call the stack makes: the request body (prompts
+    #: included), the reply, the product's call type and the simulated time.
     prompts: bool = True
 
 
@@ -164,6 +237,10 @@ class RunConfig:
     routine: Routine = field(default_factory=Routine)
     speed: Speed = field(default_factory=Speed)
     proactive: Proactive = field(default_factory=Proactive)
+    visuals: Visuals = field(default_factory=Visuals)
+    app_closed: AppClosed = field(default_factory=AppClosed)
+    snapshots: Snapshots = field(default_factory=Snapshots)
+    resilience: Resilience = field(default_factory=Resilience)
     record: Record = field(default_factory=Record)
     ports: Ports = field(default_factory=Ports)
     source_path: str = ""
@@ -188,12 +265,33 @@ class RunConfig:
             raise RunConfigError("'name' must be a short name usable as a directory name (no path separators, no spaces)")
         if self.days < 1:
             raise RunConfigError("'days' must be at least 1")
+        if self.neko.free_route not in FREE_ROUTES:
+            raise RunConfigError(f"'neko.free_route' must be one of {list(FREE_ROUTES)}, not {self.neko.free_route!r}")
+        if self.neko.content_region not in CONTENT_REGIONS:
+            raise RunConfigError(
+                f"'neko.content_region' must be one of {list(CONTENT_REGIONS)}, not {self.neko.content_region!r}"
+            )
+        if self.proactive.max_requests_per_linger < 0:
+            raise RunConfigError("'proactive.max_requests_per_linger' must be 0 (no cap) or a positive number")
+        closed = self.app_closed
+        if not 0.0 <= closed.overnight_probability <= 1.0:
+            raise RunConfigError("'app_closed.overnight_probability' must be between 0 and 1")
+        if closed.crashes < 0:
+            raise RunConfigError("'app_closed.crashes' must not be negative")
+        if any(day < 2 or day > self.days for day in closed.away_days):
+            raise RunConfigError("'app_closed.away_days' must name days from 2 to the last day of the run")
+        if not self.resilience.rate_limit_waits or not self.resilience.no_reply_waits:
+            raise RunConfigError("'resilience' wait lists must not be empty")
+        if self.resilience.rate_limit_attempts < 1:
+            raise RunConfigError("'resilience.rate_limit_attempts' must be at least 1")
         if self.start.tzinfo is not None:
             raise RunConfigError("'start' is local time and takes no UTC offset")
         max_tokens = self.simuser.max_tokens
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise RunConfigError("'simuser.max_tokens' must be a positive whole number: every model call has an output limit")
-        for section_name, section in (("routine", self.routine), ("speed", self.speed), ("proactive", self.proactive)):
+        for section_name, section in (
+            ("routine", self.routine), ("speed", self.speed), ("proactive", self.proactive), ("app_closed", closed),
+        ):
             for key, hint in get_type_hints(type(section)).items():
                 # A pair of numbers is a range (turns, seconds); a pair of strings is a
                 # time window, which may run past midnight and has no such order.
@@ -294,6 +392,7 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
     known = {
         "name", "start", "days", "seed", "persona", "greeting",
         "simuser", "neko", "routine", "speed", "proactive", "record", "ports",
+        "visuals", "app_closed", "snapshots", "resilience",
     }
     unknown = sorted(key for key in raw if key not in known and not key.startswith("_"))
     if unknown:
@@ -316,6 +415,10 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
         routine=_section(Routine, raw.get("routine"), "routine"),
         speed=_section(Speed, raw.get("speed"), "speed"),
         proactive=_section(Proactive, raw.get("proactive"), "proactive"),
+        visuals=_section(Visuals, raw.get("visuals"), "visuals"),
+        app_closed=_section(AppClosed, raw.get("app_closed"), "app_closed"),
+        snapshots=_section(Snapshots, raw.get("snapshots"), "snapshots"),
+        resilience=_section(Resilience, raw.get("resilience"), "resilience"),
         record=_section(Record, raw.get("record"), "record"),
         ports=_section(Ports, raw.get("ports"), "ports"),
         source_path=source_path,
@@ -339,7 +442,13 @@ def load_run_config(path_or_name: str) -> RunConfig:
 
 
 __all__ = [
+    "AppClosed",
+    "CONTENT_REGIONS",
+    "FREE_ROUTES",
     "NekoSide",
+    "Resilience",
+    "Snapshots",
+    "Visuals",
     "Ports",
     "Proactive",
     "Record",

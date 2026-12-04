@@ -80,7 +80,9 @@
         {"id": "d06-sister-fix", "time": "day", "share": "normal", "summary": "想起来说错了妹妹的年级",
          "facts": [{"id": "d06-sister-fix-1", "kind": "correction", "supersedes": "d03-sister-2", "text": "之前说错了，妹妹不是大三，是大四，明年六月毕业"}]},
         {"id": "d06-ikea", "time": "17:00", "share": "normal", "summary": "去宜家买了台灯",
-         "facts": [{"id": "d06-ikea-1", "kind": "event", "text": "下午一个人去了宜家，买了个床头台灯和两个收纳盒"}]}
+         "facts": [{"id": "d06-ikea-1", "kind": "event", "text": "下午一个人去了宜家，买了个床头台灯和两个收纳盒"}]},
+        {"id": "d06-game", "time": "21:00", "share": "eager", "summary": "星露谷的温室修好了",
+         "facts": [{"id": "d06-game-1", "kind": "event", "text": "晚上玩星露谷，攒了快一周的钱，温室终于修好了"}]}
       ]
     },
     {
@@ -116,7 +118,9 @@
         {"id": "d09-pilates", "time": "day", "share": "normal", "summary": "没报游泳，改报了普拉提",
          "facts": [{"id": "d09-pilates-1", "kind": "correction", "supersedes": "d05-checkup-2", "text": "游泳课没报，嫌这个天下水太冷，改报了普拉提，每周六上午十点，这周六第一节"}]},
         {"id": "d09-neck", "time": "evening", "share": "normal", "summary": "肩颈疼",
-         "facts": [{"id": "d09-neck-1", "kind": "event", "text": "今天肩膀和脖子特别疼，贴了膏药"}]}
+         "facts": [{"id": "d09-neck-1", "kind": "event", "text": "今天肩膀和脖子特别疼，贴了膏药"}]},
+        {"id": "d09-puzzle", "time": "evening", "share": "normal", "summary": "解谜小游戏的好友周榜排第三",
+         "facts": [{"id": "d09-puzzle-1", "kind": "event", "text": "最近在玩一个叫箱子迷城的解谜小游戏，这周通了 38 关，好友周榜阿宁第一，我排第三"}]}
       ]
     },
     {
@@ -185,7 +189,9 @@
          "facts": [
            {"id": "d14-gift-1", "kind": "plan", "text": "爸爸下周六过生日，今年六十整"},
            {"id": "d14-gift-2", "kind": "event", "text": "给爸爸买了个肩颈按摩仪，已经寄回成都了"}
-         ]}
+         ]},
+        {"id": "d14-game", "time": "21:00", "share": "normal", "summary": "星露谷进到第二年夏天",
+         "facts": [{"id": "d14-game-1", "kind": "event", "text": "星露谷进到第二年夏天了，今天光卖蓝莓就赚了三千多金"}]}
       ]
     },
     {
