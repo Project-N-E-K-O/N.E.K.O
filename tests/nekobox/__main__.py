@@ -122,7 +122,9 @@ def _run_engine(engine_factory) -> int:
         print(f"nekobox: {exc}", file=sys.stderr)
         return 2
     _print_summary(summary)
-    if summary.get("stopped_on_request"):
+    # A stop that was asked for and carried out. One after which the stack could not be stopped is a
+    # failure like any other, and falls through to the next line.
+    if summary.get("stopped_on_request") and not summary.get("stack_left_running"):
         return 4
     if summary["failure"]:
         return 1

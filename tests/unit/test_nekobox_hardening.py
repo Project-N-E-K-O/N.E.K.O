@@ -986,6 +986,45 @@ async def test_a_stack_that_will_not_die_at_the_end_does_not_cost_the_run_its_su
     progress = runctl.read_progress(whole.run_dir)
     assert progress["state"] == "failed" and progress["application_running"] is True
 
+    # A stop was asked for, and then the stack could not be stopped: both are said, and the run
+    # ends as failed, not as "stopped". (A stop that is carried out ends as stopped; see above.)
+    asked_to_stop = _engine(tmp_path / "asked_to_stop")
+    stack, page = asked_to_stop.stack, asked_to_stop.front
+    monkeypatch.setattr(engine_module.stack_process, "StackProcess", lambda *args, **kwargs: stack)
+    monkeypatch.setattr(engine_module, "HeadlessFrontend", lambda *args, **kwargs: page)
+    asked_to_stop.prepare = lambda: runctl.set_flag(asked_to_stop.run_dir, "stop", note="asked while it was preparing")
+    asked_to_stop.config.snapshots.enabled = False
+    asked_to_stop.config.days = 1
+    asked_to_stop.plan = [_session()]
+    asked_to_stop._summarize = lambda **fields: {"failure": fields["failure"]}
+    asked_to_stop._run_session = went_well
+    stack.stop = stop
+    summary = await asked_to_stop.run()
+    assert summary["failure"].startswith("stopped on request") and "; the stack could not be stopped: " in summary["failure"]
+    # (Asked before the application was started here, so nothing says it is running: what is looked
+    # at is the state the run ends in.)
+    assert runctl.read_progress(asked_to_stop.run_dir)["state"] == "failed"
+
+    # The command line goes by the same: a stop that was carried out is exit code 4, one after
+    # which the stack is still there is a failure.
+    from tests.nekobox import __main__ as cli
+
+    def ending(**fields):
+        base = {"failure": "", "stopped_on_request": False, "stack_left_running": False, "real_data": {"clean": True}}
+        result = {**base, **fields}
+
+        async def run():
+            return result
+
+        return lambda: SimpleNamespace(run=run, run_dir=tmp_path)
+
+    monkeypatch.setattr(cli, "_print_summary", lambda summary: None)
+    assert cli._run_engine(ending()) == 0
+    assert cli._run_engine(ending(failure="stopped on request", stopped_on_request=True)) == 4
+    assert cli._run_engine(ending(
+        failure="stopped on request; the stack could not be stopped: still running", stopped_on_request=True, stack_left_running=True,
+    )) == 1
+
 
 def test_the_index_of_memory_cuts_with_a_mark_and_takes_out_what_looks_like_a_key(monkeypatch):
     monkeypatch.setattr(keys, "_handed_out", set())

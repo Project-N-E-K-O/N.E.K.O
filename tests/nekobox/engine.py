@@ -1834,18 +1834,19 @@ class Engine:
                 exit_code, token_usage = await self._wind_down()
             finally:
                 reservation.release()
-        if self._stack_not_stopped:
-            # The stack is still there. Nothing written from here on says that it is not, and the
-            # run did not end well, however its sessions went.
-            if not failure:
-                failure = f"the stack could not be stopped: {self._stack_not_stopped}"
-        elif self.stack_up:
+        if not self._stack_not_stopped and self.stack_up:
             # The stack is stopped, and the simulated clock stopped with it:
             # what is written from here on says "not running", at this time.
             self._frozen_sim = self.sim_epoch()
         if self._interrupted is not None and not failure:
             # The sessions were all done; the Ctrl-C came while winding down.
             failure = "interrupted while winding down"
+        if self._stack_not_stopped:
+            # The stack is still there. Nothing written from here on says that it is not, and the
+            # run did not end well, however its sessions went and whatever else ended it: said
+            # beside any other reason, and what the run's last state goes by.
+            problem = f"the stack could not be stopped: {self._stack_not_stopped}"
+            failure = f"{failure}; {problem}" if failure else problem
         after = realroot.snapshot(roots)
         summary = self._summarize(
             failure=failure,
@@ -1863,7 +1864,8 @@ class Engine:
         self.recorder.write_json("wakes.json", self._wake_log())
         self.recorder.write_json("summary.json", summary)
         self._write_progress(
-            "interrupted" if self._interrupted is not None else "stopped" if self._stop_requested
+            "failed" if self._stack_not_stopped
+            else "interrupted" if self._interrupted is not None else "stopped" if self._stop_requested
             else "failed" if failure else "finished",
             failure=failure,
         )
@@ -2004,6 +2006,7 @@ class Engine:
             "run_dir": str(self.run_dir),
             "failure": parts["failure"],
             "stopped_on_request": self._stop_requested,
+            "stack_left_running": bool(self._stack_not_stopped),
             "child_exit_code": parts["exit_code"],
             "warnings": self._warnings,
             "sim_start": config.start.isoformat(timespec="seconds"),
