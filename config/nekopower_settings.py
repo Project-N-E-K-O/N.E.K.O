@@ -157,12 +157,29 @@ the same tendency."""
 QUERY_LEDGER_ROWS = 8
 """Most commissions one query answer lists."""
 
-QUERY_RESULT_MAX_TOKENS = 520
-"""Cap on the text of one query answer."""
+QUERY_RESULT_MAX_TOKENS = 860
+"""Cap on the text of one query answer. (Raised by 340 from 520 when a
+commission under way came to be told with where it is at,
+``QUERY_PROGRESS_MAX_TOKENS``: room for two such lines at their longest, or
+six to nine at what such a line measured, 36 to 50 tokens more, so the other
+commissions are not left out for them.)"""
 
 QUERY_ROW_MAX_TOKENS = 100
 """Cap on one commission line in a query answer: its title, where it stands,
 what it used so far (``QUERY_USAGE_MAX_TOKENS``) and what came of it."""
+
+QUERY_PROGRESS_MAX_TOKENS = 170
+"""Room in the line of a commission under way for where it is at, on top of
+``QUERY_ROW_MAX_TOKENS``: what its task agent is doing right now (as the
+HUD shows it, ``BOARD_DOING_MAX_TOKENS`` at most) and the latest milestone it
+reported (``MILESTONE_MAX_TOKENS``), each with its label (some 20 tokens
+for both in the longest language): 60 + 80 + 20, and a little to spare. Only
+a line that says either of them is given this room. Read from the ledger; no
+model is asked."""
+
+QUERY_DETAIL_MILESTONE_MAX_TOKENS = 200
+"""Cap on the latest milestone a task agent reported, inside a
+single-commission detail view."""
 
 QUERY_PERMISSION_ROW_MAX_TOKENS = 150
 """Cap on the line of a commission that waits for a permission. It names what
@@ -179,8 +196,13 @@ when it was added, so a line says as much of its commission as before."""
 QUERY_RECENT_SECONDS = 24 * 3600.0
 """How far back finished commissions are still listed by a query."""
 
-QUERY_DETAIL_MAX_TOKENS = 1200
-"""Cap on the text of a single-commission detail view looked up by id."""
+QUERY_DETAIL_MAX_TOKENS = 1500
+"""Cap on the text of a single-commission detail view looked up by id.
+(Raised by 300 from 1200 when the view came to tell what the task agent is
+doing (``BOARD_DOING_MAX_TOKENS``) and its latest milestone
+(``QUERY_DETAIL_MILESTONE_MAX_TOKENS``), each on a line with its label: the
+view is cut from its end, and the end of a question or of a result, which
+come after them, is not to be cut for them.)"""
 
 QUERY_DETAIL_RESULT_MAX_TOKENS = 900
 """Cap on the result summary or status reason inside a single-commission detail view."""
@@ -649,6 +671,12 @@ no further back."""
 BOARD_DOING_PART_MAX_TOKENS = 28
 """Cap on each of its parts (the title, the todo item, the tool and what it
 was used on)."""
+
+MILESTONE_MAX_TOKENS = 80
+"""Cap on the latest milestone a task agent reported (``report`` with status
+``progress``: one or two sentences of its own, while it goes on working), as
+the HUD card shows it under what the task agent is doing, and as a line of a
+query answer tells it to her."""
 
 BOARD_RECENT_SECONDS = 3 * 24 * 3600.0
 """A session of one commission that belongs to no project is on the board

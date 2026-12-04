@@ -254,6 +254,25 @@ async def test_progress_reports_are_recorded_and_change_nothing(hosts, tmp_path)
     assert len(await outbox(host, "task_result")) == 1
 
 
+async def test_a_progress_report_is_shown_with_its_commission_and_read_back_for_a_query(hosts, tmp_path):
+    told: list[tuple[str, str]] = []
+    llm = ScriptedLLM(
+        [
+            [call("report", {"status": "progress", "summary": "half way"}), finish("tool_calls")],
+            _report("ready", "all done"),
+        ]
+    )
+    host = _host(hosts, tmp_path, llm, on_milestone=lambda cid, text: told.append((cid, text)))
+
+    receipt = await _dispatch(host, "sort the photos")
+    await wait_status(host, receipt.commission_id, "done")
+
+    # Told while the work went on; nothing else of it changed (no report goes out for it).
+    assert told == [(receipt.commission_id, "half way")]
+    assert await host.ledger.latest_milestone(receipt.commission_id) == "half way"
+    assert len(await outbox(host, "task_result")) == 1
+
+
 async def test_text_increments_are_stored_as_one_row(hosts, tmp_path):
     words = [say(f"word{n} ") for n in range(50)]
     host = _host(hosts, tmp_path, ScriptedLLM([[*words, finish()]]))

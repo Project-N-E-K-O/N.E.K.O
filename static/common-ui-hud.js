@@ -828,6 +828,52 @@ window.AgentHUD._syncTaskDescriptionRow = function (card, task, isRunning) {
     }
 };
 
+// The latest milestone the familiar reported while it works on (task.milestone, its own one
+// or two sentences): one line under what it is doing, until the task is over. The words are
+// the familiar's, in the language of the commission, so the row carries no label of its own.
+window.AgentHUD._syncTaskMilestoneRow = function (card, task) {
+    if (!card) return;
+    const isTerminal = task.status === 'completed' || task.status === 'failed' || task.status === 'blocked' || task.status === 'cancelled';
+    const text = (!isTerminal && typeof task.milestone === 'string') ? task.milestone.trim() : '';
+    let row = card.querySelector('.task-card-milestone');
+    if (!text) {
+        if (row) row.remove();
+        return;
+    }
+    if (!row) {
+        row = document.createElement('div');
+        row.className = 'task-card-milestone';
+        Object.assign(row.style, {
+            color: 'var(--neko-popup-text-sub, #888)',
+            fontSize: '11px',
+            lineHeight: '1.35',
+            marginTop: '2px',
+            marginBottom: '3px',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap'
+        });
+    }
+    // Placed on every sync, not only when made: what the familiar is doing may come after the
+    // milestone did, and its row is put before the progress row, above this one.
+    const descRow = card.querySelector('.task-card-desc');
+    if (descRow && descRow.parentNode === card) {
+        if (descRow.nextSibling !== row) card.insertBefore(row, descRow.nextSibling);
+    } else {
+        const before = card.querySelector('.task-progress-row') || card.querySelector('.task-ask');
+        if (before && before.parentNode === card) {
+            if (row.nextSibling !== before) card.insertBefore(row, before);
+        } else if (row.parentNode !== card) {
+            card.appendChild(row);
+        }
+    }
+    const shown = `🚩 ${text}`;
+    if (row.textContent !== shown) {
+        row.textContent = shown;
+        row.title = text;
+    }
+};
+
 // 缓存当前显示器边界信息（多屏幕支持）
 let cachedDisplayHUD = {
     x: 0,
@@ -2372,6 +2418,7 @@ window.AgentHUD._updateTaskCard = function (card, task) {
     this._syncTaskActions(card, task, isTerminal);
 
     this._syncTaskDescriptionRow(card, task, isRunning);
+    this._syncTaskMilestoneRow(card, task);
     this._syncTaskAsk(card, task);
     this._syncTaskFamiliar(card.querySelector('.task-card-header-left'), task);
 
@@ -2733,6 +2780,7 @@ window.AgentHUD._createTaskCard = function (task) {
 
     this._syncTaskActions(card, task, isTerminal);
     this._syncTaskDescriptionRow(card, task, isRunning);
+    this._syncTaskMilestoneRow(card, task);
     this._syncTaskAsk(card, task);
 
     // === 第二行：倒计时 + 进度条（仅运行中任务） ===
