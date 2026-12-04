@@ -270,7 +270,12 @@ jobs:
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The limit is the tests' own (set on their steps below) plus room for the
+    # install step. That step fetches about 35 MB of system packages through
+    # the runner's apt mirror: 40 s as a rule, 13 to 15 minutes when the mirror
+    # crawls. With one 10-minute limit for the whole job, a slow mirror got the
+    # job cancelled before a single test had run.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -299,6 +304,7 @@ jobs:
           done
 
       - name: Run shared cat interactions on the actual page
+        timeout-minutes: 9
         run: >-
           python -m pytest -c /dev/null --confcutdir=tests/frontend
           tests/frontend/test_avatar_ui_buttons_split.py
@@ -312,7 +318,8 @@ jobs:
   social-hub-presence-browser:
     name: social hub presence (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # See the note on cat-basic-interactions-browser: room for a slow apt mirror, the tests keep their own limit.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -334,12 +341,14 @@ jobs:
           done
 
       - name: Run social hub presence menu browser regressions
+        timeout-minutes: 9
         run: python tests/frontend/test_social_hub_presence_browser.py -v
 
   remote-voice-chromium:
     name: remote voice manager (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # See the note on cat-basic-interactions-browser: room for a slow apt mirror, the tests keep their own limit.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -362,18 +371,21 @@ jobs:
           done
 
       - name: Run actual remote voice manager page
+        timeout-minutes: 5
         env:
           NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/remote-voice-chromium
         run: node tests/frontend/remote_voice_manager_browser.cjs
 
       - name: Run actual voice preview cancellation page
+        timeout-minutes: 5
         env:
           NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/voice-preview-chromium
         run: node tests/frontend/voice_preview_browser.cjs
 
       - name: Run actual prepared overwrite recovery page
+        timeout-minutes: 4
         env:
           NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/voice-recovery-chromium
@@ -393,7 +405,8 @@ jobs:
   voice-enrollment-browser:
     name: voice enrollment duration (Chromium actual page)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # See the note on cat-basic-interactions-browser: room for a slow apt mirror, the tests keep their own limit.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -413,6 +426,7 @@ jobs:
           done
 
       - name: Run actual enrollment page and AudioWorklet with fixed quiet speech
+        timeout-minutes: 9
         env:
           NODE_PATH: ${{ runner.temp }}/voice-enrollment-browser/node_modules
         run: |
