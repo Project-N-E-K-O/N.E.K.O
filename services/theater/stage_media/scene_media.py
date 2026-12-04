@@ -627,7 +627,7 @@ class SceneMediaMixin(object):
                 # the same question: same kinds asked, same kinds skipped for the same reasons.
                 # Otherwise its complete / missing would be wrong for this request, and a
                 # dependency job (below) takes the results from it instead.
-                if (set(want) <= set(j.get('want') or ()) and j.get('requested') == asked
+                if (set(want) <= set(j.get('want') or ()) and set(j.get('requested') or ()) == set(asked)
                         and (j.get('skipped') or {}) == skipped):
                     return 200, {'ok': True, 'cached': False, 'media_id': j['id'], 'key': key}
             # Kinds another job for this scene is already making are not made twice (two music
