@@ -981,8 +981,14 @@
   }
   function handle(d) {
     if (!HOST) {
-      // The session first: the first beat (sent right below) already names it.
-      if (d.kind === 'snapshot' && d.sessionId && ownsSession(d)) S.sessionId = String(d.sessionId);
+      // The session first: the first beat (sent right below) already names it. A new session
+      // starts without a host: an answer heard for the previous one says nothing about it
+      // (the same session's snapshot keeps a valid answer).
+      if (d.kind === 'snapshot' && d.sessionId && ownsSession(d) && String(d.sessionId) !== S.sessionId) {
+        S.sessionId = String(d.sessionId);
+        hostSeenAt = 0;
+        checkHost();
+      }
       // Chat window (runs the theater): heartbeat while the show runs.
       if ((d.kind === 'snapshot' || d.kind === 'performance' || d.kind === 'line') && ownsSession(d)) {
         S.active = enabled();

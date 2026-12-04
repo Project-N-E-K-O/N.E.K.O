@@ -361,3 +361,28 @@ test("a host showing another session is not this theater's host", () => {
     assert.equal(theaterB.curtain.state().host, true, 'b has its host');
     assert.equal(theaterA.curtain.state().host, false, "b's host does not count for a");
 });
+
+test("a host answer for the previous session does not count for the next one", () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    let current = 'a';
+    const host = createWindow(bus, clock, { host: true });
+    const theater = createWindow(bus, clock, { host: false, runtime: { isActive: () => true, refresh() {}, getState: () => ({ sessionId: current }) } });
+    const channel = new bus.Channel('neko-gal-curtain');
+    const snapA = { kind: 'snapshot', storyId: 's1', sessionId: 'a', revision: 1, scene: {} };
+    theater.stage(snapA); channel.postMessage(snapA);
+    for (let i = 0; i < 6; i += 1) { clock.now += 250; theater.tick(clock.now); host.tick(clock.now); }
+    assert.equal(theater.curtain.state().host, true, 'a has its host');
+    host.kill();                                   // no host for what follows
+    current = 'b';
+    theater.stage({ kind: 'snapshot', storyId: 's2', sessionId: 'b', revision: 1, scene: {} });
+    assert.equal(theater.curtain.state().host, false, "a's answer is not b's");
+    // The same session's snapshot keeps a valid answer.
+    const h2 = createWindow(bus, clock, { host: true });
+    const snapB = { kind: 'snapshot', storyId: 's2', sessionId: 'b', revision: 2, scene: {} };
+    channel.postMessage(snapB);
+    for (let i = 0; i < 6; i += 1) { clock.now += 250; theater.tick(clock.now); h2.tick(clock.now); }
+    assert.equal(theater.curtain.state().host, true, 'a host showing b answers');
+    theater.stage(snapB);
+    assert.equal(theater.curtain.state().host, true, 'a repeated snapshot of the same session keeps it');
+});
