@@ -65,6 +65,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyOpper': 'ASSIST_API_KEY_OPPER',
         'assistApiKeyAtlascloud': 'ASSIST_API_KEY_ATLASCLOUD',
         'assistApiKeyStandardcompute': 'ASSIST_API_KEY_STANDARDCOMPUTE',
+        'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
     }
 
     @pytest.mark.unit
@@ -113,6 +114,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_OPPER',
                        'ASSIST_API_KEY_ATLASCLOUD',
                        'ASSIST_API_KEY_STANDARDCOMPUTE',
+                       'ASSIST_API_KEY_WORLDROUTER',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
@@ -510,12 +512,48 @@ class TestStandardComputeResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+
+class TestWorldRouterResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('wr_key', ['', 'sk-wr-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, wr_key,
+    ):
+        """Resolve each WorldRouter task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'worldrouter',
+            'assistApiKeyWorldrouter': wr_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_WORLDROUTER'] == wr_key
+        assert cfg['OPENROUTER_API_KEY'] == wr_key
+        assert cfg['AGENT_MODEL_API_KEY'] == wr_key
+        expected_models = {
+            'conversation': 'claude-sonnet-4-6:value-lite',
+            'memory': 'deepseek-v4-flash',
+            'recognition': 'deepseek-v4-flash',
+            'decision': 'deepseek-v4-flash',
+            'vision': 'claude-sonnet-4-6:value-lite',
+            'agent': 'claude-sonnet-4-6:value-lite',
+        }
+        for task, model in expected_models.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == wr_key, task
+            assert resolved['base_url'] == 'https://inference-api.worldrouter.ai/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAssistOnlyKeyIsolation:
     """coreApiKey always belongs to another vendor when the assist provider is assist-only."""
 
     @pytest.mark.unit
     def test_catalog_has_assist_only_providers(self):
-        assert {'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute'} <= set(_ASSIST_ONLY_PROVIDERS)
+        assert {'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'worldrouter'} <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
     @pytest.mark.unit
@@ -1153,6 +1191,7 @@ class TestProviderExclusion:
             'opper',
             'atlascloud',
             'standardcompute',
+            'worldrouter',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',

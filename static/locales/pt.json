@@ -1596,6 +1596,7 @@
             "opper": "Opper (gateway de IA na UE)",
             "atlascloud": "Atlas Cloud (agregador de modelo)",
             "standardcompute": "Standard Compute (roteador de modelos)",
+            "worldrouter": "WorldRouter (gateway multimodelo)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (auto-hospedado)"
         },
@@ -1673,6 +1674,7 @@
             "opper": "Opper",
             "atlascloud": "Atlas Cloud",
             "standardcompute": "Standard Compute",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "A versão gratuita não requer chave API",
