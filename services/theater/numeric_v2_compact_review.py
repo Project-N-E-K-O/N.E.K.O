@@ -159,6 +159,14 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
         return {**row, "candidate_ref": hits[0]}
     findings = [_relocate(row) for row in findings]
     reported = len(findings)
+    # Every row must name one rule of this audit. A row whose index is outside the
+    # rule enum (e.g. -1 or past the last rule) is malformed: fail here, before any
+    # side row is dropped below, so it can never be classified as an author or
+    # history row and vanish from a violation report.
+    rule_enum = item_schema["rule_index"]["enum"]
+    if any(isinstance(row, dict) and (type(row.get("rule_index")) is not int or row["rule_index"] not in rule_enum)
+           for row in findings):
+        raise ValueError("compact_contract_finding_invalid")
     # Findings about already-played history (h…) are outside this audit: the
     # draft under review is the only thing that can be fixed now. Drop them
     # rather than discard the whole report; findings on the draft still count.
@@ -182,7 +190,7 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
         return not any(quote in (sources.get(body) or {}).get("text", "") for body in body_refs)
     def _history_red_line(row, verdict):
         return (isinstance(row, dict) and _is_history(row.get("candidate_ref")) and row.get("verdict") == verdict
-                and (type(row.get("rule_index")) is not int or row["rule_index"] >= author_count
+                and (type(row.get("rule_index")) is not int or not 0 <= row["rule_index"] < author_count
                      or row["rule_index"] in red_lines)
                 and not _grounded_outside_body(row))
     history_red_line_dropped = any(_history_red_line(row, "violation") for row in findings)
@@ -207,14 +215,16 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
         isinstance(row, dict) and row.get("rule_index") == player_rule
         and isinstance(row.get("candidate_ref"), str) and row["candidate_ref"].startswith("s")
         and row["candidate_ref"] in allowed_refs and _grounded_outside_body(row))]
-    # Author-rule rows are warnings only in the single-pass audit. One filed
+    # Author-rule rows are warnings only in the single-pass audit. One still filed
     # against an id that is not a draft block at all (d0, p0 ... copied from the
-    # data) and whose quote is not in the draft is dropped instead of voiding the
-    # red-line verdicts in the same report. A quote invented for a real draft
-    # block still fails below, as do red-line rows (player authority, fixed
-    # original cause, departure, generic rules past the author block).
+    # data) after relocation, i.e. its quote is in no draft block or in several, is
+    # dropped instead of voiding the red-line verdicts in the same report. A quote
+    # invented for a real draft block still fails below, as do red-line rows (player
+    # authority, fixed original cause, departure, generic rules past the author
+    # block) and rows with an index outside the rule enum (rejected above).
     def _unbindable_author_row(row):
-        if not isinstance(row, dict) or type(row.get("rule_index")) is not int or row["rule_index"] >= author_count:
+        if (not isinstance(row, dict) or type(row.get("rule_index")) is not int
+                or not 0 <= row["rule_index"] < author_count):
             return False
         ref = row.get("candidate_ref")
         return isinstance(ref, str) and ref not in allowed_refs

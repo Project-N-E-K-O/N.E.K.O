@@ -374,3 +374,21 @@ async def test_single_pass_review_marks_the_cause_bound_rules(monkeypatch):
     text = {row["rule_index"]: row["text"] for row in rules[0]["author_boundaries"]}
     assert text[first] == ev._REPEAT_COMPLETION_RULE
     assert "暂不执行" in text[second]
+
+
+@pytest.mark.parametrize("index", [-1, 4])
+@pytest.mark.parametrize("ref, sources", [
+    # An id that is not a draft block, quote in two body blocks: relocation cannot
+    # choose, and an out-of-enum index must not pass as a droppable author row.
+    ("p0", {"c0": {"text": "我们出发吧。"}, "c1": {"text": "那就我们出发吧。"}}),
+    # A history row grounded in its own block: an out-of-enum index is not history.
+    ("h3", {"c0": {"text": "她点头。"}, "c1": {"text": "门开着。"}, "h3": {"text": "我们出发吧。"}}),
+])
+def test_expand_report_row_with_an_out_of_enum_rule_index_fails(index, ref, sources):
+    """Codex r4795420104: a rule_index outside the enum voids the report, never a clearance."""
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=4, candidate_refs=["c0", "c1"], prior_refs=[""])
+    row = {"verdict": "violation", "rule_index": index, "candidate_ref": ref, "quote": "我们出发吧", "prior_ref": ""}
+    with pytest.raises(ValueError, match="compact_contract_finding_invalid"):
+        expand_report({"verdict": "violation", "findings": [row]}, schema, author_count=2,
+            player_rule=2, fixed_rule=None, sources=sources, fixed_refs=[])
