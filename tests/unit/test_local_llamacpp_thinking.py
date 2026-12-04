@@ -38,6 +38,9 @@ REMOTE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:8081/v1",
+    "http://127.0.0.2:8081/v1",
+    "http://127.0.0.3:8081/v1",
+    "http://0.0.0.0:8081/v1",
     "http://localhost:8080/v1",
     "http://LOCALHOST:1234/v1",
     "http://[::1]:8081/v1",
@@ -69,6 +72,9 @@ def test_is_local_endpoint_rejects_non_loopback(url):
     # vision / omni variants keep their own reasoning channel and are left alone
     ("qwen3-vl-plus", False),
     ("qwen3.8-omni-flash", False),
+    # embedding / rerank endpoints are not chat reasoning models
+    ("qwen3-embedding-8b", False),
+    ("qwen3-reranker-v2-multilingual", False),
     # non-Qwen local models are untouched
     ("llama-3.1-8b", False),
     ("deepseek-r1-distill-qwen-7b", False),
@@ -143,9 +149,30 @@ def test_rewrite_preserves_thinking_on_value_for_focus():
     }
 
 
-def test_rewrite_keeps_explicit_chat_template_kwargs():
-    explicit = {"enable_thinking": False, "chat_template_kwargs": {"enable_thinking": True}}
-    assert rewrite_local_thinking(LOCAL, explicit) is explicit
+def test_rewrite_preserves_explicit_enable_thinking_in_kwargs():
+    """An explicit enable_thinking inside the caller's kwargs wins over the registry knob."""
+    explicit = {
+        "enable_thinking": False,
+        "chat_template_kwargs": {"enable_thinking": True, "repeat_penalty": 1.0},
+    }
+    out = rewrite_local_thinking(LOCAL, explicit)
+    assert out == {
+        "enable_thinking": False,
+        "chat_template_kwargs": {"enable_thinking": True, "repeat_penalty": 1.0},
+    }
+    # input dict and its kwargs dict are never mutated
+    assert explicit["chat_template_kwargs"] == {"enable_thinking": True, "repeat_penalty": 1.0}
+
+
+def test_rewrite_merges_registry_knob_into_existing_kwargs():
+    """Other caller kwargs survive; the registry knob fills in only when absent."""
+    body = {"enable_thinking": False, "chat_template_kwargs": {"repeat_penalty": 1.0}}
+    out = rewrite_local_thinking(LOCAL, body)
+    assert out == {
+        "enable_thinking": False,
+        "chat_template_kwargs": {"repeat_penalty": 1.0, "enable_thinking": False},
+    }
+    assert body["chat_template_kwargs"] == {"repeat_penalty": 1.0}
 
 
 @pytest.mark.parametrize("body", [

@@ -26,6 +26,8 @@ hard-coding their own.
 from __future__ import annotations
 
 import copy
+import ipaddress
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -328,22 +330,41 @@ def get_agent_extra_body(model: str, base_url: str | None = None) -> dict | None
 # and returns an empty ``content`` (finish_reason=length); a 1200-token actor turn
 # then either yields no answer or times out. With the template kwarg the same
 # request returns a clean answer in ~0.4 s.
-# Scope: loopback hosts only (127.0.0.1 / localhost / ::1), so no remote provider
-# request shape changes. Model ids served locally are free-form (GGUF file names
-# such as ``qwen3.5-4b``); ``is_local_qwen_model`` recognises the hybrid family.
-_LOCAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# Scope: loopback hosts only (127.0.0.0/8, ::1, 0.0.0.0, localhost), so no remote
+# provider request shape changes. Model ids served locally are free-form (GGUF file
+# names such as ``qwen3.5-4b``); ``is_local_qwen_model`` recognises the hybrid family.
+_LOCAL_LOOPBACK_HOSTNAMES = frozenset({"localhost"})
 _LOCAL_QWEN_PREFIXES = ("qwen", "qwq")
+# Embedding / rerank endpoints are not chat reasoning models and must not be sent a
+# thinking toggle; vision / omni variants keep their own reasoning channel.
+_LOCAL_QWEN_EXCLUDED_MARKERS = ("embedding", "rerank")
 
 
 def is_local_endpoint(base_url: str | None) -> bool:
-    """True when ``base_url`` points at a loopback host (local llama.cpp / LM Studio / Ollama)."""
-    return (urlsplit(str(base_url or "")).hostname or "").lower() in _LOCAL_LOOPBACK_HOSTS
+    """True when ``base_url`` points at a loopback host (local llama.cpp / LM Studio / Ollama).
+
+    Matches the loopback IPv4/IPv6 range (``127.0.0.0/8``, ``::1``), the unspecified
+    ``0.0.0.0`` bind address llama-server commonly listens on, and the ``localhost``
+    hostname; remote hosts and bare non-loopback hostnames are left out."""
+    host = (urlsplit(str(base_url or "")).hostname or "").lower()
+    if host in _LOCAL_LOOPBACK_HOSTNAMES:
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return addr.is_loopback or addr.is_unspecified
 
 
 def is_local_qwen_model(model: str) -> bool:
     """True for a Qwen hybrid family id as a local server names it (``qwen3.5-4b``, ``Qwen3-8B``)."""
     name = (model or "").rsplit("/", 1)[-1].lower()
-    return name.startswith(_LOCAL_QWEN_PREFIXES) and "vl" not in name and "omni" not in name
+    if not name.startswith(_LOCAL_QWEN_PREFIXES):
+        return False
+    if any(marker in name for marker in _LOCAL_QWEN_EXCLUDED_MARKERS):
+        return False
+    segments = re.split(r"[-.]", name)
+    return "vl" not in segments and "omni" not in name
 
 
 def rewrite_local_thinking(
@@ -358,14 +379,17 @@ def rewrite_local_thinking(
     a local gateway (one-api / new-api / LiteLLM) forwarding to a cloud provider
     that still reads the top-level knob; llama.cpp and vLLM merely ignore the
     extra top-level key, so keeping it harms neither. Other keys pass through
-    untouched, an explicit ``chat_template_kwargs`` already present wins, and the
+    untouched. When the caller already supplies ``chat_template_kwargs`` its
+    entries are preserved; an explicit ``enable_thinking`` inside those kwargs
+    wins, and the registry knob is only filled in when the kwargs omit it. The
     input dict is never mutated. Returns the input unchanged when nothing applies."""
     if not is_local_endpoint(base_url) or not extra_body or "enable_thinking" not in extra_body:
         return extra_body
-    if "chat_template_kwargs" in extra_body:
-        return extra_body
     body = dict(extra_body)
-    body["chat_template_kwargs"] = {"enable_thinking": extra_body["enable_thinking"]}
+    existing_kwargs = extra_body.get("chat_template_kwargs") or {}
+    kwargs = dict(existing_kwargs)
+    kwargs.setdefault("enable_thinking", extra_body["enable_thinking"])
+    body["chat_template_kwargs"] = kwargs
     return body
 
 
