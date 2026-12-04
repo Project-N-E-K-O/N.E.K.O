@@ -10,6 +10,7 @@ const DOCS_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SRC_EXCLUDE = new Set([
   'README_en.md',
   'README_ja.md',
+  'README_ko.md',
   'README_ru.md',
   'README_zh-CN.md',
 ])
