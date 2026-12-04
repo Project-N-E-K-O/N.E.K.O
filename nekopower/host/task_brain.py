@@ -2187,7 +2187,10 @@ class TaskBrain:
         doing = ""
         try:
             if commission.status == "working" and not commission.resting:
-                doing = extract_doing_step(commission, await self._ledger.latest_tool_calls(commission.id))
+                # Told to her model: the last call without what may carry a secret.
+                doing = extract_doing_step(
+                    commission, await self._ledger.latest_tool_calls(commission.id), for_a_model=True
+                )
             milestone = await self._ledger.latest_milestone(commission.id)
         except asyncio.CancelledError:
             raise

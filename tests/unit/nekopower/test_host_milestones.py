@@ -123,13 +123,14 @@ async def test_a_query_tells_what_the_work_under_way_is_doing_and_its_latest_mil
 
     answer = await host.query("做到哪了", lanlan_name="Lan", lang="zh")
 
+    # The command it runs is not told to her model (it may carry a secret): the tool is named alone.
     assert answer.text.splitlines() == [
         "在办的事：",
-        "- 整理下载目录 (进行中) 正在做：bash: mv *.png pictures/ 使魔最近汇报的进展：已扫描完 2,314 个文件，开始按类型归档。",
+        "- 整理下载目录 (进行中) 正在做：bash 使魔最近汇报的进展：已扫描完 2,314 个文件，开始按类型归档。",
     ]
 
     detail = await host.query("", lanlan_name="Lan", lang="zh", commission_id=commission.id)
-    assert "正在做：bash: mv *.png pictures/" in detail.text.splitlines()
+    assert "正在做：bash" in detail.text.splitlines()
     assert "使魔最近汇报的进展：已扫描完 2,314 个文件，开始按类型归档。" in detail.text.splitlines()
 
     # A long milestone is cut in a line of the list, which is given room for it.
@@ -138,6 +139,46 @@ async def test_a_query_tells_what_the_work_under_way_is_doing_and_its_latest_mil
     (row,) = [line for line in answer.text.splitlines() if line.startswith("- ")]
     milestone = row.split("使魔最近汇报的进展：", 1)[1]
     assert 0 < count_tokens(milestone) <= MILESTONE_MAX_TOKENS + 1
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "secret", "told"),
+    [
+        ("bash", {"command": "curl -H 'Authorization: Bearer sk-live-0123456789' https://api.example.com"}, "sk-live-0123456789", "bash"),
+        ("web_fetch", {"url": "https://bucket.example.com/a.zip?X-Amz-Signature=deadbeef"}, "X-Amz-Signature", "web_fetch"),
+        ("browser_navigate", {"url": "https://example.com/reset?token=abc123secret"}, "abc123secret", "browser_navigate"),
+        ("grep", {"pattern": "ghp_0123456789abcdef"}, "ghp_0123456789abcdef", "grep"),
+        ("more_tools", {"tool": "web_fetch", "arguments": {"url": "https://example.com/?key=hidden-key"}}, "hidden-key", "web_fetch"),
+    ],
+)
+async def test_what_a_call_was_made_on_that_may_carry_a_secret_is_not_told_to_her(
+    host: NekoPowerHost, tool: str, args: dict[str, Any], secret: str, told: str
+) -> None:
+    from nekopower.host.commission_archive import extract_doing_step
+
+    commission = await _working(host, title="Fetch the report")
+    await host.ledger.append_event(commission.id, "tool_start", {"tool_name": tool, "tool_call_id": "t1", "args": args})
+
+    listed = await host.query("", lanlan_name="Lan", lang="en")
+    detail = await host.query("", lanlan_name="Lan", lang="en", commission_id=commission.id)
+
+    assert secret not in listed.text and secret not in detail.text
+    assert f"doing now: {told}" in listed.text
+    assert f"doing now: {told}" in detail.text.splitlines()
+    # The HUD, which stays on this machine, still shows what it was called on.
+    calls = await host.ledger.latest_tool_calls(commission.id)
+    assert secret in extract_doing_step(await host.ledger.get(commission.id), calls)
+
+
+async def test_a_path_is_still_told_to_her(host: NekoPowerHost) -> None:
+    commission = await _working(host, title="Read the code")
+    await host.ledger.append_event(
+        commission.id, "tool_start", {"tool_name": "read", "tool_call_id": "t1", "args": {"file_path": "C:/work/src/main.py"}}
+    )
+
+    answer = await host.query("", lanlan_name="Lan", lang="en")
+
+    assert "doing now: read: src/main.py" in answer.text
 
 
 async def test_a_query_tells_no_doing_of_work_nobody_is_at_and_nothing_of_work_that_is_over(host: NekoPowerHost) -> None:
