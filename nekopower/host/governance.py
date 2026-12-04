@@ -544,6 +544,7 @@ class GovernanceEngine:
         self._on_requester_wake = on_requester_wake
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._pending_budget_settlements: list[dict[str, Any]] = []
+        self._flush_settlements_task: asyncio.Task[int] | None = None
 
     async def aclose(self) -> None:
         """Drain any shielded CAS/notification tasks (including late-commit callbacks) before ledger shutdown."""
@@ -1609,9 +1610,11 @@ class GovernanceEngine:
         if not ids and not clean_actual:
             return ()
         extra_actors = tuple(str(a).strip() for a in extra_actor_keys if str(a).strip())
+        # Capture accounting timestamp once before first attempt so deferred retries across
+        # UTC midnight still attribute consumption to the original window.
+        recorded_at = self._clock()
 
         def work(conn: sqlite3.Connection) -> tuple[int, ...]:
-            tx_now = self._clock()
             if ids:
                 placeholders = ",".join("?" for _ in ids)
                 conn.execute(
@@ -1628,7 +1631,7 @@ class GovernanceEngine:
                 actor_key=actor_key,
                 extra_actor_keys=extra_actors,
                 proposed_usage=clean_actual,
-                now=tx_now,
+                now=recorded_at,
                 reference_id=reference_id,
             )
 
@@ -1653,6 +1656,7 @@ class GovernanceEngine:
                     "extra_actor_keys": list(extra_actors),
                     "actual_usage": dict(clean_actual),
                     "reference_id": reference_id,
+                    "recorded_at": recorded_at,
                 }
             )
         logger.warning(
@@ -1664,36 +1668,64 @@ class GovernanceEngine:
         raise last_exc
 
     async def flush_pending_budget_settlements(self) -> int:
-        """Retry any previously deferred budget settlements once SQLite recovers."""
-        if not self._pending_budget_settlements:
-            return 0
-        queued = list(self._pending_budget_settlements)
-        self._pending_budget_settlements.clear()
-        flushed = 0
-        remaining: list[dict[str, Any]] = []
-        for idx, item in enumerate(queued):
+        """Atomically commit all queued deferred budget settlements inside one shielded tracked task."""
+        while True:
+            inflight = self._flush_settlements_task
+            if inflight is not None and not inflight.done():
+                await asyncio.shield(inflight)
+                if not self._pending_budget_settlements:
+                    return 0
+                continue
+            if not self._pending_budget_settlements:
+                return 0
+            batch = list(self._pending_budget_settlements)
+
+            async def _run_batch() -> int:
+                def work(conn: sqlite3.Connection) -> int:
+                    committed = 0
+                    for item in batch:
+                        r_ids = [int(rid) for rid in item.get("reserved_usage_ids") or () if isinstance(rid, int) and rid > 0]
+                        if r_ids:
+                            ph = ",".join("?" for _ in r_ids)
+                            conn.execute(
+                                f"DELETE FROM budget_usage_ledger WHERE id IN ({ph})",
+                                tuple(r_ids),
+                            )
+                        actual = item.get("actual_usage") or {}
+                        if actual:
+                            self._insert_budget_usage_conn(
+                                conn,
+                                channel_slug=str(item.get("scope_key") or "global"),
+                                platform=str(item.get("platform") or ""),
+                                chat_type=str(item.get("chat_type") or ""),
+                                actor_key=str(item.get("actor_key") or ""),
+                                extra_actor_keys=tuple(item.get("extra_actor_keys") or ()),
+                                proposed_usage=actual,
+                                now=float(item.get("recorded_at") or self._clock()),
+                                reference_id=str(item.get("reference_id") or ""),
+                            )
+                        committed += 1
+                    return committed
+
+                try:
+                    committed_count = await self._ledger.run(work)
+                except sqlite3.OperationalError:
+                    return 0
+                # Remove committed batch items ONLY after the SQLite transaction succeeds so
+                # caller cancellation or transient errors can never drop unsettled entries.
+                batch_identities = {id(it) for it in batch}
+                self._pending_budget_settlements[:] = [
+                    it for it in self._pending_budget_settlements if id(it) not in batch_identities
+                ]
+                return committed_count
+
+            task = self._track_bg_task(_run_batch())
+            self._flush_settlements_task = task
             try:
-                await self.settle_budget_reservation(
-                    item["reserved_usage_ids"],
-                    scope_key=item["scope_key"],
-                    platform=item["platform"],
-                    chat_type=item["chat_type"],
-                    actor_key=item["actor_key"],
-                    extra_actor_keys=item.get("extra_actor_keys") or (),
-                    actual_usage=item["actual_usage"],
-                    reference_id=item["reference_id"],
-                    max_attempts=1,
-                    _enqueue_on_failure=False,
-                )
-                flushed += 1
-            except sqlite3.OperationalError:
-                remaining.extend(queued[idx:])
-                break
-            except Exception:  # noqa: BLE001 - drop malformed entry rather than wedging queue
-                logger.warning("[Governance] dropped malformed deferred budget settlement")
-        if remaining:
-            self._pending_budget_settlements[:0] = remaining
-        return flushed
+                return await asyncio.shield(task)
+            finally:
+                if self._flush_settlements_task is task and task.done():
+                    self._flush_settlements_task = None
 
     # ------------------------------------------------------------------
     # Unified numeric limit registry + limit_bonuses
@@ -2065,7 +2097,9 @@ class GovernanceEngine:
 
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
-        if self._pending_budget_settlements:
+        if self._pending_budget_settlements or (
+            self._flush_settlements_task is not None and not self._flush_settlements_task.done()
+        ):
             await self.flush_pending_budget_settlements()
 
         # 2 & 3. Atomically evaluate policies, check active budgets, reserve usage, and write audit
@@ -2759,6 +2793,8 @@ class GovernanceEngine:
             if restore_ids:
                 # Re-assert dispatch_pending=1 for restored unexecuted messages in case a concurrent
                 # inbound TTL sweep cleared them while this grant was briefly action_consumed.
+                # Propagate transient lock/busy OperationalErrors so the whole transaction rolls back
+                # and retries atomically; skip only when channel_messages table is absent in isolation.
                 r_ph = ",".join("?" for _ in restore_ids)
                 try:
                     conn.execute(
@@ -2766,8 +2802,9 @@ class GovernanceEngine:
                         f"WHERE id IN ({r_ph}) AND direction = 'in'",
                         tuple(restore_ids),
                     )
-                except sqlite3.OperationalError:
-                    pass
+                except sqlite3.OperationalError as exc:
+                    if "no such table" not in str(exc).lower():
+                        raise
             appr = str(approval_id or row["approval_id"] or "")
             conn.execute(
                 "INSERT INTO governance_audit "
@@ -2825,7 +2862,9 @@ class GovernanceEngine:
             return None, None, ()
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
-        if self._pending_budget_settlements:
+        if self._pending_budget_settlements or (
+            self._flush_settlements_task is not None and not self._flush_settlements_task.done()
+        ):
             await self.flush_pending_budget_settlements()
 
         def work(conn: sqlite3.Connection) -> tuple[str | None, EvaluationResult | None, tuple[int, ...], int]:
@@ -3494,26 +3533,15 @@ class GovernanceEngine:
             if status == "pending":
                 sql = "SELECT * FROM approval_requests WHERE status = 'pending' AND expires_at > ? ORDER BY created_at ASC"
                 params: tuple[Any, ...] = (now,)
-                if capped is not None:
-                    sql += " LIMIT ?"
-                    params = (now, capped)
-                rows = conn.execute(sql, params).fetchall()
             elif status:
                 sql = "SELECT * FROM approval_requests WHERE status = ? ORDER BY created_at ASC"
                 params = (status,)
-                if capped is not None:
-                    sql += " LIMIT ?"
-                    params = (status, capped)
-                rows = conn.execute(sql, params).fetchall()
             else:
                 sql = "SELECT * FROM approval_requests ORDER BY created_at DESC"
                 params = ()
-                if capped is not None:
-                    sql += " LIMIT ?"
-                    params = (capped,)
-                rows = conn.execute(sql, params).fetchall()
+            cursor = conn.execute(sql, params)
             out: list[dict[str, Any]] = []
-            for r in rows:
+            for r in cursor:
                 item = self._row_to_approval(r, now=now)
                 if not isinstance(item.get("payload"), dict):
                     logger.warning(
@@ -3528,6 +3556,8 @@ class GovernanceEngine:
                     or (cat and cat not in unlocked_set)
                 )
                 out.append(item)
+                if capped is not None and len(out) >= capped:
+                    break
             return out
 
         return await self._ledger.run(work)
@@ -3741,9 +3771,9 @@ class GovernanceEngine:
             try:
                 pre_payload = json.loads(pre["payload_json"] or "{}")
             except Exception:  # noqa: BLE001
-                pre_payload = {}
+                return None, "invalid_approval_payload"
             if not isinstance(pre_payload, dict):
-                pre_payload = {}
+                return None, "invalid_approval_payload"
             pre_kind = str(pre["kind"])
             if is_remote and decision == "approved":
                 if pre_kind == "desktop_governance" or pre_payload.get("_desktop_only") is True:

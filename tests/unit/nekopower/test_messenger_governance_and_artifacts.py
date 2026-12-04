@@ -4431,16 +4431,31 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             await host.ledger.run(lambda conn: conn.execute("DELETE FROM owner_effects WHERE approval_id = 'Qold48h01'"))
         assert cnt_rec >= 1 and recovered_old == [1]
 
-        # (e) CR PRRT_kwDOPD8VW86_p_fs:
-        # Note tool approval summary displays about and keep_private while hiding note text.
+        # (e) CR PRRT_kwDOPD8VW86_p_fs + follow-up #4799360898:
+        # Note tool approval summary displays about and keep_private (only when effective in DM non-team).
         note_sum = host.channel_adapter._summarize_governed_tool_args(
             "note",
             {"text": "secret preference text", "about": "M42", "keep_private": True},
             args_hash="abcdef123456",
+            chat_type="dm",
         )
         assert "about=M42" in note_sum
         assert "private=true" in note_sum
         assert "secret preference" not in note_sum
+        note_team_sum = host.channel_adapter._summarize_governed_tool_args(
+            "note",
+            {"text": "team convention", "about": "team", "keep_private": True},
+            args_hash="abcdef123456",
+            chat_type="dm",
+        )
+        assert "about=team" in note_team_sum and "private=true" not in note_team_sum
+        note_grp_sum = host.channel_adapter._summarize_governed_tool_args(
+            "note",
+            {"text": "group note", "about": "channel", "keep_private": True},
+            args_hash="abcdef123456",
+            chat_type="group",
+        )
+        assert "about=channel" in note_grp_sum and "private=true" not in note_grp_sum
 
         # (f) CR PRRT_kwDOPD8VW86_p_f2 & PRRT_kwDOPD8VW86_p_f9:
         # Concurrent dialogue_turn admission reserves tokens atomically and settles without double-counting,
@@ -5087,14 +5102,18 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         finally:
             host.ledger.run = orig_ledger_run_s  # type: ignore[method-assign]
         assert len(host.governance._pending_budget_settlements) == 1
+        orig_settle_ts = float(host.governance._pending_budget_settlements[0]["recorded_at"])
+        # Advance clock across UTC midnight before flushing: recorded_at MUST stay in original window.
+        now[0] += 86400.0
         flushed_cnt = await host.governance.flush_pending_budget_settlements()
         assert flushed_cnt == 1 and len(host.governance._pending_budget_settlements) == 0
         def_row = await host.ledger.run(
             lambda conn: conn.execute(
-                "SELECT COALESCE(SUM(amount), 0.0) AS tot FROM budget_usage_ledger WHERE reference_id = 'deferred_settle_test'"
+                "SELECT amount, recorded_at FROM budget_usage_ledger WHERE reference_id = 'deferred_settle_test'"
             ).fetchone()
         )
-        assert def_row is not None and abs(float(def_row["tot"]) - 140.0) < 0.01
+        assert def_row is not None and abs(float(def_row["amount"]) - 140.0) < 0.01
+        assert abs(float(def_row["recorded_at"]) - orig_settle_ts) < 0.01
 
         # (p) CR PRRT_kwDOPD8VW86_rDZV:
         # Non-object payload_json ('[]') is skipped safely in list_approvals / list_pending_question_rows.
@@ -5114,29 +5133,66 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                 "(id, kind, lanlan_name, requester_channel_slug, requester_session_id, action_kind, "
                 "target_scope, ultra_high_risk_category, payload_json, reason, evidence_ref, "
                 "evidence_excerpt, status, created_at, expires_at) "
-                "VALUES ('Qbad0001', 'action', 'Xiao8', ?, '', 'note', ?, '', '[]', 'corrupt', '', '', 'pending', ?, ?)",
-                (grp2_slug, grp2_slug, now[0], now[0] + 3600.0),
+                "VALUES ('Qbad0001', 'policy_upsert', 'Xiao8', ?, '', 'upsert_policy', ?, '', '[]', 'corrupt', '', '', 'pending', ?, ?)",
+                (grp2_slug, grp2_slug, now[0] - 10.0, now[0] + 3600.0),
             )
         )
         try:
+            from nekopower.host.governance import ApprovalValidationConflictError
+
             q_rows2 = await host.governance.list_pending_question_rows()
             q_ids2 = {r["question"]["id"] for r in q_rows2}
             assert good_q2["id"] in q_ids2 and "Qbad0001" not in q_ids2
+            # Page limit applies to valid rows, not skipped corrupt rows.
+            paged_valid = await host.governance.list_approvals(status="pending", limit=1)
+            assert len(paged_valid) == 1 and paged_valid[0]["id"] == good_q2["id"]
             bad_single = await host.governance.get_approval("Qbad0001")
             assert bad_single is not None and bad_single["desktop_only"] is True
+            # CAS rejects non-object payloads instead of coercing them into fallback policy defaults.
+            with pytest.raises(ApprovalValidationConflictError, match="invalid_approval_payload"):
+                await host.governance.resolve_approval_desktop(
+                    "Qbad0001", "once", decided_by="desktop_ui", raise_on_validation_conflict=True
+                )
         finally:
             await host.ledger.run(lambda conn: conn.execute("DELETE FROM approval_requests WHERE id = 'Qbad0001'"))
             await host.governance.resolve_approval_desktop(good_q2["id"], "deny", decided_by="desktop_ui")
 
-        # (q) CR PRRT_kwDOPD8VW86_rDY_:
-        # Re-enabling plugin binding schedules recovery so filtered cross-actor wakes never strand.
+        # (q) CR PRRT_kwDOPD8VW86_rDY_ + PRRT_kwDOPD8VW86_rgaF:
+        # Re-enabling plugin binding schedules recovery while leaving other disabled plugins' wakes pending.
+        await host.channel_adapter.bind_plugin_platform("wx-bridge", "wechat", enabled=False)
+        wx_slug = _channel_storage_key("Xiao8", "ext_wechat_group", "wg1")
+        wx_wake_id = await host.ledger.run(
+            lambda conn: int(
+                conn.execute(
+                    "INSERT INTO channel_messages "
+                    "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, "
+                    "direction, sender_id, sender_name, text, trust_tier, is_owner, mentioned, "
+                    "chat_type, lanlan_name, dispatch_pending, created_at) "
+                    "VALUES (?, 'wx-bridge', 'wechat', 'wg1', 'approval_resolved:Qwx00001', "
+                    "'system', '', 'governance', 'Approval Qwx00001 resolved: approved.', "
+                    "'T2', 0, 1, 'group', 'Xiao8', 1, ?)",
+                    (wx_slug, now[0]),
+                ).lastrowid
+            )
+        )
         retry_rebind: list[int] = []
         orig_sr2 = host.channel_adapter._schedule_pending_retry
         host.channel_adapter._schedule_pending_retry = lambda: retry_rebind.append(1)  # type: ignore[method-assign]
         try:
             await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True)
             assert len(retry_rebind) == 1
+            await host.channel_adapter.recover_pending_inbound()
+            await host.channel_adapter.drain_pending_dispatches()
+            wx_row = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (wx_wake_id,)
+                ).fetchone()
+            )
+            assert wx_row is not None and int(wx_row["dispatch_pending"]) == 1
         finally:
             host.channel_adapter._schedule_pending_retry = orig_sr2  # type: ignore[method-assign]
+            await host.ledger.run(
+                lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 0 WHERE id = ?", (wx_wake_id,))
+            )
     finally:
         await host.shutdown()

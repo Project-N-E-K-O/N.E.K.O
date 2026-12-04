@@ -746,6 +746,12 @@ class ExternalChannelAdapter:
             return 0
         now = self._clock()
         ttl_cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
+        # Snapshot live scheduled IDs on the event loop before submitting to the ledger thread
+        # so concurrent _schedule_batch_dispatch / _mark_batch_dispatched mutations never raise
+        # RuntimeError during iteration.
+        scheduled_snapshot = frozenset(
+            int(mid) for mid in self._scheduled_msg_ids if isinstance(mid, int) and mid > 0
+        )
 
         def load_pending(
             conn: sqlite3.Connection,
@@ -775,9 +781,7 @@ class ExternalChannelAdapter:
                         if isinstance(mid, int) and mid > 0 and mid not in msg_to_card:
                             msg_to_card[mid] = appr_id
 
-            protected_id_set = set(msg_to_card.keys()) | {
-                int(mid) for mid in self._scheduled_msg_ids if isinstance(mid, int) and mid > 0
-            }
+            protected_id_set = set(msg_to_card.keys()) | set(scheduled_snapshot)
             if protected_id_set:
                 protected_ids = sorted(protected_id_set)
                 prot_placeholders = ",".join("?" for _ in protected_ids)
@@ -802,7 +806,16 @@ class ExternalChannelAdapter:
                 "LEFT JOIN channel_policies p "
                 "  ON p.platform = m.platform AND p.external_chat_id = m.external_chat_id "
                 "WHERE m.dispatch_pending = 1 "
-                "  AND (m.direction = 'in' OR (m.direction = 'system' AND m.plugin_id != 'governance' AND m.chat_type IN ('dm', 'group'))) "
+                "  AND ("
+                "    m.direction = 'in' "
+                "    OR ("
+                "      m.direction = 'system' AND m.plugin_id != 'governance' AND m.chat_type IN ('dm', 'group') "
+                "      AND EXISTS ("
+                "        SELECT 1 FROM plugin_platform_bindings b "
+                "        WHERE b.plugin_id = m.plugin_id AND b.platform = m.platform AND b.enabled = 1"
+                "      )"
+                "    )"
+                "  ) "
                 "ORDER BY m.id ASC"
             ).fetchall()
             row_dicts = [dict(r) for r in rows]
@@ -2703,7 +2716,9 @@ class ExternalChannelAdapter:
                             ensure_ascii=False,
                         )
                     if consumed_id is None:
-                        args_summary = self._summarize_governed_tool_args(tool_name, args or {}, args_hash=args_hash)
+                        args_summary = self._summarize_governed_tool_args(
+                            tool_name, args or {}, args_hash=args_hash, chat_type=chat_type
+                        )
                         reason_summary = (
                             f"Policy {eval_res.policy_id or 'governance'} requires approval for "
                             f"{tool_name} ({args_summary})"
@@ -3129,7 +3144,9 @@ class ExternalChannelAdapter:
         )
 
     @staticmethod
-    def _summarize_governed_tool_args(tool_name: str, args: dict[str, Any], *, args_hash: str = "") -> str:
+    def _summarize_governed_tool_args(
+        tool_name: str, args: dict[str, Any], *, args_hash: str = "", chat_type: str = ""
+    ) -> str:
         """Build a sanitized, PII-redacted, length-capped summary of governed tool args for approval cards."""
         if not isinstance(args, dict) or not args:
             return f"#{args_hash[:6]}" if args_hash else ""
@@ -3175,7 +3192,7 @@ class ExternalChannelAdapter:
             parts = []
             if about:
                 parts.append(f"about={about}")
-            if bool(args.get("keep_private")):
+            if bool(args.get("keep_private")) and chat_type == "dm" and about.lower() != "team":
                 parts.append("private=true")
             parts.append(f"len={len(content)}")
             return (", ".join(parts) + tag)[:80]
