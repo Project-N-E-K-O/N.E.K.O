@@ -263,7 +263,6 @@
 
     async function handle(context) {
         if (context !== 'play' && context !== 'work') return;
-        if (!_isEnabled()) { syncSetting(); return; }
         if (S.gameRouteActive) {
             _markShown(context);
             _pendingContexts.delete(context);
@@ -284,6 +283,9 @@
             _pendingContexts.add(context);
             return;
         }
+        // Checked only once settings are merged: before that the value may be
+        // a stale local copy that the server is about to replace.
+        if (!_isEnabled()) { syncSetting(); return; }
         if (typeof window.showDecisionPrompt !== 'function') return;
         // 已有弹窗开着：暂存这次，等当前弹窗关掉（finally 里 drain）再重放，别直接丢
         // ——否则用户开着 play 弹窗时切到工作，work 信号会被吞且不再重试。同类重复入

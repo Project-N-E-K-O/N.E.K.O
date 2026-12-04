@@ -378,3 +378,24 @@ for (const context of ['work', 'play']) {
     assert.equal(h.prompts.length, 1);
   });
 }
+test('a signal before settings are merged waits for the merged switch value', async () => {
+  // Stale local copy says off; the server merge turns it back on.
+  const h = boot({enabled: false, ready: false});
+  await h.window.appContextPrompt.handle('work');
+  assert.equal(h.prompts.length, 0);
+  h.window.appState.activityContextPromptEnabled = true;
+  h.window.nekoTelemetryBranch = 'main';
+  h.events.get('neko:telemetry-branch-resolved')();
+  await tick();
+  assert.equal(h.prompts.length, 1);
+  h.prompts[0].resolve('decline');
+  await tick();
+  // A merged "off" still drops the waiting signal.
+  const off = boot({ready: false});
+  await off.window.appContextPrompt.handle('work');
+  off.window.appState.activityContextPromptEnabled = false;
+  off.window.nekoTelemetryBranch = 'main';
+  off.events.get('neko:telemetry-branch-resolved')();
+  await tick();
+  assert.equal(off.prompts.length, 0);
+});
