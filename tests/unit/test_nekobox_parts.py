@@ -603,8 +603,11 @@ def test_call_tracker_counts_what_is_in_flight_and_holds_after_a_rate_limit(tmp_
     calls = tracker.calls_since(0)
     assert [call["status"] for call in calls["calls"]] == [200, 429]
     assert calls["calls"][0]["model"] == "free-model" and calls["totals"]["rate_limited"] == 1
-    recorded = [json.loads(line) for line in (tmp_path / "neko_llm_requests.jsonl").read_text(encoding="utf-8").splitlines()]
+    recorded = [json.loads(line) for line in (tmp_path / instrument.LLM_CALLS_FILE).read_text(encoding="utf-8").splitlines()]
     assert recorded[0]["request"]["messages"][0]["content"] == "hi"
+    # Both model calls are on file, each with a line in the index; the loopback calls are not.
+    index = [json.loads(line) for line in (tmp_path / instrument.LLM_CALLS_INDEX_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row["status"] for row in index] == [200, 429] and [row["seq"] for row in index] == [recorded[0]["seq"], recorded[1]["seq"]]
 
 
 def test_long_strings_in_recorded_requests_are_shortened():

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from tests.nekobox import runctl
 from tests.nekobox.config import load_run_config
 from tests.nekobox.engine import Engine, EngineError
 from tests.nekobox.frontend.headless import FrontendError, Turn
@@ -35,6 +36,14 @@ class FakeStack:
     def __init__(self) -> None:
         self.sim_epoch = START.timestamp()
         self.advances: list[float] = []
+        self.boot = 1
+        self.ports = {"control": 1}
+        self.call_seq_base = 0
+        self.running = True
+        self.desktops: list[dict] = []
+        self.lifecycle: list[str] = []
+        self.rate_limited = 0
+        self.real_app_hits = 0
 
     def _clock(self) -> dict:
         return {
@@ -60,17 +69,43 @@ class FakeStack:
         return {"next": since, "origins": [], "wakes": []}
 
     def alive(self) -> bool:
-        return True
+        return self.running
 
     async def net(self) -> dict:
-        return {"hosts": []}
+        return {
+            "resolved": {"example.test:443": 2},
+            "connected": {"127.0.0.1:47912": 5, "203.0.113.7:443": 2, "127.0.0.1:48911": self.real_app_hits},
+        }
 
     async def state(self) -> dict:
-        return {"totals": {"calls": 3}, "clock": self._clock()}
+        return {"totals": {"calls": 3, "rate_limited": self.rate_limited}, "clock": self._clock(), "shims": []}
+
+    async def desktop(self, **fields) -> dict:
+        self.desktops.append(fields)
+        return fields
+
+    async def start(self, *, start_iso: str | None = None) -> dict:
+        """Come up at ``start_iso``: a new boot, simulated time where the orchestrator says."""
+        if start_iso is not None:
+            self.sim_epoch = dt.datetime.fromisoformat(start_iso).timestamp()
+        self.boot += 1
+        self.running = True
+        self.lifecycle.append(f"start:{start_iso}")
+        return await self.state()
+
+    async def kill(self) -> int:
+        self.running = False
+        self.lifecycle.append("kill")
+        return 1
 
     async def stop(self, *, reason: str = "orchestrator") -> int:
         self.stopped = getattr(self, "stopped", 0) + 1
+        self.running = False
+        self.lifecycle.append(f"stop:{reason}")
         return 0
+
+    async def aclose(self) -> None:
+        self.lifecycle.append("aclose")
 
 
 class FakePage:
@@ -81,6 +116,9 @@ class FakePage:
         self.greeting = greeting
         self.fail_first_send = fail_first_send
         self.sent: list[str] = []
+        self.images: list[list[bytes]] = []
+        self.screens: list[bytes | None] = []
+        self.vision_enabled = False
         self.log: list[str] = []
         self._pushed: list[Turn] = []
 
@@ -106,14 +144,18 @@ class FakePage:
         if self.greeting:
             self._pushed.append(Turn(kind="unsolicited", text=self.greeting, end_marker="turn end agent_callback"))
 
-    async def begin_text(self, text: str) -> str:
+    async def begin_text(self, text: str, *, images: list[bytes] | None = None) -> str:
         """Send a message. A failure here means it never went out."""
         self.log.append("send")
         if self.fail_first_send:
             self.fail_first_send = False
             raise FrontendError("session_failed")
         self.sent.append(text)
+        self.images.append(list(images or []))
         return text
+
+    def set_screen(self, jpeg: bytes | None) -> None:
+        self.screens.append(jpeg)
 
     async def wait_reply(self, pending: str, *, timeout: float = 0.0) -> Turn:
         return await self.reply_to(pending, timeout=timeout)
@@ -130,7 +172,7 @@ class FakePage:
         self.log.append("emotion")
         return {"status": 200, "body": {"emotion": "neutral"}}
 
-    async def proactive_chat(self, *, enabled_modes, base_interval_seconds) -> dict:
+    async def proactive_chat(self, *, enabled_modes, base_interval_seconds, now=None) -> dict:
         self.log.append("proactive")
         self._pushed.append(Turn(kind="unsolicited", text="are you there?", end_marker="turn end"))
         return {"status": 200, "body": {"action": "chat", "reason_code": "CHAT_DELIVERED", "source_mode": "chat"}}
@@ -142,8 +184,9 @@ class FakeUser:
     def __init__(self) -> None:
         self.contexts = []
 
-    async def next_message(self, context, dialogue) -> SimUserMessage:
+    async def next_message(self, context, dialogue, *, pictures=None) -> SimUserMessage:
         self.contexts.append((context.trigger, context.turn_index, context.planned_turns, len(dialogue)))
+        self.pictures_offered = getattr(self, "pictures_offered", []) + [dict(pictures or {})]
         return SimUserMessage(text=f"m{len(self.contexts)}", end_session=context.turn_index >= context.planned_turns)
 
     def record(self, message, context) -> int:
@@ -151,10 +194,15 @@ class FakeUser:
         return 0
 
 
-def _engine(tmp_path, *, page: FakePage, reply_probability: float = 0.0, max_requests: int = 3) -> Engine:
+def _engine(tmp_path, *, page: FakePage, reply_probability: float = 0.0, max_requests: int | None = 3) -> Engine:
+    """An orchestrator on stand-ins. ``max_requests``: the proactive cap; None turns proactive chat off."""
     config = load_run_config("one_day")
     config.proactive.reply_probability = reply_probability
-    config.proactive.max_requests_per_linger = max_requests
+    config.proactive.enabled = max_requests is not None
+    config.proactive.max_requests_per_linger = max_requests or 0
+    # One wait of no real time, so a second failure in a row ends the session at once.
+    config.resilience.no_reply_waits = (0.0,)
+    config.resilience.rate_limit_waits = (0.0,)
     engine = Engine(config, run_dir=tmp_path / "run", log=lambda _line: None)
     engine.recorder = RunRecorder(tmp_path / "record")
     engine.ledger = Ledger(engine.persona)
@@ -178,7 +226,7 @@ def _conversation(engine: Engine) -> list[tuple[str, str, str]]:
 
 async def test_a_session_runs_in_page_order_and_spends_simulated_time(tmp_path):
     page = FakePage(greeting="morning!")
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     session = _session("close")
     assert await engine._run_session(session) is True
     # Fast-forward to the session, open the page, greet, then the turns, then close.
@@ -241,7 +289,7 @@ async def test_proactive_disabled_means_no_request_but_the_linger_still_passes(t
 
 async def test_one_failed_exchange_is_retried_and_two_in_a_row_end_the_session(tmp_path):
     page = FakePage(fail_first_send=True)
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     assert await engine._run_session(_session("close")) is True
     assert engine._counts["turn_failures"] == 1 and len(page.sent) >= 1
 
@@ -250,7 +298,7 @@ async def test_one_failed_exchange_is_retried_and_two_in_a_row_end_the_session(t
             raise FrontendError("session_failed")
 
     broken = AlwaysFailing()
-    engine = _engine(tmp_path / "second", page=broken, max_requests=0)
+    engine = _engine(tmp_path / "second", page=broken, max_requests=None)
     assert await engine._run_session(_session("close")) is False
     assert engine._counts["turn_failures"] == 2
     assert broken.connected is False  # the page is closed even after a broken session
@@ -262,7 +310,7 @@ async def test_a_reply_without_text_counts_as_a_failed_turn(tmp_path):
         async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
             return Turn(kind="reply", request_id="r", text="", statuses=["LLM_CONNECTION_EXHAUSTED"])
 
-    engine = _engine(tmp_path, page=Mute(), max_requests=0)
+    engine = _engine(tmp_path, page=Mute(), max_requests=None)
     assert await engine._run_session(_session("close")) is False
     # Her messages were sent and are on record; there is no reply to record.
     assert [kind for _role, kind, _text in _conversation(engine)] == ["message", "message"]
@@ -274,7 +322,7 @@ async def test_every_message_of_a_proactive_burst_is_recorded(tmp_path):
     # One proactive request can come back as two messages. Both are on the
     # screen and in NEKO's history; the record used to stop at the first.
     class TwoMessagePage(FakePage):
-        async def proactive_chat(self, *, enabled_modes, base_interval_seconds) -> dict:
+        async def proactive_chat(self, *, enabled_modes, base_interval_seconds, now=None) -> dict:
             result = await super().proactive_chat(enabled_modes=enabled_modes, base_interval_seconds=base_interval_seconds)
             self._pushed.append(Turn(kind="unsolicited", text="look at this", end_marker="turn end"))
             return result
@@ -298,7 +346,7 @@ async def test_a_late_answer_to_an_earlier_message_is_not_recorded_as_proactive(
                 self._pushed.append(Turn(kind="reply", request_id="r1", text="sorry, here is the answer to m1"))
             return Turn(kind="reply", request_id=f"r{len(self.sent)}", text=f"reply to {text}", real_seconds=1.0)
 
-    engine = _engine(tmp_path, page=LatePage(), max_requests=0)
+    engine = _engine(tmp_path, page=LatePage(), max_requests=None)
     assert await engine._run_session(_session("close", turns=2)) is True
     rows = engine.recorder.read_stream("conversation")
     late = [row for row in rows if row["kind"] == "late_reply"]
@@ -321,7 +369,7 @@ async def test_what_arrives_as_the_window_closes_is_not_the_next_sessions_greeti
             return await super().close()
 
     page = LateArrivalPage(greeting="morning!")
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     first = _session("close", turns=1)
     second = PlannedSession(
         session_id="d01-noon", day=1, kind="noon", start=START + dt.timedelta(hours=5),
@@ -347,7 +395,7 @@ async def test_a_page_that_failed_while_opening_is_closed_again(tmp_path):
     # times out. The session fails -- and the window must not stay open for the
     # next session to walk into as if it had been there all along.
     page = FakePage(greeting="morning!")
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     real_wait_quiet = engine.stack.wait_quiet
     failures = []
 
@@ -378,7 +426,7 @@ async def test_a_page_that_failed_while_opening_is_closed_again(tmp_path):
 
 async def test_bookkeeping_that_cannot_be_fetched_does_not_fail_the_session(tmp_path):
     page = FakePage()
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
 
     async def calls(since=0) -> dict:
         raise httpx.ConnectError("control channel is gone")
@@ -399,8 +447,9 @@ async def test_the_stack_is_stopped_whatever_the_wind_down_trips_over(tmp_path):
         raise ValueError("Expecting value: line 1 column 1 (char 0)")
 
     engine.stack.net = net
-    exit_code, token_usage, net_seen, child_totals = await engine._wind_down()
-    assert (exit_code, token_usage, net_seen, child_totals) == (0, {}, {}, {})
+    exit_code, token_usage = await engine._wind_down()
+    assert (exit_code, token_usage) == (0, {})
+    assert engine._net_resolved() == {} and engine._child_totals() == {}
     assert engine.stack.stopped == 1 and page.connected is False
 
     # An answer with a key missing, and a page that will not close: neither
@@ -415,7 +464,7 @@ async def test_the_stack_is_stopped_whatever_the_wind_down_trips_over(tmp_path):
         return {"next": since}  # no "calls"
 
     engine.stack.calls = calls
-    assert await engine._wind_down() == (0, {}, {}, {})
+    assert await engine._wind_down() == (0, {})
     assert engine.stack.stopped == 1
     problems = [(event["step"], event["error"]) for event in engine.recorder.read_stream("events") if event["event"] == "wind_down_failed"]
     assert [step for step, _error in problems] == ["collecting from the child", "closing the page"]
@@ -440,7 +489,7 @@ async def test_a_socket_the_server_dropped_is_recorded_as_the_servers_doing(tmp_
             self._pushed.append(Turn(kind="unsolicited", text="I was just say", error="connection closed mid-turn"))
             return reply
 
-    engine = _engine(tmp_path, page=DroppedPage(), max_requests=0)
+    engine = _engine(tmp_path, page=DroppedPage(), max_requests=None)
     await engine._run_session(_session("close", turns=1))
     events = engine.recorder.read_stream("events")
     closed = [event for event in events if event["event"] == "page_closed"]
@@ -457,7 +506,7 @@ async def test_a_run_that_stops_mid_session_still_files_what_the_window_held(tmp
     # message that had arrived by then, and one cut off by the closing, are
     # part of what happened: they are filed under the session like at any close.
     page = FakePage()
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     session = _session("close", turns=1)
 
     async def linger(_session) -> None:
@@ -488,7 +537,7 @@ async def test_a_run_that_stops_mid_session_still_files_what_the_window_held(tmp
 
 async def test_winding_down_after_a_session_closed_normally_records_nothing_twice(tmp_path):
     page = FakePage()
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     assert await engine._run_session(_session("close", turns=1)) is True
     assert engine._page_session is None
     conversation_before = len(engine.recorder.read_stream("conversation"))
@@ -503,7 +552,7 @@ async def test_a_run_that_stops_while_the_window_loads_files_the_greeting_as_a_g
     # the wait for it fails in a way opening a page does not expect). What the
     # window holds at that point is the greeting, not proactive chat.
     page = FakePage(greeting="morning!")
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
 
     async def wait_quiet(max_real_seconds=30.0) -> dict:
         raise EngineError("the stack stopped answering")
@@ -526,7 +575,7 @@ async def test_winding_down_closes_the_window_before_it_takes_the_last_figures(t
     # Closing the window can make the product end the session and call a model
     # once more; the figures taken afterwards include that.
     page = FakePage()
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     session = _session("close", turns=1)
     real_net = engine.stack.net
 
@@ -548,7 +597,7 @@ async def test_winding_down_closes_the_window_before_it_takes_the_last_figures(t
 
 async def test_winding_down_asks_nothing_of_a_child_that_is_gone(tmp_path):
     page = FakePage()
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     session = _session("close", turns=1)
     asked: list[str] = []
 
@@ -587,7 +636,7 @@ async def test_a_window_that_will_not_close_still_gets_its_client_closed_and_the
             return await self.close()
 
     page = StuckWindowPage()
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     await page.open()
     page._pushed.append(Turn(kind="unsolicited", text="still there?", end_marker="turn end"))
     engine._page_session = _session("close", turns=1)
@@ -613,7 +662,7 @@ async def test_a_message_that_was_sent_is_on_record_before_its_reply_is_awaited(
             raise Interrupted("stopped while waiting for the reply")
 
     page = CutOffPage()
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     with pytest.raises(Interrupted):
         await engine._run_session(_session("close", turns=2))
     assert page.sent == ["m1"]
@@ -622,7 +671,7 @@ async def test_a_message_that_was_sent_is_on_record_before_its_reply_is_awaited(
     assert [item["text"] for item in engine.dialogue] == ["m1"]
 
     # A message that could not be sent is in neither: nothing was said.
-    engine = _engine(tmp_path / "second", page=FakePage(fail_first_send=True), max_requests=0)
+    engine = _engine(tmp_path / "second", page=FakePage(fail_first_send=True), max_requests=None)
     await engine._user_turn(_session("close"), turn_index=1, planned_turns=2, trigger="open")
     assert _conversation(engine) == [] and getattr(engine.simuser, "recorded", []) == []
 
@@ -631,7 +680,7 @@ async def test_a_run_that_stops_mid_session_lets_the_stack_settle_before_the_las
     # Closing the window makes the product end the session, which can take a
     # model call. Taken straight away, the figures would miss it.
     page = FakePage()
-    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine = _engine(tmp_path, page=page, max_requests=None)
     order: list[str] = []
     real_close, real_net, real_wait_quiet = page.close, engine.stack.net, engine.stack.wait_quiet
 
@@ -664,7 +713,7 @@ async def test_a_run_that_stops_mid_session_lets_the_stack_settle_before_the_las
 
 
 async def test_a_batch_from_the_child_is_recorded_whole_or_not_at_all(tmp_path):
-    engine = _engine(tmp_path, page=FakePage(), max_requests=0)
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None)
     good = {"sim_time": START.timestamp(), "host": "a", "status": 200}
 
     async def calls(since=0) -> dict:
@@ -694,20 +743,23 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
     from tests.nekobox import engine as engine_module
 
     def harness(where, failing_with):
-        engine = _engine(where, page=FakePage(), max_requests=0)
+        engine = _engine(where, page=FakePage(), max_requests=None)
         stack, page = engine.stack, engine.front
 
-        async def start() -> dict:
+        async def start(*, start_iso=None) -> dict:
             return {"clock": stack._clock()}
 
         stack.start = start
         guard = SimpleNamespace(roots=lambda: [], take_recorded=lambda: [])
         monkeypatch.setattr(engine_module.stack_process, "arm_write_guard", lambda: guard)
-        monkeypatch.setattr(engine_module.stack_process, "pick_ports", lambda plan, base: {})
+        monkeypatch.setattr(
+            engine_module.stack_process, "reserve_ports", lambda plan, base: ({}, SimpleNamespace(release=lambda: None))
+        )
         monkeypatch.setattr(engine_module.stack_process, "StackProcess", lambda *args, **kwargs: stack)
         monkeypatch.setattr(engine_module, "HeadlessFrontend", lambda *args, **kwargs: page)
         engine.prepare = lambda: None
-        engine.layout = SimpleNamespace()
+        engine.layout = SimpleNamespace(root=where / "root", record=where / "record")
+        engine.config.snapshots.enabled = False
         engine.plan = [_session("close", turns=1)]
         engine._summarize = lambda **fields: {"failure": fields["failure"], "exit_code": fields["exit_code"]}
 
@@ -732,8 +784,13 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
     # figures are being fetched: the page and the stack are still closed, and
     # the summary is still written before the interruption goes on.
     engine = harness(tmp_path / "late", None)
+    asked = []
 
     async def net() -> dict:
+        # The end of the day reads the audit too; the Ctrl-C is for the wind-down's read.
+        asked.append(1)
+        if len(asked) == 1:
+            return {"resolved": {}}
         raise asyncio.CancelledError()
 
     engine.stack.net = net
@@ -770,3 +827,10 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
     engine = harness(tmp_path / "failed", EngineError("two sessions in a row failed"))
     summary = await engine.run()
     assert summary["failure"].startswith("EngineError") and engine.stack.stopped == 1
+
+    # A run that ends in the ordinary way says of itself that the application is no longer running.
+    engine = harness(tmp_path / "finished", None)
+    assert (await engine.run()) == {"failure": "", "exit_code": 0}
+    progress = runctl.read_progress(engine.run_dir)
+    assert progress["state"] == "finished" and progress["application_running"] is False
+    assert not engine.stack_up and engine.stack.stopped == 1

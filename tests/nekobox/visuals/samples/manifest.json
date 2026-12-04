@@ -1,0 +1,229 @@
+{
+  "pictures": {
+    "d01-farm-day": {
+      "file": "d01-farm-day.jpg",
+      "source": "template",
+      "template": "farm_day",
+      "params": {
+        "date_label": "第2年 春 第3天",
+        "weather": "晴",
+        "earnings": [
+          [
+            "作物",
+            1240
+          ],
+          [
+            "钓鱼",
+            380
+          ],
+          [
+            "采集",
+            220
+          ]
+        ],
+        "goal": {
+          "label": "修温室",
+          "have": 23500,
+          "need": 35000
+        }
+      },
+      "depicts": [
+        "一款农场经营游戏的日结算界面",
+        "游戏内日期：第2年 春 第3天，天气：晴",
+        "今日收入：作物 1,240 金、钓鱼 380 金、采集 220 金，合计 1,840 金",
+        "目标「修温室」进度 23,500 / 35,000 金，还差 11,500 金"
+      ],
+      "depicts_source": "template",
+      "sha256": "f1dc5dcbbf9d7c86ed121e1785c7ee6afc69c4a8caf9ce7c85d49e4b4dcc08c6",
+      "bytes": 59896,
+      "width": 1280,
+      "height": 720
+    },
+    "d01-hamster-photo": {
+      "file": "d01-hamster-photo.jpg",
+      "source": "generated",
+      "model": "gpt-image-2.6-sunburst",
+      "quality": "medium",
+      "size": "1536x1024",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. A small golden-brown Syrian hamster peeking out from the narrow gap between a white shoe cabinet and the wall, at floor level in an apartment entryway; a pair of sneakers stands next to the cabinet; wooden floor.",
+      "intended": [
+        "一只金棕色的仓鼠",
+        "仓鼠在白色鞋柜和墙之间的缝隙里探出头",
+        "鞋柜旁边放着一双运动鞋，木地板"
+      ],
+      "observed": [
+        "画面中间偏左，白墙和白色柜子之间的窄缝里有一只金棕色的仓鼠，能看到黑色的眼睛和粉色的鼻子。",
+        "画面左侧是有凹凸纹理的白墙，墙脚有白色踢脚线。",
+        "画面下方是有木纹的棕色地板。",
+        "画面右下方并排放着两只灰褐色运动鞋，鞋跟朝向镜头，鞋上有浅色鞋带和深蓝色装饰。",
+        "图中没有可辨读的文字。"
+      ],
+      "observed_by": "gpt-6.2-sol",
+      "sha256": "619e0144f3a4b4dce0131a1bd677d93f17d0d4bbcd66504ef634eadbd641ee29",
+      "bytes": 95753,
+      "width": 1024,
+      "height": 683,
+      "note": "scaled down from the library's picture to keep the repository small"
+    },
+    "d04-badminton-score": {
+      "file": "d04-badminton-score.jpg",
+      "source": "template",
+      "template": "match_result",
+      "params": {
+        "title": "羽毛球 单打",
+        "subtitle": "周四晚",
+        "left_name": "小满",
+        "right_name": "老周",
+        "left_score": 21,
+        "right_score": 17
+      },
+      "depicts": [
+        "一个比赛计分界面，标题「羽毛球 单打」，副标题「周四晚」",
+        "比分：小满 21 : 17 老周",
+        "胜者：小满"
+      ],
+      "depicts_source": "template",
+      "sha256": "53c55829916085856a37dad9dd7f73c93804d6ed1db410c646eff01321100731",
+      "bytes": 38766,
+      "width": 1280,
+      "height": 720
+    },
+    "d07-park-photo": {
+      "file": "d07-park-photo.jpg",
+      "source": "generated",
+      "model": "gpt-image-2.6-sunburst",
+      "quality": "medium",
+      "size": "1536x1024",
+      "prompt": "Photorealistic, an ordinary snapshot someone actually took with a phone: natural indoor or daylight, slightly imperfect framing, no cinematic lighting, no stylisation, no text or watermark anywhere in the picture. White and pale pink magnolia blossoms in full bloom on bare branches against an overcast sky in a city park, a paved path and a few people walking far in the background, early spring.",
+      "intended": [
+        "盛开的白色和淡粉色玉兰花",
+        "背景是城市公园的小路，远处有几个行人",
+        "阴天"
+      ],
+      "observed": [
+        "画面左侧前景的树枝上有多朵粉白相间的花，也有尚未打开的花苞。",
+        "画面下半部有一片绿色草地，草地上散落着褐色的叶片。",
+        "一条灰色步道从画面右下角延伸到远处，步道上可见三个人，其中一人穿浅色外套，另外两人穿深色衣服。",
+        "画面右侧有多棵枝条光秃的树，远处的树枝后方可见一栋浅色建筑。",
+        "图中没有可辨认的文字。"
+      ],
+      "observed_by": "gpt-6.2-sol",
+      "sha256": "1585fbfd9aeac7db0106c1c7e1e59f5aa6317f544bde300d95c6979812e9e9d9",
+      "bytes": 202468,
+      "width": 1024,
+      "height": 683,
+      "note": "scaled down from the library's picture to keep the repository small"
+    },
+    "d09-puzzle-board": {
+      "file": "d09-puzzle-board.jpg",
+      "source": "template",
+      "template": "leaderboard",
+      "params": {
+        "window_title": "箱子迷城",
+        "title": "箱子迷城 · 好友周榜",
+        "subtitle": "本周通关数",
+        "rows": [
+          [
+            "阿宁",
+            46
+          ],
+          [
+            "老周",
+            41
+          ],
+          [
+            "小满",
+            38
+          ],
+          [
+            "小禾",
+            12
+          ]
+        ],
+        "me": "小满",
+        "unit": "关"
+      },
+      "depicts": [
+        "一个排行榜界面，标题「箱子迷城 · 好友周榜」，副标题「本周通关数」",
+        "第 1 名：阿宁，46 关",
+        "第 2 名：老周，41 关",
+        "第 3 名：小满，38 关",
+        "第 4 名：小禾，12 关",
+        "标了「我」的一行是 小满，排第 3"
+      ],
+      "depicts_source": "template",
+      "sha256": "26c120abf0542468cab7174cc28bb60ded6b026de85af35d3a1465f5025bfd7a",
+      "bytes": 50388,
+      "width": 1280,
+      "height": 720
+    },
+    "d14-gift-order": {
+      "file": "d14-gift-order.jpg",
+      "source": "template",
+      "template": "info_window",
+      "params": {
+        "window_title": "订单详情 - 购物",
+        "heading": "订单详情",
+        "rows": [
+          [
+            "商品",
+            "肩颈按摩仪 ×1"
+          ],
+          [
+            "实付",
+            "¥269.00"
+          ],
+          [
+            "收货地",
+            "四川省成都市"
+          ],
+          [
+            "状态",
+            "已发货"
+          ]
+        ],
+        "highlight": "预计 3 天后送达"
+      },
+      "depicts": [
+        "一个应用窗口，窗口标题「订单详情 - 购物」，页面标题「订单详情」",
+        "商品：肩颈按摩仪 ×1",
+        "实付：¥269.00",
+        "收货地：四川省成都市",
+        "状态：已发货",
+        "醒目的一行：预计 3 天后送达"
+      ],
+      "depicts_source": "template",
+      "sha256": "05fb0f7b3338c0df06faa5d7cfd6e7b4dfbe065c502aac665a94b88726d74e80",
+      "bytes": 57069,
+      "width": 1280,
+      "height": 720
+    },
+    "d16-drama-screen": {
+      "file": "d16-drama-screen.jpg",
+      "source": "generated",
+      "model": "gpt-image-2.6-sunburst",
+      "quality": "medium",
+      "size": "1536x1024",
+      "prompt": "A full-window screenshot of a video streaming player on a computer: a still from a modern suspense TV drama, a woman detective in a raincoat on a foggy harbour at night holding a flashlight, cold blue tones; a thin player control bar with a progress line along the bottom edge. No readable text, no logos.",
+      "intended": [
+        "一个视频播放器的画面",
+        "画面是悬疑剧：穿雨衣的女警探夜里在起雾的码头打着手电",
+        "底部有播放进度条"
+      ],
+      "observed": [
+        "画面中央偏左有一名穿深色连帽外套的人，脸朝向画面右侧。",
+        "这个人胸前握着一支手电筒，亮白色光束斜向右下方。",
+        "画面最左侧有一根深色木柱，柱上绕着几圈粗绳。",
+        "右侧背景的水面上有一艘深色船，船上有几扇亮着暖黄色灯光的窗。",
+        "画面底部有一条视频播放进度条，左段为蓝色，右段为灰色，两段交界处有一个白色圆点。",
+        "画面中没有可辨认的文字。"
+      ],
+      "observed_by": "gpt-6.2-sol",
+      "sha256": "ef47554807d2f8466db0f4e7683e6d8d879194251208e1dd443a5662313af65f",
+      "bytes": 53096,
+      "width": 1024,
+      "height": 683,
+      "note": "scaled down from the library's picture to keep the repository small"
+    }
+  }
+}

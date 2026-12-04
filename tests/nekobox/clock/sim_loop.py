@@ -481,6 +481,9 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
             stats.executor_jobs = dict(self._nb_advance_executor.most_common(12))
             self._nb_advance_executor = None
             stats.real_seconds = clock.real_monotonic() - started_real
+            # The shifts of this fast-forward go to the run's journal now: a
+            # stack that is killed keeps what it wrote up to its last one.
+            clock.flush_journal()
         return stats
 
     async def wait_quiet(self, *, max_real_seconds: float = 30.0) -> bool:
