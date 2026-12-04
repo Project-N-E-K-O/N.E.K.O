@@ -3678,4 +3678,245 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
             await host.governance.delete_budget_rule(tight_rule_n["id"])
         await host.governance.delete_policy(pol_bud_n["id"])
 
+    # (o) Codex P2 (PRRT_kwDOPD8VW86_pN-5): Desktop approval cards render authoritative policy_upsert
+    # and budget_upsert mutation fields (action_pattern, mode, scope, overwrite ID) in question.line.
+    pol_row_card = host.governance.build_desktop_question_row(
+        {
+            "id": "Qpol12345",
+            "kind": "policy_upsert",
+            "action_kind": "policy_upsert",
+            "target_scope": "all",
+            "lanlan_name": "Xiao8",
+            "reason": "Global wildcard silent-allow requires approval (governance_self_modify).",
+            "payload": {
+                "scope_kind": "all",
+                "scope_value": "",
+                "action_pattern": "search_*",
+                "mode": "allow",
+                "policy_id": "Rdeadbeef",
+            },
+        }
+    )
+    assert "policy allow 'search_*' on all [overwrite Rdeadbeef]" in pol_row_card["question"]["line"]
+    bud_row_card = host.governance.build_desktop_question_row(
+        {
+            "id": "Qbud12345",
+            "kind": "budget_upsert",
+            "action_kind": "budget_upsert",
+            "target_scope": grp_slug,
+            "lanlan_name": "Xiao8",
+            "reason": "Tighten actor cap",
+            "payload": {
+                "scope_kind": "channel",
+                "scope_value": grp_slug,
+                "actor_key": "qq:alice",
+                "dimension": "tokens",
+                "period": "daily",
+                "limit_value": 500.0,
+                "rule_id": "Bcafebabe",
+            },
+        }
+    )
+    assert f"budget tokens/daily=500 on channel:{grp_slug} actor=qq:alice [overwrite Bcafebabe]" in bud_row_card["question"]["line"]
+
+    # (p) Codex P2 (PRRT_kwDOPD8VW86_pN-x): Recognition prefilter is budget-gated BEFORE invocation
+    # and accounts tokens + duration into budget_usage_ledger even when it returns False.
+    await host.channel_adapter.set_channel_policy(
+        platform="qq",
+        external_chat_id="g1",
+        chat_type="group",
+        authorized=True,
+        lanlan_name="Xiao8",
+        respond_mode="prefilter",
+    )
+    pf_calls: list[int] = []
+    orig_pf = host.channel_adapter._prefilter_fn
+
+    async def _counting_pf(
+        _lan: str,
+        msgs: Any,
+        *,
+        usage_sink: dict[str, Any] | None = None,
+    ) -> bool:
+        pf_calls.append(len(msgs))
+        if usage_sink is not None:
+            usage_sink["invoked"] = True
+            usage_sink["tokens_used"] = 77
+            usage_sink["duration_seconds"] = 0.25
+        return False
+
+    host.channel_adapter._prefilter_fn = _counting_pf
+    pf_rule = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        dimension="tokens",
+        period="daily",
+        limit_value=1.0,
+        created_by="desktop_ui",
+    )
+    try:
+        m_pf_blk = await _seed_channel_message(
+            host, channel_slug=grp_slug, external_chat_id="g1", text="prefilter blocked msg", created_at=now[0]
+        )
+        r_pf_blk = await host.channel_adapter.process_batch(
+            [
+                {
+                    "id": m_pf_blk,
+                    "event_id": "evt_pf_blk",
+                    "plugin_id": "qq-bridge",
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "g1",
+                    "channel_slug": grp_slug,
+                    "channel_kind": "ext_qq_group",
+                    "session_key": "g1",
+                    "lanlan_name": "Xiao8",
+                    "sender_id": "pf_user",
+                    "sender_name": "PFUser",
+                    "text": "prefilter blocked msg",
+                    "mentioned": False,
+                }
+            ]
+        )
+        assert r_pf_blk is not None and r_pf_blk.reason == "budget_exceeded"
+        assert pf_calls == []  # Budget gate prevented billable prefilter call
+
+        # Remove tight budget -> prefilter runs, returns False, yet tokens (77) + duration (0.25) ARE recorded.
+        await host.governance.delete_budget_rule(pf_rule["id"])
+        pf_rule = None
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "DELETE FROM budget_usage_ledger WHERE scope_key = ? AND reference_id = 'group_prefilter'",
+                (grp_slug,),
+            )
+        )
+        r_pf_false = await host.channel_adapter.process_batch(
+            [
+                {
+                    "id": m_pf_blk,
+                    "event_id": "evt_pf_false",
+                    "plugin_id": "qq-bridge",
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "g1",
+                    "channel_slug": grp_slug,
+                    "channel_kind": "ext_qq_group",
+                    "session_key": "g1",
+                    "lanlan_name": "Xiao8",
+                    "sender_id": "pf_user",
+                    "sender_name": "PFUser",
+                    "text": "prefilter silent msg",
+                    "mentioned": False,
+                }
+            ]
+        )
+        assert r_pf_false is None
+        assert pf_calls == [1]
+        pf_tok_row = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "
+                "WHERE scope_key = ? AND reference_id = 'group_prefilter' AND dimension = 'tokens'",
+                (grp_slug,),
+            ).fetchone()
+        )
+        pf_dur_row = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COALESCE(SUM(amount), 0.0) AS s FROM budget_usage_ledger "
+                "WHERE scope_key = ? AND reference_id = 'group_prefilter' AND dimension = 'duration'",
+                (grp_slug,),
+            ).fetchone()
+        )
+        assert float(pf_tok_row["s"]) == 77.0
+        assert float(pf_dur_row["s"]) >= 0.25
+    finally:
+        host.channel_adapter._prefilter_fn = orig_pf
+        if pf_rule is not None:
+            await host.governance.delete_budget_rule(pf_rule["id"])
+        await host.channel_adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="g1",
+            chat_type="group",
+            authorized=True,
+            lanlan_name="Xiao8",
+            respond_mode="mention_only",
+        )
+
+    # (q) Codex P2 (PRRT_kwDOPD8VW86_pN-0): Mixed-sender batches preserve actor-scoped budgets
+    # both via direct process_batch (extra_actor_keys blocks Alice+Bob) and via queued dispatch
+    # (queue isolates Alice from Bob so Alice is blocked while Bob still runs & is charged only to Bob).
+    alice_rule = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        actor_key="qq:alice_cap",
+        dimension="tokens",
+        period="daily",
+        limit_value=0.0,
+        created_by="desktop_ui",
+    )
+    orig_turn_q = host.channels.run_dialogue_turn
+    q_seen_texts: list[str] = []
+
+    async def _rec_turn_q(**kwargs: Any) -> DialogueTurnResult:
+        pb = kwargs.get("prompt_builder")
+        if pb is not None:
+            q_seen_texts.append(await pb("sess_q", False))
+        return DialogueTurnResult(ok=True, fallback=False, text="bob ok", session_id="sess_q", tokens_used=40)
+
+    host.channels.run_dialogue_turn = _rec_turn_q  # type: ignore[method-assign]
+    try:
+        m_alice = await _seed_channel_message(
+            host, channel_slug=grp_slug, external_chat_id="g1", text="alice msg", created_at=now[0]
+        )
+        m_bob = await _seed_channel_message(
+            host, channel_slug=grp_slug, external_chat_id="g1", text="bob msg", created_at=now[0] + 1.0
+        )
+        alice_item = {
+            "id": m_alice,
+            "event_id": "evt_alice_q",
+            "plugin_id": "qq-bridge",
+            "platform": "qq",
+            "chat_type": "group",
+            "external_chat_id": "g1",
+            "channel_slug": grp_slug,
+            "channel_kind": "ext_qq_group",
+            "session_key": "g1",
+            "lanlan_name": "Xiao8",
+            "sender_id": "alice_cap",
+            "sender_name": "Alice",
+            "text": "alice msg",
+            "mentioned": True,
+        }
+        bob_item = {
+            "id": m_bob,
+            "event_id": "evt_bob_q",
+            "plugin_id": "qq-bridge",
+            "platform": "qq",
+            "chat_type": "group",
+            "external_chat_id": "g1",
+            "channel_slug": grp_slug,
+            "channel_kind": "ext_qq_group",
+            "session_key": "g1",
+            "lanlan_name": "Xiao8",
+            "sender_id": "bob_free",
+            "sender_name": "Bob",
+            "text": "bob msg",
+            "mentioned": True,
+        }
+        # 1. Direct mixed process_batch cannot bypass Alice's zero-token cap via Bob's trailing message.
+        r_mixed_direct = await host.channel_adapter.process_batch([alice_item, bob_item])
+        assert r_mixed_direct is not None and r_mixed_direct.reason == "budget_exceeded"
+        assert q_seen_texts == []
+
+        # 2. Queued dispatch isolates Alice from Bob: Alice is blocked, Bob runs and is charged only to Bob.
+        host.channel_adapter._debounce_seconds = 0.0
+        host.channel_adapter._pending_batches[grp_slug] = [alice_item, bob_item]
+        host.channel_adapter._ensure_channel_runner(grp_slug)
+        await host.channel_adapter.drain_pending_dispatches()
+        assert len(q_seen_texts) == 1
+        assert "bob msg" in q_seen_texts[0]
+        assert "alice msg" not in q_seen_texts[0]
+    finally:
+        host.channels.run_dialogue_turn = orig_turn_q  # type: ignore[method-assign]
+        await host.governance.delete_budget_rule(alice_rule["id"])
+
     await host.shutdown()

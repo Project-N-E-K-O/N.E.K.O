@@ -550,11 +550,16 @@ def _profile_delta_lines(previous_text: str, current_text: str) -> str:
     return "\n".join(kept)
 
 
-async def default_group_prefilter(lanlan_name: str, messages: Sequence[dict[str, Any]]) -> bool:
+async def default_group_prefilter(
+    lanlan_name: str,
+    messages: Sequence[dict[str, Any]],
+    *,
+    usage_sink: dict[str, Any] | None = None,
+) -> bool:
     """Small-model ``recognition`` pre-filter deciding whether a non-@ group batch warrants a reply."""
     from utils.config_manager import get_config_manager
     from utils.llm_client import create_chat_llm
-    from utils.tokenize import truncate_to_tokens
+    from utils.tokenize import count_tokens, truncate_to_tokens
 
     del lanlan_name
     lines = [
@@ -564,6 +569,9 @@ async def default_group_prefilter(lanlan_name: str, messages: Sequence[dict[str,
     batch_text = truncate_to_tokens("\n".join(lines), settings.MESSENGER_PREFILTER_INPUT_MAX_TOKENS)
     if not batch_text.strip():
         return False
+    invoked = False
+    started_mono = 0.0
+    measured_tokens = 0
     try:
         cm = get_config_manager(migrate=False)
         api_cfg = await asyncio.to_thread(cm.get_model_api_config, "recognition")
@@ -587,6 +595,12 @@ async def default_group_prefilter(lanlan_name: str, messages: Sequence[dict[str,
             timeout=settings.MESSENGER_PREFILTER_TIMEOUT_SECONDS,
             max_retries=0,
         )
+        est_input_tokens = max(1, count_tokens(GROUP_PREFILTER_SYSTEM_PROMPT) + count_tokens(batch_text))
+        invoked = True
+        started_mono = time.monotonic()
+        if usage_sink is not None:
+            usage_sink["invoked"] = True
+            usage_sink["tokens_used"] = est_input_tokens
         response = await llm.ainvoke(
             [
                 {"role": "system", "content": GROUP_PREFILTER_SYSTEM_PROMPT},
@@ -594,6 +608,20 @@ async def default_group_prefilter(lanlan_name: str, messages: Sequence[dict[str,
             ]
         )
         content = str(getattr(response, "content", "") or "").strip()
+        usage_meta = getattr(response, "usage_metadata", None)
+        if not isinstance(usage_meta, dict):
+            resp_meta = getattr(response, "response_metadata", None)
+            usage_meta = resp_meta.get("token_usage") if isinstance(resp_meta, dict) else None
+        if isinstance(usage_meta, dict):
+            tot = usage_meta.get("total_tokens")
+            if isinstance(tot, (int, float)) and not isinstance(tot, bool) and tot > 0:
+                measured_tokens = int(tot)
+            else:
+                in_u = int(usage_meta.get("input_tokens") or usage_meta.get("prompt_tokens") or 0)
+                out_u = int(usage_meta.get("output_tokens") or usage_meta.get("completion_tokens") or 0)
+                measured_tokens = max(0, in_u) + max(0, out_u)
+        if measured_tokens <= 0:
+            measured_tokens = est_input_tokens + max(1, count_tokens(content))
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
         parsed = json.loads(content)
@@ -603,6 +631,11 @@ async def default_group_prefilter(lanlan_name: str, messages: Sequence[dict[str,
     except Exception as exc:  # noqa: BLE001 - fail-safe silent on pre-filter error
         logger.debug("[Messenger] recognition prefilter degraded to silent (exc_type=%s)", type(exc).__name__)
         return False
+    finally:
+        if invoked and usage_sink is not None:
+            usage_sink["invoked"] = True
+            usage_sink["tokens_used"] = max(int(usage_sink.get("tokens_used") or 0), measured_tokens)
+            usage_sink["duration_seconds"] = max(0.0, time.monotonic() - started_mono)
 
 
 class ExternalChannelAdapter:
@@ -2034,6 +2067,35 @@ class ExternalChannelAdapter:
                 batch, overflow = self._split_fitting_batch(
                     queued, max_tokens=int(settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
                 )
+                # Isolate mixed-sender batches whenever any participating sender has an enabled
+                # actor-scoped budget rule so a trailing sender can neither bypass another actor's
+                # cap nor absorb that actor's usage.
+                if self._governance is not None and len(batch) > 1:
+                    b_plat = str(batch[-1].get("platform") or "")
+                    b_ct = str(batch[-1].get("chat_type") or "")
+                    b_actors = [
+                        _canonical_account_id(f"{b_plat}:{it['sender_id']}")
+                        for it in batch
+                        if it.get("sender_id") and not it.get("synthetic_sender")
+                    ]
+                    if len(set(b_actors)) > 1:
+                        try:
+                            constrained = await self._governance.actors_with_budget_rules(
+                                b_actors,
+                                channel_slug=channel_slug,
+                                platform=b_plat,
+                                chat_type=b_ct,
+                            )
+                        except Exception:  # noqa: BLE001 - fail closed by isolating per sender on lookup error
+                            constrained = set(b_actors)
+                        if constrained:
+                            first_sender = str(batch[0].get("sender_id") or "")
+                            split_idx = 1
+                            while split_idx < len(batch) and str(batch[split_idx].get("sender_id") or "") == first_sender:
+                                split_idx += 1
+                            if split_idx < len(batch):
+                                overflow = list(batch[split_idx:]) + list(overflow)
+                                batch = list(batch[:split_idx])
                 if overflow:
                     self._pending_batches[channel_slug] = overflow + self._pending_batches.get(channel_slug, [])
                 try:
@@ -2455,6 +2517,13 @@ class ExternalChannelAdapter:
             return truncate_to_tokens("\n".join(lines), settings.MESSENGER_SEARCH_MAX_TOKENS)
 
         actor_key = _canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else ""
+        extra_actor_keys = tuple(
+            a
+            for a in dict.fromkeys(
+                _canonical_account_id(f"{platform}:{sid}") for sid in batch_speakers if sid
+            )
+            if a and a != actor_key
+        )
 
         def _wrap_governed_tool(tool_name: str, handler: CustomToolHandler) -> CustomToolHandler:
             if self._governance is None:
@@ -2468,6 +2537,7 @@ class ExternalChannelAdapter:
                     platform=platform,
                     chat_type=chat_type,
                     actor_key=actor_key,
+                    extra_actor_keys=extra_actor_keys,
                     trust_tier=trust_tier,
                     proposed_usage={"count": 1.0},
                     default_decision="allow",
@@ -2511,6 +2581,7 @@ class ExternalChannelAdapter:
                             platform=platform,
                             chat_type=chat_type,
                             actor_key=actor_key,
+                            extra_actor_keys=extra_actor_keys,
                             trust_tier=trust_tier,
                             proposed_usage={"count": 1.0},
                             reference_id=tool_name,
@@ -3145,13 +3216,142 @@ class ExternalChannelAdapter:
                 and live_policy_row.get("expand_cross_group")
             )
 
+            turn_actor_key = _canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else ""
+            participating_actors = list(
+                dict.fromkeys(
+                    _canonical_account_id(f"{platform}:{sid}") for sid in batch_speakers if sid
+                )
+            )
+            extra_actor_keys = tuple(a for a in participating_actors if a and a != turn_actor_key)
+            usage_actor_key = turn_actor_key
+            if self._governance is not None and extra_actor_keys:
+                try:
+                    constrained_actors = await self._governance.actors_with_budget_rules(
+                        participating_actors,
+                        channel_slug=channel_slug,
+                        platform=platform,
+                        chat_type=chat_type,
+                    )
+                    if constrained_actors and turn_actor_key not in constrained_actors:
+                        for cand_actor in participating_actors:
+                            if cand_actor in constrained_actors:
+                                usage_actor_key = cand_actor
+                                break
+                except Exception:  # noqa: BLE001 - fall back to primary actor attribution
+                    pass
+
             if chat_type == "group":
                 any_mentioned = any(bool(item.get("mentioned")) for item in batch)
                 if not any_mentioned:
                     if respond_mode == "mention_only":
                         return None
                     if respond_mode == "prefilter":
-                        should_reply = await self._prefilter_fn(lanlan_name, batch)
+                        pf_est_tokens = max(
+                            1,
+                            count_tokens(GROUP_PREFILTER_SYSTEM_PROMPT)
+                            + sum(count_tokens(str(it.get("text") or "")) for it in batch),
+                        )
+                        if self._governance is not None:
+                            try:
+                                pf_eval = await self._governance.evaluate_action(
+                                    action_kind="group_prefilter",
+                                    channel_slug=channel_slug,
+                                    platform=platform,
+                                    chat_type=chat_type,
+                                    actor_key=turn_actor_key,
+                                    extra_actor_keys=extra_actor_keys,
+                                    trust_tier="T2",
+                                    proposed_usage={
+                                        "tokens": float(pf_est_tokens),
+                                        "duration": 0.001,
+                                    },
+                                    default_decision="allow",
+                                )
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:  # noqa: BLE001 - fail closed before billable prefilter call
+                                logger.warning(
+                                    "[Messenger] governance prefilter admission unavailable for %s (exc_type=%s); retaining batch",
+                                    channel_slug,
+                                    type(exc).__name__,
+                                )
+                                await _restore_dialogue_grant("governance_unavailable")
+                                return DialogueTurnResult(ok=False, fallback=False, reason="governance_unavailable")
+                            if pf_eval.decision in ("budget_exceeded", "deny"):
+                                logger.info(
+                                    "[Messenger] group prefilter blocked for %s by governance (%s: %s)",
+                                    channel_slug,
+                                    pf_eval.decision,
+                                    pf_eval.reason,
+                                )
+                                return DialogueTurnResult(ok=False, fallback=False, reason=pf_eval.decision)
+
+                        import inspect
+
+                        pf_usage: dict[str, Any] = {"invoked": False, "tokens_used": 0, "duration_seconds": 0.0}
+                        pf_call_kwargs: dict[str, Any] = {}
+                        try:
+                            pf_sig = inspect.signature(self._prefilter_fn).parameters
+                            if "usage_sink" in pf_sig or any(
+                                p.kind == inspect.Parameter.VAR_KEYWORD for p in pf_sig.values()
+                            ):
+                                pf_call_kwargs["usage_sink"] = pf_usage
+                        except (TypeError, ValueError):
+                            pass
+                        pf_started_mono = time.monotonic()
+                        try:
+                            should_reply = await self._prefilter_fn(lanlan_name, batch, **pf_call_kwargs)
+                        except asyncio.CancelledError:
+                            if self._governance is not None and (
+                                pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter
+                            ):
+                                pf_c_tok = int(pf_usage.get("tokens_used") or 0) or pf_est_tokens
+                                pf_c_dur = float(pf_usage.get("duration_seconds") or 0.0) or max(
+                                    0.0, time.monotonic() - pf_started_mono
+                                )
+                                gov_pf = self._governance
+
+                                async def _record_cancelled_prefilter() -> None:
+                                    for dim_n, dim_v in (("tokens", float(pf_c_tok)), ("duration", pf_c_dur)):
+                                        if dim_v > 0.0:
+                                            try:
+                                                await gov_pf.record_budget_usage(
+                                                    scope_key=channel_slug,
+                                                    platform=platform,
+                                                    chat_type=chat_type,
+                                                    dimension=dim_n,
+                                                    amount=dim_v,
+                                                    actor_key=usage_actor_key,
+                                                    reference_id="group_prefilter",
+                                                )
+                                            except Exception:  # noqa: BLE001
+                                                pass
+
+                                track_pf = getattr(gov_pf, "_track_bg_task", None)
+                                if callable(track_pf):
+                                    track_pf(_record_cancelled_prefilter())
+                            raise
+                        if self._governance is not None and (
+                            pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter
+                        ):
+                            pf_rec_tok = int(pf_usage.get("tokens_used") or 0) or pf_est_tokens
+                            pf_rec_dur = float(pf_usage.get("duration_seconds") or 0.0) or max(
+                                0.0, time.monotonic() - pf_started_mono
+                            )
+                            for dim_n, dim_v in (("tokens", float(pf_rec_tok)), ("duration", pf_rec_dur)):
+                                if dim_v > 0.0:
+                                    try:
+                                        await self._governance.record_budget_usage(
+                                            scope_key=channel_slug,
+                                            platform=platform,
+                                            chat_type=chat_type,
+                                            dimension=dim_n,
+                                            amount=dim_v,
+                                            actor_key=usage_actor_key,
+                                            reference_id="group_prefilter",
+                                        )
+                                    except Exception:  # noqa: BLE001 - accounting failure must not break prefilter
+                                        pass
                         if not should_reply:
                             return None
 
@@ -3335,7 +3535,6 @@ class ExternalChannelAdapter:
         )
 
         effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
-        turn_actor_key = _canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else ""
         turn_approved = _approved_turn
 
         if self._governance is not None:
@@ -3351,6 +3550,7 @@ class ExternalChannelAdapter:
                     platform=platform,
                     chat_type=chat_type,
                     actor_key=turn_actor_key,
+                    extra_actor_keys=extra_actor_keys,
                     trust_tier=trust_tier,
                     proposed_usage={
                         "tokens": float(max(1, incoming_tokens)),
@@ -3538,7 +3738,7 @@ class ExternalChannelAdapter:
                                 chat_type=chat_type,
                                 dimension=dim_name,
                                 amount=dim_val,
-                                actor_key=turn_actor_key,
+                                actor_key=usage_actor_key,
                                 reference_id=cancel_sid,
                             )
                         except Exception:  # noqa: BLE001 - best-effort accounting during shutdown
@@ -3602,7 +3802,7 @@ class ExternalChannelAdapter:
                         chat_type=chat_type,
                         dimension=dim_name,
                         amount=dim_val,
-                        actor_key=turn_actor_key,
+                        actor_key=usage_actor_key,
                         reference_id=str(result.session_id or "dialogue_turn"),
                     )
                 except Exception as exc:  # noqa: BLE001 - accounting failure must never drop completed reply

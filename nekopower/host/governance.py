@@ -1408,6 +1408,45 @@ class GovernanceEngine:
 
         return await self._ledger.run(work)
 
+    async def actors_with_budget_rules(
+        self,
+        actor_keys: Sequence[str],
+        *,
+        channel_slug: str,
+        platform: str = "",
+        chat_type: str = "",
+    ) -> set[str]:
+        """Return the subset of ``actor_keys`` with enabled actor-scoped budget rules on this channel."""
+        clean_actors = sorted({str(a or "").strip().lower() for a in actor_keys if str(a or "").strip()})
+        if not clean_actors:
+            return set()
+        clean_slug = str(channel_slug or "").strip()
+        clean_plat = str(platform or "").strip().lower()
+        clean_ct = str(chat_type or "").strip().lower()
+
+        def work(conn: sqlite3.Connection) -> set[str]:
+            placeholders = ",".join("?" for _ in clean_actors)
+            rows = conn.execute(
+                f"SELECT scope_kind, scope_value, actor_key FROM budget_rules "
+                f"WHERE enabled = 1 AND LOWER(actor_key) IN ({placeholders})",
+                tuple(clean_actors),
+            ).fetchall()
+            matched: set[str] = set()
+            for r in rows:
+                sk = str(r["scope_kind"] or "").strip().lower()
+                sv = str(r["scope_value"] or "").strip()
+                ak = str(r["actor_key"] or "").strip().lower()
+                if (
+                    sk == "all"
+                    or (sk == "channel" and sv == clean_slug)
+                    or (sk == "platform" and sv.lower() == clean_plat)
+                    or (sk == "chat_type" and sv.lower() == clean_ct)
+                ):
+                    matched.add(ak)
+            return matched
+
+        return await self._ledger.run(work)
+
     async def list_budget_rules(self) -> list[dict[str, Any]]:
         """List all persisted external-channel budget rules."""
 
@@ -1804,6 +1843,7 @@ class GovernanceEngine:
         platform: str = "",
         chat_type: str = "group",
         actor_key: str = "",
+        extra_actor_keys: Sequence[str] = (),
         trust_tier: str = "T2",
         ultra_high_risk_category: str = "",
         proposed_usage: dict[str, float] | None = None,
@@ -1954,6 +1994,7 @@ class GovernanceEngine:
                     platform=platform,
                     chat_type=chat_type,
                     actor_key=actor_key,
+                    extra_actor_keys=extra_actor_keys,
                     proposed_usage=usage_check,
                     now=tx_now,
                 )
@@ -2095,6 +2136,7 @@ class GovernanceEngine:
         platform: str,
         chat_type: str,
         actor_key: str,
+        extra_actor_keys: Sequence[str] = (),
         proposed_usage: dict[str, float],
         now: float,
     ) -> EvaluationResult | None:
@@ -2104,6 +2146,11 @@ class GovernanceEngine:
             "duration": "channel_daily_duration_seconds",
         }
         norm_usage = _normalize_proposed_usage(proposed_usage)
+        actor_set = {
+            str(a or "").strip()
+            for a in (actor_key, *extra_actor_keys)
+            if str(a or "").strip()
+        }
         rules = conn.execute(
             "SELECT id, scope_kind, scope_value, actor_key, dimension, period, limit_value "
             "FROM budget_rules WHERE enabled = 1"
@@ -2123,7 +2170,7 @@ class GovernanceEngine:
             rule_scope_kind = str(r["scope_kind"])
             rule_scope_value = str(r["scope_value"])
             rule_actor = str(r["actor_key"] or "")
-            if rule_actor and rule_actor != actor_key:
+            if rule_actor and rule_actor not in actor_set:
                 continue
             win_start = _period_window_start(str(r["period"]), now)
             if rule_scope_kind == "all":
@@ -2491,6 +2538,7 @@ class GovernanceEngine:
         platform: str = "",
         chat_type: str = "group",
         actor_key: str = "",
+        extra_actor_keys: Sequence[str] = (),
         trust_tier: str = "T2",
         proposed_usage: dict[str, float] | None = None,
         reference_id: str = "",
@@ -2523,6 +2571,7 @@ class GovernanceEngine:
                     platform=platform,
                     chat_type=chat_type,
                     actor_key=actor_key,
+                    extra_actor_keys=extra_actor_keys,
                     proposed_usage=usage_check,
                     now=now,
                 )
@@ -2675,6 +2724,40 @@ class GovernanceEngine:
                 else "until UTC midnight"
             )
             change_summary = f"{lk} {delta_str}{unit_part} ({dur_str})".strip()
+            line = f"{change_summary} — {reason_text}" if reason_text and change_summary not in reason_text else change_summary
+        elif kind == "policy_upsert":
+            p_mode = str(payload.get("mode") or "").strip() or "allow"
+            p_pat = str(payload.get("action_pattern") or "*").strip()
+            p_sk = str(payload.get("scope_kind") or "all").strip()
+            p_sv = str(payload.get("scope_value") or "").strip()
+            p_scope = p_sk if p_sk in ("all", "global") or not p_sv else f"{p_sk}:{p_sv}"
+            p_id = str(payload.get("policy_id") or "").strip()
+            p_id_part = f" [overwrite {p_id}]" if p_id else ""
+            p_exp = payload.get("expires_at")
+            p_exp_part = (
+                f" (expires {datetime.fromtimestamp(float(p_exp), tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')})"
+                if isinstance(p_exp, (int, float)) and not isinstance(p_exp, bool) and float(p_exp) > 0
+                else ""
+            )
+            change_summary = f"policy {p_mode} '{p_pat}' on {p_scope}{p_id_part}{p_exp_part}".strip()
+            line = f"{change_summary} — {reason_text}" if reason_text and change_summary not in reason_text else change_summary
+        elif kind == "budget_upsert":
+            b_dim = str(payload.get("dimension") or "").strip()
+            b_per = str(payload.get("period") or "").strip()
+            raw_lim = payload.get("limit_value")
+            b_lim = (
+                f"{float(raw_lim):g}"
+                if isinstance(raw_lim, (int, float)) and not isinstance(raw_lim, bool)
+                else str(raw_lim or "")
+            )
+            b_sk = str(payload.get("scope_kind") or "all").strip()
+            b_sv = str(payload.get("scope_value") or "").strip()
+            b_scope = b_sk if b_sk in ("all", "global") or not b_sv else f"{b_sk}:{b_sv}"
+            b_actor = str(payload.get("actor_key") or "").strip()
+            b_actor_part = f" actor={b_actor}" if b_actor else ""
+            b_id = str(payload.get("rule_id") or "").strip()
+            b_id_part = f" [overwrite {b_id}]" if b_id else ""
+            change_summary = f"budget {b_dim}/{b_per}={b_lim} on {b_scope}{b_actor_part}{b_id_part}".strip()
             line = f"{change_summary} — {reason_text}" if reason_text and change_summary not in reason_text else change_summary
         elif kind == "action" and payload.get("args_summary"):
             tool_label = str(payload.get("tool") or approval.get("action_kind") or q_id)
