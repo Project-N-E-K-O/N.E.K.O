@@ -9,7 +9,7 @@ const stageSource = fs.readFileSync(path.join(projectRoot, 'static', 'theater', 
 
 // The pet window with a fake motion module whose begin() can be held open, so the order of
 // begin / end / begin and late callbacks can be controlled.
-function createStage({ goodbye = false, fx = null } = {}) {
+function createStage({ goodbye = false, fx = null, curtain = null } = {}) {
     const calls = [];
     const listeners = {};
     const holds = [];
@@ -39,6 +39,7 @@ function createStage({ goodbye = false, fx = null } = {}) {
         DemoVNStageFX: fx || { filter() {}, particles() {} },
         DemoVNActions: { match: () => [], play() {}, stop() {} },
     };
+    if (curtain) window.nekoGalCurtain = curtain;
     window.window = window;
     vm.createContext(window);
     vm.runInContext(stageSource, window);
@@ -244,4 +245,19 @@ test('a retry started by a new scene applies that scene once', async () => {
     for (let i = 0; i < 4; i += 1) await flush();
     assert.deepEqual(s.envCalls, ['park'], 'the scene is worked out once, not by both the replay and its own callback');
     assert.equal(applied.length, 1, JSON.stringify(applied));
+});
+
+test('loaded late (a retry after it failed to download), it catches up with the running show', async () => {
+    // The curtain is up and already sent begin (a launch from the selector) and the opening scene.
+    const replay = [{ kind: 'begin', live2d: true, userLaunch: true }, { kind: 'scene', scene: { setting: 'classroom' } }];
+    const late = createStage({ goodbye: true, curtain: { stageReplay: () => replay } });
+    await flush();
+    assert.deepEqual(late.calls, ['summon', 'begin'], 'she is called back for the launch');
+    late.release(0);
+    await flush();
+    assert.deepEqual(late.envCalls, ['classroom'], 'the opening scene is staged');
+    // A normal load runs before curtain.js: nothing to replay.
+    const first = createStage({ goodbye: true });
+    await flush();
+    assert.deepEqual(first.calls, []);
 });

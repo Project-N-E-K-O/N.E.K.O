@@ -669,6 +669,19 @@ test('a page that missed the snapshot learns the show from its performance, and 
     h.stage({ kind: 'end', reason: 't' });
 });
 
+test("the curtain keeps the running show's begin and latest scene for a staging module that loads late", async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    assert.equal(h.curtain.stageReplay().length, 0, 'no show: nothing');
+    h.stage(Object.assign(snapshot('a'), { userLaunch: true }));
+    await settle();
+    const replay = JSON.parse(JSON.stringify(h.curtain.stageReplay()));
+    assert.deepEqual(replay[0], { kind: 'begin', live2d: true, userLaunch: true });
+    assert.equal(replay[1].kind, 'scene');
+    assert.deepEqual(replay[1].scene, JSON.parse(JSON.stringify(h.stageEvents.filter((e) => e.kind === 'scene').pop().scene)));
+    h.stage({ kind: 'end', reason: 't', sessionId: 'a' });
+    assert.equal(h.curtain.stageReplay().length, 0, 'cleared with the show');
+});
+
 test('a click on the box in the pet window goes to the theater also while the line is still typing', async () => {
     // Desktop: the theater runs in the chat window, so the click has to travel. Before 'waiting'
     // (the line still typing or playing) the runtime speeds the text up, as in its own page.

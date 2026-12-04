@@ -208,8 +208,8 @@
     var p = begin(), gen = showGen;
     p.then(function (ok) { if (ok && gen === showGen && S.began) fn(); });
   }
-  global.addEventListener('neko:gal-stage', function (ev) {
-    var d = (ev && ev.detail) || {};
+  global.addEventListener('neko:gal-stage', function (ev) { onStageEvent((ev && ev.detail) || {}); });
+  function onStageEvent(d) {
     // A resumed show (saved show continued, or restored after a reload) replays no lines,
     // so nothing would bring her in: enter right after begin().
     if (d.kind === 'begin') {
@@ -232,7 +232,15 @@
     else if (d.kind === 'line') whenBegun(function () { line(d.type, d.text); });
     else if (d.kind === 'cg') hideForCg(!!d.full);
     else if (d.kind === 'end') end();
-  });
+  }
+  // Loaded after the curtain (a retry after this file failed to download): the show is already
+  // running and its begin / scene went out before this listener existed. Catch up with them, so
+  // a show launched from the selector still calls her back and the opening scene is staged.
+  // On a normal load this file runs before curtain.js, and there is nothing to replay.
+  try {
+    var curtain = global.nekoGalCurtain;
+    if (curtain && typeof curtain.stageReplay === 'function') curtain.stageReplay().forEach(onStageEvent);
+  } catch (e) { }
 
   global.nekoGalStage = {
     state: function () { return { fixes: S.fixes || 0, off: !!S.off, began: S.began, visible: S.visible, lastEmo: S.lastEmo, env: S.env && { setting: S.env.setting, filter: S.env.filter, particles: S.env.particles }, motion: safe(function () { return M().state(); }, null) }; },

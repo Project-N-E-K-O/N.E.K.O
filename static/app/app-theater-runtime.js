@@ -703,7 +703,9 @@
         if (m.t === 'alive') {
             // The pet window's heartbeat names the show on its curtain: another theater window's
             // show does not keep this one hidden (its watchdog brings it back).
-            if (m.sessionId && state.sessionId && String(m.sessionId) !== String(state.sessionId)) return;
+            // A heartbeat naming no show comes from a pet window whose curtain is not showing one
+            // (e.g. a page pinned to another character): it does not take the box either.
+            if (!m.sessionId || !state.sessionId || String(m.sessionId) !== String(state.sessionId)) return;
             var was = mirrorActive();
             mirrorAliveAt = Date.now();
             // The pet window dropped the box (curtain closed there): bring this window back.
@@ -713,6 +715,12 @@
                 try { var cw = window.nekoChatWindow; if (cw && typeof cw.show === 'function') cw.show(); } catch (_) {}
             }
             if (state.active && !was && mirrorActive()) { mirrorLast = ''; render(); }
+            return;
+        }
+        if (m.t === 'dropped') {
+            // The pet window's curtain let go of this show: show the chat window again now. Its
+            // heartbeat no longer names this show, so the box is not taken back until it does.
+            if (m.sessionId && String(m.sessionId) === String(state.sessionId)) { mirrorAliveAt = 0; releaseMirror(); }
             return;
         }
         if (!state.active) return;

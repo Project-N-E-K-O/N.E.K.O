@@ -73,6 +73,10 @@
       }
     } catch (e) { }
     if (o) o.style.display = 'none';
+    // This window's curtain let go of the show (closed here, or replaced): tell its theater
+    // window at once, so it shows its own chat window again instead of waiting for the
+    // heartbeat to expire (heartbeats now name only a show this curtain holds).
+    if (sessionId && owner() !== sessionId) send({ t: 'dropped', sessionId: sessionId });
   }
 
   chan.onmessage = function (ev) {
@@ -81,9 +85,13 @@
       var curtain = global.nekoGalCurtain;
       if (curtain && typeof curtain.enabled === 'function' && !curtain.enabled()) return;
       if (otherSession(m.sessionId)) return;   // another theater window's show
+      // No show on this window's curtain (curtain off, or a pinned page that turned another
+      // character's show away): this window shows no box.
+      var live = !!(m.props && m.props.theaterPresentation && m.props.theaterPresentation.active);
+      if (!live) { hide(); return; }
+      if (!owner()) return;
       if (m.sessionId) sessionId = String(m.sessionId);
-      if (m.props && m.props.theaterPresentation && m.props.theaterPresentation.active) show(m.props);
-      else hide();
+      show(m.props);
     } else if (m.t === 'stop') {
       if (!otherSession(m.sessionId)) hide();
     }
@@ -115,5 +123,7 @@
   st.textContent = 'body.neko-gal-mirror-on .compact-chat-surface-frame{border-color:transparent!important;box-shadow:none!important;}';
   document.head.appendChild(st);
 
-  global.nekoGalMirror = { active: function () { return on; }, hide: hide };
+  // beat: curtain.js calls it as a show starts, so the theater window hides its chat window
+  // right away instead of at the next tick.
+  global.nekoGalMirror = { active: function () { return on; }, hide: hide, beat: beat };
 })(window);

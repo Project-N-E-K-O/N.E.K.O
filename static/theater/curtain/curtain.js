@@ -660,6 +660,7 @@
     if (!sc.setting && String(text || '').trim()) desc = '场景：' + String(text).trim().slice(0, 120) + (desc ? '；' + desc : '');
     if (!desc || desc === S.sceneKey) return;
     S.sceneKey = desc;
+    S.stageScene = sc;
     stageEv('scene', { scene: sc });
     Promise.all([loadLibrary(), loadSources()]).then(function () {
       if (!S.active || S.sceneKey !== desc) return;   // a newer scene (or the end) superseded this lookup
@@ -893,7 +894,9 @@
     var begin = { live2d: avatarKind() === 'live2d' };
     if (resumed) begin.resumed = true;
     if (userLaunch) begin.userLaunch = true;
+    S.stageBegin = begin; S.stageScene = null;
     stageEv('begin', begin);
+    try { if (global.nekoGalMirror && global.nekoGalMirror.beat) global.nekoGalMirror.beat(); } catch (e) { }
     sourcesP = null;   // every show reads the current settings / service state
     loadSources();
     log('start', S.storyId);
@@ -919,7 +922,7 @@
     if (root) root.classList.remove('on');
     document.body.classList.remove('neko-gal-curtain-on');
     if (audio) fade(audio, 0, 900, function () { try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) { } });
-    S.bgm = ''; S.sceneKey = ''; S.chapter = ''; S.sessionId = '';
+    S.bgm = ''; S.sceneKey = ''; S.chapter = ''; S.sessionId = ''; S.stageBegin = null; S.stageScene = null;
     stageEv('end');
     log('stop', reason || '');
   }
@@ -1078,6 +1081,15 @@
     // while a show runs, so there is no narration flag to report.
     // Confirm in this visible window, open the selector in the click, then end the show.
     requestEnd: function () { requestEnd(); },
+    // What the staging module needs to catch up with the running show when it loads late (a
+    // retry after it failed to download): this show's begin, its latest scene and a full CG.
+    stageReplay: function () {
+      if (!S.active || !S.stageBegin) return [];
+      var out = [Object.assign({ kind: 'begin' }, S.stageBegin)];
+      if (S.stageScene) out.push({ kind: 'scene', scene: S.stageScene });
+      if (document.body.classList.contains('neko-gal-cg-full')) out.push({ kind: 'cg', full: true });
+      return out;
+    },
     enabled: enabled,
     // Switch picture / music generation: { image, music } as true / false (or a stored value such
     // as 'api' / 'plugin' / 'off'); resolves with the new sources (null on failure).

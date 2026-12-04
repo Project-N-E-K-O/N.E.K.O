@@ -45,6 +45,7 @@ test('mirror inputs carry the session of the box shown, and the runtime drops ot
     };
     const window = {
         __LANLAN_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
+        nekoGalCurtain: { enabled: () => true, state: () => ({ active: true, sessionId: 'x' }) },
         setInterval: () => 0,
     };
     window.window = window;
@@ -58,7 +59,7 @@ test('mirror inputs carry the session of the box shown, and the runtime drops ot
     // Runtime side: props carry the session, and inputs of another session are rejected.
     assert.match(runtimeSource, /postMessage\(\{ t: 'props', props: viewProps, sessionId: state\.sessionId \}\)/);
     const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage(ev)'));
-    assert.match(handler.slice(0, 1400), /if \(m\.sessionId && state\.sessionId && String\(m\.sessionId\) !== String\(state\.sessionId\)\) return;\s*if \(m\.t === 'submit'/);
+    assert.match(handler.slice(0, 2000), /if \(m\.sessionId && state\.sessionId && String\(m\.sessionId\) !== String\(state\.sessionId\)\) return;\s*if \(m\.t === 'submit'/);
 });
 
 test("with two theater windows the mirror keeps the curtain's show: other props, stops and beats are not its", () => {
@@ -99,8 +100,63 @@ test("with two theater windows the mirror keeps the curtain's show: other props,
     // Runtime side: a heartbeat for another session neither hides nor keeps hidden this window,
     // and its stop names the session.
     const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage(ev)'));
-    assert.match(handler.slice(0, 600), /if \(m\.t === 'alive'\) \{[\s\S]{0,300}if \(m\.sessionId && state\.sessionId && String\(m\.sessionId\) !== String\(state\.sessionId\)\) return;\s*var was = mirrorActive\(\);/);
+    // A heartbeat naming no show (a pet window whose curtain shows none) does not count either.
+    assert.match(handler.slice(0, 900), /if \(m\.t === 'alive'\) \{[\s\S]{0,500}if \(!m\.sessionId \|\| !state\.sessionId \|\| String\(m\.sessionId\) !== String\(state\.sessionId\)\) return;\s*var was = mirrorActive\(\);/);
     assert.match(runtimeSource, /postMessage\(\{ t: 'stop', sessionId: state\.sessionId \}\)/);
+});
+
+test('a pet window whose curtain shows no show takes no box and names no show in its heartbeat', () => {
+    // E.g. a page pinned to Alice that turned Bob's show away: the curtain stays down.
+    const sent = [];
+    let chan = null;
+    class Chan { constructor() { chan = this; } postMessage(m) { sent.push(JSON.parse(JSON.stringify(m))); } }
+    const shown = [];
+    const host = { setViewProps(p) { shown.push(p); }, openWindow() {}, closeWindow() {},
+        setOnTheaterSubmit() {}, setOnTheaterSuggestedInputSelect() {}, setOnTheaterEnd() {} };
+    const window = {
+        __LANLAN_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
+        nekoGalCurtain: { enabled: () => true, state: () => ({ active: false, sessionId: '' }) },
+        setInterval: () => 0,
+    };
+    window.window = window;
+    const document = { getElementById: () => ({ style: {} }), body: { classList: { add() {}, remove() {} } },
+        createElement: () => ({}), head: { appendChild() {} } };
+    vm.runInContext(mirrorSource, vm.createContext(Object.assign(window, { document })));
+    assert.equal(sent.find((m) => m.t === 'alive').sessionId, '');
+    chan.onmessage({ data: { t: 'props', sessionId: 'bob-1', props: { theaterPresentation: { active: true } } } });
+    assert.equal(window.nekoGalMirror.active(), false, "Bob's conversation is not shown here");
+    assert.deepEqual(shown, []);
+});
+
+test('when the curtain here lets go of the show, the mirror tells that theater window at once', () => {
+    const sent = [];
+    let chan = null;
+    class Chan { constructor() { chan = this; } postMessage(m) { sent.push(JSON.parse(JSON.stringify(m))); } }
+    const host = { setViewProps() {}, openWindow() {}, closeWindow() {},
+        setOnTheaterSubmit() {}, setOnTheaterSuggestedInputSelect() {}, setOnTheaterEnd() {} };
+    let st = { active: true, sessionId: 'x' };
+    const window = {
+        __LANLAN_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
+        nekoGalCurtain: { enabled: () => true, state: () => st },
+        setInterval: () => 0,
+    };
+    window.window = window;
+    const document = { getElementById: () => ({ style: {} }), body: { classList: { add() {}, remove() {} } },
+        createElement: () => ({}), head: { appendChild() {} } };
+    vm.runInContext(mirrorSource, vm.createContext(Object.assign(window, { document })));
+    chan.onmessage({ data: { t: 'props', sessionId: 'x', props: { theaterPresentation: { active: true } } } });
+    assert.equal(window.nekoGalMirror.active(), true);
+    // The theater window's own stop: its curtain still holds the show, so nothing is reported back.
+    chan.onmessage({ data: { t: 'stop', sessionId: 'x' } });
+    assert.equal(sent.filter((m) => m.t === 'dropped').length, 0);
+    chan.onmessage({ data: { t: 'props', sessionId: 'x', props: { theaterPresentation: { active: true } } } });
+    // The curtain closes here (curtain.js stop(): active goes false, then it hides the mirror).
+    st = { active: false, sessionId: '' };
+    window.nekoGalMirror.hide();
+    assert.deepEqual(sent.filter((m) => m.t === 'dropped'), [{ t: 'dropped', sessionId: 'x' }]);
+    // Runtime side: 'dropped' for its own show brings its chat window back at once.
+    const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage(ev)'));
+    assert.match(handler.slice(0, 2000), /if \(m\.t === 'dropped'\) \{[\s\S]{0,300}if \(m\.sessionId && String\(m\.sessionId\) === String\(state\.sessionId\)\) \{ mirrorAliveAt = 0; releaseMirror\(\); \}/);
 });
 
 test('a relayed end whose selector opened in the pet window hands the receipt over by broadcast', () => {
