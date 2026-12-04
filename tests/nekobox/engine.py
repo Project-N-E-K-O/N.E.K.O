@@ -256,6 +256,8 @@ class Engine:
         self._screen_scene: Scene | None = None
         #: The Ctrl-C that ended this run, if one did; raised again once the summary is written.
         self._interrupted: BaseException | None = None
+        #: Why the stack is still there after the run was wound down; empty when it was stopped.
+        self._stack_not_stopped = ""
         self._stop_requested = False
         #: Real time at which this orchestrator came into being: what was asked of the run before is not asked of it.
         self._came_up_real = time.time()
@@ -1706,6 +1708,7 @@ class Engine:
                         # Killed and still there. Trying again would end the same way; it is said,
                         # and the run still gets its summary.
                         self._wind_down_problem("stopping the stack", exc)
+                        self._stack_not_stopped = str(exc)[:300]
                         break
         return exit_code, token_usage
 
@@ -1831,7 +1834,12 @@ class Engine:
                 exit_code, token_usage = await self._wind_down()
             finally:
                 reservation.release()
-        if self.stack_up:
+        if self._stack_not_stopped:
+            # The stack is still there. Nothing written from here on says that it is not, and the
+            # run did not end well, however its sessions went.
+            if not failure:
+                failure = f"the stack could not be stopped: {self._stack_not_stopped}"
+        elif self.stack_up:
             # The stack is stopped, and the simulated clock stopped with it:
             # what is written from here on says "not running", at this time.
             self._frozen_sim = self.sim_epoch()

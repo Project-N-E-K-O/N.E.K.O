@@ -957,6 +957,35 @@ async def test_a_stack_that_will_not_die_at_the_end_does_not_cost_the_run_its_su
     assert [event["step"] for event in _events(engine, "wind_down_failed")][-1] == "stopping the stack"
     assert [event["step"] for event in _events(engine, "wind_down_failed")].count("stopping the stack") == 1
 
+    # And the run does not then say that it ended well, or that the application is closed: its
+    # sessions were all done, the stack is still there.
+    from tests.nekobox import engine as engine_module
+
+    whole = _engine(tmp_path / "whole")
+    guard = SimpleNamespace(roots=lambda: [], take_recorded=lambda: [])
+    monkeypatch.setattr(engine_module.stack_process, "arm_write_guard", lambda: guard)
+    monkeypatch.setattr(
+        engine_module.stack_process, "reserve_ports", lambda plan, base: ({}, SimpleNamespace(release=lambda: None))
+    )
+    stack, page = whole.stack, whole.front
+    monkeypatch.setattr(engine_module.stack_process, "StackProcess", lambda *args, **kwargs: stack)
+    monkeypatch.setattr(engine_module, "HeadlessFrontend", lambda *args, **kwargs: page)
+    whole.prepare = lambda: None
+    whole.config.snapshots.enabled = False
+    whole.config.days = 1
+    whole.plan = [_session()]
+    whole._summarize = lambda **fields: {"failure": fields["failure"]}
+
+    async def went_well(session) -> bool:
+        return True
+
+    whole._run_session = went_well
+    stack.stop = stop
+    summary = await whole.run()
+    assert summary["failure"].startswith("the stack could not be stopped: the stack (pid 4242) was still running")
+    progress = runctl.read_progress(whole.run_dir)
+    assert progress["state"] == "failed" and progress["application_running"] is True
+
 
 def test_the_index_of_memory_cuts_with_a_mark_and_takes_out_what_looks_like_a_key(monkeypatch):
     monkeypatch.setattr(keys, "_handed_out", set())
