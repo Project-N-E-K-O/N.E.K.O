@@ -64,7 +64,13 @@ class NekoboxToolError(Exception):
 
 
 def redact(value: Any) -> Any:
-    """``value`` with every known or key-shaped secret replaced, at any depth."""
+    """``value`` with every known or key-shaped secret replaced, at any depth.
+
+    Every answer goes through this on its way out. A tool that cuts a text
+    (a page of a file, a long field, a snippet) applies it to the whole text
+    before cutting: a secret cut in two is two pieces neither of which is
+    recognised any more, and the caller could put them together again.
+    """
     if isinstance(value, str):
         return _KEY_SHAPED.sub("<redacted>", keys.scrub(value))
     if isinstance(value, list):
@@ -327,7 +333,8 @@ def read_snapshot_file_impl(run: str, day: int, path: str, offset: int, max_char
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return {**head, "kind": "binary", "note": "not text; only its size is given"}
-    return {**head, "kind": "text", **_cut(text, max_chars, offset=offset)}
+    # Redacted whole, then paged: the offsets are positions in the text as it is shown.
+    return {**head, "kind": "text", **_cut(redact(text), max_chars, offset=offset)}
 
 
 def diff_snapshots_impl(run: str, day_a: int, day_b: int, collection: str | None) -> dict[str, Any]:
@@ -350,7 +357,7 @@ def read_model_call_impl(run: str, seq: int, max_chars: int) -> dict[str, Any]:
         call = records.read_llm_call(run_dir, seq)
     except (records.RecordError, OSError, ValueError) as exc:
         raise NekoboxToolError(str(exc)) from exc
-    return {"run": run_dir.name, **_shorten(call, max(500, min(max_chars, 200_000)))}
+    return {"run": run_dir.name, **_shorten(redact(call), max(500, min(max_chars, 200_000)))}
 
 
 def loop_activity_impl(run: str, loop: str | None) -> dict[str, Any]:
@@ -594,7 +601,7 @@ def build_server() -> Any:
         """Find text in what was said and in what memory holds."""
         def impl() -> dict[str, Any]:
             run_dir = _run(run)
-            return {"run": run_dir.name, **records.search(run_dir, query, scope=scope, day=day, limit=limit)}
+            return {"run": run_dir.name, **records.search(run_dir, query, scope=scope, day=day, limit=limit, clean=redact)}
         return answer(impl)
 
     @server.tool(annotations=writes_notes)

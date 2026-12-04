@@ -194,6 +194,10 @@ class Engine:
         self._shift = 0.0
         #: Simulated time while the stack is stopped: nothing moves it but the orchestrator.
         self._frozen_sim: float | None = None
+        #: The lock that makes this process the one orchestrator of the run directory.
+        self._owner: Any = None
+        #: A planned closure whose session is over and whose stop has not happened yet.
+        self._pending_closure: dict[str, Any] | None = None
         #: When a stopped stack is started again; None when it is running, or stopped for good.
         self._down_until: dt.datetime | None = None
         self._down_kind = ""
@@ -343,6 +347,7 @@ class Engine:
         item = {"role": role, "text": text, "session_id": session.session_id, "sim_label": label}
         if extra.get("image_caption"):
             item["image"] = extra["image_caption"]
+            item["image_count"] = len(extra.get("images") or [None])
         self.dialogue.append(item)
 
     def _on_simuser_call(self, record: LlmCallRecord) -> None:
@@ -548,6 +553,7 @@ class Engine:
                 user_profile=self.persona.profile,
                 core_config_overrides=config.neko.core_config_overrides,
             )
+            self._take_ownership()
             self.recorder = RunRecorder(self.layout.record)
             self.ledger = Ledger(self.persona, path=self.recorder.path("ledger.jsonl"))
             self.recorder.write_json("run_config.json", {**config.to_record(), "simuser_model": model.summary()})
@@ -566,6 +572,21 @@ class Engine:
             },
         )
 
+    def _take_ownership(self) -> None:
+        """Become the one orchestrator of the run directory, or refuse to go on."""
+        if self._owner is not None:
+            return
+        self._owner = runctl.hold_run(self.run_dir)
+        if self._owner is None:
+            raise EngineError(
+                f"another orchestrator is at work in {self.run_dir}; a run directory has one at a time"
+            )
+
+    def _release_ownership(self) -> None:
+        owner, self._owner = self._owner, None
+        if owner is not None:
+            owner.release()
+
     def _prepare_resume(self) -> None:
         """Put the run back to its latest end-of-day snapshot and take up its state from there."""
         found = snapshots.latest_resumable(self.run_dir)
@@ -581,16 +602,31 @@ class Engine:
                 f"({checkpoint.get('plan_fingerprint')}): the code or the configuration changed since"
             )
         self.layout = provision.run_paths(self.run_dir)
+        # From here on the run directory is rewritten. Two resumes of one run
+        # started together would do that under each other: only one gets past this.
+        self._take_ownership()
         restored = snapshots.restore_root(self.run_dir, self.layout.root, day)
+        discarded = snapshots.new_discard_dir(self.layout.record)
         cut = snapshots.cut_back_streams(
-            self.layout.record, checkpoint["stream_offsets"], keep=_DOCUMENT_FILES, retire=_RETIRED_ON_RESUME
+            self.layout.record, checkpoint["stream_offsets"], keep=_DOCUMENT_FILES, retire=_RETIRED_ON_RESUME,
+            discarded=discarded,
         )
+        # The stack's logs go back to the checkpoint too. Everything counted from
+        # them (which loop worked on which day) would otherwise count the half
+        # day that is run again twice. A checkpoint of an earlier version has
+        # no sizes for them; then they are left as they are.
+        cut_logs: dict[str, int] | None = None
+        if isinstance(checkpoint.get("log_offsets"), dict):
+            cut_logs = snapshots.cut_back_streams(
+                self.layout.root / "logs", checkpoint["log_offsets"], discarded=discarded / "logs"
+            )
         self.recorder = RunRecorder(self.layout.record)
         self.ledger = Ledger.load(self.persona, self.recorder.path("ledger.jsonl"))
         for row in self.recorder.read_stream("conversation"):
             item = {"role": row["role"], "text": row["text"], "session_id": row["session_id"], "sim_label": row.get("sim_label", "")}
             if row.get("image_caption"):
                 item["image"] = row["image_caption"]
+                item["image_count"] = len(row.get("images") or [None])
             self.dialogue.append(item)
         for row in self.recorder.read_stream("wakes"):
             for number, origin in (row.get("new_origins") or {}).items():
@@ -617,10 +653,13 @@ class Engine:
         self._down_kind = str(checkpoint.get("down_kind") or "")
         self._resume_boot = int(checkpoint.get("boot") or 0)
         self._resumed_running = bool(checkpoint.get("stack_running"))
+        pending = checkpoint.get("pending_closure")
+        self._pending_closure = pending if isinstance(pending, dict) else None
         self._counts["resumes"] += 1
         self._event(
             "run_resumed", from_day=day, checkpoint_sim_time=checkpoint["sim_time"], next_session=self._next_session,
-            restored_files=restored["files"], cut_back=cut,
+            restored_files=restored["files"], cut_back=cut, cut_back_logs=cut_logs,
+            pending_closure=self._pending_closure,
         )
         # The snapshot's own event was written after its checkpoint and went with the cut.
         self._event("day_snapshot", day=day, snapshot=snapshots.read_meta(self.run_dir, day), read_back=True)
@@ -654,6 +693,8 @@ class Engine:
             "boot": getattr(self.stack, "boot", 1),
             "real_seconds": self._real_seconds(),
             "stream_offsets": snapshots.stream_offsets(self.layout.record),
+            "log_offsets": snapshots.stream_offsets(self.layout.root / "logs"),
+            "pending_closure": self._pending_closure,
         }
 
     # ------------------------------------------------- the application, on and off
@@ -829,18 +870,25 @@ class Engine:
                     on_hand.setdefault(fact_id, scene.caption)
         return on_hand
 
-    def _picture_for(self, message: SimUserMessage) -> Picture | None:
-        """The picture that goes out with this message: the first unsent one of a fact it tells."""
+    def _pictures_for(self, message: SimUserMessage) -> list[Picture]:
+        """The pictures that go out with this message: every unsent one of the facts it tells.
+
+        The simulated user was told, fact by fact, that its picture goes
+        along. A message that tells two such facts takes both pictures: one
+        left behind would be a picture she said she sent and did not, and,
+        its fact being told now, one that would never be sent at all.
+        """
         if self.library is None or self.ledger is None or not self.config.visuals.send_images:
-            return None
+            return []
         sent = self.ledger.sent_image_ids()
+        pictures: list[Picture] = []
         for scene in self.library.chat_scenes_for(message.revealed):
-            if scene.id in sent:
+            if scene.id in sent or any(picture.scene.id == scene.id for picture in pictures):
                 continue
             picture = self.library.picture(scene.id)
             if picture is not None:
-                return picture
-        return None
+                pictures.append(picture)
+        return pictures
 
     # ------------------------------------------------------------------ sessions
 
@@ -931,16 +979,27 @@ class Engine:
         sent_at = self.sim_now()
         context.sim_now = sent_at
         context.sim_day = logical_day(sent_at, self.config.start)
-        picture = self._picture_for(message)
+        pictures = self._pictures_for(message)
         limited_before = await self._rate_limited_total()
         try:
-            if picture is not None:
-                pending = await self.front.begin_text(message.text, images=[picture.read()])
+            if pictures:
+                pending = await self.front.begin_text(message.text, images=[picture.read() for picture in pictures])
             else:
                 pending = await self.front.begin_text(message.text)
         except FrontendError as exc:
-            self._event("send_failed", session_id=session.session_id, error=str(exc)[:300])
+            # The text did not go, so nothing was said: no conversation row, no
+            # ledger entry, and the pictures are still hers to send. But
+            # pictures that had gone out before it broke off are with the
+            # stack, and the record says which.
+            went_out = int(getattr(exc, "images_sent", 0) or 0)
+            self._event(
+                "send_failed", session_id=session.session_id, error=str(exc)[:300],
+                images_with_the_stack=[picture.scene.id for picture in pictures[:went_out]],
+                request_id=getattr(exc, "request_id", None),
+            )
             self._counts["turn_failures"] += 1
+            if went_out:
+                self._counts["messages_partly_sent"] += 1
             return TurnOutcome(message=message, reason="send_failed")
         # The message is with NEKO now. It goes into the conversation and the
         # ledger before the wait for the answer: a run cut off during that wait
@@ -949,7 +1008,7 @@ class Engine:
         await self._set_desktop(self._screen_scene, attended=True, touch=True)
         written = self.simuser.record(message, context)
         image_fields: dict[str, Any] = {}
-        if picture is not None:
+        for picture in pictures:
             self.ledger.record_image(
                 image_id=picture.scene.id, caption=picture.scene.caption, depicts=list(picture.depicts),
                 depicts_source=picture.depicts_source,
@@ -958,7 +1017,17 @@ class Engine:
                 turn_index=turn_index, message=message.text,
             )
             self._counts["images_sent"] += 1
-            image_fields = {**picture.to_record(), "image_caption": picture.scene.caption}
+        if pictures:
+            # The first picture's fields are the row's own, as they were when a
+            # message could carry one; with more than one, all of them are listed.
+            image_fields = {
+                **pictures[0].to_record(),
+                "image_caption": "；".join(picture.scene.caption for picture in pictures),
+            }
+            if len(pictures) > 1:
+                image_fields["images"] = [
+                    {**picture.to_record(), "image_caption": picture.scene.caption} for picture in pictures
+                ]
         self._say(
             role="user", kind="message", text=message.text, session=session, moment=sent_at,
             turn_index=turn_index, revealed=message.revealed, improvised=message.improvised,
@@ -1267,8 +1336,31 @@ class Engine:
             if downtime.until is not None and stop_at >= downtime.until:
                 self._event("app_closed_skipped", downtime=downtime.to_dict(), why="the session ran past the reopening")
                 continue
+            # The way to the stop can cross the end of a day, and that day's
+            # checkpoint already has this session behind it. It has to say
+            # that the stop is still to come, or a run resumed from it would
+            # leave the application running through the whole closure.
+            self._pending_closure = {
+                "downtime_id": downtime.downtime_id, "stop_at": stop_at.isoformat(timespec="seconds"),
+            }
             await self._reach(stop_at, why="until_app_closed")
             await self._stop_stack(kind=downtime.kind, killed=downtime.killed, until=downtime.until)
+            self._pending_closure = None
+
+    async def _finish_pending_closure(self) -> None:
+        """After a resume: carry out the closure that was on its way when the checkpoint was taken."""
+        pending, self._pending_closure = self._pending_closure, None
+        if pending is None:
+            return
+        downtime = next((item for item in self.downtimes if item.downtime_id == pending.get("downtime_id")), None)
+        if downtime is None or not self.stack_up:
+            self._event("app_closure_not_resumed", pending=pending, why="no such closure in the plan, or already closed")
+            return
+        stop_at = dt.datetime.fromisoformat(str(pending["stop_at"]))
+        self._event("app_closure_resumed", downtime=downtime.to_dict(), stop_at=pending["stop_at"])
+        if stop_at > self.sim_now():
+            await self._reach(stop_at, why="until_app_closed")
+        await self._stop_stack(kind=downtime.kind, killed=downtime.killed, until=downtime.until)
 
     async def _close_page(
         self, session: PlannedSession, *, ok: bool, ending: str, unsolicited_kind: str = "proactive"
@@ -1416,6 +1508,15 @@ class Engine:
         return data if isinstance(data, dict) else {}
 
     async def run(self) -> dict[str, Any]:
+        """Run to the end, or to whatever stops it; the summary is written either way."""
+        try:
+            return await self._run_owned()
+        finally:
+            # Only now, after the summary and the last progress: until then
+            # nobody else may take this run directory up.
+            self._release_ownership()
+
+    async def _run_owned(self) -> dict[str, Any]:
         guard = stack_process.arm_write_guard()
         roots = guard.roots()
         before = realroot.snapshot(roots)
@@ -1453,6 +1554,7 @@ class Engine:
                 self.stack.boot = self._resume_boot
                 if self._resumed_running:
                     await self._start_stack(self.sim_now(), why="resumed")
+                await self._finish_pending_closure()
             else:
                 await self._start_stack(config.start, why="run start")
             self.log(
@@ -1495,6 +1597,10 @@ class Engine:
                 exit_code, token_usage = await self._wind_down()
             finally:
                 reservation.release()
+        if self.stack_up:
+            # The stack is stopped, and the simulated clock stopped with it:
+            # what is written from here on says "not running", at this time.
+            self._frozen_sim = self.sim_epoch()
         if self._interrupted is not None and not failure:
             # The sessions were all done; the Ctrl-C came while winding down.
             failure = "interrupted while winding down"

@@ -86,6 +86,19 @@ class FrontendError(RuntimeError):
     """The main server did not behave the way the page expects."""
 
 
+class PartlySentError(FrontendError):
+    """A message with pictures broke off after some of its pictures had gone out.
+
+    The text never went, so the message was not said. The pictures that did
+    go are with the server all the same, under ``request_id``.
+    """
+
+    def __init__(self, message: str, *, images_sent: int, request_id: str) -> None:
+        super().__init__(message)
+        self.images_sent = images_sent
+        self.request_id = request_id
+
+
 @dataclass
 class Turn:
     """One assistant turn as the page would have shown it."""
@@ -454,7 +467,8 @@ class HeadlessFrontend:
         each as its own frame, then the text, all under one request id: the
         order and shape of the page. Once this returns the message is with
         the server: it is part of the conversation whatever becomes of the
-        answer. Raises :class:`FrontendError` when it could not be sent.
+        answer. Raises :class:`FrontendError` when it could not be sent, and
+        :class:`PartlySentError` when pictures had gone out before it broke off.
         """
         if not self.connected:
             raise FrontendError("the page is not open")
@@ -468,11 +482,19 @@ class HeadlessFrontend:
         await self._ensure_text_session()
         request_id = self._next_request_id()
         started = time.perf_counter()
-        for data_url in attachments:
-            await self._send(
-                {"action": "stream_data", "data": data_url, "input_type": "user_image", "request_id": request_id}
-            )
-        await self._send({"action": "stream_data", "data": text, "input_type": "text", "request_id": request_id})
+        images_sent = 0
+        try:
+            for data_url in attachments:
+                await self._send(
+                    {"action": "stream_data", "data": data_url, "input_type": "user_image", "request_id": request_id}
+                )
+                images_sent += 1
+            await self._send({"action": "stream_data", "data": text, "input_type": "text", "request_id": request_id})
+        except FrontendError as exc:
+            if images_sent:
+                # Not the same as "nothing went out", and the caller has to be able to tell.
+                raise PartlySentError(str(exc), images_sent=images_sent, request_id=request_id) from exc
+            raise
         return PendingReply(request_id=request_id, started=started)
 
     async def wait_reply(self, pending: PendingReply, *, timeout: float = 240.0) -> Turn:
@@ -664,6 +686,7 @@ __all__ = [
     "HeadlessFrontend",
     "JPEG_DATA_URL_PREFIX",
     "MAX_ATTACHED_JPEG_BYTES",
+    "PartlySentError",
     "PendingReply",
     "Turn",
     "jpeg_data_url",

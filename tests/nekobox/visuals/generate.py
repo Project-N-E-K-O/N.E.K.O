@@ -31,13 +31,14 @@ import datetime as dt
 import hashlib
 import io
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 import httpx
 
 from tests.nekobox import keys
+from tests.nekobox.atomic_io import atomic_write_json
 from tests.nekobox.frontend.headless import MAX_ATTACHED_JPEG_BYTES
 from tests.nekobox.simuser.persona import Persona
 from tests.nekobox.visuals.library import Library, Scene, _read_manifest, write_manifest
@@ -66,6 +67,10 @@ OUTPUT_TOKENS: dict[str, dict[str, dict[str, int]]] = {
 #: The vision model that says what a finished picture shows, US dollars per
 #: million tokens: input, input written to the cache, input read from it, output.
 DESCRIBE_USD_PER_MTOK = {"input": 2.0, "cache_write": 2.5, "cached": 0.10, "output": 10.0}
+#: What asking the vision model about one finished picture is expected to cost:
+#: the picture as input and a few lines of output. Set aside per picture before
+#: anything is requested, so that describing cannot take a pass over its budget.
+DESCRIBE_ESTIMATE_USD = 0.01
 #: A screenshot is at most this large; the page scales its captures to fit.
 SCREEN_BOX = (1280, 720)
 CHAT_LONG_EDGE = 1536
@@ -125,20 +130,42 @@ class Plan:
     estimate_usd: float
     model: str
     quality: str
+    #: Of ``todo``: the picture is on disk from an earlier pass that paid for it
+    #: and broke off before it was described; only the describing is left.
+    paid_for: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "model": self.model,
             "quality": self.quality,
-            "to_generate": [scene.id for scene in self.todo],
+            "to_generate": [scene.id for scene in self.todo if scene.id not in self.paid_for],
+            "to_finish_from_a_picture_already_paid_for": self.paid_for,
             "already_in_library": self.present,
             "estimate_usd": round(self.estimate_usd, 4),
         }
 
 
+def _kept_original(directory: Path, scene: Scene, *, model: str, quality: str) -> tuple[bytes, dict[str, Any]] | None:
+    """A picture of this scene that was paid for and never reached the manifest, with the note written beside it.
+
+    Only one made with the same model, quality, size and prompt counts: a
+    scene whose prompt was changed since wants a new picture.
+    """
+    originals = directory / "originals"
+    try:
+        note = json.loads((originals / f"{scene.id}.json").read_bytes().decode("utf-8"))
+        data = (originals / f"{scene.id}.jpg").read_bytes()
+    except (OSError, ValueError):
+        return None
+    wanted = {"model": model, "quality": quality, "size": SIZES[scene.shape], "prompt": scene.prompt}
+    if not data or not isinstance(note, dict) or any(note.get(key) != value for key, value in wanted.items()):
+        return None
+    return data, note
+
+
 def plan(library: Library, *, model: str = DEFAULT_MODEL, quality: str = DEFAULT_QUALITY,
-         only: list[str] | None = None, force: bool = False) -> Plan:
-    """Which pictures a generation pass would make. No network."""
+         only: list[str] | None = None, force: bool = False, describe_pictures: bool = True) -> Plan:
+    """Which pictures a generation pass would make, and what it is expected to cost. No network."""
     manifest = _read_manifest(library.directory)
     todo: list[Scene] = []
     present: list[str] = []
@@ -155,9 +182,16 @@ def plan(library: Library, *, model: str = DEFAULT_MODEL, quality: str = DEFAULT
             present.append(scene.id)
         else:
             todo.append(scene)
+    paid_for = [] if force else [
+        scene.id for scene in todo if _kept_original(library.directory, scene, model=model, quality=quality) is not None
+    ]
     return Plan(
-        todo=todo, present=present, model=model, quality=quality,
-        estimate_usd=sum(estimate_usd(scene, model=model, quality=quality) for scene in todo),
+        todo=todo, present=present, model=model, quality=quality, paid_for=paid_for,
+        estimate_usd=sum(
+            (0.0 if scene.id in paid_for else estimate_usd(scene, model=model, quality=quality))
+            + (DESCRIBE_ESTIMATE_USD if describe_pictures else 0.0)
+            for scene in todo
+        ),
     )
 
 
@@ -236,7 +270,7 @@ async def generate(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """Make the missing generated pictures. Returns what was made and what it cost."""
-    todo = plan(library, model=model, quality=quality, only=only, force=force)
+    todo = plan(library, model=model, quality=quality, only=only, force=force, describe_pictures=describe_pictures)
     if todo.estimate_usd > budget_usd:
         raise GenerateError(
             f"estimated cost ${todo.estimate_usd:.2f} for {len(todo.todo)} pictures is above the budget ${budget_usd:.2f}"
@@ -249,37 +283,69 @@ async def generate(
     originals = directory / "originals"
     originals.mkdir(parents=True, exist_ok=True)
     manifest = _read_manifest(directory)
-    spent = 0.0
+    spent = 0.0  # what this pass itself pays; a picture kept from an earlier pass was paid for then
     made: list[str] = []
+    reused: list[str] = []
     stopped = ""
     async with httpx.AsyncClient(timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS), transport=transport) as client:
         for scene in todo.todo:
-            expected = estimate_usd(scene, model=model, quality=quality)
+            kept = None if force else _kept_original(directory, scene, model=model, quality=quality)
+            describing = DESCRIBE_ESTIMATE_USD if describe_pictures else 0.0
+            expected = (0.0 if kept is not None else estimate_usd(scene, model=model, quality=quality)) + describing
             if spent + expected > budget_usd:
                 stopped = f"budget: ${spent:.2f} spent, the next picture would pass ${budget_usd:.2f}"
                 break
             size = SIZES[scene.shape]
-            log(f"[visuals] generating {scene.id} ({model}, {quality}, {size})")
-            response = await client.post(
-                vision.base_url.rstrip("/") + "/images/generations",
-                json={"model": model, "prompt": scene.prompt, "size": size, "quality": quality, "n": 1,
-                      "output_format": "jpeg", "output_compression": 92},
-                headers={"Authorization": f"Bearer {vision.api_key}"},
-            )
-            if response.status_code != 200:
-                stopped = f"{scene.id}: HTTP {response.status_code} {keys.scrub(response.text[:300])}"
-                break
-            payload = response.json()
-            original = base64.b64decode(payload["data"][0]["b64_json"])
-            usage = payload.get("usage") or {}
-            cost = usage_usd(usage) if usage else expected
-            (originals / f"{scene.id}.jpg").write_bytes(original)
+            if kept is not None:
+                # An earlier pass paid for this picture and broke off before it was
+                # described. It is not asked for, or paid for, a second time.
+                original, note = kept
+                usage = note.get("usage") if isinstance(note.get("usage"), dict) else {}
+                image_cost = float(note.get("cost_usd") or 0.0)
+                reused.append(scene.id)
+                log(f"[visuals] {scene.id}: the picture is here from an earlier pass, only describing it")
+            else:
+                log(f"[visuals] generating {scene.id} ({model}, {quality}, {size})")
+                response = await client.post(
+                    vision.base_url.rstrip("/") + "/images/generations",
+                    json={"model": model, "prompt": scene.prompt, "size": size, "quality": quality, "n": 1,
+                          "output_format": "jpeg", "output_compression": 92},
+                    headers={"Authorization": f"Bearer {vision.api_key}"},
+                )
+                if response.status_code != 200:
+                    stopped = f"{scene.id}: HTTP {response.status_code} {keys.scrub(response.text[:300])}"
+                    break
+                payload = response.json()
+                original = base64.b64decode(payload["data"][0]["b64_json"])
+                usage = payload.get("usage") or {}
+                image_cost = usage_usd(usage) if usage else estimate_usd(scene, model=model, quality=quality)
+                spent += image_cost
+                # On disk with what it cost before anything else can fail: whatever
+                # happens next, this picture does not have to be bought again.
+                (originals / f"{scene.id}.jpg").write_bytes(original)
+                atomic_write_json(
+                    originals / f"{scene.id}.json",
+                    {"model": model, "quality": quality, "size": size, "prompt": scene.prompt, "usage": usage,
+                     "cost_usd": round(image_cost, 5)},
+                )
             prepared, width, height = prepare_jpeg(original, for_screen=scene.screen is not None and not scene.chat)
             observed: list[str] = []
             describe_usage: dict[str, Any] = {}
+            describe_cost = 0.0
             if describe_pictures:
-                observed, describe_usage = await describe(client, vision, prepared, scene)
-                cost += chat_usage_usd(describe_usage)
+                if spent + DESCRIBE_ESTIMATE_USD > budget_usd:
+                    stopped = (
+                        f"budget: ${spent:.2f} spent, describing {scene.id} would pass ${budget_usd:.2f}; "
+                        "its picture is kept and only needs describing"
+                    )
+                    break
+                try:
+                    observed, describe_usage = await describe(client, vision, prepared, scene)
+                except (GenerateError, httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+                    stopped = f"{keys.scrub(str(exc))[:300]}; the picture of {scene.id} is kept and only needs describing"
+                    break
+                describe_cost = chat_usage_usd(describe_usage)
+                spent += describe_cost
             target = directory / f"{scene.id}.jpg"
             target.write_bytes(prepared)
             manifest[scene.id] = {
@@ -299,14 +365,14 @@ async def generate(
                 "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
                 "usage": usage,
                 "describe_usage": describe_usage,
-                "cost_usd": round(cost, 5),
+                "cost_usd": round(image_cost + describe_cost, 5),
             }
             write_manifest(directory, manifest)
-            spent += cost
             made.append(scene.id)
     return {
         "made": made,
         "skipped_present": todo.present,
+        "finished_from_a_picture_already_paid_for": [scene_id for scene_id in reused if scene_id in made],
         "not_made": [scene.id for scene in todo.todo if scene.id not in made],
         "stopped": stopped,
         "estimate_usd": round(todo.estimate_usd, 4),

@@ -17,6 +17,7 @@ import pytest
 import websockets
 
 from tests.nekobox.frontend.headless import (
+    PartlySentError,
     JPEG_DATA_URL_PREFIX,
     MAX_ATTACHED_JPEG_BYTES,
     FrontendError,
@@ -414,6 +415,42 @@ async def test_a_picture_goes_out_first_under_the_request_id_of_its_text():
             with pytest.raises(FrontendError, match="larger than the page would send"):
                 await page.begin_text("too big", images=[JPEG + b"0" * MAX_ATTACHED_JPEG_BYTES])
             assert len(server.received) == before
+        finally:
+            await page.aclose()
+
+
+async def test_a_message_that_breaks_off_after_its_pictures_says_how_many_had_gone_out():
+    async with StandInMainServer() as server:
+        page = HeadlessFrontend(server.url, CHARACTER)
+        try:
+            await page.open()
+            await page.wait_reply(await page.begin_text("hello"), timeout=10)  # the text session is up
+            real_send = page._send
+
+            async def text_does_not_go(payload):
+                if payload.get("input_type") == "text":
+                    raise FrontendError("sending on the websocket failed: ConnectionClosed")
+                await real_send(payload)
+
+            page._send = text_does_not_go
+            with pytest.raises(PartlySentError, match="ConnectionClosed") as caught:
+                await page.begin_text("look at these", images=[JPEG, JPEG + b"2"])
+            assert caught.value.images_sent == 2 and caught.value.request_id
+            await _until(lambda: len([frame for frame in server.of("stream_data") if frame["input_type"] == "user_image"]) == 2)
+            pictures = [frame for frame in server.of("stream_data") if frame["input_type"] == "user_image"]
+            # They are with the server, under the request id the error names; the text is not.
+            assert {frame["request_id"] for frame in pictures} == {caught.value.request_id}
+            assert [frame["data"] for frame in server.of("stream_data") if frame["input_type"] == "text"] == ["hello"]
+
+            async def nothing_goes(payload):
+                raise FrontendError("sending on the websocket failed: ConnectionClosed")
+
+            # When not even the first picture went, it is the plain error: nothing is with the server.
+            page._send = nothing_goes
+            with pytest.raises(FrontendError) as plain:
+                await page.begin_text("look", images=[JPEG])
+            assert not isinstance(plain.value, PartlySentError)
+            page._send = real_send
         finally:
             await page.aclose()
 

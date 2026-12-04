@@ -39,7 +39,7 @@ from typing import Any
 
 import httpx
 
-from tests.nekobox import paths
+from tests.nekobox import filelock, paths
 from tests.nekobox.stack.provision import RunPaths
 
 READY_TIMEOUT_SECONDS = 300.0
@@ -116,43 +116,17 @@ class PortReservation:
 
     Whether a port is free can only be asked, not held: two orchestrators that
     ask in the same second both hear "free" and the second stack fails to
-    bind. The reservation is a file named after the block's base, created
-    exclusively; it names the process that holds it, and one left behind by a
-    process that is gone is taken over.
+    bind. The reservation is the operating system's lock on a file named
+    after the block's base (see :mod:`tests.nekobox.filelock`): one process
+    has it at a time, and it is free again the moment that process is gone.
     """
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
+    def __init__(self, lock: filelock.HeldLock) -> None:
+        self._lock = lock
+        self.path = lock.path
 
     def release(self) -> None:
-        try:
-            self.path.unlink()
-        except OSError:
-            # Already gone, or another run took a stale one over: nothing is held either way.
-            pass
-
-
-#: A reservation this young may still be between "created" and "its holder wrote its name".
-_RESERVATION_SETTLE_SECONDS = 10.0
-
-
-def _holder_is_alive(lock_path: Path) -> bool:
-    try:
-        pid = int(json.loads(lock_path.read_bytes().decode("utf-8")).get("pid") or 0)
-    except (OSError, ValueError, AttributeError):
-        pid = 0
-    if pid <= 0:
-        # No holder can be read. Just created by a run that is starting right
-        # now, or left empty by one that died at that very point: its age tells.
-        try:
-            return time.time() - lock_path.stat().st_mtime < _RESERVATION_SETTLE_SECONDS
-        except OSError:
-            return False
-    try:
-        import psutil
-    except ImportError:
-        return True  # cannot tell; leave the block to its holder
-    return psutil.pid_exists(pid)
+        self._lock.release()
 
 
 def reserve_ports(
@@ -163,35 +137,22 @@ def reserve_ports(
     Returns the plan and its reservation; release the reservation when the run is over.
     """
     directory = lock_dir or (paths.data_dir() / "port_locks")
-    directory.mkdir(parents=True, exist_ok=True)
     for attempt in range(attempts):
         candidate = base + attempt * step
-        lock_path = directory / f"{candidate}.json"
-        for _try in range(2):
-            try:
-                handle = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                if _holder_is_alive(lock_path):
-                    handle = -1
-                    break
-                try:
-                    lock_path.unlink()  # left behind by a process that is gone
-                except OSError:
-                    handle = -1
-                    break
-                continue
-            break
-        else:
-            handle = -1
-        if handle < 0:
-            continue
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(json.dumps({"pid": os.getpid(), "since": time.strftime("%Y-%m-%dT%H:%M:%S")}).encode("utf-8"))
-        reservation = PortReservation(lock_path)
-        plan = plan_for_base(candidate)
-        if all(port_is_free(plan[name]) for name in _BOUND_PORTS):
-            return plan, reservation
-        reservation.release()
+        lock = filelock.try_hold(
+            directory / f"{candidate}.lock", note={"pid": os.getpid(), "since": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        )
+        if lock is None:
+            continue  # another run has this block
+        try:
+            plan = plan_for_base(candidate)
+            free = all(port_is_free(plan[name]) for name in _BOUND_PORTS)
+        except BaseException:
+            lock.release()
+            raise
+        if free:
+            return plan, PortReservation(lock)
+        lock.release()
     raise StackError(f"no free port block found from {base} in {attempts} attempts")
 
 

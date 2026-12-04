@@ -70,22 +70,29 @@ def _truncate(value: Any, limit: int = _MAX_RECORDED_TEXT) -> Any:
     return value
 
 
+#: How much of the end of an index file is read for the highest call number.
+#: Calls are written when they finish, so the highest number is among the last
+#: lines but need not be the last one; this is hundreds of lines.
+_SEQ_TAIL_BYTES = 256 * 1024
+
+
 def _last_recorded_seq(index_path: str) -> int:
     """The highest call number in an index file left by an earlier start of the stack; 0 if none."""
     try:
         with open(index_path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
-            handle.seek(max(0, size - 4096))
+            handle.seek(max(0, size - _SEQ_TAIL_BYTES))
             tail = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return 0
-    for line in reversed(tail.splitlines()):
+    highest = 0
+    for line in tail.splitlines():
         try:
-            return int(json.loads(line)["seq"])
+            highest = max(highest, int(json.loads(line)["seq"]))
         except (ValueError, KeyError, TypeError):
-            continue
-    return 0
+            continue  # the cut-off first line of the tail, or a line torn by a kill
+    return highest
 
 
 def _current_call_type() -> str:

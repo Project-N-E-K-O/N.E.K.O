@@ -211,7 +211,8 @@ def _format_dialogue(dialogue: list[dict[str, Any]], *, character_name: str) -> 
             last_session = item.get("session_id")
             lines.append(f"—— {item.get('sim_label', '')} ——")
         speaker = "你" if item.get("role") == "user" else character_name
-        attached = f"［附了一张图：{item['image']}］" if item.get("image") else ""
+        count = int(item.get("image_count") or 1)
+        attached = f"［附了{'一' if count == 1 else count}张图：{item['image']}］" if item.get("image") else ""
         lines.append(f"{speaker}：{attached}{item.get('text', '')}")
     return "\n".join(lines) if lines else "（还没有聊过）"
 

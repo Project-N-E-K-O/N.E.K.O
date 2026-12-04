@@ -31,6 +31,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from tests.nekobox import keys
 from tests.nekobox.atomic_io import atomic_write_json
 
 SNAPSHOTS_DIR_NAME = "snapshots"
@@ -44,6 +45,8 @@ _SQLITE_SIDE_FILES = ("-wal", "-shm", "-journal")
 _NOT_LIVE_MEMORY = frozenset({"backups"})
 #: The collections the day-to-day summary names first; any other is reported after them.
 HEADLINE_COLLECTIONS = ("facts", "reflections", "persona")
+#: How much of an entry's text the index keeps for showing.
+SHOWN_TEXT_CHARS = 400
 
 
 class SnapshotError(RuntimeError):
@@ -79,7 +82,9 @@ def _copy_sqlite(source: Path, target: Path) -> None:
     """A consistent copy of a database that another process may have open."""
     reader = writer = None
     try:
-        reader = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True, timeout=10.0)
+        # as_uri escapes what a path may hold and a URI may not: after a "#" or a "?"
+        # the rest of the path, and the read-only mode with it, would not be read as path.
+        reader = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=10.0)
         writer = sqlite3.connect(str(target))
         reader.backup(writer)
         writer.commit()
@@ -184,11 +189,26 @@ def memory_index(character_dir: Path) -> dict[str, Any]:
             continue
         # Named after the file's place in the directory, so two files of the same name do not merge.
         for name, entries in _collections_of(data, relative[: -len(path.suffix)]).items():
-            collections[name] = {
-                entry_id: {"text": str(entry.get("text") or entry.get("title") or "")[:400], "digest": _digest(entry)}
-                for entry_id, entry in entries.items()
-            }
+            collections[name] = {entry_id: _indexed(entry) for entry_id, entry in entries.items()}
     return {"collections": collections, "files": files}
+
+
+def _indexed(entry: dict[str, Any]) -> dict[str, str]:
+    """One entry as the index keeps it: the start of its text, and digests of the whole text and the whole entry."""
+    # A secret is taken out while the text is whole: cut first, half of one could stay.
+    text = keys.scrub(str(entry.get("text") or entry.get("title") or ""))
+    return {
+        "text": text[:SHOWN_TEXT_CHARS],
+        "text_digest": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+        "digest": _digest(entry),
+    }
+
+
+def _reworded(old: dict[str, str], new: dict[str, str]) -> bool:
+    """Whether the text itself changed, however far into it. An index of an earlier version has only the shown part."""
+    if "text_digest" in old and "text_digest" in new:
+        return old["text_digest"] != new["text_digest"]
+    return old["text"] != new["text"]
 
 
 def collection_counts(index: dict[str, Any]) -> dict[str, int]:
@@ -212,7 +232,7 @@ def diff_indexes(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[s
         added = [entry_id for entry_id in new if entry_id not in old]
         removed = [entry_id for entry_id in old if entry_id not in new]
         changed = [entry_id for entry_id in new if entry_id in old and new[entry_id]["digest"] != old[entry_id]["digest"]]
-        reworded = [entry_id for entry_id in changed if new[entry_id]["text"] != old[entry_id]["text"]]
+        reworded = [entry_id for entry_id in changed if _reworded(old[entry_id], new[entry_id])]
         if added or removed or changed:
             collections[name] = {
                 "added": len(added),
@@ -319,7 +339,7 @@ def take(
 
 
 def stream_offsets(record_dir: Path) -> dict[str, int]:
-    """The size of every file directly in the record directory, by name."""
+    """The size of every file directly in a directory (the record's, or the stack's logs), by name."""
     offsets: dict[str, int] = {}
     if record_dir.is_dir():
         for path in sorted(record_dir.iterdir()):
@@ -328,24 +348,37 @@ def stream_offsets(record_dir: Path) -> dict[str, int]:
     return offsets
 
 
-def cut_back_streams(
-    record_dir: Path, offsets: dict[str, int], *, keep: frozenset[str] = frozenset(),
-    retire: frozenset[str] = frozenset(),
-) -> dict[str, int]:
-    """Cut every record stream back to its checkpoint offset. Returns the bytes cut per file.
-
-    What is cut off is not deleted: it goes to ``record/discarded/<n>/`` under
-    the same file name, so the part of the run that is being run again can
-    still be looked at. Files the checkpoint does not know (written after it)
-    are moved there whole, and so are the ones ``retire`` names, whatever the
-    checkpoint knows of them. ``keep`` names files that are left as they are.
-    """
+def new_discard_dir(record_dir: Path) -> Path:
+    """Where the next resume puts what it cuts off: ``record/discarded/<n>/``, not created yet."""
     discarded_base = record_dir / "discarded"
     number = 1
     while (discarded_base / f"{number:02d}").exists():
         number += 1
-    discarded = discarded_base / f"{number:02d}"
+    return discarded_base / f"{number:02d}"
+
+
+def cut_back_streams(
+    record_dir: Path, offsets: dict[str, int], *, keep: frozenset[str] = frozenset(),
+    retire: frozenset[str] = frozenset(), discarded: Path | None = None,
+) -> dict[str, int]:
+    """Cut every file directly in ``record_dir`` back to its checkpoint offset. Returns the bytes cut per file.
+
+    What is cut off is not deleted: it goes to ``discarded`` (by default
+    ``record/discarded/<n>/``) under the same file name, so the part of the
+    run that is being run again can still be looked at. Files the checkpoint
+    does not know (written after it) are moved there whole, and so are the
+    ones ``retire`` names, whatever the checkpoint knows of them. ``keep``
+    names files that are left as they are.
+
+    The stack's log files are cut back the same way, with the logs directory
+    as ``record_dir`` and a directory of their own as ``discarded``: left
+    whole, the half day that is run again would be in them twice.
+    """
+    if discarded is None:
+        discarded = new_discard_dir(record_dir)
     cut: dict[str, int] = {}
+    if not record_dir.is_dir():
+        return cut
     for path in sorted(record_dir.iterdir()):
         if not path.is_file() or path.name in keep:
             continue
@@ -404,6 +437,7 @@ __all__ = [
     "latest_resumable",
     "list_days",
     "memory_index",
+    "new_discard_dir",
     "read_diff",
     "read_index",
     "read_meta",

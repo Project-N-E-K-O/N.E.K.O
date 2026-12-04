@@ -16,13 +16,16 @@ from contextlib import asynccontextmanager
 import pytest
 
 from tests.fake_clock import patch_module_clock
-from tests.nekobox import mcp_server, records, runctl, snapshots
+from tests.nekobox import keys, mcp_server, records, runctl, snapshots
 from tests.nekobox.stack.instrument import LLM_CALLS_FILE, LLM_CALLS_INDEX_FILE
 
 mcp = pytest.importorskip("mcp", reason="the mcp package is in the dev dependency group")
 
 CHARACTER = "奈奈"
 SECRET = "sk-nekobox-unit-test-secret-000000000000"
+#: A key that does not look like one. Only the key file says that it is a secret,
+#: so only the server reading that file keeps it out of the answers.
+PLAIN_SECRET = "correct horse battery staple 0451"
 RUN = "demo-20261204-090000"
 
 
@@ -59,7 +62,12 @@ def _llm_calls(record, calls) -> None:
 def run_dir(tmp_path, monkeypatch):
     data = tmp_path / "data"
     monkeypatch.setenv("NEKOBOX_DATA_DIR", str(data))
-    _json(data / "nekobox_keys.local.json", {"openai": {"base_url": "https://example.test/v1", "api_key": SECRET}})
+    _json(data / "nekobox_keys.local.json", {
+        "openai": {"base_url": "https://example.test/v1", "api_key": SECRET},
+        "relay": {"base_url": "https://relay.example.test/v1", "api_key": PLAIN_SECRET},
+    })
+    # What other tests of this process have handed out is not this server's knowledge.
+    monkeypatch.setattr(keys, "_handed_out", set())
     run = data / "runs" / RUN
     record = run / "record"
     _json(record / "run_config.json", {"name": "demo", "start": "2027-03-01T07:30:00", "days": 2, "neko": {"character_name": CHARACTER}})
@@ -149,8 +157,10 @@ async def _call(name: str, arguments: dict | None = None):
 async def _ok(name: str, arguments: dict | None = None) -> dict:
     result = await _call(name, arguments)
     assert result.is_error is False, result.content[0].text
-    # Whatever a tool answers, the key of this machine is not in it.
-    assert SECRET not in result.content[0].text and SECRET not in json.dumps(result.structured_content, ensure_ascii=False)
+    # Whatever a tool answers, the keys of this machine are not in it.
+    for secret in (SECRET, PLAIN_SECRET):
+        assert secret not in result.content[0].text
+        assert secret not in json.dumps(result.structured_content, ensure_ascii=False)
     return result.structured_content
 
 
@@ -360,6 +370,62 @@ async def test_findings_are_written_into_the_run_and_read_back(run_dir):
     assert SECRET not in (run_dir / "record" / records.FINDINGS_FILE).read_text(encoding="utf-8")
     await _refused("add_finding", {"run": RUN, "title": "x", "detail": "y", "severity": "catastrophic"}, "severity must be")
     await _refused("add_finding", {"run": RUN, "title": " ", "detail": "y"}, "needs a title")
+
+
+async def test_a_secret_is_taken_out_before_a_text_is_paged_shortened_or_cut_to_a_snippet(run_dir):
+    # A page boundary in the middle of the secret: taken out after the cut, each page would carry half of it.
+    notes = snapshots.day_dir(run_dir, 1) / "root" / "memory" / CHARACTER / "notes.txt"
+    notes.write_bytes(("x" * 190 + PLAIN_SECRET + "y" * 300).encode("utf-8"))
+    first = await _ok("read_snapshot_file", {"run": RUN, "day": 1, "path": "notes.txt", "max_chars": 200})
+    assert first["more"] is True and "<redacted>" in first["text"]
+    second = await _ok("read_snapshot_file", {"run": RUN, "day": 1, "path": "notes.txt", "max_chars": 200, "offset": 200})
+    pages = first["text"] + second["text"]
+    assert not any(piece in pages for piece in ("correct", "horse", "battery", "staple", "0451"))
+    # The offsets are positions in the text as it is shown: the pages join up to exactly that text.
+    assert first["total_chars"] == 190 + len("<redacted>") + 300 and pages == ("x" * 190 + "<redacted>" + "y" * 300)[:400]
+
+    # A long field of a model call that would be cut in the middle of it.
+    _llm_calls(run_dir / "record", [
+        {"seq": 7, "sim_time": "2027-03-01T20:00:11", "call_type": "conversation", "model": "free-model", "status": 200,
+         "request": {"model": "free-model", "messages": [{"role": "user", "content": "p" * 495 + PLAIN_SECRET + "q" * 80}]},
+         "response": {"text": "好。"}},
+    ])
+    call = await _ok("read_model_call", {"run": RUN, "seq": 7, "max_chars": 500})
+    shown = json.dumps(call, ensure_ascii=False)
+    # Shortened after it was taken out: at most the start of the placeholder is left, nothing of the secret.
+    assert "<reda" in shown and not any(piece in shown for piece in ("pcorre", "correct ho", "horse", "staple"))
+
+    # A snippet whose edge falls inside it.
+    with (run_dir / "record" / "conversation.jsonl").open("ab") as handle:
+        handle.write(json.dumps({
+            "seq": 9, "sim_time": "2027-03-02T08:10:00", "sim_day": 2, "session_id": "d02-morning", "role": "user",
+            "kind": "message", "text": "a" * 10 + PLAIN_SECRET + "b" * 190 + "暗号在这里",
+        }, ensure_ascii=False).encode("utf-8") + b"\n")
+    found = await _ok("search", {"run": RUN, "query": "暗号在这里", "scope": "conversation"})
+    assert found["total"] == 1 and not any(piece in found["hits"][0]["text"] for piece in ("staple", "0451", "battery"))
+
+    # And a note an outside reviewer leaves does not carry it into the run directory.
+    await _ok("add_finding", {"run": RUN, "title": "口令出现在对话里", "detail": f"第 9 条里有 {PLAIN_SECRET}"})
+    assert PLAIN_SECRET not in (run_dir / "record" / records.FINDINGS_FILE).read_text(encoding="utf-8")
+
+
+def test_a_finding_is_readable_even_after_a_write_that_was_cut_off(tmp_path):
+    run = tmp_path / "run"
+    path = run / "record" / records.FINDINGS_FILE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'{"number": 1, "title": "first"}\n{"number": 2, "tit')  # the second write never finished
+    added = records.add_finding(run, {"title": "third", "detail": "d"})
+    # It is on a line of its own, so it is read back; the torn line is skipped as before.
+    assert [row["title"] for row in records.findings(run)] == ["first", "third"] and added["number"] == 2
+    assert records.add_finding(run, {"title": "fourth", "detail": "d"})["number"] == 3
+    assert path.read_bytes().count(b"\n") == 4
+
+
+def test_only_the_free_tier_s_own_names_count_as_the_free_tier():
+    assert records.is_free_tier_host("www.lanlan.tech") and records.is_free_tier_host("lanlan.app")
+    assert records.is_free_tier_host("API.LanLan.Tech.")
+    assert not records.is_free_tier_host("notlanlan.tech") and not records.is_free_tier_host("lanlan.tech.example.com")
+    assert not records.is_free_tier_host("")
 
 
 def test_redaction_reaches_every_depth_and_every_key_shaped_string():

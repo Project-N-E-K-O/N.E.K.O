@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from tests.nekobox import runctl
 from tests.nekobox.config import load_run_config
 from tests.nekobox.engine import Engine, EngineError
 from tests.nekobox.frontend.headless import FrontendError, Turn
@@ -826,3 +827,10 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
     engine = harness(tmp_path / "failed", EngineError("two sessions in a row failed"))
     summary = await engine.run()
     assert summary["failure"].startswith("EngineError") and engine.stack.stopped == 1
+
+    # A run that ends in the ordinary way says of itself that the application is no longer running.
+    engine = harness(tmp_path / "finished", None)
+    assert (await engine.run()) == {"failure": "", "exit_code": 0}
+    progress = runctl.read_progress(engine.run_dir)
+    assert progress["state"] == "finished" and progress["application_running"] is False
+    assert not engine.stack_up and engine.stack.stopped == 1

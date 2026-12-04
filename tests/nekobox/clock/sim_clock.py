@@ -127,7 +127,9 @@ class SimClock:
 
     def _note_shift(self, real_from: float, shift: float) -> None:
         if self._journal is not None:
-            self._journal_pending.append(f"{real_from:.3f} {shift:.3f}" + chr(10))
+            # repr, not a rounded figure: a file written a fraction of a millisecond
+            # before a jump must still be found on the right side of it after a restart.
+            self._journal_pending.append(f"{real_from!r} {shift!r}" + chr(10))
 
     def flush_journal(self) -> None:
         """Write the shifts noted since the last flush. Cheap when there are none."""

@@ -85,6 +85,26 @@ def test_what_a_template_says_it_shows_comes_from_its_parameters():
     assert "状态：已发货" in depicts and "醒目的一行：3 天后送达" in depicts
 
 
+@pytest.mark.parametrize("rows", [1, 6, 7, 8])
+@pytest.mark.parametrize("footer", ["", "数据截至今天 18:00"])
+def test_the_highlighted_line_of_a_full_window_is_in_the_picture(rows, footer):
+    params = {
+        "heading": "本周销售", "rows": [[f"第 {number} 项", str(number * 111)] for number in range(1, rows + 1)],
+        "highlight": "比上周多 12%", "footer": footer,
+    }
+    image, depicts = templates.render("info_window", params)
+    assert "醒目的一行：比上周多 12%" in depicts
+    # The highlighted line sits on a panel of its own colour. All of the panel is on the canvas:
+    # it is as high as it is drawn, and below it comes the background again.
+    panel = (255, 247, 224)
+    lines = [y for y in range(image.height) if image.getpixel((80, y)) == panel]
+    assert lines and lines[-1] < image.height - 1
+    assert lines[-1] - lines[0] + 1 >= templates._HIGHLIGHT_HEIGHT - 4
+    if footer:
+        # ... and it ends above the line of small print at the bottom.
+        assert lines[-1] < 679
+
+
 @pytest.mark.parametrize(
     "template, params, complaint",
     [
@@ -248,10 +268,12 @@ def _png(colour=(200, 120, 40), size=(1536, 1024)) -> bytes:
 class FakeProvider:
     """Stands in for the image and the vision endpoint; counts what it is asked."""
 
-    def __init__(self, *, fail_after: int | None = None) -> None:
+    def __init__(self, *, fail_after: int | None = None, describe_failures: int = 0, image_tokens: int = 1132) -> None:
         self.image_requests: list[dict] = []
         self.describe_requests = 0
         self.fail_after = fail_after
+        self.describe_failures = describe_failures
+        self.image_tokens = image_tokens
         self.authorizations: set[str] = set()
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -263,9 +285,11 @@ class FakeProvider:
             self.image_requests.append(body)
             return httpx.Response(200, json={
                 "data": [{"b64_json": base64.b64encode(_png()).decode("ascii")}],
-                "usage": {"input_tokens": 90, "input_tokens_details": {"text_tokens": 90}, "output_tokens": 1132},
+                "usage": {"input_tokens": 90, "input_tokens_details": {"text_tokens": 90}, "output_tokens": self.image_tokens},
             })
         self.describe_requests += 1
+        if self.describe_requests <= self.describe_failures:
+            return httpx.Response(503, json={"error": {"message": "try again later"}})
         return httpx.Response(200, json={
             "choices": [{"message": {"content": json.dumps({"observed": ["一块橙色", "没有文字"]}, ensure_ascii=False)}}],
             "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "prompt_tokens_details": {"cache_write_tokens": 1000}},
@@ -287,9 +311,13 @@ def test_the_plan_names_what_is_missing_and_what_it_would_cost(persona, tmp_path
     plan = generate.plan(library)
     generated = [scene.id for scene in library.scenes if scene.source == "generated"]
     assert [scene.id for scene in plan.todo] == generated and plan.present == []
-    # Nine landscape pictures at the published medium price, a little under 35 cents.
-    per_picture = 1132 * generate.IMAGE_OUTPUT_USD_PER_MTOK / 1e6
-    assert per_picture * len(generated) < plan.estimate_usd < per_picture * len(generated) + 0.02
+    # Nine landscape pictures at the published medium price, a little under 35 cents,
+    # and what asking a vision model about each of them is expected to cost.
+    pictures = 1132 * generate.IMAGE_OUTPUT_USD_PER_MTOK / 1e6 * len(generated)
+    describing = generate.DESCRIBE_ESTIMATE_USD * len(generated)
+    assert pictures + describing < plan.estimate_usd < pictures + describing + 0.02
+    assert pictures < generate.plan(library, describe_pictures=False).estimate_usd < pictures + 0.02
+    assert plan.paid_for == [] and plan.to_dict()["to_finish_from_a_picture_already_paid_for"] == []
     assert generate.plan(library, only=["d07-park-photo"]).to_dict()["to_generate"] == ["d07-park-photo"]
     with pytest.raises(generate.GenerateError, match="not generated scenes"):
         generate.plan(library, only=["d04-badminton-score"])
@@ -338,6 +366,83 @@ def test_generation_makes_records_and_picks_up_where_it_stopped(persona, tmp_pat
     # A screen-only picture is scaled the way the page scales its captures.
     assert max(_jpeg_size(picture.read())) <= 1280 and _jpeg_size(picture.read())[1] <= 720
     assert generate.library_cost(directory)["generated_pictures"] == 3
+
+
+IMAGE_COST = 1132 * 30 / 1e6 + 90 * 5 / 1e6
+DESCRIBE_COST = (1000 * 2.5 + 100 * 10) / 1e6
+
+
+def test_a_picture_that_was_paid_for_is_not_bought_again_when_describing_it_failed(persona, tmp_path, key_file):
+    directory = tmp_path / "lib"
+    only = ["d01-hamster-photo"]
+    library = Library(persona, directory=directory, samples_dir=tmp_path / "no-samples")
+    provider = FakeProvider(describe_failures=1)
+    result = asyncio.run(generate.generate(library, only=only, transport=httpx.MockTransport(provider), log=lambda _l: None))
+    # The picture came and was paid for; describing it failed. Nothing is in the library yet ...
+    assert result["made"] == [] and result["not_made"] == only and "only needs describing" in result["stopped"]
+    assert "HTTP 503" in result["stopped"] and result["spent_usd"] == pytest.approx(IMAGE_COST, abs=1e-4)
+    assert len(provider.image_requests) == 1 and "d01-hamster-photo" not in _read_manifest(directory)
+    # ... but the picture is kept, with what it cost.
+    note = json.loads((directory / "originals" / "d01-hamster-photo.json").read_bytes())
+    assert note["cost_usd"] == pytest.approx(IMAGE_COST, abs=1e-5) and note["prompt"] == library.by_id["d01-hamster-photo"].prompt
+    assert (directory / "originals" / "d01-hamster-photo.jpg").is_file()
+
+    # The next pass sees that, asks for no picture, and only describes the one it has.
+    library = Library(persona, directory=directory, samples_dir=tmp_path / "no-samples")
+    plan = generate.plan(library, only=only)
+    assert plan.paid_for == only and plan.to_dict()["to_generate"] == []
+    assert plan.estimate_usd == pytest.approx(generate.DESCRIBE_ESTIMATE_USD)
+    provider = FakeProvider()
+    result = asyncio.run(generate.generate(library, only=only, transport=httpx.MockTransport(provider), log=lambda _l: None))
+    assert result["made"] == only and result["finished_from_a_picture_already_paid_for"] == only
+    assert provider.image_requests == [] and provider.describe_requests == 1
+    assert result["spent_usd"] == pytest.approx(DESCRIBE_COST, abs=1e-4)
+    entry = _read_manifest(directory)["d01-hamster-photo"]
+    # What the library says the picture cost is all of it, whichever pass paid which part.
+    assert entry["cost_usd"] == pytest.approx(IMAGE_COST + DESCRIBE_COST, abs=1e-5) and entry["observed"] == ["一块橙色", "没有文字"]
+
+    # A picture kept for another prompt is not this scene's picture; and --force buys a new one regardless.
+    directory = tmp_path / "other"
+    library = Library(persona, directory=directory, samples_dir=tmp_path / "no-samples")
+    asyncio.run(generate.generate(
+        library, only=only, transport=httpx.MockTransport(FakeProvider(describe_failures=1)), log=lambda _l: None,
+    ))
+    assert generate.plan(library, only=only).paid_for == only and generate.plan(library, only=only, force=True).paid_for == []
+    sidecar = directory / "originals" / "d01-hamster-photo.json"
+    sidecar.write_bytes(json.dumps({**json.loads(sidecar.read_bytes()), "prompt": "an earlier wording"}).encode("utf-8"))
+    assert generate.plan(library, only=only).paid_for == []
+
+
+def test_describing_a_picture_is_part_of_the_budget(persona, tmp_path, key_file):
+    only = ["d01-hamster-photo"]
+    library = Library(persona, directory=tmp_path / "lib", samples_dir=tmp_path / "no-samples")
+    picture_alone = generate.plan(library, only=only, describe_pictures=False).estimate_usd
+    # A budget that covers the picture and not the question about it: nothing is sent at all ...
+    provider = FakeProvider()
+    with pytest.raises(generate.GenerateError, match="above the budget"):
+        asyncio.run(generate.generate(
+            library, only=only, budget_usd=picture_alone, transport=httpx.MockTransport(provider), log=lambda _l: None,
+        ))
+    assert provider.image_requests == [] and provider.describe_requests == 0
+    # ... unless describing is turned off, and then no room is kept for it.
+    result = asyncio.run(generate.generate(
+        library, only=only, budget_usd=picture_alone, describe_pictures=False,
+        transport=httpx.MockTransport(provider), log=lambda _l: None,
+    ))
+    assert result["made"] == only and provider.describe_requests == 0 and result["spent_usd"] <= picture_alone
+
+    # A picture that came out dearer than expected can use up the room: then it is not described
+    # in this pass, the pass says so, and the picture is kept for a pass with more to spend.
+    directory = tmp_path / "dear"
+    library = Library(persona, directory=directory, samples_dir=tmp_path / "no-samples")
+    provider = FakeProvider(image_tokens=3000)
+    budget = picture_alone + generate.DESCRIBE_ESTIMATE_USD + 0.001
+    result = asyncio.run(generate.generate(
+        library, only=only, budget_usd=budget, transport=httpx.MockTransport(provider), log=lambda _l: None,
+    ))
+    assert result["made"] == [] and "describing d01-hamster-photo would pass" in result["stopped"]
+    assert len(provider.image_requests) == 1 and provider.describe_requests == 0
+    assert generate.plan(library, only=only).paid_for == only
 
 
 def test_a_picture_is_prepared_to_fit_what_the_page_would_send():

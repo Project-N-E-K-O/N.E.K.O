@@ -245,7 +245,10 @@ def cmd_visuals(args: argparse.Namespace) -> int:
             drawn = library.render_templates()
             print(json.dumps({"drawn": drawn, **library.summary()}, ensure_ascii=False, indent=2))
             return 0
-        plan = generate.plan(library, model=args.model, quality=args.quality, only=args.only, force=args.force)
+        plan = generate.plan(
+            library, model=args.model, quality=args.quality, only=args.only, force=args.force,
+            describe_pictures=not args.no_describe,
+        )
         if args.action == "plan":
             print(json.dumps(
                 {**library.summary(), "generation": plan.to_dict(), "spent_so_far": generate.library_cost(library.directory)},

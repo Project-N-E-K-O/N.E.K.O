@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from tests.nekobox import loops, snapshots
 
@@ -134,7 +135,7 @@ def daily_table(run_dir: Path, *, start: dt.datetime, days: int) -> list[dict[st
         if role == "user":
             row["user_messages"] += 1
             if item.get("image_id"):
-                row["images_sent"] += 1
+                row["images_sent"] += len(item.get("images") or [item])
         elif kind == "reply":
             row["replies"] += 1
         elif kind == "greeting":
@@ -173,7 +174,7 @@ def daily_table(run_dir: Path, *, start: dt.datetime, days: int) -> list[dict[st
             continue
         if call.get("status") == 429:
             row["rate_limited"] += 1
-        if str(call.get("host") or "").endswith(FREE_TIER_HOSTS):
+        if is_free_tier_host(str(call.get("host") or "")):
             row["free_tier_requests"] += 1
             if call.get("status") != 200:
                 row["free_tier_not_200"] += 1
@@ -301,6 +302,12 @@ def read_llm_call(run_dir: Path, seq: int) -> dict[str, Any]:
 # ------------------------------------------------------------------------ search
 
 
+def is_free_tier_host(host: str) -> bool:
+    """Whether ``host`` is one of the free tier's entries or a name below one of them."""
+    host = host.lower().rstrip(".")
+    return any(host == name or host.endswith("." + name) for name in FREE_TIER_HOSTS)
+
+
 def _snippet(text: str, needle: str, *, width: int = 80) -> str:
     position = text.lower().find(needle)
     if position < 0:
@@ -319,14 +326,18 @@ def memory_dir(run_dir: Path, *, day: int | None, character_name: str) -> Path:
 
 
 def search(
-    run_dir: Path, query: str, *, scope: str = "all", day: int | None = None, limit: int = 60
+    run_dir: Path, query: str, *, scope: str = "all", day: int | None = None, limit: int = 60,
+    clean: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """Find ``query`` (case-insensitive substring) in the conversation and in memory.
 
     ``scope``: ``conversation``, ``memory`` or ``all``. ``day`` narrows the
     conversation to that simulated day and reads memory from that day's
-    snapshot; without it memory is read as it is now.
+    snapshot; without it memory is read as it is now. ``clean`` is applied to
+    a text before the snippet is cut out of it: something that must not be
+    shown has to be taken out while it is still whole.
     """
+    clean = clean or (lambda text: text)
     needle = query.strip().lower()
     if not needle:
         raise RecordError("the search text is empty")
@@ -342,7 +353,7 @@ def search(
                 hits.append({
                     "where": "conversation", "seq": item.get("seq"), "sim_time": item.get("sim_time"),
                     "sim_day": item.get("sim_day"), "session_id": item.get("session_id"),
-                    "role": item.get("role"), "kind": item.get("kind"), "text": _snippet(text, needle, width=200),
+                    "role": item.get("role"), "kind": item.get("kind"), "text": _snippet(clean(text), needle, width=200),
                 })
     if scope in ("memory", "all"):
         character_name = str((run_config(run_dir).get("neko") or {}).get("character_name") or "")
@@ -362,7 +373,7 @@ def search(
                 continue
             count = text.lower().count(needle)
             if count:
-                hits.append({"where": "memory_file", "file": name, "occurrences": count, "snippet": _snippet(text, needle)})
+                hits.append({"where": "memory_file", "file": name, "occurrences": count, "snippet": _snippet(clean(text), needle)})
     return {"query": query, "scope": scope, "day": day, "total": len(hits), "hits": hits[: max(1, limit)]}
 
 
@@ -375,7 +386,14 @@ def add_finding(run_dir: Path, finding: dict[str, Any]) -> dict[str, Any]:
     number = sum(1 for _row in iter_jsonl(path)) + 1
     row = {"number": number, "noted_at": dt.datetime.now().isoformat(timespec="seconds"), **finding}
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("ab") as handle:
+    with path.open("a+b") as handle:
+        # A write that was cut off leaves a line without its end. This one goes
+        # on a line of its own, or it would be one unreadable line with that.
+        handle.seek(0, os.SEEK_END)
+        if handle.tell():
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.write(b"\n")
         handle.write(json.dumps(row, ensure_ascii=False).encode("utf-8") + b"\n")
     return row
 
@@ -395,6 +413,7 @@ __all__ = [
     "daily_table",
     "day_of",
     "findings",
+    "is_free_tier_host",
     "iter_jsonl",
     "ledger",
     "ledger_truth",

@@ -252,6 +252,16 @@ def leaderboard(params: dict[str, Any]) -> tuple[Any, list[str]]:
     return canvas.image, depicts
 
 
+#: Layout of :func:`info_window`, in pixels of the 720-high canvas. Rows are
+#: this far apart unless a highlighted line has to fit below them; that line
+#: must end above the bottom edge, or above the footer when there is one.
+_ROW_PITCH = 62
+_HIGHLIGHT_GAP = 34
+_HIGHLIGHT_HEIGHT = 76
+_HIGHLIGHT_BOTTOM = 716
+_HIGHLIGHT_BOTTOM_ABOVE_FOOTER = 668
+
+
 def info_window(params: dict[str, Any]) -> tuple[Any, list[str]]:
     """An application window: a heading, labelled rows, an optional highlighted line."""
     heading, rows = _need(params, "heading", "rows")
@@ -266,18 +276,26 @@ def info_window(params: dict[str, Any]) -> tuple[Any, list[str]]:
     canvas.title_bar(window_title, bar=(250, 250, 252), ink=(60, 66, 78))
     canvas.draw.rectangle((0, 44, WIDTH, 122), fill=accent)
     canvas.text((60, 83), str(heading), 38, (255, 255, 255), anchor="lm", max_width=1160)
-    canvas.panel((60, 150, 1220, 150 + 62 * len(entries) + 28), (255, 255, 255), radius=16, outline=(214, 220, 230))
+    # A highlighted line below the rows needs room of its own. With many rows
+    # the rows move closer together, so that everything said to be in the
+    # picture is in the picture.
+    pitch = _ROW_PITCH
+    if highlight:
+        room = (_HIGHLIGHT_BOTTOM_ABOVE_FOOTER if footer else _HIGHLIGHT_BOTTOM) - 172 - _HIGHLIGHT_GAP - _HIGHLIGHT_HEIGHT
+        pitch = min(_ROW_PITCH, room // len(entries))
+    canvas.panel((60, 150, 1220, 150 + pitch * len(entries) + 28), (255, 255, 255), radius=16, outline=(214, 220, 230))
     y = 172
+    middle = (pitch - 18) // 2
     for index, (label, value) in enumerate(entries):
         if index:
             canvas.draw.line((90, y - 8, 1190, y - 8), fill=(232, 236, 242), width=2)
-        canvas.text((96, y + 22), label, 28, (110, 118, 132), anchor="lm", max_width=360)
-        canvas.text((1184, y + 22), value, 30, (30, 36, 48), anchor="rm", max_width=760)
-        y += 62
-    y += 34
+        canvas.text((96, y + middle), label, 28, (110, 118, 132), anchor="lm", max_width=360)
+        canvas.text((1184, y + middle), value, 30, (30, 36, 48), anchor="rm", max_width=760)
+        y += pitch
+    y += _HIGHLIGHT_GAP
     if highlight:
-        canvas.panel((60, y, 1220, y + 76), (255, 247, 224), radius=14, outline=(236, 200, 110))
-        canvas.text((640, y + 38), highlight, 32, (150, 96, 10), anchor="mm", max_width=1100)
+        canvas.panel((60, y, 1220, y + _HIGHLIGHT_HEIGHT), (255, 247, 224), radius=14, outline=(236, 200, 110))
+        canvas.text((640, y + _HIGHLIGHT_HEIGHT // 2), highlight, 32, (150, 96, 10), anchor="mm", max_width=1100)
     if footer:
         canvas.text((640, 690), footer, 22, (130, 138, 152), anchor="mm", max_width=1160)
     depicts = [f"一个应用窗口，窗口标题「{window_title}」，页面标题「{heading}」"]

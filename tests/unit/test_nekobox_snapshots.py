@@ -112,6 +112,43 @@ def test_the_difference_between_two_days_names_what_was_added_removed_and_reword
     assert fresh["summary"]["facts"] == {"added": 3, "removed": 0, "changed": 0}
 
 
+def test_a_database_below_a_directory_with_uri_characters_in_its_name_is_copied_whole(tmp_path):
+    # "#" and "?" end the path part of a URI, and "%" begins an escape: taken as they are, the
+    # database opened would be another file (or a new, empty one), and the copy would be empty.
+    root = _root(tmp_path / "run #2 100% sure", facts=[_fact(1, "a")])
+    run_dir = root.parent
+    snapshots.take(run_dir, root, day=1, sim_time="t", character_name=CHARACTER, stack_running=True)
+    copy = snapshots.day_dir(run_dir, 1) / "root" / "memory" / CHARACTER / "time_indexed.db"
+    database = sqlite3.connect(copy)
+    try:
+        assert database.execute("SELECT text FROM turns").fetchall() == [("hello",)]
+    finally:
+        database.close()
+    # Nothing was created next to the run by a path cut short.
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["run #2 100% sure"]
+
+
+def test_a_change_far_into_a_long_text_is_a_rewording_and_a_change_elsewhere_is_not(tmp_path):
+    run_dir = tmp_path / "run"
+    long_text = "她" * 500
+    root = _root(tmp_path, facts=[_fact(1, long_text + "喜欢下雨天", importance=5), _fact(2, long_text, importance=5)])
+    snapshots.take(run_dir, root, day=1, sim_time="t1", character_name=CHARACTER, stack_running=True)
+    _write(root / "memory" / CHARACTER / "facts.json", [
+        _fact(1, long_text + "讨厌下雨天", importance=5),  # the same first 400 characters, another ending
+        _fact(2, long_text, importance=9),                 # the text as it was, another field
+    ])
+    meta = snapshots.take(run_dir, root, day=2, sim_time="t2", character_name=CHARACTER, stack_running=True)
+    assert meta["changes"]["facts"] == {"added": 0, "removed": 0, "changed": 2}
+    facts = snapshots.read_diff(run_dir, 2)["collections"]["facts"]
+    assert facts["reworded"] == 1 and [entry["id"] for entry in facts["reworded_entries"]] == ["fact_1"]
+    # What is shown of a text is its start; the comparison was made on all of it.
+    assert len(facts["reworded_entries"][0]["after"]) == snapshots.SHOWN_TEXT_CHARS
+    # An index written before the whole text was digested is still compared, on what it has.
+    old = {"collections": {"facts": {"f": {"text": "甲", "digest": "1"}}}, "files": {}}
+    new = {"collections": {"facts": {"f": {"text": "乙", "text_digest": "x", "digest": "2"}}}, "files": {}}
+    assert snapshots.diff_indexes(old, new)["collections"]["facts"]["reworded"] == 1
+
+
 def test_a_snapshot_cut_off_while_it_was_written_does_not_count_and_is_replaced(tmp_path):
     run_dir = tmp_path / "run"
     root = _root(tmp_path, facts=[_fact(1, "a")])

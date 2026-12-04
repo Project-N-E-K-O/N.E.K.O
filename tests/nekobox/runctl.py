@@ -29,12 +29,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from tests.nekobox import paths
+from tests.nekobox import filelock, paths
 from tests.nekobox.atomic_io import atomic_write_json
 
 PROGRESS_FILE = "progress.json"
 CONTROL_DIR = "control"
 FLAGS = ("pause", "stop")
+#: In the control directory: the lock of the orchestrator at work in the run.
+OWNER_LOCK_FILE = "owner.lock"
 #: States in which the orchestrator process is expected to be alive.
 LIVE_STATES = frozenset({"starting", "running", "paused", "finishing"})
 
@@ -77,14 +79,45 @@ def write_progress(run_dir: Path, progress: dict[str, Any]) -> None:
     atomic_write_json(run_dir / "record" / PROGRESS_FILE, progress)
 
 
+#: Orchestrators this process started, by pid. Kept so that one which has ended
+#: can be seen to have ended: until its parent asks, a child that died is still
+#: in the process table, and its pid alone says "exists".
+_children: dict[int, subprocess.Popen] = {}
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
+        return False
+    child = _children.get(pid)
+    if child is not None and child.poll() is not None:
+        del _children[pid]
         return False
     try:
         import psutil
     except ImportError:
         return True  # cannot tell; do not call a run dead on a guess
-    return psutil.pid_exists(pid)
+    if not psutil.pid_exists(pid):
+        return False
+    try:
+        # Ended, and its parent (some other process) has not collected it yet.
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.Error:
+        return True
+
+
+def hold_run(run_dir: Path) -> filelock.HeldLock | None:
+    """Make this process the one orchestrator of ``run_dir``. None when another one is.
+
+    Asked before a run directory is written to as a run under way, and above
+    all before a resume puts it back to a snapshot: two orchestrators in one
+    directory would restore and cut back the same files under each other.
+    """
+    return filelock.try_hold(
+        control_dir(run_dir) / OWNER_LOCK_FILE,
+        note={"pid": os.getpid(), "since": dt.datetime.now().isoformat(timespec="seconds")},
+    )
 
 
 def read_progress(run_dir: Path) -> dict[str, Any]:
@@ -155,6 +188,7 @@ def spawn(arguments: list[str], *, log_name: str) -> dict[str, Any]:
             creationflags=flags,
             start_new_session=sys.platform != "win32",
         )
+    _children[process.pid] = process
     return {"pid": process.pid, "log": str(log_path), "command": ["python", "-m", "tests.nekobox", *arguments]}
 
 
@@ -162,12 +196,14 @@ __all__ = [
     "CONTROL_DIR",
     "FLAGS",
     "LIVE_STATES",
+    "OWNER_LOCK_FILE",
     "PROGRESS_FILE",
     "RunControlError",
     "clear_flag",
     "control_dir",
     "flag_is_set",
     "flag_path",
+    "hold_run",
     "list_run_dirs",
     "read_progress",
     "resolve_run_dir",

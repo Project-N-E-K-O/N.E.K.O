@@ -10,14 +10,16 @@ from __future__ import annotations
 import ast
 import json
 import os
+import subprocess
 import sys
+import threading
 import time
 import types
 
 import httpx
 import pytest
 
-from tests.nekobox import paths, records, runctl
+from tests.nekobox import filelock, paths, records, runctl
 from tests.nekobox.clock.sim_clock import SimClock
 from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfigError, load_run_config, parse_run_config
 from tests.nekobox.frontend.proactive import ProactiveTimer
@@ -87,6 +89,10 @@ def test_call_numbers_go_on_from_one_start_of_the_stack_to_the_next(tmp_path):
     third = instrument.CallTracker(own_ports={1}, record_dir=str(tmp_path), record_prompts=True, boot=3, seq_base=40)
     assert third.begin("GET", "https://www.example.invalid/x") == 41
     assert instrument._last_recorded_seq(str(tmp_path / "absent.jsonl")) == 0
+    # Calls are written when they finish: the highest number need not be on the last line.
+    out_of_order = tmp_path / "out_of_order.jsonl"
+    out_of_order.write_bytes(b'{"seq": 100}\n{"seq": 102}\n{"seq": 101}\n{"seq": 10')
+    assert instrument._last_recorded_seq(str(out_of_order)) == 102
 
 
 def test_a_streamed_reply_is_put_together_from_its_events():
@@ -396,36 +402,138 @@ def test_the_childs_environment_carries_the_content_region_switch(tmp_path, monk
 # ----------------------------------------------------------------------- ports
 
 
-def test_two_runs_started_together_do_not_get_the_same_ports(tmp_path):
+def test_two_runs_started_together_do_not_get_the_same_ports(tmp_path, monkeypatch):
+    # Which ports of this machine happen to be taken is not what is asked here.
+    monkeypatch.setattr(process, "port_is_free", lambda port: 0 < port < 65536)
     plan_for = load_run_config("one_day").ports.plan
     first_plan, first = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     second_plan, second = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     assert first_plan["main"] == 39011 and second_plan["main"] == 39111
+    assert filelock.read_note(first.path)["pid"] == os.getpid()
     first.release()
     third_plan, third = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     assert third_plan["main"] == 39011
     for reservation in (second, third):
         reservation.release()
-    assert list(tmp_path.iterdir()) == []
-    # A reservation left by a process that is gone is taken over; one whose holder cannot be read as well.
-    (tmp_path / "39000.json").write_bytes(json.dumps({"pid": 2 ** 22 + 4321}).encode())
-    plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
-    assert plan["main"] == 39011 and json.loads((tmp_path / "39000.json").read_bytes())["pid"] == os.getpid()
-    reservation.release()
-    reservation.release()  # releasing twice is harmless
-    # A reservation that names nobody yet belongs to a run that is starting this instant: leave it alone ...
-    (tmp_path / "39000.json").write_bytes(b"")
-    plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
-    assert plan["main"] == 39111
-    reservation.release()
-    # ... unless it has named nobody for long enough that its run must have died there.
-    stale = time.time() - 60.0
-    os.utime(tmp_path / "39000.json", (stale, stale))
+    third.release()  # releasing twice is harmless
+    # What a run that is over leaves behind is a file, not a hold: the block is free.
+    assert (tmp_path / "39000.lock").is_file()
     plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
     assert plan["main"] == 39011
     reservation.release()
+    # A block whose ports something else is using is passed over, and not kept reserved.
+    monkeypatch.setattr(process, "port_is_free", lambda port: not 39000 <= port < 39100)
+    plan, reservation = process.reserve_ports(plan_for, 39000, lock_dir=tmp_path)
+    assert plan["main"] == 39111
+    passed_over = filelock.try_hold(tmp_path / "39000.lock")
+    assert passed_over is not None
+    passed_over.release()
+    reservation.release()
+    monkeypatch.setattr(process, "port_is_free", lambda port: 0 < port < 65536)
     with pytest.raises(process.StackError, match="no free port block"):
         process.reserve_ports(plan_for, 70000, attempts=1, lock_dir=tmp_path)
+
+
+def test_port_blocks_reserved_at_the_same_moment_are_all_different(tmp_path, monkeypatch):
+    monkeypatch.setattr(process, "port_is_free", lambda port: 0 < port < 65536)
+    plan_for = load_run_config("one_day").ports.plan
+    together = threading.Barrier(6)
+    taken: list = []
+
+    def take() -> None:
+        together.wait(timeout=10)
+        taken.append(process.reserve_ports(plan_for, 39000, lock_dir=tmp_path))
+
+    threads = [threading.Thread(target=take) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    try:
+        assert sorted(plan["main"] for plan, _reservation in taken) == [39011 + 100 * number for number in range(6)]
+    finally:
+        for _plan, reservation in taken:
+            reservation.release()
+
+
+# ------------------------------------------------------------------ file locks
+
+
+def test_a_lock_goes_to_one_holder_and_is_free_again_when_that_holder_is_gone(tmp_path):
+    path = tmp_path / "locks" / "one.lock"
+    first = filelock.try_hold(path, note={"who": "first"})
+    assert first is not None and first.held and filelock.read_note(path) == {"who": "first"}
+    # Refused, in this process as in any other, and the one refused writes nothing.
+    assert filelock.try_hold(path, note={"who": "second"}) is None
+    assert filelock.read_note(path) == {"who": "first"}
+    first.release()
+    first.release()
+    assert not first.held
+    # A holder that is killed gives nothing up itself. The lock is free all the same.
+    code = (
+        "import sys, time; from pathlib import Path; from tests.nekobox import filelock; "
+        "lock = filelock.try_hold(Path(sys.argv[1]), note={'who': 'child'}); "
+        "print('held' if lock else 'refused', flush=True); time.sleep(120)"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, str(path)], stdout=subprocess.PIPE, text=True, cwd=str(paths.PROJECT_ROOT)
+    )
+    try:
+        assert child.stdout.readline().strip() == "held"
+        assert filelock.try_hold(path) is None and filelock.read_note(path) == {"who": "child"}
+    finally:
+        child.kill()
+        child.wait(timeout=20)
+        child.stdout.close()
+    lock = None
+    for _attempt in range(100):  # the operating system lets go of it a moment after the process
+        lock = filelock.try_hold(path, note={"who": "after"})
+        if lock is not None:
+            break
+        time.sleep(0.05)
+    assert lock is not None and filelock.read_note(path) == {"who": "after"}
+    lock.release()
+    assert filelock.read_note(tmp_path / "absent.lock") == {}
+
+
+def test_a_run_directory_has_one_orchestrator_at_a_time(tmp_path):
+    run = tmp_path / "run"
+    mine = runctl.hold_run(run)
+    assert mine is not None and filelock.read_note(runctl.control_dir(run) / runctl.OWNER_LOCK_FILE)["pid"] == os.getpid()
+    assert runctl.hold_run(run) is None
+    mine.release()
+    again = runctl.hold_run(run)
+    assert again is not None
+    again.release()
+
+
+def test_an_orchestrator_this_process_started_is_seen_to_have_ended(tmp_path, monkeypatch):
+    import psutil
+
+    # What a parent sees of a child it has not collected yet: the pid still answers.
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+
+    class Looks:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def status(self) -> str:
+            return states.get(self.pid, psutil.STATUS_RUNNING)
+
+    states: dict[int, str] = {}
+    monkeypatch.setattr(psutil, "Process", Looks)
+    monkeypatch.setattr(runctl, "_children", {})
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    runctl._children[child.pid] = child
+    child.wait(timeout=30)
+    run = tmp_path / "run"
+    runctl.write_progress(run, {"state": "running", "pid": child.pid})
+    assert runctl.read_progress(run)["state"] == "died" and child.pid not in runctl._children
+    # Somebody else's child that has ended and was not collected is not at work either.
+    runctl.write_progress(run, {"state": "running", "pid": 424242})
+    assert runctl.read_progress(run)["state"] == "running"
+    states[424242] = psutil.STATUS_ZOMBIE
+    assert runctl.read_progress(run)["state"] == "died"
 
 
 # --------------------------------------------------------------- clock journal
@@ -451,9 +559,23 @@ def test_shifts_of_an_earlier_start_of_the_stack_are_read_from_the_journal(tmp_p
     clock.flush_journal()
     clock.flush_journal()  # nothing pending: nothing written
     lines = journal.read_bytes().decode("ascii").splitlines()
-    assert lines[-2:] == ["10000.000 90000.000", "10600.000 93600.000"] and len(lines) == 6
+    assert lines[-2:] == ["10000.0 90000.0", "10600.0 93600.0"] and len(lines) == 6
     later = SimClock()
     assert later.attach_journal(journal) == 4
+    # A boundary is written with all its digits. Rounded to milliseconds, a file stamped a
+    # fraction of a millisecond before a jump would be dated with the shift after it.
+    precise = tmp_path / "record" / "precise_journal.txt"
+    writer = SimClock()
+    writer.attach_journal(precise)
+    writer._note_shift(100.0, 1000.0)
+    writer._note_shift(100.0004, 90_000.0)
+    writer.flush_journal()
+    reader = SimClock()
+    assert reader.attach_journal(precise) == 2
+    reader._install_real = 10_000.0
+    reader._base_shift = 0.0
+    assert reader.sim_time_of_real(100.0001) == pytest.approx(1100.0001)
+    assert reader.sim_time_of_real(100.0005) == pytest.approx(90_100.0005)
     with pytest.raises(RuntimeError, match="before installing"):
         clock.installed = True
         clock.attach_journal(journal)

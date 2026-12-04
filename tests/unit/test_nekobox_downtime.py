@@ -11,10 +11,10 @@ import json
 
 import pytest
 
-from tests.nekobox import runctl, snapshots
+from tests.nekobox import records, runctl, snapshots
 from tests.nekobox.config import AppClosed, load_run_config
 from tests.nekobox.engine import Engine, EngineError, StopRequested, plan_fingerprint
-from tests.nekobox.frontend.headless import FrontendError, Turn
+from tests.nekobox.frontend.headless import FrontendError, PartlySentError, Turn
 from tests.nekobox.recorder import RunRecorder
 from tests.nekobox.schedule import (
     PlannedDowntime, PlannedSession, ScheduleError, build_downtimes, build_schedule, summarize,
@@ -474,7 +474,77 @@ async def test_a_picture_goes_out_with_the_message_that_tells_its_fact_and_only_
     # She was told she has the picture, until it was sent.
     assert "d04-badminton-1" in user.pictures_offered[0] and "d04-badminton-1" not in user.pictures_offered[1]
     # What she sees of the conversation afterwards says a picture went with that message.
-    assert engine.dialogue[0]["image"] == "今晚羽毛球计分板的截图"
+    assert engine.dialogue[0]["image"] == "今晚羽毛球计分板的截图" and engine.dialogue[0]["image_count"] == 1
+
+
+class TellsTogether(FakeUser):
+    """Tells all the facts it is given in its first message."""
+
+    def __init__(self, *facts):
+        super().__init__()
+        self.facts = list(facts)
+
+    async def next_message(self, context, dialogue, *, pictures=None):
+        message = await super().next_message(context, dialogue, pictures=pictures)
+        message.revealed = list(self.facts) if len(self.contexts) == 1 else []
+        return message
+
+
+async def test_a_message_that_tells_two_facts_takes_the_pictures_of_both(tmp_path):
+    # She was told of each fact that its picture goes along. Both do: a picture she said
+    # she sent and did not would be a false statement, and one that could never go out.
+    user = TellsTogether("d14-game-1", "d14-gift-2")
+    engine = _engine(tmp_path, user=user, library=True)
+    engine._day_done = 13
+    assert await engine._run_session(_session("d14-evening", day=14, hour=21, turns=2)) is True
+    page = engine.front
+    farm, order = engine.library.picture("d14-farm-summer"), engine.library.picture("d14-gift-order")
+    assert [len(images) for images in page.images] == [2, 0] and page.images[0] == [farm.read(), order.read()]
+    assert set(user.pictures_offered[0]) >= {"d14-game-1", "d14-gift-2"}
+    assert not {"d14-game-1", "d14-gift-2"} & set(user.pictures_offered[1])
+    row = next(row for row in engine.recorder.read_stream("conversation") if row["role"] == "user")
+    # The row's own picture fields are the first picture's; with more than one, all are listed.
+    assert row["image_id"] == "d14-farm-summer" and [item["image_id"] for item in row["images"]] == [
+        "d14-farm-summer", "d14-gift-order",
+    ]
+    assert row["images"][1]["image_sha256"] == order.sha256
+    assert engine.ledger.sent_image_ids() == {"d14-farm-summer", "d14-gift-order"}
+    assert engine._counts["images_sent"] == 2 and engine.dialogue[0]["image_count"] == 2
+    table = records.daily_table(engine.run_dir, start=START, days=14)
+    assert table[13]["images_sent"] == 2
+
+
+class BreaksOffAfterThePicture(FakePage):
+    """The first message with a picture breaks off after the picture has gone out."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.broke_off = False
+
+    async def begin_text(self, text, *, images=None):
+        if images and not self.broke_off:
+            self.broke_off = True
+            self.log.append("send")
+            raise PartlySentError("sending on the websocket failed", images_sent=len(images), request_id="r-broken")
+        return await super().begin_text(text, images=images)
+
+
+async def test_a_message_that_broke_off_after_its_picture_is_recorded_as_what_it_was(tmp_path):
+    user = Tells("d04-badminton-1", "d04-badminton-1")
+    page = BreaksOffAfterThePicture()
+    engine = _engine(tmp_path, page=page, user=user, library=True)
+    engine._day_done = 3
+    assert await engine._run_session(_session("d04-evening", day=4, hour=22, turns=2)) is True
+    failed = _events(engine, "send_failed")
+    # The text never went: it is not in the conversation and the picture is not in the ledger.
+    # But the picture is with the stack, and the record says so.
+    assert len(failed) == 1 and failed[0]["images_with_the_stack"] == ["d04-badminton-score"]
+    assert failed[0]["request_id"] == "r-broken" and engine._counts["messages_partly_sent"] == 1
+    rows = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
+    assert [row["text"] for row in rows] == page.sent and len(rows) == 2
+    # It was still hers to send, and went out with the next message that tells the fact.
+    assert "d04-badminton-1" in user.pictures_offered[1] and [len(images) for images in page.images] == [1, 0]
+    assert rows[0]["image_id"] == "d04-badminton-score" and engine._counts["images_sent"] == 1
 
 
 async def test_the_screen_and_the_desktop_follow_what_she_is_doing(tmp_path):
@@ -545,6 +615,10 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
     facts.write_bytes(json.dumps([{"id": "fact_1", "text": "第一天记下的"}], ensure_ascii=False).encode("utf-8"))
     first.ledger.record_improvised("小满的同事老周请了奶茶", sim_time=first.sim_now(), sim_day=1,
                                    session_id=session.session_id, turn_index=1, message="m")
+    logs = first.layout.root / "logs"
+    logs.mkdir()
+    day_one_log = "2027-03-01 20:10:00 - N.E.K.O.Memory - INFO - [ReflectionSynth] 奈奈: 合成 1 条新 reflection\n".encode("utf-8")
+    (logs / "N.E.K.O_Memory_20270301.log").write_bytes(day_one_log)
     await first._reach(first.day_end(1), why="test")
     assert snapshots.list_days(first.run_dir) == [1]
     said_on_day_one = len(first.recorder.read_stream("conversation"))
@@ -558,6 +632,11 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
                                    session_id="d02", turn_index=1, message="m")
     first.rng.random()
     assert len(first.recorder.read_stream("conversation")) > said_on_day_one
+    # The stack went on logging in that half day: more in the file it had, and a file for the new day.
+    day_two_log = "2027-03-02 09:00:00 - N.E.K.O.Memory - INFO - [ReflectionSynth] 奈奈: 合成 2 条新 reflection\n".encode("utf-8")
+    with (logs / "N.E.K.O_Memory_20270301.log").open("ab") as handle:
+        handle.write(day_two_log)
+    (logs / "N.E.K.O_Memory_20270302.log").write_bytes(day_two_log)
     # It had been stopped once before and wrote a summary then.
     first.recorder.write_json("summary.json", {"stopped_on_request": True, "counts": {"user:message": 1}})
 
@@ -567,6 +646,21 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
     # A run that is going again has no summary: the old one is with the rest of what was set aside.
     assert not (second.layout.record / "summary.json").exists()
     assert json.loads((second.layout.record / "discarded" / "01" / "summary.json").read_bytes())["stopped_on_request"] is True
+    # The stack's logs end where day 1 ended as well, or the half day that is run again would be
+    # in them twice and every count taken from them (which loop worked on which day) with it.
+    assert (logs / "N.E.K.O_Memory_20270301.log").read_bytes() == day_one_log
+    assert not (logs / "N.E.K.O_Memory_20270302.log").exists()
+    set_aside = second.layout.record / "discarded" / "01" / "logs"
+    assert (set_aside / "N.E.K.O_Memory_20270301.log").read_bytes() == day_two_log
+    assert (set_aside / "N.E.K.O_Memory_20270302.log").read_bytes() == day_two_log
+    assert records.loop_activity_by_day(second.run_dir, start=START)["reflection_synthesis"] == {"1": 1}
+    # While this orchestrator has the run, another one does not get to put it back a second time.
+    rival = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
+    rival._build_plan()
+    with pytest.raises(EngineError, match="another orchestrator is at work"):
+        rival._prepare_resume()
+    assert not (second.layout.record / "discarded" / "02").exists()
+    assert len(second.recorder.read_stream("conversation")) == said_on_day_one
     # The data root is day 1's again, and the record ends where day 1 ended.
     assert json.loads(facts.read_bytes()) == [{"id": "fact_1", "text": "第一天记下的"}]
     assert len(second.recorder.read_stream("conversation")) == said_on_day_one
@@ -600,6 +694,58 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
     assert plan_fingerprint(third.plan, third.downtimes) != plan_fingerprint(second.plan, second.downtimes)
     with pytest.raises(EngineError, match="not the plan this run was stopped in"):
         third._prepare_resume()
+    assert set(resumed["cut_back_logs"]) == {"N.E.K.O_Memory_20270301.log", "N.E.K.O_Memory_20270302.log"}
+    # Once this orchestrator lets go, the run can be taken up by another.
+    second._release_ownership()
+    later = runctl.hold_run(first.run_dir)
+    assert later is not None
+    later.release()
+
+
+async def test_a_closure_on_its_way_when_the_day_ended_is_carried_out_after_a_resume(tmp_path):
+    # Her last session of day 1 ends just before 04:00 and the computer goes off ten minutes
+    # later, on the other side of the day's end. The checkpoint of that day already has the
+    # session behind it; it has to say that the stop is still to come.
+    late = PlannedSession(session_id="d01-late_night", day=1, kind="late_night", start=dt.datetime(2027, 3, 2, 3, 50),
+                          planned_turns=1, ending="close", linger_seconds=30.0)
+    morning = _session("d02-morning", day=2, hour=9, kind="morning")
+    overnight = PlannedDowntime(downtime_id="d01-overnight", kind="overnight", session_id=late.session_id,
+                                stop_delay_seconds=600.0, until=dt.datetime(2027, 3, 2, 7, 20))
+    first = _engine(tmp_path, days=3)
+    first.plan, first.downtimes = [late, morning], [overnight]
+    first._started_real = 1.0
+    assert await first._run_session(late) is True
+    first._next_session = 1
+    await first._after_session(late)
+    assert snapshots.list_days(first.run_dir) == [1] and not first.stack_up and first._pending_closure is None
+    _day, checkpoint = snapshots.latest_resumable(first.run_dir)
+    assert checkpoint["stack_running"] is True and checkpoint["pending_closure"]["downtime_id"] == "d01-overnight"
+    stop_at = dt.datetime.fromisoformat(checkpoint["pending_closure"]["stop_at"])
+    assert dt.datetime(2027, 3, 2, 4, 0) < stop_at < overnight.until
+
+    # The orchestrator dies some time on day 2. The run is taken up from that checkpoint.
+    second = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
+    second.plan, second.downtimes = [late, morning], [overnight]
+    second._prepare_resume()
+    try:
+        assert second._next_session == 1 and second._pending_closure == checkpoint["pending_closure"]
+        second.stack, second.front, second.simuser = FakeStack(), FakePage(), FakeUser()
+        await second._start_stack(second.sim_now(), why="resumed")
+        await second._finish_pending_closure()
+        # The application is closed until the morning, as the plan says, and not left running.
+        assert not second.stack_up and second._down_until == overnight.until and second._pending_closure is None
+        assert second.stack.lifecycle[-1] == "stop:nekobox:overnight"
+        resumed_closure = [event for event in second.recorder.read_stream("events") if event["event"] == "app_closure_resumed"]
+        assert len(resumed_closure) == 1 and resumed_closure[0]["downtime"]["downtime_id"] == "d01-overnight"
+        stopped = [event for event in second.recorder.read_stream("events") if event["event"] == "app_stopped"][-1]
+        assert stopped["kind"] == "overnight"
+        assert abs((dt.datetime.fromisoformat(stopped["sim_time"]) - stop_at).total_seconds()) < 5.0
+        # A closure that is no longer in the plan is said out loud, and nothing is stopped for it.
+        second._pending_closure = {"downtime_id": "d09-nothing", "stop_at": "2027-03-09T00:00:00"}
+        await second._finish_pending_closure()
+        assert [event["event"] for event in second.recorder.read_stream("events")][-1] == "app_closure_not_resumed"
+    finally:
+        second._release_ownership()
 
 
 def test_a_run_without_a_snapshot_cannot_be_resumed(tmp_path):
