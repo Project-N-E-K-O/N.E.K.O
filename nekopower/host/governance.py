@@ -2353,14 +2353,16 @@ class GovernanceEngine:
         channel_slug: str,
         msg_ids: Sequence[int],
         args_hash: str = "",
+        tool_name: str = "dialogue_turn",
     ) -> tuple[str | None, int]:
-        """Atomically consume approved ``dialogue_turn`` coverage for ``msg_ids``.
+        """Atomically consume approved ``dialogue_turn`` or ``group_prefilter`` coverage for ``msg_ids``.
 
         Ensures unapproved messages in the same channel cannot hijack a channel-level grant,
         while preserving remaining approved ``waiting_msg_ids`` when a large approved batch
         is split across multiple sub-turns. Returns ``(approval_id, effect_row_id)``.
         """
         clean_slug = str(channel_slug or "").strip()
+        clean_tool = str(tool_name or "dialogue_turn").strip().lower()
         req_ids = sorted({int(m) for m in msg_ids if isinstance(m, int) and m > 0})
         if not clean_slug:
             return None, 0
@@ -2380,7 +2382,7 @@ class GovernanceEngine:
                     continue
                 if not isinstance(payload, dict):
                     continue
-                if str(payload.get("tool") or "").strip().lower() != "dialogue_turn":
+                if str(payload.get("tool") or "").strip().lower() != clean_tool:
                     continue
                 raw_waiting = payload.get("waiting_msg_ids")
                 grant_ids = {
@@ -3167,7 +3169,7 @@ class GovernanceEngine:
         async def _dispatch_expired(items: list[dict[str, Any]]) -> None:
             for item in items:
                 await _invoke_hook(self._on_approval_closed, item, "on_approval_closed")
-                if str(item.get("action_kind") or "").strip().lower() == "dialogue_turn":
+                if str(item.get("action_kind") or "").strip().lower() in ("dialogue_turn", "group_prefilter"):
                     # Release waiting_msg_ids from _scheduled_msg_ids and dispatch_pending so
                     # expired unapproved dialogue batches are never stranded in memory.
                     await _invoke_hook(self._on_requester_wake, item, "on_requester_wake")

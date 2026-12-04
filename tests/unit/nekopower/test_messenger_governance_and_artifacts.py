@@ -3919,4 +3919,102 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
         host.channels.run_dialogue_turn = orig_turn_q  # type: ignore[method-assign]
         await host.governance.delete_budget_rule(alice_rule["id"])
 
+    # (r) Codex P2 (PRRT_kwDOPD8VW86_pjYd): Policy require_approval matching group_prefilter (or '*')
+    # gates the recognition prefilter with a single-use Q<id> card before invoking _prefilter_fn,
+    # and replays cleanly once approved.
+    now[0] += 3700.0
+    await host.channel_adapter.set_channel_policy(
+        platform="qq",
+        external_chat_id="g1",
+        chat_type="group",
+        authorized=True,
+        lanlan_name="Xiao8",
+        respond_mode="prefilter",
+    )
+    pol_pf_r = await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        action_pattern="group_prefilter",
+        mode="require_approval",
+        created_by="desktop_ui",
+    )
+    pf_calls_r: list[int] = []
+    orig_pf_r = host.channel_adapter._prefilter_fn
+
+    async def _counting_pf_r(_lan: str, msgs: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
+        pf_calls_r.append(len(msgs))
+        if usage_sink is not None:
+            usage_sink["invoked"] = True
+            usage_sink["tokens_used"] = 33
+            usage_sink["duration_seconds"] = 0.05
+        return False
+
+    host.channel_adapter._prefilter_fn = _counting_pf_r
+    try:
+        m_pf_r = await _seed_channel_message(
+            host, channel_slug=grp_slug, external_chat_id="g1", text="prefilter needs approval", created_at=now[0]
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 0, "
+                "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                (m_pf_r,),
+            )
+        )
+        r_pf_wait = await host.channel_adapter.process_batch(
+            [
+                {
+                    "id": m_pf_r,
+                    "event_id": "evt_pf_appr",
+                    "plugin_id": "qq-bridge",
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "g1",
+                    "channel_slug": grp_slug,
+                    "channel_kind": "ext_qq_group",
+                    "session_key": "g1",
+                    "lanlan_name": "Xiao8",
+                    "sender_id": "pf_appr_user",
+                    "sender_name": "PFAppr",
+                    "text": "prefilter needs approval",
+                    "mentioned": False,
+                }
+            ]
+        )
+        assert r_pf_wait is not None and r_pf_wait.reason == "awaiting_approval"
+        assert pf_calls_r == []  # Prefilter MUST NOT run before owner approval
+        pend_r = await host.governance.list_approvals(status="pending")
+        card_r = next(
+            c
+            for c in pend_r
+            if c["action_kind"] == "group_prefilter"
+            and c.get("requester_channel_slug") == grp_slug
+            and m_pf_r in list((c.get("payload") or {}).get("waiting_msg_ids") or [])
+        )
+        res_r_ok = await host.governance.resolve_approval_desktop(card_r["id"], "once", decided_by="desktop_ui")
+        assert res_r_ok is not None and res_r_ok["status"] == "approved"
+        await host.channel_adapter.drain_pending_dispatches()
+        assert pf_calls_r == [1]
+        eff_r = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (card_r["id"],)
+            ).fetchone()
+        )
+        assert eff_r is not None and eff_r["effect_kind"] == "action_consumed"
+        row_r = await host.ledger.run(
+            lambda conn: conn.execute("SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_pf_r,)).fetchone()
+        )
+        assert row_r is not None and int(row_r["dispatch_pending"]) == 0
+    finally:
+        host.channel_adapter._prefilter_fn = orig_pf_r
+        await host.governance.delete_policy(pol_pf_r["id"])
+        await host.channel_adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="g1",
+            chat_type="group",
+            authorized=True,
+            lanlan_name="Xiao8",
+            respond_mode="mention_only",
+        )
+
     await host.shutdown()

@@ -775,7 +775,10 @@ class ExternalChannelAdapter:
                     ep = json.loads(er["payload_json"] or "{}")
                 except Exception:  # noqa: BLE001
                     continue
-                if not isinstance(ep, dict) or str(ep.get("tool") or "").strip().lower() != "dialogue_turn":
+                if not isinstance(ep, dict) or str(ep.get("tool") or "").strip().lower() not in (
+                    "dialogue_turn",
+                    "group_prefilter",
+                ):
                     continue
                 appr_id = str(er["approval_id"] or "")
                 raw_wids = ep.get("waiting_msg_ids")
@@ -3284,7 +3287,125 @@ class ExternalChannelAdapter:
                                     pf_eval.decision,
                                     pf_eval.reason,
                                 )
+                                if pf_eval.decision == "budget_exceeded" and (
+                                    _approved_turn or any(it.get("approved_dialogue_card_id") for it in batch)
+                                ):
+                                    return DialogueTurnResult(
+                                        ok=False, fallback=False, reason="approved_budget_exceeded"
+                                    )
                                 return DialogueTurnResult(ok=False, fallback=False, reason=pf_eval.decision)
+                            pf_consumed_id: str | None = None
+                            pf_eff_id = 0
+                            if pf_eval.decision == "require_approval":
+                                pf_key_hash = hashlib.sha256(
+                                    f"group_prefilter:{channel_slug}".encode("utf-8")
+                                ).hexdigest()[:32]
+                                pf_consumed_id, pf_eff_id = (
+                                    await self._governance.consume_approved_dialogue_messages(
+                                        channel_slug=channel_slug,
+                                        msg_ids=batch_in_ids,
+                                        args_hash=pf_key_hash,
+                                        tool_name="group_prefilter",
+                                    )
+                                )
+                                if pf_consumed_id is None:
+                                    if all(bool(it.get("is_system_wake")) for it in batch):
+                                        return DialogueTurnResult(
+                                            ok=False, fallback=False, reason="require_approval_wake_dropped"
+                                        )
+                                    pf_waiting_ids = list(batch_in_ids)
+                                    try:
+                                        pf_appr = await self._governance.create_approval(
+                                            kind="action",
+                                            lanlan_name=lanlan_name,
+                                            requester_channel_slug=channel_slug,
+                                            action_kind="group_prefilter",
+                                            target_scope=channel_slug,
+                                            payload={
+                                                "tool": "group_prefilter",
+                                                "args_hash": pf_key_hash,
+                                                "waiting_msg_ids": pf_waiting_ids,
+                                                "args_summary": f"{platform}/{chat_type} prefilter ({len(batch)} msg) [#{pf_key_hash[:6]}]",
+                                            },
+                                            reason=(
+                                                f"Policy {pf_eval.policy_id or 'governance'} requires approval "
+                                                f"before running group prefilter in {platform}/{chat_type}."
+                                            ),
+                                            dedup_pending=True,
+                                        )
+                                    except ValueError as exc:
+                                        logger.info(
+                                            "[Messenger] group_prefilter approval request rejected for %s (%s)",
+                                            channel_slug,
+                                            exc,
+                                        )
+                                        return DialogueTurnResult(
+                                            ok=False, fallback=False, reason="require_approval"
+                                        )
+                                    if pf_waiting_ids and isinstance(pf_appr, dict):
+                                        pf_appr_id = str(pf_appr.get("id") or "")
+                                        pf_appr_payload = (
+                                            pf_appr.get("payload")
+                                            if isinstance(pf_appr.get("payload"), dict)
+                                            else {}
+                                        )
+                                        raw_pf_existing = pf_appr_payload.get("waiting_msg_ids")
+                                        pf_existing_ids = {
+                                            int(m)
+                                            for m in (
+                                                raw_pf_existing if isinstance(raw_pf_existing, list) else []
+                                            )
+                                            if isinstance(m, int) and m > 0
+                                        }
+                                        if pf_appr_id and not set(pf_waiting_ids).issubset(pf_existing_ids):
+                                            def _merge_pf_waiting(conn: sqlite3.Connection) -> bool:
+                                                row = conn.execute(
+                                                    "SELECT payload_json FROM approval_requests "
+                                                    "WHERE id = ? AND status = 'pending'",
+                                                    (pf_appr_id,),
+                                                ).fetchone()
+                                                if row is None:
+                                                    return False
+                                                try:
+                                                    cur_p = json.loads(row["payload_json"] or "{}")
+                                                except Exception:  # noqa: BLE001
+                                                    cur_p = {}
+                                                if not isinstance(cur_p, dict):
+                                                    cur_p = {}
+                                                cur_ids = {
+                                                    int(m)
+                                                    for m in (
+                                                        cur_p.get("waiting_msg_ids")
+                                                        if isinstance(cur_p.get("waiting_msg_ids"), list)
+                                                        else []
+                                                    )
+                                                    if isinstance(m, int) and m > 0
+                                                }
+                                                cur_p["waiting_msg_ids"] = sorted(
+                                                    cur_ids | set(pf_waiting_ids)
+                                                )
+                                                cur = conn.execute(
+                                                    "UPDATE approval_requests SET payload_json = ? "
+                                                    "WHERE id = ? AND status = 'pending'",
+                                                    (json.dumps(cur_p, ensure_ascii=False), pf_appr_id),
+                                                )
+                                                return cur.rowcount == 1
+
+                                            merged_pf = await self._ledger.run(_merge_pf_waiting)
+                                            if not merged_pf:
+                                                if not _retried and not self._closed:
+                                                    return await self.process_batch(
+                                                        batch, _retried=True, _approved_turn=_approved_turn
+                                                    )
+                                                return DialogueTurnResult(
+                                                    ok=False, fallback=False, reason="governance_unavailable"
+                                                )
+                                    return DialogueTurnResult(
+                                        ok=False, fallback=False, reason="awaiting_approval"
+                                    )
+                        else:
+                            pf_consumed_id = None
+                            pf_eff_id = 0
 
                         import inspect
 
@@ -3302,34 +3423,43 @@ class ExternalChannelAdapter:
                         try:
                             should_reply = await self._prefilter_fn(lanlan_name, batch, **pf_call_kwargs)
                         except asyncio.CancelledError:
-                            if self._governance is not None and (
-                                pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter
-                            ):
-                                pf_c_tok = int(pf_usage.get("tokens_used") or 0) or pf_est_tokens
-                                pf_c_dur = float(pf_usage.get("duration_seconds") or 0.0) or max(
-                                    0.0, time.monotonic() - pf_started_mono
-                                )
+                            if self._governance is not None:
                                 gov_pf = self._governance
-
-                                async def _record_cancelled_prefilter() -> None:
-                                    for dim_n, dim_v in (("tokens", float(pf_c_tok)), ("duration", pf_c_dur)):
-                                        if dim_v > 0.0:
-                                            try:
-                                                await gov_pf.record_budget_usage(
-                                                    scope_key=channel_slug,
-                                                    platform=platform,
-                                                    chat_type=chat_type,
-                                                    dimension=dim_n,
-                                                    amount=dim_v,
-                                                    actor_key=usage_actor_key,
-                                                    reference_id="group_prefilter",
-                                                )
-                                            except Exception:  # noqa: BLE001
-                                                pass
-
                                 track_pf = getattr(gov_pf, "_track_bg_task", None)
-                                if callable(track_pf):
-                                    track_pf(_record_cancelled_prefilter())
+                                if pf_eff_id > 0 and not pf_usage.get("invoked") and callable(track_pf):
+                                    track_pf(
+                                        gov_pf.restore_approved_dialogue_messages(
+                                            effect_row_id=pf_eff_id,
+                                            msg_ids=batch_in_ids,
+                                            approval_id=str(pf_consumed_id or ""),
+                                            channel_slug=channel_slug,
+                                            reason="prefilter_cancelled_before_invocation",
+                                        )
+                                    )
+                                if pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter:
+                                    pf_c_tok = int(pf_usage.get("tokens_used") or 0) or pf_est_tokens
+                                    pf_c_dur = float(pf_usage.get("duration_seconds") or 0.0) or max(
+                                        0.0, time.monotonic() - pf_started_mono
+                                    )
+
+                                    async def _record_cancelled_prefilter() -> None:
+                                        for dim_n, dim_v in (("tokens", float(pf_c_tok)), ("duration", pf_c_dur)):
+                                            if dim_v > 0.0:
+                                                try:
+                                                    await gov_pf.record_budget_usage(
+                                                        scope_key=channel_slug,
+                                                        platform=platform,
+                                                        chat_type=chat_type,
+                                                        dimension=dim_n,
+                                                        amount=dim_v,
+                                                        actor_key=usage_actor_key,
+                                                        reference_id="group_prefilter",
+                                                    )
+                                                except Exception:  # noqa: BLE001
+                                                    pass
+
+                                    if callable(track_pf):
+                                        track_pf(_record_cancelled_prefilter())
                             raise
                         if self._governance is not None and (
                             pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter
@@ -4714,7 +4844,7 @@ class ExternalChannelAdapter:
                 # Dedicated lifecycle for dialogue_turn approvals:
                 # - Denied/rejected: clear waiting inbound messages and stop (never loop by waking a denial notice).
                 # - Approved: replay the preserved waiting inbound messages so the model sees the real user turn.
-                if action_kind == "dialogue_turn":
+                if action_kind in ("dialogue_turn", "group_prefilter"):
                     if status != "approved":
                         if waiting_ids:
                             def _clear_denied_waiting(conn: sqlite3.Connection) -> None:
