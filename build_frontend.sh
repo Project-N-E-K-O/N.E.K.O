@@ -46,6 +46,7 @@ unpack_live2d_model() {
 
 unpack_live2d_model yui-origin
 unpack_live2d_model yui-lolita
+unpack_live2d_model yui-sister
 
 # --- 2. Plugin Manager (Vue) ---
 PM_DIR="$SCRIPT_DIR/frontend/plugin-manager"
@@ -59,7 +60,9 @@ fi
 echo "[build_frontend] building plugin-manager..."
 (
   cd "$PM_DIR"
-  npm ci
+  if [ ! -x node_modules/.bin/vite ]; then
+    npm ci
+  fi
   npm run build-only
 )
 

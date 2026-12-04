@@ -59,10 +59,6 @@ debug_audio/*
 *.lo
 *.loT
 *.stackdump
-pkgbuild/src/
-pkgbuild/pkg/
-pkgbuild/*.tar.gz
-pkgbuild/*.zst
 
 # 忽略 memory/store 下所有内容（含子目录和文件）
 memory/store/*
@@ -93,6 +89,10 @@ __pycache__/
 .cursor/
 .pytest_cache/
 /.pytest_tmp*/
+/pytest-of-*/
+# plugin/tests/pytest.ini 用相对 --basetemp / cache_dir 生成，落点随 cwd 变化
+.pytest-run/
+.pytest-cache-plugin/
 .DS_Store
 .codex
 # Local investigation material: raw provider responses, synthetic fixtures
@@ -102,12 +102,14 @@ __pycache__/
 .venv
 .venv_monitor/
 .matplotlib/
-.pyinstaller-config/
 .hypothesis/
 .agent-logs/
 .kiro/
 # Local Windows Nuitka build script — maintainer-only, not for repo
 build_nuitka.bat
+# Generated neko-plugin skill staging (scripts/prepare_nuitka_plugins.py prepare);
+# the authored source lives in .agent/skills/neko-plugin/
+/plugin/neko_plugin_cli/agent_kit/
 # Playwright browsers cache (used by build_nuitka.bat, not for repo)
 playwright_browsers/
 .playwright-browsers/
@@ -126,6 +128,7 @@ data/embedding_models/
 .kilo/
 plans/
 CLAUDE.md
+/CONTEXT.md
 /.workbuddy/
 
 # Rust: ignore target and cargo artifacts
@@ -171,11 +174,9 @@ static/react/neko-chat/*
 打包说明.txt
 runtime_hook_inflect.py
 backup/
-build*
+/build*
 !build_frontend.bat
 !build_frontend.sh
-!build-desktop*.yml
-!scripts/build-desktop-release.ps1
 metadata.package.json
 version_info.txt
 
@@ -195,15 +196,15 @@ start.sh
 # 测试报告与结果
 tests/reports/
 
-# Testbench 运行时数据目录（沙盒/日志/存档/autosave/导出/用户自定义 schema 和 dialog template）
-# 代码目录 tests/testbench/ 仍入库, 数据目录 tests/testbench_data/ 全部忽略
+# nekobox 运行数据目录（每次运行的隔离数据根、运行记录、本机 key 文件、自定义打分表）
+# 代码目录 tests/nekobox/ 入库, 数据目录 tests/nekobox_data/ 全部忽略
+tests/nekobox_data/
+# 改名前的数据目录: 代码已经不用它, 但各人本机可能还留着 (里面有本机 key 文件), 继续忽略以免误提交
 tests/testbench_data/
 latest_report.json
 sendText.js
 tmp/
 output/
-data/browser_use_prompts/*.md
-data/browser_use_extensions/
 .coverage
 .VSCodeCounter
 
@@ -216,12 +217,18 @@ plugin/.neko-package-profiles/
 # 插件备忘提醒运行时数据库
 plugin/plugins/memo_reminder/store.db
 
-# Claude Companion 插件运行时收件箱
-plugin/plugins/claude_companion/inbox.json
-
 # Local nested plugin repos (keep them out of the parent repo index)
 plugin/neko-plugin-docs/
 plugin/rust/
+
+# PC/Electron 客户端是独立仓库（origin: Project-N-E-K-O/N.E.K.O.-PC），本地摊在主仓库
+# 工作区里只是为了联调，它带自己的 .git 和 node_modules；不挡的话一次 `git add -A`
+# 就会被记成 gitlink，把整份客户端源码混进主仓库的历史。
+/N.E.K.O.-PC/
+# The bundled YUI template is distributed from the desktop asset directory.
+/assets/emote-templates/yui-*.zip
+/assets/emote-templates/yui-*/
+/templates/emote/yui-*/
 
 # 本地调试/测试用插件
 plugin/plugins/music_tester/
@@ -233,6 +240,11 @@ plugin/plugins/writer_power_analysis
 plugin/plugins/sts2_autoplay
 plugin/plugins/bilibili_danmaku
 plugin/plugins/neko_overcooked
+plugin/plugins/game_agent_minecraft
+plugin/plugins/claude_companion
+plugin/plugins/netease_music
+plugin/plugins/music_pusher
+plugin/plugins/app_launcher
 # QQ 自动回复 测试数据
 plugin/plugins/qq_auto_reply/static/cache/
 plugin/plugins/qq_auto_reply/data/
@@ -252,11 +264,11 @@ static/jukebox/*.vrma
 static/jukebox/*.bvh
 static/jukebox/*.fbx
 tests/prompt_dump.json
-tests/testbench/docs/dev_note.txt
 
 # 内置 Live2D 模型源码打包在 assets/<name>.tar.gz；build_frontend 解压到此
 /static/yui-origin/
 /static/yui-lolita/
+/static/yui-sister/
 # 内置 PNGTuber 模型源码位于 frontend/pngtuber-packs；build_frontend 解压到此
 /static/pngtuber/
 
@@ -271,6 +283,8 @@ plugin/plugins/data/user_profile_cache.json
 /docs/images/
 /docs/records/images/
 /docs/design/visit-t1-t5/
+/docs/pr-assets/
+/.github/pr-assets/
 /docs/**/*before*.png
 /docs/**/*after*.png
 /docs/**/*before*.jpg
@@ -279,3 +293,6 @@ plugin/plugins/data/user_profile_cache.json
 /docs/**/*after*.jpeg
 /docs/**/*before*.webp
 /docs/**/*after*.webp
+
+# Shared PNGTuber process locks are runtime cache files.
+.neko-pngtuber-locks/

@@ -6,6 +6,9 @@ from steamworks.enums 		import *
 from steamworks.structs 	import *
 from steamworks.exceptions 	import *
 
+WORKSHOP_TITLE_MAX_BYTES = 128
+WORKSHOP_DESCRIPTION_MAX_BYTES = 8000
+
 
 class SteamWorkshop(object):
     _CreateItemResult_t 		= CFUNCTYPE(None, CreateItemResult_t)
@@ -170,10 +173,11 @@ class SteamWorkshop(object):
         :param title: str
         :return: bool
         """
-        if len(title) > 128:
-            raise AttributeError('title exceeds 128 characters')
+        title_bytes = title.encode("utf-8")
+        if len(title_bytes) > WORKSHOP_TITLE_MAX_BYTES:
+            raise AttributeError(f'title exceeds {WORKSHOP_TITLE_MAX_BYTES} UTF-8 bytes')
 
-        return self.steam.Workshop_SetItemTitle(update_handle, title.encode())
+        return self.steam.Workshop_SetItemTitle(update_handle, title_bytes)
 
 
     def SetItemDescription(self, update_handle: int, description: str) -> bool:
@@ -183,10 +187,11 @@ class SteamWorkshop(object):
         :param description: str
         :return: bool
         """
-        if len(description) > 8000:
-            raise AttributeError('description exceeds 8000 characters')
+        description_bytes = description.encode("utf-8")
+        if len(description_bytes) > WORKSHOP_DESCRIPTION_MAX_BYTES:
+            raise AttributeError(f'description exceeds {WORKSHOP_DESCRIPTION_MAX_BYTES} UTF-8 bytes')
 
-        return self.steam.Workshop_SetItemDescription(update_handle, description.encode())
+        return self.steam.Workshop_SetItemDescription(update_handle, description_bytes)
 
 
     def SetItemTags(self, update_handle: int, tags: list) -> bool:
@@ -332,14 +337,16 @@ class SteamWorkshop(object):
         published_files_ctype = c_uint64 * max_items
         published_files = published_files_ctype()
 
-        # TODO: We might need to add an exception check here to catch any errors while
-        # writing to the 'pvecPublishedFileIds' array.
+        # Steamworks writes at most max_items ids into the caller-owned array;
+        # a short write leaves the trailing slots as their zero-initialised
+        # value. The count is clamped so the crop below can never index past
+        # the array.
         actual_item_count = self.steam.Workshop_GetSubscribedItems(published_files, max_items)
-        # According to sdk's example, it is possible for numItems to be greater than maxEntries so we crop.
+        if not isinstance(actual_item_count, int) or actual_item_count < 0:
+            actual_item_count = 0
         if actual_item_count > max_items:
-            published_files = published_files[:max_items]
-
-        return published_files
+            actual_item_count = max_items
+        return list(published_files[:actual_item_count])
 
 
     def GetItemState(self, published_file_id: int) -> EItemState:
@@ -443,13 +450,14 @@ class SteamWorkshop(object):
         self.steam.Workshop_SendQueryUGCRequest(handle)
 
 
-    def GetQueryUGCResult(self, handle: int, index: int) -> SteamUGCDetails_t:
-        """Create UGC item details query request
+    def GetQueryUGCResult(self, handle: int, index: int) -> SteamUGCDetails_t | dict:
+        """Get UGC item details for a query result
 
         :param handle: query handle
         :param index: int
-        :return: SteamUGCDetails_t
+        :return: SteamUGCDetails_t | dict
         """
         details = SteamUGCDetails_t()
-        self.steam.Workshop_GetQueryUGCResult(handle, index, byref(details))
+        if not self.steam.Workshop_GetQueryUGCResult(handle, index, byref(details)):
+            return {}
         return details

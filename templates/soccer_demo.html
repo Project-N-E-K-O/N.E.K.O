@@ -8,6 +8,7 @@
 <script id="soccer-runtime-config" type="application/json">{{ {"vrm_defaults": vrm_defaults} | tojson }}</script>
 <link rel="stylesheet" href="/static/game/games/soccer/soccer-demo.css?v={{ static_asset_version }}">
 
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body>
 <canvas id="game"></canvas>
@@ -197,6 +198,7 @@
 <script src="/static/live2d/live2d-emotion.js"></script>
 <script src="/static/live2d/live2d-model.js"></script>
 <script src="/static/avatar/avatar-touch-gestures.js"></script>
+<script src="/static/avatar/avatar-click-shake.js"></script>
 <script src="/static/live2d/live2d-interaction.js"></script>
 <script src="/static/live2d/live2d-init.js"></script>
 <script src="/static/game/games/soccer/how%20lovely%60s%20audio%20system%20temp%20root.js?v={{ static_asset_version }}"></script>

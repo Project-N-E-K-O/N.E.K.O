@@ -286,8 +286,8 @@ function live2dRetireMotionMetadata(operation, resetParameters = false) {
     if (resetParameters && manager.currentModel === operation.model
         && operation.model.internalModel === operation.internalModel
         && operation.internalModel.coreModel === operation.core) {
-        if (typeof manager._resetActiveMotionParameters === 'function') manager._resetActiveMotionParameters({ preserveExpression: true });
-        if (typeof manager._resetExplicitMotionParameters === 'function') manager._resetExplicitMotionParameters({ preserveExpression: true });
+        if (typeof manager._resetActiveMotionParameters === 'function') manager._resetActiveMotionParameters({ preserveExpression: true, smooth: true });
+        if (typeof manager._resetExplicitMotionParameters === 'function') manager._resetExplicitMotionParameters({ preserveExpression: true, smooth: true });
     }
     if (manager.motionTimer?.operation === operation) manager._clearMotionTimer();
     if (typeof manager._clearActiveMotionParamIds === 'function') manager._clearActiveMotionParamIds();
@@ -350,6 +350,7 @@ Live2DManager.prototype.playActionMotion = async function(groupName, index, opti
     const motionManager = model?.internalModel?.motionManager;
     if (!model || typeof model.motion !== 'function' || !motionManager) return false;
     if (!this._allowsAvatarOperation(options, 'motion')) return false;
+    if (this.hasActiveTransientExpression?.(model)) return false;
     const operation = live2dCreateAvatarOperation(this, options);
     const owners = live2dGetMotionOwners(motionManager);
     if (owners.quarantine.size) {
@@ -357,6 +358,7 @@ Live2DManager.prototype.playActionMotion = async function(groupName, index, opti
         catch (_) { operation.dispose(); return false; }
     }
     if (!operation.isCurrent()) { operation.dispose(); return false; }
+    if (this.hasActiveTransientExpression?.(model)) { operation.dispose(); return false; }
     if (this.hasActiveActionMotion(model)) {
         console.log(`[Live2D] 已有动作正在播放，忽略新动作: ${groupName}`);
         operation.dispose();
@@ -495,6 +497,10 @@ const Easing = {
 
 Live2DManager.prototype.removeModel = async function(options = {}) {
     this._cancelAvatarOperations();
+    if (typeof this._cancelSmoothReset === 'function') this._cancelSmoothReset();
+    if (typeof this._removeManualExpressionOverride === 'function') {
+        this._removeManualExpressionOverride(this._manualExpressionListener, this._manualExpressionEmitter, { retire: true });
+    }
     this._invalidateParameterReloadTickets();
     // Stop old performance drivers before the first asynchronous teardown.
     if (this._avatarPerformanceSessionOwners) this._avatarPerformanceSessionOwners.clear();
@@ -508,6 +514,7 @@ Live2DManager.prototype.removeModel = async function(options = {}) {
     this._lipSyncOwner = null;
     this.mouthValue = 0;
     this._mouthOverrideToken = null;
+    if (typeof this._uninstallMotionResidueFade === 'function') this._uninstallMotionResidueFade();
     this._cachedMouthIndices = null;
     this._cachedMouthIndicesModel = null;
     this._expressionAmplitudeIndexCache = null;
@@ -575,7 +582,9 @@ Live2DManager.prototype.removeModel = async function(options = {}) {
     }
     this._transientExpressionGeneration = (this._transientExpressionGeneration || 0) + 1;
     this._transientExpressionTask = null;
+    this._transientExpressionPending = null;
     this._activeTransientExpression = false;
+    this._userIdleAnimations = [];
     this._motionParameterTrackGeneration = (this._motionParameterTrackGeneration || 0) + 1;
     if (typeof this._nextMotionTimerGeneration === 'function') {
         this._nextMotionTimerGeneration();
@@ -947,13 +956,20 @@ Live2DManager.prototype._findModelPreference = function(preferences, modelPath) 
     )) || null;
 };
 
-Live2DManager.prototype._mergeEffectiveModelParameters = function(modelDirectoryParameters, userPreferenceParameters, coreModel) {
+Live2DManager.prototype._mergeEffectiveModelParameters = function(modelDirectoryParameters, userPreferenceParameters, coreModel, parametersMode) {
     const directoryParameters = coreModel
         ? this._normalizeModelParameters(coreModel, modelDirectoryParameters)
         : (modelDirectoryParameters && typeof modelDirectoryParameters === 'object' ? modelDirectoryParameters : {});
     const preferenceParameters = coreModel
         ? this._normalizeModelParameters(coreModel, userPreferenceParameters)
         : (userPreferenceParameters && typeof userPreferenceParameters === 'object' ? userPreferenceParameters : {});
+    // New editor saves are complete snapshots. An empty snapshot explicitly
+    // releases all overrides, even if a read-only directory mirror is stale.
+    // Legacy preferences retain their per-parameter merge behavior.
+    if (parametersMode === 'replace' && userPreferenceParameters
+        && typeof userPreferenceParameters === 'object' && !Array.isArray(userPreferenceParameters)) {
+        return preferenceParameters;
+    }
     return {
         ...directoryParameters,
         ...preferenceParameters
@@ -1002,12 +1018,14 @@ Live2DManager.prototype._getParameterReloadTicketStatus = function(ticket) {
         && (this._parameterConfigRevision || 0) === ticket.configRevision ? 'active' : 'superseded';
 };
 
-Live2DManager.prototype._applyEffectiveModelParameters = function(model, modelDirectoryParameters, userPreferenceParameters, reloadTicket) {
+Live2DManager.prototype._applyEffectiveModelParameters = function(model, modelDirectoryParameters, userPreferenceParameters, reloadTicket, parametersMode) {
     const coreModel = model?.internalModel?.coreModel;
+    const previousParameters = this.effectiveModelParameters || {};
     const effectiveParameters = this._mergeEffectiveModelParameters(
         modelDirectoryParameters,
         userPreferenceParameters,
-        coreModel
+        coreModel,
+        parametersMode
     );
     const hasEffectiveParameters = Object.keys(effectiveParameters).length > 0;
 
@@ -1018,6 +1036,20 @@ Live2DManager.prototype._applyEffectiveModelParameters = function(model, modelDi
     // override installation fail. Revision does not certify visual success.
     this._parameterConfigRevision = (this._parameterConfigRevision || 0) + 1;
     if (reloadTicket) reloadTicket.configRevision = this._parameterConfigRevision;
+
+    // Release deleted overrides in the visible model, SDK parameter cache and
+    // appearance baseline, so the next frame or emotion cleanup cannot revive them.
+    const removedDefaults = {};
+    for (const paramId of Object.keys(previousParameters)) {
+        if (Object.prototype.hasOwnProperty.call(effectiveParameters, paramId)) continue;
+        const resolved = this._resolveModelParameterKey(coreModel, paramId);
+        if (!resolved) continue;
+        const defaultValue = this._getCoreParameterDefaultValue(coreModel, resolved.idx);
+        if (Number.isFinite(defaultValue)) removedDefaults[paramId] = defaultValue;
+    }
+    if (Object.keys(removedDefaults).length > 0) {
+        this.applyModelParameters(model, removedDefaults, { updateSavedParameters: true });
+    }
 
     if (hasEffectiveParameters) {
         this.applyModelParameters(model, effectiveParameters);
@@ -1062,7 +1094,7 @@ Live2DManager.prototype.reloadModelParameters = async function(options = {}) {
             throw new Error('未找到当前模型的用户偏好参数');
         }
         const effectiveParameters = this._applyEffectiveModelParameters(
-            model, modelDirectoryParameters, preference.parameters, ticket
+            model, modelDirectoryParameters, preference.parameters, ticket, preference.parameters_mode
         );
         if (this._getParameterReloadTicketStatus(ticket) !== 'active') return staleResult();
         return { applied: true, parameters: effectiveParameters };
@@ -1077,6 +1109,19 @@ Live2DManager.prototype.reloadModelParameters = async function(options = {}) {
 };
 
 Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
+    const preserving = options.preservePreviousUntilLoaded === true;
+    const roleName = window.lanlan_config?.lanlan_name || '';
+    const switchAttempt = window.appState?._switchAttemptCounter || 0;
+    const requireCurrentRole = model => {
+        if (!preserving || (!window.appState?.isSwitchingCatgirl &&
+                (window.appState?._switchAttemptCounter || 0) === switchAttempt &&
+                (window.lanlan_config?.lanlan_name || '') === roleName)) return;
+        try { model?.destroy({ children: true }); } catch (_) {}
+        const error = new Error('Live2D candidate superseded by a character switch.');
+        error.name = 'LoadSuperseded';
+        throw error;
+    };
+    requireCurrentRole();
     const isModelManagerPage = document.body?.classList.contains('model-manager-page')
         || window.location.pathname.includes('model_manager');
     const isPNGTuberPageMode = (window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber';
@@ -1101,9 +1146,14 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
     this._isLoadingModel = true;
     this._invalidateParameterReloadTickets();
     const loadToken = ++this._activeLoadToken;
-    this._modelLoadState = 'preparing';
-    this._isModelReadyForInteraction = false;
-    this._resetDerivedModelMetadata();
+    const previousModel = this.currentModel;
+    const previousReady = this._isModelReadyForInteraction;
+    const previousState = this._modelLoadState;
+    if (!preserving) {
+        this._modelLoadState = 'preparing';
+        this._isModelReadyForInteraction = false;
+        this._resetDerivedModelMetadata();
+    }
 
     // 清除上一次加载遗留的画布揭示定时器
     if (this._canvasRevealTimer) {
@@ -1112,6 +1162,14 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
     }
 
     try {
+        const preparedModel = options.preparedModel || (options.preservePreviousUntilLoaded
+            ? await Live2DModel.from(modelPath, { autoFocus: false }) : null);
+        requireCurrentRole(preparedModel);
+        if (preserving) {
+            this._modelLoadState = 'preparing';
+            this._isModelReadyForInteraction = false;
+            this._resetDerivedModelMetadata();
+        }
         // 移除当前模型
         if (this.currentModel) {
             await this.removeModel({
@@ -1119,7 +1177,8 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
             });
         }
 
-        const model = await Live2DModel.from(modelPath, { autoFocus: false });
+        const model = preparedModel || await Live2DModel.from(modelPath, { autoFocus: false });
+        requireCurrentRole(model);
         if (!this._isLoadTokenActive(loadToken)) {
             try { model && model.destroy && model.destroy({ children: true }); } catch (_) {}
             const cancelError = new Error('Live2D load superseded by a newer model request.');
@@ -1151,6 +1210,19 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
             throw error;
         }
         console.error('加载模型失败:', error);
+        if (preserving) {
+            if (this.currentModel && this.currentModel !== previousModel) {
+                try { this.currentModel.destroy({ children: true }); } catch (_) {}
+                this.currentModel = null;
+                this._resetDerivedModelMetadata();
+                this._modelLoadState = 'idle';
+                this._isModelReadyForInteraction = false;
+            } else if (this.currentModel === previousModel) {
+                this._modelLoadState = previousState;
+                this._isModelReadyForInteraction = previousReady;
+            }
+            throw error;
+        }
         
         // 尝试回退到默认模型
         if (modelPath !== '/static/yui-lolita/yui-lolita.model3.json') {
@@ -1180,7 +1252,8 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
     } finally {
         // 无论成功还是失败，都要释放加载锁
         this._isLoadingModel = false;
-        if (this._activeLoadToken === loadToken && this._modelLoadState !== 'ready') {
+        if (!(preserving && this.currentModel === previousModel)
+                && this._activeLoadToken === loadToken && this._modelLoadState !== 'ready') {
             this._modelLoadState = 'idle';
             this._isModelReadyForInteraction = false;
         }
@@ -1776,6 +1849,20 @@ Live2DManager.prototype._forceEyeBlinkOpen = function(coreModel) {
     }
 };
 
+// 保存参数层刻意不应用的保存值：眨眼、嘴部、可见性、运行时呼吸。动作残留复位取目标值时共用。
+Live2DManager.prototype._isRuntimeManagedSavedParameter = function(coreModel, ids, runtimeBreathParamIds) {
+    const list = (ids || []).filter(Boolean).map(String);
+    if (list.length === 0) return true;
+    const mouthParams = window.LIPSYNC_PARAMS
+        || ['ParamMouthOpenY', 'ParamMouthForm', 'ParamMouthOpen', 'ParamA', 'ParamI', 'ParamU', 'ParamE', 'ParamO'];
+    const breathIds = runtimeBreathParamIds
+        || new Set(typeof this._resolveRuntimeBreathParams === 'function' ? this._resolveRuntimeBreathParams(coreModel) : []);
+    return list.some(id => this._isEyeBlinkParamId(id))
+        || list.some(id => mouthParams.includes(id))
+        || list.some(id => id === 'ParamOpacity' || id === 'ParamVisibility')
+        || list.some(id => breathIds.has(id));
+};
+
 Live2DManager.prototype._isEyeBlinkParamId = function(paramId) {
     if (!paramId) return false;
     const id = String(paramId);
@@ -2140,7 +2227,7 @@ Live2DManager.prototype.setupIdleMotionLoop = function(model) {
             if (this.currentModel !== model || model.destroyed || window._currentMotionPreviewId != null || this._temporaryMotionSuspendToken) {
                 return;
             }
-            if (this.isAvatarPerformanceCapabilityLocked('motion')) {
+            if (this.isAvatarPerformanceCapabilityLocked('motion') || this.hasActiveTransientExpression?.(model)) {
                 scheduleIdleMotion(1000, { replace: true });
                 return;
             }
@@ -2172,7 +2259,7 @@ Live2DManager.prototype.setupIdleMotionLoop = function(model) {
         if (this._temporaryMotionSuspendToken) {
             return;
         }
-        if (this.isAvatarPerformanceCapabilityLocked('motion')) {
+        if (this.isAvatarPerformanceCapabilityLocked('motion') || this.hasActiveTransientExpression?.(model)) {
             scheduleIdleMotion(1000, { replace: true });
             return;
         }
@@ -2199,7 +2286,8 @@ Live2DManager.prototype.setupIdleMotionLoop = function(model) {
 
 // 播放待机动作（从用户保存的 Idle 动画或默认 Idle 随机选择）
 Live2DManager.prototype._playIdleMotion = async function(motionManager) {
-    if (this._temporaryMotionSuspendToken || this.isAvatarPerformanceCapabilityLocked('motion')) {
+    if (this._temporaryMotionSuspendToken || this.isAvatarPerformanceCapabilityLocked('motion')
+        || this.hasActiveTransientExpression?.()) {
         return;
     }
     const expectedModel = this.currentModel;
@@ -2210,6 +2298,7 @@ Live2DManager.prototype._playIdleMotion = async function(motionManager) {
         && window._currentMotionPreviewId == null
         && !this._temporaryMotionSuspendToken
         && !this.isAvatarPerformanceCapabilityLocked('motion')
+        && !this.hasActiveTransientExpression?.(expectedModel)
     );
     const getRandomizedIndexes = (length) => {
         const indexes = [];
@@ -2296,9 +2385,16 @@ Live2DManager.prototype._playIdleMotion = async function(motionManager) {
             console.warn('[Live2D] motionGroups 不可用或 PreviewAll 组不存在，跳过用户待机动作');
         } else {
             const group = motionGroups.PreviewAll;
+            const normalizeIdleFile = file => String(file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+            const availableFiles = new Set(Array.isArray(group) ? group.map((motion, index) => normalizeIdleFile(
+                getMotionFile(motion) || getRegisteredMotionFile('PreviewAll', index)
+            )).filter(Boolean) : []);
+            const configuredFiles = new Set(idleAnimations.map(normalizeIdleFile));
+            // 先匹配完整相对路径；仅旧文件名配置在没有精确匹配时按 basename 兼容。
+            const legacyNames = new Set([...configuredFiles].filter(file => !file.includes('/') && !availableFiles.has(file)));
             const isConfiguredIdle = (motion, file) => {
-                const motionFile = file || getMotionFile(motion);
-                return motionFile && idleAnimations.includes(motionFile.split('/').pop());
+                const motionFile = normalizeIdleFile(file || getMotionFile(motion));
+                return motionFile && (configuredFiles.has(motionFile) || legacyNames.has(motionFile.split('/').pop()));
             };
             const available = Array.isArray(group)
                 ? group.filter((motion, index) => isConfiguredIdle(
@@ -2313,7 +2409,7 @@ Live2DManager.prototype._playIdleMotion = async function(motionManager) {
                 if (motionManager.playing
                     && currentGroup === 'PreviewAll'
                     && currentFile
-                    && idleAnimations.includes(currentFile.split('/').pop())) {
+                    && isConfiguredIdle(null, currentFile)) {
                     return;
                 }
                 if (typeof this.hasActiveActionMotion === 'function'
@@ -2419,8 +2515,8 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
         this.applyRenderQuality(window.renderQuality);
     }
 
-    if (typeof this._optimizeLinuxX11RendererProfile === 'function') {
-        this._optimizeLinuxX11RendererProfile(model);
+    if (typeof this._optimizeRendererProfile === 'function') {
+        this._optimizeRendererProfile(model);
     }
 
     // 应用位置和缩放设置
@@ -2684,7 +2780,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     const userPreferenceParameters = options.preferences && options.preferences.parameters;
     if (this._getParameterReloadTicketStatus(parameterTicket) === 'active') {
         try {
-            this._applyEffectiveModelParameters(model, modelDirectoryParameters, userPreferenceParameters, parameterTicket);
+            this._applyEffectiveModelParameters(model, modelDirectoryParameters, userPreferenceParameters, parameterTicket, options.preferences?.parameters_mode);
         } catch (e) {
             console.error('应用有效模型参数或安装口型覆盖失败:', e);
         }
@@ -2929,10 +3025,15 @@ Live2DManager.prototype.installMouthOverride = function() {
     const overrideToken = {};
     this._mouthOverrideToken = overrideToken;
     this._mouthMotionManagerRef = motionManager;
+    // 动作结束后把曲线残留拉回目标值（教程和演出持有模型时不介入）。
+    if (typeof this._installMotionResidueFade === 'function') {
+        try { this._installMotionResidueFade(this.currentModel); } catch (e) {
+            console.warn('[Live2D] 安装动作残留复位失败:', e);
+        }
+    }
     // 振幅写入与保存外观保护是两种职责，不能通过删除公共列表的嘴形来合并。
     const runtimeMouthParams = window.LIPSYNC_PARAMS || ['ParamMouthOpenY', 'ParamMouthForm', 'ParamMouthOpen', 'ParamA', 'ParamI', 'ParamU', 'ParamE', 'ParamO'];
     const lipSyncParams = window.LIPSYNC_AMPLITUDE_PARAMS || runtimeMouthParams.filter(id => id !== 'ParamMouthForm');
-    const visibilityParams = ['ParamOpacity', 'ParamVisibility'];
     
     // 缓存参数索引，避免每帧查询
     const mouthParamIndices = {};
@@ -2972,11 +3073,7 @@ Live2DManager.prototype.installMouthOverride = function() {
     const isRuntimeBreathParamId = (id) => runtimeBreathParamIds.has(id);
     const isRuntimeManagedSavedParam = (entry) => {
         if (!entry) return true;
-        const ids = [entry.id, entry.resolvedId].filter(Boolean);
-        return ids.some(id => this._isEyeBlinkParamId(id)) ||
-            ids.some(id => runtimeMouthParams.includes(id)) ||
-            ids.some(id => visibilityParams.includes(id)) ||
-            ids.some(isRuntimeBreathParamId);
+        return this._isRuntimeManagedSavedParameter(coreModel, [entry.id, entry.resolvedId], runtimeBreathParamIds);
     };
     const isPersistentSavedParam = (entry, persistentIds) => {
         if (!entry || !persistentIds) return false;
@@ -3003,9 +3100,10 @@ Live2DManager.prototype.installMouthOverride = function() {
             unavailableDefaults.push(entry.id);
             continue;
         }
-        // Keep zero offsets: frames without motion changes still restore the
-        // saved value. Default metadata is fixed for this installation/model.
-        savedParamEntries.push({ ...entry, offset });
+        // Keep zero offsets so releasing a parameter restores its saved default.
+        // Default metadata is fixed for this installation/model.
+        savedParamEntries.push({ ...entry, offset, defaultValue,
+            motionValue: defaultValue, appliedValue: entry.value });
     }
     if (unavailableDefaults.length > 0) {
         console.warn('[Live2D SavedParameters] 跳过缺少有效默认值的运行时叠加项:', {
@@ -3014,6 +3112,7 @@ Live2DManager.prototype.installMouthOverride = function() {
         });
     }
     const savedParameterRevision = this._parameterConfigRevision || 0;
+    const motionWrittenParamIndices = new Set();
     const shouldApplyPersistentExpressions = this._parameterEditingMode !== true;
     const lookAtParamIndices = {};
     for (const id of ['ParamAngleX', 'ParamAngleY', 'ParamEyeBallX', 'ParamEyeBallY']) {
@@ -3053,16 +3152,51 @@ Live2DManager.prototype.installMouthOverride = function() {
                 return; // 如果模型已销毁，直接返回
             }
 
-            // 1. 捕获更新前的参数值（用于检测 Motion 是否修改了参数）
-            // 1a. 保存参数 + 口型 + 眨眼参数快照（用于后续 Diff 检测）
+            // 口型、眨眼、呼吸和视线保留各自的变化检测。
+            // 保存外观参数的归属由本帧实际写入判断，不能用数值差判断。
             const preUpdateParams = {};
             const currentPersistentParamIds = savedParamEntries.length > 0 ? getCurrentPersistentParamIds() : null;
-            if (savedParamEntries.length > 0
-                && (this._parameterConfigRevision || 0) === savedParameterRevision) {
+            motionWrittenParamIndices.clear();
+            // SDK fades blend from the previous frame. Remove only our own
+            // last overlay before evaluation so a saved offset is composed once.
+            // Foreign writes and click transitions keep their own input values.
+            const residueWrapperAlive = savedParamEntries.length > 0
+                && typeof this._beginMotionResidueWrapperFrame === 'function'
+                && this._beginMotionResidueWrapperFrame();
+            if (!this._clickFadeState && (this._parameterConfigRevision || 0) === savedParameterRevision) {
                 for (const entry of savedParamEntries) {
+                    entry.residueHeldValue = undefined;
+                    entry.overlayRemoved = false;
+                    entry.residueFrameStartValue = undefined;
                     if (isPersistentSavedParam(entry, currentPersistentParamIds)) continue;
+                    if (entry.offset === 0) {
+                        try { entry.residueFrameStartValue = coreModel.getParameterValueByIndex(entry.idx); } catch (_) {}
+                        continue;
+                    }
                     try {
-                        preUpdateParams[entry.id] = coreModel.getParameterValueByIndex(entry.idx);
+                        // 动作残留淡出层正在写的值已含保存偏移：照样去掉偏移给 SDK 混合，
+                        // 并记下原值；本帧没有别的写入时原样写回，淡出层不会误判为外部写入。
+                        if (residueWrapperAlive && this._getMotionResidueParameterState(entry.idx) === 'fading') {
+                            const heldValue = coreModel.getParameterValueByIndex(entry.idx);
+                            coreModel.setParameterValueByIndex(entry.idx, heldValue - entry.offset);
+                            entry.residueHeldValue = heldValue;
+                            entry.residueRemovedValue = coreModel.getParameterValueByIndex(entry.idx);
+                            continue;
+                        }
+                        const currentValue = coreModel.getParameterValueByIndex(entry.idx);
+                        if (entry.residueFading) {
+                            // 淡出刚结束且停在保存值：按稳态记账，本帧照常去叠加，新动作接手也只叠一次偏移。
+                            entry.residueFading = false;
+                            if (currentValue === Math.fround(entry.value)) {
+                                entry.appliedValue = currentValue;
+                                entry.motionValue = entry.defaultValue;
+                            }
+                        }
+                        if (currentValue === entry.appliedValue || currentValue === Math.fround(entry.appliedValue)) {
+                            coreModel.setParameterValueByIndex(entry.idx, entry.motionValue);
+                            entry.overlayRemoved = true;
+                        }
+                        entry.residueFrameStartValue = coreModel.getParameterValueByIndex(entry.idx);
                     } catch (_) {}
                 }
             }
@@ -3088,8 +3222,20 @@ Live2DManager.prototype.installMouthOverride = function() {
             }
             
             // 先调用原始的 motionManager.update（添加错误处理）
-            if (!this._temporaryMotionSuspendToken && !this.isAvatarPerformanceCapabilityLocked('motion') && origMotionManagerUpdate) {
+            if (!this._temporaryMotionSuspendToken && !this.isAvatarPerformanceCapabilityLocked('motion')
+                && !this.hasActiveTransientExpression?.() && origMotionManagerUpdate) {
+                const parameterSetter = coreModel.setParameterValueByIndex;
+                const hadOwnParameterSetter = Object.prototype.hasOwnProperty.call(coreModel, 'setParameterValueByIndex');
+                // Cubism 的按 ID、加法和乘法写入最终都经过这个 setter。
+                // 仅在 motion 更新期间记录，排除后续物理、表情和外观叠加。
+                const recordMotionParameterWrite = savedParamEntries.length > 0
+                    && typeof parameterSetter === 'function'
+                    ? function(...args) {
+                        motionWrittenParamIndices.add(args[0]);
+                        return parameterSetter.apply(this, args);
+                    } : null;
                 try {
+                    if (recordMotionParameterWrite) coreModel.setParameterValueByIndex = recordMotionParameterWrite;
                     origMotionManagerUpdate(...args);
                 } catch (e) {
                     // SDK 内部 motion 在异步加载期间可能会抛出 getParameterIndex 错误
@@ -3097,6 +3243,12 @@ Live2DManager.prototype.installMouthOverride = function() {
                     // 当 motion 加载完成后错误会自动消失
                     if (this._mouthOverrideToken !== overrideToken || this.currentModel?.internalModel !== internalModel || internalModel.coreModel !== coreModel) {
                         return;
+                    }
+                } finally {
+                    // 异常或模型接管也必须释放记录器，且不能覆盖后来安装的 setter。
+                    if (recordMotionParameterWrite && coreModel.setParameterValueByIndex === recordMotionParameterWrite) {
+                        if (hadOwnParameterSetter) coreModel.setParameterValueByIndex = parameterSetter;
+                        else delete coreModel.setParameterValueByIndex;
                     }
                 }
             }
@@ -3236,14 +3388,44 @@ Live2DManager.prototype.installMouthOverride = function() {
                         if (isPersistentSavedParam(entry, currentPersistentParamIds)) continue;
                         try {
                             const currentVal = coreModel.getParameterValueByIndex(entry.idx);
-                            const preVal = preUpdateParams[entry.id] !== undefined ? preUpdateParams[entry.id] : currentVal;
                             const offset = entry.offset;
 
-                            if (Math.abs(currentVal - preVal) > 0.001) {
+                            const residueState = motionWrittenParamIndices.has(entry.idx)
+                                || typeof this._getMotionResidueParameterState !== 'function'
+                                ? null : this._getMotionResidueParameterState(entry.idx);
+                            if (residueState === 'fading') {
+                                // 动作残留淡出层正把它平滑拉回保存值：恢复它上一帧写的原值，本帧不抢写。
+                                // 去叠加之后若有别的运行时写入（如随机视线），保留新值并让淡出层放手。
+                                if (entry.residueHeldValue !== undefined) {
+                                    if (currentVal === entry.residueRemovedValue) {
+                                        coreModel.setParameterValueByIndex(entry.idx, entry.residueHeldValue);
+                                        entry.residueFading = true;
+                                    } else {
+                                        entry.residueFading = false;
+                                        if (typeof this._releaseMotionResidueParameter === 'function') {
+                                            this._releaseMotionResidueParameter(entry.idx);
+                                        }
+                                    }
+                                    entry.residueHeldValue = undefined;
+                                }
+                                continue;
+                            }
+                            entry.residueHeldValue = undefined;
+                            // 交接帧只在本帧确实去掉了我们的叠加、且之后没有别的写入方（随机视线等）
+                            // 改过它时才重新叠加；否则按普通帧写，避免偏移叠两次或叠到别人的值上。
+                            const handoffComposes = residueState === 'handoff'
+                                && (entry.offset === 0 || entry.overlayRemoved === true)
+                                && entry.residueFrameStartValue !== undefined
+                                && currentVal === entry.residueFrameStartValue;
+                            if (motionWrittenParamIndices.has(entry.idx) || handoffComposes) {
+                                // 动作刚放手的交接帧保持动作末值加偏移，淡出从这里开始，不跳变。
+                                entry.motionValue = currentVal;
                                 coreModel.setParameterValueByIndex(entry.idx, currentVal + offset);
                             } else {
+                                entry.motionValue = entry.defaultValue;
                                 coreModel.setParameterValueByIndex(entry.idx, entry.value);
                             }
+                            entry.appliedValue = coreModel.getParameterValueByIndex(entry.idx);
                         } catch (_) {}
                     }
                 }
@@ -3592,7 +3774,7 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
 };
 
 // 应用模型参数值到 Live2D 参数
-Live2DManager.prototype.applyModelParameters = function(model, parameters) {
+Live2DManager.prototype.applyModelParameters = function(model, parameters, options = {}) {
     if (!model || !model.internalModel || !model.internalModel.coreModel || !parameters) {
         return;
     }
@@ -3632,6 +3814,13 @@ Live2DManager.prototype.applyModelParameters = function(model, parameters) {
                 }
 
                 coreModel.setParameterValueByIndex(resolved.idx, value);
+                // Bundled Cubism restores this pre-expression cache every frame.
+                // Update only released parameters; saving the entire model here
+                // would also capture temporary physics/expression values.
+                if (options.updateSavedParameters && Array.isArray(coreModel._savedParameters)
+                    && resolved.idx < coreModel._savedParameters.length) {
+                    coreModel._savedParameters[resolved.idx] = value;
+                }
             } catch (e) {
                 // Ignore
             }

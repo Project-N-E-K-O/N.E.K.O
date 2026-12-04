@@ -21,11 +21,14 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from main_logic.activity.system_presence import get_system_inactive_reason
+from main_logic.activity.system_signals import is_remote_backend_deployment
 from main_logic.proactive_chat import service as proactive_service
 from main_logic.proactive_chat.contracts import (
     PROACTIVE_REASON_ERROR_INTERNAL,
     PROACTIVE_REASON_ERROR_TIMEOUT,
     PROACTIVE_REASON_PASS_ROUTE_ACTIVE,
+    PROACTIVE_REASON_PASS_SYSTEM_INACTIVE,
     ProactiveChatCommand,
     _proactive_error_body,
     _proactive_pass_body,
@@ -38,11 +41,12 @@ from main_logic.proactive_chat.mini_game_invite import (
 from main_logic.proactive_chat.music_recommendation import (
     _record_music_played_through,
 )
+from main_logic.proactive_chat.music_refusal import record_music_card_choice
 from utils.theater_activity import is_theater_active
 from main_routers.recommendation_router import capture_owner, attach_music_recommendation, attach_proactive_recommendations
 
 from ..shared_state import get_config_manager, get_session_manager
-from ._shared import _validate_local_mutation_request, logger, router
+from ._shared import _is_loopback_request, _validate_local_mutation_request, logger, router
 
 __all__ = [
     "_PHASE1_FETCH_PER_SOURCE",
@@ -57,6 +61,7 @@ __all__ = [
     "_resolve_topic_hook_locale",
     "build_proactive_response",
     "proactive_chat",
+    "proactive_music_card_decision",
     "proactive_music_played_through",
 ]
 
@@ -139,6 +144,27 @@ def _adapt_result(result) -> JSONResponse:
     return JSONResponse(result.body, status_code=result.status_code)
 
 
+def _local_system_inactive_reason(
+    request: Request, *, voice_session_active: bool = False,
+) -> str | None:
+    """Why the local desktop session should not be spoken to, or ``None``.
+
+    The OS signals describe the machine the backend runs on. They only say
+    something about the user when the request comes straight from this
+    machine; for remote clients (another device, a proxy, a declared remote
+    deployment) they are ignored and only the frontend's own wake guard
+    applies. ``voice_session_active`` (a voice call is running in the client)
+    limits the gate to lock and suspend.
+    """
+    try:
+        if is_remote_backend_deployment() or not _is_loopback_request(request):
+            return None
+        return get_system_inactive_reason(voice_session_active=voice_session_active)
+    except Exception as exc:  # noqa: BLE001 - this guard must never block proactive chat
+        logger.debug("System presence check skipped: %s", exc)
+        return None
+
+
 @router.post("/proactive_chat")
 async def proactive_chat(request: Request):
     """Validate HTTP input and delegate proactive behavior to the domain service."""
@@ -177,6 +203,28 @@ async def proactive_chat(request: Request):
         payload = await request.json()
         command = ProactiveChatCommand.from_payload(payload)
         lanlan_name = command.lanlan_name or her_name_current
+        inactive_reason = _local_system_inactive_reason(
+            request,
+            # Only a voice-mode request can claim a running voice call; a text
+            # request carrying the field by mistake stays display-off gated.
+            voice_session_active=(
+                command.voice_mode
+                and isinstance(payload, dict)
+                and payload.get("voice_session_active") is True
+            ),
+        )
+        if inactive_reason is not None:
+            # Display off, session locked, asleep, or just back from one of
+            # those: nobody is there to hear it. The frontend treats this
+            # like a busy server and does not count it as an attempt.
+            logger.info("[%s] 主动搭话本轮未发起：系统处于非活动状态 (%s)", lanlan_name, inactive_reason)
+            return JSONResponse(
+                _proactive_pass_body(
+                    PROACTIVE_REASON_PASS_SYSTEM_INACTIVE,
+                    message="local session inactive; proactive skipped",
+                    system_inactive_reason=inactive_reason,
+                )
+            )
         if is_theater_active(lanlan_name):
             # Server-side backstop for the frontend theater suppression: a
             # performance owns the character, so ordinary proactive chat passes.
@@ -238,13 +286,8 @@ async def proactive_chat(request: Request):
         )
 
 
-@router.post("/proactive/music_played_through")
-async def proactive_music_played_through(request: Request):
-    """Record completion feedback for a recommended song."""
-    validation_error = _validate_local_mutation_request(request)
-    if validation_error is not None:
-        return validation_error
-
+async def _read_music_feedback(request: Request) -> tuple[dict, str]:
+    """Parse a music feedback body and resolve its character name."""
     try:
         data = await request.json()
     except Exception:
@@ -266,13 +309,61 @@ async def proactive_music_played_through(request: Request):
         ) = await config_manager.aget_character_data()
     except Exception:
         her_name_default = ""
-    lanlan_name = (data.get("lanlan_name") or her_name_default or "").strip()
+    lanlan_name = str(data.get("lanlan_name") or her_name_default or "").strip()
+    return data, lanlan_name
+
+
+def _missing_lanlan_name() -> JSONResponse:
+    return JSONResponse(
+        {"success": False, "error": "lanlan_name missing"},
+        status_code=400,
+    )
+
+
+@router.post("/proactive/music_played_through")
+async def proactive_music_played_through(request: Request):
+    """Record completion feedback for a recommended song."""
+    validation_error = _validate_local_mutation_request(request)
+    if validation_error is not None:
+        return validation_error
+
+    _, lanlan_name = await _read_music_feedback(request)
     if not lanlan_name:
-        return JSONResponse(
-            {"success": False, "error": "lanlan_name missing"},
-            status_code=400,
-        )
+        return _missing_lanlan_name()
     cleared = _record_music_played_through(lanlan_name)
     return JSONResponse(
         {"success": True, "cleared": cleared, "lanlan_name": lanlan_name}
+    )
+
+
+@router.post("/proactive/music_card_decision")
+async def proactive_music_card_decision(request: Request):
+    """Count the user's own choice on a music recommendation card.
+
+    Two consecutive skips pause music recommendations; a manual accept breaks
+    the streak. Choices are keyed by card id, so a retry from another window
+    is not a second card. Countdown auto-accepts are not reported by the client.
+    """
+    validation_error = _validate_local_mutation_request(request)
+    if validation_error is not None:
+        return validation_error
+
+    data, lanlan_name = await _read_music_feedback(request)
+    if not lanlan_name:
+        return _missing_lanlan_name()
+    decision = data.get("decision")
+    card_id = data.get("recommendation_id")
+    if decision not in ("skipped", "accepted"):
+        return JSONResponse(
+            {"success": False, "error": "invalid decision"},
+            status_code=400,
+        )
+    if not isinstance(card_id, str) or not card_id or len(card_id) > 100:
+        return JSONResponse(
+            {"success": False, "error": "recommendation_id missing"},
+            status_code=400,
+        )
+    cooldown = record_music_card_choice(lanlan_name, card_id, decision)
+    return JSONResponse(
+        {"success": True, "cooldown": cooldown, "lanlan_name": lanlan_name}
     )

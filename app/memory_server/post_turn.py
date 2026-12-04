@@ -20,18 +20,24 @@ handler at import time.
 """
 
 import asyncio
+import math
+import time
+from datetime import datetime
 from functools import wraps
 
 from config import (
     IGNORED_REINFORCEMENT_DELTA,
     USER_CONFIRM_DELTA,
+    USER_ENGAGED_DELTA,
     USER_REBUT_DELTA,
 )
 from memory.event_log import (
     EVIDENCE_SOURCE_USER_CONFIRM,
+    EVIDENCE_SOURCE_USER_ENGAGE,
     EVIDENCE_SOURCE_USER_IGNORE,
     EVIDENCE_SOURCE_USER_REBUT,
 )
+from memory.reflection.surfacing import REFLECTION_FEEDBACK_KINDS
 from memory.outbox import OP_POST_TURN_SIGNALS
 from memory.message_sources import is_theater_memory_message
 
@@ -180,6 +186,9 @@ async def _spawn_outbox_post_turn_signals(
             )
     payload = {
         'messages': messages_to_dict(messages),
+        # When the turn happened: a replay after a restart can run much
+        # later, and the pinned-fact section dates its entries by the turn.
+        'turn_at': time.time(),
     }
     if has_explicit_language:
         if locale_order is not None:
@@ -280,6 +289,8 @@ async def _run_post_turn_signals_after_locale_reservation(
     language: str | None = None,
     admission_order: int | None,
     locale_only: bool = False,
+    conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
 ):
     locale_order = await _wait_for_character_prompt_locale_order(
         lanlan_name,
@@ -291,6 +302,8 @@ async def _run_post_turn_signals_after_locale_reservation(
         language=language,
         locale_order=locale_order,
         locale_only=locale_only,
+        conversation_at=conversation_at,
+        activity_op_id=activity_op_id,
     )
 
 
@@ -325,6 +338,47 @@ async def _resolve_corrections_with_subject_locale(lanlan_name: str) -> int:
     )
 
 
+async def _record_pinned_mentions(
+    lanlan_name: str,
+    ai_response: str,
+    *,
+    conversation_at: datetime | None = None,
+) -> None:
+    """Start the mention cooldown of the pinned entries a reply of hers brought up."""
+    store = runtime.pinned_fact_store
+    if store is None or not ai_response:
+        return
+    now = None
+    if conversation_at is not None:
+        try:
+            now = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            now = None
+    await store.arecord_mentions(lanlan_name, ai_response, now=now)
+
+
+async def _record_user_profile_activity(
+    lanlan_name: str,
+    *,
+    conversation_at: datetime | None = None,
+    op_id: str | None = None,
+) -> None:
+    """Record one private-chat user utterance timestamp into the 0-LLM rhythm buckets."""
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    at_ts = None
+    if conversation_at is not None:
+        try:
+            at_ts = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            at_ts = None
+    try:
+        await store.arecord_user_activity(lanlan_name, at=at_ts, op_id=op_id)
+    except Exception as exc:
+        logger.debug(f"[MemoryServer] user_profile 活跃节律更新失败: {type(exc).__name__}")
+
+
 @_with_language_context
 async def _run_post_turn_signals(
     messages: list,
@@ -333,6 +387,8 @@ async def _run_post_turn_signals(
     language: str | None = None,
     locale_order: int | None = None,
     locale_only: bool = False,
+    conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
 ):
     """Background async: per-turn signals at every turn end. Failures are skipped silently.
 
@@ -342,7 +398,8 @@ async def _run_post_turn_signals(
       1. OFF-mode Stage-1 fallback — when powerful_memory is off the batch loop is
          fully stopped, and per-turn ``fact_store.extract_facts`` is the only
          fallback for fact extraction (not run in ON-mode; left to the batch loop)
-      2. repetition sniffing — local BM25, §2.6 5h-window suppress
+      2. repetition sniffing — local BM25, §2.6 5h-window suppress; 2b. the
+         same for the pinned section (its mention cooldown)
       3. check_feedback — detects user feedback on surfaced reflections (LLM runs
          only when surfaced has pending entries) + NEGATIVE_KEYWORDS hits trigger
          the LLM target check
@@ -359,7 +416,7 @@ async def _run_post_turn_signals(
     ``"extract_facts"`` (the outbox.ndjson wire format is immutable).
     """
     # Theater originals enter recent/time-index memory, but must not impersonate real-chat participation facts, feedback
-    # judgments, or catgirl disclosure statistics; mixed batches pass only normal messages to those downstream paths.
+    # judgments, or neko disclosure statistics; mixed batches pass only normal messages to those downstream paths.
     ordinary_messages = [message for message in messages if not is_theater_memory_message(message)]
     user_msgs = _extract_user_messages(ordinary_messages)
 
@@ -380,6 +437,11 @@ async def _run_post_turn_signals(
             # Best-effort counter bump; a failure here only delays the next
             # signal-extraction cycle — not worth interrupting conversation flow.
             logger.debug(f"[MemoryServer] signal-check turn counter 更新失败: {e}")
+        await _record_user_profile_activity(
+            lanlan_name,
+            conversation_at=conversation_at,
+            op_id=activity_op_id,
+        )
 
     # Strong-memory switch gates this turn's evidence-related paths (promote/negative-keyword/
     # corrections). check_feedback still runs; proactive-chat responses are a core channel.
@@ -395,15 +457,25 @@ async def _run_post_turn_signals(
     # `if not powerful_enabled: continue`); skipping here too leaves facts.json
     # with no update path, regression caught by chatgpt-codex-connector on PR #1346.
     # OFF mode retains legacy per-turn Stage-1 for basic fact accumulation.
-    # Gate excludes pure theater batches only; all other inputs, including ordinary AI-only batches
-    # such as unanswered proactive speech, still extract ai_disclosure facts as before theater support.
-    theater_only_batch = bool(messages) and not ordinary_messages
-    if not powerful_enabled and not theater_only_batch:
+    # Only the user's own messages go in, like ON mode's path A: the basic
+    # prompt has no source field, so every fact it returns is stored as the
+    # user's (user_observation), and the AI's lines would turn its own words
+    # into "the user said". A batch with no user message (unanswered proactive
+    # speech, pure theater) extracts nothing: what the user never engaged with
+    # does not become memory.
+    if not powerful_enabled and user_msgs:
+        user_messages = [
+            message for message in ordinary_messages
+            if getattr(message, 'type', '') == 'human'
+        ]
         try:
-            await runtime.fact_store.extract_facts(ordinary_messages, lanlan_name)
+            await runtime.fact_store.extract_facts(
+                user_messages, lanlan_name, conversation_at=conversation_at,
+            )
         except Exception as e:
             logger.warning(f"[MemoryServer] OFF-mode 事实提取失败: {e}")
 
+    ai_response = ""
     try:
         # 2. Global repetition sniffing: scan AI responses for repeated persona entries +
         #    confirmed reflections (§2.6 five-hour suppression window, orthogonal mechanisms).
@@ -415,6 +487,18 @@ async def _run_post_turn_signals(
             await runtime.reflection_engine.arecord_mentions(lanlan_name, ai_response)
     except Exception as e:
         logger.warning(f"[MemoryServer] 复读嗅探失败: {e}")
+
+    try:
+        # 2b. The same sniffing for the pinned section (private chat only, like
+        #     this whole flow): what she just brought up enters its mention
+        #     cooldown, so a resident fact or promise is not raised every turn.
+        await _record_pinned_mentions(
+            lanlan_name,
+            ai_response or _extract_ai_response(ordinary_messages),
+            conversation_at=conversation_at,
+        )
+    except Exception as e:
+        logger.warning(f"[MemoryServer] 常驻区复读嗅探失败: {type(e).__name__}")
 
     try:
         # 3. Check user feedback on previously surfaced reflections and dispatch evidence signals.
@@ -430,11 +514,13 @@ async def _run_post_turn_signals(
                         continue
                     rid = fb.get('reflection_id')
                     kind = fb.get('feedback')
-                    if rid and kind in ('confirmed', 'denied', 'ignored'):
+                    if rid and kind in REFLECTION_FEEDBACK_KINDS:
                         fb_map[rid] = kind
 
                 # RFC §3.1.5: confirmed → reinforcement += 1; denied →
-                # disputation += 1; ignored → reinforcement += -0.2.
+                # disputation += 1; ignored → reinforcement += -0.2;
+                # engaged (chatted on without a yes) → reinforcement += 0.3,
+                # which is not the user's backing (awaits_user_signal).
                 # pending→confirmed/denied state transitions happen in the
                 # score-driven auto_promote_stale path (not here).
                 #
@@ -450,6 +536,9 @@ async def _run_post_turn_signals(
                     if kind == 'confirmed':
                         delta = {'reinforcement': USER_CONFIRM_DELTA}
                         source = EVIDENCE_SOURCE_USER_CONFIRM
+                    elif kind == 'engaged':
+                        delta = {'reinforcement': USER_ENGAGED_DELTA}
+                        source = EVIDENCE_SOURCE_USER_ENGAGE
                     elif kind == 'denied':
                         delta = {'disputation': USER_REBUT_DELTA}
                         source = EVIDENCE_SOURCE_USER_REBUT
@@ -525,6 +614,19 @@ async def _run_post_turn_signals(
             logger.warning(f"[MemoryServer] 矛盾审视失败: {e}")
 
 
+def _payload_turn_time(payload: dict) -> datetime | None:
+    """The turn time a post-turn payload recorded; None for payloads that predate it."""
+    raw = payload.get('turn_at')
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if not math.isfinite(raw) or raw <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(raw)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 async def _outbox_post_turn_signals_handler(lanlan_name: str, payload: dict) -> None:
     """Outbox handler for OP_POST_TURN_SIGNALS: restore messages from the payload and run
     ``_run_post_turn_signals``.
@@ -554,10 +656,18 @@ async def _outbox_post_turn_signals_handler(lanlan_name: str, payload: dict) -> 
         render_language = None
     if not messages and not is_supported_language_code(language):
         return
+    # Only payloads that recorded their turn time pass it on; older ones
+    # carry no such information and are extracted as "now", as before.
+    turn_time = _payload_turn_time(payload)
+    dated = {'conversation_at': turn_time} if turn_time is not None else {}
+    op_id = outbox_infra.get_current_outbox_op_id()
+    if op_id:
+        dated['activity_op_id'] = op_id
     if payload.get('locale_order_deferred'):
         kwargs = {
             'language': language,
             'admission_order': payload.get('locale_admission_order'),
+            **dated,
         }
         if not messages:
             kwargs['locale_only'] = True
@@ -570,6 +680,7 @@ async def _outbox_post_turn_signals_handler(lanlan_name: str, payload: dict) -> 
     kwargs = {
         'language': language,
         'locale_order': payload.get('locale_order'),
+        **dated,
     }
     if render_language is not None:
         kwargs['render_language'] = render_language

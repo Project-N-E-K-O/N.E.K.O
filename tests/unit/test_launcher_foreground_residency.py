@@ -57,6 +57,39 @@ def restore_launcher_module_state():
      launcher._owner_death_finisher) = saved
 
 
+_CHILD_OWNER_POLL_THREAD = "neko-child-owner-poll"
+_REAL_INSTALL_CHILD_OWNER_POLL = parent_guard._install_child_owner_poll
+
+
+def _child_owner_poll_threads() -> set:
+    return {t for t in threading.enumerate() if t.name == _CHILD_OWNER_POLL_THREAD}
+
+
+@pytest.fixture(autouse=True)
+def no_child_owner_poll_thread(monkeypatch):
+    """Keep the macOS child owner poll from starting inside the pytest process.
+
+    Off Linux, install_child_guard() starts a daemon thread that watches
+    getppid() and sends SIGTERM to its own process once the value changes. In a
+    test that thread watches pytest itself and nothing can stop it, so any later
+    test that patches os.getppid (parent_guard.os is the os module) ends the
+    whole session with exit 143 if the thread wakes during that test. Tests that
+    reach install_child_guard() get a recorder instead; the poll itself is
+    exercised synchronously in its own test below.
+    """
+    armed = []
+
+    def _record(expected_parent_pid=None):
+        armed.append(expected_parent_pid)
+        return True
+
+    monkeypatch.setattr(parent_guard, "_install_child_owner_poll", _record)
+    before = _child_owner_poll_threads()
+    yield armed
+    leaked = _child_owner_poll_threads() - before
+    assert not leaked, "a test left the child owner poll running inside pytest"
+
+
 @pytest.fixture
 def preserved_signal_handlers():
     """Restore dispositions the child-policy helper deliberately overwrites."""
@@ -133,9 +166,12 @@ def test_launcher_core_contains_no_detachment_primitive(name, pattern):
 @pytest.mark.unit
 def test_cleanup_does_not_close_the_job_handle_it_is_a_member_of():
     """Closing a KILL_ON_JOB_CLOSE job we belong to would kill us mid-cleanup."""
-    source = (LAUNCHER_CORE / "runtime.py").read_text(encoding="utf-8")
-    cleanup = source.split("def cleanup_servers(")[1].split("\ndef ")[0]
-    assert "CloseHandle(JOB_HANDLE)" not in cleanup
+    import inspect
+
+    from launcher_core import runtime
+
+    cleanup = inspect.getsource(runtime.cleanup_servers)
+    assert not re.search(r"CloseHandle\([^)]*JOB_HANDLE\)", cleanup)
 
 
 @pytest.mark.unit
@@ -298,7 +334,7 @@ def test_descendants_are_taken_before_the_first_teardown_step():
     source = inspect.getsource(runtime.cleanup_servers)
     teardown_try = source.index("    try:\n")
     snapshot = source.index("_take_teardown_snapshot_once()")
-    first_teardown = source.index("for server in _iter_servers_for_shutdown():")
+    first_teardown = source.index("_iter_servers_for_shutdown():")
     assert teardown_try < snapshot < first_teardown
 
 
@@ -313,7 +349,7 @@ def test_merged_mode_takes_the_snapshot_before_its_ordered_shutdown():
 
     source = inspect.getsource(runtime.run_merged_servers)
     assert source.index("_take_teardown_snapshot_once()") < source.index(
-        "await _shutdown_merged_servers_in_order(servers_by_name, tasks)"
+        "await _lr._shutdown_merged_servers_in_order(servers_by_name, tasks)"
     )
 
 
@@ -729,9 +765,12 @@ def test_child_termination_signal_exits_when_nothing_is_registered(preserved_sig
 @pytest.mark.unit
 def test_uvicorn_cannot_take_the_signal_handlers_back():
     """Each child server must pin the launcher's policy over uvicorn's own."""
-    source = (LAUNCHER_CORE / "runtime.py").read_text(encoding="utf-8")
+    import inspect
+
+    from launcher_core import runtime
+
     for entry in ("run_memory_server", "run_agent_server", "run_main_server"):
-        body = source.split(f"def {entry}(")[1].split("\ndef ")[0]
+        body = inspect.getsource(getattr(runtime, entry))
         assert "_apply_child_process_signal_policy()" in body, entry
         assert "_disable_uvicorn_signal_handlers(server)" in body, entry
 
@@ -829,7 +868,7 @@ def _wait_for(path: Path, timeout: float = 15.0) -> bool:
 @pytest.mark.unit
 @pytest.mark.skipif(os.name != "posix" or sys.platform.startswith("linux"),
                     reason="the poll fallback is for POSIX platforms without pdeathsig")
-def test_child_guard_falls_back_to_polling_without_pdeathsig():
+def test_child_guard_falls_back_to_polling_without_pdeathsig(no_child_owner_poll_thread):
     """macOS children must watch the launcher too.
 
     install_child_guard is the only place a child server arms anything — they
@@ -837,6 +876,57 @@ def test_child_guard_falls_back_to_polling_without_pdeathsig():
     macOS servers with nothing watching the launcher at all.
     """
     assert parent_guard.install_child_guard(os.getppid()) is True
+    assert no_child_owner_poll_thread == [os.getppid()]
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name != "posix", reason="the poll fallback is POSIX-only")
+def test_child_owner_poll_sends_sigterm_once_the_launcher_is_gone(monkeypatch):
+    """Run the poll's watcher on this thread with a scripted parent pid.
+
+    A real watcher thread would keep running inside pytest after the test ends,
+    so the thread is captured and its target called directly.
+    """
+    started = []
+
+    class _CapturedThread:
+        def __init__(self, *, target, name, daemon):
+            self.target, self.name, self.daemon = target, name, daemon
+
+        def start(self):
+            started.append(self)
+
+    ppids = iter([4242, 4242, 1])
+    sent = []
+    monkeypatch.setattr(parent_guard, "threading", type("T", (), {"Thread": _CapturedThread}))
+    monkeypatch.setattr(parent_guard, "_safe_getppid", lambda: next(ppids))
+    monkeypatch.setattr(parent_guard, "DEFAULT_POLL_INTERVAL", 0)
+    monkeypatch.setattr(parent_guard.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+
+    assert _REAL_INSTALL_CHILD_OWNER_POLL(4242) is True
+    assert [(t.name, t.daemon) for t in started] == [(_CHILD_OWNER_POLL_THREAD, True)]
+    assert sent == []
+
+    started[0].target()
+    assert sent == [(os.getpid(), signal.SIGTERM)]
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name != "posix", reason="SIGINT shielding is POSIX-specific")
+def test_child_policy_off_linux_arms_the_owner_poll_against_the_spawning_parent(
+    preserved_signal_handlers, monkeypatch, no_child_owner_poll_thread
+):
+    """The macOS branch of the child policy, reachable from any POSIX runner."""
+    from launcher_core import runtime as launcher
+
+    monkeypatch.setattr(launcher.single_instance, "drop_inherited_reference", lambda: None)
+    monkeypatch.setattr(parent_guard, "sys", type("S", (), {"platform": "darwin"}))
+    monkeypatch.delenv(parent_guard.PARENT_GUARD_ENV, raising=False)
+
+    launcher._apply_child_process_signal_policy()
+
+    # pytest has no multiprocessing parent, so the poll watches getppid().
+    assert no_child_owner_poll_thread == [None]
 
 
 @pytest.mark.unit

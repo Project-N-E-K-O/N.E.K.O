@@ -8,7 +8,7 @@ cd N.E.K.O
 uv sync
 ```
 
-Python is pinned to 3.11. Run every Python module, script, test, and temporary command through `uv run`.
+Python is pinned to 3.11. Run every Python module, script, test, and temporary command through `uv run`. Rebuilding the frontends needs Node.js `^22.12.0 || >=24.0.0` (the overlap of both frontend `engines` fields; CI builds with Node 22).
 
 ## Build frontend assets
 
@@ -22,7 +22,7 @@ From the repository root:
 ./build_frontend.sh
 ```
 
-Both scripts verify/unpack the built-in Live2D assets (Yui Lolita + Yui Origin), run `npm ci`, build `frontend/plugin-manager/dist/index.html`, and build `static/react/neko-chat/neko-chat-window.iife.js`.
+Both scripts unpack the built-in PNGTuber packs, verify/unpack the built-in Live2D assets (Yui Lolita + Yui Origin), run `npm ci`, build `frontend/plugin-manager/dist/index.html`, and build `static/react/neko-chat/neko-chat-window.iife.js`.
 
 ## Run normally
 
@@ -43,6 +43,8 @@ uv run python -m app.agent_server
 ```
 
 The main UI can load with memory and main, but Agent, hosted-plugin, browser/computer-use, and related capabilities require agent/tool. Split mode does not reproduce launcher fallback ports or coordinated lifecycle behavior.
+
+When launching services manually in split mode, export the same `NEKO_INSTANCE_ID` across all three terminals (or set `NEKO_AUTOSTART_CSRF_TOKEN`). Otherwise each process derives its own random `AUTOSTART_CSRF_TOKEN`, causing internal forwarding from `agent_server` and plugin `console_proxy` to `main_server` to fail with `403` / `502`.
 
 ## Cloud-save notes
 

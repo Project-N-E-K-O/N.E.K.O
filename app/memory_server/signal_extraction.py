@@ -45,8 +45,9 @@ from memory.event_log import (
     EVIDENCE_SOURCE_USER_KEYWORD_REBUT,
 )
 from memory.facts import FactExtractionFailed
+from memory.long_term_sync import FactEvidenceUnavailable
 
-from . import gates, runtime
+from . import gates, review, runtime
 from ._shared import logger
 from .gates import _INITIAL_DELAY_SIGNAL
 from .rows import (
@@ -165,7 +166,7 @@ def _stage1_path_a_bump_failure(
     *,
     processed_turns: int | None = None,
 ) -> bool:
-    """Liveness fallback for Path A Stage-1 LLM terminal failures.
+    """Liveness fallback for Path A extraction or unavailable evidence.
 
     Bumps the failure counter for the (cursor_key) current window; when it reaches
     ``MEMORY_LIVENESS_MAX_ATTEMPTS``, force-pushes the cursor to now (counts as
@@ -203,7 +204,7 @@ def _stage1_path_a_bump_failure(
 def _stage1_path_b_bump_failure(
     name: str, state: dict, cursor_key: str, force_to: datetime,
 ) -> bool:
-    """Liveness fallback for Path B Stage-1 LLM terminal failures (the dual of path A's).
+    """Liveness fallback for Path B extraction or unavailable evidence.
 
     Bumps the failure counter for the (cursor_key) current B window; when it
     reaches ``MEMORY_LIVENESS_MAX_ATTEMPTS``, force-pushes
@@ -329,6 +330,63 @@ async def _adispatch_evidence_signals(
                 f"[Signal] {lanlan_name}: aapply_signal 失败 ({target_type}/{target_id}): {e}"
             )
     return all_ok
+
+
+async def _unread_messages(name: str, passage: str, messages: list) -> list:
+    """Drop messages a pass on any device already read; an unreadable record skips nothing."""
+    from memory.extraction_progress import unprocessed
+    try:
+        done = set((await runtime.fact_store.aextraction_progress(name))[passage])
+    except Exception as e:
+        logger.debug(f"[SignalLoop] {name}: 读取提取进度失败，本窗口不跳过: {e}")
+        return messages
+    return unprocessed(messages, done) if done else messages
+
+
+def _organizes(name: str) -> bool:
+    from memory import organizer
+    return organizer.allowed(name)
+
+
+async def _judge_pending(name: str) -> None:
+    """Judge facts still waiting, without needing a conversation on this device.
+
+    A device that does not organize the character extracts facts and leaves
+    them unjudged; they reach the organizer in a snapshot and are judged here.
+    """
+    if not _organizes(name):
+        return
+    try:
+        signals, batch_fact_ids = await runtime.fact_store.adetect_pending_signals(
+            name,
+            reflection_engine=runtime.reflection_engine,
+            persona_manager=runtime.persona_manager,
+        )
+        if not batch_fact_ids:
+            return
+        if signals and not await _adispatch_evidence_signals(
+            name, signals, source=EVIDENCE_SOURCE_USER_FACT,
+        ):
+            # Left unjudged: the same batch is retried on the next tick.
+            return
+        await runtime.fact_store.amark_signal_processed(name, batch_fact_ids)
+        # The scores and the judged marks leave in one snapshot.
+        _publish_extraction(name)
+        try:
+            await runtime.reflection_engine.aauto_promote_stale(name)
+        except Exception as e:
+            logger.debug(f"[SignalLoop] {name}: auto_promote_stale 失败: {e}")
+    except Exception as e:
+        logger.debug(f"[SignalLoop] {name}: 独立判分本轮跳过: {e}")
+
+
+def _publish_extraction(name: str) -> None:
+    """Queue a snapshot after extraction; failures here never fail the extraction."""
+    try:
+        from .long_term_sync import queue_capture_after_extraction
+        queue_capture_after_extraction(name)
+    except Exception as e:
+        logger.debug(f"[SignalLoop] {name}: 提取后排队发布失败: {e}")
 
 
 async def _run_path_b(name: str, state: dict) -> None:
@@ -503,7 +561,12 @@ async def _run_path_b(name: str, state: dict) -> None:
         return
 
     from utils.llm_client import convert_to_messages
-    messages = convert_to_messages(message_dicts)
+    messages = await _unread_messages(name, 'b', convert_to_messages(message_dicts))
+    if not messages:
+        # Another device already read this whole window; nothing is sent to the model.
+        state['last_b_check_ts'] = last_fetched_ts
+        state['b_extract_failures'] = {}
+        return
 
     # Known-fact pool: use facts written by path A during / after this B window as do-not-repeat hints.
     # Apply only ``created_at >= last_b``, with no upper bound (CodeRabbit on PR #1408):
@@ -557,11 +620,15 @@ async def _run_path_b(name: str, state: dict) -> None:
     known_pool.sort(key=lambda f: -safe_importance(f))
     known_pool = known_pool[:MAX_KNOWN_POOL_FACTS]
 
-    persisted = await runtime.fact_store.aextract_facts_with_known_pool(
-        name, messages, known_pool,
-    )
+    try:
+        persisted = await runtime.fact_store.aextract_facts_with_known_pool(
+            name, messages, known_pool,
+            conversation_at=last_fetched_ts,
+        )
+    except FactEvidenceUnavailable:
+        persisted = None
     if persisted is None:
-        # Stage-1 LLM terminal failure (retries exhausted): retain cursor and retry the window on
+        # Terminal extraction failure or unavailable evidence: retain cursor and retry the window on
         # B's next trigger (fact dedup hashes prevent duplicate writes). Distinguishing None from [] is crucial:
         # treating failure as successful zero extraction would permanently skip the window (CodeRabbit / Codex
         # P1 round-2 on PR #1408）。
@@ -579,6 +646,7 @@ async def _run_path_b(name: str, state: dict) -> None:
                 f"{last_fetched_ts.isoformat(timespec='seconds')})"
             )
         return
+    _publish_extraction(name)
     if persisted:
         logger.info(
             f"[PathB] {name}: AI-aware Stage-1 抽出 {len(persisted)} 条新 fact "
@@ -596,7 +664,7 @@ async def _run_path_b(name: str, state: dict) -> None:
 
 async def _periodic_signal_extraction_loop():
     """Polls every EVIDENCE_SIGNAL_CHECK_INTERVAL_SECONDS; when the trigger condition is
-    met, runs Stage-1 + Stage-2 + signal dispatch for each catgirl (RFC §3.4.3).
+    met, runs Stage-1 + Stage-2 + signal dispatch for each neko (RFC §3.4.3).
 
     First run delayed by _INITIAL_DELAY_SIGNAL seconds (staggered against the other background loops).
     """
@@ -615,6 +683,11 @@ async def _periodic_signal_extraction_loop():
                 catgirl_names = list(character_data.get('猫娘', {}).keys())
                 cursor_now = datetime.now()
                 for name in catgirl_names:
+                    # A fenced name keeps its cursor. If the rename / delete rolls back
+                    # and strong memory is turned on before the next round, the first
+                    # round catches up on the whole disabled-period backlog (rare, accepted).
+                    if not review.is_character_periodic_write_admitted(name):
+                        continue
                     try:
                         _signal_check_mark_done(name, cursor_now)
                     except Exception as cursor_e:
@@ -648,6 +721,8 @@ async def _periodic_signal_extraction_loop():
         }
 
         async def _signal_check_one(name: str):
+            if not review.is_character_periodic_write_admitted(name):
+                return None
             return await _run_signal_check_with_character_locale(
                 name,
                 _signal_check_one_with_locale,
@@ -660,6 +735,9 @@ async def _periodic_signal_extraction_loop():
             only advances on the fully successful path."""
             try:
                 if not _signal_check_should_run(name, now):
+                    # No conversation here to extract from; facts another device
+                    # extracted may still be waiting for this device to judge them.
+                    await _judge_pending(name)
                     return
                 processed_turns = processed_turns_by_name.get(name, 0)
                 # Window start: prefer the last successful check timestamp (cursor semantics), avoiding
@@ -673,6 +751,7 @@ async def _periodic_signal_extraction_loop():
                     _signal_check_mark_done(
                         name, now, processed_turns=processed_turns,
                     )
+                    await _judge_pending(name)
                     return
                 user_msgs_text = _extract_user_messages_from_rows(rows)
                 if not user_msgs_text:
@@ -688,28 +767,39 @@ async def _periodic_signal_extraction_loop():
                     _signal_check_mark_done(
                         name, now, processed_turns=processed_turns,
                     )
+                    await _judge_pending(name)
                     return
 
                 # Build BaseMessage-like structures for extract_facts.
                 from utils.llm_client import convert_to_messages
-                message_dicts = [
-                    {'type': 'human', 'data': {'content': m}}
-                    for m in user_msgs_text
-                ]
+                message_dicts = [row for row in _extract_role_tagged_messages_from_rows(rows) if row['type'] == 'human']
                 # convert_to_messages accepts only lists, no JSON decoding (contract since PR #547).
                 # The previous json.dumps hit isinstance(data, list)==False and returned [] directly,
                 # giving messages=[] and an empty _format_conversation output. The Stage-1 prompt
                 # then had no text between ======以下为对话====== and ======以上为对话======, so the LLM correctly
                 # returned [], silently skipping all fact extraction and subsequent Stage-2 evidence work.
-                messages = convert_to_messages(message_dicts)
+                messages = await _unread_messages(name, 'a', convert_to_messages(message_dicts))
+                if not messages:
+                    # Another device already read every message here: advance like a
+                    # window without user speech, without a model call.
+                    _signal_check_mark_done(
+                        name, now, processed_turns=processed_turns,
+                    )
+                    await _judge_pending(name)
+                    return
 
                 try:
                     persisted, signals, batch_fact_ids = await runtime.fact_store.aextract_facts_and_detect_signals(
                         name, messages,
                         reflection_engine=runtime.reflection_engine,
                         persona_manager=runtime.persona_manager,
+                        # The window may be a retry of an old one; pinned
+                        # entries are dated by its latest message.
+                        conversation_at=_coerce_db_ts(rows[-1][0]),
+                        # Extraction is every device's job; judging is the organizer's.
+                        judge=_organizes(name),
                     )
-                except FactExtractionFailed as e:
+                except (FactExtractionFailed, FactEvidenceUnavailable) as e:
                     # Stage-1 terminal failure — cursor NOT advanced, next
                     # cycle retries the same message window (§3.4.3)。
                     # Liveness fallback: repeated failures for one window reaching MEMORY_LIVENESS
@@ -738,6 +828,10 @@ async def _periodic_signal_extraction_loop():
                             f"[SignalLoop] {name}: Stage-1 失败保留 cursor 重试: {e}"
                         )
                     return
+
+                # The facts and the progress over this window are saved; other devices
+                # learn of both from the next snapshot instead of reading the window again.
+                _publish_extraction(name)
 
                 # Dispatch before mark_done: any intermediate aapply failure keeps
                 # cursor unchanged so next Stage-1 retries the same window; Stage-1
@@ -820,6 +914,99 @@ async def _periodic_signal_extraction_loop():
 
 # ── memory-evidence-rfc §3.4.5: negative-keyword hook helpers ───────
 
+# Decision reading (D16): every observation whose choice probability reaches
+# this is a target, at most NEGATIVE_TARGET_DECISION_MAX_PICKS of them.
+NEGATIVE_TARGET_DECISION_THRESHOLD = 0.7
+# The probabilities of one choice add up to 1, so at this threshold at most one
+# observation passes; the cap is the evaluated reading's (k=3) and only a guard.
+NEGATIVE_TARGET_DECISION_MAX_PICKS = 3
+NEGATIVE_TARGET_DECISION_TIMEOUT_SECONDS = 8.0
+# Tokens of an observation's text shown in its option (the state shows more).
+_NEGATIVE_TARGET_OPTION_MAX_TOKENS = 40
+
+
+def _negative_target_decision_question(user_messages: list[str], observations: list[dict]):
+    """The state, the ``target`` question and the observation behind each option key."""
+    from config import (
+        DECISION_STATE_MAX_TOKENS,
+        EVIDENCE_PER_OBSERVATION_MAX_TOKENS,
+        NEGATIVE_KEYWORD_CHECK_CONTEXT_ITEMS,
+    )
+    from config.prompts.prompts_directives import (
+        NEGATIVE_TARGET_DECISION_HEADERS,
+        NEGATIVE_TARGET_DECISION_INSTRUCTIONS,
+        NEGATIVE_TARGET_DECISION_NONE,
+    )
+    from utils.decision_client import ChoiceQuestion
+    from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
+
+    msgs = "\n".join(user_messages[-NEGATIVE_KEYWORD_CHECK_CONTEXT_ITEMS:])
+    budget = max(256, DECISION_STATE_MAX_TOKENS // 4)
+    msgs = truncate_head_tail_tokens(msgs, budget // 3, budget - budget // 3)
+    h_user, h_obs = NEGATIVE_TARGET_DECISION_HEADERS
+    header = f"{h_user}\n{msgs}\n\n{h_obs}\n"
+    avail = max(1, DECISION_STATE_MAX_TOKENS - count_tokens(header) - 64)
+    lines: list[str] = []
+    picked: list[tuple[dict, str]] = []
+    used = 0
+    for obs in observations:
+        text = truncate_to_tokens(obs.get('text', '') or '', EVIDENCE_PER_OBSERVATION_MAX_TOKENS)
+        line = f"[{obs['id']}] {text}"
+        cost = count_tokens(line) + 1
+        if used + cost > avail:
+            if not lines:
+                lines.append(truncate_to_tokens(line, avail))
+                picked.append((obs, text))
+            break
+        lines.append(line)
+        picked.append((obs, text))
+        used += cost
+    criteria = {"none": NEGATIVE_TARGET_DECISION_NONE}
+    by_key: dict[str, dict] = {}
+    for i, (obs, text) in enumerate(picked):
+        key = f"o{i + 1}"
+        criteria[key] = f"observation [{obs['id']}]: {truncate_to_tokens(text, _NEGATIVE_TARGET_OPTION_MAX_TOKENS)}"
+        by_key[key] = obs
+    question = ChoiceQuestion(instructions=NEGATIVE_TARGET_DECISION_INSTRUCTIONS, criteria=criteria)
+    return header + "\n".join(lines), {"target": question}, by_key
+
+
+async def _adecide_negative_targets(
+    lanlan_name: str, user_messages: list[str], observations: list[dict],
+) -> list[dict] | None:
+    """The observations the pushback targets, by decision question; ``None`` to use the chat prompt."""
+    try:
+        from utils.decision_client import ask_site_questions
+        from utils.decision_client.routing import SITE_NEGATIVE_KEYWORDS
+
+        state, questions, by_key = _negative_target_decision_question(user_messages, observations)
+        answers = await ask_site_questions(
+            SITE_NEGATIVE_KEYWORDS,
+            state=state,
+            questions=questions,
+            chat_config=None,
+            rehost=False,  # multi-target: the rehost reading did not hold up (D24)
+            timeout=NEGATIVE_TARGET_DECISION_TIMEOUT_SECONDS,
+            call_type="memory_negative_target_check",
+        )
+    except Exception as e:
+        logger.debug(f"[NegKW] {lanlan_name}: 决策判定跳过: {type(e).__name__}")
+        return None
+    if not answers:
+        return None
+    answer = answers.get("target")
+    probs = dict(getattr(answer, "probabilities", None) or {})
+    if not probs:
+        # A choice without probabilities cannot pass a threshold: ask the chat prompt.
+        return None
+    ranked = sorted(
+        ((float(p), key) for key, p in probs.items()
+         if key in by_key and p is not None and float(p) >= NEGATIVE_TARGET_DECISION_THRESHOLD),
+        reverse=True,
+    )
+    return [by_key[key] for _, key in ranked[:NEGATIVE_TARGET_DECISION_MAX_PICKS]]
+
+
 async def _amaybe_trigger_negative_keyword_hook(
     lanlan_name: str, user_messages: list[str], lang: str,
 ) -> None:
@@ -843,6 +1030,28 @@ async def _amaybe_trigger_negative_keyword_hook(
         logger.debug(f"[NegKW] {lanlan_name}: 观察集加载失败: {e}")
         return
     if not observations:
+        return
+
+    # Vendors with a native decision model ask one decision question; every
+    # other vendor, and every miss, asks the chat prompt below (D16, D27).
+    decided = await _adecide_negative_targets(lanlan_name, user_messages, observations)
+    if decided is not None:
+        signals = [
+            {
+                'signal': 'negates',
+                'target_type': obs['target_type'],
+                'target_id': obs['raw_id'],
+                'entity_key': obs.get('entity_key'),
+            }
+            for obs in decided
+        ]
+        if signals:
+            await _adispatch_evidence_signals(
+                lanlan_name, signals, source=EVIDENCE_SOURCE_USER_KEYWORD_REBUT,
+            )
+            logger.info(
+                f"[NegKW] {lanlan_name}: 关键词触发 {len(signals)} 个 disputation 信号（决策）"
+            )
         return
 
     from config import (
@@ -873,8 +1082,9 @@ async def _amaybe_trigger_negative_keyword_hook(
     if not isinstance(targets, list) or not targets:
         return
 
-    # Validate + dispatch (same defensive filter as Stage-2)
+    # Validate + deduplicate + dispatch (same defensive filter as Stage-2)
     valid_ids = {o['id']: o for o in observations}
+    seen_target_ids: set[str] = set()
     signals: list[dict] = []
     for t in targets:
         if not isinstance(t, dict):
@@ -889,6 +1099,9 @@ async def _amaybe_trigger_negative_keyword_hook(
         if full_id is None:
             logger.warning(f"[NegKW] {lanlan_name}: 未知 target_id={tid}, 丢弃")
             continue
+        if full_id in seen_target_ids:
+            continue
+        seen_target_ids.add(full_id)
         obs = valid_ids[full_id]
         signals.append({
             'signal': 'negates',

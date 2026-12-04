@@ -17,8 +17,19 @@ on:
     types: [opened, reopened, synchronize, edited, labeled, unlabeled]
 
 # Read-only: the check reads the diff and the PR body, posts nothing.
+# pull-requests: read lets it fetch the PR's current body and labels.
 permissions:
   contents: read
+  pull-requests: read
+
+# Only the newest run per PR matters; label swaps by the review bot used to
+# queue a dozen identical runs per PR. GitHub does not guarantee runs enter the
+# group in event order, so the surviving run may come from an older event:
+# the check therefore reads the body and labels live from the API rather than
+# from its own event payload.
+concurrency:
+  group: pr-report-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   pr-report-gate:
@@ -26,13 +37,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # The check diffs HEAD against origin/<base> to list changed files.
           fetch-depth: 0
+          filter: blob:none
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -40,7 +52,27 @@ jobs:
         env:
           # Pass PR data through env (not inlined into the run: line) — same
           # zizmor template-injection indirection as analyze.yml's i18n step.
-          PR_BODY: ${{ github.event.pull_request.body }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.base_ref }}
-        run: python scripts/check_pr_report.py --base "origin/${BASE_REF}"
+        # Body and labels come from the API, not the event payload: a surviving
+        # run triggered by an older event (see the concurrency note above) must
+        # still judge the PR's current description and labels.
+        run: |
+          set -euo pipefail
+          pr_json="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")"
+          PR_BODY="$(jq -r '.body // ""' <<<"$pr_json")"
+          PR_LABELS="$(jq -r '[.labels[].name] | join(",")' <<<"$pr_json")"
+          export PR_BODY PR_LABELS
+          gate_script="scripts/check_pr_report.py"
+          if [ -n "${BASE_REF:-}" ]; then
+            # Materialize the base branch's gate script inside scripts/ so
+            # REPO_ROOT = Path(__file__).resolve().parent.parent stays anchored
+            # to the checkout root while preventing PR tampering of the gate.
+            tmp_gate_script="scripts/.base_check_pr_report.$$.py"
+            trap 'rm -f "$tmp_gate_script"' EXIT
+            git show "origin/${BASE_REF}:scripts/check_pr_report.py" > "$tmp_gate_script"
+            gate_script="$tmp_gate_script"
+          fi
+          python -I "$gate_script" --base "origin/${BASE_REF}"

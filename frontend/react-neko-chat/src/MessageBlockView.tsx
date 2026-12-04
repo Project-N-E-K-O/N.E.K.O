@@ -1,9 +1,13 @@
 import HtmlCardBlock from './HtmlCardBlock';
 import MusicRecommendationBlock from './MusicRecommendationBlock';
+import NekoPowerAskBlock from './NekoPowerAskBlock';
 import ProactiveRecommendationBlock from './ProactiveRecommendationBlock';
+import TaskOutcomeBlock from './TaskOutcomeBlock';
+import type { OpenPowerDetailHandler } from './PowerDetailContext';
 import type { SyntheticEvent } from 'react';
 import SmartTextBlock from './SmartTextBlock';
 import MessageImageBlock from './MessageImageBlock';
+import AudioMessageBlockView from './AudioMessageBlockView';
 import { normalizeExternalUrlHref, openExternalUrl } from './openExternal';
 import {
   type ChatMessage,
@@ -18,6 +22,7 @@ type MessageBlockViewProps = {
   interactive?: boolean;
   presentation?: 'card' | 'bubble';
   onAction?: (message: ChatMessage, action: MessageAction) => void;
+  onOpenPowerDetail?: OpenPowerDetailHandler;
 };
 
 const MUSIC_COVER_PLACEHOLDER_URL = '/static/assets/music/music-cover-placeholder.png';
@@ -43,6 +48,7 @@ export default function MessageBlockView({
   message,
   isStreaming,
   onAction,
+  onOpenPowerDetail,
   interactive = true,
   presentation = 'card',
 }: MessageBlockViewProps) {
@@ -51,6 +57,29 @@ export default function MessageBlockView({
   }
   if (block.type === 'music_recommendation') {
     return <MusicRecommendationBlock block={block} message={message} interactive={interactive} onAction={onAction} presentation={presentation} />;
+  }
+  if (block.type === 'nekopower_ask') {
+    return (
+      <NekoPowerAskBlock
+        block={block}
+        message={message}
+        interactive={interactive}
+        onAction={onAction}
+        onOpenPowerDetail={onOpenPowerDetail}
+        presentation={presentation}
+      />
+    );
+  }
+  if (block.type === 'task_outcome') {
+    return (
+      <TaskOutcomeBlock
+        block={block}
+        message={message}
+        interactive={interactive}
+        presentation={presentation}
+        onOpenPowerDetail={onOpenPowerDetail}
+      />
+    );
   }
   if (block.type === 'html_card') {
     return interactive ? <HtmlCardBlock block={block} /> : <div className="message-block message-block-text">{block.summary}</div>;
@@ -70,6 +99,10 @@ export default function MessageBlockView({
 
   if (block.type === 'image') {
     return <MessageImageBlock key={block.url} block={block} interactive={interactive} />;
+  }
+
+  if (block.type === 'audio_message') {
+    return <AudioMessageBlockView block={block} interactive={interactive} />;
   }
 
   if (block.type === 'link') {
@@ -122,6 +155,12 @@ export default function MessageBlockView({
             className={`message-action-button variant-${action.variant || 'secondary'}`}
             type="button"
             disabled={action.disabled || !interactive}
+            data-compact-hit-region={presentation === 'bubble' ? 'true' : undefined}
+            data-compact-hit-region-id={presentation === 'bubble'
+              ? `history:message-action:${message.id}:${action.id}`
+              : undefined}
+            data-compact-hit-region-kind={presentation === 'bubble' ? 'message-action' : undefined}
+            data-compact-no-drag={presentation === 'bubble' ? 'true' : undefined}
             onClick={interactive ? () => onAction?.(message, action) : undefined}
           >
             {action.label}

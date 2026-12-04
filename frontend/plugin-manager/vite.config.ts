@@ -1,6 +1,6 @@
 import { fileURLToPath, URL } from 'node:url'
 
-import { defineConfig } from 'vite'
+import { defineConfig, type ProxyOptions } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueDevTools from 'vite-plugin-vue-devtools'
 import Components from 'unplugin-vue-components/vite'
@@ -20,6 +20,39 @@ try {
 } catch {
   // 解析失败，假定为本地
   PROXY_TARGET_HOSTNAME = 'localhost'
+}
+
+function rewriteSameOriginProxyHeader(
+  proxyReq: { setHeader: (name: string, value: string) => void },
+  req: { headers: { origin?: string | string[]; host?: string } },
+): void {
+  const rawOrigin = Array.isArray(req.headers.origin)
+    ? req.headers.origin[0]
+    : req.headers.origin
+  if (!rawOrigin || !req.headers.host) return
+  let sameOrigin = false
+  try {
+    const parsedOrigin = new URL(rawOrigin)
+    sameOrigin =
+      (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') &&
+      parsedOrigin.host === req.headers.host
+  } catch {
+    sameOrigin = false
+  }
+  if (sameOrigin) proxyReq.setHeader('origin', BACKEND_ORIGIN)
+}
+
+type ViteProxyServer = Parameters<NonNullable<ProxyOptions['configure']>>[0]
+
+function attachSameOriginProxy(proxy: ViteProxyServer, includeWs: boolean): void {
+  proxy.on('proxyReq', (proxyReq, req) => {
+    rewriteSameOriginProxyHeader(proxyReq, req)
+  })
+  if (includeWs) {
+    proxy.on('proxyReqWs', (proxyReq, req) => {
+      rewriteSameOriginProxyHeader(proxyReq, req)
+    })
+  }
 }
 
 // 组件测试普遍用 `app.component('el-tabs', stub)` 之类的全局桩替掉 Element Plus，
@@ -52,12 +85,24 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url))
     },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            // Keep the router's dependency closure stable as optional dialogs
+            // change shared chunks, so it stays outside the bootstrap budget.
+            { name: 'vue-router', test: /[\\/]node_modules[\\/]vue-router[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     fs: {
-      // 允许访问父目录（更安全的替代方案，而不是完全禁用严格模式）
-      // 这样可以访问项目根目录之外的必要文件，同时保持文件系统的安全防护
-      allow: ['..']
+      // Hosted runtime 内嵌共享显示客户端，只额外开放 SDK 目录。
+      allow: ['..', fileURLToPath(new URL('../../static/plugin-ui-sdk', import.meta.url))]
     },
     proxy: {
       // Hosted surfaces open the main model-settings page through the parent
@@ -80,13 +125,40 @@ export default defineConfig({
         secure: false
       },
       // 代理所有插件服务器 API 请求
-      '/plugin/': {
+      '/plugin-ui-sdk/': {
         target: BACKEND_TARGET,
         changeOrigin: true,
         secure: false
       },
+      '^/plugin-projects(?:/.*)?(?:\\?.*)?$': {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/plugin/': {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
+        secure: false,
+        ws: true,
+        // Match the /market/ policy: rewrite Origin on HTTP & WS upgrades only
+        // when the request came same-origin from this Vite dev server, keeping
+        // cross-origin / null-origin rejections intact on the backend.
+        configure: (proxy) => {
+          attachSameOriginProxy(proxy, true)
+        },
+      },
+      '^/plugin-consent(?:/.*)?(?:\\?.*)?$': {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
+        secure: false,
+      },
+      '^/plugin-permissions(?:/.*)?(?:\\?.*)?$': {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
+        secure: false,
+      },
       // Market Bridge API endpoints only. Keep the SPA route /market on Vite.
-      '^/market/(status|bridge-token|pair-code|install|installed|token-exchange|github-proxy/measure|catalog(?:/.*)?|oauth(?:/.*)?|tasks(?:/.*)?|knowledge(?:/.*)?)(?:\\?.*)?$': {
+      '^/market/(status|bridge-token|pair-code|install|installed|token-exchange|download-preferences|download-history/reset|catalog(?:/.*)?|oauth(?:/.*)?|tasks(?:/.*)?|knowledge(?:/.*)?|submissions(?:/.*)?|feedback(?:/(?:mark-read|avatars))?|conversations/plugins/.*)(?:\\?.*)?$': {
         target: BACKEND_TARGET,
         changeOrigin: true,
         secure: false,
@@ -96,23 +168,8 @@ export default defineConfig({
         // own requests are rewritten: one another local site sends here
         // cross-origin keeps its Origin and is refused by the backend.
         configure: (proxy) => {
-          proxy.on('proxyReq', (proxyReq, req) => {
-            const origin = req.headers.origin
-            if (!origin) return
-            let sameOrigin = false
-            try {
-              sameOrigin = new URL(origin).host === req.headers.host
-            } catch {
-              sameOrigin = false
-            }
-            if (sameOrigin) proxyReq.setHeader('origin', BACKEND_ORIGIN)
-          })
+          attachSameOriginProxy(proxy, false)
         },
-      },
-      '^/plugins/development(?:/.*)?(?:\\?.*)?$': {
-        target: BACKEND_TARGET,
-        changeOrigin: true,
-        secure: false,
       },
       // 只代理精确匹配 /plugins 的 API 请求（不带路径参数）
       // 使用 bypass 函数区分 API 请求和前端路由
@@ -140,6 +197,16 @@ export default defineConfig({
         secure: false
       },
       '/health': {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
+        secure: false
+      },
+      // What the pages about the task agents read and change; the backend
+      // passes it on to the agent process. A change sent from this dev
+      // server carries its own origin, which the backend does not trust:
+      // start the backend with NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS set to
+      // this server's address to save settings from here.
+      '^/console/': {
         target: BACKEND_TARGET,
         changeOrigin: true,
         secure: false

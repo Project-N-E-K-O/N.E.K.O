@@ -22,13 +22,19 @@ from plugin._types.isolated_metadata import (
     IsolatedPluginMetadata,
     handler_key_belongs_to_plugin as _handler_key_belongs_to_plugin,
 )
-from plugin.server.application.plugins import development as development_store
+from plugin.server.application.plugins.project_sources import (
+    plugin_in_development,
+    preflight_source,
+    project_source_dir,
+)
 from plugin.core.registry import (
     _collect_plugin_python_requirements,
     _collect_plugin_python_requirement_paths,
     _check_plugin_dependency,
+    _extract_plugin_service_config,
     _find_missing_python_requirements,
     _effective_entries,
+    _manifest_entry_ids,
     _overlay_entry_declaration,
     _parse_plugin_dependencies,
     _resolve_plugin_id_conflict,
@@ -41,6 +47,16 @@ from plugin.core.state import state
 from plugin.logging_config import get_logger
 from plugin.server.domain import IO_RUNTIME_ERRORS, RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.domain.normalization import is_valid_plugin_id
+from plugin.server.application.plugins.consent_service import denied_plugin_ids
+from plugin.server.application.plugins.permission_push import (
+    permission_push_service,
+    push_permissions,
+)
+from plugin.server.application.plugins.permission_service import (
+    permission_snapshot,
+    reconcile_permission_source,
+)
 from plugin.server.application.plugins.operation_lock import (
     bounded_operation_wait,
     _HeldPluginOperationLock,
@@ -91,6 +107,7 @@ from plugin.server.infrastructure.runtime_overrides import (
     set_runtime_override,
 )
 from plugin.server.messaging.lifecycle_events import emit_lifecycle_event
+from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
 from plugin.settings import (
     BUILTIN_PLUGIN_CONFIG_ROOT,
     PLUGIN_AUTOSTART_CONCURRENCY,
@@ -166,7 +183,6 @@ async def clear_plugin_llm_tools(
     return await clear_plugin_tools(plugin_id, timeout=timeout)
 
 
-_PLUGIN_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 _PLUGIN_STARTUP_TIMEOUT_MAX = 300.0
 # Minimum time a step receives after compression by the whole-pass budget.
 #
@@ -216,10 +232,32 @@ def active_startup_timeout(plugin_id: str) -> float | None:
     return _active_startup_timeouts.get(plugin_id)
 
 
+def _project_source_dir_sync(plugin_id: str) -> Path | None:
+    with state.acquire_plugins_read_lock():
+        return project_source_dir(state.plugins.get(plugin_id))
+
+
+async def _preflight_project_source(plugin_id: str) -> None:
+    """Reject a reload whose project source would fail, without importing it."""
+    source_dir = await asyncio.to_thread(_project_source_dir_sync, plugin_id)
+    if source_dir is None:
+        return
+    try:
+        await asyncio.to_thread(preflight_source, source_dir, plugin_id)
+    except ValueError as exc:
+        raise _to_domain_error(
+            code="PLUGIN_SOURCE_INVALID",
+            message=str(exc),
+            status_code=400,
+            plugin_id=plugin_id,
+            error_type="SourcePreflightFailed",
+        ) from exc
+
+
 def revoke_hot_reload_recovery(plugin_id: str) -> None:
     """Drop the recovery permission when the plugin's source is replaced.
 
-    Uninstallation, overwrite installation, and removing/rebinding development links may bypass stop_plugin (never
+    Uninstallation, overwrite installation, and removing workbench projects may bypass stop_plugin (never
     called when the plugin is stopped), leaving permission attached to the ID for different source installed later
     (a restored built-in plugin or reinstalled package) to inherit, starting a plugin the user never started merely after editing a file.
     All callers hold the operation lock.
@@ -277,7 +315,11 @@ def _read_packaged_isolated_metadata(
     (codex). An artifact written under an older schema is refused by the reader
     and takes the worker path; ``start_plugin`` then rewrites it from that scan
     (``_refresh_scanned_packaged_metadata``), so the cost is one import, not one
-    per start. Schema 3 never shipped in a release, so no in-memory migration.
+    per start, wherever that rewrite is possible (a read-only package or one
+    whose entries the effective configuration overrides keeps scanning).
+    Schema 3 never shipped in a release, so no in-memory migration. Schema 4
+    did, but a v4 file cannot say whether its handlers cover ``__routers__``
+    entries (#3066), so every v4 file takes this one rescan.
 
     Returns ``None`` when there is no usable metadata at all.
     """
@@ -540,7 +582,6 @@ async def _persist_changed_runtime_intent(
 class PluginHostContract(Protocol):
     async def start(
         self,
-        message_target_queue: object,
         startup_timeout: float | None = None,
         startup_failure: str = "warn",
     ) -> object: ...
@@ -705,7 +746,7 @@ def _set_plugin_runtime_metadata_sync(
 
 def _get_plugin_config_path(plugin_id: str) -> Path | None:
     normalized_plugin_id = plugin_id.strip()
-    if not _PLUGIN_ID_PATTERN.fullmatch(normalized_plugin_id):
+    if not is_valid_plugin_id(normalized_plugin_id):
         return None
 
     for root in PLUGIN_CONFIG_ROOTS:
@@ -790,6 +831,29 @@ def _resolve_registered_config_path_sync(plugin_meta: dict[str, object] | None) 
         return Path(config_path_obj).resolve()
     except Exception:
         return Path(config_path_obj)
+
+
+def _lock_dependencies_pending(plugin_dir: Path, missing: bool) -> str | None:
+    """Why a plugin installing from uv.lock is not ready to start; None when it is.
+
+    Missing dependencies, a lock-installed vendor/ made for another Python
+    (the host was updated; its compiled wheels may not load), or a
+    pyproject.toml that cannot be read: the dependency status reads that as
+    not installed too, so the start gate must not let it through.
+    """
+    from plugin.core.registry import is_builtin_plugin_dir
+    from plugin.server.application.plugin_lock_dependencies import unreadable_declaration
+
+    try:
+        if not lock_install_applies(plugin_dir) or is_builtin_plugin_dir(plugin_dir):
+            return None
+        if missing:
+            return "missing"
+        if lock_vendor_stale(plugin_dir):
+            return "stale"
+        return None if unreadable_declaration(plugin_dir) is None else "unreadable"
+    except OSError:
+        return None
 
 
 def _registered_load_failure_error(plugin_id: str, plugin_meta: dict[str, object] | None) -> ServerDomainError | None:
@@ -953,12 +1017,11 @@ async def _start_host_with_timeout(
     *,
     plugin_id: str,
     host_obj: PluginHostContract,
-    message_target_queue: object,
     startup_timeout: float | None,
     startup_failure: str,
 ) -> object:
     start_method = host_obj.start
-    kwargs: dict[str, object] = {"message_target_queue": message_target_queue}
+    kwargs: dict[str, object] = {}
     if _start_method_accepts_kwarg(start_method, "startup_failure"):
         kwargs["startup_failure"] = startup_failure
     if startup_timeout is not None and _start_method_accepts_kwarg(start_method, "startup_timeout"):
@@ -1060,9 +1123,7 @@ class PluginLifecycleService:
         original_plugin_id = plugin_id
         current_plugin_id = plugin_id
         resolved_plugin_ids = [plugin_id]
-        development_snapshot = await asyncio.to_thread(development_store.registration_for_plugin_sync, plugin_id)
-        if development_snapshot is not None:
-            await asyncio.to_thread(development_store.validate_development_snapshot_sync, development_snapshot)
+        # Workbench projects are imported only from their own source directory.
 
         existing_host_obj = await asyncio.to_thread(_get_plugin_host_sync, current_plugin_id)
         if isinstance(existing_host_obj, PluginHostContract):
@@ -1098,7 +1159,13 @@ class PluginLifecycleService:
 
         if refresh_registry:
             try:
-                refresh_payload = await plugin_registry_service.refresh_plugin(current_plugin_id)
+                if operation_scope is not None:
+                    refresh_payload = await plugin_registry_service.refresh_plugin_under_lock(
+                        current_plugin_id,
+                        operation_scope=operation_scope,
+                    )
+                else:
+                    refresh_payload = await plugin_registry_service.refresh_plugin(current_plugin_id)
                 refreshed_plugin_id = refresh_payload.get("plugin_id")
                 if isinstance(refreshed_plugin_id, str) and refreshed_plugin_id:
                     if refreshed_plugin_id != current_plugin_id:
@@ -1119,6 +1186,11 @@ class PluginLifecycleService:
                         error_type=str(exc.details.get("error_type", "RegistryRefreshFailed")) if isinstance(exc.details, dict) else "RegistryRefreshFailed",
                     ) from exc
 
+        # Under the operation lock: persist a changed or first-known install
+        # source into the stored permission grants. Never blocks the start.
+        await asyncio.to_thread(reconcile_permission_source, current_plugin_id)
+
+        project_dir = await asyncio.to_thread(_project_source_dir_sync, current_plugin_id)
         registered_meta = await asyncio.to_thread(_get_plugin_meta_sync, current_plugin_id)
         config_path = await asyncio.to_thread(_resolve_registered_config_path_sync, registered_meta)
         if config_path is None:
@@ -1319,6 +1391,27 @@ class PluginLifecycleService:
                 config_path,
                 current_plugin_id,
             )
+            lock_pending = await asyncio.to_thread(
+                _lock_dependencies_pending, config_path.parent, bool(unsatisfied_python_requirements),
+            )
+            if lock_pending is not None:
+                # The package ships uv.lock instead of vendor/: the plugin
+                # manager offers to install them (plugin_lock_dependencies.py).
+                raise _to_domain_error(
+                    code="PLUGIN_PYTHON_DEPENDENCIES_PENDING",
+                    message=(
+                        f"Plugin '{current_plugin_id}' needs its Python dependencies installed from its uv.lock "
+                        + (
+                            f"first: {unsatisfied_python_requirements}" if lock_pending == "missing"
+                            else "again: its vendor/ was installed for another Python or platform"
+                            if lock_pending == "stale"
+                            else "first, and its pyproject.toml cannot be read"
+                        )
+                    ),
+                    status_code=400,
+                    plugin_id=current_plugin_id,
+                    error_type="PythonDependenciesPending",
+                )
             if unsatisfied_python_requirements:
                 raise _to_domain_error(
                     code="PLUGIN_PYTHON_DEPENDENCIES_MISSING",
@@ -1337,7 +1430,7 @@ class PluginLifecycleService:
                 plugin_id=current_plugin_id,
                 entry_point=entry,
                 config_path=config_path,
-                **({"source_only": True} if development_snapshot is not None else {}),
+                **({"source_only": True} if project_dir is not None else {}),
             )
             if not isinstance(created_host, PluginHostContract):
                 raise _to_domain_error(
@@ -1348,6 +1441,25 @@ class PluginLifecycleService:
                     error_type=type(created_host).__name__,
                 )
             host_obj = created_host
+            # The child starts with its permission snapshot, so ctx.permissions
+            # is filled before plugin code runs.
+            set_initial_permissions = getattr(created_host, "set_initial_permissions", None)
+            if callable(set_initial_permissions):
+                set_initial_permissions(
+                    await asyncio.to_thread(permission_snapshot, current_plugin_id)
+                )
+            # The plugin_entry ids the effective manifest declares: the child
+            # resolves plain methods only for these (see EntryExecutor).
+            set_manifest_entry_ids = getattr(created_host, "set_manifest_entry_ids", None)
+            if callable(set_manifest_entry_ids):
+                set_manifest_entry_ids(_manifest_entry_ids(conf, pdata))
+            set_service_config = getattr(created_host, "set_service_config", None)
+            if callable(set_service_config):
+                svc_cfg = _extract_plugin_service_config(conf, pdata)
+                set_service_config(
+                    enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                    websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+                )
 
             dependencies = _parse_plugin_dependencies(conf, logger, current_plugin_id)
             for dep in dependencies:
@@ -1374,7 +1486,7 @@ class PluginLifecycleService:
             # Narrow the limit to the remaining budget: scanning has its own 10s ceiling, so constraining only host startup lets
             # one cold scan exceed the entire reload's wall-clock budget (CodeRabbit).
             module_path, class_name = entry.split(":", 1)
-            isolated_metadata = None if development_snapshot is not None else await asyncio.to_thread(
+            isolated_metadata = None if project_dir is not None else await asyncio.to_thread(
                 partial(
                     _read_packaged_isolated_metadata,
                     config_path,
@@ -1406,7 +1518,7 @@ class PluginLifecycleService:
                         conf=conf,
                         pdata=pdata,
                     )
-                    if start_deadline is None and development_snapshot is None
+                    if start_deadline is None and project_dir is None
                     else None
                 )
                 isolated_metadata = await asyncio.to_thread(
@@ -1419,7 +1531,7 @@ class PluginLifecycleService:
                     pdata=pdata,
                     python_requirement_paths=python_requirement_paths,
                     timeout=scan_timeout,
-                    **({"source_only": True} if development_snapshot is not None else {}),
+                    **({"source_only": True} if project_dir is not None else {}),
                 )
                 await asyncio.to_thread(
                     _refresh_scanned_packaged_metadata,
@@ -1453,12 +1565,9 @@ class PluginLifecycleService:
                     floor=_MIN_CLAMPED_START_TIMEOUT,
                 )
 
-            if development_snapshot is not None:
-                await asyncio.to_thread(development_store.validate_development_snapshot_sync, development_snapshot)
             startup_result = await _start_host_with_timeout(
                 plugin_id=current_plugin_id,
                 host_obj=host_obj,
-                message_target_queue=state.message_queue,
                 startup_timeout=startup_timeout_value,
                 startup_failure=startup_failure_policy,
             )
@@ -1499,6 +1608,14 @@ class PluginLifecycleService:
 
             await asyncio.to_thread(_register_or_replace_host_sync, current_plugin_id, host_obj)
             registered_plugin_id = current_plugin_id
+            # A change written after the launch snapshot was built found no
+            # registered host to update; send the current state once now.
+            # Queued on the push service (which retries) so the start does not
+            # wait on the child's downlink under the operation lock; pushed
+            # inline only when the service is not running (then nothing would
+            # retry a failed push either, which only happens before startup).
+            if not permission_push_service.push_soon(current_plugin_id):
+                await push_permissions(current_plugin_id, host_obj)
 
             _emit_lifecycle_event(event_type="plugin_started", plugin_id=current_plugin_id)
             response: dict[str, object] = {
@@ -1598,9 +1715,9 @@ class PluginLifecycleService:
         """Start independent plugins concurrently, then dependents in order.
 
         Each concurrent wave excludes external mutations until its active
-        starts finish, then yields the operation lock to queued callers. Child
-        tasks use the undecorated implementation inside that scope. Serial
-        starts use the public entry point's cancellation-safe per-plugin lock.
+        starts finish, then yields the operation lock to queued callers. Both
+        wave members and serial starts check consent and start within their
+        existing operation lock scope.
         """
         limit = (
             PLUGIN_AUTOSTART_CONCURRENCY if concurrency is None else int(concurrency)
@@ -1608,12 +1725,35 @@ class PluginLifecycleService:
         limit = max(1, limit)
         started: list[str] = []
         failed: list[str] = []
+        skipped_denied: list[str] = []
+
+        async def _skip_denied(plugin_id: str) -> bool:
+            try:
+                denied = await asyncio.to_thread(denied_plugin_ids, (plugin_id,))
+            except Exception as error:
+                logger.warning(
+                    "could not read plugin consent decision; autostart continues: err_type={}",
+                    type(error).__name__,
+                )
+                return False
+            if denied:
+                skipped_denied.append(plugin_id)
+            return bool(denied)
+
+        @serialized_plugin_operation
+        async def _start_serial(plugin_id: str) -> bool:
+            if await _skip_denied(plugin_id):
+                return False
+            await self._start_plugin_under_lock(plugin_id, refresh_registry=refresh_registry)
+            return True
 
         async def _start_one(
             plugin_id: str, *, operation_scope: _HeldPluginOperationLock | None = None
         ) -> None:
             try:
                 if operation_scope is not None:
+                    if await _skip_denied(plugin_id):
+                        return
                     # Drain every active start before releasing the wave lock.
                     # A spawned host must register or finish its cleanup.
                     operation = asyncio.create_task(
@@ -1624,12 +1764,8 @@ class PluginLifecycleService:
                         )
                     )
                     await await_cancellation_safe(operation)
-                else:
-                    # This primitive also cancels an unstarted lock waiter.
-                    # Shielding it again would prevent that cancellation.
-                    await self.start_plugin(
-                        plugin_id, refresh_registry=refresh_registry
-                    )
+                elif not await _start_serial(plugin_id):
+                    return
             except Exception as error:
                 failed.append(plugin_id)
                 logger.error(
@@ -1704,7 +1840,7 @@ class PluginLifecycleService:
             len(failed),
             limit,
         )
-        return {"started": started, "failed": failed}
+        return {"started": started, "failed": failed, **({"skipped_denied": sorted(skipped_denied)} if skipped_denied else {})}
 
     @serialized_plugin_operation
     async def stop_plugin(
@@ -1753,12 +1889,14 @@ class PluginLifecycleService:
                 )
             )
             if (
-                await asyncio.to_thread(development_store.registration_for_plugin_sync, plugin_id) is not None
-                and host_obj.is_alive()
+                await asyncio.to_thread(_project_source_dir_sync, plugin_id) is not None
+                and await asyncio.to_thread(host_obj.is_alive)
             ):
-                raise _to_domain_error(code="PLUGIN_STOP_FAILED",
-                    message="Development plugin process is still running; association was retained",
-                    status_code=409, plugin_id=plugin_id, error_type="PluginStillRunning")
+                raise _to_domain_error(
+                    code="PLUGIN_STOP_FAILED",
+                    message="Project plugin process is still running; registration was retained",
+                    status_code=409, plugin_id=plugin_id, error_type="PluginStillRunning",
+                )
             await asyncio.to_thread(_pop_plugin_host_sync, plugin_id)
             await asyncio.to_thread(_remove_event_handlers_sync, plugin_id)
             # Clear any LLM tools the plugin had registered with
@@ -1980,9 +2118,14 @@ class PluginLifecycleService:
         plugin_id: str,
         *,
         only_if_running: bool = False,
+        skip_in_development: bool = False,
     ) -> dict[str, object]:
         """Restart a plugin (stop + start). When ``only_if_running`` is set, a
         plugin that is no longer running is left stopped instead of started.
+
+        ``skip_in_development`` also serves the watcher: a workbench project
+        switched to in development after the watcher collected it is left as
+        it is, checked here under the lock (the switch reloads it itself).
 
         ``only_if_running`` serves the hot-reload watcher: it checked running outside the lock,
         but a user may have stopped the plugin before this recheck. Without the parameter,
@@ -1992,11 +2135,18 @@ class PluginLifecycleService:
         _emit_lifecycle_event(event_type="plugin_reload_requested", plugin_id=plugin_id)
         if not only_if_running:
             _hot_reload_failed.discard(plugin_id)
+        if skip_in_development and await asyncio.to_thread(plugin_in_development, plugin_id):
+            _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+            return {
+                "success": True,
+                "plugin_id": plugin_id,
+                "skipped": True,
+                "reason": "in_development",
+                "message": "Plugin in development",
+            }
 
-        development_snapshot = await asyncio.to_thread(development_store.registration_for_plugin_sync, plugin_id)
-        if development_snapshot is not None:
-            from plugin.server.application.plugins.development_service import preflight_development_sync
-            await asyncio.to_thread(preflight_development_sync, development_snapshot)
+        # Keep a running project instance when its edited source cannot load.
+        await _preflight_project_source(plugin_id)
 
         is_running = await asyncio.to_thread(_plugin_is_running_sync, plugin_id)
         if is_running:
@@ -2019,8 +2169,6 @@ class PluginLifecycleService:
         # Manual reload persists runtime intent like Start; neither action
         # approves a pending plugin for future automatic launches.
         try:
-            if development_snapshot is not None:
-                await asyncio.to_thread(development_store.validate_development_snapshot_sync, development_snapshot)
             result = await self.start_plugin(plugin_id, persist_user_intent=not only_if_running)
         except BaseException:
             # start_plugin already dropped the permission on entry; restore it
@@ -2029,6 +2177,9 @@ class PluginLifecycleService:
                 _hot_reload_failed.add(plugin_id)
             raise
         _hot_reload_failed.discard(plugin_id)
+        from plugin.server.application.plugins.capability_analysis_service import schedule_analysis
+
+        await asyncio.to_thread(schedule_analysis, plugin_id)
         _emit_lifecycle_event(event_type="plugin_reloaded", plugin_id=plugin_id)
         return result
 
@@ -2071,7 +2222,6 @@ class PluginLifecycleService:
         # A sequential loop makes the code reflect its actual behavior and also allows intermediate
         # budget checks that gather cannot provide.
         stop_outcomes = []
-        development_snapshots: dict[str, development_store.DevelopmentSnapshot] = {}
         skipped_over_budget: list[str] = []
         stop_deadline = time_module.monotonic() + _RELOAD_ALL_BUDGET_SECONDS
         for index, plugin_id in enumerate(running_plugin_ids):
@@ -2087,13 +2237,9 @@ class PluginLifecycleService:
                 )
                 break
             try:
-                snapshot = await asyncio.to_thread(development_store.registration_for_plugin_sync, plugin_id)
-                if snapshot is not None:
-                    from plugin.server.application.plugins.development_service import preflight_development_sync
-                    await asyncio.to_thread(preflight_development_sync, snapshot)
-                    development_snapshots[plugin_id] = snapshot
+                await _preflight_project_source(plugin_id)
             except ServerDomainError as exc:
-                # Keep the last working development instance when edits are
+                # Keep the last working project instance when edits are
                 # invalid, just like the single-plugin reload path.
                 stop_outcomes.append(_ReloadOutcome(plugin_id=plugin_id, success=False, error=exc.message))
                 continue
@@ -2132,10 +2278,7 @@ class PluginLifecycleService:
             remaining = max(0.0, stop_deadline - time_module.monotonic())
             with bounded_operation_wait(remaining):
                 stop_outcomes.append(
-                    await self._safe_stop_for_reload(
-                        plugin_id, stop_deadline=stop_deadline,
-                        development_snapshot=development_snapshots.get(plugin_id),
-                    )
+                    await self._safe_stop_for_reload(plugin_id, stop_deadline=stop_deadline)
                 )
 
         plugins_to_start: list[str] = []
@@ -2182,13 +2325,6 @@ class PluginLifecycleService:
         # rather than a hard budget. Healthy paths never reach it; measured startup is fast and leaves budget unused.
         start_deadline = time_module.monotonic() + _RELOAD_ALL_BUDGET_SECONDS
         for plugin_id in ordered_plugin_ids:
-            snapshot = development_snapshots.get(plugin_id)
-            if snapshot is not None:
-                try:
-                    await asyncio.to_thread(development_store.validate_development_snapshot_sync, snapshot)
-                except ServerDomainError as exc:
-                    failed.append({"plugin_id": plugin_id, "error": exc.message})
-                    continue
             # Startup likewise bounds both lock waiting and startup itself by remaining budget, symmetrically with stop
             # above; otherwise only one of the two phases would be constrained.
             #
@@ -2239,9 +2375,10 @@ class PluginLifecycleService:
     @serialized_plugin_operation
     async def delete_plugin(self, plugin_id: str) -> dict[str, object]:
         """Invoke the uninstall transaction and preserve the public response."""
-        if await asyncio.to_thread(development_store.registration_for_plugin_sync, plugin_id) is not None:
-            raise ServerDomainError(code="DEVELOPMENT_REMOVE_ASSOCIATION_REQUIRED",
-                message="Use Remove association for a development plugin; its source and data are retained", status_code=409)
+        if await asyncio.to_thread(_project_source_dir_sync, plugin_id) is not None:
+            # Uninstalling deletes plugin code; a project's source belongs to the user.
+            raise ServerDomainError(code="PLUGIN_PROJECT_REMOVE_REQUIRED",
+                message="Remove the project from the plugin workbench; its source is kept", status_code=409)
         try:
             result = await uninstall_plugin(plugin_id)
         except UninstallPluginError as exc:
@@ -2274,6 +2411,7 @@ class PluginLifecycleService:
                 "filesystem_rollback": result.filesystem_rollback,
                 "runtime_restart": result.runtime_restart,
                 "cleanup_pending": result.cleanup_pending,
+                "permission_warning": result.permission_warning,
             },
         )
         response: dict[str, object] = {
@@ -2288,6 +2426,7 @@ class PluginLifecycleService:
             "filesystem_rollback": result.filesystem_rollback,
             "runtime_restart": result.runtime_restart,
             "cleanup_pending": result.cleanup_pending,
+            "permission_warning": result.permission_warning,
             "message": "Plugin deleted successfully",
         }
         return response
@@ -2302,11 +2441,8 @@ class PluginLifecycleService:
 
     async def _safe_stop_for_reload(
         self, plugin_id: str, *, stop_deadline: float | None = None,
-        development_snapshot: development_store.DevelopmentSnapshot | None = None,
     ) -> _ReloadOutcome:
         try:
-            if development_snapshot is not None:
-                await asyncio.to_thread(development_store.validate_development_snapshot_sync, development_snapshot)
             await self.stop_plugin(plugin_id, stop_deadline=stop_deadline)
             return _ReloadOutcome(plugin_id=plugin_id, success=True)
         except PluginOperationBusy as error:

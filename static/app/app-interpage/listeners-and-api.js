@@ -79,6 +79,8 @@
 
     // Pet 窗口（/index）捕获头像后，通过 BC 广播给 Chat 窗口
     I.yuiGuideInterpageResources.addEventListener(window, 'chat-avatar-preview-updated', function (evt) {
+        // A follower's refresh is display-only, including on the shared broadcast channel.
+        if (I.isStandaloneChatPage()) return;
         // source === 'ipc' 表示此事件来自 BC 注入（setExternalAvatar），不回传避免循环
         var eventSource = evt.detail && evt.detail.source;
         if (eventSource === 'ipc' || eventSource === 'tutorial_override' || eventSource === 'tutorial_override_clear') return;
@@ -176,24 +178,29 @@
         };
         var postStandaloneChatStateRequests = function () {
             postAvatarRequest();
+            I.requestVoiceChatComposerHiddenState();
             scheduleGoodbyeComposerRequest(0);
         };
-        if (I.nekoBroadcastChannel || I.getGoodbyeChatComposerHiddenElectronBridge()) {
+        if (I.nekoBroadcastChannel || I.getGoodbyeChatComposerHiddenElectronBridge()
+            || I.getVoiceChatComposerHiddenElectronBridge()) {
             postAvatarRequest();
+            I.requestVoiceChatComposerHiddenState();
             postGoodbyeComposerRequest();
             I.postYuiGuideMessageToPet('request_tutorial_chat_identity');
             I.postYuiGuideMessageToPet('yui_guide_chat_ready');
             I.yuiGuideInterpageResources.setTimeout(I.drainPendingYuiGuideChatBridgeQueue, 0);
-            // 配置注入后统一重新请求状态（postStandaloneChatStateRequests 内部已含头像与 goodbye composer 隐藏状态请求，避免重复补发）
+            // 配置注入后重新请求头像、语音与 goodbye 输入栏状态。
             I.yuiGuideInterpageResources.addEventListener(window, 'neko:config-injected', postStandaloneChatStateRequests);
             I.yuiGuideInterpageResources.addEventListener(window, 'neko:request-goodbye-chat-composer-hidden-state', function () {
                 scheduleGoodbyeComposerRequest(0);
             });
             I.yuiGuideInterpageResources.addEventListener(window, 'focus', function () {
+                I.requestVoiceChatComposerHiddenState();
                 scheduleGoodbyeComposerRequest(0);
             });
             I.yuiGuideInterpageResources.addEventListener(document, 'visibilitychange', function () {
                 if (!document.hidden) {
+                    I.requestVoiceChatComposerHiddenState();
                     scheduleGoodbyeComposerRequest(0);
                 }
             });
@@ -482,6 +489,7 @@
     I.mod.applyVoiceComposerHiddenFromActive = I.applyVoiceComposerHiddenFromActive;
     I.mod.postVoiceChatComposerHiddenElectron = I.postVoiceChatComposerHiddenElectron;
     I.mod.handleVoiceChatComposerHiddenMessage = I.handleVoiceChatComposerHiddenMessage;
+    I.mod.requestVoiceChatComposerHiddenState = I.requestVoiceChatComposerHiddenState;
     I.mod.consumePendingVoiceChatComposerHiddenMessage = I.consumePendingVoiceChatComposerHiddenMessage;
     I.mod.applyGoodbyeChatComposerHidden = I.applyGoodbyeChatComposerHidden;
     I.mod.postGoodbyeChatComposerHiddenElectron = I.postGoodbyeChatComposerHiddenElectron;

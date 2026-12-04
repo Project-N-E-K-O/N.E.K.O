@@ -19,6 +19,14 @@
     const PROGRAMMATIC_GOODBYE_RETURN_TIMEOUT_MS = 15000;
     let programmaticGoodbyeReturnPromise = null;
 
+    I.cancelGoodbyeReturn = function cancelGoodbyeReturn(reason = 'goodbye') {
+        const operation = I.nekoCatReturnOperation;
+        I.nekoCatReturnOperation = null;
+        I.nekoCatReturnInProgress = false;
+        I.cancelModelReturnEnter?.(reason);
+        operation?.cancel(reason);
+    };
+
     function getVisibleGoodbyeReturnContainer() {
         if (typeof I.getVisibleIdleReturnBallContainer === 'function') {
             const container = I.getVisibleIdleReturnBallContainer();
@@ -37,6 +45,7 @@
             (window.live2dManager && window.live2dManager._goodbyeClicked)
             || (window.vrmManager && window.vrmManager._goodbyeClicked)
             || (window.mmdManager && window.mmdManager._goodbyeClicked)
+            || (window.pngtuberManager && window.pngtuberManager._goodbyeClicked)
         );
     }
 
@@ -771,6 +780,34 @@
         // 桌面端这里不发起 OAuth：账号在托盘设置里登录，或直接在社区页登录后由桌面静默认领；
         // 仅浏览器环境未登录时在预开的弹窗里走 OAuth。
         window.addEventListener('live2d-social-click', async () => {
+            // 桌面端与浏览器都优先复用贴着社交按钮出现的页面内浮层。
+            // 面板里的“打开完整社区”设置一次性旁路标记，再复用下方 OAuth 流程。
+            if (window.__nekoOpenFullCommunityOnce) {
+                window.__nekoOpenFullCommunityOnce = false;
+            } else if (window.nekoSocialHub && typeof window.nekoSocialHub.handlePrimaryClick === 'function') {
+                // 与设置菜单一致，优先复用页面内、贴着按钮出现的浮层。
+                if (window.nekoSocialHub.handlePrimaryClick() !== false) return;
+            } else if (window.electronShell && typeof window.electronShell.openSocialHub === 'function') {
+                // 兼容尚未加载页面内浮层的旧页面；正常桌面入口不会走到这里。
+                const socialButton = Array.from(document.querySelectorAll('[id$="-btn-social"]')).find((button) => {
+                    const rect = button.getBoundingClientRect();
+                    const style = window.getComputedStyle(button);
+                    return rect.width > 0 && rect.height > 0
+                        && style.display !== 'none' && style.visibility !== 'hidden';
+                });
+                const rect = socialButton ? socialButton.getBoundingClientRect() : null;
+                const result = await window.electronShell.openSocialHub({
+                    anchorRect: rect ? {
+                        left: rect.left,
+                        top: rect.top,
+                        right: rect.right,
+                        bottom: rect.bottom,
+                        width: rect.width,
+                        height: rect.height,
+                    } : null,
+                });
+                if (!result || result.handled !== false) return;
+            }
             if (window.nekoSocialUnlock && window.nekoSocialUnlock.isLocked()) {
                 return;
             }
@@ -1472,8 +1509,11 @@
                 console.log('[App] 模型/猫切换进行中，忽略本次请她离开点击');
                 return;
             }
+            // A new departure owns the UI immediately. Old awaits/animations
+            // must neither move its hidden model nor retain the return lock.
+            I.cancelGoodbyeReturn('new-goodbye');
             // 第零步：在任何状态变更之前立即捕获模型位置。
-            // return-ball 会出现在这个位置；后续 return 时也以它作为模型位移基准。
+            // return-ball 会以这个位置为锚点，再限制到屏幕内。
             const requestedRestoreRect = event && event.detail && event.detail.restoreSavedGoodbyeRect;
             // 教程结束恢复猫咪态时，用户模型刚被临时重载到教程站位；必须沿用教程前
             // 猫咪/返回按钮锚点，不能把临时模型位置误存成新的猫咪位置。
@@ -1517,6 +1557,7 @@
                 width: savedGoodbyeRect.width,
                 height: savedGoodbyeRect.height
             } : null;
+            I.savedGoodbyeReturnBallRect = null;
 
             // 第一步：立即设置标志位
             if (window.live2dManager) {
@@ -1731,7 +1772,7 @@
                     pngtuberContainer.style.setProperty('display', 'none', 'important');
                 }
                 I.completeGoodbyeResourceSuspend(goodbyeResourceToken);
-            }, I.NEKO_MODEL_CAT_TRANSITION_DURATION_MS);
+            }, I.shouldAnimateModelCatTransition() ? I.NEKO_MODEL_CAT_TRANSITION_DURATION_MS : 0);
 
             // 隐藏所有浮动按钮和锁按钮
             const live2dFloatingButtons = document.getElementById('live2d-floating-buttons');
@@ -1805,7 +1846,7 @@
                 }
             }
             if (useMmdReturn && mmdReturnButtonContainer) {
-                activeReturnButtonContainer = I.showReturnBallContainer(mmdReturnButtonContainer, savedGoodbyeRect, { deferReveal: true });
+                activeReturnButtonContainer = I.showReturnBallContainer(mmdReturnButtonContainer, savedGoodbyeRect, { deferReveal: true, captureReturnOrigin: true });
             } else {
                 I.hideReturnBallContainer(mmdReturnButtonContainer);
             }
@@ -1846,6 +1887,7 @@
             if (useLive2dReturn && live2dReturnContainer) {
                 activeReturnButtonContainer = I.showReturnBallContainer(live2dReturnContainer, savedGoodbyeRect, {
                     deferReveal: true,
+                    captureReturnOrigin: true,
                     edgeAnchor: live2DPeekEdgeAnchor
                 });
             } else {
@@ -1862,7 +1904,7 @@
                 // 与 MMD/VRM/Live2D 分支一致延迟显形：等 model-to-cat 烟雾转场
                 // 收尾再 reveal。早显会让返回球在转场期间就可交互，且桌面桥的
                 // 窗口收缩（return-ball-show）与转场抢窗口几何，拖拽起步易丢位移。
-                activeReturnButtonContainer = I.showReturnBallContainer(pngtuberReturnButtonContainer, savedGoodbyeRect, { deferReveal: true });
+                activeReturnButtonContainer = I.showReturnBallContainer(pngtuberReturnButtonContainer, savedGoodbyeRect, { deferReveal: true, captureReturnOrigin: true });
             } else {
                 I.hideReturnBallContainer(pngtuberReturnButtonContainer);
             }
@@ -1880,7 +1922,7 @@
             }
 
             if (useVrmReturn && vrmReturnButtonContainer) {
-                activeReturnButtonContainer = I.showReturnBallContainer(vrmReturnButtonContainer, savedGoodbyeRect, { deferReveal: true });
+                activeReturnButtonContainer = I.showReturnBallContainer(vrmReturnButtonContainer, savedGoodbyeRect, { deferReveal: true, captureReturnOrigin: true });
             } else {
                 I.hideReturnBallContainer(vrmReturnButtonContainer);
             }
@@ -1922,6 +1964,13 @@
                         activeReturnButtonContainer.getAttribute('data-neko-return-visible') === 'true'
                     ) {
                         if (I.getReturnButtonAppearance(activeReturnButtonContainer) === I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
+                            if (!I.shouldAnimateModelCatTransition()) {
+                                I.prepareModelCatForm('cat').then(() => {
+                                    I.releaseNekoModelCatTransition(goodbyeTransitionToken);
+                                    revealActiveReturnBall('return-ball-power-save');
+                                });
+                                return;
+                            }
                             I.releaseNekoModelCatTransition(goodbyeTransitionToken);
                             revealActiveReturnBall('return-ball-legacy-ball');
                             return;
@@ -2080,17 +2129,37 @@
                 return;
             }
             I.nekoCatReturnInProgress = true;
-            const publishReturnAbort = () => {
+            const returnOperation = {};
+            I.nekoCatReturnOperation = returnOperation;
+            const isCurrentReturn = () => I.nekoCatReturnOperation === returnOperation;
+            let returnTerminalPublished = false;
+            let returnAbortPublished = false;
+            const publishReturnAbort = (reason = 'return-incomplete') => {
+                if (returnTerminalPublished || returnAbortPublished) return;
+                returnAbortPublished = true;
                 window.dispatchEvent(new CustomEvent('neko:cat-return-abort', {
                     detail: {
                         source: event && event.type ? event.type : 'return-click',
-                        reason: 'return-incomplete',
+                        reason,
                         timestamp: Date.now()
                     }
                 }));
             };
+            returnOperation.cancel = publishReturnAbort;
             const abortReturnBeforeTerminalGuard = () => {
-                I.nekoCatReturnInProgress = false;
+                if (isCurrentReturn()) {
+                    I.nekoCatReturnOperation = null;
+                    I.nekoCatReturnInProgress = false;
+                    try {
+                        const returnContainer = I.getVisibleIdleReturnBallContainer();
+                        if (returnContainer && (returnContainer.style.visibility === 'hidden'
+                            || returnContainer.style.opacity === '0')) {
+                            I.revealReturnBallContainer(returnContainer, 'return-aborted');
+                        }
+                    } catch (error) {
+                        console.warn('[App] 恢复中止返回按钮失败:', error);
+                    }
+                }
                 publishReturnAbort();
             };
             let live2DPeekRestoreAnchor = null;
@@ -2108,7 +2177,8 @@
                 window._goodbyeHideTimerId = null;
                 console.log('[App] handleReturnClick: 已取消 goodbye 延迟隐藏定时器');
             }
-            const preReturnViewportReady = await I.ensureModelViewportReadyBeforeShowCurrentModel();
+            const preReturnViewportReady = await I.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });
+            if (!isCurrentReturn()) return;
             if (!preReturnViewportReady.ready) {
                 let retryViewportReady = preReturnViewportReady;
                 if (returnDetail.retryViewportRestore === true) {
@@ -2116,7 +2186,9 @@
                     // 托盘触发时额外给有限次数重试，避免 resize 通知略晚于首轮等待。
                     for (let attempt = 0; attempt < 2 && !retryViewportReady.ready; attempt += 1) {
                         await new Promise((resolve) => window.setTimeout(resolve, 50));
-                        retryViewportReady = await I.ensureModelViewportReadyBeforeShowCurrentModel();
+                        if (!isCurrentReturn()) return;
+                        retryViewportReady = await I.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });
+                        if (!isCurrentReturn()) return;
                     }
                 }
                 if (retryViewportReady.ready) {
@@ -2163,8 +2235,8 @@
                 abortReturnBeforeTerminalGuard();
                 throw error;
             }
-            let returnTerminalPublished = false;
             try {
+            if (!isCurrentReturn()) return;
             const isReturningToPngtuber = (window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber';
             if (I.multiWindowReturnBallDragState) {
                 I.multiWindowReturnBallDragState.dragSessionToken += 1;
@@ -2218,13 +2290,14 @@
             // 如果返回按钮被拖拽到新位置，先偏移模型再显示，避免闪烁
             const returnRect = event && event.detail && event.detail.returnButtonRect;
             const savedRect = window._savedGoodbyeRect;
+            const returnOriginRect = I.savedGoodbyeReturnBallRect || savedRect;
             window._nekoModelReturnEnterRect = returnRect || savedRect || null;
             let returnModelWasMoved = false;
-            if (returnRect && savedRect) {
+            if (returnRect && returnOriginRect) {
                 const returnCenterX = returnRect.left + returnRect.width / 2;
                 const returnCenterY = returnRect.top + returnRect.height / 2;
-                const savedCenterX = savedRect.left + savedRect.width / 2;
-                const savedCenterY = savedRect.top + savedRect.height / 2;
+                const savedCenterX = returnOriginRect.left + returnOriginRect.width / 2;
+                const savedCenterY = returnOriginRect.top + returnOriginRect.height / 2;
                 const screenDx = returnCenterX - savedCenterX;
                 const screenDy = returnCenterY - savedCenterY;
 
@@ -2251,23 +2324,32 @@
                 }
             }
             window._savedGoodbyeRect = null;
+            I.savedGoodbyeReturnBallRect = null;
             const isMobileViewport = typeof window.isMobileWidth === 'function'
                 ? window.isMobileWidth()
                 : (window.innerWidth <= 768);
 
             // 使用 showCurrentModel() 做最终裁决
+            const returnEnterSequence = I.modelReturnEnterSequence;
             let modelDisplayReady = true;
             try {
-                modelDisplayReady = await I.showCurrentModel();
+                modelDisplayReady = await I.showCurrentModel({ isCurrent: isCurrentReturn, prepareModelForm: true });
             } catch (error) {
+                if (!isCurrentReturn()) return;
                 console.error('[App] showCurrentModel 失败:', error);
-                I.showLive2d();
+                I.showLive2d({ prepareModelForm: true });
             }
+            if (!isCurrentReturn()) return;
             if (modelDisplayReady === false) {
                 return;
             }
+            if (!I.shouldAnimateModelCatTransition()) {
+                await I.ensureModelReturnFormReady(returnEnterSequence);
+                if (!isCurrentReturn()) return;
+            }
 
-            await I.settleReturnedModelBounds(returnModelWasMoved);
+            await I.settleReturnedModelBounds(returnModelWasMoved, { isCurrentSettlement: isCurrentReturn });
+            if (!isCurrentReturn()) return;
 
             // 恢复 VRM canvas 的可见性
             const vrmCanvas = document.getElementById('vrm-canvas');
@@ -2626,6 +2708,8 @@
 
             // 延迟重置模式切换标志
             setTimeout(() => {
+                if (I.nekoCatReturnOperation && !isCurrentReturn()) return;
+                if (isGoodbyeRuntimeActive()) return;
                 I.S.isSwitchingMode = false;
             }, 500);
 
@@ -2644,25 +2728,22 @@
                     window.nekoLive2DPeek.restoreAnchor(live2DPeekRestoreAnchor).catch(() => {});
                 } catch (_) {}
             }
+            returnTerminalPublished = true;
             window.dispatchEvent(new CustomEvent('neko:cat-return-complete', {
                 detail: {
                     source: event && event.type ? event.type : 'return-click',
                     timestamp: Date.now()
                 }
             }));
-            returnTerminalPublished = true;
 
             console.log('[App] 请她回来完成，未自动开始会话，等待用户主动发起对话');
             } finally {
-                I.nekoCatReturnInProgress = false;
+                if (isCurrentReturn()) {
+                    I.nekoCatReturnOperation = null;
+                    I.nekoCatReturnInProgress = false;
+                }
                 if (!returnTerminalPublished) {
-                    window.dispatchEvent(new CustomEvent('neko:cat-return-abort', {
-                        detail: {
-                            source: event && event.type ? event.type : 'return-click',
-                            reason: 'return-incomplete',
-                            timestamp: Date.now()
-                        }
-                    }));
+                    publishReturnAbort();
                 }
             }
         };

@@ -282,6 +282,8 @@
     // CSS 的居中（top/left:50% + translate）。绝不退回 restorePosition() 的
     // positionWindowAtLeftMiddle() —— 那会把完整窗口甩到屏幕左中。
     I.restoreFullPosition = function restoreFullPosition() {
+        // Electron 完整窗自引入起就由桌面端按 fullChat 保存和恢复原生尺寸与位置。
+        if (document.body?.matches('.neko-electron-runtime[data-chat-host-kind="full"]')) return;
         if (I.isMobileWidth()) return;
         var shell = I.getShell();
         if (!shell) return;
@@ -306,6 +308,8 @@
     }
 
     I.renderWindow = function renderWindow() {
+        if (window.nekoChatHistory) window.nekoChatHistory.publish();
+        else if (typeof I.persistWebAskHistory === 'function') I.persistWebAskHistory();
         var overlay = I.getOverlay();
         if (!overlay || overlay.hidden) return;
         if (!I.mounted && I.getCurrentChatSurfaceMode() === 'compact') {
@@ -575,6 +579,31 @@
 
         I.dispatchHostEvent('import-image', {});
     }
+
+    // 语音消息：聊天窗等待这个 Promise；拒绝时 Error.name 为 AudioMessageRejected，
+    // message 为 'busy' 表示会话忙，其余视为一般失败（草稿保留，可用同一 requestId 重试）
+    I.handleComposerAudioMessage = function handleComposerAudioMessage(payload) {
+        var handler = I.state.onComposerAudioMessage;
+        if (typeof handler !== 'function') {
+            var unavailable = new Error('unavailable');
+            unavailable.name = 'AudioMessageRejected';
+            return Promise.reject(unavailable);
+        }
+        return Promise.resolve().then(function () {
+            return handler(payload);
+        });
+    };
+
+    I.handleAudioMessageActiveChange = function handleAudioMessageActiveChange(active, phase) {
+        I.state.audioMessageActive = active === true;
+        I.state.audioMessagePhase = typeof phase === 'string' ? phase : (active === true ? 'active' : 'idle');
+        if (!I.state.audioMessageActive && typeof I.state.deferredAudioMessageTarget === 'string') {
+            // 草稿刚结束：被推迟的收起马上生效，不留可以再点麦克风的空档
+            I.state.audioMessageTarget = I.state.deferredAudioMessageTarget;
+            I.state.deferredAudioMessageTarget = null;
+            I.renderWindow();
+        }
+    };
 
     I.handleComposerScreenshot = function handleComposerScreenshot() {
         var handled = false;
@@ -1395,40 +1424,34 @@
     //     球在光标下抖、cursor 在箭头/手之间闪；
     // (b) 给 root 设 inline opacity:0 做淡出，频繁点击时 setMinimized 因状态 desync 提前 return、
     //     跳过 opacity 复位 → root 卡在 0 = 输入框隐身。
-    // 这套机制竞态太重，已回退。现仅保留一个安全增强：给按下的毛绒球补「按下挤压」动画（CSS），
-    // 留一个短延时让挤压/擦除动画播完，再直接提交 minimized 最终态；不要复用 full surface 的整窗缩放。
+    // 按下毛绒球时播放挤压和擦除动画，擦除结束后直接提交 minimized 最终态。
     // 独立球出现时的「放大长出」靠球自身入场动画（neko-ball-appear），与此处解耦。
-    var COMPACT_MINIMIZE_PRESS_MS = 280; // = neko-compact-collapse-wipe 擦除时长：擦完再瞬时折叠
-    var compactMinimizePressTimer = 0;
+    var COMPACT_MINIMIZE_WIPE_FALLBACK_MS = 380; // Covers the 280ms wipe after its first rendered frame.
+    var compactMinimizeWipeCleanup = null;
     I.compactMinimizeCancelSeq = 0; // 折叠取消序号（见 clearCompactMinimizePressTimer），传给 React
     I.compactMinimizeBallTargetAnchor = null;
-    // 清掉挂起的「按下挤压→瞬时折叠」延时。窗口关闭/动画取消时必须调用，否则这个
-    // 跨 280ms 存活的回调会在窗口已关闭/重开后仍 setChatSurfaceMode('minimized')，
-    // 把更新后的状态覆盖成「幽灵最小化」（CodeRabbit Minor / Codex P2）。
+    // 关窗或切换形态时取消待完成的折叠，避免重新打开后被旧回调再次收起。
     I.clearCompactMinimizePressTimer = function clearCompactMinimizePressTimer() {
-        if (!compactMinimizePressTimer) return;
-        window.clearTimeout(compactMinimizePressTimer);
-        compactMinimizePressTimer = 0;
+        if (!compactMinimizeWipeCleanup) return;
+        compactMinimizeWipeCleanup();
         I.compactMinimizeBallTargetAnchor = null;
-        // 真清掉一个 pending 折叠延时 = 一次进行中的折叠被取消（如 280ms 内 closeWindow）。
+        // 仅在取消进行中的折叠时递增序号。
         // 递增序号；buildRenderProps 把它当 prop 传给 React，让组件在重开时立即复位
-        // compactCollapsing，而不必等 600ms 兜底——否则快速「关→重开」会让 compact 表面带着擦除
+        // compactCollapsing，而不必等兜底超时——否则快速「关→重开」会让 compact 表面带着擦除
         // mask 的不可见末态 + 历史区临时关闭重新出现（Codex P2）。
         I.compactMinimizeCancelSeq += 1;
         I.pendingChatSurfaceMode = null;
     }
     I.handleCompactMinimizeRequest = function handleCompactMinimizeRequest() {
-        if (I.isMinimizeTransitioning) return;
+        if (I.isMinimizeTransitioning || compactMinimizeWipeCleanup) return;
         I.rememberCompactMinimizeBallTargetAnchor();
-        // reduced-motion：折叠擦除/按压挤压动画已被 CSS（@media prefers-reduced-motion: reduce）
-        // 禁用，此时再延时 COMPACT_MINIMIZE_PRESS_MS(280ms) 才折叠，只会让窗口「点了没反应」一段，
-        // 无任何动画反馈。无障碍模式下直接立即折叠，保持即时响应（Codex P2）。
+        // 减少动态效果时没有擦除动画，立即折叠。
         var reduceMotion = false;
         try {
             reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
         } catch (e) {}
         if (reduceMotion) {
-            I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true });
+            I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
             return;
         }
         // 给按下的毛绒球补「按下挤压」弹性动画（CSS index.css neko-compact-minimize-press）。
@@ -1441,22 +1464,31 @@
                 pressIcon.classList.add('neko-minimize-ball-pressing');
             }
         } catch (e) {}
-        // 防重入：擦除途中再次点最小化忽略。
-        if (compactMinimizePressTimer) return;
-        // #1 折叠方向性擦除（右→左收）由 App.tsx 的 compactCollapsing state 驱动 className 实现
-        //    （onClick 里已 setCompactCollapsing(true)）—— 不再在此用 classList 加类（会被 React 重渲染覆盖）。
-        // web 与 Electron 统一走这条 = 擦除时长的延时再瞬时折叠：web 若同步 setChatSurfaceMode
-        // ('minimized') 会在下一帧前就让 isCompactSurface=false、卸载 .compact-chat-surface-shell，
-        // 新加的 neko-compact-collapsing 擦除遮罩与蓝条淡出根本来不及渲染（Codex P2）。
-        compactMinimizePressTimer = window.setTimeout(function () {
-            compactMinimizePressTimer = 0;
-            // 守卫：擦除期间宿主可能把 surface mode 切走（关闭/重开经
-            // closeWindow→cancelActiveAnimation 清掉本 timer；或经公开 API setChatSurfaceMode
-            // ('full') / setViewProps 直写 state 绕过清理）。只有「仍处于 compact」才执行这次
-            // 延迟折叠，否则会用陈旧的 minimized 覆盖更新后的模式（Codex P2）。两端通用。
+        var surface = I.getRoot()?.querySelector('.compact-chat-surface-shell');
+        function finishWipe() {
+            compactMinimizeWipeCleanup();
             if (I.getCurrentChatSurfaceMode() !== 'compact') return;
-            I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true });
-        }, COMPACT_MINIMIZE_PRESS_MS);
+            I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
+        }
+        function onWipeAnimation(event) {
+            if (event.target !== surface || event.animationName !== 'neko-compact-collapse-wipe') return;
+            if (event.type === 'animationend') {
+                finishWipe();
+                return;
+            }
+            // The compositor can start the wipe well after the click has been handled.
+            window.clearTimeout(fallbackTimer);
+            fallbackTimer = window.setTimeout(finishWipe, COMPACT_MINIMIZE_WIPE_FALLBACK_MS);
+        }
+        var fallbackTimer = window.setTimeout(finishWipe, COMPACT_MINIMIZE_WIPE_FALLBACK_MS);
+        compactMinimizeWipeCleanup = function () {
+            window.clearTimeout(fallbackTimer);
+            surface?.removeEventListener('animationstart', onWipeAnimation);
+            surface?.removeEventListener('animationend', onWipeAnimation);
+            compactMinimizeWipeCleanup = null;
+        };
+        surface?.addEventListener('animationstart', onWipeAnimation);
+        surface?.addEventListener('animationend', onWipeAnimation);
     }
 
     function handleMiniGameInviteChoice(option) {
@@ -1494,13 +1526,23 @@
         // （codex P2 指出原版 fetch 后 window.open 失败时 state 已 responded
         // 用户失去重试入口）。decline / later 路径不开窗口，无此处理。
         var preOpenedWindow = null;
+        // theater 复用具名窗口（桌面壳靠窗口名识别窗控），所以 window.open 可能返回
+        // 用户上一次邀约或「更多剧本」留下的旧选剧窗口。只有本次新建的空白窗口才归
+        // 我们写占位和关闭——接管旧窗口会擦掉用户正在浏览的页面。
+        var preOpenedIsFresh = false;
         if (option.choice === 'accept') {
             try {
-                preOpenedWindow = window.open('', '_blank');
+                preOpenedWindow = window.open('', prompt.gameType === 'theater' ? 'neko_theater_market' : '_blank');
                 if (preOpenedWindow) {
+                    // 已有同源窗口不是 about:blank；跨域读取抛异常则按「非新建」处理。
+                    try {
+                        preOpenedIsFresh = preOpenedWindow.location.href === 'about:blank';
+                    } catch (_) {
+                        preOpenedIsFresh = false;
+                    }
                     // 给个临时占位文本免得用户看到 about:blank 一闪
                     try {
-                        preOpenedWindow.document.write(
+                        if (preOpenedIsFresh) preOpenedWindow.document.write(
                             '<title>Loading…</title><body style="background:#111;color:#888;font:14px sans-serif;padding:20px">Loading mini-game…</body>'
                         );
                     } catch (_) {}
@@ -1509,10 +1551,13 @@
                 preOpenedWindow = null;
             }
         }
+        // 只关本次新建的占位窗口；旧选剧窗口只聚焦，别替用户关掉它。
         var closePreOpened = function () {
-            if (preOpenedWindow && !preOpenedWindow.closed) {
-                try { preOpenedWindow.close(); } catch (_) {}
-            }
+            if (!preOpenedWindow || preOpenedWindow.closed) return;
+            try {
+                if (preOpenedIsFresh) preOpenedWindow.close();
+                else preOpenedWindow.focus();
+            } catch (_) {}
         };
 
         // 必须带 CSRF token：后端 endpoint 用 _validate_local_mutation_request
@@ -1907,8 +1952,10 @@
         return hadVisibleState;
     }
 
-    I.setMessages = function setMessages(messages) {
+    function replaceMessages(messages, restoredMessageCount, keepClearedScreen) {
         cancelMessageReactions();
+        var historyRestore = restoredMessageCount !== null;
+        var restoredReplyKeys = historyRestore ? [] : undefined;
         // Compute fallback start past any explicit sortKey in incoming batch
         var maxIncomingSortKey = Array.isArray(messages)
             ? messages.reduce(function (max, message) {
@@ -1919,8 +1966,12 @@
             : -1;
         var nextSortKey = Math.max(I._sortKeySeq, maxIncomingSortKey + 1);
         var normalized = Array.isArray(messages)
-            ? messages.map(function (message) {
-                return I.normalizeMessage(message, nextSortKey++);
+            ? messages.map(function (message, index) {
+                var row = I.normalizeMessage(message, nextSortKey++);
+                if (historyRestore && index < restoredMessageCount && row?.role === 'assistant') {
+                    restoredReplyKeys.push(row.turnId ? 'turn:' + row.turnId : 'message:' + row.id);
+                }
+                return row;
             }).filter(Boolean)
             : [];
         I.state.messages = I.sortMessages(normalized);
@@ -1935,9 +1986,194 @@
             I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
         }
         I.invalidatePendingGalgameRequest();
+        window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', {
+            detail: {
+                conversationReset: I.state.messages.length === 0,
+                keepClearedScreen: keepClearedScreen === true,
+                historyRestore: historyRestore,
+                restoredReplyKeys: restoredReplyKeys,
+                streamingTurnIds: historyRestore ? I.state.messages.filter(function (message) {
+                    return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
+                }).map(function (message) { return message.turnId; }) : undefined
+            }
+        }));
         I.renderWindow();
         return I.state.messages;
     }
+
+    I.setMessages = function setMessages(messages, options) {
+        return replaceMessages(messages, null, !!(options && options.keepClearedScreen));
+    };
+
+    function mergeChatHistoryReplyBlocks(savedBlocks, liveBlocks, pendingMusicCommand) {
+        var savedText = savedBlocks[0];
+        var liveText = liveBlocks[0];
+        if (liveText?.type !== 'text' || typeof liveText.text !== 'string') return liveBlocks.length ? liveBlocks : savedBlocks;
+        var hasSavedText = savedText?.type === 'text' && typeof savedText.text === 'string';
+        var prefix = liveText.text;
+        if (pendingMusicCommand && prefix.endsWith(pendingMusicCommand)) {
+            prefix = prefix.slice(0, -pendingMusicCommand.length).trimEnd();
+        }
+        var keepSavedText = hasSavedText && savedText.text.startsWith(prefix)
+            && (prefix === liveText.text || savedText.text.length > prefix.length);
+        var text = keepSavedText ? savedText : liveText;
+        var extras = liveBlocks.length > 1 ? liveBlocks.slice(1) : savedBlocks.slice(hasSavedText ? 1 : 0);
+        return [text].concat(extras);
+    }
+
+    I.restoreChatHistory = function restoreChatHistory(snapshot) {
+        if (!Array.isArray(snapshot?.messages) || !Number.isFinite(snapshot.updatedAt)) return;
+        var resetAt = Number.isFinite(snapshot.resetAt) ? snapshot.resetAt
+            : (snapshot.messages.length ? 0 : snapshot.updatedAt);
+        function clearedByReset(message) {
+            return resetAt > 0 && message.createdAt <= resetAt;
+        }
+        var currentBubbles = new Map();
+        (window.currentTurnGeminiBubbles || []).forEach(function (bubble) {
+            var id = bubble?.dataset?.reactChatMessageId;
+            if (id) currentBubbles.set(id, bubble);
+        });
+        // Preserve the destination adapter's references to bubbles it is still streaming.
+        var liveMessages = I.state.messages.filter(function (message) {
+            return !clearedByReset(message) && currentBubbles.has(message.id);
+        });
+        var liveById = new Map(liveMessages.map(function (message) { return [message.id, message]; }));
+        var snapshotIds = new Set(snapshot.messages.map(function (message) { return message.id; }));
+        var unmatchedLive = liveMessages.filter(function (message) { return !snapshotIds.has(message.id); });
+        var unmatchedSaved = snapshot.messages.filter(function (message) { return !liveById.has(message.id); });
+        var mergeMessages = window.mergeMessagesEnabled ?? window.appState?.mergeMessagesEnabled;
+
+        function hasMatchingReplyPrefix(saved, live) {
+            if (saved.role !== 'assistant' || live.role !== 'assistant'
+                    || saved.status !== 'streaming' || live.status !== 'streaming'
+                    || !saved.turnId || saved.turnId !== live.turnId) return false;
+            var savedText = saved.blocks.length === 1 && saved.blocks[0].text;
+            var liveText = live.blocks.length === 1 && live.blocks[0].text;
+            return typeof savedText === 'string' && savedText.length > 0
+                && typeof liveText === 'string' && liveText.length > 0
+                && (savedText === liveText || (mergeMessages
+                    && (liveText.startsWith(savedText) || savedText.startsWith(liveText))));
+        }
+
+        var messages = snapshot.messages.map(function (saved) {
+            var live = liveById.get(saved.id);
+            if (!live) {
+                var candidates = unmatchedLive.filter(function (message) { return hasMatchingReplyPrefix(saved, message); });
+                if (candidates.length === 1 && unmatchedSaved.filter(function (message) {
+                    return hasMatchingReplyPrefix(message, candidates[0]);
+                }).length === 1) {
+                    live = candidates[0];
+                }
+            }
+            if (live) {
+                var blocks = mergeChatHistoryReplyBlocks(saved.blocks, live.blocks);
+                // The adapter may still be catching up with the restored text on its own socket.
+                if (live.status === 'streaming') currentBubbles.get(live.id).restoredHistoryBlocks = blocks;
+                return Object.assign({}, live, {
+                    blocks: blocks,
+                    sortKey: saved.sortKey
+                });
+            }
+            if (saved.status === 'streaming') return Object.assign({}, saved, { status: 'sent' });
+            return saved;
+        });
+        var savedIds = new Set(messages.map(function (message) { return message.id; }));
+        var isHandoff = Number.isFinite(snapshot.handoffStartedAt);
+        replaceMessages(messages.concat(I.state.messages.filter(function (message) {
+            if (savedIds.has(message.id) || clearedByReset(message)) return false;
+            var liveReply = message.role === 'assistant' && message.status === 'streaming' && liveById.has(message.id);
+            return message.createdAt > snapshot.updatedAt || (isHandoff && message.createdAt >= snapshot.handoffStartedAt)
+                || (liveReply && (isHandoff || snapshot.messages.length > 0));
+        })), messages.length);
+    };
+
+    var WEB_ASK_HISTORY_KEY = 'neko:web_ask_history:v1';
+    var WEB_ASK_HISTORY_MAX_CARDS = 20;
+    var WEB_ASK_HISTORY_MAX_CHARS = 8;
+    var restoredWebAskChars = Object.create(null);
+
+    function webAskCharKey(explicitName) {
+        var name = typeof explicitName === 'string' && explicitName.trim()
+            ? explicitName.trim()
+            : ((window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string'
+                ? window.lanlan_config.lanlan_name.trim() : '') || '__default__');
+        return name;
+    }
+
+    function safeWebAskStorage() {
+        try {
+            return typeof window.sessionStorage !== 'undefined' ? window.sessionStorage : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function readWebAskStore() {
+        try {
+            var storage = safeWebAskStorage();
+            if (!storage) return {};
+            var raw = storage.getItem(WEB_ASK_HISTORY_KEY);
+            if (!raw) return {};
+            var parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch (_) {
+            return {};
+        }
+    }
+
+    I.persistWebAskHistory = function persistWebAskHistory(explicitName) {
+        if (window.nekoChatHistory) return;
+        try {
+            var storage = safeWebAskStorage();
+            if (!storage) return;
+            var terminal = I.state.messages.filter(function (message) {
+                if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return false;
+                var b = message.blocks[0];
+                return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
+            }).slice(-WEB_ASK_HISTORY_MAX_CARDS);
+            if (!terminal.length) return;
+            var store = readWebAskStore();
+            var charKey = webAskCharKey(explicitName);
+            var existing = Array.isArray(store[charKey]) ? store[charKey] : [];
+            var byId = new Map();
+            existing.concat(terminal).forEach(function (message) {
+                if (!message || !message.id || !Array.isArray(message.blocks) || !message.blocks.length) return;
+                byId.delete(message.id);
+                byId.set(message.id, message);
+            });
+            store[charKey] = Array.from(byId.values()).slice(-WEB_ASK_HISTORY_MAX_CARDS);
+            var keys = Object.keys(store);
+            while (keys.length > WEB_ASK_HISTORY_MAX_CHARS) {
+                delete store[keys.shift()];
+            }
+            storage.setItem(WEB_ASK_HISTORY_KEY, JSON.stringify(store));
+        } catch (_) {
+            /* ignore quota or privacy storage failures */
+        }
+    };
+
+    I.restoreWebAskHistory = function restoreWebAskHistory(explicitName) {
+        if (window.nekoChatHistory) return false;
+        if (!safeWebAskStorage()) return false;
+        var charKey = webAskCharKey(explicitName);
+        if (restoredWebAskChars[charKey]) return false;
+        restoredWebAskChars[charKey] = true;
+        var store = readWebAskStore();
+        var saved = Array.isArray(store[charKey]) ? store[charKey].filter(function (message) {
+            if (!message || !message.id || !Array.isArray(message.blocks) || !message.blocks.length) return false;
+            var b = message.blocks[0];
+            return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
+        }).slice(-WEB_ASK_HISTORY_MAX_CARDS) : [];
+        if (!saved.length) return false;
+        var existingIds = new Set(I.state.messages.map(function (message) { return message && message.id; }));
+        var missing = saved.filter(function (message) { return !existingIds.has(message.id); });
+        if (!missing.length) return false;
+        I.restoreChatHistory({
+            messages: missing.concat(I.state.messages),
+            updatedAt: Date.now()
+        });
+        return true;
+    };
 
     I.setComposerHidden = function setComposerHidden(hidden) {
         var next = !!hidden;
@@ -2132,7 +2368,18 @@
     var reactionGeneration = 0;
     var reactionCandidates = new Map();
     var reactionAttempts = new Set();
-    var REACTION_EMOJIS = ['😊', '😄', '🥰', '✨', '🎉', '😢', '🥺', '🤗', '💧', '😮', '😲', '👀', '❗', '😤', '😠', '💢', '😾'];
+    // Any one emoji (owner decision D20): one grapheme matched whole as an emoji
+    // sequence (keycap, flag, tag flag, or pictographs with emoji presentation or
+    // the variation selector, skin tones and joiners). Plain text, letters, digits,
+    // text-style symbols and emoji carrying other marks are refused.
+    var REACTION_EMOJI_SEQUENCE = /^(?:[0-9#*]\u{FE0F}?\u{20E3}|\p{Regional_Indicator}\p{Regional_Indicator}|\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}|(?:(?:\p{Emoji_Presentation}\u{FE0F}?|\p{Extended_Pictographic}\u{FE0F})\p{Emoji_Modifier}?|\p{Extended_Pictographic}\p{Emoji_Modifier})(?:\u{200D}\p{Extended_Pictographic}\u{FE0F}?\p{Emoji_Modifier}?)*)$/u;
+    var reactionGraphemes = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
+        ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+    function isSingleReactionEmoji(value) {
+        if (typeof value !== 'string' || !value || value !== value.trim() || !REACTION_EMOJI_SEQUENCE.test(value)) return false;
+        if (reactionGraphemes) return Array.from(reactionGraphemes.segment(value)).length === 1;
+        return Array.from(value).length <= 8;
+    }
 
     function getReactionCharacterName() {
         return (window.appState && window.appState.lanlan_name)
@@ -2183,7 +2430,7 @@
     window.applyMessageReactionFromEmotion = function (target, result) {
         if (!target || target.generation !== reactionGeneration || getReactionCharacterName() !== target.name
                 || !result || result.error || !result.reaction
-                || result.reaction.author !== target.name || REACTION_EMOJIS.indexOf(result.reaction.emoji) < 0
+                || result.reaction.author !== target.name || !isSingleReactionEmoji(result.reaction.emoji)
                 || (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive())) return;
         var current = I.state.messages.find(function (m) { return m.id === target.message.id; });
         if (current !== target.message || current.role !== 'user' || current.status !== 'sent'
@@ -2195,6 +2442,7 @@
     };
 
     var MAX_MESSAGES = 50;
+    window.reactChatWindowHost.maxMessages = MAX_MESSAGES;
 
     function getNextAppendSortKey() {
         var maxExistingSortKey = Array.isArray(I.state.messages)
@@ -2239,8 +2487,17 @@
         return normalized;
     }
 
-    I.updateMessage = function updateMessage(messageId, patch) {
+    I.updateMessage = function updateMessage(messageId, patch, options) {
         var updatedMessage = null;
+        var bubble = window.currentGeminiMessage;
+        if (patch?.status === 'streaming' && Array.isArray(patch.blocks)
+                && bubble?.dataset?.reactChatMessageId === String(messageId) && bubble.restoredHistoryBlocks) {
+            // Text-only stream chunks leave attachments intact. An explicit block array replaces them.
+            var blocks = options?.streamText
+                ? mergeChatHistoryReplyBlocks(bubble.restoredHistoryBlocks, patch.blocks, options.pendingMusicCommand) : patch.blocks;
+            bubble.restoredHistoryBlocks = blocks;
+            patch = Object.assign({}, patch, { blocks: blocks });
+        }
 
         I.state.messages = I.state.messages.map(function (message, index) {
             if (String(message.id) !== String(messageId)) return message;
@@ -2300,6 +2557,90 @@
         // session_id 是 uuid 实际撞概率几乎 0，对偶清理更干净）。codex P2 指出。
         I.state.choicePrompt = null;
         I.state._launchedMiniGameSessionIds = Object.create(null);
+        // 角色切换或清空聊天后允许再次按角色从 sessionStorage 恢复 Web 端已终态的使魔询问卡片。
+        Object.keys(restoredWebAskChars).forEach(function (key) {
+            delete restoredWebAskChars[key];
+        });
+        I.renderWindow();
+    }
+
+    function cloneChoicePrompt(prompt) {
+        if (!prompt || typeof prompt !== 'object') return null;
+        return Object.assign({}, prompt, {
+            options: Array.isArray(prompt.options)
+                ? prompt.options.map(function (opt) {
+                    return opt && typeof opt === 'object' ? Object.assign({}, opt) : opt;
+                })
+                : []
+        });
+    }
+
+    I.captureSwitchSnapshot = function captureSwitchSnapshot() {
+        return {
+            messages: I.state.messages.map(I.cloneMessage),
+            choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
+            launchedMiniGameSessionIds: Object.keys(I.state._launchedMiniGameSessionIds || {}),
+            pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || '')
+        };
+    }
+
+    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot) {
+        if (!snapshot || typeof snapshot !== 'object') return;
+        var snapshotMessages = Array.isArray(snapshot.messages)
+            ? snapshot.messages.map(I.cloneMessage).filter(Boolean)
+            : [];
+        var seenIds = Object.create(null);
+        var maxSnapshotSortKey = -1;
+        snapshotMessages.forEach(function (msg, idx) {
+            if (msg.id !== undefined && msg.id !== null && msg.id !== '') {
+                seenIds[String(msg.id)] = true;
+            }
+            if (typeof msg.sortKey !== 'number' || !Number.isFinite(msg.sortKey)) {
+                msg.sortKey = idx;
+            }
+            if (msg.sortKey > maxSnapshotSortKey) {
+                maxSnapshotSortKey = msg.sortKey;
+            }
+        });
+        var nextPostClearSortKey = maxSnapshotSortKey + 1;
+        var liveMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
+        var postClearMessages = [];
+        liveMessages.forEach(function (msg) {
+            if (!msg) return;
+            var msgId = (msg.id !== undefined && msg.id !== null && msg.id !== '') ? String(msg.id) : '';
+            if (msgId && seenIds[msgId]) return;
+            if (msgId) seenIds[msgId] = true;
+            var cloned = I.cloneMessage(msg);
+            if (!cloned) return;
+            cloned.sortKey = nextPostClearSortKey++;
+            postClearMessages.push(cloned);
+        });
+        I.setMessages(snapshotMessages.concat(postClearMessages));
+
+        if (!I.state.choicePrompt && snapshot.choicePrompt) {
+            I.state.choicePrompt = cloneChoicePrompt(snapshot.choicePrompt);
+            scheduleChoicePromptReveal();
+        }
+
+        if (Array.isArray(snapshot.launchedMiniGameSessionIds) && snapshot.launchedMiniGameSessionIds.length > 0) {
+            if (!I.state._launchedMiniGameSessionIds || typeof I.state._launchedMiniGameSessionIds !== 'object') {
+                I.state._launchedMiniGameSessionIds = Object.create(null);
+            }
+            snapshot.launchedMiniGameSessionIds.forEach(function (sessionId) {
+                var normalizedId = String(sessionId || '');
+                if (normalizedId) {
+                    I.state._launchedMiniGameSessionIds[normalizedId] = true;
+                }
+            });
+        }
+
+        var restoredHandoffId = String(snapshot.pendingIcebreakerGalgameHandoffMessageId || '');
+        if (!I.state.pendingIcebreakerGalgameHandoffMessageId
+                && restoredHandoffId
+                && I.state.messages.some(function (msg) { return String(msg.id || '') === restoredHandoffId; })) {
+            I.state.pendingIcebreakerGalgameHandoffMessageId = restoredHandoffId;
+        }
+
         I.renderWindow();
     }
 

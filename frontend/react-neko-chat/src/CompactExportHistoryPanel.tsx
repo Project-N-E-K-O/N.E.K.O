@@ -1,3 +1,4 @@
+import { ClearChatScreenButton, useChatScreenVisibility } from './ChatScreenVisibility';
 import clsx from 'clsx';
 import {
   useEffect,
@@ -14,6 +15,7 @@ import {
 import { i18n } from './i18n';
 import MessageBlockView from './MessageBlockView';
 import MessageReactions from './MessageReactions';
+import ScreenObservationExposure, { getScreenObservationAnchorIds } from './ScreenObservationExposure';
 import ThinkingDots from './ThinkingDots';
 import { isTopicHintMessage } from './TopicHintBubble';
 import { hasVisibleMessageContent, type ChatMessage, type MessageAction } from './message-schema';
@@ -79,6 +81,7 @@ type CompactExportHistoryPanelProps = {
   choiceLayerAbove: boolean;
   visibilityState?: 'open' | 'closing';
   thinking?: boolean;
+  thinkingLabel?: string;
   failedStatusLabel: string;
   onAutoScrollToBottomChange: (enabled: boolean) => void;
   onToggleMessage: (messageId: string) => void;
@@ -163,6 +166,7 @@ function getCompactHistoryMessageClassName(message: ChatMessage, selected: boole
   return clsx('compact-export-history-message', {
     'is-user': message.role === 'user',
     'is-assistant': message.role === 'assistant' || message.role === 'tool',
+    'is-visit-peer': message.role === 'tool',
     'is-system': message.role === 'system',
     'is-selected': selected,
     'is-unselected': hasSelection && selectable && !selected,
@@ -175,7 +179,8 @@ function getCompactHistoryMessageClassName(message: ChatMessage, selected: boole
 function getCompactHistoryRoleGroup(message?: ChatMessage) {
   if (!message) return 'none';
   if (message.role === 'user') return 'user';
-  if (message.role === 'assistant' || message.role === 'tool') return 'assistant';
+  if (message.role === 'tool') return 'visit-peer';
+  if (message.role === 'assistant') return 'assistant';
   return 'system';
 }
 
@@ -188,7 +193,7 @@ function getStableCompactHistoryHash(seed: string) {
 }
 
 function hasRichCompactHistoryContent(message: ChatMessage) {
-  return message.blocks.some(block => block.type === 'image' || block.type === 'buttons' || block.type === 'html_card');
+  return message.blocks.some(block => block.type === 'image' || block.type === 'buttons' || block.type === 'html_card' || block.type === 'task_outcome');
 }
 
 function getCompactHistoryBubbleTone(
@@ -240,6 +245,7 @@ export default function CompactExportHistoryPanel({
   choiceLayerAbove,
   visibilityState = 'open',
   thinking = false,
+  thinkingLabel,
   failedStatusLabel,
   onAutoScrollToBottomChange,
   onToggleMessage,
@@ -266,6 +272,15 @@ export default function CompactExportHistoryPanel({
     () => allMessages.filter((message) => !isTopicHintMessage(message) && hasVisibleMessageContent(message)),
     [allMessages],
   );
+  const { isMessageHidden } = useChatScreenVisibility();
+  const displayMessages = useMemo(
+    () => mode === 'theater' ? messages : messages.filter(message => !isMessageHidden(message)),
+    [messages, mode, isMessageHidden],
+  );
+  const exposureAnchorIds = useMemo(
+    () => getScreenObservationAnchorIds(messages, allMessages),
+    [messages, allMessages],
+  );
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
   const autoScrollToBottomRef = useRef(autoScrollToBottom);
@@ -291,7 +306,7 @@ export default function CompactExportHistoryPanel({
     height: 0,
     scrollable: false,
   });
-  const selectedMessages = messages.filter(message => selectedIds.has(message.id));
+  const selectedMessages = displayMessages.filter(message => selectedIds.has(message.id));
   const previewHasSelection = selectedMessages.length > 0;
   const selectedMessageIds = selectedMessages.map(message => message.id);
   const selectedMessageSignature = selectedMessages.map(message => [
@@ -307,7 +322,7 @@ export default function CompactExportHistoryPanel({
   const exportActionsDisabled = !previewHasSelection || exportBusy;
   const historyInteractive = visibilityState === 'open';
   const selectionControlsInteractive = mode === 'chat' && historyInteractive && controlsOpen;
-  const historyHasContent = messages.length > 0 || thinking;
+  const historyHasContent = displayMessages.length > 0 || thinking;
   const scrollbarHitVisible = scrollbarVisible
     && !!scrollRef.current
     && !!getCompactHistoryScrollbarMetrics(scrollRef.current);
@@ -511,7 +526,7 @@ export default function CompactExportHistoryPanel({
         window.cancelAnimationFrame(frameId);
       }
     };
-  }, [autoScrollToBottom, messages, previewOpen, visibilityState, thinking]);
+  }, [autoScrollToBottom, displayMessages, previewOpen, visibilityState, thinking]);
 
   // 图片（尤其是远端表情包 / GIF）可能在上面的固定 settle 帧结束后才完成解码。若图片块没有
   // width/height 元数据，它会从 0 高度增长到固有高度；此时 scrollHeight 增大但 scrollTop 不会
@@ -691,6 +706,7 @@ export default function CompactExportHistoryPanel({
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>, message: ChatMessage, selectable: boolean) {
     if (!selectable) return;
+    if (isSelectionIgnoredTarget(event.target, event.currentTarget)) return;
     if (!selectionControlsInteractive) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
@@ -753,6 +769,7 @@ export default function CompactExportHistoryPanel({
               className={clsx('compact-export-preview-message', {
                 'is-user': message.role === 'user',
                 'is-assistant': message.role === 'assistant' || message.role === 'tool',
+                'is-visit-peer': message.role === 'tool',
                 'is-system': message.role === 'system',
               })}
               role="listitem"
@@ -845,6 +862,7 @@ export default function CompactExportHistoryPanel({
     <div
       className="compact-export-preview-region"
       data-compact-export-preview-open="true"
+      data-neko-capture-mask="history"
       data-compact-hit-region="true"
       data-compact-hit-region-id="history:preview"
       data-compact-hit-region-kind="preview"
@@ -960,6 +978,7 @@ export default function CompactExportHistoryPanel({
 
   return (
     <section
+      {...(choiceLayerAbove ? { inert: '' } : {})}
       className={clsx('compact-export-history-anchor', {
         'under-choice-prompt': choiceLayerAbove,
         'has-preview': previewOpen,
@@ -1044,13 +1063,13 @@ export default function CompactExportHistoryPanel({
           >
             {historyHasContent ? (
               <div ref={scrollContentRef} className="compact-export-history-scroll-content">
-                {messages.map((message, index) => {
+                {displayMessages.map((message, index) => {
                   const selectable = isCompactExportMessageSelectable(message);
                   const selected = selectedIds.has(message.id);
                   const selectionEnabled = selectionControlsInteractive && selectable;
                   const failed = message.status === 'failed';
                   const streaming = message.status === 'streaming';
-                  const tone = getCompactHistoryBubbleTone(message, index, messages[index - 1]);
+                  const tone = getCompactHistoryBubbleTone(message, index, displayMessages[index - 1]);
                   const motionStyle: CSSProperties & Record<string, string> = {
                     '--compact-history-enter-delay': resolveCompactHistoryEnterDelay(message, index),
                     '--compact-history-exit-delay': computeCompactHistoryExitDelay(index),
@@ -1072,6 +1091,7 @@ export default function CompactExportHistoryPanel({
                     >
                       <div
                         className="compact-export-history-bubble"
+                        data-neko-capture-mask="history"
                         role={selectionEnabled ? 'button' : undefined}
                         aria-pressed={selectionEnabled ? selected : undefined}
                         aria-disabled={selectionEnabled ? false : undefined}
@@ -1101,6 +1121,10 @@ export default function CompactExportHistoryPanel({
                               onAction={onAction}
                             />
                           ))}
+                          {exposureAnchorIds.has(message.id) ? (
+                            <ScreenObservationExposure messages={allMessages} turnId={message.turnId}
+                              interactive={!selectionEnabled} onAction={onAction} />
+                          ) : null}
                         </div>
                       </div>
                       <MessageReactions message={message} />
@@ -1115,9 +1139,9 @@ export default function CompactExportHistoryPanel({
                     data-message-role="assistant"
                     data-focus-thinking="true"
                   >
-                    <div className="compact-export-history-bubble focus-thinking-history-bubble">
+                    <div className="compact-export-history-bubble focus-thinking-history-bubble" data-neko-capture-mask="history">
                       <div className="compact-export-history-content">
-                        <ThinkingDots />
+                        <ThinkingDots label={thinkingLabel} />
                       </div>
                     </div>
                   </article>
@@ -1141,6 +1165,11 @@ export default function CompactExportHistoryPanel({
               onPointerCancel={finishScrollbarPointerDrag}
               onLostPointerCapture={finishScrollbarPointerDrag}
             />
+          ) : null}
+          {mode === 'chat' ? (
+            <div className={`chat-clear-screen-tools${controlsOpen ? ' is-selecting' : ''}`}>
+              <ClearChatScreenButton disabled={!historyInteractive || choiceLayerAbove || displayMessages.length === 0} />
+            </div>
           ) : null}
           {mode === 'chat' && controlsOpen ? (
             <div

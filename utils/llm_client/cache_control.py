@@ -14,24 +14,161 @@
 """Message-level cache-control injection helpers."""
 
 from __future__ import annotations
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     pass
 
+from .messages import _TYPE_TO_ROLE, message_metadata
+
 _CACHE_CONTROL_EPHEMERAL = {"type": "ephemeral"}
+_DEFAULT_EPHEMERAL_TTL_SECONDS = 300
+_TTL_DURATION_RE = re.compile(r"^\s*(\d+)\s*([smhd])\s*$", re.IGNORECASE)
+_SCHEMA_CACHE_CONTROL_RE = re.compile(
+    r"(?:input_schema|parameters)[^\n]{0,160}cache[_-]control",
+    re.IGNORECASE,
+)
 
 _TEXT_PART_TYPES = ("text", "input_text", "output_text")
+_ANTHROPIC_CACHEABLE_BLOCK_TYPES = frozenset({"text", "tool_result", "tool_use", "image", "document"})
+_ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4
+
+
+CACHE_STATIC_PREFIX_LEN_KEY = "cache_static_prefix_len"
+CACHE_EPHEMERAL_KEY = "cache_ephemeral"
+
+
+def _message_role(msg: Any) -> str:
+    if isinstance(msg, dict):
+        if "role" in msg:
+            return str(msg.get("role") or "")
+        if "type" in msg and "data" in msg:
+            t = str(msg.get("type") or "")
+            return _TYPE_TO_ROLE.get(t, t)
+        return ""
+    role = getattr(msg, "role", None)
+    if role is not None:
+        return str(role)
+    t = getattr(msg, "type", None)
+    if t is not None:
+        return _TYPE_TO_ROLE.get(str(t), str(t))
+    return ""
+
+
+def _extract_cache_hints(messages: Any) -> tuple[dict[int, int], set[int]]:
+    """Extract prefix-split offsets and ephemeral indices from message metadata.
+
+    Returns ``(prefix_splits, ephemeral_indices)`` before ``_normalize_messages``
+    strips internal ``metadata`` fields. ``prefix_splits`` only records entries
+    inside the leading contiguous ``system`` run; ``ephemeral_indices`` records
+    messages marked ``cache_ephemeral`` or ``turn_context == "ephemeral"``.
+    """
+    if isinstance(messages, str):
+        return {}, set()
+    prefix_splits: dict[int, int] = {}
+    ephemeral_indices: set[int] = set()
+    in_leading_system = True
+    try:
+        iterator = enumerate(messages)
+    except TypeError:
+        return {}, set()
+    for i, msg in iterator:
+        role = _message_role(msg)
+        if role != "system":
+            in_leading_system = False
+        meta = message_metadata(msg)
+        if not meta:
+            continue
+        if in_leading_system and CACHE_STATIC_PREFIX_LEN_KEY in meta:
+            val = meta.get(CACHE_STATIC_PREFIX_LEN_KEY)
+            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                prefix_splits[i] = val
+        if meta.get(CACHE_EPHEMERAL_KEY) or meta.get("turn_context") == "ephemeral":
+            ephemeral_indices.add(i)
+    return prefix_splits, ephemeral_indices
+
+
+def _split_system_prefix_blocks(
+    messages: list,
+    prefix_splits: dict[int, int],
+    ephemeral_indices: set[int] | None = None,
+) -> tuple[list, set[int], set[int]]:
+    """Split marked leading system strings into two consecutive ``system`` messages.
+
+    DashScope applies ``cache_control`` at message boundaries rather than between
+    intra-message content parts, so splitting a marked ``system`` message into
+    ``[static_system, dynamic_system]`` allows BP1 to isolate the stable prefix.
+
+    Returns ``(messages_or_copy, split_static_indices, remapped_ephemeral_indices)``.
+    Leaves the input untouched when no valid split applies.
+    """
+    orig_ephemeral = set(ephemeral_indices or ())
+    if not messages or not prefix_splits:
+        return messages, set(), orig_ephemeral
+    out: list = []
+    split_static_indices: set[int] = set()
+    new_ephemeral: set[int] = set()
+    for idx, msg in enumerate(messages):
+        split_pos = prefix_splits.get(idx)
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if (
+            split_pos is not None
+            and isinstance(msg, dict)
+            and msg.get("role") == "system"
+            and isinstance(content, str)
+            and 0 < split_pos < len(content)
+        ):
+            static_text = content[:split_pos]
+            dynamic_text = content[split_pos:]
+            if static_text and dynamic_text:
+                static_idx = len(out)
+                out.append({**msg, "content": static_text})
+                out.append({**msg, "content": dynamic_text})
+                split_static_indices.add(static_idx)
+                if idx in orig_ephemeral:
+                    new_ephemeral.add(static_idx)
+                continue
+        out_idx = len(out)
+        out.append(msg)
+        if idx in orig_ephemeral:
+            new_ephemeral.add(out_idx)
+    if not split_static_indices:
+        return messages, set(), orig_ephemeral
+    return out, split_static_indices, new_ephemeral
+
+
+def _has_cache_control_at_target(message: dict) -> bool:
+    """Return True when the message's last text part already carries a cache marker."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return False
+    idx = next(
+        (
+            i
+            for i in range(len(content) - 1, -1, -1)
+            if isinstance(content[i], dict)
+            and content[i].get("type") in _TEXT_PART_TYPES
+            and bool(content[i].get("text"))
+        ),
+        None,
+    )
+    if idx is None:
+        return False
+    return "cache_control" in content[idx]
+
 
 def _attach_cache_control(message: dict) -> dict | None:
     """Return a NEW message dict with ``cache_control: {"type": "ephemeral"}``
-    attached to a text content block, or ``None`` if there's nothing markable.
+    attached to its last non-empty text content block, or ``None`` if there's
+    nothing markable.
 
-    Anthropic (and Anthropic-compat gateways speaking OpenAI wire format) carry
-    the cache breakpoint on a content *block*, not on the message itself. A
-    plain-string ``content`` is promoted to a single text part so the marker
-    has somewhere to live; an existing parts list gets the marker on its last
-    text part. Defensive copy throughout — never mutates the input.
+    Anthropic (and Anthropic-compat / DashScope gateways speaking OpenAI wire
+    format) carry the cache breakpoint on a content *block*, not on the message
+    itself. A plain-string ``content`` is promoted to a single text part so the
+    marker has somewhere to live; an existing parts list gets the marker on its
+    last non-empty text part. Defensive copy throughout — never mutates the
+    input.
 
     Caveat for whoever flips a provider on: this promotes a string ``system``
     message into a content-parts array. Native Anthropic and most compat
@@ -47,8 +184,13 @@ def _attach_cache_control(message: dict) -> dict | None:
         return {**message, "content": [part]}
     if isinstance(content, list):
         idx = next(
-            (i for i in range(len(content) - 1, -1, -1)
-             if isinstance(content[i], dict) and content[i].get("type") in _TEXT_PART_TYPES),
+            (
+                i
+                for i in range(len(content) - 1, -1, -1)
+                if isinstance(content[i], dict)
+                and content[i].get("type") in _TEXT_PART_TYPES
+                and bool(content[i].get("text"))
+            ),
             None,
         )
         if idx is None:
@@ -62,42 +204,537 @@ def _attach_cache_control(message: dict) -> dict | None:
         return {**message, "content": new_parts}
     return None
 
-def _inject_cache_control(messages: list) -> list:
-    """Return a NEW messages list with a single body-level cache breakpoint
-    marker on the most stable prefix — the END of the leading contiguous run of
-    ``system`` messages, falling back to the last message when there's no
-    leading system message.
 
-    The "leading contiguous" choice (rather than "last system message anywhere")
-    is deliberate: some role-tagged histories in this codebase append a
-    *trailing*, non-instructional system message later in the conversation
-    (status notices, archive markers). Anchoring to the leading system block
-    keeps the breakpoint on the large stable prefix instead of letting a tiny
-    trailing system note steal it and cache almost nothing.
+def _inject_cache_control(
+    messages: list,
+    *,
+    cache_conversation: bool = False,
+    rolling_tail: bool = False,
+    skip_cache_write: bool = False,
+    split_system_indices: set[int] | None = None,
+    ephemeral_indices: set[int] | None = None,
+) -> list:
+    """Return a NEW messages list with body-level ``cache_control`` breakpoints.
 
-    Used only for providers whose caching needs a request-*body* flag rather
-    than a header (see ``config.providers.CacheProviderConfig.requires_body_flag``
-    / ``ChatOpenAI.enable_cache_control``). Header-based providers (DashScope)
-    never reach here. Defensive copy — the input list and its dicts are left
-    untouched, so repeated calls are idempotent. No-op (returns the input) when
-    the list is empty or the chosen message has no markable text content.
+    Breakpoint 1 anchors on the most stable prefix — either the split static
+    ``system`` message recorded in ``split_system_indices`` (leaving trailing
+    dynamic ``system`` messages unmarked) or the END of the leading contiguous
+    run of ``system`` messages. When ``cache_conversation`` is True, breakpoint 2
+    marks the newest non-ephemeral ``user`` message after the leading system
+    prefix (never promoting ``tool`` or ``assistant`` messages); when
+    ``rolling_tail`` is True (and ``cache_conversation`` is False), breakpoint 2
+    marks the newest non-ephemeral non-system message. When ``skip_cache_write``
+    is True, the disposable trailing message is skipped for breakpoint 2 so
+    one-shot requests read the warm prefix without writing a throwaway entry.
+
+    Used only when ``ChatOpenAI.enable_cache_control`` is True. Defensive copy
+    — never mutates inputs, idempotent on already-marked messages, and returns
+    ``messages`` itself when no modifications are needed.
     """
     if not messages:
         return messages
-    target: int | None = None
+    system_end: int | None = None
     for i, m in enumerate(messages):
         if isinstance(m, dict) and m.get("role") == "system":
-            target = i
+            system_end = i
         else:
             break
-    if target is None:
-        target = len(messages) - 1
-    chosen = messages[target]
-    if not isinstance(chosen, dict):
+
+    ephemeral = ephemeral_indices or set()
+    split_sys = split_system_indices or set()
+    conv_end = len(messages) - 1 if skip_cache_write else len(messages)
+    out: list | None = None
+
+    if system_end is not None:
+        split_in_run = [i for i in split_sys if 0 <= i <= system_end]
+        bp1_idx = min(split_in_run) if split_in_run else system_end
+        if bp1_idx not in ephemeral:
+            chosen = messages[bp1_idx]
+            if isinstance(chosen, dict):
+                marked = _attach_cache_control(chosen)
+                if marked is not None:
+                    out = list(messages)
+                    out[bp1_idx] = marked
+        conv_ephemeral = [i for i in ephemeral if system_end < i < conv_end]
+        bp2_end = min(conv_ephemeral) if conv_ephemeral else conv_end
+        if cache_conversation:
+            user_indices = [
+                i
+                for i in range(system_end + 1, bp2_end)
+                if i not in ephemeral
+                and isinstance(messages[i], dict)
+                and messages[i].get("role") == "user"
+            ]
+            for idx in reversed(user_indices):
+                msg = messages[idx]
+                if _has_cache_control_at_target(msg):
+                    break
+                marked = _attach_cache_control(msg)
+                if marked is not None:
+                    if out is None:
+                        out = list(messages)
+                    out[idx] = marked
+                    break
+        elif rolling_tail:
+            non_system = [
+                i
+                for i in range(system_end + 1, bp2_end)
+                if i not in ephemeral
+                and isinstance(messages[i], dict)
+                and messages[i].get("role") != "system"
+            ]
+            for idx in reversed(non_system):
+                base = out if out is not None else messages
+                marked_tail = _attach_cache_control(base[idx])
+                if marked_tail is not None:
+                    if out is None:
+                        out = list(messages)
+                    out[idx] = marked_tail
+                    break
+                content = base[idx].get("content")
+                if isinstance(content, list) and any(
+                    isinstance(part, dict) and "cache_control" in part for part in content
+                ):
+                    break
+        return messages if out is None else out
+
+    leading_ephemeral = [i for i in ephemeral if 0 <= i < conv_end]
+    bp2_end = min(leading_ephemeral) if leading_ephemeral else conv_end
+    eligible = [i for i in range(bp2_end) if i not in ephemeral]
+    if not eligible:
         return messages
-    marked = _attach_cache_control(chosen)
-    if marked is None:
-        return messages
-    out = list(messages)
-    out[target] = marked
+
+    if cache_conversation:
+        marked_conv = False
+        user_candidates = [
+            i
+            for i in eligible
+            if isinstance(messages[i], dict) and messages[i].get("role") == "user"
+        ]
+        for idx in reversed(user_candidates):
+            msg = messages[idx]
+            if _has_cache_control_at_target(msg):
+                marked_conv = True
+                break
+            marked = _attach_cache_control(msg)
+            if marked is not None:
+                out = list(messages)
+                out[idx] = marked
+                marked_conv = True
+                break
+        if not marked_conv:
+            for idx in reversed(eligible):
+                msg = messages[idx]
+                if not isinstance(msg, dict) or msg.get("role") in ("assistant", "tool"):
+                    continue
+                if _has_cache_control_at_target(msg):
+                    break
+                marked = _attach_cache_control(msg)
+                if marked is not None:
+                    out = list(messages)
+                    out[idx] = marked
+                    break
+        return messages if out is None else out
+
+    if rolling_tail:
+        fallback_idx = eligible[-1]
+        chosen = messages[fallback_idx]
+        if not isinstance(chosen, dict):
+            return messages
+        marked = _attach_cache_control(chosen)
+        if marked is None:
+            return messages
+        out = list(messages)
+        out[fallback_idx] = marked
+        return out
+
+    for idx in reversed(eligible):
+        chosen = messages[idx]
+        if not isinstance(chosen, dict):
+            return messages
+        if chosen.get("role") == "tool":
+            continue
+        if _has_cache_control_at_target(chosen):
+            return messages
+        marked = _attach_cache_control(chosen)
+        if marked is None:
+            return messages
+        out = list(messages)
+        out[idx] = marked
+        return out
+    return messages
+
+
+def _count_anthropic_breakpoints(payload: dict) -> int:
+    """Count existing ``cache_control`` markers in an Anthropic Messages payload."""
+    count = 0
+    system = payload.get("system")
+    if isinstance(system, list):
+        count += sum(1 for blk in system if isinstance(blk, dict) and "cache_control" in blk)
+    tools = payload.get("tools")
+    if isinstance(tools, list):
+        count += sum(1 for tool in tools if isinstance(tool, dict) and "cache_control" in tool)
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            if isinstance(content, list):
+                count += sum(1 for blk in content if isinstance(blk, dict) and "cache_control" in blk)
+    return count
+
+
+def _has_anthropic_cache_control(payload: dict) -> bool:
+    """Return whether an Anthropic Messages payload currently carries any ``cache_control`` marker."""
+    return _count_anthropic_breakpoints(payload) > 0
+
+
+def _cache_control_ttl_seconds(marker: object) -> int:
+    """Return the TTL in seconds represented by a ``cache_control`` dict (0 if absent)."""
+    if not isinstance(marker, dict):
+        return 0
+    ttl = marker.get("ttl")
+    if ttl is None:
+        return _DEFAULT_EPHEMERAL_TTL_SECONDS
+    if isinstance(ttl, (int, float)) and not isinstance(ttl, bool):
+        return max(0, int(ttl))
+    if isinstance(ttl, str):
+        match = _TTL_DURATION_RE.match(ttl)
+        if match is not None:
+            amount = int(match.group(1))
+            unit = match.group(2).lower()
+            scale = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+            return amount * scale
+    # Unknown explicit TTL string: treat conservatively as longer than 5m so we
+    # never inject a shorter default breakpoint before it.
+    return 3600
+
+
+def _max_ttl_in_blocks(blocks: object) -> int:
+    if not isinstance(blocks, list):
+        return 0
+    return max(
+        (_cache_control_ttl_seconds(blk.get("cache_control")) for blk in blocks if isinstance(blk, dict) and "cache_control" in blk),
+        default=0,
+    )
+
+
+def _max_ttl_in_messages(messages: object, start: int = 0) -> int:
+    if not isinstance(messages, list):
+        return 0
+    best = 0
+    for msg in messages[start:]:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            best = max(best, _max_ttl_in_blocks(content))
+    return best
+
+
+def _is_anthropic_cacheable_block(block: object) -> bool:
+    """Return whether an Anthropic content block can carry ``cache_control``.
+
+    Thinking blocks (``thinking``, ``redacted_thinking``) and empty text blocks
+    are rejected by the Messages API when stamped with ``cache_control``.
+    """
+    if not isinstance(block, dict):
+        return False
+    block_type = block.get("type")
+    if block_type not in _ANTHROPIC_CACHEABLE_BLOCK_TYPES:
+        return False
+    if block_type == "text":
+        return bool(block.get("text"))
+    return True
+
+
+def _has_anthropic_cache_scope(payload: dict) -> bool:
+    """Return whether any ``cache_control`` marker in ``payload`` carries a ``scope`` field."""
+    system = payload.get("system")
+    if isinstance(system, list) and any(
+        isinstance(blk, dict) and isinstance(blk.get("cache_control"), dict) and "scope" in blk["cache_control"]
+        for blk in system
+    ):
+        return True
+    tools = payload.get("tools")
+    if isinstance(tools, list) and any(
+        isinstance(tool, dict) and isinstance(tool.get("cache_control"), dict) and "scope" in tool["cache_control"]
+        for tool in tools
+    ):
+        return True
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            if isinstance(content, list) and any(
+                isinstance(blk, dict) and isinstance(blk.get("cache_control"), dict) and "scope" in blk["cache_control"]
+                for blk in content
+            ):
+                return True
+    return False
+
+
+def _strip_scope_from_block(block: object) -> object:
+    if not isinstance(block, dict):
+        return block
+    cc = block.get("cache_control")
+    if not isinstance(cc, dict) or "scope" not in cc:
+        return block
+    new_cc = {k: v for k, v in cc.items() if k != "scope"}
+    return {**block, "cache_control": new_cc}
+
+
+def _strip_anthropic_cache_scope(payload: dict) -> dict:
+    """Return a copy of an Anthropic payload with ``cache_control.scope`` removed."""
+    out = dict(payload)
+    system = out.get("system")
+    if isinstance(system, list):
+        out["system"] = [_strip_scope_from_block(blk) for blk in system]
+    tools = out.get("tools")
+    if isinstance(tools, list):
+        out["tools"] = [_strip_scope_from_block(tool) for tool in tools]
+    messages = out.get("messages")
+    if isinstance(messages, list):
+        cleaned_msgs = []
+        for msg in messages:
+            if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+                cleaned_msgs.append({**msg, "content": [_strip_scope_from_block(blk) for blk in msg["content"]]})
+            else:
+                cleaned_msgs.append(msg)
+        out["messages"] = cleaned_msgs
     return out
+
+
+def _apply_anthropic_cache_control(
+    payload: dict,
+    *,
+    skip_cache_write: bool = False,
+    skip_tail_blocks: int = 0,
+) -> dict:
+    """Return a NEW Anthropic Messages payload with up to 4 ephemeral cache breakpoints.
+
+    Places breakpoints at:
+      1. ``system`` (preserving any pre-marked global-static prefix block and
+         marking the final un-marked cacheable system block as ``ephemeral``),
+      2. ``tools[-1]`` (stable tool definitions),
+      3. Rolling conversation tail — the last cacheable content block of the
+         newest message, or before the disposable tail when ``skip_cache_write``
+         is True so one-shot turns (compaction summaries, side questions) read
+         the warm prefix without paying cache-creation cost for their tail.
+
+    Respects Anthropic's 4-breakpoint limit, preserves caller-specified TTL
+    ordering (``tools -> system -> messages`` requires longer TTLs before
+    shorter ones), and never mutates the caller's dicts or lists.
+    """
+    budget = _ANTHROPIC_MAX_CACHE_BREAKPOINTS - _count_anthropic_breakpoints(payload)
+    if budget <= 0:
+        return payload
+
+    out = dict(payload)
+    max_sys_ttl = _max_ttl_in_blocks(out.get("system"))
+    max_msg_ttl = _max_ttl_in_messages(out.get("messages"))
+
+    # 1) System breakpoint on the final un-marked cacheable system block (so a
+    # static block with scope="global" keeps its own breakpoint while the
+    # dynamic tail gets a session-scoped ephemeral breakpoint too).
+    system = out.get("system")
+    if max_msg_ttl <= _DEFAULT_EPHEMERAL_TTL_SECONDS:
+        if isinstance(system, str) and system:
+            out["system"] = [{"type": "text", "text": system, "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}]
+            budget -= 1
+        elif isinstance(system, list) and system:
+            sys_idx = next(
+                (i for i in range(len(system) - 1, -1, -1) if _is_anthropic_cacheable_block(system[i])),
+                None,
+            )
+            if sys_idx is not None and not (isinstance(system[sys_idx], dict) and "cache_control" in system[sys_idx]):
+                new_sys = list(system)
+                new_sys[sys_idx] = {**new_sys[sys_idx], "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}
+                out["system"] = new_sys
+                budget -= 1
+
+    # 2) Tools tail breakpoint (wire order: tools precede system and messages).
+    tools = out.get("tools")
+    if budget > 0 and isinstance(tools, list) and tools and max(max_sys_ttl, max_msg_ttl) <= _DEFAULT_EPHEMERAL_TTL_SECONDS:
+        if not any(isinstance(tool, dict) and "cache_control" in tool for tool in tools):
+            last_tool = tools[-1]
+            if isinstance(last_tool, dict):
+                new_tools = list(tools)
+                new_tools[-1] = {**last_tool, "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}
+                out["tools"] = new_tools
+                budget -= 1
+
+    # 3) Rolling message tail breakpoint.
+    messages = out.get("messages")
+    if budget > 0 and isinstance(messages, list) and messages:
+        placed = False
+        # When skip_cache_write is True and consecutive same-role messages were
+        # merged into messages[-1], preserve the boundary before the disposable
+        # suffix so we still hit the warm cache on the preceding blocks.
+        if skip_cache_write and skip_tail_blocks > 0:
+            last_msg = messages[-1]
+            if isinstance(last_msg, dict) and isinstance(last_msg.get("content"), list):
+                content = last_msg["content"]
+                prefix_end = len(content) - skip_tail_blocks
+                if prefix_end > 0:
+                    suffix_ttl = _max_ttl_in_blocks(content[prefix_end:])
+                    if suffix_ttl <= _DEFAULT_EPHEMERAL_TTL_SECONDS:
+                        if any(isinstance(blk, dict) and "cache_control" in blk for blk in content[:prefix_end]):
+                            placed = True
+                        else:
+                            blk_idx = next(
+                                (i for i in range(prefix_end - 1, -1, -1) if _is_anthropic_cacheable_block(content[i])),
+                                None,
+                            )
+                            if blk_idx is not None:
+                                new_blocks = list(content)
+                                new_blocks[blk_idx] = {
+                                    **new_blocks[blk_idx],
+                                    "cache_control": dict(_CACHE_CONTROL_EPHEMERAL),
+                                }
+                                new_msgs = list(messages)
+                                new_msgs[-1] = {**last_msg, "content": new_blocks}
+                                out["messages"] = new_msgs
+                                placed = True
+        if not placed:
+            search_end = len(messages) - 1 if skip_cache_write else len(messages)
+            for msg_idx in range(search_end - 1, -1, -1):
+                if _max_ttl_in_messages(messages, start=msg_idx + 1) > _DEFAULT_EPHEMERAL_TTL_SECONDS:
+                    break
+                msg = messages[msg_idx]
+                if not isinstance(msg, dict):
+                    continue
+                content = msg.get("content")
+                if isinstance(content, str) and content:
+                    new_msgs = list(messages)
+                    new_msgs[msg_idx] = {
+                        **msg,
+                        "content": [{"type": "text", "text": content, "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}],
+                    }
+                    out["messages"] = new_msgs
+                    break
+                if isinstance(content, list) and content:
+                    if any(isinstance(blk, dict) and "cache_control" in blk for blk in content):
+                        break
+                    blk_idx = next(
+                        (i for i in range(len(content) - 1, -1, -1) if _is_anthropic_cacheable_block(content[i])),
+                        None,
+                    )
+                    if blk_idx is not None:
+                        new_blocks = list(content)
+                        new_blocks[blk_idx] = {**new_blocks[blk_idx], "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}
+                        new_msgs = list(messages)
+                        new_msgs[msg_idx] = {**msg, "content": new_blocks}
+                        out["messages"] = new_msgs
+                        break
+
+    return out
+
+
+def _strip_anthropic_cache_control(payload: dict) -> dict:
+    """Return a copy of an Anthropic Messages payload with all ``cache_control`` keys removed."""
+    out = dict(payload)
+
+    system = out.get("system")
+    if isinstance(system, list):
+        cleaned_sys = [
+            ({k: v for k, v in blk.items() if k != "cache_control"} if isinstance(blk, dict) else blk)
+            for blk in system
+        ]
+        if (
+            len(cleaned_sys) == 1
+            and isinstance(cleaned_sys[0], dict)
+            and set(cleaned_sys[0].keys()) == {"type", "text"}
+            and cleaned_sys[0].get("type") == "text"
+            and isinstance(cleaned_sys[0].get("text"), str)
+        ):
+            out["system"] = cleaned_sys[0]["text"]
+        else:
+            out["system"] = cleaned_sys
+
+    tools = out.get("tools")
+    if isinstance(tools, list):
+        out["tools"] = [
+            ({k: v for k, v in tool.items() if k != "cache_control"} if isinstance(tool, dict) else tool)
+            for tool in tools
+        ]
+
+    messages = out.get("messages")
+    if isinstance(messages, list):
+        cleaned_msgs = []
+        for msg in messages:
+            if not isinstance(msg, dict):
+                cleaned_msgs.append(msg)
+                continue
+            content = msg.get("content")
+            if isinstance(content, list):
+                cleaned_blocks = [
+                    ({k: v for k, v in blk.items() if k != "cache_control"} if isinstance(blk, dict) else blk)
+                    for blk in content
+                ]
+                cleaned_msgs.append({**msg, "content": cleaned_blocks})
+            else:
+                cleaned_msgs.append(msg)
+        out["messages"] = cleaned_msgs
+
+    return out
+
+
+def _error_rejection_text(exc: BaseException) -> str | None:
+    status = getattr(exc, "status_code", None)
+    if status is not None and status not in (400, 422):
+        return None
+    parts: list[str] = []
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict):
+            for key in ("message", "param", "type"):
+                val = err.get(key)
+                if isinstance(val, str) and val:
+                    parts.append(val)
+        elif isinstance(body.get("message"), str):
+            parts.append(body["message"])
+    if not parts:
+        parts.append(str(exc))
+    return "\n".join(parts)
+
+
+def _is_cache_scope_rejection(exc: BaseException) -> bool:
+    """Return True when an upstream 400/422 error rejects ``cache_control.scope``."""
+    text = _error_rejection_text(exc)
+    if not text:
+        return False
+    stripped = _SCHEMA_CACHE_CONTROL_RE.sub("", text).lower()
+    if "scope" not in stripped:
+        return False
+    return (
+        "cache_control" in stripped
+        or "cache-control" in stripped
+        or "extra inputs" in stripped
+        or "unknown field" in stripped
+        or "unrecognized" in stripped
+        or "unexpected" in stripped
+        or "invalid" in stripped
+        or "system." in stripped
+    )
+
+
+def _is_cache_control_rejection(exc: BaseException) -> bool:
+    """Return True when an upstream 400/422 error rejects protocol-level ``cache_control``.
+
+    Inspects structured error fields when available and avoids treating tool
+    schema validation errors (e.g. ``input_schema.properties.cache_control``)
+    as a cache-control capability rejection.
+    """
+    text = _error_rejection_text(exc)
+    if not text:
+        return False
+    low = text.lower()
+    if "cache_control" not in low and "cache-control" not in low:
+        return False
+    stripped = _SCHEMA_CACHE_CONTROL_RE.sub("", text).lower()
+    return "cache_control" in stripped or "cache-control" in stripped

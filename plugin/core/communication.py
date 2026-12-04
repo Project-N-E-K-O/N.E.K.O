@@ -7,30 +7,37 @@ media uplink so large payloads cannot block results, status, or stop commands.
 from __future__ import annotations
 
 import asyncio
-import os
+from collections.abc import Mapping
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, ClassVar, Dict, Optional, TypeVar
+from typing import Any, Awaitable, Callable, ClassVar, Dict, Optional, TypeVar
 
+from plugin._types.entry_metadata import MAX_SCHEMA_DEPTH, entry_contract_fields, schema_depth_exceeds
+from plugin._types.exceptions import PluginExecutionError
+from plugin.core.call_registry import CallLink, current_delivery_link
+from plugin.core.rpc import RpcPeer, RpcRemoteError
+from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
+from plugin.core.zmq_transport import (
+    CH_COMM,
+    CH_MSG,
+    CH_MSG_BATCH,
+    CH_RES,
+    CH_STS,
+    HostTransport,
+)
+from plugin.logging_config import format_log_text as _format_log_text
 from plugin.logging_config import logger
-
-from plugin.utils.time_utils import now_iso
 from plugin.settings import (
-    PLUGIN_ZMQ_MESSAGE_PUSH_BATCH_SIZE,
-    PLUGIN_TRIGGER_TIMEOUT,
-    PLUGIN_SHUTDOWN_TIMEOUT,
-    QUEUE_GET_TIMEOUT,
     MESSAGE_CONSUMER_SLEEP_INTERVAL,
     PLUGIN_LOG_MESSAGE_FORWARD,
     PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS,
+    PLUGIN_SHUTDOWN_TIMEOUT,
+    PLUGIN_TRIGGER_TIMEOUT,
+    PLUGIN_ZMQ_MESSAGE_PUSH_BATCH_SIZE,
+    QUEUE_GET_TIMEOUT,
 )
-from plugin._types.exceptions import PluginExecutionError
-from plugin._types.entry_metadata import entry_contract_fields
-from plugin.logging_config import format_log_text as _format_log_text
-from plugin.core.zmq_transport import (
-    HostTransport, CH_RES, CH_STS, CH_MSG, CH_MSG_BATCH, CH_COMM,
-)
+from plugin.utils.time_utils import now_iso
 
 _T = TypeVar("_T")
 STARTUP_RESULT_REQ_ID = "__plugin_startup__"
@@ -73,15 +80,19 @@ class PluginCommunicationResourceManager:
     plugin_id: str
     transport: HostTransport
     logger: Any = field(default_factory=lambda: logger.bind(component="communication"))
+    process_status: Optional[Callable[[], bool | None]] = None
+    on_process_exit: Optional[Callable[[], None]] = None
 
     # async internals
-    _pending_futures: Dict[str, asyncio.Future] = field(default_factory=dict)
+    _rpc_peer: Optional[RpcPeer] = field(default=None, init=False, repr=False)
+    _startup_ready: Optional[asyncio.Event] = field(default=None, init=False, repr=False)
+    _process_watch_task: Optional[asyncio.Task] = field(default=None, init=False, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
+    _connection_id: str = field(default_factory=lambda: str(uuid.uuid4()), init=False, repr=False)
     _uplink_consumer_task: Optional[asyncio.Task] = None
     _message_consumer_task: Optional[asyncio.Task] = None
     _image_consumer_task: Optional[asyncio.Task] = None
     _shutdown_event: Optional[asyncio.Event] = None
-    _message_target_queue: Optional[asyncio.Queue] = None
-    _background_tasks: set[asyncio.Task] = field(default_factory=set)
     _owner_loop: Optional[asyncio.AbstractEventLoop] = None
     _startup_result: Optional[dict] = field(default=None, init=False, repr=False)
     _last_forward_log_key: Optional[tuple] = field(default=None, init=False, repr=False)
@@ -98,6 +109,10 @@ class PluginCommunicationResourceManager:
     # shutdown has cancelled only to wake them; see _poll_transport.
     _polling_tasks: set = field(default_factory=set, init=False, repr=False)
     _poll_wakeups: set = field(default_factory=set, init=False, repr=False)
+    _last_service_port_update_token: str | None = field(default=None, init=False, repr=False)
+
+    def has_service_port_update(self, token: str) -> bool:
+        return bool(token) and self._last_service_port_update_token == token
 
     # ── lifecycle ────────────────────────────────────────────────
 
@@ -126,19 +141,12 @@ class PluginCommunicationResourceManager:
             raise
         return await asyncio.wrap_future(future)
 
-    async def _start_local(self, message_target_queue: Optional[asyncio.Queue] = None) -> None:
-        self._message_target_queue = message_target_queue
+    async def _start_local(self) -> None:
+        self._closed = False
         if self._uplink_consumer_task is None or self._uplink_consumer_task.done():
             self._uplink_consumer_task = asyncio.create_task(self._consume_uplink())
             self.logger.debug("Started uplink consumer for plugin {}", self.plugin_id)
-        recv_message = getattr(self.transport, "recv_message", None)
-        if (
-            callable(recv_message)
-            and (
-                self._message_consumer_task is None
-                or self._message_consumer_task.done()
-            )
-        ):
+        if self._message_consumer_task is None or self._message_consumer_task.done():
             self._message_consumer_task = asyncio.create_task(
                 self._consume_message_uplink()
             )
@@ -152,49 +160,53 @@ class PluginCommunicationResourceManager:
         ):
             self._image_consumer_task = asyncio.create_task(self._consume_images())
             self.logger.debug("Started image consumer for plugin {}", self.plugin_id)
+        if self.process_status is not None and (self._process_watch_task is None or self._process_watch_task.done()):
+            self._process_watch_task = asyncio.create_task(self._watch_process())
 
-    async def start(self, message_target_queue: Optional[asyncio.Queue] = None) -> None:
-        await self._run_on_owner_loop(self._start_local(message_target_queue=message_target_queue))
+    async def _watch_process(self) -> None:
+        self._ensure_shutdown_event()
+        while self._shutdown_event is not None and not self._shutdown_event.is_set():
+            if self.process_status is not None and self.process_status() is False:
+                # A final result may already be in the control socket. Let its
+                # independent consumer drain before failing the remaining calls.
+                await asyncio.sleep(0.02)
+                self._close_rpc_requests()
+                if callable(self.on_process_exit):
+                    try:
+                        self.on_process_exit()
+                    except Exception:
+                        self.logger.debug("on_process_exit callback failed for plugin {}", self.plugin_id)
+                self.logger.warning("Plugin process exited: plugin_id={}", self.plugin_id)
+                return
+            await asyncio.sleep(0.05)
+
+    async def start(self) -> None:
+        await self._run_on_owner_loop(self._start_local())
 
     async def _prepare_startup_wait_local(self) -> None:
-        existing = self._pending_futures.pop(STARTUP_RESULT_REQ_ID, None)
-        if existing is not None and not existing.done():
-            existing.cancel()
         self._startup_result = None
-        self._pending_futures[STARTUP_RESULT_REQ_ID] = asyncio.get_running_loop().create_future()
+        self._startup_ready = asyncio.Event()
 
     async def prepare_startup_wait(self) -> None:
         await self._run_on_owner_loop(self._prepare_startup_wait_local())
 
     async def _wait_for_startup_local(self, timeout: float, allow_startup_error: bool = False) -> Any:
-        result = self._startup_result
-        if result is None:
-            future = self._pending_futures.get(STARTUP_RESULT_REQ_ID)
-            if future is None:
-                future = asyncio.get_running_loop().create_future()
-                self._pending_futures[STARTUP_RESULT_REQ_ID] = future
-            try:
-                result = await asyncio.wait_for(future, timeout=timeout)
-            except asyncio.TimeoutError:
-                self._pending_futures.pop(STARTUP_RESULT_REQ_ID, None)
-                raise TimeoutError(
-                    f"Plugin {self.plugin_id} startup timed out after {timeout}s"
-                ) from None
-
-        self._pending_futures.pop(STARTUP_RESULT_REQ_ID, None)
-        self._startup_result = None
-        if isinstance(result, dict):
-            data = result.get("data")
-            if isinstance(data, dict) and data.get("startup_error"):
-                if allow_startup_error:
-                    return data
-                raise RuntimeError(str(data["startup_error"]))
-            if result.get("success"):
+        if self._startup_result is None:
+            if self._startup_ready is None:
+                self._startup_ready = asyncio.Event()
+            await asyncio.wait_for(self._startup_ready.wait(), timeout=timeout)
+        result, self._startup_result = self._startup_result, None
+        self._startup_ready = None
+        if not isinstance(result, dict):
+            raise RuntimeError("Plugin connection closed during startup")
+        data = result.get("data")
+        if isinstance(data, dict) and data.get("startup_error"):
+            if allow_startup_error:
                 return data
-            error = result.get("error")
-        else:
-            error = result
-        raise RuntimeError(str(error or "plugin startup failed"))
+            raise RuntimeError(str(data["startup_error"]))
+        if result.get("success"):
+            return data
+        raise RuntimeError(str(result.get("error") or "plugin startup failed"))
 
     async def wait_for_startup(self, timeout: float, allow_startup_error: bool = False) -> Any:
         return await self._run_on_owner_loop(
@@ -221,6 +233,7 @@ class PluginCommunicationResourceManager:
             self._uplink_consumer_task,
             self._message_consumer_task,
             self._image_consumer_task,
+            self._process_watch_task,
         ]
         for consumer_task in consumer_tasks:
             if consumer_task is None or consumer_task.done():
@@ -266,21 +279,7 @@ class PluginCommunicationResourceManager:
                 else:
                     task.cancel()
 
-        self._cleanup_pending_futures()
-
-        if self._background_tasks:
-            for t in list(self._background_tasks):
-                try:
-                    if t.get_loop() is asyncio.get_running_loop():
-                        t.cancel()
-                    else:
-                        t.get_loop().call_soon_threadsafe(t.cancel)
-                except Exception:
-                    pass
-            same_loop_tasks = [t for t in self._background_tasks if not t.done() and t.get_loop() is asyncio.get_running_loop()]
-            if same_loop_tasks:
-                await asyncio.gather(*same_loop_tasks, return_exceptions=True)
-            self._background_tasks.clear()
+        self._close_rpc_requests()
 
         self._uplink_consumer_task = None
         self._message_consumer_task = None
@@ -291,59 +290,67 @@ class PluginCommunicationResourceManager:
     async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         await self._run_on_owner_loop(self._shutdown_local(timeout=timeout))
         self._owner_loop = None
+        if self._rpc_peer is not None:
+            await self._rpc_peer.aclose()
+        self._rpc_peer = None
+        from plugin.server.application.plugins import capability_gate
+
+        # Lost system-use counts still held for this plugin: no later batch.
+        capability_gate.flush_system_use_loss(self.plugin_id)
 
     # ── pending futures ──────────────────────────────────────────
 
     def get_pending_requests_count(self) -> int:
-        return len(self._pending_futures)
+        return self._rpc_peer.pending_count if self._rpc_peer else 0
 
-    def _cleanup_pending_futures(self) -> None:
-        count = len(self._pending_futures)
-        for _rid, fut in self._pending_futures.items():
-            if not fut.done():
-                fut.cancel()
-        self._pending_futures.clear()
-        if count > 0:
-            self.logger.debug("Cleaned up {} pending futures for plugin {}", count, self.plugin_id)
+    def _close_rpc_requests(self) -> None:
+        was_closed = self._closed
+        self._closed = True
+        if self._rpc_peer is not None:
+            self._rpc_peer.close()
+        if self._startup_ready is not None:
+            self._startup_ready.set()
+        if not was_closed and self.process_status is not None:
+            from plugin.core.state import state
+            try:
+                ingress = state.plugin_control_ingress
+                if ingress is not None:
+                    ingress.notify_disconnect({"type": "RPC_DISCONNECT", "from_plugin": self.plugin_id,
+                        "_rpc_connection_id": self._connection_id})
+            except RuntimeError:
+                self.logger.warning("RPC disconnect owner is unavailable: plugin_id={}", self.plugin_id)
 
     # ── send commands (downlink) ─────────────────────────────────
 
-    async def _send_command_and_wait_local(
-        self,
-        req_id: str,
-        msg: dict,
-        timeout: float | None,
-        error_context: str,
-    ) -> Any:
-        future: asyncio.Future = asyncio.get_running_loop().create_future()
-        self._pending_futures[req_id] = future
-        try:
-            await self.transport.send_command(msg)
-        except Exception as e:
-            self._pending_futures.pop(req_id, None)
-            raise RuntimeError(
-                f"Failed to send command to plugin {self.plugin_id} ({error_context}): {e}"
-            ) from e
+    def _get_rpc_peer(self) -> RpcPeer:
+        if self._closed:
+            from plugin.core.rpc import RpcClosedError
+            raise RpcClosedError("Plugin RPC connection closed")
+        if self._rpc_peer is None:
+            self._rpc_peer = RpcPeer(self._send_rpc_request, cancel=self._cancel_rpc_request, logger=self.logger)
+        return self._rpc_peer
 
+    async def _send_rpc_request(self, request: dict, timeout: float | None) -> None:
+        command = dict(request)
+        command["req_id"] = command.pop("request_id")
+        await self.transport.send_command(command)
+
+    async def _cancel_rpc_request(self, request: dict) -> None:
+        operation = request.get("type")
+        prefix = {"TRIGGER_CUSTOM": "custom", "TRIGGER": "trigger", "UI_CONTEXT": "ui_context"}.get(operation)
+        if prefix is None:
+            return
+        args = request.get("args", {})
+        context = args.get("_ctx", {}) if isinstance(args, Mapping) else {}
+        raw_run_id = context.get("run_id") if operation == "TRIGGER" and isinstance(context, Mapping) else None
+        run_id = raw_run_id.strip() if isinstance(raw_run_id, str) and raw_run_id.strip() else None
+        await self.transport.send_command({"type": "CANCEL_RUN", "run_id": run_id or f"{prefix}:{request['request_id']}"})
+
+    async def _send_command_and_wait_local(self, req_id: str, msg: dict, timeout: float | None, error_context: str) -> Any:
         try:
-            result = await asyncio.wait_for(future, timeout=timeout)
-            if result["success"]:
-                return result["data"]
-            raise PluginExecutionError(
-                self.plugin_id, error_context, result.get("error", "Unknown error"),
-            )
-        except asyncio.TimeoutError:
-            self.logger.error(
-                "Plugin {} {} timed out after {}s, req_id={}",
-                self.plugin_id, error_context, timeout, req_id,
-            )
-            async def _cleanup():
-                await asyncio.sleep(2.0)
-                self._pending_futures.pop(req_id, None)
-            ct = asyncio.create_task(_cleanup())
-            self._background_tasks.add(ct)
-            ct.add_done_callback(self._background_tasks.discard)
-            raise TimeoutError(f"{error_context} execution timed out after {timeout}s") from None
+            return await self._get_rpc_peer().request(str(msg["type"]), msg, timeout=timeout, request_id=req_id)
+        except RpcRemoteError as exc:
+            raise PluginExecutionError(self.plugin_id, error_context, exc.message) from exc
 
     async def _send_command_and_wait(
         self,
@@ -357,16 +364,58 @@ class PluginCommunicationResourceManager:
         )
 
     async def trigger(self, entry_id: str, args: dict, timeout: float | None = PLUGIN_TRIGGER_TIMEOUT) -> Any:
-        return await self._run_on_owner_loop(self._trigger_local(entry_id, args, timeout))
+        # Read the call site's link on its own loop, then pass it explicitly.
+        return await self._run_on_owner_loop(
+            self._trigger_local(entry_id, args, timeout, call_link=current_delivery_link())
+        )
 
-    async def _trigger_local(self, entry_id: str, args: dict, timeout: float | None = PLUGIN_TRIGGER_TIMEOUT) -> Any:
+    async def _trigger_local(
+        self,
+        entry_id: str,
+        args: dict,
+        timeout: float | None = PLUGIN_TRIGGER_TIMEOUT,
+        *,
+        call_link: CallLink | None = None,
+    ) -> Any:
         req_id = str(uuid.uuid4())
         self.logger.debug(
             "[CommManager] TRIGGER plugin_id={}, entry_id={}, req_id={}",
             self.plugin_id, entry_id, req_id,
         )
         msg = {"type": "TRIGGER", "req_id": req_id, "entry_id": entry_id, "args": args, "timeout": timeout}
-        return await self._send_command_and_wait_local(req_id, msg, timeout, f"entry {entry_id}")
+        return await self._send_delivery(
+            req_id, msg, timeout, f"entry {entry_id}",
+            event_type="plugin_entry", event_id=entry_id, call_link=call_link,
+        )
+
+    async def _send_delivery(
+        self,
+        req_id: str,
+        msg: dict,
+        timeout: float | None,
+        error_context: str,
+        *,
+        event_type: str,
+        event_id: str,
+        call_link: CallLink | None,
+    ) -> Any:
+        """Send one TRIGGER / TRIGGER_CUSTOM, registered for the call chain."""
+        from plugin.server.application.plugins import capability_gate
+
+        record = capability_gate.begin_call(self.plugin_id, req_id, event_type, event_id, call_link)
+        if record is None:
+            return await self._send_command_and_wait_local(req_id, msg, timeout, error_context)
+        # Next to args, never inside them: entry arguments and _ctx are unchanged.
+        msg["_call_chain"] = capability_gate.chain_payload(record)
+        started = time.monotonic()
+        failure: BaseException | None = None
+        try:
+            return await self._send_command_and_wait_local(req_id, msg, timeout, error_context)
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            capability_gate.end_call(record, capability_gate.result_code(failure), started)
 
     async def trigger_custom_event(
         self,
@@ -376,7 +425,9 @@ class PluginCommunicationResourceManager:
         timeout: float = PLUGIN_TRIGGER_TIMEOUT,
     ) -> Any:
         return await self._run_on_owner_loop(
-            self._trigger_custom_event_local(event_type, event_id, args, timeout)
+            self._trigger_custom_event_local(
+                event_type, event_id, args, timeout, call_link=current_delivery_link()
+            )
         )
 
     async def get_ui_context(self, context_id: str = "main", timeout: float = 5.0) -> Any:
@@ -397,6 +448,8 @@ class PluginCommunicationResourceManager:
         event_id: str,
         args: dict,
         timeout: float = PLUGIN_TRIGGER_TIMEOUT,
+        *,
+        call_link: CallLink | None = None,
     ) -> Any:
         req_id = str(uuid.uuid4())
         self.logger.info(
@@ -409,9 +462,11 @@ class PluginCommunicationResourceManager:
             "event_type": event_type,
             "event_id": event_id,
             "args": args,
+            "timeout": timeout,
         }
-        return await self._send_command_and_wait_local(
+        return await self._send_delivery(
             req_id, msg, timeout, f"custom event {event_type}.{event_id}",
+            event_type=event_type, event_id=event_id, call_link=call_link,
         )
 
     async def send_freeze_command(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> Dict[str, Any]:
@@ -466,12 +521,32 @@ class PluginCommunicationResourceManager:
         except Exception as e:
             raise RuntimeError(f"Failed to push BUS_CHANGE to plugin {self.plugin_id}: {e}") from e
 
+    async def push_permissions(self, snapshot: Dict[str, Any]) -> None:
+        await self._run_on_owner_loop(self._push_permissions_local(snapshot))
+
+    async def _push_permissions_local(self, snapshot: Dict[str, Any]) -> None:
+        msg = {
+            "type": PERMISSIONS_UPDATE,
+            "revision": snapshot.get("revision"),
+            "states": dict(snapshot.get("states") or {}),
+            "checks_disabled": bool(snapshot.get("checks_disabled")),
+        }
+        try:
+            await self.transport.send_command(msg)
+        except Exception as e:
+            raise RuntimeError(f"Failed to push PERMISSIONS_UPDATE to plugin {self.plugin_id}: {e}") from e
+
     async def send_stop_command(self, timeout: float = 0.5) -> None:
         await self._run_on_owner_loop(self._send_stop_command_local(timeout))
 
     async def _send_stop_command_local(self, timeout: float = 0.5) -> None:
+        # A timeout only stops waiting. Cancelling the send would withdraw a
+        # STOP still queued behind a backlog; kept, it reaches a child that
+        # catches up, and transport.close() settles it otherwise.
+        stop_send = asyncio.ensure_future(self.transport.send_command({"type": "STOP"}))
+        stop_send.add_done_callback(lambda task: task.cancelled() or task.exception())
         try:
-            await asyncio.wait_for(self.transport.send_command({"type": "STOP"}), timeout=timeout)
+            await asyncio.wait_for(asyncio.shield(stop_send), timeout=timeout)
             self.logger.debug("Sent STOP to plugin {}", self.plugin_id)
         except asyncio.TimeoutError:
             self.logger.warning("Sending STOP to plugin {} timed out after {}s", self.plugin_id, timeout)
@@ -482,11 +557,12 @@ class PluginCommunicationResourceManager:
         await self._run_on_owner_loop(self._send_plugin_response_local(msg))
 
     async def _send_plugin_response_local(self, msg: dict) -> None:
-        """Forward a plugin-to-plugin response to the child via the downlink."""
-        try:
+        msg = dict(msg)
+        bounded = msg.pop("_bounded_downlink", False) is True
+        if bounded:
+            await self.transport.send_response(msg, bounded=True)
+        else:
             await self.transport.send_response(msg)
-        except Exception as e:
-            self.logger.warning("Failed to send plugin response to {}: {}", self.plugin_id, e)
 
     # ── status drain (sync, called from routes) ──────────────────
 
@@ -542,6 +618,9 @@ class PluginCommunicationResourceManager:
         # main_server-side bookkeeping.
         "LLM_TOOL_REGISTER": "_handle_llm_tool_register",
         "LLM_TOOL_UNREGISTER": "_handle_llm_tool_unregister",
+        # The plugin process's own system.* uses (plugin/core/system_audit.py).
+        "SYSTEM_AUDIT": "_handle_system_audit",
+        "SERVICE_PORT_UPDATE": "_handle_service_port_update",
     }
 
     async def _consume_uplink(self) -> None:
@@ -575,15 +654,6 @@ class PluginCommunicationResourceManager:
                             self._status_buffer.put_nowait(payload)
                         except asyncio.QueueFull:
                             pass
-                elif ch == CH_MSG:
-                    # Compatibility for host transports that expose no
-                    # recv_message at all, so the isolated consumer below never
-                    # starts and both planes arrive here. A real HostTransport
-                    # is not one of them: it always binds a message socket, and
-                    # its recv() refuses message channels on the control uplink
-                    # so that a plugin cannot use that socket to route message
-                    # traffic around the message plane's frame ceiling.
-                    await self._route_message(payload)
                 elif ch == CH_COMM:
                     await self._route_comm(payload)
                 else:
@@ -600,14 +670,13 @@ class PluginCommunicationResourceManager:
         """Consume authenticated plugin messages independently of control RPCs."""
         self._ensure_shutdown_event()
         se = self._shutdown_event
-        recv_message = getattr(self.transport, "recv_message", None)
-        if se is None or not callable(recv_message):
+        if se is None:
             return
 
         poll_ms = int(QUEUE_GET_TIMEOUT * 1000)
         while not se.is_set():
             try:
-                result = await self._poll_transport(recv_message, poll_ms)
+                result = await self._poll_transport(self.transport.recv_message, poll_ms)
                 if result is None:
                     continue
                 channel, payload = result
@@ -714,22 +783,19 @@ class PluginCommunicationResourceManager:
 
     def _dispatch_result(self, res: dict) -> None:
         req_id = res.get("req_id")
-        if not req_id:
+        if req_id == STARTUP_RESULT_REQ_ID:
+            self._startup_result = res
+            if self._startup_ready is not None:
+                self._startup_ready.set()
+            return
+        if not isinstance(req_id, str) or not req_id:
             self.logger.warning("Result without req_id from plugin {}", self.plugin_id)
             return
-        fut = self._pending_futures.get(req_id)
-        if fut:
-            if not fut.done():
-                fut.set_result(res)
-            if req_id != STARTUP_RESULT_REQ_ID:
-                self._pending_futures.pop(req_id, None)
-        elif req_id == STARTUP_RESULT_REQ_ID:
-            self._startup_result = res
+        error = None if res.get("success") else res.get("error") or "Plugin execution failed"
+        if self._rpc_peer is not None:
+            self._rpc_peer.receive(req_id, result=res.get("data"), error=error)
         else:
-            self.logger.warning(
-                "Result for unknown req_id {} from plugin {}. Known: {}",
-                req_id, self.plugin_id, list(self._pending_futures.keys())[:5],
-            )
+            self.logger.debug("Result without an active RPC peer: plugin_id={}, req_id={}", self.plugin_id, req_id)
 
     # ── message routing ──────────────────────────────────────────
 
@@ -746,6 +812,12 @@ class PluginCommunicationResourceManager:
         se = self._shutdown_event
         if se and se.is_set():
             return
+        if msg.get("type") == "MESSAGE_PUSH":
+            # Internal field: never forwarded, whatever either side's setting.
+            parent = msg.pop("_rpc_parent_request_id", None)
+            from plugin.server.application.plugins import capability_gate
+
+            capability_gate.check(self.plugin_id, parent, capability_gate.MESSAGES_PUSH, "MESSAGE_PUSH")
         await self._forward_message(msg)
 
     def _publish_message_to_plane(self, msg: Dict[str, Any]) -> bool:
@@ -755,9 +827,8 @@ class PluginCommunicationResourceManager:
         subscribes to the plane's ``messages.`` topic and pushes what it sees to
         main_server. The control-plane store this method sits next to is a cache
         -- ``append_message_record``'s own comment forbids mirroring it into the
-        plane -- and ``_message_target_queue`` has no consumer, so without this
-        write ``push_message()`` answers ``submitted=True`` for a message nobody
-        will ever hear.
+        plane -- so without this write ``push_message()`` answers
+        ``submitted=True`` for a message nobody will ever hear.
 
         The host is the writer on purpose. A plugin writing the ingest socket
         directly (what this branch replaced) can put any ``plugin_id`` it likes
@@ -847,34 +918,13 @@ class PluginCommunicationResourceManager:
                 state.append_message_record(msg)
             except Exception:
                 self.logger.debug("Failed to store message for plugin {}", self.plugin_id, exc_info=True)
-            # After the cache and BEFORE the legacy queue guard below: the plane
-            # is the delivery path and the queue is a leftover, so a host with no
-            # queue wired must still deliver. Gated on the same "not yet stored"
+            # The plane is the delivery path. Gated on the same "not yet stored"
             # condition so a record replayed through here is not published twice.
             self._publish_message_to_plane(msg)
 
-        if not self._message_target_queue:
-            return
-
-        try:
-            # put_nowait, never a bounded await. This queue (state.message_queue)
-            # has no consumer anywhere in the tree -- lifecycle_service passes it
-            # in and everything else only writes -- so it fills once and stays
-            # full. The old `wait_for(put(...), 0.05)` then charged every single
-            # push 50 ms for a mirror nobody reads; harmless while push_message
-            # wrote the plane itself, but this branch made _forward_message the
-            # only path, so it would have capped delivery at ~20 msg/s.
-            #
-            # Kept rather than deleted because it is still a compatibility
-            # mirror: a consumer attaching later gets messages while there is
-            # room, and gets nothing instead of a stall when there is not. The
-            # actual delivery already happened above, in the plane write.
-            self._message_target_queue.put_nowait(msg)
-        except asyncio.QueueFull:
-            return
-
         if PLUGIN_LOG_MESSAGE_FORWARD:
-            log_content = _format_log_text(msg.get("content", ""))
+            content = msg.get("content", "")
+            content_length = len(content) if isinstance(content, str) else 0
             window = PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS
             if window and window > 0:
                 now_ts = time.monotonic()
@@ -883,7 +933,7 @@ class PluginCommunicationResourceManager:
                     msg.get("source", "unknown"),
                     msg.get("priority", 0),
                     msg.get("description", ""),
-                    log_content,
+                    _format_log_text(content),
                 )
                 last_key = self._last_forward_log_key
                 last_ts = self._last_forward_log_time
@@ -892,21 +942,21 @@ class PluginCommunicationResourceManager:
                     return
                 if last_key is not None and self._last_forward_log_repeat_count > 0:
                     self.logger.info(
-                        "[MESSAGE FORWARD] (suppressed {} duplicates for Plugin: {} | Source: {} | Priority: {} | Description: {})",
+                        "[MESSAGE FORWARD] (suppressed {} duplicates for Plugin: {} | Source: {} | Priority: {})",
                         self._last_forward_log_repeat_count,
-                        last_key[0], last_key[1], last_key[2], last_key[3],
+                        last_key[0], last_key[1], last_key[2],
                     )
                 self._last_forward_log_key = key
                 self._last_forward_log_time = now_ts
                 self._last_forward_log_repeat_count = 0
 
             self.logger.info(
-                "[MESSAGE FORWARD] Plugin: {} | Source: {} | Priority: {} | Description: {} | Content: {}",
+                "[MESSAGE FORWARD] Plugin: {} | Source: {} | Priority: {} | Message ID: {} | Content length: {}",
                 self.plugin_id,
                 msg.get("source", "unknown"),
                 msg.get("priority", 0),
-                msg.get("description", ""),
-                log_content,
+                msg.get("message_id", ""),
+                content_length,
             )
 
     # ── plugin-to-plugin comm routing ────────────────────────────
@@ -915,11 +965,19 @@ class PluginCommunicationResourceManager:
         """Forward a plugin-to-plugin request to the central comm queue."""
         try:
             from plugin.core.state import state
-            comm_queue = state.plugin_comm_queue
-            if comm_queue is not None:
-                trusted_msg = dict(msg)
-                trusted_msg["from_plugin"] = self.plugin_id
-                await comm_queue.put(trusted_msg)
+            from plugin.core.rpc import RpcClosedError, rpc_reply
+            trusted_msg = dict(msg)
+            trusted_msg["from_plugin"] = self.plugin_id
+            trusted_msg["_rpc_connection_id"] = self._connection_id
+            try:
+                ingress = state.plugin_control_ingress
+                if ingress is None:
+                    raise RpcClosedError("Plugin control router is not running")
+                await ingress.enqueue(trusted_msg, is_current=lambda: not self._closed)
+            except (asyncio.QueueFull, RpcClosedError, TimeoutError) as exc:
+                if msg.get("type") not in {"RPC_CANCEL", "RPC_DISCONNECT"}:
+                    code = "BUSY" if isinstance(exc, asyncio.QueueFull) else ("DEADLINE_EXCEEDED" if isinstance(exc, TimeoutError) else "CONNECTION_CLOSED")
+                    await asyncio.wait_for(self.send_plugin_response(rpc_reply(trusted_msg, error={"code": code, "message": "Plugin control request was not admitted"})), timeout=0.25)
         except Exception as e:
             self.logger.warning("Failed to route comm message from plugin {}: {}", self.plugin_id, e)
 
@@ -927,8 +985,8 @@ class PluginCommunicationResourceManager:
 
     async def _handle_entry_update(self, msg: Dict[str, Any]) -> None:
         try:
+            from plugin._types.events import EventHandler, EventMeta
             from plugin.core.state import state
-            from plugin._types.events import EventMeta, EventHandler
 
             action = msg.get("action")
             entry_id = msg.get("entry_id")
@@ -951,6 +1009,14 @@ class PluginCommunicationResourceManager:
             if action == "register":
                 if not meta_dict:
                     self.logger.warning("ENTRY_UPDATE register missing meta: {}", msg)
+                    return
+                # Same bound the SDK enforces at registration: every later copy
+                # or projection of the schema (GET /plugins, previews) recurses.
+                if schema_depth_exceeds(meta_dict.get("output_schema")):
+                    self.logger.warning(
+                        "ENTRY_UPDATE register rejected: output_schema nests deeper than {} levels: entry_id={}, plugin_id={}",
+                        MAX_SCHEMA_DEPTH, entry_id, plugin_id,
+                    )
                     return
                 ipc_metadata = {
                     **(meta_dict.get("metadata") if isinstance(meta_dict.get("metadata"), dict) else {}),
@@ -1014,6 +1080,53 @@ class PluginCommunicationResourceManager:
         except Exception:
             self.logger.exception("Failed to handle STATIC_UI_REGISTER")
 
+    async def _handle_service_port_update(self, msg: Dict[str, Any]) -> None:
+        try:
+            from plugin.core.service_proxy_registry import plugin_service_registry
+
+            plugin_id = self.plugin_id
+            token = msg.get("token")
+            if not isinstance(token, str) or not token:
+                self.logger.warning(
+                    "Ignoring SERVICE_PORT_UPDATE without instance token for plugin {}",
+                    plugin_id,
+                )
+                return
+            port = msg.get("port")
+            if port is None:
+                if plugin_service_registry.unbind_port(plugin_id, token):
+                    self._last_service_port_update_token = token
+                    self.logger.info("Unbound local service port for plugin {}", plugin_id)
+                return
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                self.logger.warning(
+                    "Invalid port in SERVICE_PORT_UPDATE for plugin {}: {!r}",
+                    plugin_id,
+                    port,
+                )
+                return
+            if plugin_service_registry.bind_port(plugin_id, token, port):
+                self._last_service_port_update_token = token
+                self.logger.info("Bound local service port {} for plugin {}", port, plugin_id)
+            elif plugin_service_registry.is_current_token(plugin_id, token):
+                # SDK `bind_port()` stops any previous managed server before emitting IPC;
+                # clear the stale port binding so requests do not hit a released loopback port.
+                if plugin_service_registry.unbind_port(plugin_id, token):
+                    self._last_service_port_update_token = token
+                self.logger.warning(
+                    "Rejected SERVICE_PORT_UPDATE for plugin {} on reserved host port {}",
+                    plugin_id,
+                    port,
+                )
+            else:
+                self.logger.debug(
+                    "Ignoring stale SERVICE_PORT_UPDATE for plugin {} (port {})",
+                    plugin_id,
+                    port,
+                )
+        except Exception:
+            self.logger.exception("Failed to handle SERVICE_PORT_UPDATE")
+
     async def _handle_llm_tool_register(self, msg: Dict[str, Any]) -> None:
         """Handle an LLM_TOOL_REGISTER IPC notification from a plugin.
 
@@ -1026,12 +1139,17 @@ class PluginCommunicationResourceManager:
 
         Errors are logged but never re-raised — the plugin already
         committed locally, and a transient ``main_server`` outage
-        shouldn't crash the plugin's uplink consumer. The plugin can
-        observe success/failure later via list_tools or by issuing a
-        re-register.
+        shouldn't crash the plugin's uplink consumer. Plugins that need
+        the real outcome use ``register_llm_tool_async``, which goes
+        through the request-response handler in
+        ``plugin/server/messaging/handlers/llm_tools.py`` instead.
         """
         try:
-            from plugin.server.messaging.llm_tool_registry import register_remote_tool
+            from plugin.server.messaging.llm_tool_registry import (
+                RemoteToolError,
+                parse_register_request,
+                register_remote_tool,
+            )
 
             incoming_pid = msg.get("plugin_id")
             if incoming_pid and incoming_pid != self.plugin_id:
@@ -1041,34 +1159,40 @@ class PluginCommunicationResourceManager:
                 )
                 return
 
-            name = msg.get("name")
-            if not isinstance(name, str) or not name:
-                self.logger.warning("LLM_TOOL_REGISTER missing name: {}", msg)
+            fields = parse_register_request(msg)
+            if fields is None:
+                self.logger.warning("LLM_TOOL_REGISTER missing or invalid name: {}", msg.get("name"))
                 return
 
-            description = msg.get("description") or ""
-            parameters = msg.get("parameters")
-            if not isinstance(parameters, dict):
-                parameters = {"type": "object", "properties": {}}
-            timeout_seconds = msg.get("timeout_seconds")
-            if not isinstance(timeout_seconds, (int, float)) or timeout_seconds <= 0:
-                timeout_seconds = 30.0
-            role = msg.get("role")
-            if role is not None and not isinstance(role, str):
-                role = None
-
-            await register_remote_tool(
-                plugin_id=self.plugin_id,
-                name=name,
-                description=str(description),
-                parameters=parameters,
-                timeout_seconds=float(timeout_seconds),
-                role=role,
-                **({"reply_tail": True} if msg.get("reply_tail") is True else {}),
+            from plugin.server.application.plugins.project_sources import (
+                plugin_in_development,
             )
+
+            if await asyncio.to_thread(plugin_in_development, self.plugin_id):
+                # A workbench project in development stays out of the main
+                # dialogue; turning the state off reloads a running plugin,
+                # which registers its tools again.
+                self.logger.info(
+                    "LLM tool not registered, the plugin is in development: plugin={} name={}",
+                    self.plugin_id, fields["name"],
+                )
+                return
+
+            try:
+                await register_remote_tool(plugin_id=self.plugin_id, **fields)
+            except RemoteToolError as exc:
+                if exc.code != "plugin_stopped":
+                    raise
+                # Expected race with plugin stop; the message says whether
+                # the host's withdrawal was confirmed.
+                self.logger.info(
+                    "LLM tool register dropped, plugin stopped meanwhile: plugin={} name={}: {}",
+                    self.plugin_id, fields["name"], str(exc),
+                )
+                return
             self.logger.info(
                 "LLM tool registered with main_server: plugin={} name={}",
-                self.plugin_id, name,
+                self.plugin_id, fields["name"],
             )
         except Exception:
             self.logger.exception("Failed to handle LLM_TOOL_REGISTER")
@@ -1076,7 +1200,10 @@ class PluginCommunicationResourceManager:
     async def _handle_llm_tool_unregister(self, msg: Dict[str, Any]) -> None:
         """Handle an LLM_TOOL_UNREGISTER IPC notification from a plugin."""
         try:
-            from plugin.server.messaging.llm_tool_registry import unregister_remote_tool
+            from plugin.server.messaging.llm_tool_registry import (
+                parse_unregister_request,
+                unregister_remote_tool,
+            )
 
             incoming_pid = msg.get("plugin_id")
             if incoming_pid and incoming_pid != self.plugin_id:
@@ -1086,25 +1213,24 @@ class PluginCommunicationResourceManager:
                 )
                 return
 
-            name = msg.get("name")
-            if not isinstance(name, str) or not name:
-                self.logger.warning("LLM_TOOL_UNREGISTER missing name: {}", msg)
+            fields = parse_unregister_request(msg)
+            if fields is None:
+                self.logger.warning("LLM_TOOL_UNREGISTER missing or invalid name: {}", msg.get("name"))
                 return
-            role = msg.get("role")
-            if role is not None and not isinstance(role, str):
-                role = None
 
-            await unregister_remote_tool(
-                plugin_id=self.plugin_id,
-                name=name,
-                role=role,
-            )
+            await unregister_remote_tool(plugin_id=self.plugin_id, **fields)
             self.logger.info(
                 "LLM tool unregistered from main_server: plugin={} name={}",
-                self.plugin_id, name,
+                self.plugin_id, fields["name"],
             )
         except Exception:
             self.logger.exception("Failed to handle LLM_TOOL_UNREGISTER")
+
+    async def _handle_system_audit(self, msg: Dict[str, Any]) -> None:
+        from plugin.server.application.plugins import capability_gate
+
+        # plugin_id is the uplink's identity (stamped in _route_message).
+        capability_gate.record_system_uses(self.plugin_id, msg)
 
     async def _handle_list_actions_update(self, msg: Dict[str, Any]) -> None:
         try:

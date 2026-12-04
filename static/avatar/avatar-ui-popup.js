@@ -9,10 +9,22 @@
 // 常量
 const AVATAR_POPUP_ANIMATION_DURATION_MS = 200;
 const AVATAR_POPUP_HOVER_COLLAPSE_DELAY_MS = 260;
+const AVATAR_POPUP_HOVER_BRIDGE_GRACE_MS = 900;
 const AVATAR_POPUP_HOVER_RECHECK_MS = 90;
 const AVATAR_POPUP_HOVER_BRIDGE_PADDING_PX = 18;
 const AVATAR_CHARACTER_MANAGER_WINDOW_WIDTH = 1240;
 const AVATAR_CHARACTER_MANAGER_WINDOW_HEIGHT = 940;
+
+// Proactive chat / vision interval defaults are owned by app-state.js (window.appConst).
+// These literals are display-only fallbacks for pages that don't load app-state.js and
+// must match it (guarded by tests/unit/test_proactive_interval_defaults_static.py).
+const AVATAR_POPUP_FALLBACK_PROACTIVE_CHAT_INTERVAL = 15;
+const AVATAR_POPUP_FALLBACK_PROACTIVE_VISION_INTERVAL = 10;
+
+function getAvatarPopupDefaultInterval(constKey, fallback) {
+    const value = window.appConst ? window.appConst[constKey] : undefined;
+    return Number.isFinite(value) ? value : fallback;
+}
 
 function isAvatarFramedSettingsWindowUrl(finalUrl) {
     return typeof finalUrl === 'string'
@@ -22,6 +34,8 @@ function isAvatarFramedSettingsWindowUrl(finalUrl) {
             || finalUrl.startsWith('/api_key')
             || finalUrl.startsWith('/voice_identity')
             || finalUrl.startsWith('/memory_browser')
+            || finalUrl.startsWith('/emote_maker')
+            || finalUrl.startsWith('/settings/theme-packages')
         );
 }
 
@@ -75,6 +89,244 @@ function hideAvatarVoiceIdentityEntryWhenDisabled(menuItem) {
             }
         })
         .catch(() => { });
+}
+
+// 本地截图保存开关：仅在后端确认当前为本机直连（/api/screenshot/available）时显示，
+// 远程 / 代理部署保持隐藏，不展示不可用或未知状态的开关。
+const SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR = 'data-neko-screenshot-local-save-entry';
+const SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY = 'nekoScreenshotLocalSaveSync';
+const SCREENSHOT_LOCAL_SAVE_TIMEOUT_MS = 15000;
+
+const screenshotLocalSaveState = {
+    available: false,
+    enabled: false,
+    hydrated: false,
+    saving: false,
+    pendingRefreshAfterSave: false,
+    mutationSeq: 0,
+    refreshSeq: 0,
+    refreshPromise: null
+};
+
+function getScreenshotLocalSaveEntries() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
+        return [];
+    }
+    return Array.from(document.querySelectorAll(`[${SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR}]`));
+}
+
+function syncScreenshotLocalSaveEntry(entry) {
+    if (!entry) return;
+    const isVisible = screenshotLocalSaveState.available === true;
+    const isChecked = isVisible && screenshotLocalSaveState.enabled === true;
+    const isSaving = screenshotLocalSaveState.saving === true;
+    entry.style.display = isVisible ? '' : 'none';
+    const checkbox = typeof entry.querySelector === 'function'
+        ? entry.querySelector('input[type="checkbox"]')
+        : null;
+    if (checkbox) {
+        checkbox.checked = isChecked;
+        checkbox.disabled = isSaving;
+    }
+    entry.setAttribute('aria-disabled', isSaving ? 'true' : 'false');
+    entry.setAttribute('tabIndex', isSaving ? '-1' : '0');
+    entry.style.opacity = isSaving ? '0.5' : '1';
+    const cursor = isSaving ? 'default' : 'pointer';
+    entry.style.cursor = cursor;
+    if (typeof entry.querySelector === 'function') {
+        const indicator = entry.querySelector('[role="presentation"]');
+        const label = entry.querySelector('label');
+        if (indicator) indicator.style.cursor = cursor;
+        if (label) label.style.cursor = cursor;
+    }
+    if (typeof entry._nekoUpdateSettingsToggleStyle === 'function') {
+        entry._nekoUpdateSettingsToggleStyle();
+    } else if (checkbox && typeof checkbox.updateStyle === 'function') {
+        checkbox.updateStyle();
+    }
+}
+
+function syncScreenshotLocalSaveEntries() {
+    getScreenshotLocalSaveEntries().forEach(syncScreenshotLocalSaveEntry);
+}
+
+function notifyScreenshotLocalSaveChanged(enabled) {
+    const normalized = enabled === true;
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        try {
+            window.dispatchEvent(new CustomEvent('neko-screenshot-local-save-changed', {
+                detail: { enabled: normalized }
+            }));
+        } catch (_) { /* ignore */ }
+    }
+    try {
+        if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
+            localStorage.setItem(
+                SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY,
+                JSON.stringify({ enabled: normalized, ts: Date.now() })
+            );
+        }
+    } catch (_) { /* ignore storage quota or privacy restrictions */ }
+}
+
+function refreshScreenshotLocalSaveToggles(options) {
+    if (typeof fetch !== 'function') {
+        return Promise.resolve(screenshotLocalSaveState);
+    }
+    if (screenshotLocalSaveState.saving) {
+        screenshotLocalSaveState.pendingRefreshAfterSave = true;
+        return Promise.resolve(screenshotLocalSaveState);
+    }
+    const force = !!(options && options.force === true);
+    if (!force && screenshotLocalSaveState.refreshPromise) {
+        return screenshotLocalSaveState.refreshPromise;
+    }
+
+    const seqAtStart = screenshotLocalSaveState.mutationSeq;
+    const reqSeq = ++screenshotLocalSaveState.refreshSeq;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller
+        ? setTimeout(() => { controller.abort(); }, SCREENSHOT_LOCAL_SAVE_TIMEOUT_MS)
+        : null;
+
+    const inFlight = fetch('/api/screenshot/available', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined
+    })
+        .then((response) => {
+            if (!response || !response.ok) return null;
+            return response.json().catch(() => null);
+        })
+        .then((parsed) => {
+            if (!parsed || typeof parsed !== 'object') return screenshotLocalSaveState;
+            if (
+                screenshotLocalSaveState.saving
+                || screenshotLocalSaveState.mutationSeq !== seqAtStart
+                || screenshotLocalSaveState.refreshSeq !== reqSeq
+            ) {
+                return screenshotLocalSaveState;
+            }
+            screenshotLocalSaveState.available = parsed.available === true;
+            screenshotLocalSaveState.enabled = screenshotLocalSaveState.available && parsed.enabled === true;
+            screenshotLocalSaveState.hydrated = true;
+            syncScreenshotLocalSaveEntries();
+            return screenshotLocalSaveState;
+        })
+        .catch(() => screenshotLocalSaveState)
+        .finally(() => {
+            if (timer) clearTimeout(timer);
+            if (screenshotLocalSaveState.refreshPromise === inFlight) {
+                screenshotLocalSaveState.refreshPromise = null;
+            }
+        });
+
+    screenshotLocalSaveState.refreshPromise = inFlight;
+    return inFlight;
+}
+
+function showScreenshotLocalSaveUpdateFailedToast() {
+    if (typeof window === 'undefined' || typeof window.showStatusToast !== 'function') return;
+    const fallback = '保存截图到本地设置更新失败，请稍后重试';
+    const message = typeof window.t === 'function'
+        ? window.t('settings.toggles.screenshotLocalSaveFailed', fallback)
+        : fallback;
+    window.showStatusToast(message, 3000);
+}
+
+function updateScreenshotLocalSaveSetting(nextEnabled) {
+    if (typeof fetch !== 'function' || screenshotLocalSaveState.saving || !screenshotLocalSaveState.available) {
+        syncScreenshotLocalSaveEntries();
+        return Promise.resolve(false);
+    }
+
+    const targetEnabled = nextEnabled === true;
+    const previousEnabled = screenshotLocalSaveState.enabled;
+    screenshotLocalSaveState.mutationSeq += 1;
+    screenshotLocalSaveState.pendingRefreshAfterSave = false;
+    screenshotLocalSaveState.saving = true;
+    screenshotLocalSaveState.enabled = targetEnabled;
+    syncScreenshotLocalSaveEntries();
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller
+        ? setTimeout(() => { controller.abort(); }, SCREENSHOT_LOCAL_SAVE_TIMEOUT_MS)
+        : null;
+
+    return fetch('/api/screenshot/settings', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: targetEnabled }),
+        signal: controller ? controller.signal : undefined
+    })
+        .then((response) => {
+            return response.json()
+                .catch(() => null)
+                .then((parsed) => ({ response, parsed }));
+        })
+        .then(({ response, parsed }) => {
+            if (response && response.ok && parsed && parsed.success === true) {
+                screenshotLocalSaveState.available = true;
+                screenshotLocalSaveState.enabled = typeof parsed.enabled === 'boolean'
+                    ? parsed.enabled
+                    : targetEnabled;
+                screenshotLocalSaveState.hydrated = true;
+                notifyScreenshotLocalSaveChanged(screenshotLocalSaveState.enabled);
+                return true;
+            }
+            screenshotLocalSaveState.enabled = previousEnabled;
+            if (response && response.status === 403 && parsed && parsed.error === 'local_access_required') {
+                screenshotLocalSaveState.available = false;
+            }
+            showScreenshotLocalSaveUpdateFailedToast();
+            return false;
+        })
+        .catch(() => {
+            screenshotLocalSaveState.enabled = previousEnabled;
+            showScreenshotLocalSaveUpdateFailedToast();
+            return false;
+        })
+        .finally(() => {
+            if (timer) clearTimeout(timer);
+            const shouldRefresh = screenshotLocalSaveState.pendingRefreshAfterSave === true;
+            screenshotLocalSaveState.pendingRefreshAfterSave = false;
+            screenshotLocalSaveState.saving = false;
+            syncScreenshotLocalSaveEntries();
+            if (shouldRefresh && getScreenshotLocalSaveEntries().length > 0) {
+                void refreshScreenshotLocalSaveToggles({ force: true });
+            }
+        });
+}
+
+if (typeof window !== 'undefined') {
+    window.nekoScreenshotLocalSaveSettings = Object.freeze({
+        ENTRY_ATTR: SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR,
+        STORAGE_SYNC_KEY: SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY,
+        refresh: refreshScreenshotLocalSaveToggles,
+        setEnabled: updateScreenshotLocalSaveSetting,
+        getState: () => ({
+            available: screenshotLocalSaveState.available,
+            enabled: screenshotLocalSaveState.enabled,
+            hydrated: screenshotLocalSaveState.hydrated,
+            saving: screenshotLocalSaveState.saving
+        })
+    });
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-avatar-popup-opening', (event) => {
+            const detail = event && event.detail;
+            if (detail && detail.buttonId === 'settings' && getScreenshotLocalSaveEntries().length > 0) {
+                syncScreenshotLocalSaveEntries();
+                void refreshScreenshotLocalSaveToggles({ force: true });
+            }
+        });
+        window.addEventListener('storage', (event) => {
+            if (event && event.key === SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY && getScreenshotLocalSaveEntries().length > 0) {
+                void refreshScreenshotLocalSaveToggles({ force: true });
+            }
+        });
+    }
 }
 
 function clearAvatarSidePanelHoverState(panel) {
@@ -386,16 +638,10 @@ function injectPopupStyles(prefix) {
  * 创建弹出框（按 buttonId 区分类型）
  */
 function createPopup(manager, prefix, buttonId) {
-    // 去重守卫：如果同 ID 弹窗已存在，先移除旧的及其侧面板
+    // 幂等守卫：同 ID 弹窗已存在时直接复用，避免销毁按钮闭包引用的原节点及其侧面板
     const existingPopup = document.getElementById(`${prefix}-popup-${buttonId}`);
     if (existingPopup) {
-        const existingId = existingPopup.id;
-        document.querySelectorAll(`[data-neko-sidepanel-owner="${existingId}"]`).forEach(panel => {
-            clearAvatarSidePanelHoverState(panel);
-            panel.remove();
-        });
-        if (existingPopup._hideTimeoutId) { clearTimeout(existingPopup._hideTimeoutId); }
-        existingPopup.remove();
+        return existingPopup;
     }
 
     const popup = document.createElement('div');
@@ -487,25 +733,7 @@ function createSettingsPopupContent(manager, prefix, popup) {
     animSidePanel._popupElement = popup;
     manager._attachSidePanelHover(animSettingsBtn, animSidePanel);
 
-    // 2.5 串门设置（docs/design/visit-infrastructure.md §5 PR-13）：入口默认隐藏，
-    // static/visit/visit-settings.js 探到 NEKO_VISIT_ENABLED 总闸开着才显示
-    const visitSettingsBtn = manager._createSettingsMenuButton({
-        label: window.t ? window.t('visit.settings.groupTitle') : '串门',
-        labelKey: 'visit.settings.groupTitle'
-    });
-    visitSettingsBtn.style.display = 'none';
-    visitSettingsBtn.setAttribute('data-neko-visit-settings-entry', '');
-    popup.appendChild(visitSettingsBtn);
-
-    const visitSidePanel = manager._createVisitSettingsSidePanel(popup);
-    visitSidePanel._anchorElement = visitSettingsBtn;
-    visitSidePanel._popupElement = popup;
-    manager._attachSidePanelHover(visitSettingsBtn, visitSidePanel);
-    if (window.nekoVisitSettings && typeof window.nekoVisitSettings.revealEntries === 'function') {
-        void window.nekoVisitSettings.revealEntries();
-    }
-
-    // 2.6 猫咪设置（自动变猫 / 重力猫猫 / 猫猫音效）：浏览器部署的独立入口，
+    // 2.5 猫咪设置（自动变猫 / 重力猫猫 / 猫猫音效）：浏览器部署的独立入口，
     // 与桌面壳聚合设置页「通用 → 猫咪」分组共用状态层
     const catSettingsBtn = manager._createSettingsMenuButton({
         label: window.t ? window.t('settings.toggles.catSettings') : '猫咪设置',
@@ -520,14 +748,42 @@ function createSettingsPopupContent(manager, prefix, popup) {
 
     // 3. 角色设置按钮已移至分隔线下方（在 _createSettingsMenuItems 中创建）
 
-    // 4. 主动搭话和自主视觉（角色设置已移至分隔线下方的导航菜单区域）
+    // 4. 串门、主动搭话和自主视觉：三个滑块连续排列。
+    // 串门整行同时仍是二级设置面板的悬停入口；发布总闸开启后才显示。
+    const visitSettingsToggle = manager._createSettingsToggleItem({
+        id: 'visit-enabled',
+        label: window.t ? window.t('visit.settings.groupTitle') : '串门',
+        labelKey: 'visit.settings.groupTitle',
+        tooltipKey: 'visit.settings.enabledTooltip',
+        storageKey: 'visitEnabled',
+        controlStyle: 'slider'
+    });
+    visitSettingsToggle.style.display = 'none';
+    visitSettingsToggle.setAttribute('data-neko-visit-settings-entry', '');
+    popup.appendChild(visitSettingsToggle);
+
+    const visitSidePanel = manager._createVisitSettingsSidePanel(popup);
+    visitSidePanel._anchorElement = visitSettingsToggle;
+    visitSidePanel._popupElement = popup;
+    manager._attachSidePanelHover(visitSettingsToggle, visitSidePanel);
+    if (window.nekoVisitSettings && typeof window.nekoVisitSettings.revealEntries === 'function') {
+        void window.nekoVisitSettings.revealEntries();
+    }
+
     const settingsToggles = [
-        { id: 'proactive-chat', label: window.t ? window.t('settings.toggles.proactiveChat') : '主动搭话', labelKey: 'settings.toggles.proactiveChat', storageKey: 'proactiveChatEnabled', hasInterval: true, intervalKey: 'proactiveChatInterval', defaultInterval: 15, controlStyle: 'slider' },
-        { id: 'proactive-vision', label: window.t ? window.t('settings.toggles.proactiveVision') : '隐私模式', labelKey: 'settings.toggles.proactiveVision', tooltipKey: 'settings.toggles.proactiveVisionTooltip', storageKey: 'proactiveVisionEnabled', hasInterval: true, intervalKey: 'proactiveVisionInterval', defaultInterval: 15, inverted: true, controlStyle: 'slider' }
+        { id: 'proactive-chat', label: window.t ? window.t('settings.toggles.proactiveChat') : '主动搭话', labelKey: 'settings.toggles.proactiveChat', storageKey: 'proactiveChatEnabled', hasInterval: true, intervalKey: 'proactiveChatInterval', defaultInterval: getAvatarPopupDefaultInterval('DEFAULT_PROACTIVE_CHAT_INTERVAL', AVATAR_POPUP_FALLBACK_PROACTIVE_CHAT_INTERVAL), controlStyle: 'slider' },
+        { id: 'proactive-vision', label: window.t ? window.t('settings.toggles.proactiveVision') : '隐私模式', labelKey: 'settings.toggles.proactiveVision', tooltipKey: 'settings.toggles.proactiveVisionTooltip', storageKey: 'proactiveVisionEnabled', hasInterval: true, intervalKey: 'proactiveVisionInterval', defaultInterval: getAvatarPopupDefaultInterval('DEFAULT_PROACTIVE_VISION_INTERVAL', AVATAR_POPUP_FALLBACK_PROACTIVE_VISION_INTERVAL), inverted: true, controlStyle: 'slider' },
+        { id: 'capture-self-ui-mask', label: window.t ? window.t('settings.toggles.captureSelfUiMask') : '截图遮住聊天记录', labelKey: 'settings.toggles.captureSelfUiMask', tooltipKey: 'settings.toggles.captureSelfUiMaskTooltip', storageKey: 'captureSelfUiMaskEnabled', controlStyle: 'slider' },
+        { id: 'screenshot-local-save', label: window.t ? window.t('settings.toggles.screenshotLocalSave') : '保存截图到本地', labelKey: 'settings.toggles.screenshotLocalSave', tooltipKey: 'settings.toggles.screenshotLocalSaveTooltip', controlStyle: 'slider' }
     ];
 
     settingsToggles.forEach(toggle => {
         const toggleItem = manager._createSettingsToggleItem(toggle);
+        if (toggle.id === 'screenshot-local-save') {
+            toggleItem.setAttribute(SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR, '');
+            syncScreenshotLocalSaveEntry(toggleItem);
+            void refreshScreenshotLocalSaveToggles();
+        }
         popup.appendChild(toggleItem);
 
         if (toggle.hasInterval) {
@@ -683,6 +939,8 @@ function dispatchAvatarPopupNavigateEvent(item, finalUrl, windowName, source) {
 function createSettingsMenuButton(manager, prefix, config) {
     const btn = document.createElement('div');
     btn.className = `${prefix}-settings-menu-item`;
+    btn.tabIndex = 0;
+    btn.setAttribute('role', 'button');
     markAvatarPopupActionElement(btn, 'settings-menu');
     setAvatarPopupActionDebugMetadata(btn, config, 'settings-button');
     var btnAnchorId = createMenuAnchorId(prefix, config && config.id);
@@ -794,8 +1052,8 @@ function createChatSettingsSidePanel(manager, prefix, popup) {
 }
 
 /**
- * 创建串门设置侧边面板：两个开关（visitEnabled / visitVoiceEnabled）+ 构图 / 档位 / 人设入口。
- * 串门记忆开关是隐藏配置，不在这里出现（OD-09 v3）。
+ * 创建串门设置侧边面板：出声开关 + 构图 / 档位 / 人设入口。
+ * visitEnabled 已提升为主菜单的串门总开关；串门记忆开关是隐藏配置，不在这里出现（OD-09 v3）。
  */
 function createVisitSettingsSidePanel(manager, prefix, popup) {
     const container = manager._createSidePanelContainer();
@@ -808,7 +1066,6 @@ function createVisitSettingsSidePanel(manager, prefix, popup) {
     container.style.padding = '4px 4px';
 
     const visitToggles = [
-        { id: 'visit-enabled', label: window.t ? window.t('visit.settings.enabled') : '允许串门', labelKey: 'visit.settings.enabled', tooltipKey: 'visit.settings.enabledTooltip', storageKey: 'visitEnabled', alwaysTinted: true },
         { id: 'visit-voice', label: window.t ? window.t('visit.settings.voice') : '串门时出声', labelKey: 'visit.settings.voice', tooltipKey: 'visit.settings.voiceTooltip', storageKey: 'visitVoiceEnabled', alwaysTinted: true },
     ];
 
@@ -821,7 +1078,7 @@ function createVisitSettingsSidePanel(manager, prefix, popup) {
     });
 
     if (window.nekoVisitSettings && typeof window.nekoVisitSettings.appendPanelExtras === 'function') {
-        window.nekoVisitSettings.appendPanelExtras(container);
+        window.nekoVisitSettings.appendPanelExtras(container, manager);
     }
 
     document.body.appendChild(container);
@@ -857,6 +1114,101 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
         }
     });
 
+    // Yarn ball weight slider: physics mass of the Playground yarn ball, grouped
+    // with Gravity Cat. Applies live and persists through the playground state
+    // layer (localStorage), so a missing value keeps the original default mass.
+    const yarnMassHost = window.nekoIdleCat1Playground;
+    let syncYarnMassDisplay = null;
+    if (yarnMassHost && typeof yarnMassHost.getYarnMass === 'function'
+        && typeof yarnMassHost.setYarnMass === 'function') {
+        const yarnMassLabelText = window.t ? window.t('settings.toggles.yarnMass') : '毛线球重量';
+        const yarnMassWrap = document.createElement('div');
+        Object.assign(yarnMassWrap.style, {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px',
+            padding: '6px 10px 4px',
+            userSelect: 'none',
+            WebkitUserSelect: 'none'
+        });
+
+        const yarnMassLabelRow = document.createElement('div');
+        Object.assign(yarnMassLabelRow.style, {
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '8px'
+        });
+
+        const yarnMassLabel = document.createElement('span');
+        yarnMassLabel.textContent = yarnMassLabelText;
+        yarnMassLabel.setAttribute('data-i18n', 'settings.toggles.yarnMass');
+        Object.assign(yarnMassLabel.style, {
+            fontSize: '12px',
+            color: 'var(--neko-popup-text, #333)',
+            flexShrink: '0'
+        });
+
+        const yarnMassValue = document.createElement('span');
+        Object.assign(yarnMassValue.style, {
+            fontSize: '12px',
+            color: 'var(--neko-popup-active, #2a7bc4)',
+            fontWeight: '500',
+            minWidth: '36px',
+            textAlign: 'right'
+        });
+
+        yarnMassLabelRow.appendChild(yarnMassLabel);
+        yarnMassLabelRow.appendChild(yarnMassValue);
+
+        const yarnMassSlider = document.createElement('input');
+        yarnMassSlider.type = 'range';
+        // Keep in sync with _NEKO_IDLE_CAT1_YARN_MASS_SETTING_MIN/MAX in idle-playground.js.
+        yarnMassSlider.min = '0.2';
+        yarnMassSlider.max = '5';
+        yarnMassSlider.step = '0.05';
+        yarnMassSlider.id = `${prefix}-yarn-mass`;
+        yarnMassSlider.setAttribute('aria-label', yarnMassLabelText);
+        yarnMassSlider.setAttribute('data-i18n-aria', 'settings.toggles.yarnMass');
+        Object.assign(yarnMassSlider.style, {
+            width: '100%',
+            margin: '0',
+            cursor: 'pointer',
+            accentColor: 'var(--neko-popup-accent, #44b7fe)'
+        });
+
+        syncYarnMassDisplay = () => {
+            const current = Number(yarnMassHost.getYarnMass());
+            yarnMassSlider.value = String(current);
+            yarnMassValue.textContent = current.toFixed(2);
+        };
+        yarnMassSlider.addEventListener('input', () => {
+            const next = Number(yarnMassHost.setYarnMass(Number.parseFloat(yarnMassSlider.value)));
+            yarnMassValue.textContent = next.toFixed(2);
+        });
+
+        yarnMassWrap.appendChild(yarnMassLabelRow);
+        yarnMassWrap.appendChild(yarnMassSlider);
+        container.appendChild(yarnMassWrap);
+        syncYarnMassDisplay();
+        // Another window may change the weight while this panel is open; the
+        // storage event only fires in the other windows, so re-read on it. The
+        // listener drops itself once the slider has left the document.
+        if (typeof window.addEventListener === 'function') {
+            const onYarnMassStorage = (event) => {
+                if (yarnMassSlider.isConnected === false) {
+                    window.removeEventListener('storage', onYarnMassStorage);
+                    return;
+                }
+                // Same key as the playground state layer; null means storage.clear().
+                const key = event ? event.key : null;
+                if (key !== null && key !== undefined && key !== 'neko.gravityCat.yarnMass') return;
+                syncYarnMassDisplay();
+            };
+            window.addEventListener('storage', onYarnMassStorage);
+        }
+    }
+
     // 双入口同步：弹层 DOM 在页面加载时只创建一次，桌面壳聚合设置页回写状态层后
     // （N.E.K.O.-PC petPreference 管线），复选框会停留在创建时的旧值。展开面板时
     // 重读三个 getter 再刷样式，保证两个入口看到同一份状态。
@@ -882,6 +1234,7 @@ function createCatSettingsSidePanel(manager, prefix, popup) {
     const originalExpand = container._expand;
     container._expand = () => {
         syncCheckedStates();
+        if (syncYarnMassDisplay) syncYarnMassDisplay();
         originalExpand();
     };
 
@@ -1063,6 +1416,14 @@ function createCharacterSettingsSidePanel(manager, prefix) {
 function createSidePanelMenuItem(manager, prefix, item) {
     const menuItem = document.createElement('div');
     menuItem.id = `${prefix}-sidepanel-${item.id}`;
+    menuItem.setAttribute('role', 'button');
+    menuItem.tabIndex = 0;
+    menuItem.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        menuItem.click();
+    });
     markAvatarPopupActionElement(menuItem, 'sidepanel-menu');
     setAvatarPopupActionDebugMetadata(menuItem, item, 'sidepanel-menu');
     Object.assign(menuItem.style, {
@@ -1181,6 +1542,8 @@ function createSidePanelMenuItem(manager, prefix, item) {
                         windowName = 'neko_voice_identity';
                     } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/memory_browser')) {
                         windowName = 'neko_memory_browser';
+                    } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/emote_maker')) {
+                        windowName = 'neko_emote_maker';
                     }
                     features = getAvatarNavigationWindowFeatures(finalUrl);
                 }
@@ -1504,7 +1867,9 @@ function createAnimationSettingsSidePanel(manager, prefix) {
     };
     checkbox.updateStyle = updateRowStyle;
     updateRowStyle();
-    checkbox.addEventListener('change', updateRowStyle);
+    // Looked up at call time: updateStyle is replaced below once the switch
+    // and the mode row exist.
+    checkbox.addEventListener('change', () => checkbox.updateStyle());
 
     const label = document.createElement('span');
     label.textContent = window.t ? window.t('settings.toggles.mouseTracking') : '跟踪鼠标';
@@ -1523,9 +1888,7 @@ function createAnimationSettingsSidePanel(manager, prefix) {
     const handleTrackingChange = () => {
         const enabled = !checkbox.checked;
         checkbox.checked = enabled;
-        updateRowStyle();
-        updateTrackingModeToggleState();
-        trackingClickArea.setAttribute('aria-checked', String(enabled));
+        checkbox.updateStyle();
         // 必须先跑回调写 window.mouseTrackingEnabled，再 save——saveSettings 是从该
         // 全局变量读值落盘的，顺序反了会把切换前的旧值持久化（刷新后看着像被重置）
         if (typeof manager._onMouseTrackingToggle === 'function') {
@@ -1604,6 +1967,15 @@ function createAnimationSettingsSidePanel(manager, prefix) {
 
     // 初始化跟踪模式按钮状态
     updateTrackingModeToggleState();
+
+    // Popup re-sync (createSettingsPopupShowSync) sets checkbox.checked and
+    // calls updateStyle: keep the switch's aria-checked and the mode row's
+    // enabled state in step with it, as handleTrackingChange does.
+    checkbox.updateStyle = () => {
+        updateRowStyle();
+        trackingClickArea.setAttribute('aria-checked', String(checkbox.checked));
+        updateTrackingModeToggleState();
+    };
 
     const handleModeChange = () => {
         if (checkbox.checked !== true) return;
@@ -1710,6 +2082,68 @@ function createAnimationSettingsSidePanel(manager, prefix) {
 
     trackingRow.appendChild(hoverFadeRow);
 
+    // ── 点击模型原地颤动反馈开关 ──
+    const clickShakeRow = document.createElement('div');
+    Object.assign(clickShakeRow.style, trackingToggleRowStyle);
+
+    const clickShakeCheckbox = document.createElement('input');
+    clickShakeCheckbox.type = 'checkbox';
+    clickShakeCheckbox.style.display = 'none';
+    // 以颤动模块的判定为准：没加载 app-settings.js 的页面也能读到已存的设置；默认开启
+    const isClickShakeEnabled = () => (window.NekoAvatarClickShake
+        ? window.NekoAvatarClickShake.isEnabled()
+        : window.modelClickShakeEnabled !== false);
+    clickShakeCheckbox.checked = isClickShakeEnabled();
+
+    const {
+        indicator: clickShakeIndicator,
+        updateStyle: updateClickShakeIndicatorStyle
+    } = manager._createCheckIndicator();
+    Object.assign(clickShakeIndicator.style, { width: '20px', height: '20px', flexShrink: '0' });
+
+    const updateClickShakeRowStyle = () => {
+        updateClickShakeIndicatorStyle(clickShakeCheckbox.checked);
+        updateTrackingToggleRowBackground(clickShakeRow, clickShakeCheckbox.checked);
+        clickShakeRow.setAttribute('aria-checked', String(clickShakeCheckbox.checked));
+    };
+    clickShakeCheckbox.updateStyle = updateClickShakeRowStyle;
+
+    const clickShakeLabel = document.createElement('span');
+    clickShakeLabel.textContent = window.t ? window.t('settings.toggles.modelClickShake') : '点击颤动反馈';
+    clickShakeLabel.setAttribute('data-i18n', 'settings.toggles.modelClickShake');
+    Object.assign(clickShakeLabel.style, { userSelect: 'none', fontSize: '12px', flex: '1' });
+
+    clickShakeRow.appendChild(clickShakeCheckbox);
+    clickShakeRow.appendChild(clickShakeIndicator);
+    clickShakeRow.appendChild(clickShakeLabel);
+    bindTrackingToggleRowHover(clickShakeRow, () => clickShakeCheckbox.checked);
+    updateClickShakeRowStyle();
+
+    const handleClickShakeChange = () => {
+        // 按实际值切换：别的窗口改过设置时，面板显示可能还没刷新
+        const enabled = !isClickShakeEnabled();
+        clickShakeCheckbox.checked = enabled;
+        window.modelClickShakeEnabled = enabled;
+        updateClickShakeRowStyle();
+        if (typeof window.saveNEKOSettings === 'function') window.saveNEKOSettings();
+    };
+
+    clickShakeRow.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleClickShakeChange();
+    });
+    clickShakeRow.setAttribute('role', 'switch');
+    clickShakeRow.tabIndex = 0;
+    clickShakeRow.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleClickShakeChange();
+        }
+    });
+
+    trackingRow.appendChild(clickShakeRow);
+
     // ── 锻造券掉落动画与音效开关 ──
     const forgeDropEffectsRow = document.createElement('div');
     Object.assign(forgeDropEffectsRow.style, trackingToggleRowStyle);
@@ -1770,8 +2204,94 @@ function createAnimationSettingsSidePanel(manager, prefix) {
 
     trackingRow.appendChild(forgeDropEffectsRow);
 
+    // ── 隐藏喵宇宙入口（只收起按钮栏里的喵宇宙按钮）──
+    // 状态归 window.nekoCommunityEntry 管；与桌面端设置页「通用 → 喵宇宙」共用同一份偏好。
+    const communityEntryRow = document.createElement('div');
+    Object.assign(communityEntryRow.style, trackingToggleRowStyle);
+
+    const communityEntryCheckbox = document.createElement('input');
+    communityEntryCheckbox.type = 'checkbox';
+    communityEntryCheckbox.id = `${prefix}-community-entry-hidden`;
+    // 由文件级的单个监听器按这个标记同步勾选状态（见 syncCommunityEntryToggles），面板本身不挂 window 监听器
+    communityEntryCheckbox.setAttribute('data-neko-community-entry-toggle', '');
+    communityEntryCheckbox.style.display = 'none';
+    communityEntryCheckbox.checked = !!(window.nekoCommunityEntry && window.nekoCommunityEntry.isHidden());
+
+    const {
+        indicator: communityEntryIndicator,
+        updateStyle: updateCommunityEntryIndicatorStyle
+    } = manager._createCheckIndicator();
+    Object.assign(communityEntryIndicator.style, { width: '20px', height: '20px', flexShrink: '0' });
+
+    const updateCommunityEntryRowStyle = () => {
+        updateCommunityEntryIndicatorStyle(communityEntryCheckbox.checked);
+        updateTrackingToggleRowBackground(communityEntryRow, communityEntryCheckbox.checked);
+        communityEntryRow.setAttribute('aria-checked', String(communityEntryCheckbox.checked));
+    };
+    communityEntryCheckbox.updateStyle = updateCommunityEntryRowStyle;
+
+    const communityEntryLabel = document.createElement('span');
+    communityEntryLabel.textContent = window.t
+        ? window.t('settings.toggles.hideCommunityEntry')
+        : '隐藏喵宇宙入口';
+    communityEntryLabel.setAttribute('data-i18n', 'settings.toggles.hideCommunityEntry');
+    Object.assign(communityEntryLabel.style, { userSelect: 'none', fontSize: '12px', flex: '1' });
+
+    communityEntryRow.appendChild(communityEntryCheckbox);
+    communityEntryRow.appendChild(communityEntryIndicator);
+    communityEntryRow.appendChild(communityEntryLabel);
+    bindTrackingToggleRowHover(communityEntryRow, () => communityEntryCheckbox.checked);
+    updateCommunityEntryRowStyle();
+
+    const handleCommunityEntryChange = () => {
+        if (!window.nekoCommunityEntry || typeof window.nekoCommunityEntry.setHidden !== 'function') return;
+        communityEntryCheckbox.checked = window.nekoCommunityEntry.setHidden(!communityEntryCheckbox.checked);
+        updateCommunityEntryRowStyle();
+    };
+
+    communityEntryRow.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleCommunityEntryChange();
+    });
+    communityEntryRow.setAttribute('role', 'switch');
+    communityEntryRow.tabIndex = 0;
+    communityEntryRow.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleCommunityEntryChange();
+        }
+    });
+
+    trackingRow.appendChild(communityEntryRow);
+
+    // 面板只建一次；每次展开前按实际值刷新点击颤动开关
+    const originalExpand = container._expand;
+    container._expand = () => {
+        clickShakeCheckbox.checked = isClickShakeEnabled();
+        updateClickShakeRowStyle();
+        originalExpand();
+    };
+
     document.body.appendChild(container);
     return container;
+}
+
+/**
+ * 「隐藏喵宇宙入口」在桌面端设置页或其他窗口改动时，同步所有现存设置面板里的勾选。
+ * 只挂一个文件级监听器、每次现查 DOM：面板被移除后不会被监听器引用住。
+ */
+function syncCommunityEntryToggles(event) {
+    const hidden = !!(event && event.detail && event.detail.hidden === true);
+    document.querySelectorAll('input[data-neko-community-entry-toggle]').forEach((checkbox) => {
+        checkbox.checked = hidden;
+        if (typeof checkbox.updateStyle === 'function') checkbox.updateStyle();
+    });
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+    && !window.__nekoCommunityEntryToggleSyncInstalled) {
+    window.__nekoCommunityEntryToggleSyncInstalled = true;
+    window.addEventListener('neko-community-entry-visibility-changed', syncCommunityEntryToggles);
 }
 
 /**
@@ -1782,7 +2302,7 @@ function createSidePanelContainer(manager, prefix, options = {}) {
     container.setAttribute('data-neko-sidepanel', '');
     const getInteractionGuardDelay = () => {
         const sidePanelType = container.getAttribute('data-neko-sidepanel-type') || '';
-        if (sidePanelType === 'agent-user-plugin-actions' || sidePanelType === 'agent-openclaw-actions') {
+        if (sidePanelType === 'agent-user-plugin-actions') {
             return 220;
         }
         return 0;
@@ -2003,7 +2523,6 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
 
         return [
             'agent-user-plugin-actions',
-            'agent-openclaw-actions',
             'chat-settings',
             'animation-settings',
             'cat-settings',
@@ -2021,11 +2540,8 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
         lastPointerPosition = { x: event.clientX, y: event.clientY };
     };
 
-    // 指针离开整个窗口（或窗口失焦）后不会再有 pointermove，记录的位置会
-    // 一直停在保持区里，收起复查就永远不会放行；清掉它。菜单会随模型呼吸/
-    // 鼠标跟随在静止指针下漂移，布局变化会让浏览器补发合成的 mouseleave，
-    // 所以收起判定靠"实时指针位置 + 实时矩形"的驻留复查而不是单次 leave
-    // 事件；坐标也不加时效——指针原地长停是合法悬停，只有离开窗口才作废。
+    // 指针离开整个窗口（或窗口失焦）后不会再有 pointermove。清掉记录的位置，
+    // 下一次复查就能收起，不必把过渡宽限走完。
     const forgetPointerOnWindowExit = (event) => {
         if (event.type === 'blur' || !event.relatedTarget) lastPointerPosition = null;
     };
@@ -2050,7 +2566,8 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
     sidePanel._stopHoverPointerTracking = stopPointerTracking;
 
     const isHoveringAnchorOrPanel = () => {
-        return anchorEl.matches(':hover') || sidePanel.matches(':hover');
+        return anchorEl.matches(':hover, :focus-visible') || sidePanel.matches(':hover, :focus-visible')
+            || Boolean(sidePanel.querySelector(':focus-visible'));
     };
 
     const isPointerInTransferBridge = () => {
@@ -2087,12 +2604,10 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
             : delay;
         if (sidePanel._hoverCollapseTimer) { clearTimeout(sidePanel._hoverCollapseTimer); sidePanel._hoverCollapseTimer = null; }
         startPointerTracking();
-        // 收起判定走驻留复查：每拍重新取实时矩形和最新指针位置，指针仍贴
-        // 着锚点/面板（含过渡缝隙，以及菜单漂移把边界推过静止指针造成的
-        // 贴边停留）就继续观察，真正移出后的下一拍立即收起。不设固定宽限
-        // ——按单次 leave 起算的宽限会在用户中途停顿、或菜单随模型呼吸在
-        // 指针下持续漂移时把还悬停着的面板收走，表现为「悬停展开后一停
-        // 就关」。
+        // 锚点或面板上的 :hover 直接取消收起。过渡缝（锚点和面板包围盒外加
+        // 18px）只再维持一小段，方便从按钮移到面板；停在缝里超过这段就收起。
+        // 光标停在按钮或面板上时不靠这段宽限续命。
+        const bridgeGraceStartedAt = Date.now();
         const attemptCollapse = () => {
             sidePanel._hoverCollapseTimer = null;
             if (!sidePanel.isConnected || sidePanel.style.display === 'none' || isTutorialHoverDisabled()) {
@@ -2103,7 +2618,10 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
                 stopPointerTracking();
                 return;
             }
-            if (isPointerInTransferBridge()) {
+            if (
+                isPointerInTransferBridge()
+                && Date.now() - bridgeGraceStartedAt < AVATAR_POPUP_HOVER_BRIDGE_GRACE_MS
+            ) {
                 sidePanel._hoverCollapseTimer = setTimeout(attemptCollapse, AVATAR_POPUP_HOVER_RECHECK_MS);
                 return;
             }
@@ -2131,6 +2649,27 @@ function attachSidePanelHover(manager, prefix, anchorEl, sidePanel) {
     };
 
     anchorEl.addEventListener('mouseenter', expandPanel);
+    const focusPanel = () => {
+        expandPanel();
+        if (isTutorialHoverDisabled()) return;
+        sidePanel.querySelector('button, input, select, a[href], [tabindex="0"]')?.focus();
+    };
+    anchorEl.addEventListener('keydown', (event) => {
+        if (event.target !== anchorEl || !['Enter', ' ', 'ArrowRight'].includes(event.key)) return;
+        if (event.key !== 'ArrowRight' && anchorEl.getAttribute('role') === 'switch') return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        focusPanel();
+    }, true);
+    sidePanel.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        sidePanel._collapse();
+        anchorEl.focus();
+    });
+    anchorEl.addEventListener('focusout', collapsePanel);
+    sidePanel.addEventListener('focusout', collapsePanel);
     anchorEl.addEventListener('mousemove', rememberPointerPosition);
     anchorEl.addEventListener('mouseleave', collapsePanel);
     sidePanel.addEventListener('mouseenter', () => {
@@ -2694,6 +3233,10 @@ function createSettingsToggleItem(manager, prefix, toggle) {
         checkbox.checked = window.proactiveChatEnabled;
     } else if (toggle.id === 'proactive-vision' && typeof window.proactiveVisionEnabled !== 'undefined') {
         checkbox.checked = toggle.inverted ? !window.proactiveVisionEnabled : window.proactiveVisionEnabled;
+    } else if (toggle.id === 'capture-self-ui-mask' && typeof window.captureSelfUiMaskEnabled !== 'undefined') {
+        checkbox.checked = window.captureSelfUiMaskEnabled !== false;
+    } else if (toggle.id === 'screenshot-local-save') {
+        checkbox.checked = screenshotLocalSaveState.available === true && screenshotLocalSaveState.enabled === true;
     } else if (toggle.id === 'fullscreen-tracking' && typeof window.live2dFullscreenTrackingEnabled !== 'undefined') {
         checkbox.checked = window.live2dFullscreenTrackingEnabled;
     } else if (toggle.id === 'auto-cat' && window.nekoAutoGoodbye && typeof window.nekoAutoGoodbye.isAutoCatEnabled === 'function') {
@@ -2781,12 +3324,13 @@ function createSettingsToggleItem(manager, prefix, toggle) {
 
     const updateStyle = () => {
         const enabledByDependency = updateDependentToggleState();
+        const isInteractive = enabledByDependency && !checkbox.disabled;
         const isChecked = checkbox.checked;
-        const hovered = toggleItem.matches(':hover');
+        const hovered = typeof toggleItem.matches === 'function' && toggleItem.matches(':hover');
         toggleItem.setAttribute('aria-checked', isChecked ? 'true' : 'false');
         indicator.setAttribute('aria-checked', isChecked ? 'true' : 'false');
         updateIndicatorStyle(isChecked);
-        toggleItem.style.background = enabledByDependency && hovered
+        toggleItem.style.background = isInteractive && hovered
             ? (isChecked
                 ? 'var(--neko-popup-selected-hover, rgba(68,183,254,0.15))'
                 : 'var(--neko-popup-hover-subtle, rgba(68,183,254,0.08))')
@@ -2884,6 +3428,21 @@ function createSettingsToggleItem(manager, prefix, toggle) {
             } else if (!isChecked && typeof window.stopProactiveChatSchedule === 'function') {
                 window.stopProactiveChatSchedule();
             }
+            // Proactive vision (voice-call viewing, text-chat screenshots) needs
+            // this switch too; acquire the stream on this click, since it was
+            // released when the switch went off and later captures never prompt.
+            if (isChecked && typeof window.acquireProactiveVisionAfterUserEnable === 'function') {
+                window.acquireProactiveVisionAfterUserEnable();
+            }
+        } else if (toggle.id === 'capture-self-ui-mask') {
+            // Read by app-capture-mask.js on every frame; other windows pick
+            // it up through the shared settings snapshot (storage event).
+            window.captureSelfUiMaskEnabled = isChecked;
+            if (typeof window.saveNEKOSettings === 'function') {
+                window.saveNEKOSettings();
+            }
+        } else if (toggle.id === 'screenshot-local-save') {
+            void updateScreenshotLocalSaveSetting(isChecked);
         } else if (toggle.id === 'proactive-vision') {
             const visionEnabled = toggle.inverted ? !isChecked : isChecked;
             window.proactiveVisionEnabled = visionEnabled;
@@ -2891,13 +3450,19 @@ function createSettingsToggleItem(manager, prefix, toggle) {
                 window.saveNEKOSettings();
             }
             if (visionEnabled) {
-                if (typeof window.acquireProactiveVisionStream === 'function') {
-                    window.acquireProactiveVisionStream();
+                // Same click entry as the two switches: it prefetches the screen
+                // stream only when something will use it (speech heartbeat or
+                // text-chat screenshots), skips an open manual-share picker or
+                // a pending acquisition, and sends a frame once it arrives.
+                if (typeof window.acquireProactiveVisionAfterUserEnable === 'function') {
+                    window.acquireProactiveVisionAfterUserEnable();
                 }
                 if (typeof window.resetProactiveChatBackoff === 'function') {
                     window.resetProactiveChatBackoff();
                 }
-                if (typeof window.isRecording !== 'undefined' && window.isRecording) {
+                if (typeof window.isRecording !== 'undefined' && window.isRecording
+                    && typeof window.canProactiveVisionRunDuringSpeech === 'function'
+                    && window.canProactiveVisionRunDuringSpeech() === true) {
                     if (typeof window.startProactiveVisionDuringSpeech === 'function') {
                         window.startProactiveVisionDuringSpeech();
                     }
@@ -3210,6 +3775,10 @@ const AvatarPopupMixin = {
                                 windowName = 'neko_voice_identity';
                             } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/memory_browser')) {
                                 windowName = 'neko_memory_browser';
+                            } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/emote_maker')) {
+                                windowName = 'neko_emote_maker';
+                            } else if (typeof finalUrl === 'string' && finalUrl.startsWith('/settings/theme-packages')) {
+                                windowName = 'neko_theme_packages';
                             }
                             features = getAvatarNavigationWindowFeatures(finalUrl);
                         }
@@ -3247,7 +3816,7 @@ const AvatarPopupMixin = {
 
         // 新增的核心方法
         ManagerProto.showPopup = function (buttonId, popup) {
-            const isVisible = popup.style.display === 'flex';
+            const isVisible = popup.style.display === 'flex' && !popup._hideTimeoutId;
             const popupUi = window.AvatarPopupUI || null;
             if (typeof popup._showToken !== 'number') popup._showToken = 0;
 
@@ -3455,6 +4024,9 @@ const AvatarPopupMixin = {
                 { id: 'memory', label: window.t ? window.t('settings.menu.memoryBrowser') : '记忆浏览', labelKey: 'settings.menu.memoryBrowser', icon: '/static/icons/memory_icon.png', action: 'navigate', url: '/memory_browser' },
             ];
 
+            if (document.getElementById('neko-theme-package')) {
+                settingsItems.push({ id: 'theme-packages', label: window.t ? window.t('themePackages.title') : '主题包', labelKey: 'themePackages.title', icon: '/static/favicon.ico', action: 'navigate', url: '/settings/theme-packages' });
+            }
             settingsItems.forEach(item => {
                 const menuItem = this._createMenuItem(item);
                 popup.appendChild(menuItem);

@@ -1032,6 +1032,47 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     assert "overflow: visible;" in mobile_compact_overflow_block
 
 
+def test_minimized_preview_css_is_in_the_shared_react_chat_asset_version():
+    from main_routers.pages_router import _REACT_CHAT_ASSET_VERSION_PATHS
+
+    stylesheet = Path(__file__).resolve().parents[2] / "static/css/minimized-chat-message.css"
+    assert stylesheet in _REACT_CHAT_ASSET_VERSION_PATHS
+
+
+def test_compact_position_restores_legacy_top_and_current_bottom():
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    source = (APP_REACT_CHAT_WINDOW_PATH.directory / "bootstrap-state-and-geometry.js").read_text(encoding="utf-8")
+    start = source.index("I.loadCompactSurfacePosition = function")
+    end = source.index("function loadCompactSurfaceStoredWidth", start)
+    script = f"""
+const assert = require('node:assert/strict');
+let position = {{ left: 100, top: 250 }};
+const window = {{ localStorage: {{ getItem: () => JSON.stringify(position) }} }};
+const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'position';
+const I = {{ clampCompactSurfacePosition: (left, top) => ({{ left, top }}) }};
+{source[start:end]}
+const measured = height => ({{ height, heightMeasured: true }});
+// A placeholder height before the composer mounts must not lock the legacy bottom.
+assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
+assert.equal(I.loadCompactSurfacePosition(measured(110)).top, 250);
+// A legacy record keeps the bottom from its first measured restore while the composer grows.
+assert.equal(I.loadCompactSurfacePosition(measured(198)).top, 162);
+assert.equal(I.loadCompactSurfacePosition(measured(110)).top, 250);
+position.height = 110;
+// New-format records also ignore placeholder heights.
+assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
+assert.equal(I.loadCompactSurfacePosition(measured(150)).top, 210);
+"""
+    result = run_node_script(
+        node_path, script, cwd=Path(__file__).resolve().parents[2],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_position():
     styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
@@ -1048,12 +1089,13 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
 
     assert "body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.electron-chat-window)" not in styles
     assert "left: clamp(24px, 6vw, 72px) !important;" in fixed_block
-    assert "top: min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) !important;" in fixed_block
+    assert "--guide-compact-surface-top: max(24px, calc(min(62vh + 58px, 100vh - 24px) - var(--compact-surface-height, 58px)));" in styles
+    assert "top: auto !important;" in fixed_block
     assert "width: min(400px, calc(100vw - 32px)) !important;" in fixed_block
-    assert "bottom: auto !important;" in fixed_block
+    assert "bottom: calc(100% - var(--guide-compact-surface-top) - var(--compact-surface-height, 58px)) !important;" in fixed_block
     assert "left: calc(clamp(24px, 6vw, 72px) + 200px);" in choice_anchor_block
-    assert "top: calc(min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + var(--compact-surface-height, 58px) + 16px);" in choice_anchor_block
-    assert "bottom: calc(100vh - min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + 16px);" in choice_anchor_block
+    assert "top: calc(var(--guide-compact-surface-top) + var(--compact-surface-height, 58px) + 16px);" in choice_anchor_block
+    assert "bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);" in choice_anchor_block
 
 
 def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
@@ -1102,10 +1144,11 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
     assert "--compact-tool-wheel-transform-easing: cubic-bezier(0.2, 0.9, 0.22, 1.12);" in fan_block
     assert "--compact-tool-wheel-charge-first-angle: 0deg;" in fan_block
     assert "--compact-tool-wheel-charge-second-angle: 0deg;" in fan_block
-    assert "--compact-tool-toggle-center-x: calc(100% - 31px);" in fan_block
-    assert "--compact-tool-toggle-center-y: 31px;" in fan_block
+    assert "--compact-tool-toggle-center-x: calc(100% - var(--compact-input-tool-center-inset, 31px));" in fan_block
+    assert "--compact-input-tool-center-bottom: 26px;" in styles
+    assert "grid-area: 1 / 1 / 2 / 2;" in fan_block
     assert "left: calc(var(--compact-tool-toggle-center-x) - var(--compact-tool-fan-focus-x));" in fan_block
-    assert "top: calc(var(--compact-tool-toggle-center-y) - var(--compact-tool-fan-focus-y));" in fan_block
+    assert "bottom: calc(var(--compact-input-tool-center-bottom) - var(--compact-tool-fan-focus-y));" in fan_block
     assert "width: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
     assert "height: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
     assert "--compact-tool-wheel-orbit-radius: 80px;" in fan_block
@@ -1156,17 +1199,17 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
     )
     assert "position: absolute;" in fixed_ball_block
     assert "left: var(--compact-chat-minimize-ball-inset);" in fixed_ball_block
-    assert "top: 50%;" in fixed_ball_block
-    assert "transform: translateY(-50%);" in fixed_ball_block
+    assert "top: 3px;" in fixed_ball_block
     assert "width: auto;" in compact_input_block
     assert "min-width: 0;" in compact_input_block
     assert "padding: 10px 8px 10px 0;" in compact_input_block
-    assert 'padding: 5px 62px 5px var(--compact-chat-minimize-ball-slot);' in styles
+    input_padding = 'padding: 5px var(--compact-input-tool-gutter, 62px) 5px var(--compact-chat-minimize-ball-slot);'
+    assert input_padding in styles
     assert '.compact-chat-surface-frame[data-compact-chat-state="input"]' in compact_mobile_block
-    assert 'padding: 5px 62px 5px var(--compact-chat-minimize-ball-slot);' in compact_mobile_block
+    assert input_padding in compact_mobile_block
     assert 'padding: 5px 8px 5px 18px;' not in compact_mobile_block
     assert '.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"]:not([data-compact-chat-state="input"])' in styles
-    assert 'padding-right: 62px;' in styles
+    assert 'padding-right: var(--compact-input-tool-gutter, 62px);' in styles
     assert 'right: 9px;' in styles
     assert "transform: none;" in styles
     assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden"]' in styles
@@ -1374,6 +1417,14 @@ def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_poll
         desktop_selector,
         "/* 串门工具条使用独立 Portal",
     )
+    visit_anchor = css_block(
+        styles,
+        'body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {',
+        ".composer-visit-bar",
+    )
+    assert "top: max(" in visit_anchor
+    assert "--compact-visit-layer-reserved-block-size" in visit_anchor
+    assert "bottom: auto;" in visit_anchor
     assert "var(--compact-choice-available-block-size, 240px)" in css_block(
         host_styles,
         desktop_selector,
@@ -2268,7 +2319,7 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
         1,
     )[0]
     assert request_block.count(
-        "setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true });"
+        "setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });"
     ) == 2
 
     set_mode_block = script.split("function setChatSurfaceMode(nextMode)", 1)[1].split(
@@ -2582,6 +2633,47 @@ def test_compact_history_resize_bar_is_draggable_and_persisted():
     assert "new CustomEvent('neko:compact-interaction-geometry-refresh')" in app_source
 
 
+def test_compact_visit_system_prompts_follow_choice_dimming_in_both_themes():
+    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+
+    # Visit finished / save to diary cards follow the same choice-layer dimming
+    # as ordinary history messages, while retaining their theme-aware contrast.
+    assert ".compact-export-history-anchor.under-choice-prompt .compact-export-history-scroll," not in styles
+    dimmed_message_block = css_block(
+        styles,
+        ".compact-export-history-anchor.under-choice-prompt .compact-export-history-message {",
+        ".compact-export-history-anchor.under-choice-prompt .compact-export-history-bubble,",
+    )
+    assert "opacity: 0.32;" in dimmed_message_block
+    assert "filter: blur(1.5px);" in dimmed_message_block
+    assert ".compact-export-history-anchor.under-choice-prompt .compact-export-history-message:not(.is-system)" not in styles
+    assert ".compact-export-history-anchor.under-choice-prompt .compact-export-history-message.is-system" not in styles
+
+    light_system_block = css_block(
+        styles,
+        ".compact-export-history-message.is-system .compact-export-history-bubble {",
+        ".compact-export-history-message.is-system .compact-export-history-meta",
+    )
+    assert "background: rgba(242, 246, 252, 0.96);" in light_system_block
+    assert "color: #2f435e;" in light_system_block
+    assert "border-color:" in light_system_block
+
+    dark_system_block = css_block(
+        styles,
+        '[data-theme="dark"] .compact-export-history-message.is-system .compact-export-history-bubble {',
+        '[data-theme="dark"] .compact-export-history-message.is-system .compact-export-history-meta',
+    )
+    assert "background: rgba(30, 42, 59, 0.96);" in dark_system_block
+    assert "color: #edf4ff;" in dark_system_block
+    assert "border-color:" in dark_system_block
+
+    # The confirmation actions need explicit theme-aware contrast as well.
+    assert ".compact-export-history-message.is-system .message-action-button.variant-secondary {" in styles
+    assert ".compact-export-history-message.is-system .message-action-button.variant-danger {" in styles
+    assert '[data-theme="dark"] .compact-export-history-message.is-system .message-action-button.variant-secondary {' in styles
+    assert '[data-theme="dark"] .compact-export-history-message.is-system .message-action-button.variant-danger {' in styles
+
+
 def test_compact_history_controls_collapse_gives_height_back_to_history_scroll():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
 
@@ -2682,11 +2774,33 @@ def test_compact_history_layout_contract_avoids_jitter_feedback():
     assert "max-height: inherit;" in panel_block
 
 
+def _reduced_motion_media_blocks(styles: str) -> list[str]:
+    # Balanced-brace extraction: features may append their own reduced-motion block after the shared one.
+    marker = "@media (prefers-reduced-motion: reduce)"
+    blocks = []
+    start = styles.find(marker)
+    while start != -1:
+        depth = 0
+        for i in range(styles.index("{", start), len(styles)):
+            if styles[i] == "{":
+                depth += 1
+            elif styles[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    blocks.append(styles[start:i + 1])
+                    break
+        start = styles.find(marker, start + len(marker))
+    return blocks
+
+
 def test_compact_history_reduced_motion_closing_hides_immediately():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
 
-    reduced_motion_block = styles.rsplit("@media (prefers-reduced-motion: reduce)", 1)[1]
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="weak"]' in reduced_motion_block
+    weak_rattle = '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="weak"]'
+    matching_blocks = [block for block in _reduced_motion_media_blocks(styles) if weak_rattle in block]
+    assert len(matching_blocks) == 1, "expected exactly one reduced-motion block covering the tool fan"
+    reduced_motion_block = matching_blocks[0]
+    assert weak_rattle in reduced_motion_block
     assert '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="strong"]' in reduced_motion_block
     rattle_block = css_block(
         reduced_motion_block,
@@ -2795,14 +2909,15 @@ def test_avatar_popup_positioning_uses_niri_physical_crop_coordinates_only_when_
     assert "catch (_) {\n            return normalized;" in source
     assert "container.dataset.niriPhysicalCropPositioned = 'true';" in position_sidepanel_block
     assert (
-        "const goLeft = isNiriPetPhysicalCrop\n"
+        "const goLeft = preserveCropPlacement\n"
         "            ? false\n"
         "            : (popup ? (popup.dataset.opensLeft === 'true' || !popup.dataset.opensLeft) : true);"
     ) in position_sidepanel_block
     assert "const popupRect = toPlacementRect" in position_sidepanel_block
     assert "placementApi)" in position_sidepanel_block
     niri_early_return_block = position_sidepanel_block.split("if (isNiriPetPhysicalCrop) {", 1)[1].split("}", 1)[0]
-    assert "return;" in niri_early_return_block
+    assert "if (preserveCropPlacement) return;" in niri_early_return_block
+    assert "const preserveCropPlacement = isNiriPetPhysicalCrop && !niriViewport.isPowerSave;" in position_sidepanel_block
 
     ui_source = AVATAR_UI_POPUP_PATH.read_text(encoding="utf-8")
     assert "container.dataset.niriPhysicalCropPositioned === 'true' && hasPositionStyles" in ui_source

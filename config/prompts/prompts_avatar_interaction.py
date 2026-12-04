@@ -16,7 +16,8 @@
 Avatar-interaction prompt templates and payload normalizers.
 
 Used when the frontend reports a tool-based avatar interaction
-(lollipop / fist / hammer / rps) — these helpers validate the payload,
+(lollipop / fist / hammer / rps, plus "tap" for plain clicks on the model)
+— these helpers validate the payload,
 localize event facts, and compose the model instruction + memory note
 that drive the runtime reaction.
 """
@@ -37,7 +38,6 @@ from config._runtime import (
 from config.prompts._locale import normalize_prompt_locale
 from config.prompts.avatar_interaction_contract import (
     AVATAR_INTERACTION_ROUND_GESTURES as _AVATAR_INTERACTION_ROUND_GESTURES,
-    AVATAR_INTERACTION_TOUCH_ZONE_TOOLS as _AVATAR_INTERACTION_TOUCH_ZONE_PROMPT_TOOLS,
     normalize_avatar_interaction_intensity as _normalize_avatar_interaction_intensity,
     resolve_avatar_interaction_round_result as _resolve_avatar_interaction_round_result,
     LOCAL_AVATAR_TOOL_ID_PATTERN as _LOCAL_AVATAR_TOOL_ID_PATTERN,
@@ -55,56 +55,12 @@ _LOCAL_AVATAR_TOOL_MEMORY_TEMPLATES = {
     "pt": "[{master} interagiu com você usando a ferramenta personalizada “{name}”]",
 }
 
-_AVATAR_INTERACTION_TOUCH_ZONE_FACTS = {
-    "zh": {
-        "ear": "这次互动的位置是你的耳侧。",
-        "head": "这次互动的位置是你的头顶。",
-        "face": "这次互动的位置是你的脸侧或嘴边。",
-        "body": "这次互动的位置是你的身前或肩侧。",
-    },
-    "zh-TW": {
-        "ear": "這次互動的位置是你的耳側。",
-        "head": "這次互動的位置是你的頭頂。",
-        "face": "這次互動的位置是你的臉側或嘴邊。",
-        "body": "這次互動的位置是你的身前或肩側。",
-    },
-    "en": {
-        "ear": "The interaction landed beside your ear.",
-        "head": "The interaction landed on top of your head.",
-        "face": "The interaction landed by your cheek or mouth.",
-        "body": "The interaction landed on the front of your body or shoulder.",
-    },
-    "ja": {
-        "ear": "道具が当たった位置はあなたの耳の横です。",
-        "head": "道具が当たった位置はあなたの頭のてっぺんです。",
-        "face": "道具が当たった位置はあなたの頬または口元です。",
-        "body": "道具が当たった位置はあなたの体の前または肩の横です。",
-    },
-    "ko": {
-        "ear": "도구가 닿은 곳은 네 귀 옆이다.",
-        "head": "도구가 닿은 곳은 네 머리 위다.",
-        "face": "도구가 닿은 곳은 네 볼이나 입가다.",
-        "body": "도구가 닿은 곳은 네 몸 앞이나 어깨 옆이다.",
-    },
-    "ru": {
-        "ear": "Инструмент коснулся области возле твоего уха.",
-        "head": "Инструмент коснулся твоей макушки.",
-        "face": "Инструмент коснулся твоей щеки или области рядом со ртом.",
-        "body": "Инструмент коснулся передней части тела или плеча.",
-    },
-    "es": {
-        "ear": "La interacción fue junto a tu oreja.",
-        "head": "La interacción fue en la parte superior de tu cabeza.",
-        "face": "La interacción fue en tu mejilla o junto a tu boca.",
-        "body": "La interacción fue en la parte frontal de tu cuerpo o en el hombro.",
-    },
-    "pt": {
-        "ear": "A interação aconteceu ao lado da sua orelha.",
-        "head": "A interação aconteceu no topo da sua cabeça.",
-        "face": "A interação aconteceu na sua bochecha ou no canto da boca.",
-        "body": "A interação aconteceu na frente do seu corpo ou no ombro.",
-    },
-}
+# TODO: Restore distinct body-part wording only after touch-zone detection is
+# reliable across model types, poses, and framing. The current bounds-ratio
+# heuristic can misidentify parts, so prompts and memory notes use action facts
+# only, without body-part descriptions or redundant generic contact sentences.
+# Keep touch_zone detection and contract validation unchanged for future use.
+# Follow-up: https://github.com/Project-N-E-K-O/N.E.K.O/issues/3512
 _AVATAR_INTERACTION_REACTION_PROFILES = {
     "zh": {
         "lollipop": {
@@ -832,6 +788,123 @@ _AVATAR_INTERACTION_MEMORY_NOTE_TEMPLATES = {
     },
 }
 
+# "tap": no tool in hand, the user clicks the model itself several times in a row
+# (static/avatar/avatar-click-shake.js). The frontend hard-codes the expression for each
+# level, and each line states the feeling that matches it so the spoken reply fits the face:
+# normal = 2nd click / happy, rapid = 3rd click / shy and puzzled (surprised),
+# angry = 4th click / annoyed (angry, followed by a 30s no-feedback cooldown).
+# Kept as one table per locale and merged into the two tables above, so all three
+# levels of every language can be read and checked together.
+_AVATAR_TAP_TEXTS = {
+    "zh": {
+        "reaction_focus": {
+            "normal": "{actor}戳了戳你，你有点开心。",
+            "rapid": "{actor}又连着戳了你几下，你有点害羞，也有点疑惑。",
+            "angry": "{actor}一直戳个不停，你被戳烦了。",
+        },
+        "memory": {
+            "poke": "[{master}戳了戳你]",
+            "rapid": "[{master}连着戳了你几下]",
+            "angry": "[{master}戳个不停，把你戳烦了]",
+        },
+    },
+    "zh-TW": {
+        "reaction_focus": {
+            "normal": "{actor}戳了戳你，你有點開心。",
+            "rapid": "{actor}又連著戳了你幾下，你有點害羞，也有點疑惑。",
+            "angry": "{actor}一直戳個不停，你被戳煩了。",
+        },
+        "memory": {
+            "poke": "[{master}戳了戳你]",
+            "rapid": "[{master}連著戳了你幾下]",
+            "angry": "[{master}戳個不停，把你戳煩了]",
+        },
+    },
+    "en": {
+        "reaction_focus": {
+            "normal": "{actor} poked you, and it made you a little happy.",
+            "rapid": "{actor} poked you a few more times, leaving you a bit shy and puzzled.",
+            "angry": "{actor} kept poking you nonstop, and now you're annoyed.",
+        },
+        "memory": {
+            "poke": "[{master} poked you]",
+            "rapid": "[{master} poked you a few times in a row]",
+            "angry": "[{master} kept poking you until you got annoyed]",
+        },
+    },
+    "ja": {
+        "reaction_focus": {
+            "normal": "{actor}がつんつんとつついてきて、少し嬉しい。",
+            "rapid": "{actor}が続けて何度かつついてきて、少し照れくさくて、不思議に思っている。",
+            "angry": "{actor}がしつこくつつき続けてきて、イライラしてきた。",
+        },
+        "memory": {
+            "poke": "[{master}があなたをつついた]",
+            "rapid": "[{master}があなたを何度か続けてつついた]",
+            "angry": "[{master}がしつこくつついてきて、イライラした]",
+        },
+    },
+    "ko": {
+        "reaction_focus": {
+            "normal": "{actor} 너를 콕 찔러서 조금 기분이 좋다.",
+            "rapid": "{actor} 너를 연달아 몇 번 더 찔러서 조금 부끄럽고 의아하다.",
+            "angry": "{actor} 쉬지 않고 계속 찔러 대서 짜증이 났다.",
+        },
+        "memory": {
+            "poke": "[{master}이 너를 콕 찔렀다]",
+            "rapid": "[{master}이 너를 연달아 몇 번 찔렀다]",
+            "angry": "[{master}이 계속 찔러 대서 짜증이 났다]",
+        },
+    },
+    "ru": {
+        "reaction_focus": {
+            "normal": "{actor} ткнул тебя пальцем, и тебе немного приятно.",
+            "rapid": "{actor} ещё несколько раз подряд ткнул тебя, тебе немного неловко и непонятно, в чём дело.",
+            "angry": "{actor} без конца тычет в тебя, и это уже раздражает.",
+        },
+        "memory": {
+            "poke": "[{master} ткнул тебя]",
+            "rapid": "[{master} несколько раз подряд ткнул тебя]",
+            "angry": "[{master} без конца тыкал тебя, и это тебя раздражало]",
+        },
+    },
+    "es": {
+        "reaction_focus": {
+            "normal": "{actor} te dio un toquecito y eso te alegró un poco.",
+            "rapid": "{actor} te dio varios toquecitos seguidos; te da un poco de vergüenza y no entiendes por qué.",
+            "angry": "{actor} no para de picarte y ya te está fastidiando.",
+        },
+        "memory": {
+            "poke": "[{master} te dio un toquecito]",
+            "rapid": "[{master} te dio varios toquecitos seguidos]",
+            "angry": "[{master} te picó sin parar hasta fastidiarte]",
+        },
+    },
+    "pt": {
+        "reaction_focus": {
+            "normal": "{actor} te cutucou, e isso te deixou um pouco feliz.",
+            "rapid": "{actor} te cutucou mais algumas vezes seguidas; você sente um pouco de vergonha e não entende o motivo.",
+            "angry": "{actor} não para de te cutucar, e isso já está te irritando.",
+        },
+        "memory": {
+            "poke": "[{master} te cutucou]",
+            "rapid": "[{master} te cutucou várias vezes seguidas]",
+            "angry": "[{master} te cutucou sem parar até te irritar]",
+        },
+    },
+}
+for _tap_locale, _tap_texts in _AVATAR_TAP_TEXTS.items():
+    _AVATAR_INTERACTION_REACTION_PROFILES.setdefault(_tap_locale, {})["tap"] = {
+        "poke": {
+            intensity: {"reaction_focus": text}
+            for intensity, text in _tap_texts["reaction_focus"].items()
+        },
+    }
+    _AVATAR_INTERACTION_MEMORY_NOTE_TEMPLATES.setdefault(_tap_locale, {})["tap"] = dict(
+        _tap_texts["memory"]
+    )
+del _tap_locale, _tap_texts
+
 # When master_name is missing or empty, fall back to a localized neutral term; never fall back to "主人 / master / ご主人さま /
 # 주인 / Хозяин" or other objectifying forms.
 _AVATAR_INTERACTION_MEMORY_NOTE_MASTER_FALLBACK: dict[str, str] = {
@@ -1003,21 +1076,9 @@ def _build_avatar_interaction_instruction(
         )
 
     actor = _avatar_interaction_prompt_actor(locale, master_name)
-    reaction_focus = str(reaction_profile["reaction_focus"]).format(
+    return str(reaction_profile["reaction_focus"]).format(
         lanlan_name=lanlan_name, master_name=actor, actor=actor
     )
-    touch_zone = str(payload.get("touch_zone") or "").strip().lower()
-    touch_zone_fact = (
-        _AVATAR_INTERACTION_TOUCH_ZONE_FACTS.get(
-            locale, _AVATAR_INTERACTION_TOUCH_ZONE_FACTS["en"]
-        ).get(touch_zone, "")
-        if tool_id in _AVATAR_INTERACTION_TOUCH_ZONE_PROMPT_TOOLS
-        else ""
-    )
-    if touch_zone_fact:
-        fact_separator = "" if locale in {"zh", "zh-TW", "ja"} else " "
-        reaction_focus = f"{reaction_focus}{fact_separator}{touch_zone_fact}"
-    return reaction_focus
 
 
 def _build_avatar_interaction_memory_meta(
@@ -1107,28 +1168,24 @@ def _build_avatar_interaction_memory_meta(
         else:
             memory_note = templates.get("hammer", {}).get("bonk", "")
             dedupe_rank = 1
+    elif tool_id == "tap":
+        dedupe_key = "avatar_tap"
+        tap_templates = templates.get("tap", {})
+        if intensity == "angry":
+            memory_note = tap_templates.get("angry", tap_templates.get("poke", ""))
+            dedupe_rank = 3
+        elif intensity == "rapid":
+            memory_note = tap_templates.get("rapid", tap_templates.get("poke", ""))
+            dedupe_rank = 2
+        else:
+            memory_note = tap_templates.get("poke", "")
+            dedupe_rank = 1
     else:
         memory_note = templates.get(tool_id, {}).get(action_id, "")
 
     formatted_note = str(memory_note or "").strip()
     if formatted_note and "{master}" in formatted_note:
         formatted_note = formatted_note.format(master=master)
-    touch_zone = str(payload.get("touch_zone") or "").strip().lower()
-    touch_zone_fact = (
-        _AVATAR_INTERACTION_TOUCH_ZONE_FACTS.get(
-            locale, _AVATAR_INTERACTION_TOUCH_ZONE_FACTS["en"]
-        ).get(touch_zone, "")
-        if tool_id in _AVATAR_INTERACTION_TOUCH_ZONE_PROMPT_TOOLS
-        else ""
-    )
-    if formatted_note and touch_zone_fact:
-        fact = touch_zone_fact.rstrip(".。")
-        separator = "；" if locale in {"zh", "zh-TW", "ja"} else "; "
-        if formatted_note.endswith("]"):
-            formatted_note = f"{formatted_note[:-1]}{separator}{fact}]"
-        else:
-            formatted_note = f"{formatted_note}{separator}{fact}"
-
     return {
         "memory_note": formatted_note,
         "memory_dedupe_key": dedupe_key,

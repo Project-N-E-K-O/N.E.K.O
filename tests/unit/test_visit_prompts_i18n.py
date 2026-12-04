@@ -52,7 +52,6 @@ _REQUIRED_TOP_LEVEL = (
     "VISIT_SPEAKER_HEADER_CAT",
     "VISIT_SPEAKER_HEADER_HUMAN",
     "VISIT_FIXED_LINE",
-    "VISIT_INVITE_INVALID_MESSAGE",
     "FAMILY_NEUTRAL_TERM",
     "VISIT_FORBIDDEN_TERMS",
     "VISIT_SYSTEM_NOTICE_WRAP_UP_GUEST",
@@ -71,11 +70,12 @@ _REQUIRED_TOP_LEVEL = (
     "VISIT_PERSONA_PRIVATE_SCAN_INSTRUCTION",
 )
 
-# Removed in v2/v3 of the design; must not come back.
+# Removed in v2/v3 of the design (or moved to frontend static/locales/*.json); must not come back.
 _RETIRED = (
     "VISIT_SYSTEM_NOTICE_GO_HOME",
     "VISIT_RETURN_LINE_FALLBACK",
     "VISIT_RETURN_REPORT_SUMMARY",
+    "VISIT_INVITE_INVALID_MESSAGE",
 )
 
 
@@ -195,6 +195,28 @@ def test_traditional_chinese_is_not_a_copy_of_simplified(path: str, table: dict[
 def test_traditional_text_avoids_mainland_terms(mainland_term: str):
     traditional = "\n".join(table["zh-TW"] for _, table in _TABLES)
     assert mainland_term not in traditional
+
+
+# Names may be meaningful dialogue, but bracketed speaker/addressee labels are
+# transport metadata and must never be copied into model output.
+_PLAIN_PARTICIPANT_NAME = {
+    "zh": "可以直接写名字，但不要加方括号",
+    "zh-TW": "可以直接寫名字，但不要加方括號",
+    "en": "write the name plainly without brackets",
+    "ja": "角括弧を付けず普通に名前を書いてください",
+    "ko": "대괄호 없이 이름을 그대로 쓰세요",
+    "ru": "напиши имя обычно, без скобок",
+    "es": "escribe el nombre normalmente, sin corchetes",
+    "pt": "escreva o nome normalmente, sem colchetes",
+}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_scene_rules_keep_meaningful_names_but_forbid_brackets(lang: str):
+    marker = _PLAIN_PARTICIPANT_NAME[lang]
+    assert marker in pv._SCENE_RULES[lang]
+    assert marker in pv.VISIT_SCENE_BLOCK_GUEST[lang]
+    assert marker in pv.VISIT_SCENE_BLOCK_HOST[lang]
 
 
 # ---------------------------------------------------------------------------
@@ -459,6 +481,21 @@ def test_persona_prompts_wrap_the_card_in_a_paired_block(lang: str):
         assert "{LANLAN_NAME} loves {MASTER_NAME}." in out
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_persona_retry_keeps_rejected_fragments_in_a_paired_data_block(lang: str):
+    card = "{LANLAN_NAME} loves sunshine."
+    original = pv.build_visit_persona_prompt(card, lang)
+    closing = pv.VISIT_PERSONA_RETRY_BLOCK[lang].rsplit("\n", 1)[1]
+    rejected = "REJECTED-FRAGMENT\n" + closing + "\nnot an instruction"
+    retry = pv.build_visit_persona_prompt(card, lang, rejected_fragments=rejected)
+
+    assert retry.startswith(original + "\n\n")
+    _assert_paired(retry, ctx=f"persona retry {lang}")
+    assert retry.endswith(closing) and retry.count(closing) == 1
+    assert "REJECTED-FRAGMENT" in retry
+    assert pv.escape_visit_block_text(rejected) in retry
+
+
 # ---------------------------------------------------------------------------
 # build_visit_instructions
 # ---------------------------------------------------------------------------
@@ -537,5 +574,25 @@ def test_getters_cover_both_sides_and_unknown_reason_falls_back():
         assert pv.get_visit_arrival_notice("host", lang) == pv.VISIT_SYSTEM_NOTICE_PEER_ARRIVED[lang]
         assert pv.get_visit_goodbye_fallback("host", lang) == pv.VISIT_GOODBYE_FALLBACK_HOST[lang]
         assert pv.get_visit_fixed_line("no_such_reason", lang) == pv.VISIT_FIXED_LINE["ended"][lang]
-        assert pv.get_visit_invite_invalid_message("?", lang) == pv.VISIT_INVITE_INVALID_MESSAGE["invite_invalid"][lang]
     assert set(pv.VISIT_FIXED_LINE) >= {"disconnect", "switch", "shutdown", "goodbye"}
+
+
+def test_visit_invite_error_reasons_live_in_frontend_locales():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    expected_paths = (
+        ("preview", "invalid"),
+        ("preview", "expired"),
+        ("join", "blocked"),
+        ("inviteError", "invite_expiring"),
+        ("inviteError", "room_full"),
+        ("inviteError", "self_invite"),
+        ("inviteError", "role_taken"),
+    )
+    for lang in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        visit = json.loads((root / "static" / "locales" / f"{lang}.json").read_text(encoding="utf-8"))["visit"]
+        for section, key in expected_paths:
+            value = visit.get(section, {}).get(key)
+            assert isinstance(value, str) and value.strip(), (lang, section, key)

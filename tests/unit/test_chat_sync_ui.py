@@ -1,4 +1,4 @@
-"""Execute the served classic script to check identity-only passive restoration."""
+"""Sync controls stay independent of the capsule chat history display."""
 
 import json
 from pathlib import Path
@@ -19,7 +19,8 @@ def run_script(assertions: str) -> None:
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const documentEvents = {}, windowEvents = {}, intervals = [];
+        // Like a real document, a load event with no registered listener does nothing.
+        const documentEvents = {DOMContentLoaded(){}}, windowEvents = {}, intervals = [], dispatchedEvents = [], clearedIntervals=[];
         function element() {
             return {children:[],events:{},dataset:{},open:false, setAttribute(){},
                 appendChild(child){this.children.push(child);}, addEventListener(name,callback){this.events[name]=callback;},
@@ -30,16 +31,17 @@ def run_script(assertions: str) -> None:
                         selector==='[data-history-action]'?!!child.dataset.historyAction:
                         selector.includes('"'+(child.dataset.syncAction||child.dataset.historyAction)+'"'));},
                 querySelector(selector){return this.querySelectorAll(selector)[0];},
-                showModal(){this.open=true;},close(){this.open=false;}};
+                showModal(){this.open=true;},close(){this.open=false;if(this.events.close)this.events.close();}};
         }
         const headerButton=element(), body=element();
-        global.window = { addEventListener(name,callback) {windowEvents[name]=callback;}, confirm(){return true;},
-            setInterval(callback,delay){intervals.push({callback,delay});return intervals.length;},clearInterval(){},
+        global.window = { addEventListener(name,callback) {windowEvents[name]=callback;}, dispatchEvent(event){dispatchedEvents.push(event);return true;}, confirm(){return true;},
+            setInterval(callback,delay){intervals.push({callback,delay});return intervals.length;},clearInterval(id){clearedIntervals.push(id);},
             lanlan_config: { lanlan_name: 'Neko' }, t(key,values) { return values && values.name ? key+':'+values.name
                 :values && typeof values.count==='number'?key+':'+values.count:key; } };
         global.document = { addEventListener(name,callback) {documentEvents[name]=callback;},
-            getElementById(){return headerButton;},createElement:element,body };
-        global.fetch = () => { throw new Error('Unexpected network from pure restoration'); };
+            getElementById(){return headerButton;},createElement:element,body,
+            dispatchEvent(event){if(documentEvents[event.type])documentEvents[event.type](event);} };
+        global.fetch = () => { throw new Error('Unexpected chat-history request'); };
         vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
         const id = 'a'.repeat(32), other = 'b'.repeat(32);
         const original = {messageId:id,characterSyncId:'c'.repeat(32),role:'user',text:'same',
@@ -50,12 +52,303 @@ def run_script(assertions: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_media_extension_does_not_restore_or_reorder_capsule_history():
+    run_script(r"""(async()=>{
+        const messages=[{id:'live',role:'user',blocks:[{type:'image',url:'local-image'}]}];
+        window.reactChatWindowHost={getState:()=>({messages}),setMessages(){throw new Error('No archive injection');}};
+        await window.nekoChatSync.notifyMediaChanged();
+        assert.equal(window.nekoChatSync.mergeHistory,undefined);
+        assert.equal(messages[0].blocks[0].url,'local-image');
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
+@pytest.mark.parametrize('failure', ['configuration', 'not_ready', 'receipt', 'none'])
+@pytest.mark.parametrize('restoration', ['success', 'silent_failure', 'exception', 'role_changed'])
+def test_cloud_model_failure_is_visible_after_restoration_without_false_admission(failure, restoration):
+    run_script(r"""(async()=>{
+        const failure=FAILURE,restoration=RESTORATION,reloads=[],receipts=[],toasts=[];
+        const candidate={token:'candidate-token',path:'/user_live2d/candidate/model.model3.json',name:'Neko'};
+        window.live2dManager={currentModel:{},getCurrentModel(){return this.currentModel;}};
+        window.showStatusToast=(...args)=>toasts.push(args);
+        window.handleModelReload=async(name,options)=>{
+            reloads.push({name,options});
+            if(options.temporaryConfig){
+                assert.equal(options.preservePreviousUntilLoaded,true);
+                assert.equal(options.throwOnError,true);
+                if(failure==='configuration'){
+                    window.live2dManager.currentModel=null;
+                    throw new Error('private provider details');
+                }
+                window.live2dManager._lastLoadedModelPath=candidate.path;
+                window.live2dManager._modelLoadState=failure==='not_ready'?'idle':'ready';
+                return true;
+            }
+            if(restoration==='role_changed')window.lanlan_config.lanlan_name='Other';
+            if(restoration==='exception')throw new Error('private restoration details');
+            return restoration==='silent_failure'?undefined:true;
+        };
+        global.fetch=async(path,options)=>({ok:true,json:async()=>{
+            if(path.endsWith('/status'))return{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId}]};
+            if(path.endsWith('/model-sync'))return{candidate};
+            assert(path.endsWith('/model-sync/'+candidate.token));
+            receipts.push(JSON.parse(options.body));
+            return{applied:failure==='none'};
+        }});
+        await window.nekoChatSync.notifyMediaChanged();
+        assert.deepEqual(receipts[0],{loaded:failure!=='configuration'&&failure!=='not_ready'});
+        if(failure==='configuration'||failure==='not_ready')assert(receipts.every(receipt=>!receipt.loaded));
+        if(failure==='none'){
+            assert.equal(reloads.length,1);
+            assert.deepEqual(toasts,[]);
+        }else{
+            assert(reloads.length>=2);
+            assert(reloads.slice(1).every(reload=>reload.name==='Neko'&&!reload.options.temporaryConfig));
+            assert.deepEqual(toasts,restoration==='role_changed'?[]:[['app.modelSwitchFailed',3000]]);
+        }
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('FAILURE', json.dumps(failure)).replace('RESTORATION', json.dumps(restoration)))
+
+
+@pytest.mark.parametrize('first_result', ['success', 'empty', 'error', 'role_changed', 'switching', 'switch_finished'])
+def test_candidate_fetch_has_one_flight_and_releases_every_early_exit(first_result):
+    run_script(r"""(async()=>{
+        let release, reads=0, receipts=0, reloads=0;
+        const toasts=[],candidate={token:'candidate-token',path:'/user_live2d/new/model.model3.json',name:'Neko'};
+        window.live2dManager={getCurrentModel(){return{};},_modelLoadState:'ready'};
+        window.showStatusToast=(...args)=>toasts.push(args);
+        window.handleModelReload=async(name,options)=>{reloads++;window.live2dManager._lastLoadedModelPath=options.temporaryConfig.model_path;};
+        global.fetch=async(path)=>{
+            if(path.endsWith('/status'))return{ok:true,json:async()=>({characters:[{displayName:'Neko',characterSyncId:original.characterSyncId}]})};
+            if(path.endsWith('/model-sync')){
+                reads++;
+                if(reads===1)return await new Promise(resolve=>{release=resolve;});
+                return{ok:true,json:async()=>({})};
+            }
+            receipts++;
+            return{ok:true,json:async()=>({applied:receipts===1})};
+        };
+        const first=window.nekoChatSync.notifyMediaChanged();
+        await new Promise(resolve=>setImmediate(resolve));
+        const second=window.nekoChatSync.notifyMediaChanged();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(reads,1);
+        if(RESULT==='role_changed')window.lanlan_config.lanlan_name='Other';
+        if(RESULT==='switching'||RESULT==='switch_finished')window.appState={
+            isSwitchingCatgirl:RESULT==='switching',_switchAttemptCounter:1};
+        release({ok:RESULT!=='error',json:async()=>RESULT==='error'?{detail:'chat_sync_unavailable'}:RESULT==='empty'?{}:{candidate}});
+        await Promise.all([first,second]);
+        assert.equal(receipts,RESULT==='success'?1:0);
+        assert.equal(reloads,RESULT==='success'?1:0);
+        assert.deepEqual(toasts,[]);
+        window.lanlan_config.lanlan_name='Neko';
+        if(window.appState)window.appState.isSwitchingCatgirl=false;
+        await window.nekoChatSync.notifyMediaChanged();
+        assert.equal(reads,2);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('RESULT', json.dumps(first_result)))
+
+
+@pytest.mark.parametrize('failed', [False, True])
+@pytest.mark.parametrize('switch_finished', [False, True])
+def test_switch_during_candidate_load_does_not_confirm_fail_or_restore_the_old_role(failed, switch_finished):
+    run_script(r"""(async()=>{
+        let release;
+        const reloads=[],receipts=[],toasts=[];
+        const candidate={token:'candidate-token',path:'/candidate.model3.json',name:'Neko'};
+        window.appState={isSwitchingCatgirl:false,_switchAttemptCounter:1};
+        window.showStatusToast=(...args)=>toasts.push(args);
+        window.live2dManager={getCurrentModel(){return{};},_modelLoadState:'ready',_lastLoadedModelPath:candidate.path};
+        window.handleModelReload=async(name,options)=>{
+            reloads.push(options);
+            await new Promise(resolve=>{release=resolve;});
+            if(FAILED)throw new Error('model_role_changed');
+        };
+        global.fetch=async(path,options)=>({ok:true,json:async()=>{
+            if(path.endsWith('/status'))return{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId}]};
+            if(path.endsWith('/model-sync'))return{candidate};
+            receipts.push(options.body);return{applied:false};
+        }});
+        const pending=window.nekoChatSync.notifyMediaChanged();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(typeof release,'function');
+        window.appState._switchAttemptCounter++;
+        window.appState.isSwitchingCatgirl=!FINISHED;
+        release();await pending;
+        assert.equal(reloads.length,1);
+        assert.deepEqual(receipts,[]);
+        assert.deepEqual(toasts,[]);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('FAILED', json.dumps(failed)).replace('FINISHED', json.dumps(switch_finished)))
+
+
+def test_switch_while_reporting_a_real_load_failure_cannot_restore_the_old_role():
+    run_script(r"""(async()=>{
+        let release, reloads=0;
+        const candidate={token:'candidate-token',path:'/candidate.model3.json',name:'Neko'},toasts=[],receipts=[];
+        window.appState={isSwitchingCatgirl:false,_switchAttemptCounter:1};
+        window.live2dManager={};
+        window.showStatusToast=(...args)=>toasts.push(args);
+        window.handleModelReload=async()=>{reloads++;throw new Error('load_failed');};
+        global.fetch=async(path,options)=>({ok:true,json:async()=>{
+            if(path.endsWith('/status'))return{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId}]};
+            if(path.endsWith('/model-sync'))return{candidate};
+            receipts.push(JSON.parse(options.body));
+            return await new Promise(resolve=>{release=resolve;});
+        }});
+        const pending=window.nekoChatSync.notifyMediaChanged();
+        await new Promise(resolve=>setImmediate(resolve));
+        window.appState.isSwitchingCatgirl=true;
+        window.appState._switchAttemptCounter++;
+        release({applied:false});await pending;
+        assert.equal(reloads,1);
+        assert.deepEqual(receipts,[{loaded:false}]);
+        assert.deepEqual(toasts,[]);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
+@pytest.mark.parametrize('action', ['cloud', 'local', 'retry'])
+@pytest.mark.parametrize('context', ['same', 'role_changed', 'closed'])
+def test_model_action_failure_is_visible_only_in_its_current_dialog(action, context):
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        const create=document.createElement;
+        document.createElement=()=>{
+            const node=create(),query=node.querySelector.bind(node);
+            node.querySelector=selector=>selector==='[data-sync-model]'?node.children.find(child=>'syncModel' in child.dataset):query(selector);
+            return node;
+        };
+        let reject;
+        global.fetch=async(path)=>{
+            if(path.endsWith('/status'))return{ok:true,json:async()=>({characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true}}]})};
+            if(path.endsWith('/model-sync'))return{ok:true,json:async()=>ACTION==='retry'?{failed:true}:{conflict:true}};
+            return await new Promise((resolve,fail)=>{reject=fail;});
+        };
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0],panel=modal.querySelector('[data-sync-model]');
+        const button=panel.children.find(child=>child.textContent.startsWith('cloudModel.'+({cloud:'useCloud',local:'keepLocal',retry:'retry'}[ACTION])));
+        const status=modal.children.find(child=>child.className==='chat-sync-status'), before=status.textContent;
+        const pending=button.events.click();
+        assert.equal(button.disabled,true);
+        if(CONTEXT==='role_changed')window.lanlan_config.lanlan_name='Other';
+        if(CONTEXT==='closed')modal.close();
+        reject(new Error('chat_sync_unavailable'));
+        await pending;
+        assert.equal(button.disabled,false);
+        if(CONTEXT==='same')assert(status.textContent.includes('chatSync.errorNetwork')&&status.textContent.includes('chat_sync_network_unavailable'));
+        else assert.equal(status.textContent,before);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('ACTION', json.dumps(action)).replace('CONTEXT', json.dumps(context)))
+
+
+@pytest.mark.parametrize('lost_confirmation', ['before_commit', 'after_commit'])
+def test_model_confirmation_transport_loss_keeps_renderer_success_retryable(lost_confirmation):
+    run_script(r"""(async()=>{
+        const loss=LOSS,receipts=[],reloads=[];
+        let candidate={token:'candidate-token',path:'/user_live2d/candidate/model.model3.json',name:'Neko'};
+        const candidatePath=candidate.path;
+        let saved='/user_live2d/original/model.model3.json',lost=false,failed=false;
+        window.live2dManager={currentModel:{},_lastLoadedModelPath:saved,_modelLoadState:'ready',
+            getCurrentModel(){return this.currentModel;}};
+        window.showStatusToast=()=>{};
+        window.handleModelReload=async(name,options)=>{
+            assert.equal(name,'Neko');
+            const path=options.temporaryConfig?options.temporaryConfig.model_path:saved;
+            reloads.push(path);
+            window.live2dManager._lastLoadedModelPath=path;
+        };
+        global.fetch=async(path,options)=>{
+            let value;
+            if(path.endsWith('/status'))value={characters:[{displayName:'Neko',characterSyncId:original.characterSyncId}]};
+            else if(path.endsWith('/model-sync'))value=candidate?{candidate}:{failed};
+            else{
+                const receipt=JSON.parse(options.body);receipts.push(receipt);
+                if(!lost){
+                    lost=true;
+                    if(loss==='after_commit'){saved=candidatePath;candidate=null;}
+                    throw new Error('chat_sync_unavailable');
+                }
+                if(!receipt.loaded){failed=true;candidate=null;}
+                else{saved=candidatePath;candidate=null;}
+                value={applied:receipt.loaded};
+            }
+            return{ok:true,json:async()=>value};
+        };
+        await window.nekoChatSync.notifyMediaChanged();
+        assert.deepEqual(receipts,[{loaded:true}]);
+        assert.equal(failed,false);
+        assert.equal(window.live2dManager._lastLoadedModelPath,saved);
+        assert.deepEqual(reloads,[candidatePath,saved]);
+        assert.equal(Boolean(candidate),loss==='before_commit');
+        await window.nekoChatSync.notifyMediaChanged();
+        assert(receipts.every(receipt=>receipt.loaded));
+        assert.equal(receipts.length,loss==='before_commit'?2:1);
+        assert.equal(candidate,null);
+        assert.equal(window.live2dManager._lastLoadedModelPath,candidatePath);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('LOSS', json.dumps(lost_confirmation)))
+
+
+def test_model_flight_and_action_error_in_a_real_chromium_page():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.set_content('<div id="live2d-container"></div>')
+        page.evaluate(r"""() => {
+            window.lanlan_config={lanlan_name:'Neko'};
+            window.t=(key,values={})=>key==='chatSync.errorDetail'?values.message+':'+values.code:key;
+            window.calls={reads:0,receipts:0,reloads:0,toasts:[]};
+            window.live2dManager={_modelLoadState:'ready',getCurrentModel(){return{};}};
+            window.showStatusToast=(...args)=>calls.toasts.push(args);
+            window.handleModelReload=async(name,options)=>{calls.reloads++;live2dManager._lastLoadedModelPath=options.temporaryConfig.model_path;};
+            window.fetch=async(path)=>{
+                if(path.endsWith('/status'))return{ok:true,json:async()=>({characters:[{displayName:'Neko',characterSyncId:'a'.repeat(32),binding:{enabled:true}}]})};
+                if(path.endsWith('/model-sync')){
+                    calls.reads++;
+                    if(calls.reads===1)return await new Promise(resolve=>{window.releaseModel=resolve;});
+                    return{ok:true,json:async()=>({conflict:true})};
+                }
+                if(path.endsWith('/model-sync-action'))return{ok:false,json:async()=>({detail:'chat_sync_unavailable'})};
+                calls.receipts++;
+                return{ok:true,json:async()=>({applied:calls.receipts===1})};
+            };
+        }""")
+        page.add_script_tag(path=str(SCRIPT))
+        result = page.evaluate(r"""async() => {
+            const first=nekoChatSync.notifyMediaChanged();
+            while(!window.releaseModel)await new Promise(resolve=>setTimeout(resolve,0));
+            const second=nekoChatSync.notifyMediaChanged();
+            await new Promise(resolve=>setTimeout(resolve,0));
+            const reads=calls.reads;
+            releaseModel({ok:true,json:async()=>({candidate:{token:'candidate-token',path:'/new.model3.json',name:'Neko'}})});
+            await Promise.all([first,second]);
+            return{reads,...calls};
+        }""")
+        assert result == {'reads': 1, 'receipts': 1, 'reloads': 1, 'toasts': []}
+        page.evaluate('nekoChatSync.openSettings()')
+        page.get_by_role('button', name='cloudModel.useCloud', exact=True).click()
+        page.locator('.chat-sync-status').filter(has_text='chat_sync_unavailable').wait_for()
+        assert page.get_by_role('button', name='cloudModel.useCloud', exact=True).is_enabled()
+        assert not errors
+        browser.close()
+
+
 @pytest.mark.parametrize('code,key', [
     ('chat_sync_account_mismatch', 'errorAccountMismatch'),
     ('chat_sync_writer_recovery_required', 'errorWriterRecovery'),
-    ('chat_sync_unavailable', 'errorNetwork'),
+    ('chat_sync_unavailable', 'errorUnavailable'),
+    ('chat_sync_network_unavailable', 'errorNetwork'),
+    ('chat_sync_internal_error', 'errorInternal'),
     ('chat_sync_retry_later', 'errorRetryLater'),
     ('chat_sync_session_changed', 'errorSessionChanged'),
+    ('long_term_archive_subject_unavailable', 'errorArchiveSubject'),
+    ('recent_write_receipt_conflict', 'errorRecentWriteUnconfirmed'),
+    ('invalid_recent_write_receipt', 'errorRecentWriteUnconfirmed'),
+    ('recent_memory_file_unreadable', 'errorRecentFileUnreadable'),
     ('private token from an unknown error', 'errorUnknown'),
 ])
 def test_recovery_failure_explains_the_actual_error_and_next_step(code, key):
@@ -75,7 +368,6 @@ def test_recovery_failure_explains_the_actual_error_and_next_step(code, key):
         assert(shown.includes(labels[key]));
         if(key==='errorUnknown')assert(!shown.includes(code));
         else assert(shown.includes(code));
-        assert.notEqual(shown,labels.failed);
         assert.equal(recover.disabled,false);
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """.replace('LABELS', json.dumps(labels)).replace('CODE', json.dumps(code)).replace('KEY', json.dumps(key)))
@@ -100,198 +392,593 @@ def test_opening_sync_settings_shows_the_retained_failure_without_retrying(sourc
     """.replace('SOURCE', json.dumps(source)))
 
 
-def test_sync_settings_reports_pending_and_local_only_work():
+def test_sync_settings_reports_pending_work():
     run_script(r"""(async()=>{
         window.t=(key,values={})=>key+JSON.stringify(values);
         global.fetch=async()=>({ok:true,json:async()=>({characters:[{
             displayName:'Neko',characterSyncId:original.characterSyncId,binding:{pendingOriginals:3,
-                pendingDeletions:2,localOnlyOriginals:1,historyBackfill:{awaitingRegistration:4}}
+                pendingDeletions:2}
         }]})});
         await window.nekoChatSync.openSettings();
         const shown=body.children[0].querySelectorAll('*').find(node=>node.className==='chat-sync-status').textContent;
         assert(shown.includes('chatSync.pending')&&shown.includes('"originals":3')&&shown.includes('"deletions":2'));
-        assert(shown.includes('chatSync.oversizedLocalOnly')&&shown.includes('"count":1'));
-        assert(shown.includes('chatSync.historyAwaitingRegistration')&&shown.includes('"count":4'));
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """)
 
 
-def test_legacy_history_with_unknown_order_can_merge():
-    run_script(r"""
-        const records=[{...original,originalTime:null,originStreamId:null,originSeq:null},
-            {...original,messageId:other,originalTime:null,originStreamId:null,originSeq:null}];
-        const merged=window.nekoChatSync.mergeHistory([],records,new Set(),new Map(),'Neko');
-        assert.equal(merged.length,2);
-    """)
-
-
-@pytest.mark.parametrize("broken_observer", [False, True])
-def test_optional_trace_observer_never_changes_passive_history(broken_observer):
+def test_sync_settings_separates_healthy_recent_chats_from_a_model_failure():
+    labels = json.loads((ROOT / 'static/locales/en.json').read_text(encoding='utf-8'))['chatSync']
     run_script(r"""(async()=>{
-        const observed=[], merged=[];
-        window.__nekoChatSyncTrace=(event,metadata)=>{
-            observed.push({event,metadata});
-            if(BROKEN)throw new Error('observer unavailable');
+        const labels=LABELS;
+        window.t=(key,values={})=>labels[key.replace('chatSync.','')].replace(/{{(.*?)}}/g,(_,name)=>values[name]);
+        global.fetch=async path=>({ok:true,json:async()=>path.endsWith('/status')?{characters:[{
+            displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true,
+                lastSyncError:'chat_sync_internal_error',channelStatus:{
+                    pull:{status:'success',lastSuccessAt:1000},
+                    model:{status:'error',lastError:'chat_sync_internal_error'}
+                }}
+        }]}:{}});
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0], shown=modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown.includes('Recent chats: Last sync succeeded'));
+        assert(shown.includes('Model: Needs attention'));
+        assert(shown.includes('Long-term memory: Waiting for sync'));
+        assert(shown.includes(labels.errorInternal));
+        assert(!shown.includes(labels.errorNetwork));
+        assert.equal(shown.split('chat_sync_internal_error').length,2);
+        assert.equal(modal.querySelector('[data-sync-action="recover"]').disabled,true);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('LABELS', json.dumps(labels)))
+
+
+@pytest.mark.parametrize('code,key', [
+    ('long_term_memory_conflict_unresolved', 'errorRetryLater'),
+    ('long_term_memory_upload_refused', 'errorRetryLater'),
+    ('long_term_memory_upload_unsupported', 'errorRetryLater'),
+    ('chat_sync_closing', 'errorUnavailable'),
+])
+def test_long_term_retry_and_shutdown_reasons_are_not_displayed_as_internal_errors(code, key):
+    labels = json.loads((ROOT / 'static/locales/en.json').read_text(encoding='utf-8'))['chatSync']
+    run_script(r"""(async()=>{
+        const labels=LABELS,code=CODE;
+        window.t=(key,values={})=>labels[key.replace('chatSync.','')].replace(/{{(.*?)}}/g,(_,name)=>values[name]);
+        global.fetch=async()=>({ok:true,json:async()=>({characters:[{
+            displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true,
+                channelStatus:{long_term:{status:'error',lastError:code}}}
+        }]})});
+        await window.nekoChatSync.openSettings();
+        const shown=body.children[0].children.find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown.includes(labels[KEY])&&shown.includes(code));
+        assert(!shown.includes(labels.errorInternal));
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('LABELS', json.dumps(labels)).replace('CODE', json.dumps(code)).replace('KEY', json.dumps(key)))
+
+
+@pytest.mark.parametrize('issue', ['model_load', 'model_conflict', 'profile_conflict', 'profile_pending', 'model_pending', 'model_upload_pending', 'recent_pending', 'binding_pending'])
+def test_sync_settings_does_not_report_unresolved_model_or_profile_work_as_successful(issue):
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        // These cases exercise the model panel as well as the status summary.
+        const create=document.createElement;
+        document.createElement=()=>{
+            const node=create(),query=node.querySelector.bind(node);
+            node.querySelector=selector=>selector==='[data-sync-model]'?node.children.find(child=>'syncModel' in child.dataset):query(selector);
+            return node;
         };
-        window.reactChatWindowHost={getState:()=>({messages:[]}),setMessages:items=>merged.push(items)};
-        global.fetch=async()=>({ok:true,json:async()=>({originals:[original]})});
-        await window.nekoChatSync.loadHistory({characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{cursor:1}}]});
-        assert.equal(merged.length,1);
-        assert.deepEqual(observed,[{event:'ui_merge_requested',metadata:{character_uid:original.characterSyncId,
-            message_id:id,local_message_id:'sync-original-'+id}}]);
-        assert.equal(JSON.stringify(observed).includes('same'),false);
-    })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("BROKEN", json.dumps(broken_observer)))
-
-
-@pytest.mark.parametrize("busy", ["none", "turn", "speech", "queue", "unknown", "hidden"])
-def test_committed_history_hint_refreshes_now_or_after_real_idle(busy):
-    """A committed local hint uses passive reads; busy/hidden states retain it for retry."""
-    run_script(r"""(async()=>{
-        const requests=[], merged=[];
-        window.reactChatWindowHost={getState:()=>({messages:BUSY==='unknown'?[{id:'live',role:'assistant',status:'streaming'}]:[]}),
-            setMessages:messages=>merged.push(messages)};
-        window.appState=BUSY==='turn'||BUSY==='speech'?{assistantTurnId:'turn',assistantTurnAwaitingBubble:true}:{};
-        window._isProcessingRealisticQueue=BUSY==='queue';
-        document.visibilityState=BUSY==='hidden'?'hidden':'visible';
-        global.fetch=async(path)=>{requests.push(path);return{ok:true,json:async()=>path.endsWith('/status')
-            ?{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{cursor:1}}]}
-            :{originals:[original]}};};
-        await window.nekoChatSync.notifyHistoryCommitted({type:'chat_sync_history_changed',characterSyncId:original.characterSyncId});
-        if(BUSY==='none'){assert.equal(merged.length,1);assert.equal(requests.length,2);return;}
-        assert.equal(merged.length,0);assert.equal(requests.length,0);
-        if(BUSY==='turn'||BUSY==='speech'){
-            const eventName=BUSY==='turn'?'neko-assistant-turn-end':'neko-assistant-speech-end';
-            windowEvents[eventName]({detail:{turnId:'turn'}});
-            window.appState.assistantTurnAwaitingBubble=false;
-            window.appState[BUSY==='turn'?'assistantTurnCompletedId':'assistantTurnSettledId']='turn';
-        }else if(BUSY==='queue'){
-            window._isProcessingRealisticQueue=false;
-            windowEvents['neko-realistic-queue-idle']({});
-        }else if(BUSY==='hidden'){
-            document.visibilityState='visible';await documentEvents.visibilitychange();
-        }else{
-            windowEvents['neko-assistant-turn-end']({detail:{turnId:'other-turn'}});
+        const channel={status:'success',lastSuccessAt:1000};
+        global.fetch=async path=>({ok:true,json:async()=>path.endsWith('/status')?{characters:[{
+            displayName:'Neko',characterSyncId:original.characterSyncId,syncPending:ISSUE==='binding_pending',
+            binding:{enabled:ISSUE!=='binding_pending',pendingOriginals:ISSUE==='recent_pending'?2:0,
+                channelStatus:{pull:channel,model:channel,profile:channel},
+                profile:{conflict:ISSUE==='profile_conflict',pending:ISSUE==='profile_pending'}}
+        }]}:{failed:ISSUE==='model_load',conflict:ISSUE==='model_conflict',candidate:ISSUE==='model_pending'?{}:null,
+            pending:ISSUE==='model_upload_pending'}});
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0], shown=modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        const label=ISSUE.startsWith('model')?'channelModel':ISSUE.startsWith('profile')?'channelProfile':'channelRecent';
+        assert(shown.includes('"channel":"chatSync.'+label+'{}","status":"chatSync.'+
+            (ISSUE.endsWith('_pending')?'channelWaiting':'channelError')+'{}"'));
+        if(!['recent_pending','binding_pending'].includes(ISSUE))
+            assert(shown.includes('"channel":"chatSync.channelRecent{}","status":"chatSync.channelSuccess{}"'));
+        if(ISSUE==='model_conflict'){
+            const panel=modal.querySelector('[data-sync-model]'),button=panel.children.find(node=>node.textContent==='cloudModel.useCloud{}');
+            await intervals.find(item=>item.delay===5000).callback();
+            assert.equal(panel.children.find(node=>node.textContent==='cloudModel.useCloud{}'),button);
         }
-        for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
-        assert.equal(merged.length,BUSY==='unknown'?0:1);
-        assert.ok(requests.every(path=>!path.endsWith('/sync')));
     })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("BUSY", json.dumps(busy)))
+    """.replace('ISSUE', json.dumps(issue)))
 
 
-def test_local_history_hints_reject_foreign_uid_and_coalesce_without_losing_late_commit():
-    """A second commit during a local read gets one follow-up, without polling or cloud work."""
+@pytest.mark.parametrize('extra_error', [None, 'long_term_memory_capacity_exceeded'])
+@pytest.mark.parametrize('enabled', [False, True])
+def test_staged_long_term_memory_waits_without_masking_actual_failures(extra_error, enabled):
+    labels = json.loads((ROOT / 'static/locales/en.json').read_text(encoding='utf-8'))['chatSync']
     run_script(r"""(async()=>{
-        let cursor=1, release, waiting=false;
-        const requests=[], merged=[];
-        window.reactChatWindowHost={getState:()=>({messages:[]}),setMessages:messages=>merged.push(messages)};
-        global.fetch=async(path)=>{requests.push(path);return{ok:true,json:async()=>{
-            if(path.endsWith('/status'))return{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{cursor}}]};
-            if(!waiting){waiting=true;await new Promise(resolve=>{release=resolve;});}return{originals:[original]};
-        }};};
-        await window.nekoChatSync.notifyHistoryCommitted({type:'chat_sync_history_changed',characterSyncId:other});
-        assert.equal(merged.length,0);
-        requests.length=0;
-        const first=window.nekoChatSync.notifyHistoryCommitted({type:'chat_sync_history_changed',characterSyncId:original.characterSyncId});
-        for(let i=0;i<10&&!release;i++)await new Promise(resolve=>setImmediate(resolve));
-        cursor=2;
-        await window.nekoChatSync.notifyHistoryCommitted({type:'chat_sync_history_changed',characterSyncId:original.characterSyncId});
-        release();await first;
-        assert.equal(merged.length,2);
-        assert.equal(requests.filter(path=>path.endsWith('/history')).length,2);
-        assert.ok(requests.every(path=>path.endsWith('/history')||path.endsWith('/status')));
+        const labels=LABELS,extra=EXTRA,enabled=ENABLED;
+        window.t=(key,values={})=>labels[key.replace('chatSync.','')].replace(/{{(.*?)}}/g,(_,name)=>values[name]);
+        global.fetch=async path=>({ok:true,json:async()=>path.endsWith('/status')?{characters:[{
+            displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled,
+                localMemoryDiagnostics:['long_term_memory_incoming_pending',extra].filter(Boolean),
+                channelStatus:{long_term:{status:'waiting',lastSuccessAt:null}}}
+        }]}:{}});
+        await window.nekoChatSync.openSettings();
+        const shown=body.children[0].children.find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown.includes('Long-term memory: '+(!enabled?labels.channelDisabled:extra?labels.channelError:labels.channelWaiting)));
+        if(enabled&&!extra)assert(shown.includes(labels.errorLongTermPending));
+        assert.equal(shown.includes('long_term_memory_capacity_exceeded'),enabled&&!!extra);
     })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
+    """.replace('LABELS', json.dumps(labels)).replace('EXTRA', json.dumps(extra_error)).replace('ENABLED', json.dumps(enabled)))
 
 
-def test_foreign_hint_cannot_replace_a_current_role_hint_deferred_by_busy():
-    """An old role's socket hint cannot strand the active role until fallback polling."""
+@pytest.mark.parametrize('action', ['recovery', 'cloud', 'retry'])
+@pytest.mark.parametrize('reset', ['next_action', 'reopen', 'character'])
+def test_action_failure_survives_polling_until_its_operation_or_context_changes(action, reset):
     run_script(r"""(async()=>{
-        let cursor=0;const merged=[];
-        window.reactChatWindowHost={getState:()=>({messages:[]}),setMessages:messages=>merged.push(messages)};
-        global.fetch=async(path)=>({ok:true,json:async()=>path.endsWith('/status')
-            ?{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{cursor}}]}
-            :{originals:[original]}});
-        await window.nekoChatSync.loadHistory();merged.length=0;cursor=1;
-        window.appState={assistantTurnId:'turn',assistantTurnAwaitingBubble:true};
-        await window.nekoChatSync.notifyHistoryCommitted({type:'chat_sync_history_changed',characterSyncId:original.characterSyncId});
-        await window.nekoChatSync.notifyHistoryCommitted({type:'chat_sync_history_changed',characterSyncId:other});
-        windowEvents['neko-assistant-turn-end']({detail:{turnId:'turn'}});
-        window.appState.assistantTurnAwaitingBubble=false;window.appState.assistantTurnCompletedId='turn';
-        for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
-        assert.equal(merged.length,1);
+        const action=ACTION,reset=RESET,create=document.createElement;
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        document.createElement=()=>{
+            const node=create(),query=node.querySelector.bind(node);
+            node.querySelector=selector=>selector==='[data-sync-model]'?node.children.find(child=>'syncModel' in child.dataset):query(selector);
+            return node;
+        };
+        let fail=true,readFails=false;
+        const code=action==='recovery'?'chat_sync_account_mismatch':'cloud_model_upload_unavailable';
+        global.fetch=async(path,options)=>{
+            if(path.endsWith('/status')){
+                if(readFails)throw new TypeError('private transport details');
+                return{ok:true,json:async()=>({writerRecoveryRequired:action==='recovery'&&fail,characters:[{
+                    displayName:window.lanlan_config.lanlan_name,characterSyncId:original.characterSyncId,binding:{enabled:true}
+                }]})};
+            }
+            if(path.endsWith('/model-sync'))return{ok:true,json:async()=>({conflict:action==='cloud',failed:action==='retry'})};
+            assert.equal(options.method,'POST');
+            return{ok:!fail,json:async()=>fail?{detail:code}:{deletions:{count:0}}};
+        };
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0],shown=()=>modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        const button=action==='recovery'?modal.querySelector('[data-sync-action="recover"]')
+            :modal.querySelector('[data-sync-model]').children.find(node=>node.textContent==='cloudModel.'+(action==='cloud'?'useCloud':'retry')+'{}');
+        await button.events.click();
+        assert(shown().includes(code));
+        const poll=intervals.find(item=>item.delay===5000).callback;
+        await poll();assert(shown().includes(code));
+        readFails=true;await poll();assert(shown().includes(code));assert(!shown().includes('private'));
+        readFails=false;await poll();assert(shown().includes(code));
+        fail=false;
+        if(reset==='next_action')await button.events.click();
+        else{
+            modal.close();
+            if(reset==='character')window.lanlan_config.lanlan_name='Other';
+            await window.nekoChatSync.openSettings();
+        }
+        assert(!shown().includes(code));
+        await intervals.filter(item=>item.delay===5000).at(-1).callback();
+        assert(!shown().includes(code));
     })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
+    """.replace('ACTION', json.dumps(action)).replace('RESET', json.dumps(reset)))
 
 
-def test_hint_hidden_during_history_io_keeps_cursor_for_foreground_retry():
-    """A hidden window must not consume a committed cursor while its read is in flight."""
+@pytest.mark.parametrize('action', ['recovery', 'cloud', 'local', 'retry'])
+def test_successful_action_does_not_persist_its_status_refresh_failure(action):
     run_script(r"""(async()=>{
-        let hide=true;const merged=[];
-        window.reactChatWindowHost={getState:()=>({messages:[]}),setMessages:messages=>merged.push(messages)};
-        global.fetch=async(path)=>({ok:true,json:async()=>{
-            if(path.endsWith('/status'))return{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{cursor:1}}]};
-            if(path.endsWith('/history')){if(hide)document.visibilityState='hidden';return{originals:[original]};}
-            return{};
+        const action=ACTION,create=document.createElement;
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        document.createElement=()=>{
+            const node=create(),query=node.querySelector.bind(node);
+            node.querySelector=selector=>selector==='[data-sync-model]'?node.children.find(child=>'syncModel' in child.dataset):query(selector);
+            return node;
+        };
+        let written=false,readFailure=true,writes=0;
+        global.fetch=async(path,options)=>{
+            if(path.endsWith('/status')){
+                if(written&&readFailure){readFailure=false;throw new TypeError('private status-read details');}
+                return{ok:true,json:async()=>({writerRecoveryRequired:action==='recovery'&&!written,characters:[{
+                    displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true}
+                }]})};
+            }
+            if(path.endsWith('/model-sync'))return{ok:true,json:async()=>({
+                conflict:!written&&['cloud','local'].includes(action),failed:!written&&action==='retry'
+            })};
+            assert.equal(options.method,'POST');
+            writes++;written=true;
+            return{ok:true,json:async()=>({deletions:{count:2}})};
+        };
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0],shown=()=>modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        const key={cloud:'useCloud',local:'keepLocal',retry:'retry'}[action];
+        const button=action==='recovery'?modal.querySelector('[data-sync-action="recover"]')
+            :modal.querySelector('[data-sync-model]').children.find(node=>node.textContent==='cloudModel.'+key+'{}');
+        await button.events.click();
+        assert.equal(writes,1);
+        assert(shown().includes('chat_sync_network_unavailable'));
+        assert(!shown().includes('private'));
+        if(action==='recovery')assert(shown().includes('chatSync.recoveryChecked'));
+        await intervals.find(item=>item.delay===5000).callback();
+        assert.equal(writes,1);
+        assert(!shown().includes('chat_sync_network_unavailable'));
+        if(action==='recovery'){
+            assert(shown().includes('chatSync.recoveryChecked'));
+            assert(shown().includes('chatSync.recoveryCloudCopiesKept'));
+        }else assert.equal(modal.querySelector('[data-sync-model]').children.length,0);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('ACTION', json.dumps(action)))
+
+
+def test_writer_recovery_notice_yields_to_a_new_verification_requirement():
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        let needsRecovery=true;
+        global.fetch=async path=>({ok:true,json:async()=>{
+            if(path.endsWith('/status'))return{writerRecoveryRequired:needsRecovery,characters:[{
+                displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true}
+            }]};
+            assert(path.endsWith('/recovery/preview'));
+            needsRecovery=false;return{deletions:{count:0}};
         }});
-        await window.nekoChatSync.notifyHistoryCommitted({type:'chat_sync_history_changed',characterSyncId:original.characterSyncId});
-        assert.equal(merged.length,0);
-        hide=false;document.visibilityState='visible';await documentEvents.visibilitychange();
-        assert.equal(merged.length,1);
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0],shown=()=>modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        await modal.querySelector('[data-sync-action="recover"]').events.click();
+        const poll=intervals.find(item=>item.delay===5000).callback;
+        await poll();assert(shown().includes('chatSync.recoveryChecked'));
+        needsRecovery=true;await poll();
+        assert(shown().includes('chatSync.writerRecoveryRequired'));
+        assert(!shown().includes('chatSync.recoveryChecked'));
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """)
 
 
-@pytest.mark.parametrize("script", ["app-chat-adapter.js", "app-chat.js"])
-def test_realistic_queue_idle_event_only_after_current_owner_finishes(script):
-    """Execute the actual queue function; a replaced owner cannot announce idle."""
-    from tests.unit.test_app_websocket_static_routes import _block_after
-
-    source = (ROOT / "static/app" / script).read_text(encoding="utf-8")
-    body = _block_after(source, "async function processRealisticQueue(queueVersion) {")
-    code = r"""
-        global.CustomEvent=function(type){this.type=type;};
-        const events=[];window.dispatchEvent=event=>events.push(event.type);
-        window._realisticGeminiQueue=[];
-        function createRealisticQueueOwnerToken(){return 'owner';}
-        function getRealisticQueueItemText(item){return item;}
-        function getRealisticQueueItemTurnId(){return 'turn';}
-        const chatContainer={parentElement:null}, S={dom:{chatContainer}};
-        function createGeminiBubble(){window._realisticProcessingOwner='replacement';}
-        async function processRealisticQueue(queueVersion){BODY}
-        (async()=>{
-            await processRealisticQueue(1);
-            assert.deepEqual(events,['neko-realistic-queue-idle']);
-            events.length=0;window._realisticGeminiVersion=1;window._realisticGeminiQueue=['synthetic'];
-            await processRealisticQueue(1);
-            assert.equal(window._realisticProcessingOwner,'replacement');
-            assert.deepEqual(events,[]);
-        })().catch(error=>{console.error(error);process.exitCode=1;});
-    """
-    run_script(code.replace("BODY", body))
+@pytest.mark.parametrize('enabled', [False, True])
+def test_disabled_channels_do_not_present_retained_failures_as_active_errors(enabled):
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        global.fetch=async()=>({ok:true,json:async()=>({characters:[{
+            displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:ENABLED,
+                lastSyncError:'chat_sync_internal_error',channelStatus:{
+                    pull:{status:'error',lastError:'chat_sync_internal_error'}}}
+        }]})});
+        await window.nekoChatSync.openSettings();
+        const shown=body.children[0].children.find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown.includes('"channel":"chatSync.channelRecent{}","status":"chatSync.'+(ENABLED?'channelError':'channelDisabled')+'{}"'));
+        assert.equal(shown.includes('chat_sync_internal_error'),ENABLED);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('ENABLED', json.dumps(enabled)))
 
 
-def test_current_local_socket_dispatches_history_hint_and_stale_socket_is_ignored():
-    """Execute the actual onmessage handler, preserving its socket replacement fence."""
+def test_open_sync_settings_refreshes_without_overlapping_and_stops_when_closed():
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        let healthy=false,release,reads=0;
+        global.fetch=async path=>{
+            assert(path.endsWith('/status'));reads++;
+            if(reads===2)await new Promise(resolve=>{release=resolve;});
+            return{ok:true,json:async()=>({characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,
+                binding:{lastSyncError:healthy?null:'chat_sync_internal_error'}}]})};
+        };
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0], shown=()=>modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown().includes('errorInternal'));
+        const poll=intervals.find(item=>item.delay===5000).callback;
+        healthy=true;
+        const first=poll(),second=poll();
+        assert.equal(reads,2);release();await Promise.all([first,second]);
+        assert(!shown().includes('errorInternal'));
+        document.visibilityState='hidden';await poll();assert.equal(reads,2);
+        document.visibilityState='visible';
+        await documentEvents['neko:chat-sync-history-changed']();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(reads,3);
+        modal.close();await poll();assert.equal(reads,3);
+        assert.deepEqual(clearedIntervals,[1]);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
+def test_model_action_waits_for_an_older_poll_then_reads_its_completed_result():
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        const create=document.createElement;
+        document.createElement=()=>{
+            const node=create(),query=node.querySelector.bind(node);
+            node.querySelector=selector=>selector==='[data-sync-model]'?node.children.find(child=>'syncModel' in child.dataset):query(selector);
+            return node;
+        };
+        let conflict=true,modelReads=0,writes=0,release;
+        global.fetch=async path=>{
+            if(path.endsWith('/status'))return{ok:true,json:async()=>({characters:[{
+                displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true}
+            }]})};
+            if(path.endsWith('/model-sync-action')){
+                writes++;conflict=false;return{ok:true,json:async()=>({})};
+            }
+            assert(path.endsWith('/model-sync'));
+            const snapshot={conflict};
+            if(++modelReads===2)await new Promise(resolve=>{release=resolve;});
+            return{ok:true,json:async()=>snapshot};
+        };
+        await window.nekoChatSync.openSettings();
+        const panel=body.children[0].querySelector('[data-sync-model]');
+        const button=panel.children.find(node=>node.textContent==='cloudModel.useCloud{}');
+        const poll=intervals.find(item=>item.delay===5000).callback();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(typeof release,'function');
+        const action=button.events.click();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(writes,1);assert.equal(modelReads,2);
+        release();await Promise.all([poll,action]);
+        assert.equal(modelReads,3);
+        assert.equal(panel.children.length,0);
+        assert.equal(writes,1);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
+@pytest.mark.parametrize('old_result', ['success', 'failure'])
+def test_sync_status_cannot_overwrite_a_reopened_dialog_for_the_same_character(old_result):
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        let release,reject,reads=0;
+        global.fetch=async()=>{
+            if(++reads===1)return await new Promise((resolve,fail)=>{release=resolve;reject=fail;});
+            return{ok:true,json:async()=>({characters:[{displayName:'Neko',characterSyncId:original.characterSyncId}]})};
+        };
+        const first=window.nekoChatSync.openSettings('Neko');
+        body.children[0].close();
+        await window.nekoChatSync.openSettings('Neko');
+        const node=body.children[0].children.find(node=>node.className==='chat-sync-status'), before=node.textContent;
+        if(RESULT==='failure')reject(new Error('private transport error'));
+        else release({ok:true,json:async()=>({characters:[] ,writerRecoveryRequired:true})});
+        await first;
+        assert.equal(node.textContent,before);
+        assert.equal(intervals.filter(item=>item.delay===5000).length,2);
+        assert.deepEqual(clearedIntervals,[1]);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('RESULT', json.dumps(old_result)))
+
+
+@pytest.mark.parametrize('failure,key', [
+    ('network', 'errorNetwork'), ('json', 'errorInternal'), ('remote_json', 'errorInternal'),
+])
+def test_sync_status_distinguishes_local_response_failures_from_transport_failures(failure, key):
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        global.fetch=async()=>{
+            if(FAILURE==='network')throw new TypeError('private transport information');
+            if(FAILURE==='remote_json')return{ok:false,json:async()=>({detail:'invalid_chat_sync_response'})};
+            return {ok:false,json:async()=>{throw new SyntaxError('private server response');}};
+        };
+        await window.nekoChatSync.openSettings();
+        const shown=body.children[0].children.find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown.includes(KEY));assert(!shown.includes('private'));
+        if(FAILURE==='remote_json')assert(shown.includes('invalid_chat_sync_response'));
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('FAILURE', json.dumps(failure)).replace('KEY', json.dumps(key)))
+
+
+@pytest.mark.parametrize('failure,key', [
+    ('body', 'errorNetwork'), ('abort', 'errorNetwork'), ('json', 'errorInternal'), ('unexpected', 'errorInternal'),
+])
+def test_response_body_failure_is_classified_without_exposing_its_content(failure, key):
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        global.fetch=async()=>{
+            if(FAILURE==='json')return new Response('{"private":');
+            const cause=FAILURE==='body'?new TypeError('private connection reset')
+                :FAILURE==='abort'?new DOMException('private request cancelled','AbortError')
+                :new Error('private unexpected body failure');
+            return new Response(new ReadableStream({start(controller){controller.error(cause);}}));
+        };
+        await window.nekoChatSync.openSettings();
+        const shown=body.children[0].children.find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown.includes(KEY));assert(!shown.includes('private'));
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('FAILURE', json.dumps(failure)).replace('KEY', json.dumps(key)))
+
+
+def test_channel_status_labels_exist_in_all_eight_locales():
+    keys = {'channelRecent', 'channelLongTerm', 'channelProfile', 'channelModel', 'channelStatus',
+            'channelSuccess', 'channelWaiting', 'channelError', 'channelDisabled', 'channelPaused',
+            'errorUnavailable', 'errorInternal'}
+    for language in ('en', 'ja', 'ko', 'zh-CN', 'zh-TW', 'ru', 'pt', 'es'):
+        labels = json.loads((ROOT / 'static/locales' / (language + '.json')).read_text(encoding='utf-8'))['chatSync']
+        assert all(isinstance(labels.get(key), str) and labels[key] for key in keys), language
+        assert set(re.findall(r'{{(.*?)}}', labels['channelStatus'])) == {'channel', 'status'}
+
+
+@pytest.mark.parametrize('transport_error', [None, 'chat_sync_login_required', 'chat_sync_unavailable'])
+def test_sync_settings_explains_memory_diagnostics_alongside_transport_errors_without_retrying(transport_error):
+    run_script(r"""(async()=>{
+        const requests=[];
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        global.fetch=async(path)=>{requests.push(path);return{ok:true,json:async()=>({characters:[{
+            displayName:'Neko',characterSyncId:original.characterSyncId,
+            binding:{lastSyncError:TRANSPORT||'long_term_memory_capacity_exceeded',localMemoryDiagnostics:[
+                'long_term_memory_capacity_exceeded','long_term_memory_incoming_pending',
+                'long_term_memory_evidence_capacity_exceeded','long_term_memory_evidence_trimmed']}
+        }]})};};
+        await window.nekoChatSync.openSettings();
+        const shown=body.children[0].querySelectorAll('*').find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown.includes('chatSync.errorLongTermCapacity'));
+        assert(shown.includes('chatSync.errorLongTermEvidenceCapacity'));
+        assert(shown.includes('long_term_memory_evidence_capacity_exceeded'));
+        // A notice is shown as its own text: not as an error, and without its code.
+        assert(shown.includes('chatSync.noticeLongTermEvidenceTrimmed{}'));
+        assert(!shown.includes('long_term_memory_evidence_trimmed'));
+        assert.equal(shown.split('chatSync.errorDetail').length,TRANSPORT?5:4);
+        assert(shown.includes('long_term_memory_capacity_exceeded'));
+        assert(shown.includes('chatSync.errorLongTermPending'));
+        assert.equal(shown.split('chatSync.errorLongTermCapacity').length,2);
+        if(TRANSPORT)assert(shown.includes(TRANSPORT));
+        assert(!shown.includes('errorUnknown'));
+        assert.deepEqual(requests,['/api/chat-sync/status']);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('TRANSPORT', json.dumps(transport_error)))
+
+
+def test_new_role_login_diagnostic_is_visible_before_a_binding_exists():
+    run_script(r"""(async()=>{
+        const requests=[];
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        global.fetch=async path=>{
+            requests.push(path);
+            return{ok:true,json:async()=>({characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,
+                syncSetupDiagnostic:'chat_sync_login_required'}]})};
+        };
+        await window.nekoChatSync.openSettings();
+        const shown=body.children[0].querySelectorAll('*').find(node=>node.className==='chat-sync-status').textContent;
+        assert(shown.includes('chatSync.loginRequired'));
+        assert(shown.includes('chat_sync_login_required'));
+        assert(!shown.includes('chatSync.recoveryNotRequired'));
+        assert.deepEqual(requests,['/api/chat-sync/status']);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
+def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium():
+    from playwright.sync_api import sync_playwright
+    labels = json.loads((ROOT / 'static/locales/en.json').read_text(encoding='utf-8'))['chatSync']
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<html><body></body></html>')
+        page.add_style_tag(path=str(ROOT / 'static/css/chat_sync.css'))
+        page.evaluate(r"""labels => {
+            window.lanlan_config={lanlan_name:'Neko'};
+            window.t=(key,values={})=>(labels[key.replace('chatSync.','')]||key)
+                .replace(/\{\{(.*?)\}\}/g,(_,name)=>values[name]);
+            window.requests=[];
+            window.fetch=async path=>{
+                requests.push(path);
+                return{ok:true,json:async()=>({characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),
+                    binding:{lastSyncError:'chat_sync_login_required',localMemoryDiagnostics:[
+                        'long_term_memory_capacity_exceeded','long_term_memory_incoming_pending']}}]})};
+            };
+        }""", labels)
+        page.add_script_tag(path=str(SCRIPT))
+        page.evaluate('nekoChatSync.openSettings()')
+        status = page.locator('.chat-sync-status')
+        assert status.is_visible()
+        shown = status.inner_text()
+        for key in ('loginRequired', 'errorLongTermCapacity', 'errorLongTermPending'):
+            assert labels[key] in shown
+        assert status.evaluate("node=>getComputedStyle(node).whiteSpace") == 'pre-line'
+        assert page.evaluate('requests') == ['/api/chat-sync/status']
+        assert page.locator('[data-sync-model] button').count() == 0
+        browser.close()
+
+
+@pytest.mark.parametrize('preference_error', [False, True])
+@pytest.mark.parametrize('old_type', ['vrm', 'pngtuber'])
+@pytest.mark.parametrize('change', ['name', 'switching', 'returned'])
+def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(preference_error, old_type, change):
+    from playwright.sync_api import sync_playwright
+    source = (ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js').read_text(encoding='utf-8')
+    start = source.index('await _waitForLive2DManagerIdle(30000);', source.index('// Ensure PIXI app is initialised'))
+    end = source.index('preparedLive2DModel = null;', start) + len('preparedLive2DModel = null;')
+    rollback = source.index('            // 回滚提前写入的 config')
+    rollback_body = source[rollback:source.index('            if (!suppressToast) {', rollback)]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<canvas id="live2d-canvas"></canvas>')
+        page.evaluate(r"""oldType => {
+            window.reloadOptions={preservePreviousUntilLoaded:true};
+            window.currentLanlanName='Neko';
+            window.currentSwitchAttempt=1;
+            window.appState={isSwitchingCatgirl:false,_switchAttemptCounter:1};
+            window.lanlan_config={lanlan_name:'Neko',model_type:'live2d',live3d_sub_type:'',pngtuber:{}};
+            window.typeChanged=true;
+            window.oldModelType=oldType;
+            window.oldLive3dSubType='mmd';
+            window.pngRestores=0;
+            window.loadPNGTuberAvatar=async()=>{pngRestores++;};
+            window.newModelPath='/candidate.model3.json';
+            window.preparedLive2DModel={id:'candidate'};
+            window.skipIdleRestore=false;
+            window.skipPersistentExpressions=false;
+            window._waitForLive2DManagerIdle=async()=>{};
+            window.loads=[];
+            window.live2dManager={
+                currentModel:'original-role-model',
+                loadUserPreferences:()=>new Promise((resolve,reject)=>{window.preferencesReady={resolve,reject};}),
+                loadModel:async(path)=>{loads.push(path);live2dManager.currentModel='candidate';}
+            };
+        }""", old_type)
+        page.add_script_tag(content='window.commitCandidate=async function(){try{' + source[start:end] +
+                            '}catch(error){' + rollback_body + 'throw error;}};')
+        page.evaluate('window.result=commitCandidate().then(()=>"loaded",error=>error.message); void 0')
+        page.wait_for_function('!!window.preferencesReady')
+        page.evaluate(r"""([failed,change]) => {
+            if(change==='switching')window.appState={isSwitchingCatgirl:true};
+            else if(change==='returned')window.appState._switchAttemptCounter+=2;
+            else lanlan_config.lanlan_name='Other';
+            live2dManager.currentModel='new-role-model';
+            if(failed)preferencesReady.reject(new Error('preferences unavailable'));
+            else preferencesReady.resolve([]);
+        }""", [preference_error, change])
+        assert page.evaluate('result') == 'model_role_changed'
+        assert page.evaluate('loads') == []
+        assert page.evaluate('live2dManager.currentModel') == 'new-role-model'
+        assert page.evaluate('lanlan_config.model_type') == 'live2d'
+        assert page.evaluate('lanlan_config.live3d_sub_type') == ''
+        assert page.evaluate('pngRestores') == 0
+        browser.close()
+
+
+def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_history():
+    """Keep the new recent-memory notification and its socket replacement fence."""
     from tests.unit.test_app_websocket_static_routes import _block_after
 
     source = (ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8")
     body = _block_after(source, "S.socket.onmessage = function (event) {")
     run_script(r"""
-        const calls=[], socket={}, S={socket}, _thisSocket=socket;
-        window.nekoChatSync.notifyHistoryCommitted=payload=>{calls.push(payload);return Promise.resolve();};
+        const calls=[], broadcasts=[], socket={}, S={socket}, _thisSocket=socket;
+        window.appInterpage={handleMemoryEdited:async (name,options)=>{calls.push({name,options});}};
+        global.BroadcastChannel=class {postMessage(data){broadcasts.push(data);}close(){}};
+        window.reactChatWindowHost={getState:()=>({messages:[]}),setMessages(){throw new Error('Capsule history must remain unchanged');}};
         function onmessage(event){BODY}
-        const hint={type:'chat_sync_history_changed',characterSyncId:original.characterSyncId};
+        const hint={type:'chat_sync_history_changed',characterSyncId:original.characterSyncId,memoryEditedName:'Neko'};
         onmessage({data:JSON.stringify(hint)});
-        assert.deepEqual(calls,[hint]);
+        assert.deepEqual(calls,[{name:'Neko',options:{silent:true}}]);
+        assert.deepEqual(broadcasts,[{action:'recent_memory_changed',catgirl_name:'Neko'}]);
         S.socket={};onmessage({data:JSON.stringify(hint)});
-        assert.deepEqual(calls,[hint]);
+        assert.deepEqual(calls,[{name:'Neko',options:{silent:true}}]);
     """.replace("BODY", body))
 
 
-def test_pc_pet_ipc_bridge_delivers_committed_hint_to_full_chat_passive_refresh():
-    """Use existing PC bridges/router, including both chat targets and stale-host filtering."""
+@pytest.mark.parametrize('silent', [False, True])
+@pytest.mark.parametrize('recording', [False, True])
+def test_memory_refresh_keeps_context_reset_and_manual_notices(silent, recording):
+    """Automatic sync stays quiet while manual edits retain their existing feedback."""
+    interpage = ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
+    run_script(r"""(async()=>{
+        const silent=SILENT,recording=RECORDING,toasts=[],sent=[];
+        let stopped=0,cleared=0,reconnected=0;
+        global.WebSocket={OPEN:1};
+        global.setTimeout=callback=>{callback();};
+        window.appState={isRecording:recording,isTextSessionActive:true,
+            socket:{readyState:1,send:data=>sent.push(JSON.parse(data))}};
+        window.stopMicCapture=options=>{assert.deepEqual(options,{normalEnd:false});stopped++;};
+        window.clearAudioQueue=async()=>{cleared++;};
+        window.showStatusToast=(message,duration)=>toasts.push({message,duration});
+        document.getElementById=id=>id==='micButton'?{click(){reconnected++;}}:null;
+        vm.runInThisContext(fs.readFileSync(INTERPAGE,'utf8'));
+        const handler=window.__appInterpageParts.handleMemoryEdited;
+        if(silent)await handler('Neko',{silent:true});
+        else await handler('Neko');
+        assert.deepEqual(sent,[{action:'end_session'}]);
+        assert.equal(window.appState.isTextSessionActive,false);
+        assert.equal(cleared,1);
+        assert.equal(stopped,recording?1:0);
+        assert.equal(reconnected,recording?1:0);
+        assert.deepEqual(toasts,silent?[]:[{message:recording?'memory.refreshingContext':'memory.refreshed',
+            duration:recording?3000:4000}]);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('SILENT', json.dumps(silent)).replace('RECORDING', json.dumps(recording))
+        .replace('INTERPAGE', json.dumps(str(interpage))))
+
+
+def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history():
+    """Keep both PC chat targets and stale-host filtering without replacing bubbles."""
     from tests.unit.test_app_websocket_static_routes import _block_after
 
     pc = ROOT.parent / "N.E.K.O.-PC"
@@ -347,7 +1034,7 @@ def test_pc_pet_ipc_bridge_delivers_committed_hint_to_full_chat_passive_refresh(
             const hint={type:'chat_sync_history_changed',characterSyncId:original.characterSyncId};
             socket.emit('message',{data:JSON.stringify(hint)});
             for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
-            assert.deepEqual(mirrored,[hint]);assert.equal(merged.length,1);
+            assert.deepEqual(mirrored,[hint]);assert.equal(merged.length,0);
             new pet.window.WebSocket('ws://synthetic.test');
             socket.emit('message',{data:JSON.stringify(hint)});
             assert.equal(mirrored.length,1);
@@ -358,7 +1045,7 @@ def test_pc_pet_ipc_bridge_delivers_committed_hint_to_full_chat_passive_refresh(
 
 
 def test_recovery_uses_builtin_service_instead_of_legacy_saved_origin():
-    """Old local test setup must not make a user's recovery request fail API validation."""
+    """A legacy saved origin never reaches recovery; the backend owns the built-in service."""
     run_script(r"""(async()=>{
         const uid='c'.repeat(32),requests=[];let needsRecovery=true;
         global.fetch=async(path,options)=>({ok:true,async json(){
@@ -368,393 +1055,18 @@ def test_recovery_uses_builtin_service_instead_of_legacy_saved_origin():
                 characters:[{displayName:'Neko',characterSyncId:uid,binding:null}]};
             if(path.endsWith('/recovery/preview')){
                 needsRecovery=false;
-                return {history:{taskId:'f'.repeat(32),characterSyncId:uid,localName:'Neko',
-                    cloudName:'Cloud Neko',count:0,unverifiedCount:null,status:'preview'},deletions:{count:0}};
+                return {deletions:{count:0}};
             }
             if(path.endsWith('/history'))return {originals:[]};
             throw new Error('Unexpected request '+path);
         }});
         await window.nekoChatSync.openSettings();
         await body.children[0].querySelector('[data-sync-action="recover"]').events.click();
-        assert.deepEqual(requests.filter(item=>item.path.endsWith('/recovery/preview')).map(item=>JSON.parse(item.body)),
-            [{serviceUrl:'https://sync.nekotech.cn'}]);
+        assert.deepEqual(requests.filter(item=>item.path.endsWith('/recovery/preview')).map(item=>item.body),[undefined]);
         assert.equal(requests.filter(item=>item.path.endsWith('/history/approve')
             || item.path.endsWith('/recovery/deletions/approve')).length,0);
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """)
-
-
-def test_empty_history_consumes_its_cursor_and_only_reloads_after_it_changes():
-    """Successful empty restoration must not refetch the same history every local poll."""
-    run_script(r"""(async()=>{
-        const uid='c'.repeat(32),requests=[];let cursor=1;
-        window.reactChatWindowHost={getState:()=>({messages:[]}),setMessages(){throw new Error('Empty merge');}};
-        global.fetch=async(path)=>({ok:true,async json(){
-            requests.push(path);
-            return path.endsWith('/status')?{characters:[{displayName:'Neko',characterSyncId:uid,binding:{cursor}}]}:
-                {originals:[],localReplies:[]};
-        }});
-        documentEvents.DOMContentLoaded();
-        const tick=intervals.find(item=>item.delay===5000).callback;
-        await tick();await tick();
-        assert.equal(requests.filter(path=>path.endsWith('/history')).length,1);
-        cursor=2;await tick();
-        assert.equal(requests.filter(path=>path.endsWith('/history')).length,2);
-    })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
-
-
-def test_same_text_distinct_ids_survive_and_exact_live_identity_is_replaced():
-    """Only an explicit backend source ID can replace an optimistic bubble."""
-    run_script(r"""
-        const current = [{id:'optimistic',role:'user',blocks:[{type:'text',text:'same'}],status:'sent'}];
-        const originals = [original, {...original,messageId:other,originSeq:2}];
-        const merged = window.nekoChatSync.mergeHistory(current, originals, new Set(), new Map([['optimistic',id]]), 'Neko');
-        assert.deepEqual(merged.map(x=>x.id), ['optimistic','sync-original-'+other]);
-        assert.deepEqual(merged.map(x=>x.blocks[0].text), ['same','same']);
-        assert.equal(merged[0].actions,undefined);
-    """)
-
-
-def test_memory_browser_save_receipt_hides_exact_chat_without_bubble_actions():
-    """The saved receipt fences old pages and never deletes equal-text siblings."""
-    run_script(r"""(async()=>{
-        window.location={origin:'http://localhost'};
-        let messages=[];
-        window.reactChatWindowHost={getState:()=>({messages}),setMessages:next=>{messages=next;}};
-        global.fetch=async(path)=>({ok:true,json:async()=>path.endsWith('/status')
-            ? {characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true}}]}
-            : {originals:[original,{...original,messageId:other,originSeq:2}]}});
-        await window.nekoChatSync.loadHistory();
-        const data={action:'chat_sync_deleted',characterSyncId:original.characterSyncId,
-            receipt:{messageIds:[id],localMessageIds:[]}};
-        windowEvents.message({origin:'https://foreign.invalid',data});
-        assert.equal(messages.length,2);
-        global.fetch=async()=>{throw new Error('synthetic history outage');};
-        windowEvents.message({origin:window.location.origin,data});
-        assert.deepEqual(messages.map(item=>item.id),['sync-original-'+other]);
-        assert.equal(messages[0].actions,undefined);
-        assert.equal(windowEvents['react-chat-window:action'],undefined);
-    })().catch(error=>{console.error(error);process.exitCode=1;});""")
-
-
-def test_retired_delete_actions_are_removed_without_affecting_other_actions():
-    run_script(r"""
-        const keep={action:'unrelated',label:'keep'};
-        const current=[{id:'live',role:'user',actions:[{action:'chat_sync_delete_original'},keep]}];
-        const merged=window.nekoChatSync.mergeHistory(current,[original],new Set(),new Map([['live',id]]),'Neko');
-        assert.deepEqual(merged[0].actions,[keep]);
-    """)
-
-
-def test_streaming_and_unsaved_live_messages_survive_download():
-    """A displayed source cannot disappear before its final original was stored."""
-    run_script(r"""
-        const current = [{id:'streaming',role:'assistant',status:'streaming',turnId:'turn-one'},
-            {id:'unsaved',role:'user',status:'sending'}];
-        const merged = window.nekoChatSync.mergeHistory(current,[original],new Set(),new Map([['unsaved',other]]),'Neko',
-            new Map([['turn-one',other]]));
-        assert.deepEqual(merged.map(x=>x.id),['sync-original-'+id,'streaming','unsaved']);
-        assert.equal(merged[1].status,'streaming');
-    """)
-
-
-def test_local_only_reply_stays_between_older_and_newer_originals():
-    """A retained local reply keeps its known time after every passive refresh."""
-    run_script(r"""
-        const time=Number(original.originalTime);
-        const local={id:'local-only',role:'assistant',createdAt:time+1000,status:'sent',
-            turnId:'local-turn',blocks:[{type:'text',text:'same'}]};
-        const originals=[{...original,messageId:other,originalTime:String(time+2000),originSeq:2},original];
-        const current=[local];
-        const merged=window.nekoChatSync.mergeHistory(current,originals,new Set(),new Map(),'Neko');
-        assert.deepEqual(merged.map(item=>item.id),['sync-original-'+id,'local-only','sync-original-'+other]);
-        assert.equal(merged[1].actions,undefined);
-        assert.equal(merged[1].turnId,'local-turn');
-        assert.deepEqual(merged.map(item=>item.sortKey),[0,1,2]);
-        const refreshed=window.nekoChatSync.mergeHistory(merged,originals,new Set([id,other]),new Map(),'Neko');
-        assert.deepEqual(refreshed,merged);
-        assert.equal(local.sortKey,undefined);
-        assert.deepEqual(current,[local]);
-    """)
-
-
-def test_retained_reply_order_preserves_ties_and_unknown_times():
-    """Known source times interleave; missing live times are never guessed."""
-    run_script(r"""
-        const time=Number(original.originalTime);
-        const current=[{id:'first-sentence',role:'assistant',createdAt:time,status:'streaming'},
-            {id:'second-sentence',role:'assistant',createdAt:time,status:'streaming'},
-            {id:'unknown',role:'user',status:'sending'}];
-        const originals=[original,{...original,messageId:other,originSeq:2,originalTime:String(time+2000)}];
-        const merged=window.nekoChatSync.mergeHistory(current,originals,new Set(),new Map(),'Neko');
-        assert.deepEqual(merged.map(item=>item.id),['sync-original-'+id,'first-sentence','second-sentence',
-            'sync-original-'+other,'unknown']);
-        assert.equal(merged[1].status,'streaming');
-        assert.equal(merged[4].status,'sending');
-        assert.equal(merged[4].createdAt,undefined);
-    """)
-
-
-@pytest.mark.parametrize("bound", [False, True])
-def test_fresh_window_restores_local_only_replies_without_sync_actions(bound):
-    """New windows restore explicit local bytes even before cloud consent exists."""
-    run_script(r"""(async()=>{
-        const merged=[],requests=[];
-        window.appendMessage=()=>{throw new Error('restoration submitted a reply');};
-        window.sendTextPayload=()=>{throw new Error('restoration submitted input');};
-        global.WebSocket=()=>{throw new Error('restoration opened a model socket');};
-        window.reactChatWindowHost={getState:()=>({messages:[]}),setMessages:items=>merged.push(items)};
-        const local={messageId:other,characterSyncId:original.characterSyncId,role:'assistant',text:'local only',
-            originalTime:String(Number(original.originalTime)+1000)};
-        global.fetch=async(path,options)=>{
-            requests.push([path,options.method]);
-            return {ok:true,json:async()=>({originals:BOUND?[original]:[],localReplies:[local]})};
-        };
-        const role={displayName:'Neko',characterSyncId:original.characterSyncId,binding:BOUND?{cursor:1}:null};
-        await window.nekoChatSync.loadHistory({characters:[role]});
-        assert.equal(merged.length,1);
-        const restored=merged[0].find(item=>item.id==='local-reply-'+other);
-        assert.equal(restored.blocks[0].text,'local only');
-        assert.equal(restored.createdAt,Number(local.originalTime));
-        assert.equal(restored.actions,undefined);
-        assert.deepEqual(requests,[['/api/chat-sync/characters/'+original.characterSyncId+'/history','GET']]);
-    })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("BOUND", json.dumps(bound)))
-
-
-def test_local_only_identity_replaces_exact_split_bubbles_without_text_deduplication():
-    """Local restoration joins the same turn; equal text in another turn survives."""
-    run_script(r"""
-        const time=Number(original.originalTime),local={messageId:other,characterSyncId:original.characterSyncId,
-            role:'assistant',text:'same',originalTime:String(time+1000)};
-        const current=[{id:'sentence-one',role:'assistant',turnId:'local-turn',createdAt:time+1000},
-            {id:'sentence-two',role:'assistant',turnId:'local-turn',createdAt:time+1000},
-            {id:'different-turn',role:'assistant',turnId:'other-turn',createdAt:time+2000,blocks:[{type:'text',text:'same'}]}];
-        const merge=items=>window.nekoChatSync.mergeHistory(items,[original],new Set(),new Map(),'Neko',
-            new Map([['local-turn',other]]),[local]);
-        const merged=merge(current);
-        assert.deepEqual(merged.map(item=>item.id),['sync-original-'+id,'sentence-one','sentence-two','different-turn']);
-        assert.equal(merged[1].actions,undefined);
-        assert.deepEqual(merge(merged),merged);
-    """)
-
-
-def test_deleted_known_sources_do_not_reappear_from_live_bubbles():
-    """An omitted previously known ID is removed together with its exact live alias."""
-    run_script(r"""
-        const current = [{id:'sync-original-'+id,role:'user'}, {id:'local-copy',role:'user'}, {id:'untouched',role:'assistant'}];
-        const merged = window.nekoChatSync.mergeHistory(current,[],new Set([id]),new Map([['local-copy',id]]),'Neko');
-        assert.deepEqual(merged.map(x=>x.id),['untouched']);
-    """)
-
-
-def test_assistant_turn_identity_handles_delayed_realistic_rendering():
-    """Delayed split bubbles use an explicit turn map rather than text or position."""
-    run_script(r"""
-        const current = [{id:'sentence-1',role:'assistant',turnId:'turn-one'}, {id:'sentence-2',role:'assistant',turnId:'turn-one'}];
-        const merged = window.nekoChatSync.mergeHistory(current,[{...original,role:'assistant'}],new Set(),new Map(),'Neko',
-            new Map([['turn-one',id]]));
-        assert.deepEqual(merged.map(x=>x.id),['sentence-1','sentence-2']);
-        assert.equal(merged[0].actions,undefined);
-        assert.equal(merged[1].actions,undefined);
-    """)
-
-
-def test_sync_keeps_live_split_bubble_keys_and_blocks_without_replaying_entry():
-    """Canonical identity adds metadata; it must not remount already visible text."""
-    run_script(r"""
-        const first=[{type:'text',text:'First.'}],second=[{type:'text',text:'Second.'}];
-        const current=[{id:'live-1',role:'assistant',turnId:'turn',blocks:first},
-            {id:'live-2',role:'assistant',turnId:'turn',blocks:second}];
-        const mappings=new Map([['turn',id]]),record={...original,role:'assistant',text:'First. Second.'};
-        const merge=items=>window.nekoChatSync.mergeHistory(items,[record],new Set([id]),new Map(),'Neko',mappings);
-        const merged=merge(current);
-        assert.deepEqual(merged.map(x=>x.id),['live-1','live-2']);
-        assert.equal(merged[0].blocks,first);assert.equal(merged[1].blocks,second);
-        assert.deepEqual(merge(merged),merged);
-        assert.deepEqual(window.nekoChatSync.mergeHistory(merged,[],new Set([id]),new Map(),'Neko',mappings),[]);
-    """)
-
-
-def test_unknown_original_time_never_becomes_download_time():
-    """Unknown source time remains unknown in the current-window message view."""
-    run_script(r"""
-        const merged = window.nekoChatSync.mergeHistory([],[{...original,originalTime:null}],new Set(),new Map(),'Neko');
-        assert.equal(merged[0].createdAt,0);
-        assert.equal(merged[0].time,'chatSync.unknownTime');
-    """)
-
-
-def test_history_uses_passive_host_set_without_append_or_models():
-    """A local original page restores without generating reactions or re-uploading."""
-    run_script(r"""
-        (async()=>{
-            let calls=[];
-            window.reactChatWindowHost={getState(){return {messages:[{id:'live',role:'user',status:'sending'}]};},
-                setMessages(messages){calls.push(messages);}, appendMessage(){throw new Error('Active append used');}};
-            global.fetch=async(path)=>({ok:true,async json(){
-                if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{enabled:true}}]};
-                assert.equal(path,'/api/chat-sync/characters/'+'c'.repeat(32)+'/history');
-                // A late historical page can arrive after its same-millisecond successor.
-                return {originals:[{...original,messageId:other,originSeq:2},original]};
-            }});
-            await window.nekoChatSync.loadHistory();
-            assert.equal(calls.length,1);
-            assert.deepEqual(calls[0].map(x=>x.id),['sync-original-'+id,'sync-original-'+other,'live']);
-        })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
-
-
-def test_automatic_local_cursor_refresh_is_passive_and_skips_unchanged_history():
-    """The cloud worker's committed cursor reaches the current idle chat window."""
-    run_script(r"""
-        (async()=>{
-            let messages=[], cursor=1, historyCalls=0;
-            window.reactChatWindowHost={getState(){return {messages};},setMessages(next){messages=next;},
-                appendMessage(){throw new Error('Automatic refresh triggered reaction');}};
-            global.fetch=async(path)=>({ok:true,async json(){
-                assert.ok(path.startsWith('/api/chat-sync/'),'Browser must only call local backend');
-                if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{cursor}}]};
-                historyCalls++;
-                return {originals:cursor===1?[original]:[original,{...original,messageId:other,originSeq:2}]};
-            }});
-            documentEvents.DOMContentLoaded();
-            assert.equal(intervals[0].delay,5000);
-            await intervals[0].callback();
-            assert.equal(messages.length,1);
-            await intervals[0].callback();
-            assert.equal(historyCalls,1);
-            cursor=2;
-            await intervals[0].callback();
-            assert.deepEqual(messages.map(item=>item.id),['sync-original-'+id,'sync-original-'+other]);
-            assert.equal(historyCalls,2);
-        })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
-
-
-@pytest.mark.parametrize("completion", ["assistantTurnCompletedId", "assistantTurnSettledId"])
-@pytest.mark.parametrize("busy", [None, "streaming", "sending", "realistic", "awaiting", "submitted", "pending", "hidden"])
-def test_completed_retained_turn_refreshes_only_after_real_busy_state_finishes(completion, busy):
-    """A completed ID remains valid while real streaming/queued work still fences UI."""
-    run_script("(async()=>{" + r"""
-        let applied=0, requests=0;
-        const completion=COMPLETION, busy=BUSY;
-        window._nekoAssistantTurnId='retained';
-        window.appState={assistantTurnId:'retained',[completion]:'retained'};
-        window.reactChatWindowHost={getState(){return {messages:busy==='streaming'||busy==='sending'
-            ?[{id:'live',status:busy}]:[]};},setMessages(){applied++;},appendMessage(){throw new Error('reaction');}};
-        if(busy==='realistic')window._isProcessingRealisticQueue=true;
-        if(busy==='awaiting')window.appState.assistantTurnAwaitingBubble=true;
-        if(busy==='submitted')window._lastSubmittedRequestId='submitted';
-        if(busy==='pending')window.appState.pendingTextTurnSubmitAt=Date.now();
-        if(busy==='hidden')document.visibilityState='hidden';
-        global.fetch=async(path)=>({ok:true,async json(){
-            requests++;
-            if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{cursor:1}}]};
-            assert.ok(path.endsWith('/history'));return {originals:[original]};
-        }});
-        documentEvents.DOMContentLoaded();
-        await intervals[0].callback();
-        assert.equal(applied,busy?0:1);
-        assert.equal(requests,busy?0:2);
-    })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("COMPLETION", json.dumps(completion)).replace("BUSY", json.dumps(busy)))
-
-
-@pytest.mark.parametrize("busy", [None, "realistic", "active", "unknown", "unidentified", "sending"])
-def test_completed_turn_tail_bubbles_refresh_after_the_render_queue_drains(busy):
-    """Exact end events release old tail bubbles without releasing genuine work."""
-    run_script("(async()=>{" + r"""
-        const busy=BUSY;
-        let applied=0,requests=0;
-        const messages=['previous','latest'].map(turnId=>({id:turnId,role:'assistant',turnId,status:'streaming'}));
-        window.appState={assistantTurnId:'latest',assistantTurnCompletedId:'latest'};
-        window.reactChatWindowHost={getState(){return {messages};},setMessages(){applied++;}};
-        windowEvents['neko-assistant-turn-end']?.({detail:{turnId:'previous',source:'turn_end'}});
-        windowEvents['neko-assistant-turn-end']?.({detail:{turnId:'latest',source:'turn_end'}});
-        if(busy==='realistic')window._isProcessingRealisticQueue=true;
-        if(busy==='active')window.appState.assistantTurnId='new-active';
-        if(busy==='unknown')messages.push({id:'unknown',role:'assistant',turnId:'unconfirmed',status:'streaming'});
-        if(busy==='unidentified')messages.push({id:'unidentified',role:'assistant',status:'streaming'});
-        if(busy==='sending')messages.push({id:'pending',role:'user',turnId:'latest',status:'sending'});
-        global.fetch=async(path)=>({ok:true,async json(){
-            requests++;
-            if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{cursor:1}}]};
-            return {originals:[original]};
-        }});
-        documentEvents.DOMContentLoaded();
-        await intervals[0].callback();
-        assert.equal(applied,busy?0:1);
-        assert.equal(requests,busy?0:2);
-    })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("BUSY", json.dumps(busy)))
-
-
-@pytest.mark.parametrize("completion", ["assistantTurnCompletedId", "assistantTurnSettledId"])
-def test_existing_completion_releases_only_its_exact_assistant_tail(completion):
-    """A page can observe completion state even if it missed the end event."""
-    run_script("(async()=>{" + r"""
-        let applied=0;
-        window.appState={assistantTurnId:'retained',[COMPLETION]:'retained'};
-        window.reactChatWindowHost={getState(){return {messages:[
-            {id:'tail',role:'assistant',turnId:'retained',status:'streaming'}]};},setMessages(){applied++;}};
-        global.fetch=async(path)=>({ok:true,async json(){
-            if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{cursor:1}}]};
-            return {originals:[original]};
-        }});
-        documentEvents.DOMContentLoaded();
-        await intervals[0].callback();
-        assert.equal(applied,1);
-    })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("COMPLETION", json.dumps(completion)))
-
-
-@pytest.mark.parametrize("lifecycle", ["explicit_null", "legacy_missing", "current_active", "unknown_streaming"])
-def test_current_lifecycle_distinguishes_cleared_role_from_legacy_fallback(lifecycle):
-    """Cleared current state ignores an old role ID while real and legacy work waits."""
-    run_script(r"""(async()=>{
-        const lifecycle=LIFECYCLE, requests=[], merged=[];
-        const messages=lifecycle==='unknown_streaming'
-            ?[{id:'unknown-live',role:'assistant',turnId:'unknown-current',status:'streaming'}]:[];
-        window._nekoAssistantTurnId='old-role-turn';
-        window.appState={assistantTurnId:null,assistantTurnCompletedId:null,assistantTurnSettledId:null,
-            assistantTurnAwaitingBubble:false,pendingTextTurnSubmitAt:0};
-        if(lifecycle==='legacy_missing')delete window.appState.assistantTurnId;
-        if(lifecycle==='current_active')window.appState.assistantTurnId='current-role-turn';
-        window.reactChatWindowHost={getState:()=>({messages}),setMessages:items=>merged.push(items),
-            appendMessage(){throw new Error('Passive restoration must not enqueue a reaction');}};
-        document.visibilityState='visible';
-        global.fetch=async(path)=>{requests.push(path);return {ok:true,json:async()=>path.endsWith('/status')
-            ?{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{cursor:1}}]}
-            :{originals:[original]}};};
-        documentEvents.DOMContentLoaded();
-        await window.nekoChatSync.notifyHistoryCommitted({type:'chat_sync_history_changed',characterSyncId:original.characterSyncId});
-        if(lifecycle==='explicit_null'){
-            assert.equal(merged.length,1);
-        }else{
-            assert.equal(merged.length,0);
-            assert.equal(requests.length,0);
-            window.appState.assistantTurnCompletedId='unrelated-turn';
-            await intervals[0].callback();
-            assert.equal(merged.length,0);
-            if(lifecycle==='legacy_missing')window._nekoAssistantTurnId=null;
-            if(lifecycle==='current_active'){
-                window.appState.assistantTurnCompletedId='old-role-turn';
-                await intervals[0].callback();
-                assert.equal(merged.length,0);
-                window.appState.assistantTurnCompletedId='current-role-turn';
-            }
-            if(lifecycle==='unknown_streaming')messages[0].status='sent';
-            await intervals[0].callback();
-            assert.equal(merged.length,1);
-        }
-        assert.deepEqual(merged[0].map(item=>item.id),lifecycle==='unknown_streaming'
-            ?['sync-original-'+id,'unknown-live']:['sync-original-'+id]);
-        assert.equal(requests.length,2);
-        assert.ok(requests.every(path=>path.endsWith('/status')||path.endsWith('/history')));
-    })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("LIFECYCLE", json.dumps(lifecycle)))
 
 
 def test_foreground_wake_coalesces_visibility_and_pageshow_without_manual_sync():
@@ -772,6 +1084,7 @@ def test_foreground_wake_coalesces_visibility_and_pageshow_without_manual_sync()
                 return {ok:true,json:async()=>({characters:[]})};
             };
             documentEvents.DOMContentLoaded();
+            assert.deepEqual(intervals.map(item=>item.delay),[30000]);
             document.visibilityState='hidden';
             await documentEvents.visibilitychange();
             assert.equal(wakeCount,0);
@@ -784,90 +1097,6 @@ def test_foreground_wake_coalesces_visibility_and_pageshow_without_manual_sync()
     """)
 
 
-def test_automatic_history_defers_streaming_before_and_during_io_without_consuming_cursor():
-    """A deferred cursor remains retryable when the same live turn finishes."""
-    run_script(r"""
-        (async()=>{
-            let messages=[], requests=0, applied=0, beginDuringRead=true;
-            window.reactChatWindowHost={getState(){return {messages};},setMessages(next){messages=next;applied++;}};
-            global.fetch=async(path)=>({ok:true,async json(){
-                requests++;
-                if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{cursor:1}}]};
-                if(beginDuringRead)window._nekoAssistantTurnId='active-turn';
-                return {originals:[original]};
-            }});
-            documentEvents.DOMContentLoaded();
-            window._nekoAssistantTurnId='active-turn';
-            await intervals[0].callback();
-            assert.equal(requests,0);
-            window._nekoAssistantTurnId=null;
-            await intervals[0].callback();
-            assert.equal(applied,0);
-            window._nekoAssistantTurnId=null;
-            beginDuringRead=false;
-            await intervals[0].callback();
-            assert.equal(applied,1);
-            assert.equal(messages[0].id,'sync-original-'+id);
-        })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
-
-
-def test_automatic_history_cannot_replace_new_role_after_local_io():
-    """The automatic path keeps the same role and latest-request fences."""
-    run_script(r"""
-        (async()=>{
-            window.reactChatWindowHost={getState(){return {messages:[]};},setMessages(){throw new Error('Stale auto history applied');}};
-            global.fetch=async(path)=>({ok:true,async json(){
-                if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{cursor:1}}]};
-                window.lanlan_config.lanlan_name='Other';
-                return {originals:[original]};
-            }});
-            documentEvents.DOMContentLoaded();
-            await intervals[0].callback();
-        })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
-
-
-def test_late_old_character_page_cannot_replace_new_character_window():
-    """Changing the active local profile while a page waits prevents its application."""
-    run_script(r"""
-        (async()=>{
-            window.reactChatWindowHost={getState(){return {messages:[]};},setMessages(){throw new Error('Stale page applied');}};
-            global.fetch=async(path)=>({ok:true,async json(){
-                if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{enabled:true}}]};
-                window.lanlan_config.lanlan_name='Other';
-                return {originals:[original]};
-            }});
-            await window.nekoChatSync.loadHistory();
-        })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
-
-
-def test_latest_same_character_history_wins_when_responses_arrive_out_of_order():
-    """An older page cannot revive a message after a newer empty deletion view."""
-    run_script(r"""
-        (async()=>{
-            let messages=[], releaseOld, enteredOld;
-            const oldEntered=new Promise(resolve=>enteredOld=resolve);
-            const oldPage=new Promise(resolve=>releaseOld=resolve);
-            let histories=0;
-            window.reactChatWindowHost={getState(){return {messages};},setMessages(next){messages=next;}};
-            global.fetch=async(path)=>({ok:true,async json(){
-                if(path.endsWith('/status'))return {characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),binding:{enabled:true}}]};
-                if(++histories===1){enteredOld();return await oldPage;}
-                return {originals:[]};
-            }});
-            const old=window.nekoChatSync.loadHistory();
-            await oldEntered;
-            await window.nekoChatSync.loadHistory();
-            assert.deepEqual(messages,[]);
-            releaseOld({originals:[original]});
-            await old;
-            assert.deepEqual(messages,[]);
-        })().catch(error=>{console.error(error);process.exitCode=1;});
-    """)
-
-
 @pytest.mark.parametrize("locale", ["en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW"])
 def test_sync_locale_namespace_is_complete(locale):
     """Every supported locale supplies the same feature labels and message placeholders."""
@@ -876,59 +1105,74 @@ def test_sync_locale_namespace_is_complete(locale):
     assert actual.keys() == baseline.keys()
     assert "{{originals}}" in actual["pending"]
     assert "{{deletions}}" in actual["pending"]
+    assert "{{count}}" in actual["recoveryCloudCopiesKept"]
 
 
-def test_both_served_pages_restore_sync_without_a_header_control():
-    """Both chat entrypoints keep passive restoration without an extra user action."""
+@pytest.mark.parametrize('trigger', ['connect', 'foreground', 'turn_end', 'history_changed',
+                                     'poll', 'queue_idle', 'playback', 'voice_end'])
+@pytest.mark.parametrize('cleared', [False, True])
+def test_capsule_history_is_not_restored_or_reordered_by_sync_events(trigger, cleared):
+    run_script(r"""(async()=>{
+        const trigger=TRIGGER,requests=[];
+        const current=CLEARED?[]:[{id:'live-user',role:'user',createdAt:3,sortKey:0,blocks:[{type:'text',text:'same'}]},
+            {id:'live-assistant',role:'assistant',status:'sent',createdAt:1,sortKey:1,
+                blocks:[{type:'text',text:'split reply'},{type:'image',url:'local-image'}]}];
+        const before=JSON.stringify(current);
+        let replacements=0;
+        document.visibilityState='visible';
+        window.reactChatWindowHost={getState:()=>({messages:current}),
+            setMessages(){replacements++;},
+            appendMessage(){throw new Error('Sync cannot replay chat bubbles');}};
+        global.fetch=async(path,options)=>{
+            requests.push(path);
+            if(path.endsWith('/wake'))assert.equal(options.method,'POST');
+            return {ok:true,json:async()=>({scheduled:true,characters:[{displayName:'Neko',
+                characterSyncId:original.characterSyncId,binding:{enabled:true}}],originals:[original]})};
+        };
+        documentEvents.DOMContentLoaded();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(intervals.map(item=>item.delay),[30000]);
+        const events={connect:'voice-input-socket-open',turn_end:'neko-assistant-turn-end',
+            queue_idle:'neko-realistic-queue-idle',playback:'neko-speech-playback-state',voice_end:'voice-input-lifecycle-changed'};
+        if(trigger==='foreground')await Promise.all([documentEvents.visibilitychange(),windowEvents.pageshow()]);
+        else if(trigger==='history_changed')await documentEvents['neko:chat-sync-history-changed']();
+        else if(trigger==='poll')intervals.forEach(item=>item.callback());
+        else await windowEvents[events[trigger]]();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(requests,trigger==='foreground'?['/api/chat-sync/wake']:[]);
+        assert.equal(replacements,0);
+        assert.equal(JSON.stringify(current),before);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('TRIGGER', json.dumps(trigger)).replace('CLEARED', json.dumps(cleared)))
+
+
+@pytest.mark.parametrize('original_id', [None, 'a' * 32])
+def test_voice_transcript_uses_the_pre_sync_merge_window(original_id):
+    from tests.unit.test_app_websocket_static_routes import _block_after
+
+    source = (ROOT / 'static/app/app-websocket.js').read_text(encoding='utf-8')
+    handler = _block_after(source, "} else if (response.type === 'user_transcript') {")
+    run_script(r"""
+        const S={isRecording:true,lastVoiceUserMessage:{textContent:'first ',isConnected:true},lastVoiceUserMessageTime:Date.now()};
+        const C={VOICE_TRANSCRIPT_MERGE_WINDOW:1000};
+        function removeExternalAsrPreview(){}
+        function resolveAssistantRequestId(){return '';}
+        global.CustomEvent=class {};
+        window.dispatchEvent=()=>{};
+        window.appendMessage=()=>{throw new Error('A nearby transcript must merge into the existing bubble');};
+        function receive(response){HANDLER}
+        receive({type:'user_transcript',text:'second',chat_original_id:ORIGINAL_ID});
+        assert.equal(S.lastVoiceUserMessage.textContent,'first second');
+    """.replace('HANDLER', handler).replace('ORIGINAL_ID', json.dumps(original_id)))
+
+
+def test_both_served_pages_keep_sync_controls_without_a_header_control():
+    """Both chat entrypoints retain account controls and foreground wake."""
     for name in ("index", "chat"):
         html = (ROOT / f"templates/{name}.html").read_text(encoding="utf-8")
         assert 'id="chatSyncButton"' not in html
         assert 'id="react-chat-window-root"' in html
         assert '/static/app/app-chat-sync.js?v=' in html
-
-
-@pytest.mark.parametrize("lifecycle", ["poll", "pageshow", "visibilitychange"])
-def test_chat_host_refreshes_and_wakes_without_a_sync_button(lifecycle):
-    """Removing the header control must not disable local polling or foreground catchup."""
-    run_script(r"""
-        (async()=>{
-            const lifecycle=LIFECYCLE, requests=[];
-            let messages=[], cursor=1;
-            document.getElementById=name=>name==='react-chat-window-root'?body:null;
-            document.visibilityState='visible';
-            window.reactChatWindowHost={getState:()=>({messages}),setMessages:next=>{messages=next;},
-                appendMessage(){throw new Error('Passive sync must not invoke message reactions');}};
-            global.fetch=async(path,options)=>{
-                requests.push({path,method:options.method});
-                assert.ok(path.endsWith('/status')||path.endsWith('/history')||path.endsWith('/wake'));
-                if(path.endsWith('/wake'))assert.equal(options.method,'POST');
-                return {ok:true,json:async()=>path.endsWith('/status')
-                    ?{characters:[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:{cursor}}]}
-                    :path.endsWith('/history')?{originals:cursor===1?[original]:[original,{...original,messageId:other,originSeq:2}]}:{}};
-            };
-            documentEvents.DOMContentLoaded();
-            assert.equal(intervals.length,1);
-            await intervals[0].callback();
-            assert.deepEqual(messages.map(message=>message.id),['sync-original-'+id]);
-            cursor=2;
-            if(lifecycle==='poll')await intervals[0].callback();
-            else if(lifecycle==='pageshow'){
-                windowEvents.pagehide();
-                await windowEvents.pageshow();
-                assert.equal(intervals.length,2);
-            }else{
-                document.visibilityState='hidden';
-                const previous=requests.length;
-                await documentEvents.visibilitychange();
-                assert.equal(requests.length,previous);
-                document.visibilityState='visible';
-                await documentEvents.visibilitychange();
-            }
-            assert.deepEqual(messages.map(message=>message.id),['sync-original-'+id,'sync-original-'+other]);
-            assert.equal(requests.filter(request=>request.path.endsWith('/wake')).length,lifecycle==='poll'?0:1);
-            assert.equal(body.children.length,0);
-        })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("LIFECYCLE", json.dumps(lifecycle)))
 
 
 @pytest.mark.parametrize("kind", ["chat", "profile"])
@@ -950,8 +1194,7 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
             # This disposable page never reaches the running backend or user data.
             page.route("**/*", lambda route: route.abort())
             page.set_content(('<body class="electron-chat-window subtitle-web-host yui-guide-chat-buttons-disabled">' if kind == 'chat' else '<body>') +
-                             '<div id="react-chat-window-shell"><button id="tutorial-control">Tutorial</button></div>'
-                             '<button id="chatSyncButton">Sync</button></body>')
+                             '<div id="react-chat-window-shell"><button id="tutorial-control">Tutorial</button></div></body>')
             for href in stylesheets:
                 built = ROOT / href.lstrip("/")
                 if href.startswith("/static/react/") and not built.is_file():
@@ -975,8 +1218,7 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
             }""")
             if kind == "chat":
                 page.add_script_tag(path=str(SCRIPT))
-                page.evaluate("document.dispatchEvent(new Event('DOMContentLoaded'))")
-                page.locator("#chatSyncButton").click()
+                page.evaluate("async () => await window.nekoChatSync.openSettings()")
                 modal = page.locator("#chat-sync-dialog")
             else:
                 page.add_script_tag(path=str(ROOT / "static/app/app-character-profile-sync.js"))
@@ -1005,10 +1247,10 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
 
 @pytest.mark.parametrize("change", ["closed", "role", "uid"])
 def test_recovery_ignores_late_results_after_its_dialog_context_changes(change):
-    """An old recovery result cannot prompt deletion for a newly opened character."""
+    """An old recovery result cannot report its outcome for a newly opened character."""
     run_script(r"""(async()=>{
-        const uid='c'.repeat(32),requests=[];let release,changed=false;
-        window.confirm=()=>{throw new Error('Stale recovery requested deletion consent');};
+        const uid='c'.repeat(32),requests=[],prompts=[];let release,changed=false;
+        window.confirm=message=>{prompts.push(message);return true;};
         global.fetch=async(path,options)=>({ok:true,async json(){
             requests.push({path,body:options.body});
             if(path.endsWith('/status'))return {writerRecoveryRequired:true,characters:[{
@@ -1026,8 +1268,11 @@ def test_recovery_ignores_late_results_after_its_dialog_context_changes(change):
         changed=true;
         if(CHANGE==='closed')modal.close();
         else if(CHANGE==='role')await window.nekoChatSync.openSettings('Other');
-        release({history:{localName:'Neko',cloudName:'Cloud Neko'},deletions:{count:1,taskId:'e'.repeat(32)}});
+        release({deletions:{count:1}});
         await pending;
+        const shown=modal.querySelectorAll('*').find(node=>node.className==='chat-sync-status').textContent;
+        assert(!shown.includes('recoveryChecked')&&!shown.includes('recoveryCloudCopiesKept'),shown);
+        assert.deepEqual(prompts,[]);
         assert.equal(requests.filter(item=>item.path.endsWith('/recovery/deletions/approve')
             ||item.path.endsWith('/history/approve')).length,0);
     })().catch(error=>{console.error(error);process.exitCode=1;});
@@ -1080,10 +1325,9 @@ def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, langu
             browser.close()
 
 
-@pytest.mark.parametrize("approve_deletions", [False, True])
-@pytest.mark.parametrize("history_available", [False, True])
-def test_writer_recovery_keeps_separate_deletion_consent_without_history_controls(approve_deletions, history_available):
-    """The compact recovery panel cannot publish history or copied deletes by opening it."""
+@pytest.mark.parametrize("kept", [0, 2])
+def test_writer_recovery_reports_kept_deletions_without_prompting_or_history_controls(kept):
+    """Recovery shows its result without a confirmation dialog, an approval request or history controls."""
     from playwright.sync_api import sync_playwright
 
     labels = json.loads((ROOT / "static/locales/en.json").read_text(encoding="utf-8"))["chatSync"]
@@ -1092,8 +1336,9 @@ def test_writer_recovery_keeps_separate_deletion_consent_without_history_control
         try:
             page = browser.new_page()
             page.route("**/*", lambda route: route.abort())
-            page.set_content('<button id="chatSyncButton">Sync</button>')
-            page.evaluate("""({labels, historyAvailable}) => {
+            page.set_content('<body></body>')
+            page.add_style_tag(path=str(ROOT / "static/css/chat_sync.css"))
+            page.evaluate("""({labels, kept}) => {
                 window.t = (key, values = {}) => labels[key.replace('chatSync.', '')]
                     .replace(/{{(.*?)}}/g, (_, name) => values[name]);
                 window.setInterval = () => 1;
@@ -1108,39 +1353,91 @@ def test_writer_recovery_keeps_separate_deletion_consent_without_history_control
                                 ownerId: 'owner', bindingId: 'binding', generation: 1}}]};
                         if (path.endsWith('/recovery/preview')) {
                             window.needsRecovery = false;
-                            return {history: historyAvailable ? {localName: 'Synthetic', cloudName: 'Cloud Neko', count: 3} : null,
-                                historyError: historyAvailable ? null : 'chat_sync_unavailable',
-                                deletions: {taskId: 'e'.repeat(32), count: 2, localName: 'Synthetic', cloudName: 'Cloud Neko'}};
+                            return {deletions: {count: kept}};
                         }
-                        if (path.endsWith('/recovery/deletions/approve')) return {status: 'registered'};
                         if (path.endsWith('/history')) return {originals: []};
                         throw new Error('Unexpected request: ' + path);
                     }};
                 };
-            }""", {"labels": labels, "historyAvailable": history_available})
+            }""", {"labels": labels, "kept": kept})
             page.add_script_tag(path=str(SCRIPT))
-            page.evaluate("document.dispatchEvent(new Event('DOMContentLoaded'))")
-            page.locator("#chatSyncButton").click()
+            page.evaluate("async () => await window.nekoChatSync.openSettings()")
             modal = page.locator("#chat-sync-dialog")
             assert modal.locator('[data-sync-action]').count() == 1
             assert modal.locator('[data-sync-action="recover"]').is_enabled()
             assert modal.locator('[data-history-action], details').count() == 0
             assert page.evaluate("window.requests.every(item => item.body === undefined)")
-            messages = []
+            dialogs = []
 
-            def consent(dialog):
-                messages.append(dialog.message)
-                dialog.accept() if approve_deletions else dialog.dismiss()
+            def record(dialog):
+                dialogs.append(dialog.message)
+                dialog.dismiss()
 
-            page.on("dialog", consent)
+            page.on("dialog", record)
             modal.get_by_role("button", name=labels["recoverWriter"], exact=True).click()
             modal.get_by_role("status").filter(has_text=labels["recoveryChecked"]).wait_for()
-            if not history_available:
-                assert labels['initialHistoryFailed'] in modal.get_by_role('status').inner_text()
-            assert messages and "2" in messages[0] and "Synthetic" in messages[0] and "Cloud Neko" in messages[0]
-            assert page.evaluate("window.requests.filter(item => item.path.endsWith('/recovery/preview')).map(item => JSON.parse(item.body))") == [{"serviceUrl": "https://sync.nekotech.cn"}]
-            assert page.evaluate("window.requests.filter(item => item.path.endsWith('/recovery/deletions/approve')).map(item => JSON.parse(item.body))") == ([{"taskId": "e" * 32}] if approve_deletions else [])
+            expected = labels["recoveryChecked"]
+            if kept:
+                expected += "\n" + labels["recoveryCloudCopiesKept"].replace("{{count}}", str(kept))
+            assert modal.get_by_role("status").text_content() == expected
+            # The stylesheet keeps each status sentence on its own rendered line.
+            assert modal.get_by_role("status").inner_text() == expected
+            assert dialogs == []
+            assert page.evaluate("window.requests.filter(item => item.path.endsWith('/recovery/preview')).map(item => item.body === undefined)") == [True]
+            assert page.evaluate("window.requests.some(item => item.path.endsWith('/approve'))") is False
             assert page.evaluate("window.requests.some(item => ['/history/approve','/sync-choice','/enable','/sync'].some(suffix => item.path.endsWith(suffix)))") is False
             assert modal.locator('[data-sync-action="recover"]').is_disabled()
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize('busy', ['text', 'queue', 'audio'])
+def test_received_memory_refresh_waits_for_existing_turn_and_playback(busy):
+    run_script(r"""(async()=>{
+        let refreshed=0;
+        window.appState={assistantTurnId:'turn',assistantTurnCompletedId:'turn'};
+        window.appInterpage={handleMemoryEdited:async(name,options)=>{
+            assert.equal(name,'Neko');assert.equal(options.silent,true);refreshed++;
+        }};
+        window.reactChatWindowHost={getState:()=>({messages:[]})};
+        if(BUSY==='text')window.appState.assistantTurnAwaitingBubble=true;
+        if(BUSY==='queue')window._isProcessingRealisticQueue=true;
+        if(BUSY==='audio')window.NekoSpeechPlaybackState={active:true};
+        window.nekoChatSync.requestMemoryRefresh('Neko');
+        assert.equal(refreshed,0);
+        windowEvents['neko-assistant-turn-end']();
+        assert.equal(refreshed,0);
+        window.appState.assistantTurnAwaitingBubble=false;
+        window._isProcessingRealisticQueue=false;
+        window.NekoSpeechPlaybackState={active:false};
+        windowEvents[BUSY==='audio'?'neko-speech-playback-state':'neko-realistic-queue-idle']();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(refreshed,1);
+        window.nekoChatSync.requestMemoryRefresh('Other');
+        assert.equal(refreshed,1);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('BUSY', json.dumps(busy)))
+
+
+@pytest.mark.parametrize('busy', ['isRecording', 'voiceChatActive', 'voiceStartPending', 'isMicStarting'])
+def test_received_memory_refresh_waits_for_the_voice_session_to_end(busy):
+    run_script(r"""(async()=>{
+        let refreshed=0;
+        window.appState={userRecentSpeechTime:Date.now()-800};
+        if(BUSY==='isMicStarting')window.isMicStarting=true;
+        else window.appState[BUSY]=true;
+        window.reactChatWindowHost={getState:()=>({messages:[]})};
+        window.appInterpage={handleMemoryEdited:async()=>{refreshed++;}};
+        window.nekoChatSync.requestMemoryRefresh('Neko');
+        window.nekoChatSync.requestMemoryRefresh('Neko');
+        windowEvents['voice-input-lifecycle-changed']();
+        assert.equal(refreshed,0);
+        window.isMicStarting=false;
+        window.appState.isRecording=false;
+        window.appState.voiceChatActive=false;
+        window.appState.voiceStartPending=false;
+        windowEvents['voice-input-lifecycle-changed']();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(refreshed,1);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('BUSY', json.dumps(busy)))

@@ -22,7 +22,7 @@ The runtime locale set is:
 en, ja, ko, zh-CN, zh-TW, ru, pt, es
 ```
 
-A user-visible i18n change updates every file in `static/locales/`. Plugin-manager locale changes follow their own synchronized locale group. CI enforces lockstep diffs.
+A user-visible i18n change updates every file in `static/locales/`. Plugin-manager locale changes follow their own synchronized locale groups (`frontend/plugin-manager/src/i18n/locales/` and per-module directories such as `power/` and `authoring/`). CI enforces lockstep diffs. Do not put frontend UI copy or user-facing API error prose into backend Python modules or `config/prompts/prompts_*.py` — return stable structured keys + interpolation params (plus an optional single-language English fallback) from the backend and localize them in the frontend. `scripts/check_prompt_hygiene.py` provides a heuristic CI guardrail covering multi-language dicts outside `config/`, UI naming/HTML in `config/prompts/`, and `HTTPException`/UI payload references to `config.prompts`; plain single-language strings still rely on code review.
 
 ### Privacy-sensitive output
 
@@ -50,7 +50,7 @@ Provider/backend/feature implementations remain structurally paired. Review peer
 - Blocking work must not run directly in async handlers.
 - Sync configuration writes used during startup should have an async `a*` counterpart for async paths.
 - Main package layering and `main_logic/core/` facade contracts are CI-enforced.
-- Do not pass `temperature=` to restricted LLM construction/call sites; observe output, timeout, and input budgets.
+- Repository code does not set a model `temperature`, apart from the exemptions listed with reasons in `scripts/check_no_temperature.py` such as realtime voice sessions (CI-enforced over the whole repository); observe output, timeout, and input budgets.
 
 ## Memory
 
@@ -60,9 +60,9 @@ Conversation event persistence, projections, recall candidates, evidence/reflect
 
 The project is not “vanilla JS only.” It includes static/Jinja JavaScript, React chat, and a Vue plugin manager. Check the owning subtree and its tests. Avoid fixed-delay DOM assumptions; follow existing lifecycle/event patterns.
 
-## Catgirl visit: local development loopback
+## Neko visit: local development loopback
 
-Visits (design record: [Catgirl visiting infrastructure](/design/visit-infrastructure); Servers contract: [Servers contract](/design/visit-servers-contract)) are off unless `NEKO_VISIT_ENABLED=1`. What the code supports today:
+Visits (design record: [Neko visiting infrastructure](/design/visit-infrastructure); Servers contract: [Servers contract](/design/visit-servers-contract)) are enabled by default. Set `NEKO_VISIT_ENABLED=0` to hide the entry points and disable starting or joining new visits during an emergency rollback. What the code supports today:
 
 - **Servers is still required.** Credentials (`POST /api/visit/credentials`) and the ticket public keys (`GET /api/visit/pubkeys`) are always fetched from `NEKO_SOCIAL_BASE_URL` (default: the production community site) with the signed-in community OAuth session. There is no built-in local Servers stand-in, and ticket verification fails closed when the public-key list has never been fetched, so a loopback test needs a Servers test environment that implements the contract, plus one community account per side (redeeming your own invite is rejected).
 - **Dev signing key.** `NEKO_VISIT_DEV_KEYFILE=<path>` adds that Ed25519 key's public half under the reserved dev kid. Verification follows the production code path; there is no skip-verify branch. Create a key and sign tickets with the same key using `scripts/visit_dev_mint.py`. A Servers test environment can return those tickets as `identity_ticket`:

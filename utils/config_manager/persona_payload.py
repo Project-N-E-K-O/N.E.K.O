@@ -24,6 +24,7 @@ import json
 import re
 from copy import deepcopy
 
+from config import get_character_nickname
 from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
 from utils.persona_presets import PERSONA_OVERRIDE_FIELDS
 from utils.voice_config import read_legacy_voice_id
@@ -55,7 +56,7 @@ def _is_default_yui_character(character_name: str, character_data: dict) -> bool
         return False
 
     name = str(character_name or "").strip().upper()
-    nickname = str(character_data.get("昵称") or "").strip().upper()
+    nickname = get_character_nickname(character_data).upper()
     if name != "YUI" and nickname != "YUI":
         return False
 
@@ -417,9 +418,9 @@ def _render_ai_context_fields(
 ) -> dict[str, tuple[str, str]]:
     """Render synthetic fields as ``{field: (text, source_fingerprint)}``.
 
-    entity indicates whether this payload is the catgirl (neko) or the master, which decides
+    entity indicates whether this payload is the neko (``neko``) or the master, which decides
     the person used in rename records: the master's records go into the master section of the
-    catgirl persona and must be second person, never first person.
+    neko persona and must be second person, never first person.
 
     ``lang`` pins the sentence. When it is absent, rendering follows the
     process language, including any active ``language_context``.

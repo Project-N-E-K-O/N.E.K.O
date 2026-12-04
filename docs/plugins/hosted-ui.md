@@ -106,13 +106,17 @@ Mode is inferred from the entry extension:
 | `.md`, `.mdx` | `markdown` |
 | `.html`, `.htm` | `static` |
 
+A hosted static panel may declare `file:download` to enable browser downloads in
+its iframe. The browser or Electron host determines where the file is saved.
+This permission applies to static panels in the hosted frame.
+
 ## 2. Provide context and actions in Python
 
 ```python
 from plugin.sdk.plugin import (
     NekoPluginBase,  # Default plugin base class.
     neko_plugin,     # Default decorator for plugin discovery.
-    plugin_entry,    # Default backend entry and LLM-visible tool.
+    plugin_entry,    # Default backend entry, callable by the Agent and other plugins.
     ui,              # Hosted UI decorators: context and action.
     tr,              # Recommended: plugin-local i18n reference.
     Ok,              # Recommended result helper for successful entries.
@@ -146,7 +150,7 @@ class MyPlugin(NekoPluginBase):
         id="refresh_item",
         name=tr("entries.refresh.name", default="Refresh Item"),
         description=tr("entries.refresh.description", default="Refresh an item."),
-        # Recommended: schema drives forms, validation hints, and LLM tool metadata.
+        # Recommended: schema drives forms and validation hints, and is published to callers.
         input_schema={
             "type": "object",
             "properties": {
@@ -157,7 +161,7 @@ class MyPlugin(NekoPluginBase):
             },
             "required": ["item_id"],
         },
-        # Optional: tells the LLM-facing layer which result fields matter.
+        # Optional: result fields the model reading the result sees.
         llm_result_fields=["message"],
     )
     async def refresh_item(self, item_id: str, **_):
@@ -168,7 +172,8 @@ This gives the UI two things:
 
 - `@ui.context(id="dashboard")` returns the `props.state` payload.
 - `@ui.action(...)` exposes a backend entry as a UI action.
-- `@plugin_entry(...)` is still the callable backend entry and the LLM-visible tool metadata.
+- `@plugin_entry(...)` is still the callable backend entry; the Agent and other plugins can call it too. It is not a tool of the main dialogue model: see [Choosing between `@plugin_entry` and `@llm_tool`](/plugins/tool-calling#choosing-an-entry-type).
+- `llm_result_fields` limits which result fields the model reading the result sees; see [Controlling what the AI sees](./entries#controlling-what-the-ai-sees).
 - `tr(...)` declares a plugin-local i18n key with an English default.
 - `refresh_context=True` asks the hosted UI to refresh context after the action succeeds.
 
@@ -285,6 +290,8 @@ tr("actions.refresh.label", default="Refresh")
 # Python runtime: useful for messages produced by plugin code.
 self.i18n.t("messages.done", default="Done")
 ```
+
+`self.i18n.t(...)` does not follow the viewer's language: without `locale=` it uses the plugin `default_locale`, then its base language (for example `fr` for `fr-CA`), then `en`, then the `default` argument or key name. Text that must appear in each user's language belongs in `tr(...)` declarations (resolved by the host per user) or in TSX `props.t(...)`.
 
 ```tsx
 // TSX runtime: use props.t(...) for visible UI text.
@@ -534,3 +541,40 @@ It demonstrates:
 - toast and confirm dialog
 - plugin-local i18n
 - hosted TSX tests
+
+## Request focus mode or fullscreen
+
+Static UI and Hosted TSX share host confirmation for the visible panel; guides/docs are excluded.
+`focus` hides sidebar/page controls, and `fullscreen` fills the screen. The iframe stays mounted.
+
+```tsx
+const result = await props.api.display.requestMode("fullscreen") // or "focus"
+const state = await props.api.display.getState()
+const unsubscribe = props.api.display.onStateChange(state => { /* update UI */ })
+// Call unsubscribe in effect cleanup.
+await props.api.display.exit()
+```
+
+Static pages use the same API through `NekoPluginDisplay`:
+
+```html
+<script src="/plugin-ui-sdk/display.js"></script>
+<button id="expand">Expand panel</button>
+<script>
+document.getElementById("expand").onclick = () => NekoPluginDisplay.requestMode("focus")
+</script>
+```
+
+`getState()` returns `{ mode, supportedModes }`; mode is `normal`, `focus`, or `fullscreen`.
+Requests return `{ status, state, reason? }`. Status is `applied`, `declined`, `unsupported`,
+`cancelled`, `busy`, or `failed`. Repeating the current mode succeeds without another prompt.
+A static page opened without a parent host returns `unsupported`.
+
+- Host consent is required. Its confirmation click calls the Fullscreen API directly; no Python action is needed.
+- Confirmation has no ordinary action timeout; confirmation, dismissal, or document teardown finishes it.
+- Another fullscreen owner or an unfinished native transition returns `busy`; native failure returns `failed` without a mode fallback.
+- Exit restores the layout from before the session; an explicit host focus exit keeps the chosen normal layout.
+- The client waits for the host load handshake before sending requests; reconnecting refreshes state listeners, including cached-document restores.
+- Panel changes, navigation, and document replacement end the old session. Clients register/dispose on `pageshow` / `pagehide`; stale replies are ignored, and disposed `getState()` queries reject with `AbortError`.
+
+Desktop fullscreen requires matching Electron host support. Native window resize/maximize APIs are not exposed.

@@ -13,6 +13,7 @@ Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6
 from __future__ import annotations
 
 import asyncio
+import json
 import ssl
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -324,7 +325,7 @@ class TestSchemaValidation:
                 "mimo": {
                     "name": "MiMo",
                     "openrouter_url": "https://api.xiaomimimo.com/v1",
-                    "conversation_model": "mimo-v2.5",
+                    "conversation_model": "mimo-v2.6-flash",
                 }
             }
         }
@@ -343,7 +344,7 @@ class TestSchemaValidation:
 
         assert result["success"] is True
         assert result["resolved_url"] == "https://token-plan-sgp.xiaomimimo.com/v1"
-        assert calls == [("https://token-plan-sgp.xiaomimimo.com/v1", "tp-token-plan", "mimo-v2.5")]
+        assert calls == [("https://token-plan-sgp.xiaomimimo.com/v1", "tp-token-plan", "mimo-v2.6-flash")]
 
     async def test_builtin_non_mimo_assist_rejects_token_plan_url_override(self):
         """MiMo Token Plan override must not affect other built-in assist APIs."""
@@ -380,7 +381,7 @@ class TestSchemaValidation:
                 "mimo": {
                     "name": "MiMo",
                     "openrouter_url": "https://api.xiaomimimo.com/v1",
-                    "conversation_model": "mimo-v2.5",
+                    "conversation_model": "mimo-v2.6-flash",
                 }
             }
         }
@@ -729,6 +730,54 @@ class TestSchemaValidation:
             "assist:qwen_intl": "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
         }
 
+    @pytest.mark.parametrize("raw_flag", ["false", "0", "no", "off", False])
+    def test_save_auto_resolve_treats_string_false_enable_custom_api_as_disabled(self, raw_flag):
+        """Save-time target collection must match runtime _as_bool normalization for enableCustomApi."""
+        from main_routers.config_router.connectivity import _build_save_connectivity_targets
+
+        fake_config = {
+            "core_api_providers": {
+                "qwen": {
+                    "name": "阿里",
+                    "core_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+                },
+            },
+            "assist_api_providers": {
+                "qwen": {
+                    "name": "阿里",
+                    "openrouter_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                },
+                "qwen_intl": {
+                    "name": "阿里国际版",
+                    "openrouter_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                    "openrouter_urls": [
+                        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                        "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
+                    ],
+                    "conversation_model": "qwen3.6-plus",
+                },
+            },
+            "api_key_registry": {
+                "qwen": {"config_field": "assistApiKeyQwen"},
+                "qwen_intl": {"config_field": "assistApiKeyQwenIntl"},
+            },
+        }
+        base_cfg = {
+            "coreApi": "qwen",
+            "coreApiKey": "sk-core",
+            "assistApi": "qwen",
+            "assistApiKeyQwen": "sk-qwen",
+            "assistApiKeyQwenIntl": "sk-qwen-intl",
+            "memoryModelProvider": "qwen_intl",
+            "enableCustomApi": raw_flag,
+        }
+
+        targets_off = _build_save_connectivity_targets(base_cfg, fake_config)
+        assert "assist:qwen_intl" not in targets_off
+
+        targets_on = _build_save_connectivity_targets({**base_cfg, "enableCustomApi": True}, fake_config)
+        assert "assist:qwen_intl" in targets_on
+
 
 # ===========================================================================
 # 2. WebSocket connectivity mock scenarios (Req 1.3)
@@ -917,6 +966,81 @@ class TestOpenAICompatibleErrors:
     ChatOpenAI level rather than httpx level.
     """
 
+    @pytest.mark.parametrize(
+        ("url", "official_openai"),
+        [
+            ("https://api.openai.com/v1", True),
+            ("https://API.OPENAI.COM/v1/", True),
+            ("https://api.example.com/v1", False),
+            ("https://api.openai.com.example.com/v1", False),
+            ("https://api.openai.com@api.example.com/v1", False),
+            ("http://api.openai.com/v1", False),
+        ],
+    )
+    async def test_probe_output_budget_on_wire(self, url, official_openai):
+        """Exercise the real project client and SDK against a local transport.
+
+        The simulated OpenAI response reproduces #3640 when a one-token
+        request reaches the wire; other endpoints retain their cheap probe.
+        No network request or real credential is used.
+        """
+        from config import CONNECTIVITY_TEST_MAX_TOKENS
+
+        requests = []
+
+        def handle(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            budget = payload["max_completion_tokens"]
+            if official_openai and budget < 64:
+                return httpx.Response(400, json={"error": {
+                    "message": "Could not finish the message because max_tokens or model output limit was reached.",
+                    "type": "invalid_request_error",
+                }})
+            return httpx.Response(200, json={
+                "id": "probe", "object": "chat.completion", "created": 0,
+                "model": payload["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"},
+                             "finish_reason": "stop"}],
+            })
+
+        transport = httpx.MockTransport(handle)
+        with patch("openai.DefaultAsyncHttpxClient", side_effect=lambda **_: httpx.AsyncClient(transport=transport)):
+            result = await _test_openai_compatible(url, "sk-test-only", "gpt-5.6-luna")
+
+        assert result["success"] is True
+        assert len(requests) == 1
+        assert requests[0]["model"] == "gpt-5.6-luna"
+        assert requests[0]["messages"] == [{"role": "user", "content": "hi"}]
+        assert requests[0]["stream"] is False
+        if official_openai:
+            assert 64 <= requests[0]["max_completion_tokens"] <= 128
+        else:
+            assert requests[0]["max_completion_tokens"] == CONNECTIVITY_TEST_MAX_TOKENS
+
+    @pytest.mark.parametrize(
+        "code",
+        ["free_quota_exhausted", "budget_exhausted", "payment_required"],
+    )
+    async def test_payment_required_fails_without_echoing_provider_text(self, code):
+        """A 402 for a gated or exhausted account must not pass the check.
+
+        The body follows the OpenAI-style error shape Standard Compute
+        documents for these codes. No network request or real credential is used.
+        """
+        def handle(request):
+            return httpx.Response(402, headers={"x-sc-gated": code}, json={"error": {
+                "message": "Synthetic upsell text https://billing.example.test",
+                "type": "insufficient_quota",
+                "code": code,
+            }})
+
+        transport = httpx.MockTransport(handle)
+        with patch("openai.DefaultAsyncHttpxClient", side_effect=lambda **_: httpx.AsyncClient(transport=transport)):
+            result = await _test_openai_compatible("https://api.stdcmpt.com/v1", "sk-test-only", "StandardCompute")
+
+        assert result == {"success": False, "error": "HTTP 402", "error_code": "unknown"}
+
     async def test_success(self):
         """Successful chat completion → success."""
         mock_response = MagicMock()
@@ -1074,6 +1198,33 @@ class TestOpenAICompatibleErrors:
 
 class TestClassifyOpenAIError:
     """Test _classify_openai_error directly for edge cases."""
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_output_limit_has_safe_diagnostic(self, nested):
+        from openai import BadRequestError
+
+        detail = {
+            "message": "Could not finish the message because max_tokens or model output limit was reached. "
+                       "Please try again with higher max_tokens. sk-secret-must-not-appear",
+            "type": "invalid_request_error", "param": None, "code": None,
+        }
+        response = httpx.Response(400, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"))
+        result = _classify_openai_error(BadRequestError(
+            "sensitive upstream message", response=response,
+            body={"error": detail} if nested else detail,
+        ))
+        assert result["success"] is False
+        assert result["error_code"] == "output_limit"
+        assert "sk-secret" not in str(result)
+        assert "sensitive upstream" not in str(result)
+
+    @pytest.mark.parametrize("body", [None, "not json", {"error": []}, {"message": "invalid model"}])
+    def test_unrelated_bad_request_stays_failure(self, body):
+        from openai import BadRequestError
+
+        response = httpx.Response(400, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"))
+        result = _classify_openai_error(BadRequestError("sensitive message", response=response, body=body))
+        assert result == {"success": False, "error": "HTTP 400", "error_code": "unknown"}
 
     def test_asyncio_timeout(self):
         """asyncio.TimeoutError → timeout."""

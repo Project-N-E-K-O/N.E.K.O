@@ -1,4 +1,6 @@
+import asyncio
 import hashlib
+import mimetypes
 import re
 from email.parser import BytesParser
 from email.policy import default
@@ -6,20 +8,69 @@ from email.policy import default
 import pytest
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.main_server.web_app import AvatarToolStaticFiles, CustomStaticFiles, _has_generated_asset_version
+from app.main_server.web_app import AvatarToolStaticFiles, CustomStaticFiles, StaticRootFiles, _has_generated_asset_version
 
 
 async def _render_response(response, scope):
     messages = []
+    request_sent = False
+    never_disconnect = asyncio.Event()
 
     async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        # Starlette >= 1.10 polls receive() concurrently while streaming a
+        # FileResponse to watch for client disconnects. Block here like a live
+        # ASGI server so the streaming task is not starved.
+        await never_disconnect.wait()
+        return {"type": "http.disconnect"}
 
     async def send(message):
         messages.append(message)
 
     await response(scope, receive, send)
     return messages
+
+
+@pytest.mark.asyncio
+async def test_render_response_receive_blocks_for_disconnect_polling():
+    """Verify _render_response does not starve Starlette >= 1.10 disconnect listeners."""
+    polls = 0
+    streamed = False
+
+    async def response(scope, receive, send):
+        nonlocal polls, streamed
+
+        async def listen_for_disconnect():
+            nonlocal polls
+            while True:
+                polls += 1
+                if polls > 5:
+                    raise AssertionError("receive() must block after initial http.request")
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+
+        async def stream_file():
+            nonlocal streamed
+            await asyncio.sleep(0)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+            streamed = True
+
+        listener = asyncio.create_task(listen_for_disconnect())
+        try:
+            await stream_file()
+        finally:
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
+    messages = await _render_response(response, {"type": "http", "method": "GET"})
+    assert streamed is True
+    assert polls == 2
+    assert messages[-1]["body"] == b"ok"
 
 
 @pytest.mark.parametrize(
@@ -494,11 +545,24 @@ async def test_public_path_check_runs_off_the_event_loop(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('query', [b'', b'v=1760000000'])
-async def test_game_modules_revalidate_relative_imports(tmp_path, query):
+@pytest.mark.parametrize('static_type,expected_mime', [
+    (CustomStaticFiles, 'text/plain; charset=utf-8'),
+    (StaticRootFiles, 'application/javascript'),
+])
+async def test_game_modules_revalidate_relative_imports(tmp_path, query, monkeypatch, static_type, expected_mime):
+    # Make sure mimetypes.types_map is the live table before patching it, but
+    # never re-run init() once it is: init() rebuilds the process-wide table
+    # from the host's MIME sources and drops types the app registered at import
+    # time (utils.static_asset_aliases adds .webp, which the Windows registry
+    # lacks), breaking later tests in the same worker.
+    if not mimetypes.inited:
+        mimetypes.init()
+    monkeypatch.setitem(mimetypes.types_map, '.mjs', 'text/plain')
     folder = tmp_path / 'game' / 'sdk'
     folder.mkdir(parents=True)
     (folder / 'media-clock.mjs').write_text('export {};', encoding='utf-8')
     scope = {'type':'http', 'method':'GET', 'path':'/game/sdk/media-clock.mjs',
              'root_path':'', 'query_string':query, 'headers':[]}
-    response = await CustomStaticFiles(directory=tmp_path).get_response('game/sdk/media-clock.mjs', scope)
+    response = await static_type(directory=tmp_path).get_response('game/sdk/media-clock.mjs', scope)
+    assert response.headers['content-type'] == expected_mime
     assert response.headers['cache-control'] == 'no-cache'

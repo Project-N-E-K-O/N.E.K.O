@@ -225,8 +225,13 @@ async def _commit_proactive_delivery(
     master_name: str,
     log: logging.Logger | None = None,
     round_id: str | None = None,
+    vision_consent_epoch: int | None = None,
 ) -> DeliveryCommit:
-    """Build, feed, and atomically finish one proactive delivery."""
+    """Build, feed, and atomically finish one proactive delivery.
+
+    ``vision_consent_epoch`` is the revocation epoch the round started under;
+    the screenshot is staged for the next user turn only while it still holds.
+    """
     active_logger = log or logger
     # The TTS/commit critical sections recheck round ownership themselves.
     delivery_round = {"expected_round_id": round_id} if round_id is not None else {}
@@ -338,6 +343,7 @@ async def _commit_proactive_delivery(
             action_note=action_note,
             source_tag=delivered_tag,
             vision_screenshot_b64=staged_screenshot,
+            vision_consent_epoch=vision_consent_epoch,
             **delivery_round,
         )
     except Exception as exc:
@@ -401,6 +407,112 @@ async def _commit_proactive_delivery(
     )
 
 
+class CommitmentOffer:
+    """The promise and optional conflict clarification a Phase 2 prompt carries,
+    recorded as offered once the model answered.
+
+    Recorded whatever the answer rather than on delivery only, so a round
+    that ends in a pass still counts as an offer and the promise/clarification
+    is not picked again next round. ``mark_model_replied`` (the Phase 2
+    ``on_model_reply`` hook) only sets a flag: it runs inside the stream, where
+    nothing may be awaited. The record itself goes out after generation
+    (``record_if_offered``); a round retired before the model was made, or a
+    stream that failed before any reply, records nothing, and whatever did
+    not land is left to the delivery record (``unrecorded_ids`` and
+    ``unrecorded_clarification_ids``).
+    """
+
+    def __init__(
+        self,
+        lanlan_name: str,
+        commitment_ids: list[Any],
+        *,
+        clarification_ids: list[Any] | None = None,
+        memory_server_port: int = MEMORY_SERVER_PORT,
+    ) -> None:
+        self._lanlan_name = lanlan_name
+        self._ids = list(commitment_ids)
+        self._clarification_ids = list(clarification_ids or [])
+        self._memory_server_port = memory_server_port
+        self._model_replied = False
+        self._landed = not self._ids
+        self._clarifications_landed = not self._clarification_ids
+
+    def mark_model_replied(self) -> None:
+        self._model_replied = True
+
+    async def record_if_offered(self) -> None:
+        if not self._model_replied:
+            return
+        pending_commitments = [] if self._landed else list(self._ids)
+        pending_clarifications = (
+            [] if self._clarifications_landed else list(self._clarification_ids)
+        )
+        if not pending_commitments and not pending_clarifications:
+            return
+        commitments_ok, clarifications_ok = await _record_proactive_offers(
+            self._lanlan_name,
+            pending_commitments,
+            pending_clarifications,
+            clarification_count_ask=False,
+            memory_server_port=self._memory_server_port,
+        )
+        if pending_commitments and commitments_ok:
+            self._landed = True
+        if pending_clarifications and clarifications_ok:
+            self._clarifications_landed = True
+
+    @property
+    def unrecorded_ids(self) -> list[Any]:
+        return [] if self._landed else list(self._ids)
+
+    @property
+    def unrecorded_clarification_ids(self) -> list[Any]:
+        return [] if self._clarifications_landed else list(self._clarification_ids)
+
+
+async def _record_proactive_offers(
+    lanlan_name: str,
+    commitment_ids: list[Any],
+    clarification_ids: list[Any] | None = None,
+    *,
+    clarification_count_ask: bool = True,
+    memory_server_port: int = MEMORY_SERVER_PORT,
+) -> tuple[bool, bool]:
+    """POST offered promises and conflict clarifications to /record_surfaced.
+
+    ``CommitmentOffer.record_if_offered`` passes ``clarification_count_ask=False``
+    so a ``[PASS]`` reply starts the 24h cooldown without burning one of the
+    max clarification asks; ``_record_committed_delivery`` later records the
+    delivered turn with ``clarification_count_ask=True``.
+    """
+    payload: dict[str, Any] = {
+        "reflection_ids": [],
+        "commitment_ids": list(commitment_ids),
+    }
+    clean_clarifications = list(clarification_ids or [])
+    if clean_clarifications:
+        payload["clarification_ids"] = clean_clarifications
+        if not clarification_count_ask:
+            payload["clarification_count_ask"] = False
+    try:
+        response = await _get_internal_http_client().post(
+            f"http://127.0.0.1:{memory_server_port}/record_surfaced/{lanlan_name}",
+            json=payload,
+            timeout=2.0,
+        )
+        body = response.json() if response.status_code == 200 else {}
+    except Exception as exc:
+        logger.debug("[%s] 主动提示提供记录失败，投递时再记: %s", lanlan_name, exc)
+        return False, False
+    if not isinstance(body, dict):
+        return False, False
+    return (
+        body.get("commitments_recorded") is True,
+        body.get("clarifications_recorded") is True,
+    )
+
+
 async def _record_committed_delivery(
     *,
     mgr: Any,
@@ -411,6 +523,8 @@ async def _record_committed_delivery(
     active_channels: list[str],
     has_unfinished_thread: bool,
     surfaced_reflection_ids: list[Any],
+    surfaced_commitment_ids: list[Any] | None = None,
+    surfaced_clarification_ids: list[Any] | None = None,
     selected_web_link: dict[str, Any] | None,
     selected_web_topic_key: str | None,
     web_parsed: dict[str, Any] | None,
@@ -467,14 +581,24 @@ async def _record_committed_delivery(
     try:
         memory_base = f"http://127.0.0.1:{memory_server_port}"
         memory_client = _get_internal_http_client()
-        if surfaced_reflection_ids:
+        commitment_ids = list(surfaced_commitment_ids or [])
+        clarification_ids = list(surfaced_clarification_ids or [])
+        if surfaced_reflection_ids or commitment_ids or clarification_ids:
+            surfaced_payload: dict[str, Any] = {
+                "reflection_ids": list(surfaced_reflection_ids),
+                "commitment_ids": commitment_ids,
+            }
+            if clarification_ids:
+                surfaced_payload["clarification_ids"] = clarification_ids
             await memory_client.post(
                 f"{memory_base}/record_surfaced/{lanlan_name}",
-                json={"reflection_ids": surfaced_reflection_ids},
+                json=surfaced_payload,
                 timeout=5.0,
             )
             print(
-                f"[{lanlan_name}] 记录 surfaced 反思: {len(surfaced_reflection_ids)} 条"
+                f"[{lanlan_name}] 记录 surfaced 反思: {len(surfaced_reflection_ids)} 条，"
+                f"承诺: {len(commitment_ids)} 条"
+                + (f"，澄清: {len(clarification_ids)} 条" if clarification_ids else "")
             )
     except Exception as exc:
         active_logger.debug(
@@ -508,7 +632,9 @@ async def _record_committed_delivery(
             f"{music_link.get('title', '')} - {music_link.get('artist', '')}"
         ).strip(" -")
         await _record_source_used(
-            url=music_link.get("url", "") or "",
+            # Persist song identity, not an expiring/provider-specific playback URL.
+            # Selection still checks old URL records for rolling compatibility.
+            url="" if music_title else music_link.get("url", "") or "",
             kind="music",
             title=music_title,
             **state_storage_kwargs,

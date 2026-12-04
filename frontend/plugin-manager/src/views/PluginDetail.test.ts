@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import PluginDetail from './PluginDetail.vue'
 import type { PluginUiSurface } from '@/types/api'
 import { usePluginStore } from '@/stores/plugin'
+import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
+
+const workspaceFocus = useWorkspaceFocus()
 
 const apiMocks = vi.hoisted(() => ({
   getPluginUiSurfaceInfo: vi.fn(),
@@ -17,7 +20,11 @@ const apiMocks = vi.hoisted(() => ({
 const routerMocks = vi.hoisted(() => ({
   push: vi.fn(),
   replace: vi.fn(),
-  route: { params: { id: 'study_companion' }, query: {} as Record<string, string> },
+  route: {
+    name: 'PluginDetail' as string,
+    params: { id: 'study_companion' } as Record<string, string>,
+    query: {} as Record<string, string>,
+  },
 }))
 const hostedFrameMocks = vi.hoisted(() => ({ refreshContext: vi.fn() }))
 const configEditorMocks = vi.hoisted(() => ({ mounts: 0 }))
@@ -200,6 +207,7 @@ describe('PluginDetail surface selection', () => {
     hostedFrameMocks.refreshContext.mockReset()
     configEditorMocks.mounts = 0
     localeRef.value = 'en-US'
+    routerMocks.route.query = {}
   })
 
   it('falls back to the not-found state without an unhandled rejection when the detail fails to load', async () => {
@@ -218,6 +226,73 @@ describe('PluginDetail surface selection', () => {
     process.off('unhandledRejection', unhandled)
     warn.mockRestore()
     mounted.unmount()
+  })
+
+  it('sends no detail request when the route id is cleared on leave', async () => {
+    const originalRoute = routerMocks.route
+    const route = reactive({ name: 'PluginDetail', params: { id: 'study_companion' } as Record<string, string>, query: {} })
+    routerMocks.route = route as typeof routerMocks.route
+    try {
+      const mounted = await mountDetail([surface({ id: 'main' })])
+      apiMocks.getPlugin.mockClear()
+      apiMocks.getPlugins.mockClear()
+      apiMocks.getPluginStatus.mockClear()
+      apiMocks.getPluginUiSurfaceInfo.mockClear()
+
+      route.params = {}
+      for (let index = 0; index < 10; index += 1) {
+        await Promise.resolve()
+        await nextTick()
+      }
+
+      expect(apiMocks.getPlugin).not.toHaveBeenCalled()
+      expect(apiMocks.getPlugins).not.toHaveBeenCalled()
+      expect(apiMocks.getPluginStatus).not.toHaveBeenCalled()
+      expect(apiMocks.getPluginUiSurfaceInfo).not.toHaveBeenCalled()
+
+      // A locale change while the id is empty must not reach the API either.
+      localeRef.value = 'zh-CN'
+      for (let index = 0; index < 10; index += 1) {
+        await Promise.resolve()
+        await nextTick()
+      }
+      expect(apiMocks.getPlugin).not.toHaveBeenCalled()
+      expect(apiMocks.getPluginUiSurfaceInfo).not.toHaveBeenCalled()
+      mounted.unmount()
+    } finally {
+      routerMocks.route = originalRoute
+    }
+  })
+
+  it.each([
+    ['Logs', '_server'],
+    ['AdapterUI', 'demo_adapter'],
+  ])('sends no detail request when leaving for the sibling %s route', async (name, id) => {
+    const originalRoute = routerMocks.route
+    const route = reactive({ name: 'PluginDetail', params: { id: 'study_companion' } as Record<string, string>, query: {} })
+    routerMocks.route = route as typeof routerMocks.route
+    try {
+      const mounted = await mountDetail([surface({ id: 'main' })])
+      apiMocks.getPlugin.mockClear()
+      apiMocks.getPlugins.mockClear()
+      apiMocks.getPluginStatus.mockClear()
+      apiMocks.getPluginUiSurfaceInfo.mockClear()
+
+      // Vue Router swaps the whole location; this view is still mounted.
+      Object.assign(route, { name, params: { id } })
+      for (let index = 0; index < 10; index += 1) {
+        await Promise.resolve()
+        await nextTick()
+      }
+
+      expect(apiMocks.getPlugin).not.toHaveBeenCalled()
+      expect(apiMocks.getPlugins).not.toHaveBeenCalled()
+      expect(apiMocks.getPluginStatus).not.toHaveBeenCalled()
+      expect(apiMocks.getPluginUiSurfaceInfo).not.toHaveBeenCalled()
+      mounted.unmount()
+    } finally {
+      routerMocks.route = originalRoute
+    }
   })
 
   it('keeps the detail card and its drafts mounted when only the locale changes', async () => {
@@ -289,6 +364,52 @@ describe('PluginDetail surface selection', () => {
 
     expect(mounted.container.querySelector('[data-surface-id="practice"]')?.getAttribute('data-active')).toBe('true')
     expect(mounted.container.querySelector('[data-surface-id="practice"]')?.getAttribute('data-activation-revision')).toBe('0')
+    mounted.unmount()
+  })
+
+  it('enters focus mode from the panel tab and leaves it with the exit button or Esc', async () => {
+    routerMocks.route.query = { tab: 'panel' }
+    const mounted = await mountDetail([surface({ id: 'main' })])
+    const root = mounted.container.querySelector('.plugin-detail') as HTMLElement
+    const enter = () => (mounted.container.querySelector('[data-testid="focus-enter"]') as HTMLElement).click()
+
+    expect(root.classList.contains('plugin-detail--focus')).toBe(false)
+    expect(mounted.container.querySelector('[data-testid="focus-bar"]')).toBeNull()
+
+    enter()
+    await nextTick()
+    expect(root.classList.contains('plugin-detail--focus')).toBe(true)
+    expect(workspaceFocus.focused.value).toBe(true)
+
+    ;(mounted.container.querySelector('[data-testid="focus-exit"]') as HTMLElement).click()
+    await nextTick()
+    expect(root.classList.contains('plugin-detail--focus')).toBe(false)
+    expect(workspaceFocus.focused.value).toBe(false)
+
+    enter()
+    await nextTick()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    expect(root.classList.contains('plugin-detail--focus')).toBe(false)
+    mounted.unmount()
+  })
+
+  it('releases workspace focus when the detail page unmounts', async () => {
+    routerMocks.route.query = { tab: 'panel' }
+    const mounted = await mountDetail([surface({ id: 'main' })])
+    ;(mounted.container.querySelector('[data-testid="focus-enter"]') as HTMLElement).click()
+    await nextTick()
+    expect(workspaceFocus.focused.value).toBe(true)
+
+    mounted.unmount()
+    expect(workspaceFocus.focused.value).toBe(false)
+  })
+
+  it('offers no focus button when the plugin has no panel', async () => {
+    routerMocks.route.query = { tab: 'panel' }
+    const mounted = await mountDetail([])
+
+    expect(mounted.container.querySelector('[data-testid="focus-enter"]')).toBeNull()
     mounted.unmount()
   })
 

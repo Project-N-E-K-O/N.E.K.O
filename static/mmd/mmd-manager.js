@@ -126,7 +126,14 @@ class MMDManager {
         }
     }
 
+    // A model-load token and the caller's character-switch attempt have separate lifetimes.
+    // The switch watchdog may retire an attempt without another model load claiming a token.
+    isLoadCurrent(loadToken, options) {
+        return !this._isDisposed && this._activeLoadToken === loadToken && options.ownsLoad?.() !== false;
+    }
+
     async _loadModelImplementation(modelPath, options = {}) {
+        if (this._isDisposed || options.ownsLoad?.() === false) return null;
         if (!this.core) throw new Error('MMDCore 未初始化');
 
         this._isModelReadyForInteraction = false;
@@ -138,7 +145,7 @@ class MMDManager {
             const modelInfo = await this.core.loadModel(modelPath, options, loadToken);
 
             // 检查是否已被新的加载请求取代或已 dispose
-            if (this._isDisposed || this._activeLoadToken !== loadToken) {
+            if (!modelInfo || !this.isLoadCurrent(loadToken, options)) {
                 console.log('[MMD Manager] 模型加载已被取代或已销毁');
                 return null;
             }
@@ -154,7 +161,7 @@ class MMDManager {
             }
 
             // 再次检查（loadMoodMap 是异步的）
-            if (this._isDisposed || this._activeLoadToken !== loadToken) {
+            if (!this.isLoadCurrent(loadToken, options)) {
                 console.log('[MMD Manager] 模型加载已被取代或已销毁（表情加载后）');
                 return null;
             }
@@ -185,15 +192,9 @@ class MMDManager {
 
             return modelInfo;
         } catch (error) {
-            if (this._activeLoadToken !== loadToken) return null;
+            // Never start fallback for a superseded or timed-out caller.
+            if (!this.isLoadCurrent(loadToken, options)) return null;
             console.error('[MMD Manager] 模型加载失败:', error);
-
-            // 已被新的加载请求取代或已 dispose：不再回退，避免迟到的回退加载
-            // 清掉新请求装好的模型
-            if (this._isDisposed || this._activeLoadToken !== loadToken) {
-                console.log('[MMD Manager] 模型加载已被取代或已销毁，跳过回退');
-                return null;
-            }
 
             // 尝试回退到默认模型
             const defaultModelPath = MMDManager.DEFAULT_MODEL_PATH;
@@ -202,7 +203,7 @@ class MMDManager {
                 try {
                     const modelInfo = await this.core.loadModel(defaultModelPath, options, loadToken);
 
-                    if (this._isDisposed || this._activeLoadToken !== loadToken) {
+                    if (!modelInfo || !this.isLoadCurrent(loadToken, options)) {
                         console.log('[MMD Manager] 回退模型加载已被取代或已销毁');
                         return null;
                     }
@@ -215,7 +216,7 @@ class MMDManager {
                         await this.expression.loadMoodMap(modelInfo.configName);
                     }
 
-                    if (this._isDisposed || this._activeLoadToken !== loadToken) {
+                    if (!this.isLoadCurrent(loadToken, options)) {
                         return null;
                     }
 
@@ -241,6 +242,7 @@ class MMDManager {
                     console.log('[MMD Manager] 成功回退到默认模型:', defaultModelPath);
                     return modelInfo;
                 } catch (fallbackError) {
+                    if (!this.isLoadCurrent(loadToken, options)) return null;
                     console.error('[MMD Manager] 回退到默认模型也失败:', fallbackError);
                     throw new Error(`原始模型加载失败: ${error.message}，且回退模型也失败: ${fallbackError.message}`);
                 }
@@ -266,8 +268,11 @@ class MMDManager {
                 throw new Error('MMDAnimation 未初始化');
             }
         }
-        const clip = await this.animationModule.loadAnimation(vmdPath, options);
-        this.currentAnimationUrl = vmdPath;
+        const model = this.currentModel, animation = this.animationModule;
+        const clip = await animation.loadAnimation(vmdPath, options);
+        if (clip && !this._isDisposed && this.currentModel === model && this.animationModule === animation) {
+            this.currentAnimationUrl = vmdPath;
+        }
         return clip;
     }
 
@@ -599,6 +604,7 @@ class MMDManager {
         if (!mesh) return null;
 
         const box = new window.THREE.Box3().setFromObject(mesh);
+        if (box.isEmpty()) return null;
         const corners = [
             new window.THREE.Vector3(box.min.x, box.min.y, box.min.z),
             new window.THREE.Vector3(box.min.x, box.min.y, box.max.z),
@@ -610,11 +616,31 @@ class MMDManager {
             new window.THREE.Vector3(box.max.x, box.max.y, box.max.z)
         ];
 
+        this.camera.updateWorldMatrix(true, false);
+        for (const corner of corners) {
+            corner.applyMatrix4(this.camera.matrixWorldInverse);
+        }
+        const clipZ = -Math.max(this.camera.near, 0.0001);
+        const visibleCorners = corners.filter(corner => corner.z <= clipZ);
+        // 包围盒穿过相机时，直接投影背后的角点会反转/缩小屏幕边界。
+        // 先沿 12 条盒边裁剪到近裁剪面，保留前方角点及裁剪交点。
+        for (let i = 0; i < corners.length; i++) {
+            for (const axisBit of [1, 2, 4]) {
+                const j = i ^ axisBit;
+                if (j <= i) continue;
+                const a = corners[i], b = corners[j];
+                if ((a.z <= clipZ) !== (b.z <= clipZ)) {
+                    visibleCorners.push(a.clone().lerp(b, (clipZ - a.z) / (b.z - a.z)));
+                }
+            }
+        }
+        if (!visibleCorners.length) return null;
+
         let screenLeft = Infinity, screenRight = -Infinity;
         let screenTop = Infinity, screenBottom = -Infinity;
 
-        for (const corner of corners) {
-            corner.project(this.camera);
+        for (const corner of visibleCorners) {
+            corner.applyMatrix4(this.camera.projectionMatrix);
             const sx = canvasRect.left + (corner.x * 0.5 + 0.5) * canvasWidth;
             const sy = canvasRect.top + (-corner.y * 0.5 + 0.5) * canvasHeight;
             screenLeft = Math.min(screenLeft, sx);

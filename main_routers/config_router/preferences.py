@@ -38,6 +38,7 @@ from utils.preferences import (
     update_model_preferences,
     validate_model_preferences,
 )
+from utils import chat_avatar_connections
 from utils.cloudsave_runtime import MaintenanceModeError
 
 
@@ -292,23 +293,51 @@ async def get_preferences():
 
 
 @router.post("/preferences")
-async def save_preferences(request: Request):
-    """Save user preferences."""
+async def save_preferences(request: Request, response: Response = None):
+    """Save user preferences.
+
+    Invalid input is a client error and answers 400 (M-001 / P0-2). The status is
+    set on the injected response instead of returning a ``JSONResponse`` so the
+    body keeps the historical ``{"success": false, "error": ...}`` shape and the
+    Python-level return value stays a plain dict -- in-process callers index into
+    it and should not have to learn a new type. ``response`` is optional so those
+    callers can keep invoking the handler directly.
+
+    Unexpected failures answer 500 with a fixed message: the exception is logged,
+    never echoed, because its text can carry internal paths.
+    """
+    def _set_status(code: int) -> None:
+        if response is not None:
+            response.status_code = code
+
     try:
-        data = await request.json()
+        # A body that is not valid JSON is a client error, not a server fault: the
+        # starlette decoder raises ValueError (json.JSONDecodeError / UnicodeDecodeError),
+        # which the generic handler below used to turn into a 500. Only this line is
+        # guarded -- a ValueError raised by the save path (update_model_preferences
+        # and friends) must still reach the handler that reports a failure.
+        try:
+            data = await request.json()
+        except ValueError:
+            _set_status(400)
+            return {"success": False, "error": "无效的数据"}
         if not data:
+            _set_status(400)
             return {"success": False, "error": "无效的数据"}
         
         # Validate preference data.
         if not validate_model_preferences(data):
+            _set_status(400)
             return {"success": False, "error": "偏好数据格式无效"}
         
         # Prevent reserved global conversation-setting keys from being used as model paths.
         if data.get('model_path') == GLOBAL_CONVERSATION_KEY:
+            _set_status(400)
             return {"success": False, "error": "model_path 不能使用保留键"}
         
         # Get optional parameters.
         parameters = data.get('parameters')
+        parameters_mode = data.get('parameters_mode')
         # Get optional monitor information for multi-monitor position restoration.
         display = data.get('display')
         # Get optional rotation information for VRM model orientation.
@@ -318,7 +347,8 @@ async def save_preferences(request: Request):
         # Get optional camera position for restoring VRM scroll-wheel zoom.
         camera_position = data.get('camera_position')
 
-        # Validate and clean viewport data.
+        # Re-check viewport data defensively; validate_model_preferences already
+        # rejects a malformed one with 400.
         if viewport is not None:
             if not isinstance(viewport, dict):
                 viewport = None
@@ -334,16 +364,19 @@ async def save_preferences(request: Request):
         ok = await asyncio.to_thread(
             update_model_preferences,
             data['model_path'], data['position'], data['scale'], parameters, display, rotation, viewport, camera_position,
+            parameters_mode=parameters_mode,
         )
         if ok:
             return {"success": True, "message": "偏好设置已保存"}
-        else:
-            return {"success": False, "error": "保存失败"}
+        _set_status(500)
+        return {"success": False, "error": "保存失败"}
             
     except MaintenanceModeError:
         raise
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    except Exception:
+        logger.exception("save_preferences: unexpected failure")
+        _set_status(500)
+        return {"success": False, "error": "保存失败，服务器内部错误"}
 
 
 @router.post("/preferences/set-preferred")
@@ -495,14 +528,34 @@ async def save_conversation_settings(request: Request):
         ):
             _apply_visit_voice(saved_voice, result.snapshot.revision)
 
-        if (
+        should_apply_noise_reduction = (
             isinstance(data.get("noiseReductionEnabled"), bool)
             and result.snapshot.settings.get("noiseReductionEnabled")
             == data["noiseReductionEnabled"]
-        ):
-            await _apply_noise_reduction_if_current(
-                data["noiseReductionEnabled"],
-            )
+        )
+        broadcast_cancelled: asyncio.CancelledError | None = None
+        try:
+            await chat_avatar_connections.notify_conversation_settings_write_result(result)
+        except asyncio.CancelledError as exc:
+            broadcast_cancelled = exc
+        except Exception as exc:  # noqa: BLE001 - Settings are persisted; only log broadcast failure.
+            logger.warning("Failed to broadcast conversation settings change: %s", exc)
+
+        if should_apply_noise_reduction:
+            try:
+                await _apply_noise_reduction_if_current(
+                    data["noiseReductionEnabled"],
+                )
+            except Exception as exc:  # noqa: BLE001 - Preserve pending cancellation if reconcile also errors.
+                if broadcast_cancelled is not None:
+                    logger.warning(
+                        "Failed to reconcile noise reduction after broadcast cancellation: %s",
+                        exc,
+                    )
+                    raise broadcast_cancelled from exc
+                raise
+        if broadcast_cancelled is not None:
+            raise broadcast_cancelled
 
         return JSONResponse(
             headers=response_headers,

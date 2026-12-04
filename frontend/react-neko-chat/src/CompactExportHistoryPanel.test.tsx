@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import CompactExportHistoryPanel, { isCompactExportMessageSelectable } from './CompactExportHistoryPanel';
 import { parseChatMessage } from './message-schema';
+import compactChatStyles from './styles.css?raw';
 
 const message = parseChatMessage({
   id: 'compact-export-message',
@@ -45,6 +46,46 @@ function renderPanel(overrides: Partial<Parameters<typeof CompactExportHistoryPa
 }
 
 describe('CompactExportHistoryPanel', () => {
+  it('marks message bubbles and the export preview for the character-vision capture mask (#3474)', () => {
+    // The compact history panel itself is transparent and overlaps the avatar,
+    // so only the visible content is marked, not the panel box.
+    const list = renderPanel({ previewOpen: false });
+    const anchor = list.container.querySelector('.compact-export-history-anchor');
+    expect(anchor).not.toHaveAttribute('data-neko-capture-mask');
+    const bubbles = list.container.querySelectorAll('.compact-export-history-bubble');
+    expect(bubbles.length).toBeGreaterThan(0);
+    bubbles.forEach((bubble) => expect(bubble).toHaveAttribute('data-neko-capture-mask', 'history'));
+    list.unmount();
+
+    const preview = renderPanel({ previewOpen: true });
+    expect(preview.container.querySelector('.compact-export-preview-region')).toHaveAttribute('data-neko-capture-mask', 'history');
+  });
+
+  it('keeps visit peer messages visually distinct from both the user and the local assistant', () => {
+    const visitPeerMessage = parseChatMessage({
+      id: 'visit-peer-message',
+      role: 'tool',
+      author: 'Guest Neko',
+      time: '10:01',
+      createdAt: 2,
+      blocks: [{ type: 'text', text: 'I came to visit.' }],
+      status: 'sent',
+    });
+    const { container } = renderPanel({
+      messages: [message, visitPeerMessage],
+      selectedIds: new Set(),
+      selectedCount: 0,
+      selectableCount: 2,
+      previewOpen: false,
+      visibilityState: 'open',
+    });
+
+    const row = container.querySelector('[data-compact-export-history-message-id="visit-peer-message"]');
+    expect(row).toHaveClass('is-visit-peer');
+    // Local assistant -> visit peer is a visual speaker switch, not one assistant group.
+    expect(row).toHaveAttribute('data-compact-history-group', 'switch');
+  });
+
   it('counts only visible recommendations while preserving dialogue and selection guards', () => {
     const hidden = ['chat', 'news'].map(category => parseChatMessage({ ...message, id: `hidden-${category}`, blocks: [{
       type: 'proactive_recommendation', recommendationId: '19f3bbca-a275-43d4-923d-1b2ceee91943',
@@ -61,7 +102,9 @@ describe('CompactExportHistoryPanel', () => {
     const { container } = renderPanel({ messages, selectedIds: new Set(selectable.map(item => item.id)),
       selectedCount: selectable.length, selectableCount: selectable.length, previewOpen: false });
     expect(container.querySelectorAll('.compact-export-history-bubble[role="button"]')).toHaveLength(3);
-    for (const item of hidden) expect(container.querySelector(`[data-message-id="${item.id}"]`)).toBeNull();
+    for (const item of hidden) {
+      expect(container.querySelector(`[data-compact-export-history-message-id="${item.id}"]`)).toBeNull();
+    }
   });
   it('omits retired proactive placeholder rows while preserving actual dialogue', () => {
     const placeholder = parseChatMessage({ ...message, id: 'retired-topic', blocks: [{
@@ -69,7 +112,7 @@ describe('CompactExportHistoryPanel', () => {
       category: 'chat', state: 'accepted', content: { title: '', source: '', url: '' },
     }] });
     const { container } = renderPanel({ messages: [placeholder, message], controlsOpen: false, previewOpen: false });
-    expect(container.querySelector('[data-message-id="retired-topic"]')).toBeNull();
+    expect(container.querySelector('[data-compact-export-history-message-id="retired-topic"]')).toBeNull();
     expect(container.querySelector('.proactive-recommendation')).toBeNull();
     expect(screen.getByText('Export me.')).toBeInTheDocument();
   });
@@ -321,13 +364,50 @@ describe('CompactExportHistoryPanel', () => {
     }
   });
 
-  it('drops the history resize bar hit-region when a choice prompt sits above', () => {
-    const { container } = renderPanel({ previewOpen: false, visibilityState: 'open', choiceLayerAbove: true });
-    const bar = container.querySelector('.compact-export-history-resize-bar');
-    expect(bar).not.toBeNull();
-    expect(bar?.getAttribute('data-compact-hit-region-id')).toBeNull();
-    expect(bar?.getAttribute('data-compact-hit-region')).toBeNull();
-    expect(bar?.getAttribute('data-compact-hit-region-kind')).toBeNull();
+  it('hides the covered history resize bar without collapsing its layout and restores it after choices close', () => {
+    const style = document.createElement('style');
+    style.textContent = compactChatStyles;
+    document.head.append(style);
+    try {
+      const props = createPanelProps({ previewOpen: false, visibilityState: 'open' });
+      const { container, rerender } = render(<CompactExportHistoryPanel {...props} />);
+      const history = container.querySelector('.compact-export-history-anchor');
+      const bar = container.querySelector<HTMLElement>('.compact-export-history-resize-bar')!;
+      expect(bar).not.toBeNull();
+      const layout = () => {
+        const computed = window.getComputedStyle(bar);
+        return {
+          display: computed.display,
+          height: computed.height,
+          margin: computed.margin,
+          flex: computed.flex,
+          position: computed.position,
+        };
+      };
+      const initialLayout = layout();
+      expect(initialLayout.display).not.toBe('none');
+      expect(window.getComputedStyle(bar).visibility).toBe('visible');
+      expect(history).not.toHaveAttribute('inert');
+
+      rerender(<CompactExportHistoryPanel {...props} choiceLayerAbove />);
+      expect(history).toHaveAttribute('inert');
+      expect(window.getComputedStyle(bar).visibility).toBe('hidden');
+      expect(layout()).toEqual(initialLayout);
+      expect(bar).not.toHaveAttribute('data-compact-hit-region-id');
+      expect(bar).not.toHaveAttribute('data-compact-hit-region');
+      expect(bar).not.toHaveAttribute('data-compact-hit-region-kind');
+
+      rerender(<CompactExportHistoryPanel {...props} choiceLayerAbove={false} />);
+      expect(history).not.toHaveAttribute('inert');
+      expect(container.querySelector('.compact-export-history-resize-bar')).toBe(bar);
+      expect(window.getComputedStyle(bar).visibility).toBe('visible');
+      expect(layout()).toEqual(initialLayout);
+      expect(bar).toHaveAttribute('data-compact-hit-region-id', 'history:resize');
+      expect(bar).toHaveAttribute('data-compact-hit-region', 'true');
+      expect(bar).toHaveAttribute('data-compact-hit-region-kind', 'resize');
+    } finally {
+      style.remove();
+    }
   });
 
   it('pins the history list to bottom when returning from preview', () => {
@@ -695,5 +775,53 @@ describe('CompactExportHistoryPanel', () => {
     expect(row).not.toBeNull();
     expect(row?.getAttribute('data-focus-thinking')).toBe('true');
     expect(row?.querySelectorAll('.focus-thinking-dot').length).toBe(3);
+  });
+
+  it('does not intercept Enter or Space on inner task_outcome action buttons while keeping row keyboard selection', () => {
+    const onToggleMessage = vi.fn();
+    const outcomeMessage = parseChatMessage({
+      id: 'msg-outcome-kbd',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:10',
+      status: 'sent',
+      blocks: [
+        { type: 'text', text: 'Task failed.' },
+        {
+          type: 'task_outcome',
+          commissionId: 'c_kbd',
+          status: 'failed',
+          title: 'Run tests',
+          errorPreview: 'AssertionError: failed',
+          detailRef: { page: 'commission', commission: 'c_kbd', tab: 'trace' },
+        },
+      ],
+    });
+    const { container } = render(
+      <CompactExportHistoryPanel
+        {...createPanelProps({
+          messages: [outcomeMessage],
+          selectedIds: new Set(),
+          selectedCount: 0,
+          selectableCount: 1,
+          controlsOpen: true,
+          previewOpen: false,
+          visibilityState: 'open',
+          onToggleMessage,
+        })}
+      />,
+    );
+
+    const errorToggle = container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement;
+    expect(errorToggle).toBeTruthy();
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    errorToggle.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(onToggleMessage).not.toHaveBeenCalled();
+
+    const bubble = container.querySelector('[data-compact-export-history-message-id="msg-outcome-kbd"] .compact-export-history-bubble') as HTMLElement;
+    expect(bubble).toBeTruthy();
+    fireEvent.keyDown(bubble, { key: 'Enter' });
+    expect(onToggleMessage).toHaveBeenCalledWith('msg-outcome-kbd');
   });
 });

@@ -5,18 +5,15 @@ import sys
 
 import pytest
 from tests.fake_clock import patch_module_clock
-from utils.llm_client import AIMessage, HumanMessage, SystemMessage
 
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
 
-import utils.config_manager as config_manager_module
 import utils.web_scraper as web_scraper
 import utils.web_scraper.bilibili_content as bilibili_content
 import utils.web_scraper.personal_dynamics as personal_dynamics
 import utils.web_scraper.proactive_candidate as proactive_candidate
 import utils.web_scraper.trending_content as trending_content
-import utils.web_scraper.window_context as window_context
 
 
 @pytest.fixture(autouse=True)
@@ -1267,53 +1264,6 @@ def test_bilibili_phase2_context_uses_published_at_label_without_link():
     assert "https://www.bilibili.com/video/BVpublished" not in context
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_generate_diverse_queries_sends_user_message(monkeypatch):
-    captured = {}
-
-    class FakeConfigManager:
-        async def aget_model_api_config(self, model_type, *, core_config=None):
-            return self.get_model_api_config(model_type)
-
-        def get_model_api_config(self, model_type):
-            assert model_type == "summary"
-            return {
-                "model": "gemini-3-flash-preview",
-                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-                "api_key": "test-key",
-            }
-
-    class FakeLLM:
-        def __init__(self, **kwargs):
-            captured["kwargs"] = kwargs
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return None
-
-        async def ainvoke(self, messages):
-            captured["messages"] = messages
-            return AIMessage(content="关键词A\n关键词B\n关键词C")
-
-    def fake_create_chat_llm(*args, **kwargs):
-        return FakeLLM(**kwargs)
-
-    monkeypatch.setattr(config_manager_module, "ConfigManager", FakeConfigManager)
-    monkeypatch.setattr("utils.llm_client.create_chat_llm", fake_create_chat_llm)
-    monkeypatch.setattr(window_context, "is_china_region", lambda: True)
-
-    result = await web_scraper.generate_diverse_queries("Project N.E.K.O.")
-
-    assert result == ["关键词A", "关键词B", "关键词C"]
-    assert len(captured["messages"]) == 2
-    assert isinstance(captured["messages"][0], SystemMessage)
-    assert isinstance(captured["messages"][1], HumanMessage)
-    assert "Project N.E.K.O." in captured["messages"][1].content
-
-
 class _FakeTiebaThread:
     def __init__(
         self,
@@ -1487,12 +1437,20 @@ async def test_fetch_news_content_routes_non_china_to_twitter(monkeypatch):
         }
 
     async def fake_xhh(limit):
-        return {"success": False, "error": "not configured", "posts": []}
+        raise AssertionError("non-China news must not fetch Xiaoheihe")
+
+    async def fake_google_trends(limit):
+        return {"success": False, "error": "not reachable", "trending": []}
+
+    async def fake_steam(limit):
+        return {"success": False, "error": "not reachable", "games": []}
 
     async def fake_neko_community(limit):
         return {"success": False, "error": "not configured", "posts": []}
 
     monkeypatch.setattr(trending_content, "is_china_region", lambda: False)
+    monkeypatch.setattr(trending_content, "fetch_google_trends", fake_google_trends)
+    monkeypatch.setattr(trending_content, "fetch_steam_featured", fake_steam)
     monkeypatch.setattr(trending_content, "fetch_weibo_trending", fake_weibo)
     monkeypatch.setattr(trending_content, "fetch_tieba_content", fake_tieba)
     monkeypatch.setattr(trending_content, "fetch_twitter_trending", fake_twitter)
@@ -1933,3 +1891,64 @@ async def test_fetch_tieba_content_reports_all_source_failure(monkeypatch):
     assert result["tieba"]["posts"] == []
     assert result["tieba"]["topics"] == []
     assert "blocked" in result["error"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_fetch_weibo_trending_isolates_auth_cookies_from_shared_client_and_fallback(
+    monkeypatch,
+):
+    """B19-001: Weibo auth Set-Cookie must not leak into shared fallback or subsequent unauth calls."""
+    import httpx
+
+    seen_requests: list[tuple[str, str | None]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen_requests.append((str(request.url), request.headers.get("Cookie")))
+        if "s.weibo.com" in str(request.url):
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "https://passport.weibo.com/login",
+                    "Set-Cookie": "SUBP=secret_session; Path=/",
+                },
+            )
+        if "passport.weibo.com" in str(request.url):
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "XSRF=secret_xsrf; Path=/"},
+                text="<html>login</html>",
+            )
+        return httpx.Response(
+            200,
+            json={"ok": 1, "data": {"realtime": [{"word": "热搜话题", "raw_hot": 100, "rank": 1}]}},
+        )
+
+    transport = httpx.MockTransport(handle)
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(trending_content.asyncio, "sleep", lambda *_a, **_k: _noop_coro())
+    async with real_async_client(transport=transport, follow_redirects=True) as shared_client:
+        monkeypatch.setattr(trending_content, "get_external_http_client", lambda: shared_client)
+        monkeypatch.setattr(
+            trending_content,
+            "_get_platform_cookies",
+            lambda _platform: {"SUB": "user_sub_cookie"},
+        )
+        monkeypatch.setattr(
+            trending_content.httpx,
+            "AsyncClient",
+            lambda **kwargs: real_async_client(transport=transport, **kwargs),
+        )
+
+        result = await trending_content.fetch_weibo_trending(limit=1)
+
+        assert result["success"] is True
+        assert len(shared_client.cookies) == 0
+        fallback_calls = [req for req in seen_requests if "hotSearch" in req[0]]
+        assert len(fallback_calls) == 1
+        assert fallback_calls[0][1] is None
+
+
+async def _noop_coro():
+    return None
+

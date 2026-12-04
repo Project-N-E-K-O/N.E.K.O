@@ -139,13 +139,16 @@ async def _wrong_generation_ready_worker(
 
 def test_public_exports_are_frozen():
     assert asr_client.__all__ == [
+        "AsrConfigRead",
         "AsrCoreCapabilities",
         "AsrSessionConfig",
         "RealtimeAsrSession",
         "VoiceIdentityActivationResult",
         "create_asr_session",
         "get_asr_core_capabilities",
+        "get_asr_slot_override",
         "is_local_asr_available",
+        "read_asr_config",
     ]
     assert not hasattr(asr_client, "get_asr_worker")
     assert not hasattr(asr_client, "AsrWorkerFn")
@@ -157,7 +160,7 @@ def test_public_exports_are_frozen():
 def test_routes_fail_synchronously_without_dummy(monkeypatch):
     monkeypatch.delenv("ASR_PROVIDER", raising=False)
     monkeypatch.delenv("SONIOX_API_KEY", raising=False)
-    monkeypatch.setattr(asr_client, "_load_core_config", lambda: {})
+    monkeypatch.setattr(asr_client, "_read_core_config", lambda: {})
     callback = AsyncMock()
 
     with pytest.raises(RuntimeError, match="ASR_UNKNOWN_CORE"):
@@ -224,6 +227,13 @@ def test_phase2_registry_routes_and_capabilities():
         "gemini",
         "soniox",
         "faster_whisper",
+        # Speech-recognition slot keys (non-streaming, see slot.py).
+        "openai_request",
+        "grok_request",
+        "glm_request",
+        "gemini_request",
+        "qwen_request",
+        "custom",
     }
     assert CORE_ASR_ROUTES["qwen"].provider_key == "qwen"
     assert CORE_ASR_ROUTES["qwen"].credential_field == "ASSIST_API_KEY_QWEN"
@@ -289,7 +299,7 @@ def test_phase3_selection_prefers_soniox_only_for_explicit_intl_region(
     monkeypatch.delenv("SONIOX_REGION", raising=False)
     monkeypatch.setattr(
         asr_client,
-        "_load_core_config",
+        "_read_core_config",
         lambda: {"SONIOX_API_KEY": "configured", "SONIOX_REGION": "eu"},
         raising=False,
     )
@@ -312,7 +322,7 @@ def test_phase3_selection_does_not_treat_key_as_region(monkeypatch):
     monkeypatch.delenv("ASR_USER_REGION", raising=False)
     monkeypatch.setattr(
         asr_client,
-        "_load_core_config",
+        "_read_core_config",
         lambda: {"SONIOX_API_KEY": "configured"},
         raising=False,
     )
@@ -330,7 +340,7 @@ def test_openai_core_resolves_to_provider_endpointing_without_smart_turn(
     monkeypatch.delenv("ASR_USER_REGION", raising=False)
     monkeypatch.setattr(
         asr_client,
-        "_load_core_config",
+        "_read_core_config",
         lambda: {"ASSIST_API_KEY_OPENAI": "openai-key"},
         raising=False,
     )
@@ -355,7 +365,7 @@ def test_step_core_resolves_to_provider_endpointing_without_smart_turn(
     monkeypatch.delenv("ASR_USER_REGION", raising=False)
     monkeypatch.setattr(
         asr_client,
-        "_load_core_config",
+        "_read_core_config",
         lambda: {"ASSIST_API_KEY_STEP": "step-key"},
         raising=False,
     )
@@ -384,7 +394,7 @@ def test_soniox_selection_captures_environment_credential_once(monkeypatch):
             return "us"
         return default
 
-    monkeypatch.setattr(asr_client, "_load_core_config", lambda: {})
+    monkeypatch.setattr(asr_client, "_read_core_config", lambda: {})
     monkeypatch.setattr(asr_client.os, "getenv", fake_getenv)
 
     selection = asr_client._resolve_asr_selection("gemini", user_region="intl")
@@ -440,7 +450,7 @@ def test_builder_uses_resolved_snapshot_without_rereading_routing_config(
     monkeypatch.delenv("SONIOX_API_KEY", raising=False)
     monkeypatch.setattr(
         asr_client,
-        "_load_core_config",
+        "_read_core_config",
         lambda: {"ASSIST_API_KEY_QWEN": "snapshot-key"},
     )
     selection = asr_client._resolve_asr_selection("qwen")
@@ -448,7 +458,7 @@ def test_builder_uses_resolved_snapshot_without_rereading_routing_config(
     assert "snapshot-key" not in repr(selection)
     monkeypatch.setattr(
         asr_client,
-        "_load_core_config",
+        "_read_core_config",
         lambda: (_ for _ in ()).throw(AssertionError("config reread")),
     )
     monkeypatch.setattr(
@@ -512,7 +522,7 @@ def test_builder_maps_user_language_onto_session_config(monkeypatch):
     monkeypatch.delenv("SONIOX_API_KEY", raising=False)
     monkeypatch.setattr(
         asr_client,
-        "_load_core_config",
+        "_read_core_config",
         lambda: {"ASSIST_API_KEY_OPENAI": "openai-key"},
     )
     selection = asr_client._resolve_asr_selection("openai")
@@ -633,7 +643,7 @@ def test_core_follow_selection_ignores_soniox_and_dev_routing(monkeypatch):
     monkeypatch.setenv("SONIOX_REGION", "eu")
     monkeypatch.setattr(
         asr_client,
-        "_load_core_config",
+        "_read_core_config",
         lambda: {
             "SONIOX_API_KEY": "soniox-key",
             "ASSIST_API_KEY_GEMINI": "gemini-key",
@@ -754,7 +764,7 @@ def test_phase2_factory_resolves_credentials_and_qwen_region(monkeypatch):
     import utils.config_manager as config_manager
 
     class FakeConfigManager:
-        def get_core_config(self):
+        def get_core_config(self, *, strict=False):
             return {
                 "ASSIST_API_KEY_QWEN": "qwen-cn-key",
                 "ASSIST_API_KEY_QWEN_INTL": "qwen-intl-key",
@@ -808,7 +818,7 @@ def test_phase2_factory_resolves_credentials_and_qwen_region(monkeypatch):
         asr_client._get_asr_worker("openai", "manual")
 
     class MissingOpenAIConfigManager:
-        def get_core_config(self):
+        def get_core_config(self, *, strict=False):
             return {"ASSIST_API_KEY_QWEN": "another-provider-key"}
 
     monkeypatch.setattr(
@@ -824,7 +834,7 @@ def test_phase2_factory_resolves_credentials_and_qwen_region(monkeypatch):
         asr_client._get_asr_worker("grok", "provider")
 
     class AudioOnlyConfigManager:
-        def get_core_config(self):
+        def get_core_config(self, *, strict=False):
             return {
                 "AUDIO_API_KEY": "audio-key",
                 "TTS_API_KEY": "tts-key",

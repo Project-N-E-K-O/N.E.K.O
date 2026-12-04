@@ -18,11 +18,11 @@ The agent server keeps five in-memory switches:
 
     analyzer_enabled         — master gate (the "cat paw" master switch)
     computer_use_enabled     — keyboard/mouse control sub flag
-    browser_use_enabled      — browser control sub flag
+    browser_use_enabled      — everyday browser control sub flag
+    headless_browser_enabled — silent headless browser sub flag
     user_plugin_enabled      — user plugin sub flag
-    openclaw_enabled         — OpenClaw sub flag
 
-Historically all five were re-zeroed on every process start, so the user had
+Historically all of them were re-zeroed on every process start, so the user had
 to re-toggle every switch after restart. This module persists the user's
 **intent** (last explicit toggle) under the config dir as
 ``agent_runtime_intent.json``, and a restore path at first ``greeting_check``
@@ -65,8 +65,8 @@ INTENT_KEYS: frozenset[str] = frozenset({
     "analyzer_enabled",
     "computer_use_enabled",
     "browser_use_enabled",
+    "headless_browser_enabled",
     "user_plugin_enabled",
-    "openclaw_enabled",
 })
 
 _cache_lock = threading.Lock()

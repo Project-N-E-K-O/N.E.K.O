@@ -777,7 +777,7 @@ def test_only_packaged_config_and_data_entries_are_scanned(tmp_path: Path) -> No
     for rel in (
         f"config/characters/{CJK_NAME}.json",
         f"config/changelog/{CJK_NAME}.md",
-        f"data/browser_use_prompts/{CJK_NAME}.md",
+        f"data/tiktoken_cache/{CJK_NAME}.md",
         f"config/prompts/{CJK_NAME}.md",
         f"data/notes/{CJK_NAME}.md",
     ):
@@ -789,7 +789,7 @@ def test_only_packaged_config_and_data_entries_are_scanned(tmp_path: Path) -> No
     assert offenders == {
         f"config/characters/{CJK_NAME}.json",
         f"config/changelog/{CJK_NAME}.md",
-        f"data/browser_use_prompts/{CJK_NAME}.md",
+        f"data/tiktoken_cache/{CJK_NAME}.md",
     }
 
 
@@ -923,6 +923,38 @@ def test_missing_merge_base_fails_instead_of_using_the_tip(tmp_path: Path) -> No
 
 
 @pytest.mark.unit
+def test_unreadable_baseline_at_merge_base_fails_instead_of_passing(
+    tmp_path: Path,
+) -> None:
+    """A baseline that exists but cannot be read is not "no baseline".
+
+    CI checks out with --filter=blob:none, so the merge-base copy is fetched
+    lazily; if that fetch fails, returning [] would wave any growth through.
+    Deleting the blob object reproduces the same state: the tree still names
+    the file, its content is gone.
+    """
+    module = _load_script_module()
+    _init_repo(tmp_path)
+    commit = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm"]
+    _write_baseline(tmp_path, ["static/audio/base.mp3"])
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(["git", *commit, "base"], cwd=tmp_path, check=True)
+    blob = subprocess.run(
+        ["git", "rev-parse", "HEAD:scripts/nonascii_asset_baseline.txt"],
+        cwd=tmp_path, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    obj = tmp_path / ".git" / "objects" / blob[:2] / blob[2:]
+    obj.chmod(0o644)
+    obj.unlink()
+
+    module.REPO_ROOT = tmp_path
+    module.BASELINE_PATH = tmp_path / "scripts" / "nonascii_asset_baseline.txt"
+    with pytest.raises(SystemExit) as excinfo:
+        module._baseline_growth(tmp_path, "HEAD")
+    assert excinfo.value.code == 2
+
+
+@pytest.mark.unit
 def test_loose_plugin_runtime_artifacts_are_not_reported(tmp_path: Path) -> None:
     """`.db`/`.log` directly under plugin/plugins/ are swept after staging too.
 
@@ -953,3 +985,35 @@ def test_steamworks_native_libraries_are_scanned(tmp_path: Path) -> None:
 
     offenders, _ = module.collect_offenders(tmp_path)
     assert offenders == {f"steamworks/{CJK_NAME}.dylib"}
+
+
+def test_collects_offender_in_secondary_pngtuber_part(tmp_path: Path) -> None:
+    module = _load_script_module()
+    _init_repo(tmp_path)
+    packs = tmp_path / "frontend/pngtuber-packs"
+    packs.mkdir(parents=True)
+    for name, member in [("first.zip", "ok.png"), ("second.zip", f"layers/{CJK_NAME}")]:
+        with zipfile.ZipFile(packs / name, "w") as archive:
+            archive.writestr(member, "x")
+    (packs / "manifest.json").write_text(json.dumps({"models": [{"folder": "tuber", "archive": "first.zip",
+        "archives": [{"archive": "first.zip"}, {"archive": "second.zip"}]}]}), encoding="utf-8")
+    offenders, origins = module.collect_offenders(tmp_path)
+    member = f"static/pngtuber/tuber/layers/{CJK_NAME}"
+    assert member in offenders
+    assert origins[member] == "frontend/pngtuber-packs/second.zip"
+
+
+def test_explicit_null_archives_falls_back_to_single_archive():
+    import importlib.util
+    script = Path(__file__).resolve().parents[2] / "scripts/check_no_nonascii_asset_names.py"
+    spec = importlib.util.spec_from_file_location("asset_names_null", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    # The manifest reader is isolated; scanning itself remains covered by the ZIP tests above.
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / module.ZIP_MANIFEST_REL
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"version": 1, "models": [{"folder": "legacy", "archive": "legacy.zip", "archives": None}]}))
+        assert module._pngtuber_archive_dests(root) == [("frontend/pngtuber-packs/legacy.zip", "static/pngtuber/legacy")]

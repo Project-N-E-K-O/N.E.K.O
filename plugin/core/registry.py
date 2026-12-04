@@ -4,12 +4,13 @@ from dataclasses import dataclass, field
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+from types import SimpleNamespace
 import inspect
 import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Callable, Type, Optional, Iterable, cast
+from typing import Any, Dict, List, Callable, Mapping, Type, Optional, Iterable, cast
 
 from plugin.logging_config import logger
 
@@ -38,8 +39,24 @@ except ImportError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
 from plugin._types.events import EventHandler, EventMeta, EVENT_META_ATTR
-from plugin._types.entry_metadata import entry_contract_fields
+from plugin._types.entry_metadata import (
+    ENTRY_CONTRACT_BOOL_FIELDS,
+    ENTRY_CONTRACT_MAPPING_FIELDS,
+    ENTRY_PROJECTION_SHAPED_FIELDS,
+    entry_contract_fields,
+    unhandled_entry_contract_fields,
+)
 from plugin._types.version import SDK_VERSION
+from plugin.sdk.shared.core.events import EventMeta as SdkEventMeta
+from plugin.sdk.shared.core.router import router_entry_meta, router_entry_permissions, router_permissions
+from plugin.sdk.shared.permissions.narrowing import (
+    Component,
+    component_label,
+    read_declared_permission_ids,
+    resolve_component_permissions,
+    static_entry_hooks,
+    with_permissions,
+)
 from plugin.server.infrastructure.config_resolver import read_plugin_config_from_path, resolve_plugin_config_from_path
 from plugin.server.infrastructure.runtime_overrides import (
     get_runtime_auto_start_override,
@@ -113,6 +130,19 @@ def _extract_plugin_ui_config(conf: Dict[str, Any], *, plugin_id: str, logger: A
     return normalize_plugin_ui_manifest(conf, plugin_id=plugin_id)
 
 
+def _extract_plugin_service_config(conf: Dict[str, Any], pdata: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    raw = pdata.get("service")
+    if not isinstance(raw, Mapping):
+        plugin_sec = conf.get("plugin")
+        raw = plugin_sec.get("service") if isinstance(plugin_sec, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    return {
+        "enabled": parse_bool_config(raw.get("enabled"), default=False),
+        "websocket": parse_bool_config(raw.get("websocket"), default=False),
+    }
+
+
 # Mapping from (plugin_id, entry_id) -> actual python method name on the instance.
 plugin_entry_method_map: Dict[tuple, str] = {}
 
@@ -176,6 +206,54 @@ def _collect_plugin_python_requirements(
     return collected
 
 
+PYTHON_DEPENDENCIES_PENDING = "PythonDependenciesPending"
+
+
+def missing_dependencies_error_type(plugin_dir: Path) -> str:
+    """Error type for a plugin whose declared Python dependencies are missing.
+
+    ``PythonDependenciesPending`` when they install from the plugin's uv.lock
+    (no vendor/ shipped, or one the host installed from the lock), so the
+    plugin manager can offer that; ``MissingPythonDependencies`` otherwise.
+    """
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies
+
+    try:
+        # Built-in plugins keep the old path: the install endpoint refuses them.
+        applies = lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
+    except OSError:
+        applies = False
+    return PYTHON_DEPENDENCIES_PENDING if applies else "MissingPythonDependencies"
+
+
+def is_builtin_plugin_dir(plugin_dir: Path) -> bool:
+    """Under the built-in plugin root: its dependencies are never installed from a lock here."""
+    from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT
+
+    try:
+        return Path(plugin_dir).resolve().is_relative_to(Path(BUILTIN_PLUGIN_CONFIG_ROOT).resolve())
+    except OSError:
+        return False
+
+
+def lock_dependencies_stale(plugin_dir: Path) -> bool:
+    """A lock-installed vendor/ made for another uv.lock, Python or platform.
+
+    Its versions may still satisfy the declared requirements, so the missing
+    check alone would list the plugin as stopped; the start gate refuses it
+    and the plugin manager offers to install again, so the list says so too.
+    """
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
+
+    try:
+        return (
+            lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
+            and lock_vendor_stale(plugin_dir)
+        )
+    except OSError:
+        return False
+
+
 def _plugin_vendor_path(toml_path: Path) -> Path:
     return toml_path.parent / "vendor"
 
@@ -209,8 +287,6 @@ def _find_missing_python_requirements(
             e,
         )
         return []
-
-
 
 
 def get_plugins() -> List[Dict[str, Any]]:
@@ -550,19 +626,216 @@ def _inherited_entry_field(base_meta: Any, field_name: str, fallback: Any) -> An
     return _copied_entry_value(inherited) if inherited is not None else fallback
 
 
-def scan_static_metadata(pid: str, cls: type, conf: dict, pdata: dict) -> None:
+def _member_event_meta(member: Any) -> Any:
+    """EVENT_META_ATTR of a member, falling back to its __wrapped__ original."""
+    event_meta = getattr(member, EVENT_META_ATTR, None)
+    if event_meta is None and hasattr(member, "__wrapped__"):
+        event_meta = getattr(member.__wrapped__, EVENT_META_ATTR, None)
+    return event_meta
+
+
+def _iter_router_plugin_entries(cls: type) -> Iterable[tuple[str, Any, Any]]:
+    """Yield (entry_id, event_meta, handler) for plugin_entry methods of `cls.__routers__`.
+
+    Shared by the execution table and the static preview so both see the same ids.
+    A router instance yields its prefix-resolved collect_entries(); a router class
+    (or an instance that collects nothing) is scanned statically.
+    When multiple routers declare the same entry id, the last router wins (matching runtime).
+    """
+    router_entries: dict[str, tuple[Any, Any]] = {}
+    for router_item in getattr(cls, "__routers__", None) or []:
+        if not isinstance(router_item, type) and hasattr(router_item, "collect_entries"):
+            try:
+                collected = router_item.collect_entries() or {}
+            except Exception:
+                collected = {}
+            for resolved_id, handler in collected.items():
+                event_meta = getattr(handler, "meta", None)
+                if event_meta is None:
+                    continue
+                if (getattr(event_meta, "event_type", None) or "plugin_entry") != "plugin_entry":
+                    continue
+                eid = str(resolved_id or getattr(event_meta, "id", "") or "")
+                if eid:
+                    router_entries[eid] = (event_meta, getattr(handler, "handler", handler))
+            if collected:
+                continue
+
+        router_cls = router_item if isinstance(router_item, type) else type(router_item)
+        # One broken router must not drop the entries other routers already yielded.
+        try:
+            members = inspect.getmembers(router_cls)
+        except Exception as e:
+            logger.warning("Failed to scan router {} for entries: {}", router_cls, e)
+            continue
+        try:
+            router_level = router_permissions(router_cls)
+        except TypeError as e:
+            logger.warning("Router {} declares invalid permissions: {}", router_cls, e)
+            router_level = None
+        for name, member in members:
+            if name.startswith("_"):  # runtime _collect_decorated_entries skips these too
+                continue
+            event_meta = _member_event_meta(member)
+            if not event_meta:
+                continue
+            if (getattr(event_meta, "event_type", None) or "plugin_entry") != "plugin_entry":
+                continue
+            if isinstance(event_meta, SdkEventMeta):
+                # Same router-class inference as the runtime collect_entries(),
+                # so a preview carries the contract the running entry will have.
+                try:
+                    event_meta = router_entry_meta(event_meta, getattr(member, "__func__", member), router_cls)
+                except Exception as e:
+                    logger.warning("Failed to infer router entry contract {}.{}: {}", router_cls, name, e)
+                # Entries that do not narrow inherit the router's narrowing, as at runtime.
+                event_meta = router_entry_permissions(event_meta, router_level)
+            eid = str(getattr(event_meta, "id", None) or name)
+            if eid:
+                router_entries[eid] = (event_meta, member)
+
+    yield from ((eid, meta, handler) for eid, (meta, handler) in router_entries.items())
+
+
+# Stand-in metadata for an entry only the manifest's ``entries`` table
+# declares (a plain method): no narrowing of its own, but entry hooks
+# targeting it are still checked.
+_MANIFEST_ONLY_ENTRY = SimpleNamespace(permissions=None)
+
+
+def _manifest_entry_ids(conf: dict, pdata: dict) -> List[str]:
+    ids: List[str] = []
+    for ent in _effective_entries(conf, pdata):
+        eid = ent.get("id") if isinstance(ent, dict) else str(ent)
+        if eid:
+            ids.append(str(eid))
+    return ids
+
+
+def _narrowed_components(
+    pid: str,
+    cls: type,
+    manifest_path: Optional[Path],
+    components: Dict[Any, tuple[str, str, Any]],
+    *,
+    report: bool,
+) -> Dict[Any, Any]:
+    """Registration check for component narrowing, as the plugin process runs it.
+
+    ``components`` maps a caller key to ``(event_type, entry_id, meta)``. The
+    result maps the same keys to the meta to register (recording the
+    effective ``permissions``), or ``None`` for a component that narrows
+    outside plugin.toml and is not registered. One decision for the static
+    tables and the plugin process (``resolve_component_permissions``), so
+    both list the same entries. ``report`` logs each refusal.
+
+    The declarations are read from the manifest file (``manifest_path``),
+    as the plugin process reads them, never from the effective
+    configuration. Without a path nothing is checked; hooks still merge.
+    """
+    hooks = static_entry_hooks(cls)
+    if all(getattr(meta, "permissions", None) is None for _, _, meta in components.values()) and all(
+        hook.permissions is None for hook in hooks
+    ):
+        return {key: meta for key, (_, _, meta) in components.items()}
+    resolved = resolve_component_permissions(
+        {
+            key: Component(
+                label=component_label(etype, eid),
+                event_type=etype,
+                entry_id=eid,
+                permissions=getattr(meta, "permissions", None),
+            )
+            for key, (etype, eid, meta) in components.items()
+        },
+        hooks,
+        read_declared_permission_ids(manifest_path),
+    )
+    result: Dict[Any, Any] = {}
+    for key, (_, _, meta) in components.items():
+        resolution = resolved[key]
+        if not resolution.registered:
+            if report:
+                for message in resolution.errors:
+                    logger.error("Plugin {}: component not registered: {}", pid, message)
+            result[key] = None
+        else:
+            result[key] = with_permissions(meta, resolution.permissions)
+    return result
+
+
+def scan_static_metadata(
+    pid: str, cls: type, conf: dict, pdata: dict, *, manifest_path: Optional[Path] = None,
+) -> None:
     """
     Scan class attributes without instantiation, extracting @EventHandler metadata into global tables.
+
+    ``manifest_path`` is the plugin.toml the permission narrowing check reads
+    its declarations from (see ``_narrowed_components``).
     """
     # Use module-level logger.
     handlers_updated = False
     decorated_entries: dict[str, EventHandler] = {}
-    for name, member in inspect.getmembers(cls):
-        event_meta = getattr(member, EVENT_META_ATTR, None)
-        if event_meta is None and hasattr(member, "__wrapped__"):
-            event_meta = getattr(member.__wrapped__, EVENT_META_ATTR, None)
-
+    scanned = [(name, member, _member_event_meta(member)) for name, member in inspect.getmembers(cls)]
+    # Two class members declaring one id: the later one overwrites the
+    # earlier in the tables below, as in the plugin process. Only the winner
+    # takes part, so a refused winner closes the id and a refused loser
+    # changes nothing.
+    winners: dict[tuple[str, str], str] = {}
+    for name, _member, event_meta in scanned:
         if event_meta:
+            winners[(getattr(event_meta, "event_type", None) or "plugin_entry", str(getattr(event_meta, "id", name)))] = name
+    members = [
+        (name, member, event_meta)
+        for name, member, event_meta in scanned
+        if not event_meta
+        or winners[(getattr(event_meta, "event_type", None) or "plugin_entry", str(getattr(event_meta, "id", name)))]
+        == name
+    ]
+    try:
+        router_items = list(_iter_router_plugin_entries(cls))
+        router_error: Exception | None = None
+    except Exception as e:
+        router_items, router_error = [], e
+    decorated_ids = {
+        str(getattr(event_meta, "id", name))
+        for name, _member, event_meta in members
+        if event_meta and (getattr(event_meta, "event_type", None) or "plugin_entry") == "plugin_entry"
+    } | {eid for eid, _meta, _handler in router_items}
+    narrowed = _narrowed_components(
+        pid,
+        cls,
+        manifest_path,
+        {
+            **{
+                ("class", name): (
+                    getattr(event_meta, "event_type", None) or "plugin_entry",
+                    str(getattr(event_meta, "id", name)),
+                    event_meta,
+                )
+                for name, _member, event_meta in members
+                if event_meta
+            },
+            **{("router", eid): ("plugin_entry", eid, event_meta) for eid, event_meta, _handler in router_items},
+            **{
+                ("manifest", eid): ("plugin_entry", eid, _MANIFEST_ONLY_ENTRY)
+                for eid in _manifest_entry_ids(conf, pdata)
+                if eid not in decorated_ids
+            },
+        },
+        report=True,
+    )
+    # Entry ids whose winning handler was refused: nothing else registers
+    # under them (the plugin process drops the id the same way).
+    closed_entries: set[str] = set()
+    for name, member, event_meta in members:
+        if event_meta:
+            narrowed_meta = narrowed[("class", name)]
+            if narrowed_meta is None:
+                if (getattr(event_meta, "event_type", None) or "plugin_entry") == "plugin_entry":
+                    closed_entries.add(str(getattr(event_meta, "id", name)))
+                continue
+            event_meta = narrowed_meta
             etype = getattr(event_meta, "event_type", None) or "plugin_entry"
             eid = getattr(event_meta, "id", name)
             handler_obj = EventHandler(meta=event_meta, handler=member)
@@ -576,11 +849,36 @@ def scan_static_metadata(pid: str, cls: type, conf: dict, pdata: dict) -> None:
             if etype == "plugin_entry":
                 decorated_entries[str(eid)] = handler_obj
                 plugin_entry_method_map[(pid, str(eid))] = name
+    # Router entries (`__routers__`) must reach event_handlers too, otherwise execution
+    # cannot find their timeout and falls back to PLUGIN_EXECUTION_TIMEOUT. Entries on the
+    # plugin class win on id clashes. The method is not on the plugin class, so
+    # plugin_entry_method_map is not written.
+    try:
+        if router_error is not None:
+            raise router_error
+        for eid, event_meta, handler in router_items:
+            if eid in decorated_entries or eid in closed_entries:
+                continue
+            event_meta = narrowed[("router", eid)]
+            if event_meta is None:
+                closed_entries.add(eid)
+                continue
+            handler_obj = EventHandler(meta=event_meta, handler=handler)
+            with state.acquire_event_handlers_write_lock():
+                state.event_handlers[f"{pid}.{eid}"] = handler_obj
+                state.event_handlers[f"{pid}:plugin_entry:{eid}"] = handler_obj
+            handlers_updated = True
+            decorated_entries[eid] = handler_obj
+    except Exception as e:
+        logger.warning("Plugin {}: failed to scan __routers__ entries: {}", pid, e, exc_info=True)
     entries = _effective_entries(conf, pdata)
     for ent in entries:
         try:
             eid = ent.get("id") if isinstance(ent, dict) else str(ent)
-            if not eid:
+            if not eid or str(eid) in closed_entries:
+                continue
+            if narrowed.get(("manifest", str(eid)), _MANIFEST_ONLY_ENTRY) is None:
+                # An entry hook targeting it lists an undeclared permission.
                 continue
             decorated = decorated_entries.get(str(eid))
             try:
@@ -666,6 +964,7 @@ def _build_plugin_meta(
     dependencies: Optional[List[PluginDependency]] = None,
     input_schema: Optional[Dict[str, Any]] = None,
     plugin_ui: Optional[Dict[str, Any]] = None,
+    service_config: Optional[Dict[str, Any]] = None,
 ) -> PluginMeta:
     """Build PluginMeta centrally, removing disabled/normal duplication."""
     author_data = pdata.get("author")
@@ -717,6 +1016,8 @@ def _build_plugin_meta(
     )
     if plugin_ui is not None:
         setattr(meta, "plugin_ui", plugin_ui)
+    if service_config is not None:
+        setattr(meta, "service", service_config)
     i18n_config = pdata.get("i18n")
     if not isinstance(i18n_config, dict):
         i18n_config = {}
@@ -773,14 +1074,20 @@ def _set_declared_result_fields(preview: Dict[str, Any], declared: Any) -> None:
         preview["llm_result_fields"] = _entry_string_list(declared)
 
 
-def _router_entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]:
-    """Build the static preview dict for one router-declared entry.
+def _entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]:
+    """Build the static preview dict for one entry.
 
-    Match branch 1 by reading event_meta.return_message, preserving router preview fields, meow.
+    One builder for decorator entries, router entries and the skeleton of a
+    config-only entry (``event_meta=None``), so the three previews cannot
+    drift apart when the entry contract grows.
     """
-    name_obj = getattr(event_meta, "name", None) or ""
-    description_obj = getattr(event_meta, "description", None) or ""
+    name_obj = getattr(event_meta, "name", None)
+    description_obj = getattr(event_meta, "description", None)
     return_message_obj = getattr(event_meta, "return_message", None)
+    if name_obj is None:
+        name_obj = ""
+    if description_obj is None:
+        description_obj = ""
     if return_message_obj is None:
         return_message_obj = ""
     preview: Dict[str, Any] = {
@@ -790,7 +1097,7 @@ def _router_entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]
         "event_key": f"{pid}.{eid}",
         "input_schema": _entry_mapping(getattr(event_meta, "input_schema", {}) or {}),
         "return_message": return_message_obj if isinstance(return_message_obj, (str, dict)) else str(return_message_obj),
-        "event_type": "plugin_entry",
+        "event_type": str(getattr(event_meta, "event_type", "plugin_entry") or "plugin_entry"),
         "kind": str(getattr(event_meta, "kind", "action") or "action"),
         "auto_start": bool(getattr(event_meta, "auto_start", False)),
         "timeout": getattr(event_meta, "timeout", None),
@@ -802,6 +1109,8 @@ def _router_entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]
     meta_dict = getattr(event_meta, "metadata", None)
     if isinstance(meta_dict, dict) and "llm_result_fields" in meta_dict:
         preview["llm_result_fields"] = meta_dict["llm_result_fields"]
+    for name, value in unhandled_entry_contract_fields(event_meta, ENTRY_PROJECTION_SHAPED_FIELDS).items():
+        preview[name] = _entry_mapping(value) if name in ENTRY_CONTRACT_MAPPING_FIELDS else value
     return preview
 
 
@@ -821,10 +1130,8 @@ def _effective_entries(conf: dict, pdata: dict) -> Any:
 
 
 _ENTRY_DISPLAY_FIELDS = ("name", "description", "input_schema")
-_ENTRY_BOOL_FIELDS = ("auto_start", "enabled", "dynamic", "model_validate", "quick_action")
-_ENTRY_MAPPING_FIELDS = (
-    "input_schema", "llm_result_schema", "metadata", "extra", "quick_action_config",
-)
+_ENTRY_BOOL_FIELDS = ENTRY_CONTRACT_BOOL_FIELDS
+_ENTRY_MAPPING_FIELDS = ("input_schema", *ENTRY_CONTRACT_MAPPING_FIELDS)
 _ENTRY_TEXT_FIELDS = ("name", "description", "return_message")
 
 
@@ -839,6 +1146,13 @@ def _normalized_entry_declaration(declaration: Dict[str, Any]) -> Dict[str, Any]
     records never alias the mutable configuration tables.
     """
     fields = entry_contract_fields(declaration)
+    # The output contract runs in the plugin process from the decorator; a
+    # manifest override would be published but never enforced, so it is not
+    # taken (neko-plugin validate warns about it).
+    # ``permissions`` (component narrowing) is checked at registration from
+    # the decorator; a manifest value would skip that check, so it is not taken.
+    for name in ("output_schema", "strict_output", "permissions"):
+        fields.pop(name, None)
     for name in _ENTRY_DISPLAY_FIELDS:
         if name in declaration:
             fields[name] = declaration[name]
@@ -899,7 +1213,9 @@ def _overlay_entry_declaration(
     return results
 
 
-def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> List[Dict[str, Any]]:
+def _extract_entries_preview(
+    pid: str, cls: type, conf: dict, pdata: dict, *, manifest_path: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
     """Extract entry metadata for UI visibility without registering event handlers.
 
     NOTE: This function must not touch state.event_handlers. It is intended for disabled
@@ -909,11 +1225,11 @@ def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> Li
     seen: set[str] = set()
 
     # 1) Decorator-based metadata (@plugin_entry / EVENT_META_ATTR)
+    class_items: list[tuple[str, Any]] = []
+    class_positions: dict[str, int] = {}
     try:
         for name, member in inspect.getmembers(cls):
-            event_meta = getattr(member, EVENT_META_ATTR, None)
-            if event_meta is None and hasattr(member, "__wrapped__"):
-                event_meta = getattr(member.__wrapped__, EVENT_META_ATTR, None)
+            event_meta = _member_event_meta(member)
 
             if not event_meta:
                 continue
@@ -922,42 +1238,16 @@ def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> Li
                 continue
 
             eid = str(getattr(event_meta, "id", None) or name)
-            if not eid or eid in seen:
+            if not eid:
+                continue
+            if eid in class_positions:
+                # Two members declare the id: the later one is what the
+                # registration scan and the plugin process keep.
+                class_items[class_positions[eid]] = (eid, event_meta)
                 continue
             seen.add(eid)
-
-            input_schema = _entry_mapping(getattr(event_meta, "input_schema", {}) or {})
-            name_obj = getattr(event_meta, "name", None)
-            description_obj = getattr(event_meta, "description", None)
-            return_message_obj = getattr(event_meta, "return_message", None)
-            if name_obj is None:
-                name_obj = ""
-            if description_obj is None:
-                description_obj = ""
-            if return_message_obj is None:
-                return_message_obj = ""
-            entry_preview: Dict[str, Any] = {
-                    "id": eid,
-                    "name": name_obj if isinstance(name_obj, (str, dict)) else str(name_obj),
-                    "description": description_obj if isinstance(description_obj, (str, dict)) else str(description_obj),
-                    "event_key": f"{pid}.{eid}",
-                    "input_schema": input_schema,
-                    "return_message": return_message_obj if isinstance(return_message_obj, (str, dict)) else str(return_message_obj),
-                    "event_type": str(getattr(event_meta, "event_type", "plugin_entry") or "plugin_entry"),
-                    "kind": str(getattr(event_meta, "kind", "action") or "action"),
-                    "auto_start": bool(getattr(event_meta, "auto_start", False)),
-                    "timeout": getattr(event_meta, "timeout", None),
-                    "model_validate": bool(getattr(event_meta, "model_validate", True)),
-                    "llm_result_schema": _entry_mapping(getattr(event_meta, "llm_result_schema", {}) or {}),
-                    "metadata": _entry_mapping(getattr(event_meta, "metadata", {}) or {}),
-                }
-            _set_declared_result_fields(
-                entry_preview, getattr(event_meta, "llm_result_fields", None)
-            )
-            meta_dict = getattr(event_meta, "metadata", None)
-            if isinstance(meta_dict, dict) and "llm_result_fields" in meta_dict:
-                entry_preview["llm_result_fields"] = meta_dict["llm_result_fields"]
-            results.append(entry_preview)
+            class_positions[eid] = len(class_items)
+            class_items.append((eid, event_meta))
     except Exception:
         # Best-effort: preview must never break plugin listing.
         pass
@@ -970,53 +1260,45 @@ def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> Li
     #
     #     For instances, prefer collect_entries() with resolved prefixes,
     #     preventing preview/runtime ID differences and false seen deduplication, meow.
+    router_items: list[tuple[str, Any]] = []
     try:
-        declared_routers = getattr(cls, "__routers__", None) or []
-        for router_item in declared_routers:
-            router_obj = router_item if not isinstance(router_item, type) else None
-            router_cls = router_item if isinstance(router_item, type) else type(router_item)
-
-            # Prefer instance-resolved entries.
-            instance_handled = False
-            if router_obj is not None and hasattr(router_obj, "collect_entries"):
-                try:
-                    collected = router_obj.collect_entries() or {}
-                except Exception:
-                    collected = {}
-                if collected:
-                    instance_handled = True
-                    for resolved_id, handler in collected.items():
-                        event_meta = getattr(handler, "meta", None)
-                        if event_meta is None:
-                            continue
-                        etype = getattr(event_meta, "event_type", None) or "plugin_entry"
-                        if etype != "plugin_entry":
-                            continue
-                        eid = str(resolved_id or getattr(event_meta, "id", "") or "")
-                        if not eid or eid in seen:
-                            continue
-                        seen.add(eid)
-                        results.append(_router_entry_preview(pid, eid, event_meta))
-
-            if instance_handled:
+        for eid, event_meta, _handler in _iter_router_plugin_entries(cls):
+            if eid in seen:
                 continue
-
-            for name, member in inspect.getmembers(router_cls):
-                event_meta = getattr(member, EVENT_META_ATTR, None)
-                if event_meta is None and hasattr(member, "__wrapped__"):
-                    event_meta = getattr(member.__wrapped__, EVENT_META_ATTR, None)
-                if not event_meta:
-                    continue
-                etype = getattr(event_meta, "event_type", None) or "plugin_entry"
-                if etype != "plugin_entry":
-                    continue
-                eid = str(getattr(event_meta, "id", None) or name)
-                if not eid or eid in seen:
-                    continue
-                seen.add(eid)
-                results.append(_router_entry_preview(pid, eid, event_meta))
+            seen.add(eid)
+            router_items.append((eid, event_meta))
     except Exception:
         pass
+
+    # Same narrowing decision as the registration scan (refusals are logged
+    # there, not on every preview). A refused id stays in ``seen``: no other
+    # declaration shows it, matching the registered tables.
+    items = class_items + router_items
+    manifest_only = [eid for eid in _manifest_entry_ids(conf, pdata) if eid not in seen]
+    try:
+        narrowed = _narrowed_components(
+            pid,
+            cls,
+            manifest_path,
+            {
+                **{index: ("plugin_entry", eid, meta) for index, (eid, meta) in enumerate(items)},
+                **{("manifest", eid): ("plugin_entry", eid, _MANIFEST_ONLY_ENTRY) for eid in manifest_only},
+            },
+            report=False,
+        )
+    except Exception:
+        narrowed = {index: meta for index, (_eid, meta) in enumerate(items)}
+    # Manifest-only ids an entry hook closes: shown nowhere.
+    seen.update(eid for eid in manifest_only if narrowed.get(("manifest", eid), _MANIFEST_ONLY_ENTRY) is None)
+    for index, (eid, _meta) in enumerate(items):
+        event_meta = narrowed[index]
+        if event_meta is None:
+            continue
+        try:
+            results.append(_entry_preview(pid, eid, event_meta))
+        except Exception:
+            # Best-effort, like the scans above.
+            continue
 
     # 2) Config-specified entries (conf/pdata). Only the skeleton is built here:
     #    the declared fields are written by the overlay below, the same way it
@@ -1026,23 +1308,7 @@ def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> Li
         if not eid or eid in seen:
             continue
         seen.add(eid)
-        results.append(
-            {
-                "id": eid,
-                "name": "",
-                "description": "",
-                "event_key": f"{pid}.{eid}",
-                "input_schema": {},
-                "return_message": "",
-                "event_type": "plugin_entry",
-                "kind": "action",
-                "auto_start": False,
-                "timeout": None,
-                "model_validate": True,
-                "llm_result_schema": {},
-                "metadata": {},
-            }
-        )
+        results.append(_entry_preview(pid, eid, None))
 
     return _overlay_entry_declaration(results, conf, pdata)
 
@@ -1565,6 +1831,7 @@ def _load_disabled_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=ctx.pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     
     resolved_id = register_plugin(
@@ -1649,6 +1916,7 @@ def _register_failed_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
 
     resolved_id = register_plugin(
@@ -1745,8 +2013,8 @@ def _load_adapter_plugin(
         mod = _import_plugin_entry_module(module_path, toml_path, logger)
         cls = getattr(mod, class_name)
         if isinstance(cls, type):
-            entries_preview = _extract_entries_preview(pid, cls, conf, pdata)
-            scan_static_metadata(pid, cls, conf, pdata)
+            entries_preview = _extract_entries_preview(pid, cls, conf, pdata, manifest_path=toml_path)
+            scan_static_metadata(pid, cls, conf, pdata, manifest_path=toml_path)
             scanned_metadata_registered = True
             scanned_class_name = cls.__name__
     except Exception:
@@ -1761,6 +2029,7 @@ def _load_adapter_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     
     # Create process hosts.
@@ -1768,6 +2037,13 @@ def _load_adapter_plugin(
     try:
         logger.debug("Adapter {}: creating process host...", pid)
         host = process_host_factory(pid, entry, toml_path)
+        set_service_config = getattr(host, "set_service_config", None)
+        if callable(set_service_config):
+            svc_cfg = _extract_plugin_service_config(ctx.conf, ctx.pdata)
+            set_service_config(
+                enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+            )
         logger.info(
             "Adapter {}: process host created successfully (pid: {}, alive: {})",
             pid,
@@ -2050,6 +2326,27 @@ def load_plugins_from_roots(
             ctx.python_requirements,
             search_paths=ctx.python_requirement_paths,
         )
+        if (unsatisfied_python_requirements and missing_dependencies_error_type(toml_path.parent) == (
+            PYTHON_DEPENDENCIES_PENDING
+        )) or (not unsatisfied_python_requirements and lock_dependencies_stale(toml_path.parent)):
+            logger.info(
+                "Plugin {}: Python dependencies not installed yet; they install from its uv.lock on first start: {}",
+                pid,
+                unsatisfied_python_requirements,
+            )
+            _register_failed_plugin(
+                ctx,
+                logger,
+                plugin_id=pid,
+                error_type=PYTHON_DEPENDENCIES_PENDING,
+                error_message=(
+                    f"Python dependencies not installed yet: {unsatisfied_python_requirements}"
+                    if unsatisfied_python_requirements
+                    else "Python dependencies need installing again: vendor/ was made for another uv.lock or Python"
+                ),
+                error_phase="python_requirements",
+            )
+            continue
         if unsatisfied_python_requirements:
             logger.error(
                 "Plugin {}: unsatisfied Python dependencies: {}. "
@@ -2152,6 +2449,13 @@ def load_plugins_from_roots(
             try:
                 logger.debug("Plugin {}: creating process host...", pid)
                 host = process_host_factory(pid, entry, toml_path)
+                set_service_config = getattr(host, "set_service_config", None)
+                if callable(set_service_config):
+                    svc_cfg = _extract_plugin_service_config(ctx.conf, ctx.pdata)
+                    set_service_config(
+                        enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                        websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+                    )
                 logger.info(
                     "Plugin {}: process host created successfully (pid: {}, alive: {})",
                     pid,
@@ -2228,7 +2532,7 @@ def load_plugins_from_roots(
                 )
                 continue
 
-        scan_static_metadata(pid, cls, conf, pdata)
+        scan_static_metadata(pid, cls, conf, pdata, manifest_path=toml_path)
 
         plugin_meta = _build_plugin_meta(
             pid, pdata,
@@ -2239,6 +2543,7 @@ def load_plugins_from_roots(
             dependencies=dependencies,
             input_schema=getattr(cls, "input_schema", {}) or {"type": "object", "properties": {}},
             plugin_ui=_extract_plugin_ui_config(conf, plugin_id=pid, logger=logger),
+            service_config=_extract_plugin_service_config(conf, pdata),
         )
         
         # Verify plugin_hosts still contains the host before register_plugin.

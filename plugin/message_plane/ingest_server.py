@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import secrets
+import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 import ormsgpack
 import zmq
@@ -82,22 +83,30 @@ class MessagePlaneIngestServer:
         stores: StoreRegistry,
         pub_server: Optional[MessagePlanePubServer],
         auth_token: str,
+        on_record_accepted: Optional[Callable[[Dict[str, Any]], None]] = None,
+        ctx: Optional[zmq.Context] = None,
     ) -> None:
         self.endpoint = str(endpoint)
         self._stores = stores
         self._pub = pub_server
+        self._on_record_accepted = on_record_accepted
         self._auth_token = str(auth_token or "").strip()
         if not self._auth_token:
             raise ValueError("message-plane ingest requires an auth token")
 
-        self._ctx = zmq.Context.instance()
+        self._ctx = ctx if ctx is not None else zmq.Context.instance()
         self._sock = self._ctx.socket(zmq.PULL)
         self._sock.linger = 0
         try:
             self._sock.setsockopt(zmq.RCVHWM, int(MESSAGE_PLANE_INGEST_RCVHWM))
         except Exception:
             pass
-        self._sock.bind(self.endpoint)
+        try:
+            self._sock.bind(self.endpoint)
+        except Exception:
+            self._sock.close(linger=0)
+            raise
+        self._stop_event = threading.Event()
         self._running = False
 
         self._stats_last_ts = time.time()
@@ -114,6 +123,7 @@ class MessagePlaneIngestServer:
         self._drop_warn_state: Dict[tuple, tuple] = {}
 
     def stop(self) -> None:
+        self._stop_event.set()
         self._running = False
 
     def close(self) -> None:
@@ -201,6 +211,14 @@ class MessagePlaneIngestServer:
             # when its detail line is lost.
             pass
 
+    def _notify_record_accepted(self, event: Dict[str, Any]) -> None:
+        callback = getattr(self, "_on_record_accepted", None)
+        if callback is not None:
+            try:
+                callback(event)
+            except Exception:
+                logger.exception("message plane record observer failed")
+
     def _ingest_delta_batch(self, msg: Dict[str, Any]) -> None:
         items = msg.get("items")
         if not isinstance(items, list):
@@ -261,13 +279,17 @@ class MessagePlaneIngestServer:
                     )
                     continue
             try:
-                event = st.publish(topic, payload)
+                if st.name == "conversations" and topic == "all":
+                    event, revision = st.publish_with_revision(topic, payload)
+                else:
+                    event, revision = st.publish(topic, payload), 0
             except Exception as _exc:
                 self._record_drop(
                     "publish_error", store=st.name, topic=topic,
                     plugin_id=drop_plugin_id, err=type(_exc).__name__,
                 )
                 continue
+            self._notify_record_accepted({**event, "_revision": revision} if revision else event)
             self._stats_accepted += 1
             self._stats_last_store = str(st.name)
             self._stats_last_topic = str(topic)
@@ -345,13 +367,17 @@ class MessagePlaneIngestServer:
         if str(mode or "replace") == "append":
             for rec in records:
                 try:
-                    event = st.publish(topic, rec)
+                    if st.name == "conversations" and topic == "all":
+                        event, revision = st.publish_with_revision(topic, rec)
+                    else:
+                        event, revision = st.publish(topic, rec), 0
                 except Exception as _exc:
                     self._record_drop(
                         "publish_error", store=st.name, topic=topic,
                         err=type(_exc).__name__,
                     )
                     continue
+                self._notify_record_accepted({**event, "_revision": revision} if revision else event)
                 self._stats_accepted += 1
                 self._stats_last_store = str(st.name)
                 self._stats_last_topic = str(topic)
@@ -362,8 +388,43 @@ class MessagePlaneIngestServer:
                         pass
             return
 
+        if str(mode or "replace") == "delete":
+            if st.name == "events":
+                id_fields: tuple[str, ...] = ("event_id", "trace_id")
+            elif st.name == "lifecycle":
+                id_fields = ("lifecycle_id", "trace_id")
+            else:
+                id_fields = ("message_id", "id")
+            target_ids: set[str] = set()
+            for rec in records:
+                for field in id_fields:
+                    val = rec.get(field)
+                    if isinstance(val, str) and val:
+                        target_ids.add(val)
+                        break
+            try:
+                st.delete_records(topic, ids=target_ids, id_fields=id_fields)
+            except Exception as _exc:
+                self._record_drop(
+                    "publish_error", store=st.name, topic=topic,
+                    records=len(records),
+                    err=type(_exc).__name__,
+                )
+                return
+            self._stats_accepted += 1
+            self._stats_last_store = str(st.name)
+            self._stats_last_topic = str(topic)
+            return
+
+        replaced = False
         try:
-            events = st.replace_topic(topic, records)
+            if st.name == "conversations" and topic == "all":
+                observed_events = st.replace_topic_with_revisions(topic, records)
+                events = [event for event, _ in observed_events]
+            else:
+                events = st.replace_topic(topic, records)
+                observed_events = [(event, 0) for event in events]
+            replaced = True
         except Exception as _exc:
             # A failed replace loses the whole snapshot, which until now was not
             # even counted as a drop -- the caller saw an untouched aggregate and
@@ -383,6 +444,13 @@ class MessagePlaneIngestServer:
                 err=type(_exc).__name__,
             )
             events = []
+            observed_events = []
+        for event, revision in observed_events:
+            self._notify_record_accepted({**event, "_revision": revision} if revision else event)
+        if replaced and st.name == "conversations" and topic == "all":
+            # Replacements can remove old window members, including when the
+            # replacement is empty. Record notifications alone cannot express that.
+            self._notify_record_accepted({"store": st.name, "topic": topic, "conversation_op": "view.invalidated"})
         self._stats_accepted += int(len(events))
         self._stats_last_store = str(st.name)
         self._stats_last_topic = str(topic)
@@ -436,25 +504,25 @@ class MessagePlaneIngestServer:
             time.sleep(sleep_s)
 
     def serve_forever(self) -> None:
-        self._running = True
+        self._running = not self._stop_event.is_set()
         poller = zmq.Poller()
         poller.register(self._sock, zmq.POLLIN)
         logger.info("ingest server bound: {}", self.endpoint)
         try:
-            while self._running:
+            while not self._stop_event.is_set():
                 try:
                     events = dict(poller.poll(timeout=250))
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except Exception:
-                    if not self._running:
+                    if self._stop_event.is_set():
                         break
                     try:
                         time.sleep(0.01)
                     except Exception:
                         pass
                     continue
-                if not self._running:
+                if self._stop_event.is_set():
                     break
                 if self._sock not in events:
                     continue
@@ -463,7 +531,7 @@ class MessagePlaneIngestServer:
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except Exception:
-                    if not self._running:
+                    if self._stop_event.is_set():
                         break
                     try:
                         time.sleep(0.001)
@@ -495,6 +563,7 @@ class MessagePlaneIngestServer:
                     pass
                 self._maybe_log_stats()
         finally:
+            self._running = False
             # IMPORTANT: ZeroMQ sockets are not thread-safe; close from the ingest thread.
             try:
                 self.close()

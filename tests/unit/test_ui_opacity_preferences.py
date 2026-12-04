@@ -168,7 +168,7 @@ def test_ui_opacity_has_all_surface_adapters_and_no_model_popup_controls() -> No
 
     chat_surface_properties = {
         ".window-topbar": ("background",),
-        ".chat-body": ("background",),
+        ".chat-body": ("--chat-body-native-background",),
         ".composer-panel": ("background",),
         ".composer-input-shell": ("background",),
         ".composer-input-shell:focus-within": ("background",),
@@ -192,7 +192,7 @@ def test_ui_opacity_has_all_surface_adapters_and_no_model_popup_controls() -> No
         ".compact-chat-surface-frame::after": ("background-image",),
         '[data-theme="dark"] .window-topbar': ("background",),
         '[data-theme="dark"] .window-topbar::before': ("background",),
-        '[data-theme="dark"] .chat-body': ("background",),
+        '[data-theme="dark"] .chat-body': ("--chat-body-native-background",),
         '[data-theme="dark"] .composer-panel': ("background",),
         '[data-theme="dark"] .composer-input-shell': ("background",),
         '[data-theme="dark"] .composer-input-shell:focus-within': ("background",),

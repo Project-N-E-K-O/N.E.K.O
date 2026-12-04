@@ -1,5 +1,7 @@
-import { useRef, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useChatScreenVisibility } from './ChatScreenVisibility';
+import { Fragment, useRef, useEffect, useMemo, useState, type ReactNode } from 'react';
 import MessageBubble from './MessageBubble';
+import ScreenObservationExposure, { getScreenObservationAnchorIds } from './ScreenObservationExposure';
 import ThinkingDots from './ThinkingDots';
 import { i18n } from './i18n';
 import { hasVisibleMessageContent, type ChatMessage, type MessageAction } from './message-schema';
@@ -14,6 +16,8 @@ type MessageListProps = {
   onAction?: (message: ChatMessage, action: MessageAction) => void;
   footer?: ReactNode;
   footerKey?: string;
+  /** Extra rows rendered right after a message (e.g. an answered invitation trace). */
+  renderAfterMessage?: (message: ChatMessage) => ReactNode;
 };
 
 function shouldGroupWithPrevious(current: ChatMessage, previous?: ChatMessage) {
@@ -37,7 +41,9 @@ export default function MessageList({
   onAction,
   footer,
   footerKey,
+  renderAfterMessage,
 }: MessageListProps) {
+  const { isMessageHidden } = useChatScreenVisibility();
   const containerRef = useRef<HTMLDivElement>(null);
   const shouldScrollRef = useRef(true);
   const scrollbarTimerRef = useRef<number | null>(null);
@@ -49,14 +55,23 @@ export default function MessageList({
   });
 
   const displayMessages = useMemo(
-    () => messages.filter(hasVisibleMessageContent).slice(-MAX_DISPLAY_MESSAGES),
-    [messages],
+    () => messages.filter(message => !isMessageHidden(message) && hasVisibleMessageContent(message)).slice(-MAX_DISPLAY_MESSAGES),
+    [messages, isMessageHidden],
+  );
+
+  const exposureAnchorIds = useMemo(
+    () => getScreenObservationAnchorIds(displayMessages, messages),
+    [displayMessages, messages],
   );
 
   const observedMessageKey = useMemo(
     () => displayMessages.map(message => message.id).join('|'),
     [displayMessages],
   );
+
+  useEffect(() => {
+    if (displayMessages.length === 0) shouldScrollRef.current = true;
+  }, [displayMessages.length]);
 
   // Always instant scroll: behavior:'smooth' is silently broken in our Electron
   // host (window.scrollTo / element.scrollTo with behavior:'smooth' is a no-op),
@@ -157,7 +172,7 @@ export default function MessageList({
 
   if (displayMessages.length === 0 && !thinking && !footer) {
     return (
-      <div className="message-list-shell">
+      <div className="message-list-shell" data-neko-capture-mask="history">
         <div className="message-list" ref={containerRef} aria-label={ariaLabel}>
         </div>
         {scrollbarState.scrollable ? (
@@ -173,16 +188,21 @@ export default function MessageList({
   }
 
   return (
-    <div className="message-list-shell">
+    <div className="message-list-shell" data-neko-capture-mask="history">
       <div className="message-list" ref={containerRef} aria-label={ariaLabel} onScroll={handleScroll}>
         {displayMessages.map((message, index) => (
-          <MessageBubble
-            key={message.id}
-            message={message}
-            isGroupedWithPrevious={shouldGroupWithPrevious(message, displayMessages[index - 1])}
-            failedStatusLabel={failedStatusLabel}
-            onAction={onAction}
-          />
+          <Fragment key={message.id}>
+            <MessageBubble
+              message={message}
+              isGroupedWithPrevious={shouldGroupWithPrevious(message, displayMessages[index - 1])}
+              failedStatusLabel={failedStatusLabel}
+              onAction={onAction}
+              exposure={exposureAnchorIds.has(message.id)
+                ? <ScreenObservationExposure messages={messages} turnId={message.turnId} onAction={onAction} />
+                : undefined}
+            />
+            {renderAfterMessage?.(message)}
+          </Fragment>
         ))}
         {footer}
         {thinking ? (

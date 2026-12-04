@@ -13,14 +13,12 @@ import type { PluginMeta } from '@/types/api'
 import {
   useGridWorkbench,
   normalizeSearchPart,
-  type FilterMode,
   type LayoutMode,
   type QualifierMatcher,
 } from '@/composables/useGridWorkbench'
 import { resolvePluginDisplayText } from '@/utils/pluginDisplay'
 
 export type PluginWorkbenchLayoutMode = LayoutMode
-export type PluginWorkbenchFilterMode = FilterMode
 export type PluginWorkbenchGroupType = 'plugin' | 'adapter'
 
 export type PluginWorkbenchItem = PluginMeta & {
@@ -78,6 +76,7 @@ const pluginQualifiers: Record<string, QualifierMatcher<PluginWorkbenchItem>> = 
       case 'crashed':
       case 'pending':
       case 'load_failed':
+      case 'dependencies_pending':
         return (plugin.status || '').toLowerCase() === value
       case 'enabled':
         return plugin.enabled !== false
@@ -242,14 +241,11 @@ export function usePluginWorkbench<
   return {
     items: workbench.items,
     filterText: workbench.filterText,
-    useRegex: workbench.useRegex,
-    filterMode: workbench.filterMode,
     selectedTypes,
     layoutMode: workbench.layoutMode,
     selectedPluginIds: workbench.selectedIds,
     selectedCount: workbench.selectedCount,
     multiSelectEnabled: workbench.multiSelectEnabled,
-    regexError: workbench.regexError,
     groupCounts: workbench.groupCounts,
     pluginCount,
     adapterCount,

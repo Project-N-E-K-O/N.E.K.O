@@ -58,6 +58,7 @@ from config.prompts.prompts_activity import (
     TOPIC_CANDIDATE_PROMPTS,
 )
 from utils.file_utils import robust_json_loads
+from utils.prompt_fence import fence_safe
 from utils.tokenize import truncate_to_tokens
 
 # Named into the Main service tree, not __name__. setup_logging(service_name=
@@ -96,6 +97,10 @@ _SCORED_STATES: tuple[str, ...] = (
 
 # Prompt templates moved to config/prompts/prompts_activity.py per the project's
 # i18n convention (multi-language str→str dicts must live in config/prompts/prompts_*).
+
+# A ``======...======`` line of a prompt; the group is the wording between the
+# two runs of ``=``.
+_MARKER_RE = re.compile(r"={6,}([^=\n]{1,80})={6,}")
 
 
 # ── Failure reporting ───────────────────────────────────────────────
@@ -203,6 +208,30 @@ def _topic_interest_too_short(interest: str) -> bool:
     return True
 
 
+def _one_line(value: object) -> str:
+    """``fence_safe`` text on a single line.
+
+    Placed inside a block it can then neither close the block nor start a
+    line of its own there (a turn nobody said, a signal nobody measured).
+    """
+    return " ".join(fence_safe("" if value is None else str(value)).split())
+
+
+def _drop_echoed_markers(raw: str, prompt: str) -> str:
+    """``raw`` without the block markers the model copied out of ``prompt``.
+
+    What these calls return is spliced into other prompts (or sent to a search
+    engine), where a copied marker line would read as the end of a block. Only
+    the markers ``prompt`` really has are removed: other text a reply puts
+    between runs of ``=`` (a heading, say) is its own and stays.
+    """
+    wordings = {body.strip() for body in _MARKER_RE.findall(prompt)} - {""}
+    if not wordings:
+        return raw
+    copied = "|".join(re.escape(w) for w in sorted(wordings, key=len, reverse=True))
+    return re.sub("={6,} *(?:" + copied + ") *={6,}", " ", raw)
+
+
 def _format_conversation(
     user_msgs: list[tuple[float, str]],
     ai_msgs: list[tuple[float, str]],
@@ -211,7 +240,8 @@ def _format_conversation(
 
     Each side is capped to ``_MAX_CONV_TURNS_PER_SIDE`` (most recent),
     each text truncated to ``_MAX_CONV_TOKENS_PER_TURN`` tokens. Empty
-    input returns a placeholder so the prompt still parses.
+    input returns a placeholder so the prompt still parses. Each text is
+    put on one line through ``_one_line`` first: one turn, one line.
     """
     items: list[tuple[float, str, str]] = []
     for ts, text in user_msgs[-_MAX_CONV_TURNS_PER_SIDE:]:
@@ -232,7 +262,7 @@ def _format_conversation(
             age_str = f'{int(age / 60)}min ago'
         else:
             age_str = f'{int(age / 3600)}h ago'
-        stripped = text.strip()
+        stripped = _one_line(text)
         clip = truncate_to_tokens(stripped, _MAX_CONV_TOKENS_PER_TURN)
         if clip != stripped:
             clip = clip + '…'
@@ -241,8 +271,13 @@ def _format_conversation(
 
 
 def _format_signals(snapshot_view: dict[str, Any]) -> str:
-    """Render a structured-signals dict as compact ``key: value`` lines."""
-    return '\n'.join(f'{k}: {v}' for k, v in snapshot_view.items() if v is not None)
+    """Render a structured-signals dict as compact ``key: value`` lines.
+
+    Values are window titles and the like, so each goes through ``_one_line``.
+    """
+    return '\n'.join(
+        f'{k}: {_one_line(v)}' for k, v in snapshot_view.items() if v is not None
+    )
 
 
 def _strip_json_fences(text: str) -> str:
@@ -296,6 +331,7 @@ async def call_activity_guess(
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='activity_guess')
     if raw is None:
         return None
+    raw = _drop_echoed_markers(raw, prompt)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -346,6 +382,7 @@ async def call_open_threads(
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='open_threads')
     if raw is None:
         return None
+    raw = _drop_echoed_markers(raw, prompt)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -383,11 +420,12 @@ async def call_topic_candidates(
     if not evidence:
         return []
 
-    prompt = template.format(global_signals=evidence)
+    prompt = template.format(global_signals=fence_safe(evidence))
 
     raw = await _invoke_emotion_tier(prompt, timeout=timeout, label='topic_candidates')
     if raw is None:
         return None
+    raw = _drop_echoed_markers(raw, prompt)
 
     parsed = _safe_parse_json(raw)
     if not isinstance(parsed, dict):
@@ -461,14 +499,14 @@ async def _invoke_emotion_tier(prompt: str, *, timeout: float, label: str) -> st
 
     try:
         cfg_mgr = get_config_manager()
-        cfg = await cfg_mgr.aget_model_api_config('emotion')
+        cfg = await cfg_mgr.aget_model_api_config('recognition')
     except Exception as e:
         _report_failure(label, 'emotion_config_unavailable', _failure_detail(e))
         return None
     model = cfg.get('model')
     api_key = cfg.get('api_key')
     base_url = cfg.get('base_url')
-    if not model or not api_key:
+    if not model or (not api_key and cfg.get('provider_type') != 'chatgpt'):
         _report_failure(label, 'emotion_model_or_api_key_missing')
         return None
 
@@ -476,7 +514,6 @@ async def _invoke_emotion_tier(prompt: str, *, timeout: float, label: str) -> st
     try:
         llm = await create_chat_llm_async(
             model, base_url, api_key,
-            temperature=0.4,
             max_completion_tokens=512,
             timeout=timeout,  # same budget the asyncio.wait_for below enforces
             provider_type=cfg.get('provider_type'),
@@ -505,7 +542,7 @@ async def _invoke_capable_tier(prompt: str, *, timeout: float, label: str) -> st
 
     Deep-search query derivation is a step up from the emotion-tier candidate
     pass: it runs once, at open time, off the user hot path, so it uses the
-    heavier ``summary`` tier (the same tier the window search summarizer uses).
+    heavier ``memory`` tier (the same tier the window search summarizer uses).
     Returns raw response text or None on any failure.
     """
     from utils.config_manager import get_config_manager
@@ -514,14 +551,14 @@ async def _invoke_capable_tier(prompt: str, *, timeout: float, label: str) -> st
 
     try:
         cfg_mgr = get_config_manager()
-        cfg = await cfg_mgr.aget_model_api_config('summary')
+        cfg = await cfg_mgr.aget_model_api_config('memory')
     except Exception as e:
         _report_failure(label, 'summary_config_unavailable', _failure_detail(e))
         return None
     model = cfg.get('model')
     api_key = cfg.get('api_key')
     base_url = cfg.get('base_url')
-    if not model or not api_key:
+    if not model or (not api_key and cfg.get('provider_type') != 'chatgpt'):
         _report_failure(label, 'summary_model_or_api_key_missing')
         return None
 
@@ -529,8 +566,9 @@ async def _invoke_capable_tier(prompt: str, *, timeout: float, label: str) -> st
     try:
         llm = await create_chat_llm_async(
             model, base_url, api_key,
-            temperature=0.3,
-            max_completion_tokens=128,
+            # Room for models that always think: the cap covers reasoning + answer
+            # (MiniMax-M3.1-Flash used up to 77 here, 2026-12-04).
+            max_completion_tokens=256,
             timeout=timeout,  # same budget the asyncio.wait_for below enforces
             provider_type=cfg.get('provider_type'),
         )
@@ -569,19 +607,22 @@ async def derive_deep_search_query(
     Returns None when nothing usable comes back, so callers fall back to the
     keyword-joined floor query.
     """
-    interest = (interest or "").strip()
+    # The three values come from a model's reading of the conversation and from
+    # a web search; _one_line keeps them from closing the block they sit in.
+    interest = _one_line(interest)
     if not interest:
         return None
     lang_key = _normalize_lang(lang)
     template = _select_lang_template(DEEP_SEARCH_QUERY_PROMPTS, lang_key)
     prompt = template.format(
         interest=interest[:120],
-        keywords=", ".join(k for k in (keywords or []) if k)[:120] or "(none)",
-        floor_angle=(floor_angle or "").strip()[:200] or "(none)",
+        keywords=_one_line(", ".join(k for k in (keywords or []) if k))[:120] or "(none)",
+        floor_angle=_one_line(floor_angle)[:200] or "(none)",
     )
     raw = await _invoke_capable_tier(prompt, timeout=timeout, label='topic_deep_query')
     if raw is None:
         return None
+    raw = _drop_echoed_markers(raw, prompt)
     parsed = _safe_parse_json(raw)
     query = ""
     if isinstance(parsed, dict):

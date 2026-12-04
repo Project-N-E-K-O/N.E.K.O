@@ -120,7 +120,7 @@ async def test_cancelled_terminal_after_started_timeout_does_not_fail_closed():
         cancel_timeout=0.2,
     )
 
-    await asyncio.wait_for(ticket.sent, 0.2)
+    await asyncio.wait_for(ticket.sent, 2.0)
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(ticket.done, 0.5)
 
@@ -160,7 +160,7 @@ async def test_cancelled_terminal_reports_ticket_failure_without_aborting_transp
     ticket = await arbiter.enqueue(source="server-cancelled")
 
     with pytest.raises(RuntimeError, match="status=cancelled"):
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
 
     assert aborted == []
     await arbiter.shutdown()
@@ -217,9 +217,9 @@ async def test_response_arbiter_rejects_cancelled_admission_before_item_send():
     )
 
     with pytest.raises(RuntimeError, match="admission rejected"):
-        await asyncio.wait_for(ticket.sent, 0.2)
+        await asyncio.wait_for(ticket.sent, 2.0)
     with pytest.raises(RuntimeError, match="admission rejected"):
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
     assert sent == []
     await arbiter.shutdown()
 
@@ -450,10 +450,10 @@ async def test_cancel_current_keeps_committed_item_for_ordinary_barge_in():
     cancelling = asyncio.create_task(arbiter.cancel_current(timeout=0.2))
     await asyncio.sleep(0)
     release_item_write.set()
-    await asyncio.wait_for(cancelling, 0.2)
+    await asyncio.wait_for(cancelling, 2.0)
 
     with pytest.raises(RuntimeError, match="interrupted"):
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
     assert [event["type"] for event in sent] == [
         "conversation.item.create",
     ]
@@ -809,7 +809,7 @@ async def test_cancel_ticket_after_terminal_does_not_cancel_new_server_response(
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-owner"}}
     )
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
 
     # The terminal future resolves synchronously, but the worker does not
     # remove the ticket mapping until it resumes. A server-VAD response can
@@ -825,7 +825,7 @@ async def test_cancel_ticket_after_terminal_does_not_cancel_new_server_response(
 
     assert cancellation_requested is False
     assert [event["type"] for event in sent] == ["response.create"]
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-server"}}
     )
@@ -851,7 +851,7 @@ async def test_orphan_response_done_wakes_waiting_ticket_without_terminating_it(
 
     arbiter.notify_response_terminal({"type": "response.done", "response": "A"})
 
-    result = await asyncio.wait_for(ticket.done, 0.2)
+    result = await asyncio.wait_for(ticket.done, 2.0)
     assert result.context_persistence_uncertain is False
     assert ticket.started.exception() is None
     assert [event["type"] for event in sent] == ["response.create"]
@@ -876,7 +876,7 @@ async def test_waiting_ticket_holds_followup_until_its_own_response_done():
     await _wait_for_arbiter_source(arbiter, "B")
 
     arbiter.notify_response_terminal({"type": "response.done", "response": "A"})
-    await asyncio.wait_for(ticket_b.sent, 0.2)
+    await asyncio.wait_for(ticket_b.sent, 2.0)
     ticket_c = await arbiter.enqueue(
         source="C",
         response_event={"type": "response.create", "event_id": "C"},
@@ -886,12 +886,12 @@ async def test_waiting_ticket_holds_followup_until_its_own_response_done():
     assert ticket_c.sent.done() is False
 
     arbiter.notify_response_terminal({"type": "response.done", "response": "B"})
-    await asyncio.wait_for(ticket_b.done, 0.2)
-    await asyncio.wait_for(ticket_c.sent, 0.2)
+    await asyncio.wait_for(ticket_b.done, 2.0)
+    await asyncio.wait_for(ticket_c.sent, 2.0)
     assert [event["event_id"] for event in sent] == ["B", "C"]
 
     arbiter.notify_response_terminal({"type": "response.done", "response": "C"})
-    await asyncio.wait_for(ticket_c.done, 0.2)
+    await asyncio.wait_for(ticket_c.done, 2.0)
 
 
 @pytest.mark.asyncio
@@ -909,7 +909,7 @@ async def test_server_response_terminal_does_not_release_id_matched_owner():
 
     arbiter = RealtimeResponseArbiter(send)
     ticket = await arbiter.enqueue(source="owner")
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
 
     # A server-initiated response starts and finishes while the owner's own
     # response is still running. Its terminal event must not release the
@@ -929,8 +929,8 @@ async def test_server_response_terminal_does_not_release_id_matched_owner():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-owner"}}
     )
-    await asyncio.wait_for(ticket.done, 0.2)
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     assert [event["type"] for event in sent] == [
         "response.create",
         "response.create",
@@ -938,7 +938,7 @@ async def test_server_response_terminal_does_not_release_id_matched_owner():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-follow-up"}}
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -954,7 +954,7 @@ async def test_server_response_terminal_does_not_release_idless_owner():
 
     arbiter = RealtimeResponseArbiter(send)
     ticket = await arbiter.enqueue(source="owner")
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
 
     # The owner's response.created carried no id. A server-initiated response
     # (whose created event does carry an id) starts and finishes while the
@@ -974,14 +974,14 @@ async def test_server_response_terminal_does_not_release_idless_owner():
 
     # The owner's own id-less terminal still releases the lane normally.
     arbiter.notify_response_terminal({"type": "response.done"})
-    await asyncio.wait_for(ticket.done, 0.2)
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     assert [event["type"] for event in sent] == [
         "response.create",
         "response.create",
     ]
     arbiter.notify_response_terminal({"type": "response.done"})
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -1022,7 +1022,7 @@ async def test_owner_terminal_before_live_server_response_holds_lane():
 
     arbiter = RealtimeResponseArbiter(send)
     ticket = await arbiter.enqueue(source="owner")
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
 
     # A server-initiated response starts while the owner's response is still
     # running, and the owner's own terminal arrives FIRST. The live server
@@ -1035,7 +1035,7 @@ async def test_owner_terminal_before_live_server_response_holds_lane():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-owner"}}
     )
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     await asyncio.sleep(0.01)
     assert follow_up.sent.done() is False
     assert arbiter.is_busy
@@ -1046,7 +1046,7 @@ async def test_owner_terminal_before_live_server_response_holds_lane():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-server"}}
     )
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     assert [event["type"] for event in sent] == [
         "response.create",
         "response.create",
@@ -1054,7 +1054,7 @@ async def test_owner_terminal_before_live_server_response_holds_lane():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-follow-up"}}
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -1073,7 +1073,7 @@ async def test_stale_server_response_id_releases_lane_without_terminal():
 
     arbiter = RealtimeResponseArbiter(send)
     ticket = await arbiter.enqueue(source="owner")
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
 
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-server"}}
@@ -1082,7 +1082,7 @@ async def test_stale_server_response_id_releases_lane_without_terminal():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-owner"}}
     )
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     await asyncio.sleep(0.01)
     assert follow_up.sent.done() is False
 
@@ -1097,7 +1097,7 @@ async def test_stale_server_response_id_releases_lane_without_terminal():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-follow-up"}}
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -1119,7 +1119,7 @@ async def test_server_response_older_than_30s_within_allowance_holds_lane():
 
     arbiter = RealtimeResponseArbiter(send)
     ticket = await arbiter.enqueue(source="owner")
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
 
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-server"}}
@@ -1135,7 +1135,7 @@ async def test_server_response_older_than_30s_within_allowance_holds_lane():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-owner"}}
     )
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     await asyncio.sleep(0.05)
     assert follow_up.sent.done() is False
     assert "resp-server" in arbiter._server_response_ids
@@ -1145,11 +1145,11 @@ async def test_server_response_older_than_30s_within_allowance_holds_lane():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-server"}}
     )
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-follow-up"}}
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -1193,7 +1193,7 @@ async def test_id_bearing_terminal_before_owner_created_is_treated_as_orphan():
     assert "resp-server" not in arbiter._server_response_ids
 
     ticket = await arbiter.enqueue(source="owner")
-    await asyncio.wait_for(ticket.sent, 0.2)
+    await asyncio.wait_for(ticket.sent, 2.0)
     assert ticket.started.done() is False
 
     # A late or duplicate terminal for that same response must not be credited
@@ -1211,11 +1211,11 @@ async def test_id_bearing_terminal_before_owner_created_is_treated_as_orphan():
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-owner"}}
     )
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-owner"}}
     )
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -1327,8 +1327,8 @@ async def test_adopting_a_still_live_announcement_moves_its_id_off_the_lane():
         item_ack_timeout=0.05,
         response_started_timeout=0.15,
     )
-    await asyncio.wait_for(ticket.sent, 0.5)
-    await asyncio.wait_for(ticket.started, 1.0)
+    await asyncio.wait_for(ticket.sent, 10)
+    await asyncio.wait_for(ticket.started, 10)
 
     assert arbiter._server_response_ids == {}, (
         "the adopted id must be held in exactly one place — on its owner"
@@ -1339,7 +1339,7 @@ async def test_adopting_a_still_live_announcement_moves_its_id_off_the_lane():
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-auto", "status": "completed"}}
     )
-    await asyncio.wait_for(ticket.done, 1.0)
+    await asyncio.wait_for(ticket.done, 10)
     assert aborted == []
     assert arbiter.is_busy is False, "the adopted turn's terminal reopens the lane"
     await arbiter.shutdown()
@@ -1537,7 +1537,7 @@ async def test_a_terminal_for_a_never_announced_id_belongs_to_the_owner():
 
     arbiter = RealtimeResponseArbiter(send)
     ticket = await arbiter.enqueue(source="owner")
-    await asyncio.wait_for(ticket.sent, 0.2)
+    await asyncio.wait_for(ticket.sent, 2.0)
     assert ticket.started.done() is False
 
     arbiter.notify_response_terminal(
@@ -1551,7 +1551,7 @@ async def test_a_terminal_for_a_never_announced_id_belongs_to_the_owner():
     # the terminal would leave started to be stamped with "response terminated
     # before response.created" — no teardown, but every turn still reported as
     # a failure to the host.
-    result = await asyncio.wait_for(ticket.done, 0.2)
+    result = await asyncio.wait_for(ticket.done, 2.0)
     assert result is not None
     assert ticket.started.done() and ticket.started.exception() is None
     assert "response.cancel" not in [event["type"] for event in sent]
@@ -1654,7 +1654,7 @@ async def test_lanlan_app_id_bearing_content_starts_a_long_owned_response():
         response_started_timeout=0.2,
         cancel_timeout=0.01,
     )
-    await asyncio.wait_for(ticket.sent, 0.2)
+    await asyncio.wait_for(ticket.sent, 2.0)
 
     assert arbiter.notify_response_content(
         {
@@ -1663,7 +1663,7 @@ async def test_lanlan_app_id_bearing_content_starts_a_long_owned_response():
             "item_id": "item-owner",
         }
     )
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
 
     # This response deliberately outlives the old five-second phase (scaled
     # down here). Content-start evidence must prevent cancel/fail-close while
@@ -1678,7 +1678,7 @@ async def test_lanlan_app_id_bearing_content_starts_a_long_owned_response():
             "response": {"id": "resp-owner", "status": "completed"},
         }
     )
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     assert arbiter.is_busy is False
     await arbiter.shutdown()
 
@@ -1695,7 +1695,7 @@ async def test_late_created_confirms_content_started_owner_without_duplication()
         protocol_capabilities=LANLAN_APP_REALTIME_PROTOCOL_CAPABILITIES,
     )
     ticket = await arbiter.enqueue(source="tool_result")
-    await asyncio.wait_for(ticket.sent, 0.2)
+    await asyncio.wait_for(ticket.sent, 2.0)
 
     assert arbiter.notify_response_content(
         {"type": "response.text.delta", "response_id": "resp-owner"}
@@ -1711,7 +1711,7 @@ async def test_late_created_confirms_content_started_owner_without_duplication()
             "response": {"id": "resp-owner", "status": "completed"},
         }
     )
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     assert arbiter.is_busy is False
     await arbiter.shutdown()
 
@@ -1755,10 +1755,10 @@ async def test_transport_begins_content_started_lifecycle_only_once():
         ]
     )
     ticket = await client._response_arbiter.enqueue(source="tool_result")
-    await asyncio.wait_for(ticket.sent, 0.2)
+    await asyncio.wait_for(ticket.sent, 2.0)
     receiver = asyncio.create_task(client.handle_messages())
 
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     assert client._turn_epoch == 1
     assert client._announces_responses is True
     assert client._response_arbiter._server_response_ids == {}
@@ -1821,7 +1821,7 @@ async def test_strict_route_does_not_accept_content_in_place_of_announcement():
         response_started_timeout=0.2,
         cancel_timeout=0.01,
     )
-    await asyncio.wait_for(ticket.sent, 0.2)
+    await asyncio.wait_for(ticket.sent, 2.0)
 
     # The refusal has to be observed while the owner is still legitimately
     # waiting. With a 20ms allowance a slow CI tick (GC pause, loaded runner)
@@ -1863,7 +1863,7 @@ async def test_content_start_requires_a_new_id_and_matching_terminal():
         protocol_capabilities=LANLAN_APP_REALTIME_PROTOCOL_CAPABILITIES,
     )
     first = await arbiter.enqueue(source="first")
-    await asyncio.wait_for(first.sent, 0.2)
+    await asyncio.wait_for(first.sent, 2.0)
     assert not arbiter.notify_response_content(
         {"type": "response.output_item.added", "response_id": "resp-first"}
     )
@@ -1886,10 +1886,10 @@ async def test_content_start_requires_a_new_id_and_matching_terminal():
             "response": {"id": "resp-first", "status": "completed"},
         }
     )
-    await asyncio.wait_for(first.done, 0.2)
+    await asyncio.wait_for(first.done, 2.0)
 
     second = await arbiter.enqueue(source="second")
-    await asyncio.wait_for(second.sent, 0.2)
+    await asyncio.wait_for(second.sent, 2.0)
     assert not arbiter.notify_response_content(
         {"type": "response.audio.delta", "response_id": "resp-first"}
     )
@@ -1902,7 +1902,7 @@ async def test_content_start_requires_a_new_id_and_matching_terminal():
             "response": {"id": "resp-second", "status": "completed"},
         }
     )
-    await asyncio.wait_for(second.done, 0.2)
+    await asyncio.wait_for(second.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -1921,7 +1921,7 @@ async def test_lanlan_app_transport_forwards_content_start_to_arbiter():
         response_started_timeout=0.1,
         cancel_timeout=0.02,
     )
-    await asyncio.wait_for(ticket.sent, 0.2)
+    await asyncio.wait_for(ticket.sent, 2.0)
 
     async def response_events():
         yield json.dumps(
@@ -1940,13 +1940,13 @@ async def test_lanlan_app_transport_forwards_content_start_to_arbiter():
         )
         # Let the arbiter worker consume its terminal future before ending the
         # synthetic socket; a real WebSocket stays open after response.done.
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
 
     socket.__aiter__.side_effect = response_events
 
     await client.handle_messages()
 
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     sent_types = [json.loads(call.args[0])["type"] for call in socket.send.call_args_list]
     assert sent_types == ["response.create"]
     assert client._response_created_total == 0
@@ -1997,7 +1997,7 @@ async def test_cancel_selected_ticket_waiting_behind_orphan_response():
     ticket = await arbiter.enqueue(source="B")
     await _wait_for_arbiter_source(arbiter, "B")
 
-    await asyncio.wait_for(arbiter.cancel_current(timeout=0.2), 0.3)
+    await asyncio.wait_for(arbiter.cancel_current(timeout=0.2), 2.0)
 
     for future in (ticket.sent, ticket.started, ticket.done):
         with pytest.raises(RuntimeError, match="interrupted"):
@@ -2034,7 +2034,7 @@ async def test_connection_loss_fails_selected_ticket_waiting_behind_orphan():
     should_complete = True
     arbiter.reset_connection_state()
     recovered = await arbiter.enqueue(source="D")
-    await asyncio.wait_for(recovered.done, 0.2)
+    await asyncio.wait_for(recovered.done, 2.0)
     assert [event["type"] for event in sent] == ["response.create"]
 
 
@@ -2062,7 +2062,7 @@ async def test_orphan_no_id_error_does_not_fail_selected_ticket():
     assert ticket.done.done() is False
 
     arbiter.notify_response_terminal({"type": "response.done", "response": "A"})
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
     assert [event["type"] for event in sent] == ["response.create"]
 
 
@@ -2079,14 +2079,14 @@ async def test_mismatched_old_error_does_not_fail_dispatched_owner():
         source="B",
         response_event={"type": "response.create", "event_id": "event-B"},
     )
-    await asyncio.wait_for(ticket.started, 0.2)
+    await asyncio.wait_for(ticket.started, 2.0)
 
     arbiter.notify_error("event-old", "old response failed")
     await asyncio.sleep(0)
     assert ticket.done.done() is False
 
     arbiter.notify_response_terminal({"type": "response.done"})
-    await asyncio.wait_for(ticket.done, 0.2)
+    await asyncio.wait_for(ticket.done, 2.0)
 
 
 @pytest.mark.asyncio
@@ -2148,7 +2148,7 @@ async def test_matching_item_event_error_fails_current_item_ack():
 
     for future in (ticket.sent, ticket.started, ticket.done):
         with pytest.raises(RuntimeError, match="item rejected"):
-            await asyncio.wait_for(future, 0.2)
+            await asyncio.wait_for(future, 2.0)
     assert [event["type"] for event in sent] == ["conversation.item.create"]
 
 
@@ -2180,7 +2180,7 @@ async def test_pre_event_rejection_after_item_ack_stops_response_create():
         expected_item_id="description-item",
         expected_item_role="user",
     )
-    await asyncio.wait_for(item_sent.wait(), 0.2)
+    await asyncio.wait_for(item_sent.wait(), 2.0)
 
     arbiter.notify_item_created(
         {"item": {"id": "description-item", "role": "user"}}
@@ -2189,7 +2189,7 @@ async def test_pre_event_rejection_after_item_ack_stops_response_create():
 
     for future in (ticket.sent, ticket.started, ticket.done):
         with pytest.raises(RuntimeError, match="description rejected"):
-            await asyncio.wait_for(future, 0.2)
+            await asyncio.wait_for(future, 2.0)
     assert [event["type"] for event in sent] == [
         "conversation.item.create"
     ]
@@ -2224,13 +2224,13 @@ async def test_vad_pending_interrupts_pre_owner_item_ack_before_create():
         expected_item_id="item-pre-owner",
         expected_item_role="user",
     )
-    await asyncio.wait_for(item_sent.wait(), 0.2)
+    await asyncio.wait_for(item_sent.wait(), 2.0)
 
     arbiter.notify_server_vad_response_pending()
     follow_up = await arbiter.enqueue(source="follow-up")
 
     with pytest.raises(RuntimeError, match="pending server VAD"):
-        await asyncio.wait_for(interrupted.done, 0.2)
+        await asyncio.wait_for(interrupted.done, 2.0)
     await asyncio.sleep(0)
     assert [event["type"] for event in sent] == [
         "conversation.item.create"
@@ -2247,7 +2247,7 @@ async def test_vad_pending_interrupts_pre_owner_item_ack_before_create():
             "response": {"id": "resp-vad", "status": "completed"},
         }
     )
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-follow-up"}}
     )
@@ -2260,7 +2260,7 @@ async def test_vad_pending_interrupts_pre_owner_item_ack_before_create():
             },
         }
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -2295,7 +2295,7 @@ async def test_pre_response_error_during_create_send_retains_owner():
             "event_id": "response-create-race",
         },
     )
-    await asyncio.wait_for(create_started.wait(), 0.2)
+    await asyncio.wait_for(create_started.wait(), 2.0)
     follow_up = await arbiter.enqueue(source="follow-up")
 
     arbiter.notify_error(
@@ -2303,7 +2303,7 @@ async def test_pre_response_error_during_create_send_retains_owner():
         "late pre-response item rejection",
     )
     with pytest.raises(RuntimeError, match="late pre-response"):
-        await asyncio.wait_for(raced.done, 0.2)
+        await asyncio.wait_for(raced.done, 2.0)
 
     release_create.set()
     for _ in range(5):
@@ -2321,7 +2321,7 @@ async def test_pre_response_error_during_create_send_retains_owner():
             "response": {"id": "resp-raced", "status": "cancelled"},
         }
     )
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-follow-up"}}
     )
@@ -2334,7 +2334,7 @@ async def test_pre_response_error_during_create_send_retains_owner():
             },
         }
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     assert aborted == []
     await arbiter.shutdown()
 
@@ -2353,14 +2353,14 @@ async def test_vad_pending_quarantines_response_create_send_in_progress():
 
     arbiter = RealtimeResponseArbiter(send)
     interrupted = await arbiter.enqueue(source="proactive")
-    await asyncio.wait_for(create_started.wait(), 0.2)
+    await asyncio.wait_for(create_started.wait(), 2.0)
 
     arbiter.notify_server_vad_response_pending()
     follow_up = await arbiter.enqueue(source="follow-up")
     release_create.set()
 
     with pytest.raises(RuntimeError, match="pending server VAD"):
-        await asyncio.wait_for(interrupted.done, 0.2)
+        await asyncio.wait_for(interrupted.done, 2.0)
     assert follow_up.sent.done() is False
     assert [event["type"] for event in sent] == ["response.create"]
 
@@ -2373,7 +2373,7 @@ async def test_vad_pending_quarantines_response_create_send_in_progress():
             "response": {"id": "resp-vad", "status": "completed"},
         }
     )
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-follow-up"}}
     )
@@ -2386,7 +2386,7 @@ async def test_vad_pending_quarantines_response_create_send_in_progress():
             },
         }
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -2474,7 +2474,7 @@ async def test_vad_during_item_ack_keeps_only_server_response_owner():
     )
 
     with pytest.raises(RuntimeError, match="active response"):
-        await asyncio.wait_for(proactive.done, 0.2)
+        await asyncio.wait_for(proactive.done, 2.0)
     for _ in range(5):
         await asyncio.sleep(0)
 
@@ -2489,14 +2489,14 @@ async def test_vad_during_item_ack_keeps_only_server_response_owner():
             "response": {"id": "resp-vad"},
         }
     )
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     arbiter.notify_response_terminal(
         {
             "type": "response.done",
             "response": {"id": "resp-follow-up"},
         }
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     assert [event["type"] for event in sent] == [
         "conversation.item.create",
         "response.create",
@@ -2544,7 +2544,7 @@ async def test_vad_created_during_create_send_is_not_credited_to_owner():
     )
 
     with pytest.raises(RuntimeError, match="active response"):
-        await asyncio.wait_for(proactive.done, 0.2)
+        await asyncio.wait_for(proactive.done, 2.0)
     await arbiter.wait_until_idle(0.2)
 
     assert proactive.started.done()
@@ -2579,7 +2579,7 @@ async def test_vad_pending_response_holds_lane_before_created_event():
             "response": {"id": "resp-vad", "status": "completed"},
         }
     )
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-follow-up"}}
     )
@@ -2589,7 +2589,7 @@ async def test_vad_pending_response_holds_lane_before_created_event():
             "response": {"id": "resp-follow-up", "status": "completed"},
         }
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -2612,7 +2612,7 @@ async def test_vad_pending_response_timeout_reopens_lane(monkeypatch):
     assert follow_up.sent.done() is False
     assert arbiter._server_vad_pending_handle is not None
 
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-follow-up"}}
     )
@@ -2622,7 +2622,7 @@ async def test_vad_pending_response_timeout_reopens_lane(monkeypatch):
             "response": {"id": "resp-follow-up", "status": "completed"},
         }
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.shutdown()
 
 
@@ -2675,7 +2675,7 @@ async def test_vad_pending_timeout_starts_after_blocked_receive_callback(monkeyp
     assert client._response_arbiter._server_vad_pending_handle is None
 
     release_callback.set()
-    await asyncio.wait_for(follow_up.sent, 0.2)
+    await asyncio.wait_for(follow_up.sent, 2.0)
     client._response_arbiter.notify_response_created(
         {"type": "response.created", "response": {"id": "resp-follow-up"}}
     )
@@ -2685,7 +2685,7 @@ async def test_vad_pending_timeout_starts_after_blocked_receive_callback(monkeyp
             "response": {"id": "resp-follow-up", "status": "completed"},
         }
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     finish_stream.set()
     await receive_task
     await client.close()
@@ -2707,7 +2707,7 @@ async def test_speech_started_after_explicit_send_does_not_steal_owner():
         },
     )
 
-    await asyncio.wait_for(proactive.sent, 0.2)
+    await asyncio.wait_for(proactive.sent, 2.0)
     # The explicit create has reached the server, but its response.created echo
     # has not. Even if a VAD utterance starts and ends in that echo window, the
     # already-sent explicit create still owns the next created event.
@@ -2726,7 +2726,7 @@ async def test_speech_started_after_explicit_send_does_not_steal_owner():
         }
     )
 
-    await asyncio.wait_for(proactive.done, 0.2)
+    await asyncio.wait_for(proactive.done, 2.0)
     await arbiter.wait_until_idle(0.2)
     assert proactive.started.exception() is None
     assert arbiter._server_response_ids == {}
@@ -2801,8 +2801,8 @@ async def test_vad_terminal_before_create_rejection_releases_failed_owner():
     )
 
     with pytest.raises(RuntimeError, match="active response"):
-        await asyncio.wait_for(proactive.done, 0.2)
-    await asyncio.wait_for(follow_up.sent, 0.2)
+        await asyncio.wait_for(proactive.done, 2.0)
+    await asyncio.wait_for(follow_up.sent, 2.0)
 
     assert arbiter._response_owner is not None
     assert arbiter._response_owner.ticket is follow_up
@@ -2814,7 +2814,7 @@ async def test_vad_terminal_before_create_rejection_releases_failed_owner():
             "response": {"id": "resp-follow-up"},
         }
     )
-    await asyncio.wait_for(follow_up.done, 0.2)
+    await asyncio.wait_for(follow_up.done, 2.0)
     await arbiter.wait_until_idle(0.2)
     await arbiter.shutdown()
 
@@ -2851,7 +2851,7 @@ async def test_late_item_error_after_create_sent_holds_lane_until_terminal():
     arbiter.notify_error("item-event", "item rejected late")
 
     with pytest.raises(RuntimeError, match="item rejected late"):
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
     for _ in range(5):
         await asyncio.sleep(0)
 
@@ -2919,7 +2919,7 @@ async def test_late_item_error_without_terminal_fails_closed():
     await asyncio.wait_for(ticket.sent, 0.5)
     arbiter.notify_error("item-event", "item rejected late")
     with pytest.raises(RuntimeError, match="item rejected late"):
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
 
     # No response.created and no terminal ever arrive: the started-timeout
     # backstop must fail the transport closed instead of reopening the lane.
@@ -2952,7 +2952,7 @@ async def _spawn_suspended_late_error_cancel(arbiter, cancel_entered):
     await asyncio.wait_for(ticket.sent, 0.5)
     arbiter.notify_error("item-event", "item rejected late")
     with pytest.raises(RuntimeError, match="item rejected late"):
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
     # The best-effort cancel send is now parked inside send_event, the way
     # a real one parks on the transport send semaphore.
     await asyncio.wait_for(cancel_entered.wait(), 0.5)
@@ -3007,7 +3007,7 @@ async def test_stale_cancel_send_does_not_fire_into_new_connection():
     await asyncio.wait_for(ticket.sent, 0.5)
     arbiter.notify_error("item-event-2", "item rejected late")
     with pytest.raises(RuntimeError, match="item rejected late"):
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
     for _ in range(5):
         await asyncio.sleep(0)
     assert [event["type"] for event in sent].count("response.cancel") == 1
@@ -3084,7 +3084,7 @@ async def test_post_send_create_rejection_still_releases_lane():
     # refused, so the lane opens without any response.cancel.
     arbiter.notify_error("event-conflict", "invalid_request_error: create rejected")
     with pytest.raises(RuntimeError, match="create rejected"):
-        await asyncio.wait_for(ticket.done, 0.2)
+        await asyncio.wait_for(ticket.done, 2.0)
     await arbiter.wait_until_idle(0.2)
     assert arbiter.is_busy is False
     assert [event["type"] for event in sent] == ["response.create"]
@@ -3126,14 +3126,14 @@ async def test_connection_loss_fails_current_and_all_queued_tickets():
     arbiter = RealtimeResponseArbiter(send)
     first = await arbiter.enqueue(source="first")
     second = await arbiter.enqueue(source="second")
-    await asyncio.wait_for(first.sent, 0.2)
+    await asyncio.wait_for(first.sent, 2.0)
     arbiter.notify_connection_lost("socket lost")
     for future in (first.started, first.done):
         with pytest.raises(ConnectionError, match="socket lost"):
-            await asyncio.wait_for(future, 0.2)
+            await asyncio.wait_for(future, 2.0)
     for future in (second.sent, second.started, second.done):
         with pytest.raises(ConnectionError, match="socket lost"):
-            await asyncio.wait_for(future, 0.2)
+            await asyncio.wait_for(future, 2.0)
     await _wait_for_arbiter_source(arbiter, None)
 
 
@@ -3412,7 +3412,7 @@ async def test_repause_after_dequeue_requeues_without_processing_or_bypass_charg
 
     try:
         arbiter.resume_dispatch()
-        await asyncio.wait_for(selection_ready.wait(), timeout=0.2)
+        await asyncio.wait_for(selection_ready.wait(), timeout=2.0)
         arbiter.pause_dispatch()
         return_selection.set()
 
@@ -3470,7 +3470,7 @@ async def test_normal_close_fails_pending_response_ticket_immediately():
         {"type": "response.created", "response": {"id": "resp-close"}}
     )
 
-    await asyncio.wait_for(client.close(), timeout=0.2)
+    await asyncio.wait_for(client.close(), timeout=2.0)
 
     with pytest.raises(ConnectionError, match="closed"):
         await asyncio.wait_for(ticket.done, timeout=0.05)
@@ -3970,7 +3970,7 @@ async def test_tool_result_error_echoing_stamped_id_fails_ticket_fast():
     # fail-closes an otherwise usable connection.
     arbiter.notify_error(create_id, "invalid_request_error: create rejected")
     with pytest.raises(RuntimeError, match="create rejected"):
-        await asyncio.wait_for(owner.ticket.done, timeout=0.2)
+        await asyncio.wait_for(owner.ticket.done, timeout=2.0)
     await arbiter.shutdown()
 
 

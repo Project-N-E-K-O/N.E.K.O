@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
@@ -24,17 +25,38 @@ from .protocol import (
     PROTOCOL_VERSION,
     BusGetRecentArgs,
     BusQueryArgs,
+    ConversationGetArgs,
+    ConversationGetMessageArgs,
     err_response,
     ok_response,
 )
+
 from .pub_server import MessagePlanePubServer
 from .stores import (
     HOST_OWNED_STORE_NAMES,
+    CONVERSATIONS_STORE_NAME,
     StoreRegistry,
     TopicStore,
     build_default_store_registry,
 )
 from .validation import validate_rpc_envelope
+
+
+_CONVERSATION_READ_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _conversation_response(req_id: str, result: Any) -> Dict[str, Any]:
+    """Bound new reads before packing a potentially large retained window."""
+    items = result["items"] if isinstance(result, dict) and "items" in result else [result]
+    size = 256  # Response envelope and snapshot metadata.
+    try:
+        for item in items:
+            size += len(json.dumps(item, ensure_ascii=False, allow_nan=False).encode("utf-8")) + 1
+            if size > _CONVERSATION_READ_MAX_BYTES:
+                return err_response(req_id, "Conversation read exceeds size limit", code="RESPONSE_TOO_LARGE")
+    except (TypeError, ValueError, UnicodeError):
+        return err_response(req_id, "Invalid conversation response", code="PROTOCOL_ERROR")
+    return ok_response(req_id, result)
 
 
 class MessagePlaneRpcServer:
@@ -45,15 +67,20 @@ class MessagePlaneRpcServer:
         pub_server: Optional[MessagePlanePubServer] = None,
         store_maxlen: int = MESSAGE_PLANE_STORE_MAXLEN,
         stores: Optional[StoreRegistry] = None,
+        ctx: Optional[zmq.Context] = None,
     ) -> None:
         self.endpoint = endpoint
-        self._ctx = zmq.Context.instance()
+        self._ctx = ctx if ctx is not None else zmq.Context.instance()
         self._sock = self._ctx.socket(zmq.ROUTER)
         self._sock.linger = 0
         # Warn if binding to non-localhost address
         if not any(x in endpoint for x in ("127.0.0.1", "localhost", "::1")):
             logger.warning("binding to non-localhost endpoint: {} - ensure this is intentional", endpoint)
-        self._sock.bind(self.endpoint)
+        try:
+            self._sock.bind(self.endpoint)
+        except Exception:
+            self._sock.close(linger=0)
+            raise
         if stores is not None:
             self._stores = stores
         else:
@@ -62,6 +89,7 @@ class MessagePlaneRpcServer:
                 frames_maxlen=MESSAGE_PLANE_FRAMES_STORE_MAXLEN,
             )
         self._pub = pub_server
+        self._stop_event = threading.Event()
         self._running = False
 
     def _resolve_store(self, args: Dict[str, Any]) -> Optional[TopicStore]:
@@ -195,6 +223,28 @@ class MessagePlaneRpcServer:
                 self._pub.publish(f"{st.name}.{topic}", event)
             return ok_response(req_id, {"accepted": True, "event": event})
 
+        if op in ("bus.conversations.get", "bus.conversations.get_message"):
+            try:
+                model = (ConversationGetArgs if op.endswith(".get") else ConversationGetMessageArgs).model_validate(args)
+            except ValidationError:
+                return err_response(req_id, "invalid args", code="BAD_ARGS", details={"op": op})
+            store = self._stores.get(CONVERSATIONS_STORE_NAME)
+            if store is None:
+                return err_response(req_id, "conversations store unavailable")
+            if op.endswith(".get"):
+                values = model.model_dump()
+                items, snapshot_seq = store.conversation_messages(
+                    filters=values,
+                    limit=min(values["max_count"], MESSAGE_PLANE_GET_RECENT_MAX_LIMIT),
+                    order=values["order"],
+                )
+                return _conversation_response(req_id, {
+                    "items": items,
+                    "snapshot_seq": snapshot_seq,
+                    "effective_limit": min(values["max_count"], MESSAGE_PLANE_GET_RECENT_MAX_LIMIT),
+                })
+            return _conversation_response(req_id, store.conversation_message(model.message_id))
+
         if op == "bus.get_recent":
             if validate_mode in ("warn", "strict"):
                 try:
@@ -286,35 +336,43 @@ class MessagePlaneRpcServer:
         return err_response(req_id, f"unknown op: {op}")
 
     def serve_forever(self) -> None:
+        if self._stop_event.is_set():
+            return
         self._running = True
         poller = zmq.Poller()
         poller.register(self._sock, zmq.POLLIN)
         logger.info("rpc server bound: {}", self.endpoint)
-        while self._running:
-            try:
-                events = dict(poller.poll(timeout=250))
-            except (KeyboardInterrupt, SystemExit):
-                raise
-            except Exception:
-                if not self._running:
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    events = dict(poller.poll(timeout=250))
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except Exception:
+                    if self._stop_event.is_set():
+                        break
+                    continue
+                if self._stop_event.is_set():
                     break
-                continue
-            if self._sock not in events:
-                continue
-            recvd = self._recv()
-            if recvd is None:
-                continue
-            envelope, req, enc = recvd
-            try:
-                resp = self._handle(req)
-            except Exception:
-                req_id = str(req.get("req_id") or "") if isinstance(req, dict) else ""
-                logger.exception("rpc handler error for req_id={}", req_id)
-                resp = err_response(req_id, "internal error")
-            try:
-                self._send(envelope, resp, enc=enc)
-            except Exception:
-                logger.warning("failed to send response")
+                if self._sock not in events:
+                    continue
+                recvd = self._recv()
+                if recvd is None:
+                    continue
+                envelope, req, enc = recvd
+                try:
+                    resp = self._handle(req)
+                except Exception:
+                    req_id = str(req.get("req_id") or "") if isinstance(req, dict) else ""
+                    logger.exception("rpc handler error for req_id={}", req_id)
+                    resp = err_response(req_id, "internal error")
+                try:
+                    self._send(envelope, resp, enc=enc)
+                except Exception:
+                    logger.warning("failed to send response")
+        finally:
+            self._running = False
 
     def stop(self) -> None:
+        self._stop_event.set()
         self._running = False

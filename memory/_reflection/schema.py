@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
+
+from config import REFLECTION_COVERED_FACT_IDS_MAX
 
 
 REFLECTION_ARCHIVE_DAYS = 30
@@ -19,9 +22,34 @@ def reflection_id_from_facts(source_fact_ids: list[str]) -> str:
     return f"ref_{digest.hexdigest()[:16]}"
 
 
+def merge_covered_fact_ids(entry: dict, fact_ids: list[str]) -> bool:
+    """Append fact ids to ``entry['covered_fact_ids']``; True when it changed.
+
+    Shared by reflections and persona entries. The list is an audit trail of
+    batches that synthesis skipped as already covered by this entry, so it
+    keeps first-seen order, drops duplicates, and keeps only the newest
+    ``REFLECTION_COVERED_FACT_IDS_MAX`` ids. It never touches evidence.
+    """
+    existing = [
+        fid for fid in (entry.get("covered_fact_ids") or [])
+        if isinstance(fid, str)
+    ]
+    seen = set(existing)
+    merged = list(existing)
+    for fid in fact_ids:
+        if isinstance(fid, str) and fid and fid not in seen:
+            merged.append(fid)
+            seen.add(fid)
+    merged = merged[-REFLECTION_COVERED_FACT_IDS_MAX:]
+    if merged == (entry.get("covered_fact_ids") or []):
+        return False
+    entry["covered_fact_ids"] = merged
+    return True
+
+
 def refine_reflection_id(text: str, *, now: datetime | None = None) -> str:
-    """Return the salted ID used for a newly refined reflection."""
-    salt = (now or datetime.now()).isoformat()
+    """Return a collision-resistant salted ID for a newly refined reflection."""
+    salt = f"{(now or datetime.now()).isoformat()}|{uuid.uuid4().hex}"
     return f"ref_{hashlib.sha1(f'{text}|{salt}'.encode('utf-8')).hexdigest()[:16]}"
 
 
@@ -35,9 +63,11 @@ def normalize_reflection(entry: dict) -> dict:
         "sub_zero_days": 0,
         "sub_zero_last_increment_date": None,
         "user_fact_reinforce_count": 0,
+        "user_confirm_count": 0,
         "absorbed_into": None,
         "last_promote_attempt_at": None,
         "promote_attempt_count": 0,
+        "last_promote_failure": None,
         "promote_blocked_reason": None,
         "recent_mentions": [],
         "suppress": False,

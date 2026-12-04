@@ -122,7 +122,170 @@
     // The renderer understands exactly these, and the React message schema
     // validates against the same set — a block outside it is dropped by
     // validation and takes its whole message with it.
-    var STRUCTURED_BLOCK_TYPES = ['text', 'image', 'link', 'status', 'buttons', 'html_card'];
+    var STRUCTURED_BLOCK_TYPES = ['text', 'image', 'link', 'status', 'buttons', 'html_card', 'task_outcome'];
+
+    var TASK_OUTCOME_STATUSES = {
+        completed: 'completed',
+        done: 'completed',
+        failed: 'failed',
+        blocked: 'blocked',
+        cancelled: 'cancelled'
+    };
+
+    var POWER_DETAIL_TABS = {
+        overview: true, trace: true, diff: true, plan: true, artifacts: true,
+        familiars: true, activity: true, rules: true, notes: true, reviews: true, preferences: true
+    };
+
+    function normalizePowerDetailRef(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        var page = raw.page === 'commission' || raw.page === 'familiar' ? raw.page : '';
+        if (!page) return null;
+        var out = { page: page };
+        if (typeof raw.commission === 'string' && raw.commission.trim()) out.commission = raw.commission.trim();
+        if (typeof raw.familiar === 'string' && raw.familiar.trim()) out.familiar = raw.familiar.trim();
+        if (typeof raw.project === 'string' && raw.project.trim()) out.project = raw.project.trim();
+        if (typeof raw.tab === 'string' && POWER_DETAIL_TABS[raw.tab]) out.tab = raw.tab;
+        return out;
+    }
+
+    function normalizeUiNoticePart(raw, depth) {
+        if (depth > 8) return null;
+        if (typeof raw === 'string') return raw;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        var out = {};
+        var hasField = false;
+        if (typeof raw.key === 'string' && raw.key.trim()) {
+            out.key = raw.key.trim();
+            hasField = true;
+        }
+        if (typeof raw.fallback === 'string') {
+            out.fallback = raw.fallback;
+            hasField = true;
+        }
+        if (typeof raw.prefix_text === 'string') {
+            out.prefix_text = raw.prefix_text;
+            hasField = true;
+        }
+        if (raw.has_prefix === true) {
+            out.has_prefix = true;
+            hasField = true;
+        }
+        if (typeof raw.joiner === 'string') {
+            out.joiner = raw.joiner;
+            hasField = true;
+        }
+        if (Array.isArray(raw.parts)) {
+            var parts = [];
+            for (var i = 0; i < raw.parts.length; i++) {
+                var child = normalizeUiNoticePart(raw.parts[i], depth + 1);
+                if (child !== null) parts.push(child);
+            }
+            if (parts.length > 0) {
+                out.parts = parts;
+                hasField = true;
+            }
+        }
+        if (raw.params && typeof raw.params === 'object' && !Array.isArray(raw.params)) {
+            var params = {};
+            var hasParam = false;
+            Object.keys(raw.params).forEach(function (k) {
+                var v = raw.params[k];
+                if (v === null || v === undefined) return;
+                if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+                    params[k] = v;
+                    hasParam = true;
+                } else if (typeof v === 'object' && !Array.isArray(v)) {
+                    var nested = normalizeUiNoticePart(v, depth + 1);
+                    if (nested !== null) {
+                        params[k] = nested;
+                        hasParam = true;
+                    }
+                }
+            });
+            if (hasParam) {
+                out.params = params;
+                hasField = true;
+            }
+        }
+        return hasField ? out : null;
+    }
+
+    function normalizeTaskOutcomeBlock(raw) {
+        if (!raw || typeof raw !== 'object' || raw.type !== 'task_outcome') return null;
+        var commissionId = String(raw.commissionId || raw.commission_id || '').trim();
+        var title = String(raw.title || '').trim();
+        var status = TASK_OUTCOME_STATUSES[String(raw.status || '').trim()] || '';
+        var detailRef = normalizePowerDetailRef(raw.detailRef || raw.detail_ref);
+        if (!commissionId || !title || !status || !detailRef) return null;
+        if (detailRef.page === 'commission' && !detailRef.commission) {
+            detailRef.commission = commissionId;
+        }
+
+        var block = {
+            type: 'task_outcome',
+            commissionId: commissionId,
+            status: status,
+            title: title,
+            detailRef: detailRef
+        };
+
+        if (raw.familiar && typeof raw.familiar === 'object') {
+            var famTitle = String(raw.familiar.title || '').trim();
+            if (famTitle) {
+                var fam = { title: famTitle };
+                if (typeof raw.familiar.preset === 'string' && raw.familiar.preset.trim()) {
+                    fam.preset = raw.familiar.preset.trim();
+                }
+                if (typeof raw.familiar.level === 'number' && Number.isInteger(raw.familiar.level) && raw.familiar.level >= 0) {
+                    fam.level = raw.familiar.level;
+                }
+                if (typeof raw.familiar.leveled === 'boolean') {
+                    fam.leveled = raw.familiar.leveled;
+                }
+                if (raw.familiar.reached === null || (typeof raw.familiar.reached === 'number' && Number.isInteger(raw.familiar.reached) && raw.familiar.reached > 0)) {
+                    fam.reached = raw.familiar.reached;
+                }
+                block.familiar = fam;
+            }
+        }
+
+        if (Array.isArray(raw.highlights)) {
+            var highlights = raw.highlights
+                .map(function (item) { return typeof item === 'string' ? item.trim() : ''; })
+                .filter(Boolean)
+                .slice(0, 3);
+            if (highlights.length > 0) block.highlights = highlights;
+        }
+
+        var errorPreview = raw.errorPreview !== undefined ? raw.errorPreview : raw.error_preview;
+        if (typeof errorPreview === 'string' && errorPreview.trim()) {
+            block.errorPreview = errorPreview;
+        }
+
+        var rawUiNotice = raw.uiNotice !== undefined ? raw.uiNotice : raw.ui_notice;
+        if (rawUiNotice && typeof rawUiNotice === 'object' && !Array.isArray(rawUiNotice)) {
+            var normalizedUiNotice = normalizeUiNoticePart(rawUiNotice, 0);
+            if (normalizedUiNotice) block.uiNotice = normalizedUiNotice;
+        }
+
+        if (Array.isArray(raw.artifacts)) {
+            var artifacts = [];
+            for (var i = 0; i < raw.artifacts.length && artifacts.length < 4; i++) {
+                var art = raw.artifacts[i];
+                if (!art || typeof art !== 'object') continue;
+                var artUrl = typeof art.url === 'string' ? art.url.trim() : '';
+                if (!artUrl) continue;
+                var normalizedArt = { url: artUrl };
+                if (typeof art.caption === 'string' && art.caption.trim()) normalizedArt.caption = art.caption.trim();
+                if (typeof art.mime === 'string' && art.mime.trim()) normalizedArt.mime = art.mime.trim();
+                artifacts.push(normalizedArt);
+            }
+            if (artifacts.length > 0) block.artifacts = artifacts;
+        }
+
+        return block;
+    }
 
     function structuredBlocksFrom(list) {
         // Shared by both structured entry points. Checking only that `type` is
@@ -131,17 +294,31 @@
         // render nothing (CodeRabbit). Required fields are checked too, since a
         // block that survives here but fails the schema costs the message.
         if (!Array.isArray(list)) return [];
-        return list.filter(function (block) {
-            if (!block || typeof block !== 'object') return false;
-            if (STRUCTURED_BLOCK_TYPES.indexOf(block.type) === -1) return false;
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+            var block = list[i];
+            if (!block || typeof block !== 'object') continue;
+            if (STRUCTURED_BLOCK_TYPES.indexOf(block.type) === -1) continue;
             if (block.type === 'image') {
-                return typeof block.url === 'string' && block.url.trim() !== '';
+                if (typeof block.url === 'string' && block.url.trim() !== '') {
+                    out.push(Object.assign({}, block));
+                }
+                continue;
             }
             if (block.type === 'text') {
-                return typeof block.text === 'string';
+                if (typeof block.text === 'string') {
+                    out.push(Object.assign({}, block));
+                }
+                continue;
             }
-            return true;
-        }).map(function (block) { return Object.assign({}, block); });
+            if (block.type === 'task_outcome') {
+                var normalizedOutcome = normalizeTaskOutcomeBlock(block);
+                if (normalizedOutcome) out.push(normalizedOutcome);
+                continue;
+            }
+            out.push(Object.assign({}, block));
+        }
+        return out;
     }
 
     function createVirtualBubbleRef(messageId) {
@@ -363,20 +540,24 @@
 
     // ======================== 音乐指令清洗（从 app-chat.js 复刻） ========================
 
+    function findPendingMusicCommand(text) {
+        var match = text.match(/\[[^\]]*$/);
+        if (!match) return null;
+        var partial = match[0].toLowerCase();
+        var command = '[play_music:';
+        return partial.startsWith(command) || command.startsWith(partial) ? match : null;
+    }
+
     function cleanMusicFromChunk(rawText) {
         var s = normalizeGeminiText(rawText);
         if (window._pendingMusicCommand) {
             s = window._pendingMusicCommand + s;
             window._pendingMusicCommand = '';
         }
-        var m = s.match(/\[[^\]]*$/);
+        var m = findPendingMusicCommand(s);
         if (m) {
-            var partial = m[0].toLowerCase();
-            var target = '[play_music:';
-            if (partial.startsWith(target) || target.startsWith(partial)) {
-                window._pendingMusicCommand = m[0];
-                s = s.slice(0, m.index);
-            }
+            window._pendingMusicCommand = m[0];
+            s = s.slice(0, m.index);
         }
         return s.replace(/\[play_music:[^\]]*(\]|$)/g, '');
     }
@@ -420,7 +601,10 @@
         while (sameKind >= cap) {
             for (var j = 0; j < _pendingHostMessages.length; j++) {
                 if (_isPluginPendingMessage(_pendingHostMessages[j]) === isPlugin) {
-                    _pendingHostMessages.splice(j, 1);
+                    var evicted = _pendingHostMessages.splice(j, 1)[0];
+                    if (evicted && typeof _restoreDroppedPendingMessageOutcomes === 'function') {
+                        _restoreDroppedPendingMessageOutcomes(evicted);
+                    }
                     break;
                 }
             }
@@ -451,18 +635,91 @@
             }
             return;
         }
-        // host 就绪，flush 全部并停止重试
+        // host 就绪，按 FIFO 顺序刷入待发队列；若某条写入失败且未耗尽重试（≤3），
+        // 立刻停止本批后续写入并将失败项及其后同批待发项按原序放回队首，避免同轮气泡乱序；
+        // 已耗尽重试次数的失败项丢弃并继续处理后续消息。
         if (_pendingFlushTimer) { clearInterval(_pendingFlushTimer); _pendingFlushTimer = null; }
         var batch = _pendingHostMessages.splice(0);
+        var remainingBatch = [];
         for (var i = 0; i < batch.length; i++) {
-            if (appendHostMessageSafely(host, batch[i], 'flush_pending_host_message')) {
+            var pendingMsg = batch[i];
+            if (
+                pendingMsg
+                && pendingMsg.role === 'assistant'
+                && pendingMsg.turnId
+                && typeof _preparePendingTaskOutcomes === 'function'
+            ) {
+                var preparedForFlush = _preparePendingTaskOutcomes(pendingMsg);
+                if (preparedForFlush) {
+                    if (typeof _recordPendingMessageOutcomes === 'function') {
+                        _recordPendingMessageOutcomes(pendingMsg, preparedForFlush.entries);
+                    }
+                    if (typeof _commitPreparedTaskOutcomes === 'function') {
+                        _commitPreparedTaskOutcomes(preparedForFlush);
+                    }
+                }
+            }
+            if (appendHostMessageSafely(host, pendingMsg, 'flush_pending_host_message')) {
+                if (pendingMsg && typeof pendingMsg === 'object') {
+                    pendingMsg._nekoCommittedOutcomes = null;
+                }
+                if (
+                    pendingMsg
+                    && Array.isArray(pendingMsg._nekoDeferredMuteBubbleIds)
+                    && pendingMsg._nekoDeferredMuteBubbleIds.length > 0
+                    && typeof _muteBubbleIdsSpokenText === 'function'
+                ) {
+                    _muteBubbleIdsSpokenText(pendingMsg._nekoDeferredMuteBubbleIds);
+                    pendingMsg._nekoDeferredMuteBubbleIds = null;
+                }
                 // Only the assistant actually speaking counts toward the
                 // dialogue achievement. A plugin post queued before the host
                 // mounted would otherwise unlock it here, which the direct
                 // path already declines to do (Codex).
-                if (batch[i] && batch[i].role !== 'system') {
+                if (pendingMsg && pendingMsg.role !== 'system') {
                     markAssistantVisibleResponseForAchievement();
                 }
+            } else if (pendingMsg && typeof pendingMsg === 'object') {
+                var attempts = (pendingMsg._nekoFlushRetryCount || 0) + 1;
+                if (attempts <= 3) {
+                    try {
+                        Object.defineProperty(pendingMsg, '_nekoFlushRetryCount', {
+                            value: attempts,
+                            writable: true,
+                            configurable: true,
+                            enumerable: false
+                        });
+                    } catch (_) {
+                        pendingMsg._nekoFlushRetryCount = attempts;
+                    }
+                    remainingBatch = batch.slice(i);
+                    break;
+                }
+                // 重试次数耗尽被丢弃：撤销该消息携带的 task_outcome 已提交记账并恢复待附加/暂存态，
+                // 避免后续重发或新气泡被永久拦截。
+                if (typeof _restoreDroppedPendingMessageOutcomes === 'function') {
+                    _restoreDroppedPendingMessageOutcomes(pendingMsg);
+                }
+            }
+        }
+        if (remainingBatch.length > 0) {
+            var newlyQueued = _pendingHostMessages.splice(0);
+            for (var r = 0; r < remainingBatch.length; r++) {
+                _queuePendingHostMessage(remainingBatch[r]);
+            }
+            for (var n = 0; n < newlyQueued.length; n++) {
+                _queuePendingHostMessage(newlyQueued[n]);
+            }
+            if (!_pendingFlushTimer && typeof setInterval === 'function') {
+                var _failedRetryTicks = 0;
+                _pendingFlushTimer = setInterval(function () {
+                    _failedRetryTicks++;
+                    if (_failedRetryTicks > 3 || _pendingHostMessages.length === 0) {
+                        clearInterval(_pendingFlushTimer); _pendingFlushTimer = null;
+                        return;
+                    }
+                    _tryFlushPendingHostMessages();
+                }, 250);
             }
         }
     }
@@ -502,6 +759,10 @@
             clearInterval(_pendingFlushTimer);
             _pendingFlushTimer = null;
         }
+        _clearTaskOutcomeQueues();
+        window._geminiTurnSpokenText = '';
+        window._geminiTurnSpokenSplit = false;
+        window._geminiTurnSpokenAwaitingBubble = false;
     }
 
     function markAssistantVisibleResponseForAchievement() {
@@ -543,22 +804,45 @@
                 window._nekoAssistantTurnId = previousTurnId || null;
             }
         }
+        var preparedPendingOutcomes = null;
+        if (msg) {
+            _applySpokenStreamTextToMessageObject(msg);
+        }
 
         var appendedToHost = false;
         if (msg && host && typeof host.appendMessage === 'function') {
-            // host 就绪，先重放待发队列，再追加新消息
+            // host 就绪，先重放待发队列再准备待附加结果卡：若前序失败气泡 A 在本次刷新中被丢弃并恢复了
+            // 结果卡 D，紧随其后的同轮气泡 B 可立即接收 D；若队列仍有积压则顺排其后并延迟静音同段旧气泡
+            _bindPowerDetailBridgeToHost(host);
             _tryFlushPendingHostMessages();
-            appendedToHost = appendHostMessageSafely(host, msg, 'create_gemini_bubble');
+            preparedPendingOutcomes = _preparePendingTaskOutcomes(msg);
+            if (_pendingHostMessages.length > 0) {
+                _attachDeferredMuteBubbleIds(msg, msgId);
+                _recordPendingMessageOutcomes(msg, preparedPendingOutcomes && preparedPendingOutcomes.entries);
+                _queuePendingHostMessage(msg);
+                _commitPreparedTaskOutcomes(preparedPendingOutcomes);
+            } else {
+                appendedToHost = appendHostMessageSafely(host, msg, 'create_gemini_bubble');
+                if (appendedToHost) {
+                    _commitPreparedTaskOutcomes(preparedPendingOutcomes);
+                    _muteEarlierSegmentBubblesSpokenText(msgId);
+                }
+            }
         } else if (msg) {
-            // host 尚未初始化，放入待重发队列而非静默丢弃
+            // host 尚未初始化，放入待重发队列而非静默丢弃；延迟到刷入宿主成功后再静音同段旧气泡
             console.warn('[ChatAdapter] host not ready, queuing message', msgId);
+            preparedPendingOutcomes = _preparePendingTaskOutcomes(msg);
+            _attachDeferredMuteBubbleIds(msg, msgId);
+            _recordPendingMessageOutcomes(msg, preparedPendingOutcomes && preparedPendingOutcomes.entries);
             _queuePendingHostMessage(msg);
+            _commitPreparedTaskOutcomes(preparedPendingOutcomes);
         }
 
         var ref = createVirtualBubbleRef(msgId);
         ref.textContent = '[' + timeStr + '] \u{1F380} ' + cleanSentence;
         ref._stableTime = timeStr;
 
+        window._geminiTurnSpokenAwaitingBubble = false;
         window.currentGeminiMessage = ref;
         window.currentTurnGeminiBubbles = window.currentTurnGeminiBubbles || [];
         window.currentTurnGeminiBubbles.push(ref);
@@ -629,8 +913,7 @@
                     if (window._realisticGeminiQueue && window._realisticGeminiQueue.length > 0) {
                         processRealisticQueue(window._realisticGeminiVersion || 0);
                     } else {
-                        // Announce actual owner release, never a superseded queue.
-                        window.dispatchEvent(new CustomEvent('neko-realistic-queue-idle'));
+                        window.dispatchEvent(new Event('neko-realistic-queue-idle'));
                     }
                 }
             }
@@ -647,49 +930,89 @@
         var cleanFullText = normalizeGeminiText(fullText).replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
         if (!cleanFullText) return;
 
-        // 收拢本轮旧气泡（保留最后一个用于升级）
-        if (window.currentTurnGeminiBubbles && window.currentTurnGeminiBubbles.length > 1) {
-            var oldBubbles = window.currentTurnGeminiBubbles.slice(0, -1);
-            for (var bi = 0; bi < oldBubbles.length; bi++) {
-                var oldBubble = oldBubbles[bi];
-                if (typeof host.removeMessage === 'function' && oldBubble.dataset && oldBubble.dataset.reactChatMessageId) {
+        var existingBubbles = Array.isArray(window.currentTurnGeminiBubbles)
+            ? window.currentTurnGeminiBubbles.slice()
+            : [];
+        var canUpgradeExisting = existingBubbles.length > 0 && Boolean(window.currentGeminiMessage);
+
+        // 先收集待折叠旧气泡上的全部 task_outcome，但不提前删气泡或改窗口状态；
+        // 仅在宿主写入（新建或更新）成功后才提交待附加项并移除旧气泡，避免失败丢卡。
+        var bubblesToRemove = canUpgradeExisting
+            ? (existingBubbles.length > 1 ? existingBubbles.slice(0, -1) : [])
+            : existingBubbles;
+        var survivingBubble = canUpgradeExisting ? existingBubbles[existingBubbles.length - 1] : null;
+        var oldIds = [];
+        for (var oi = 0; oi < bubblesToRemove.length; oi++) {
+            var ob = bubblesToRemove[oi];
+            if (ob && ob.dataset && ob.dataset.reactChatMessageId) {
+                oldIds.push(ob.dataset.reactChatMessageId);
+            }
+        }
+        var collapsedOutcomeBlocks = _collectTaskOutcomeBlocksFromMessageIds(oldIds);
+
+        function removeCollapsedBubbles() {
+            if (typeof host.removeMessage !== 'function') return;
+            for (var bi = 0; bi < bubblesToRemove.length; bi++) {
+                var oldBubble = bubblesToRemove[bi];
+                if (oldBubble && oldBubble.dataset && oldBubble.dataset.reactChatMessageId) {
                     host.removeMessage(oldBubble.dataset.reactChatMessageId);
                 }
             }
-            window.currentTurnGeminiBubbles = [window.currentTurnGeminiBubbles[window.currentTurnGeminiBubbles.length - 1]];
         }
 
         // 无现有气泡 → 创建新的
-        if (!window.currentTurnGeminiBubbles || window.currentTurnGeminiBubbles.length === 0 ||
-            !window.currentGeminiMessage) {
+        if (!canUpgradeExisting) {
             var msgId = nextReactMessageId('assistant');
             var timeStr = getCurrentTimeString();
             var msg = buildMessage(msgId, 'assistant', getCurrentAssistantName(), timeStr, cleanFullText, 'streaming');
+            var preparedStructuredNew = null;
+            if (msg) {
+                if (collapsedOutcomeBlocks.length > 0) {
+                    var collapsedMerged = _prepareMergedTaskOutcomeBlocks(null, msg.turnId, msg.blocks, collapsedOutcomeBlocks);
+                    msg.blocks = collapsedMerged.blocks;
+                    preparedStructuredNew = collapsedMerged.prepared;
+                } else {
+                    preparedStructuredNew = _preparePendingTaskOutcomes(msg);
+                }
+                _applySpokenStreamTextToMessageObject(msg);
+            }
             var appendedToHost = appendHostMessageSafely(host, msg, 'render_structured_gemini_message');
             if (!appendedToHost) return;
+            _commitPreparedTaskOutcomes(preparedStructuredNew);
+            removeCollapsedBubbles();
 
             var ref = createVirtualBubbleRef(msgId);
             ref._stableTime = timeStr;
+            window._geminiTurnSpokenAwaitingBubble = false;
             window.currentGeminiMessage = ref;
-            window.currentTurnGeminiBubbles = window.currentTurnGeminiBubbles || [];
-            window.currentTurnGeminiBubbles.push(ref);
+            window.currentTurnGeminiBubbles = [ref];
             markAssistantVisibleResponseForAchievement();
             return;
         }
 
-        // 升级现有气泡
-        var existing = window.currentGeminiMessage;
+        // 升级现有气泡（若 currentGeminiMessage 指向待折叠旧气泡则对齐到保留气泡）
+        var existing = (bubblesToRemove.indexOf(window.currentGeminiMessage) !== -1 && survivingBubble)
+            ? survivingBubble
+            : window.currentGeminiMessage;
         var msgIdExisting = existing.dataset.reactChatMessageId;
         var stableTime = existing._stableTime || getCurrentTimeString();
         var updatedMsg = buildMessage(msgIdExisting, 'assistant', getCurrentAssistantName(), stableTime, cleanFullText, 'streaming');
         if (updatedMsg) {
-            host.updateMessage(msgIdExisting, {
+            var mergedStructured = _prepareMergedTaskOutcomeBlocks(msgIdExisting, updatedMsg.turnId, updatedMsg.blocks, collapsedOutcomeBlocks);
+            var updatePatch = {
                 author: updatedMsg.author,
                 time: updatedMsg.time,
                 avatarUrl: updatedMsg.avatarUrl,
-                blocks: updatedMsg.blocks,
+                blocks: mergedStructured.blocks,
                 status: 'streaming'
-            });
+            };
+            _applySpokenStreamTextToMessageObject(updatePatch);
+            if (_updateHostMessageSafely(host, msgIdExisting, updatePatch, { streamText: true, pendingMusicCommand: window._pendingMusicCommand })) {
+                _commitPreparedTaskOutcomes(mergedStructured.prepared);
+                removeCollapsedBubbles();
+                window.currentTurnGeminiBubbles = [existing];
+                window.currentGeminiMessage = existing;
+            }
         }
     }
 
@@ -702,10 +1025,7 @@
         window._isProcessingRealisticQueue = false;
         window._realisticProcessingOwner = null;
         var queue = window._realisticGeminiQueue;
-        if (!Array.isArray(queue) || queue.length === 0) {
-            window.dispatchEvent(new CustomEvent('neko-realistic-queue-idle'));
-            return;
-        }
+        if (!Array.isArray(queue) || queue.length === 0) return;
         // 同步创建所有待排队的 bubble
         for (var i = 0; i < queue.length; i++) {
             try {
@@ -715,8 +1035,8 @@
             } catch (_) {}
         }
         window._realisticGeminiQueue = [];
+        window.dispatchEvent(new Event('neko-realistic-queue-idle'));
         if (window.nekoReplyTail) window.nekoReplyTail.changed();
-        window.dispatchEvent(new CustomEvent('neko-realistic-queue-idle'));
     }
 
     // ======================== appendMessage（覆盖核心） ========================
@@ -725,13 +1045,68 @@
         if (typeof isNewMessage === 'undefined') isNewMessage = true;
         options = options || {};
         var structuredResponseBlocks = structuredBlocksFrom(options.blocks);
+        var uiEnabled = options.ui_enabled !== undefined ? options.ui_enabled : options.uiEnabled;
+        var ttsEnabled = options.tts_enabled !== undefined ? options.tts_enabled : options.ttsEnabled;
+        var ttsCutover = options.tts_cutover !== undefined ? options.tts_cutover : options.ttsCutover;
+        var optionTurnId = options.turn_id !== undefined ? options.turn_id : options.turnId;
+        var optionDeliveryIds = Array.isArray(options.delivery_ids)
+            ? options.delivery_ids
+            : (Array.isArray(options.deliveryIds) ? options.deliveryIds : null);
 
         var host = getHost();
+        if (host) _bindPowerDetailBridgeToHost(host);
         var bubbleCountBefore = window.currentTurnGeminiBubbles ? window.currentTurnGeminiBubbles.length : 0;
         var createdVisibleBubble = false;
 
         // 维护"本段 AI 回复"的完整文本（emotion analysis / subtitle 需要）
         if (sender === 'gemini') {
+            var resolvedTurnId = optionTurnId ? String(optionTurnId).trim() : getCurrentAssistantTurnId();
+            if (optionDeliveryIds && optionDeliveryIds.length > 0 && resolvedTurnId) {
+                _queueStagedDeliveriesForTurn(optionDeliveryIds, resolvedTurnId);
+            }
+
+            // 超长回复切换至小模型摘要后的纯口播片（ui_enabled === false && tts_enabled === true）：
+            // 只累积到 spokenStreamText 并推进字幕/胶囊口播流，绝不重复拼入主气泡正文。
+            if (uiEnabled === false && ttsEnabled === true) {
+                if (isNewMessage || window._geminiTurnEndSealed) {
+                    _flushPendingRealisticQueue();
+                    window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
+                    window._geminiTurnFullText = '';
+                    window._geminiTurnSpokenText = '';
+                    window._pendingMusicCommand = '';
+                    window._structuredGeminiStreaming = false;
+                    window._turnIsStructured = false;
+                    window._geminiTurnEndSealed = false;
+                    window._geminiTurnSpokenAwaitingBubble = true;
+                    window.currentTurnGeminiBubbles = [];
+                    window.currentTurnGeminiAttachments = [];
+                    window.currentGeminiMessage = null;
+                    beginCompactCaptionSegment();
+                    if (typeof window.beginSubtitleTurn === 'function') {
+                        window.beginSubtitleTurn();
+                    }
+                }
+                window._geminiTurnSpokenSplit = true;
+                var prevSpoken = typeof window._geminiTurnSpokenText === 'string' ? window._geminiTurnSpokenText : '';
+                if (ttsCutover === true && prevSpoken && !/\s$/.test(prevSpoken)) {
+                    prevSpoken += ' ';
+                }
+                window._geminiTurnSpokenText = prevSpoken + normalizeGeminiText(text);
+                var spokenClean = window._geminiTurnSpokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
+                if (spokenClean) {
+                    window._turnIsStructured = false;
+                    if (typeof window.updateSubtitleStreamingText === 'function') {
+                        window.updateSubtitleStreamingText(spokenClean);
+                    }
+                    emitCompactCaptionUpdate(spokenClean);
+                    _syncSpokenStreamTextToActiveBubble(spokenClean, resolvedTurnId);
+                }
+                return false;
+            }
+            if (uiEnabled === false) {
+                return false;
+            }
+
             // ── Segment boundary detection ──────────────────────────────────
             // 一个 dialog turn 内可能出现多段独立的 AI 回复，每段都是一个
             // 完整的 utterance（独立音频、独立 turn_end、独立 emotion）：
@@ -761,6 +1136,9 @@
                 _flushPendingRealisticQueue();
                 window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
                 window._geminiTurnFullText = '';
+                window._geminiTurnSpokenText = '';
+                window._geminiTurnSpokenSplit = false;
+                window._geminiTurnSpokenAwaitingBubble = false;
                 window._pendingMusicCommand = '';
                 window._structuredGeminiStreaming = false;
                 window._turnIsStructured = false;
@@ -788,18 +1166,29 @@
             // 常驻字幕流式写入（adapter 是生产常驻路径；PR #777 漏了这段，导致 React
             // 聊天窗口下字幕只能等 turn_end 才首次出现，视觉上像"一口气显示"）。
             // 结构化命中时改走 [markdown] 占位，turn_end 跳过翻译。
+            // 若 tts_enabled === false（超长回复切点后的纯界面正文），只入主气泡，
+            // 不进入字幕与胶囊口播流。
             var streamingText = window._geminiTurnFullText.replace(/\[play_music:[^\]]*(\]|$)/g, '');
-            if (!window._turnIsStructured && looksLikeStructuredRichText(streamingText)) {
-                window._turnIsStructured = true;
-            }
-            if (window._turnIsStructured) {
-                if (typeof window.markSubtitleStructured === 'function') {
-                    window.markSubtitleStructured();
+            if (ttsEnabled === false) {
+                window._geminiTurnSpokenSplit = true;
+            } else {
+                var prevSpokenNormal = typeof window._geminiTurnSpokenText === 'string' ? window._geminiTurnSpokenText : '';
+                window._geminiTurnSpokenText = prevSpokenNormal + normalizeGeminiText(text);
+                var spokenStreamingText = window._geminiTurnSpokenSplit
+                    ? window._geminiTurnSpokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '')
+                    : streamingText;
+                if (!window._turnIsStructured && looksLikeStructuredRichText(spokenStreamingText)) {
+                    window._turnIsStructured = true;
                 }
-            } else if (typeof window.updateSubtitleStreamingText === 'function') {
-                window.updateSubtitleStreamingText(streamingText);
+                if (window._turnIsStructured) {
+                    if (typeof window.markSubtitleStructured === 'function') {
+                        window.markSubtitleStructured();
+                    }
+                } else if (typeof window.updateSubtitleStreamingText === 'function') {
+                    window.updateSubtitleStreamingText(spokenStreamingText);
+                }
+                emitCompactCaptionUpdate(spokenStreamingText);
             }
-            emitCompactCaptionUpdate(streamingText);
         }
 
         // Reached only by a gemini_response frame carrying `blocks`, which
@@ -829,15 +1218,22 @@
                 blocks: structuredResponseBlocks,
                 status: 'streaming'
             };
+            _applySpokenStreamTextToMessageObject(structuredMessage);
+            var preparedPassthrough = null;
             if (host && typeof host.appendMessage === 'function') {
                 _tryFlushPendingHostMessages();
+                preparedPassthrough = _preparePendingTaskOutcomes(structuredMessage);
                 if (!appendHostMessageSafely(host, structuredMessage, 'structured_passthrough')) {
                     return false;
                 }
+                _commitPreparedTaskOutcomes(preparedPassthrough);
                 markAssistantVisibleResponseForAchievement();
             } else {
                 console.warn('[ChatAdapter] host not ready, queuing structured passthrough', structuredMessageId);
+                preparedPassthrough = _preparePendingTaskOutcomes(structuredMessage);
+                _recordPendingMessageOutcomes(structuredMessage, preparedPassthrough && preparedPassthrough.entries);
                 _queuePendingHostMessage(structuredMessage);
+                _commitPreparedTaskOutcomes(preparedPassthrough);
                 _tryFlushPendingHostMessages();
             }
             var structuredRef = createVirtualBubbleRef(structuredMessageId);
@@ -856,37 +1252,18 @@
                 window._pendingMusicCommand = '';
             }
 
-            var incoming = normalizeGeminiText(text);
-
-            // 未闭合的音乐指令片段
-            if (window._pendingMusicCommand) {
-                incoming = window._pendingMusicCommand + incoming;
-                window._pendingMusicCommand = '';
-            }
-            var openBracketMatch = incoming.match(/\[[^\]]*$/);
-            if (openBracketMatch) {
-                var partialText = openBracketMatch[0];
-                var normalizedPartial = normalizeGeminiText(partialText).toLowerCase();
-                var targetPrefix = '[play_music:';
-                if (normalizedPartial.startsWith(targetPrefix) || targetPrefix.startsWith(normalizedPartial)) {
-                    window._pendingMusicCommand = partialText;
-                    incoming = incoming.slice(0, openBracketMatch.index);
-                }
-            }
+            var incoming = cleanMusicFromChunk(text);
 
             var prev = typeof window._realisticGeminiBuffer === 'string' ? window._realisticGeminiBuffer : '';
             var combined = prev + incoming;
             combined = combined.replace(/\[play_music:[^\]]*(\]|$)/g, '');
 
-            var fullTurnText = (typeof window._geminiTurnFullText === 'string' ? window._geminiTurnFullText : '')
-                .replace(/\[play_music:[^\]]*(\]|$)/g, '');
-
             // structured text detection
-            if (looksLikeStructuredRichText(fullTurnText) || looksLikeStructuredRichText(combined)) {
+            if (looksLikeStructuredRichText(streamingText) || looksLikeStructuredRichText(combined)) {
                 window._structuredGeminiStreaming = true;
                 window._realisticGeminiBuffer = combined;
                 window._realisticGeminiQueue = [];
-                renderStructuredGeminiMessage(fullTurnText || combined);
+                renderStructuredGeminiMessage(streamingText || combined);
                 return;
             }
 
@@ -916,8 +1293,14 @@
                 var msgId = nextReactMessageId('assistant');
                 var timeStr = getCurrentTimeString();
                 var msg = buildMessage(msgId, 'assistant', getCurrentAssistantName(), timeStr, cleanNewText, 'streaming');
+                var preparedMergeNew = null;
+                if (msg) {
+                    _applySpokenStreamTextToMessageObject(msg);
+                    preparedMergeNew = _preparePendingTaskOutcomes(msg);
+                }
                 var appendedToHost = appendHostMessageSafely(host, msg, 'merge_new_message');
                 if (!appendedToHost) return createdVisibleBubble;
+                _commitPreparedTaskOutcomes(preparedMergeNew);
 
                 var ref = createVirtualBubbleRef(msgId);
                 ref._stableTime = timeStr;
@@ -941,8 +1324,14 @@
                     var newId = nextReactMessageId('assistant');
                     var newTime = getCurrentTimeString();
                     var newMsg = buildMessage(newId, 'assistant', getCurrentAssistantName(), newTime, cleanText, 'streaming');
+                    var preparedMergeCont = null;
+                    if (newMsg) {
+                        _applySpokenStreamTextToMessageObject(newMsg);
+                        preparedMergeCont = _preparePendingTaskOutcomes(newMsg);
+                    }
                     var appendedToHost = appendHostMessageSafely(host, newMsg, 'merge_continuation_first_visible');
                     if (!appendedToHost) return createdVisibleBubble;
+                    _commitPreparedTaskOutcomes(preparedMergeCont);
 
                     var newRef = createVirtualBubbleRef(newId);
                     newRef._stableTime = newTime;
@@ -958,18 +1347,22 @@
             // 场景 B: 气泡已存在，追加更新（_geminiTurnFullText 是 per-segment
             // 累积，已在 startNewSegment 处重置过，不需要再 slice）。
             else if (window.currentGeminiMessage && host) {
-                var fullMergeText = (window._geminiTurnFullText || '').replace(/\[play_music:[^\]]*(\]|$)/g, '');
                 var existingId = window.currentGeminiMessage.dataset.reactChatMessageId;
                 var stableTime = window.currentGeminiMessage._stableTime || getCurrentTimeString();
-                var updatedMsg = buildMessage(existingId, 'assistant', getCurrentAssistantName(), stableTime, fullMergeText, 'streaming');
+                var updatedMsg = buildMessage(existingId, 'assistant', getCurrentAssistantName(), stableTime, streamingText, 'streaming');
                 if (updatedMsg) {
-                    host.updateMessage(existingId, {
+                    var preservedMerged = _prepareMergedTaskOutcomeBlocks(existingId, updatedMsg.turnId, updatedMsg.blocks);
+                    var mergePatch = {
                         author: updatedMsg.author,
                         time: updatedMsg.time,
                         avatarUrl: updatedMsg.avatarUrl,
-                        blocks: updatedMsg.blocks,
+                        blocks: preservedMerged.blocks,
                         status: 'streaming'
-                    });
+                    };
+                    _applySpokenStreamTextToMessageObject(mergePatch);
+                    if (_updateHostMessageSafely(host, existingId, mergePatch, { streamText: true, pendingMusicCommand: window._pendingMusicCommand })) {
+                        _commitPreparedTaskOutcomes(preservedMerged.prepared);
+                    }
                 }
             }
 
@@ -1085,6 +1478,14 @@
     }
 
     function appendReactChatBlocks(payload, tailPlacement) {
+        // In Electron multi-window mode the Pet window ('/') owns the raw
+        // WebSocket and forwards frames to /chat and /chat_full mirrors while
+        // never opening its own React chat overlay. Skip appending here on the
+        // Pet window so image cards never duplicate or fetch media off-screen.
+        if (window.__NEKO_MULTI_WINDOW__ === true
+                && !/^\/chat(?:_full)?(?:\/|$)/.test((window.location && window.location.pathname) || '')) {
+            return false;
+        }
         if (payload && payload.reply_tail && !tailPlacement) {
             return !!(window.nekoReplyTail && window.nekoReplyTail.enqueue(payload));
         }
@@ -1108,11 +1509,36 @@
         var meta = payload && payload.metadata ? payload.metadata : {};
         var sourceName = typeof meta.source_name === 'string' ? meta.source_name.trim() : '';
         var sourceKind = typeof meta.source === 'string' && meta.source ? meta.source : 'plugin';
-        var messageIdPrefix = payload.request_id
-            ? 'plugin-blocks-' + String(payload.request_id)
-            : 'plugin-blocks';
+        var requestId = payload && payload.request_id ? String(payload.request_id).trim() : '';
+        var messageId = '';
+        if (sourceKind === 'task_agent' && requestId && !tailPlacement) {
+            messageId = requestId.indexOf('task-media:') === 0
+                ? requestId
+                : 'task-media-' + requestId;
+            var hostMessages = host && typeof host.getState === 'function'
+                ? ((host.getState() && host.getState().messages) || [])
+                : [];
+            var existingHostMsg = hostMessages.find(function (m) { return m && m.id === messageId; });
+            if (existingHostMsg) {
+                if (host && typeof host.updateMessage === 'function') {
+                    host.updateMessage(messageId, { blocks: blocks });
+                }
+                return true;
+            }
+            var pendingMsg = _pendingHostMessages.find(function (m) { return m && m.id === messageId; });
+            if (pendingMsg) {
+                pendingMsg.blocks = blocks;
+                _tryFlushPendingHostMessages();
+                return true;
+            }
+        } else {
+            var messageIdPrefix = requestId
+                ? 'plugin-blocks-' + requestId
+                : 'plugin-blocks';
+            messageId = nextReactMessageId(messageIdPrefix);
+        }
         var message = {
-            id: nextReactMessageId(messageIdPrefix),
+            id: messageId,
             role: 'system',
             // The schema requires a NON-EMPTY author, so neither undefined nor
             // "" renders at all — the push would be dropped in validation.
@@ -1187,6 +1613,728 @@
         var tid = String(turnId || '').trim();
         if (!tid) return;
         host.removeMessage('topic-hint-' + tid);
+    }
+
+    // ======================== task_outcome 伴随卡投递生命周期 & 使魔详文桥接 ========================
+
+    var _STAGED_TASK_OUTCOME_MAX = 64;
+    var _COMMITTED_DELIVERY_MAX = 200;
+    var _stagedTaskOutcomes = {};
+    var _stagedTaskOutcomeOrder = [];
+    var _pendingAttachByTurnId = {};
+    var _committedDeliveryIds = {};
+    var _committedDeliveryOrder = [];
+    var _standaloneRetryCounts = {};
+    var _standaloneRetryTimers = {};
+    var _STANDALONE_RETRY_MAX = 3;
+    var _STANDALONE_RETRY_DELAY_MS = 250;
+    var _powerDetailBridgeBoundHost = null;
+
+    function _isPetWindowInMultiWindowMode() {
+        return window.__NEKO_MULTI_WINDOW__ === true
+            && !/^\/chat(?:_full)?(?:\/|$)/.test((window.location && window.location.pathname) || '');
+    }
+
+    function _clearStandaloneRetry(deliveryId) {
+        if (!deliveryId) return;
+        if (_standaloneRetryTimers[deliveryId]) {
+            clearTimeout(_standaloneRetryTimers[deliveryId]);
+            delete _standaloneRetryTimers[deliveryId];
+        }
+        delete _standaloneRetryCounts[deliveryId];
+    }
+
+    function _clearTaskOutcomeQueues() {
+        Object.keys(_standaloneRetryTimers).forEach(function (id) {
+            clearTimeout(_standaloneRetryTimers[id]);
+        });
+        _stagedTaskOutcomes = {};
+        _stagedTaskOutcomeOrder = [];
+        _pendingAttachByTurnId = {};
+        _committedDeliveryIds = {};
+        _committedDeliveryOrder = [];
+        _standaloneRetryCounts = {};
+        _standaloneRetryTimers = {};
+    }
+
+    function _rememberCommittedDelivery(deliveryId) {
+        if (!deliveryId || _committedDeliveryIds[deliveryId]) return;
+        _clearStandaloneRetry(deliveryId);
+        _committedDeliveryIds[deliveryId] = true;
+        _committedDeliveryOrder.push(deliveryId);
+        while (_committedDeliveryOrder.length > _COMMITTED_DELIVERY_MAX) {
+            var evicted = _committedDeliveryOrder.shift();
+            if (evicted) delete _committedDeliveryIds[evicted];
+        }
+    }
+
+    function _forgetCommittedDelivery(deliveryId) {
+        if (!deliveryId) return;
+        delete _committedDeliveryIds[deliveryId];
+        var idx = _committedDeliveryOrder.indexOf(deliveryId);
+        if (idx >= 0) _committedDeliveryOrder.splice(idx, 1);
+    }
+
+    function _recordPendingMessageOutcomes(message, entries) {
+        if (!message || typeof message !== 'object' || !Array.isArray(entries) || entries.length === 0) return;
+        var existing = Array.isArray(message._nekoCommittedOutcomes)
+            ? message._nekoCommittedOutcomes.slice()
+            : [];
+        for (var i = 0; i < entries.length; i++) {
+            var entry = entries[i];
+            if (!entry || !entry.deliveryId || !entry.block) continue;
+            var already = existing.some(function (item) {
+                return item && item.deliveryId === entry.deliveryId;
+            });
+            if (!already) {
+                existing.push({
+                    deliveryId: entry.deliveryId,
+                    turnId: entry.turnId ? String(entry.turnId) : '',
+                    block: entry.block
+                });
+            }
+        }
+        if (existing.length === 0) return;
+        try {
+            Object.defineProperty(message, '_nekoCommittedOutcomes', {
+                value: existing,
+                writable: true,
+                configurable: true,
+                enumerable: false
+            });
+        } catch (_) {
+            message._nekoCommittedOutcomes = existing;
+        }
+    }
+
+    function _restoreDroppedPendingMessageOutcomes(droppedMsg) {
+        if (!droppedMsg || typeof droppedMsg !== 'object') return;
+        var outcomes = Array.isArray(droppedMsg._nekoCommittedOutcomes)
+            ? droppedMsg._nekoCommittedOutcomes
+            : [];
+        if (outcomes.length === 0 && typeof droppedMsg.id === 'string' && droppedMsg.id.indexOf('task-outcome-') === 0) {
+            var fallbackDeliveryId = droppedMsg.id.slice('task-outcome-'.length);
+            var fallbackBlock = Array.isArray(droppedMsg.blocks)
+                ? droppedMsg.blocks.find(function (b) { return b && b.type === 'task_outcome'; })
+                : null;
+            if (fallbackDeliveryId && fallbackBlock) {
+                outcomes = [{ deliveryId: fallbackDeliveryId, turnId: '', block: fallbackBlock }];
+            }
+        }
+        for (var i = 0; i < outcomes.length; i++) {
+            var item = outcomes[i];
+            if (!item || !item.deliveryId || !item.block) continue;
+            _forgetCommittedDelivery(item.deliveryId);
+            if (item.turnId) {
+                _pendingAttachByTurnId[item.turnId] = _pendingAttachByTurnId[item.turnId] || [];
+                var exists = _pendingAttachByTurnId[item.turnId].some(function (entry) {
+                    return entry && entry.deliveryId === item.deliveryId;
+                });
+                if (!exists) {
+                    _pendingAttachByTurnId[item.turnId].push({
+                        deliveryId: item.deliveryId,
+                        block: item.block
+                    });
+                }
+            } else {
+                _storeStagedOutcome(item.deliveryId, item.block);
+            }
+        }
+        droppedMsg._nekoCommittedOutcomes = null;
+    }
+
+    function _removeStagedDelivery(deliveryId) {
+        if (!deliveryId) return;
+        _clearStandaloneRetry(deliveryId);
+        delete _stagedTaskOutcomes[deliveryId];
+        var idx = _stagedTaskOutcomeOrder.indexOf(deliveryId);
+        if (idx >= 0) _stagedTaskOutcomeOrder.splice(idx, 1);
+    }
+
+    function _withdrawPendingHostMessageOutcome(deliveryId) {
+        if (!deliveryId || _pendingHostMessages.length === 0) return;
+        var standaloneId = 'task-outcome-' + deliveryId;
+        for (var i = _pendingHostMessages.length - 1; i >= 0; i--) {
+            var pendingMsg = _pendingHostMessages[i];
+            if (!pendingMsg || typeof pendingMsg !== 'object') continue;
+            var isStandaloneTarget = pendingMsg.id === standaloneId;
+            var outcomes = Array.isArray(pendingMsg._nekoCommittedOutcomes)
+                ? pendingMsg._nekoCommittedOutcomes
+                : null;
+            var removedBlocks = [];
+            var keptOutcomes = [];
+            var hadOutcomeEntry = false;
+            if (outcomes) {
+                for (var oi = 0; oi < outcomes.length; oi++) {
+                    var entry = outcomes[oi];
+                    if (entry && entry.deliveryId === deliveryId) {
+                        hadOutcomeEntry = true;
+                        if (entry.block) removedBlocks.push(entry.block);
+                    } else if (entry) {
+                        keptOutcomes.push(entry);
+                    }
+                }
+                if (hadOutcomeEntry) {
+                    pendingMsg._nekoCommittedOutcomes = keptOutcomes.length > 0 ? keptOutcomes : null;
+                }
+            }
+            if (!isStandaloneTarget && !hadOutcomeEntry) continue;
+            if (Array.isArray(pendingMsg.blocks)) {
+                if (isStandaloneTarget) {
+                    pendingMsg.blocks = pendingMsg.blocks.filter(function (blk) {
+                        return !(blk && blk.type === 'task_outcome');
+                    });
+                } else if (removedBlocks.length > 0) {
+                    pendingMsg.blocks = pendingMsg.blocks.filter(function (blk) {
+                        if (!blk || blk.type !== 'task_outcome') return true;
+                        var matchesRemoved = removedBlocks.some(function (rb) {
+                            return rb.commissionId === blk.commissionId && rb.status === blk.status;
+                        });
+                        if (!matchesRemoved) return true;
+                        var stillOwnedByKept = keptOutcomes.some(function (ko) {
+                            return ko.block
+                                && ko.block.commissionId === blk.commissionId
+                                && ko.block.status === blk.status;
+                        });
+                        return stillOwnedByKept;
+                    });
+                }
+            }
+            var hasRemainingBlocks = Array.isArray(pendingMsg.blocks) && pendingMsg.blocks.length > 0;
+            var hasBodyText = typeof pendingMsg.text === 'string' && pendingMsg.text.trim().length > 0;
+            if ((isStandaloneTarget || pendingMsg.role === 'system') && !hasRemainingBlocks && !hasBodyText) {
+                _pendingHostMessages.splice(i, 1);
+            }
+        }
+    }
+
+    function _removePendingAttachDelivery(deliveryId) {
+        if (!deliveryId) return;
+        Object.keys(_pendingAttachByTurnId).forEach(function (turnKey) {
+            var list = _pendingAttachByTurnId[turnKey];
+            if (!Array.isArray(list)) return;
+            var filtered = list.filter(function (entry) { return entry.deliveryId !== deliveryId; });
+            if (filtered.length > 0) {
+                _pendingAttachByTurnId[turnKey] = filtered;
+            } else {
+                delete _pendingAttachByTurnId[turnKey];
+            }
+        });
+    }
+
+    function _findMessageById(messageId) {
+        if (!messageId) return null;
+        var host = getHost();
+        if (host && typeof host.getState === 'function') {
+            var snapshot = host.getState();
+            var msgs = snapshot && Array.isArray(snapshot.messages) ? snapshot.messages : [];
+            for (var i = msgs.length - 1; i >= 0; i--) {
+                if (msgs[i] && msgs[i].id === messageId) return { source: 'host', message: msgs[i] };
+            }
+        }
+        for (var j = _pendingHostMessages.length - 1; j >= 0; j--) {
+            if (_pendingHostMessages[j] && _pendingHostMessages[j].id === messageId) {
+                return { source: 'pending', message: _pendingHostMessages[j] };
+            }
+        }
+        return null;
+    }
+
+    function _extractMessageSeq(message) {
+        var id = message && typeof message.id === 'string' ? message.id : '';
+        var match = id.match(/-(\d+)$/);
+        return match ? Number(match[1]) : -1;
+    }
+
+    function _isPendingCandidateNewer(pendingMsg, hostMsg) {
+        if (!pendingMsg) return false;
+        if (!hostMsg) return true;
+        if (pendingMsg.id && hostMsg.id && pendingMsg.id === hostMsg.id) return false;
+        var pCreated = typeof pendingMsg.createdAt === 'number' && Number.isFinite(pendingMsg.createdAt)
+            ? pendingMsg.createdAt : null;
+        var hCreated = typeof hostMsg.createdAt === 'number' && Number.isFinite(hostMsg.createdAt)
+            ? hostMsg.createdAt : null;
+        if (pCreated !== null && hCreated !== null && pCreated !== hCreated) {
+            return pCreated > hCreated;
+        }
+        var pSeq = _extractMessageSeq(pendingMsg);
+        var hSeq = _extractMessageSeq(hostMsg);
+        if (pSeq >= 0 && hSeq >= 0 && pSeq !== hSeq) {
+            return pSeq > hSeq;
+        }
+        return true;
+    }
+
+    function _findLatestAssistantMessageByTurnId(turnId) {
+        if (!turnId) return null;
+        var hostCandidate = null;
+        var host = getHost();
+        if (host && typeof host.getState === 'function') {
+            var snapshot = host.getState();
+            var msgs = snapshot && Array.isArray(snapshot.messages) ? snapshot.messages : [];
+            for (var i = msgs.length - 1; i >= 0; i--) {
+                var m = msgs[i];
+                if (m && m.role === 'assistant' && String(m.turnId || '') === turnId) {
+                    hostCandidate = { source: 'host', message: m };
+                    break;
+                }
+            }
+        }
+        var pendingCandidate = null;
+        for (var j = _pendingHostMessages.length - 1; j >= 0; j--) {
+            var pm = _pendingHostMessages[j];
+            if (pm && pm.role === 'assistant' && String(pm.turnId || '') === turnId) {
+                pendingCandidate = { source: 'pending', message: pm };
+                break;
+            }
+        }
+        if (hostCandidate && pendingCandidate) {
+            return _isPendingCandidateNewer(pendingCandidate.message, hostCandidate.message)
+                ? pendingCandidate
+                : hostCandidate;
+        }
+        return pendingCandidate || hostCandidate;
+    }
+
+    function _blocksContainOutcome(blocks, block) {
+        if (!Array.isArray(blocks) || !block) return false;
+        return blocks.some(function (existing) {
+            return existing && existing.type === 'task_outcome'
+                && existing.commissionId === block.commissionId
+                && existing.status === block.status;
+        });
+    }
+
+    function _updateHostMessageSafely(host, messageId, patch, options) {
+        if (!host || typeof host.updateMessage !== 'function') return false;
+        try {
+            var res = arguments.length >= 4
+                ? host.updateMessage(messageId, patch, options)
+                : host.updateMessage(messageId, patch);
+            return res !== false && res !== null;
+        } catch (error) {
+            console.warn('[ChatAdapter] host.updateMessage failed', messageId, error);
+            return false;
+        }
+    }
+
+    function _appendOutcomeBlockToTarget(target, block, deliveryId) {
+        var existingBlocks = Array.isArray(target.message.blocks) ? target.message.blocks.slice() : [];
+        if (!_blocksContainOutcome(existingBlocks, block)) {
+            existingBlocks.push(block);
+        }
+        if (target.source === 'host') {
+            var host = getHost();
+            if (!_updateHostMessageSafely(host, target.message.id, { blocks: existingBlocks })) {
+                return false;
+            }
+            _rememberCommittedDelivery(deliveryId);
+            return true;
+        }
+        target.message.blocks = existingBlocks;
+        _recordPendingMessageOutcomes(target.message, [{
+            deliveryId: deliveryId,
+            turnId: target.message.turnId || '',
+            block: block
+        }]);
+        _rememberCommittedDelivery(deliveryId);
+        _tryFlushPendingHostMessages();
+        return true;
+    }
+
+    function _preparePendingTaskOutcomes(message) {
+        if (!message || message.role !== 'assistant' || !message.turnId) return null;
+        var turnKey = String(message.turnId);
+        var pending = _pendingAttachByTurnId[turnKey];
+        if (!Array.isArray(pending) || pending.length === 0) return null;
+        if (!Array.isArray(message.blocks)) message.blocks = [];
+        var deliveryIds = [];
+        var entries = [];
+        for (var i = 0; i < pending.length; i++) {
+            var entry = pending[i];
+            if (!entry || !entry.block) continue;
+            if (_committedDeliveryIds[entry.deliveryId]) {
+                deliveryIds.push(entry.deliveryId);
+                continue;
+            }
+            if (!_blocksContainOutcome(message.blocks, entry.block)) {
+                message.blocks.push(entry.block);
+            }
+            deliveryIds.push(entry.deliveryId);
+            entries.push({
+                deliveryId: entry.deliveryId,
+                turnId: turnKey,
+                block: entry.block
+            });
+        }
+        return deliveryIds.length > 0 ? { turnKey: turnKey, deliveryIds: deliveryIds, entries: entries } : null;
+    }
+
+    function _commitPreparedTaskOutcomes(prepared) {
+        if (!prepared || !prepared.turnKey || !Array.isArray(prepared.deliveryIds) || prepared.deliveryIds.length === 0) {
+            return;
+        }
+        var consumed = {};
+        for (var i = 0; i < prepared.deliveryIds.length; i++) {
+            var id = prepared.deliveryIds[i];
+            if (!id) continue;
+            consumed[id] = true;
+            _rememberCommittedDelivery(id);
+        }
+        var list = _pendingAttachByTurnId[prepared.turnKey];
+        if (Array.isArray(list)) {
+            var remaining = list.filter(function (entry) { return !entry || !consumed[entry.deliveryId]; });
+            if (remaining.length > 0) {
+                _pendingAttachByTurnId[prepared.turnKey] = remaining;
+            } else {
+                delete _pendingAttachByTurnId[prepared.turnKey];
+            }
+        }
+    }
+
+    function _collectTaskOutcomeBlocksFromMessageIds(messageIds) {
+        var collected = [];
+        if (!Array.isArray(messageIds) || messageIds.length === 0) return collected;
+        for (var i = 0; i < messageIds.length; i++) {
+            var id = messageIds[i];
+            if (!id) continue;
+            var found = _findMessageById(id);
+            if (!found || !Array.isArray(found.message.blocks)) continue;
+            for (var j = 0; j < found.message.blocks.length; j++) {
+                var blk = found.message.blocks[j];
+                if (blk && blk.type === 'task_outcome' && !_blocksContainOutcome(collected, blk)) {
+                    collected.push(blk);
+                }
+            }
+        }
+        return collected;
+    }
+
+    function _prepareMergedTaskOutcomeBlocks(messageId, turnId, nextBlocks, extraOutcomes) {
+        var merged = Array.isArray(nextBlocks) ? nextBlocks.slice() : [];
+        if (Array.isArray(extraOutcomes)) {
+            for (var e = 0; e < extraOutcomes.length; e++) {
+                var extraBlk = extraOutcomes[e];
+                if (extraBlk && extraBlk.type === 'task_outcome' && !_blocksContainOutcome(merged, extraBlk)) {
+                    merged.push(extraBlk);
+                }
+            }
+        }
+        var found = _findMessageById(messageId);
+        if (found && Array.isArray(found.message.blocks)) {
+            for (var i = 0; i < found.message.blocks.length; i++) {
+                var blk = found.message.blocks[i];
+                if (blk && blk.type === 'task_outcome' && !_blocksContainOutcome(merged, blk)) {
+                    merged.push(blk);
+                }
+            }
+        }
+        var prepared = null;
+        if (turnId && Array.isArray(_pendingAttachByTurnId[String(turnId)])) {
+            var turnKey = String(turnId);
+            var pending = _pendingAttachByTurnId[turnKey];
+            var deliveryIds = [];
+            for (var j = 0; j < pending.length; j++) {
+                var entry = pending[j];
+                if (entry && entry.block) {
+                    if (!_committedDeliveryIds[entry.deliveryId] && !_blocksContainOutcome(merged, entry.block)) {
+                        merged.push(entry.block);
+                    }
+                    deliveryIds.push(entry.deliveryId);
+                }
+            }
+            if (deliveryIds.length > 0) {
+                prepared = { turnKey: turnKey, deliveryIds: deliveryIds };
+            }
+        }
+        return { blocks: merged, prepared: prepared };
+    }
+
+    function _queueStagedDeliveriesForTurn(deliveryIds, turnId) {
+        if (!Array.isArray(deliveryIds) || !turnId) return;
+        for (var i = 0; i < deliveryIds.length; i++) {
+            var deliveryId = String(deliveryIds[i] || '').trim();
+            if (!deliveryId || _committedDeliveryIds[deliveryId]) continue;
+            var staged = _stagedTaskOutcomes[deliveryId];
+            if (!staged || !staged.block) continue;
+            var existingTarget = _findLatestAssistantMessageByTurnId(turnId);
+            if (existingTarget) {
+                if (_appendOutcomeBlockToTarget(existingTarget, staged.block, deliveryId)) {
+                    _removeStagedDelivery(deliveryId);
+                }
+            } else {
+                _pendingAttachByTurnId[turnId] = _pendingAttachByTurnId[turnId] || [];
+                _pendingAttachByTurnId[turnId].push({ deliveryId: deliveryId, block: staged.block });
+                _removeStagedDelivery(deliveryId);
+            }
+        }
+    }
+
+    function getGeminiTurnSpokenText() {
+        var raw = typeof window._geminiTurnSpokenText === 'string' ? window._geminiTurnSpokenText : '';
+        return raw.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
+    }
+
+    function _applySpokenStreamTextToMessageObject(messageOrPatch) {
+        if (!messageOrPatch || !window._geminiTurnSpokenSplit) return;
+        messageOrPatch.spokenStreamText = getGeminiTurnSpokenText();
+    }
+
+    // 同一口播分流段内若产生了多个气泡（realistic 模式），只有最新气泡承载该段累计口播文本，
+    // 同段早期气泡置 spokenStreamText='' 静音（不漏出原始界面正文，也不与跨段同前缀文本混淆）。
+    function _collectEarlierSegmentBubbleIds(activeMessageId) {
+        if (!window._geminiTurnSpokenSplit) return [];
+        var bubbles = window.currentTurnGeminiBubbles;
+        if (!Array.isArray(bubbles) || bubbles.length === 0) return [];
+        var ids = [];
+        for (var i = 0; i < bubbles.length; i++) {
+            var b = bubbles[i];
+            var bid = b && b.dataset && b.dataset.reactChatMessageId ? b.dataset.reactChatMessageId : '';
+            if (!bid || bid === activeMessageId) continue;
+            if (ids.indexOf(bid) === -1) ids.push(bid);
+        }
+        return ids;
+    }
+
+    function _muteBubbleIdsSpokenText(bubbleIds) {
+        if (!Array.isArray(bubbleIds) || bubbleIds.length === 0) return;
+        var host = getHost();
+        for (var i = 0; i < bubbleIds.length; i++) {
+            var bid = bubbleIds[i];
+            if (!bid) continue;
+            var patched = false;
+            if (host && typeof host.updateMessage === 'function') {
+                patched = _updateHostMessageSafely(host, bid, { spokenStreamText: '' });
+            }
+            if (!patched) {
+                _patchPendingHostMessage(bid, { spokenStreamText: '' });
+            }
+        }
+    }
+
+    function _attachDeferredMuteBubbleIds(message, activeMessageId) {
+        if (!message || typeof message !== 'object') return;
+        var ids = _collectEarlierSegmentBubbleIds(activeMessageId);
+        if (ids.length === 0) return;
+        var existing = Array.isArray(message._nekoDeferredMuteBubbleIds)
+            ? message._nekoDeferredMuteBubbleIds.slice()
+            : [];
+        for (var i = 0; i < ids.length; i++) {
+            if (existing.indexOf(ids[i]) === -1) existing.push(ids[i]);
+        }
+        try {
+            Object.defineProperty(message, '_nekoDeferredMuteBubbleIds', {
+                value: existing,
+                writable: true,
+                configurable: true,
+                enumerable: false
+            });
+        } catch (_) {
+            message._nekoDeferredMuteBubbleIds = existing;
+        }
+    }
+
+    function _muteEarlierSegmentBubblesSpokenText(activeMessageId) {
+        _muteBubbleIdsSpokenText(_collectEarlierSegmentBubbleIds(activeMessageId));
+    }
+
+    function _syncSpokenStreamTextToActiveBubble(spokenText, turnId) {
+        if (!spokenText) return;
+        var targetId = window.currentGeminiMessage
+            && window.currentGeminiMessage.dataset
+            && window.currentGeminiMessage.dataset.reactChatMessageId
+            ? window.currentGeminiMessage.dataset.reactChatMessageId
+            : '';
+        if (!targetId && turnId && !window._geminiTurnSpokenAwaitingBubble) {
+            var found = _findLatestAssistantMessageByTurnId(turnId);
+            if (found && found.message) targetId = found.message.id;
+        }
+        if (!targetId) return;
+        var host = getHost();
+        var updatedInHost = false;
+        if (host && typeof host.updateMessage === 'function') {
+            try {
+                updatedInHost = Boolean(host.updateMessage(targetId, { spokenStreamText: spokenText }));
+            } catch (error) {
+                console.warn('[ChatAdapter] host.updateMessage failed', targetId, error);
+                updatedInHost = false;
+            }
+        }
+        if (updatedInHost) {
+            _muteEarlierSegmentBubblesSpokenText(targetId);
+            return;
+        }
+        if (_patchPendingHostMessage(targetId, { spokenStreamText: spokenText })) {
+            for (var p = _pendingHostMessages.length - 1; p >= 0; p--) {
+                if (_pendingHostMessages[p] && _pendingHostMessages[p].id === targetId) {
+                    _attachDeferredMuteBubbleIds(_pendingHostMessages[p], targetId);
+                    break;
+                }
+            }
+        }
+    }
+
+    function _storeStagedOutcome(deliveryId, block) {
+        if (!_stagedTaskOutcomes[deliveryId]) {
+            _stagedTaskOutcomeOrder.push(deliveryId);
+            while (_stagedTaskOutcomeOrder.length > _STAGED_TASK_OUTCOME_MAX) {
+                var oldest = _stagedTaskOutcomeOrder.shift();
+                if (oldest) {
+                    _clearStandaloneRetry(oldest);
+                    delete _stagedTaskOutcomes[oldest];
+                }
+            }
+        }
+        _stagedTaskOutcomes[deliveryId] = {
+            deliveryId: deliveryId,
+            block: block,
+            stagedAt: Date.now()
+        };
+    }
+
+    function _scheduleStandaloneOutcomeRetry(deliveryId) {
+        var count = _standaloneRetryCounts[deliveryId] || 0;
+        if (count >= _STANDALONE_RETRY_MAX || _standaloneRetryTimers[deliveryId]) return;
+        _standaloneRetryCounts[deliveryId] = count + 1;
+        _standaloneRetryTimers[deliveryId] = setTimeout(function () {
+            delete _standaloneRetryTimers[deliveryId];
+            if (_committedDeliveryIds[deliveryId] || !_stagedTaskOutcomes[deliveryId]) return;
+            commitReactTaskOutcome({ delivery_id: deliveryId, mode: 'standalone' });
+        }, _STANDALONE_RETRY_DELAY_MS);
+    }
+
+    function stageReactTaskOutcome(frame) {
+        if (_isPetWindowInMultiWindowMode()) return false;
+        if (!frame || typeof frame !== 'object') return false;
+        var deliveryId = String(frame.delivery_id || frame.deliveryId || '').trim();
+        var block = normalizeTaskOutcomeBlock(frame.block);
+        if (!deliveryId || !block) return false;
+        _storeStagedOutcome(deliveryId, block);
+        return true;
+    }
+
+    function commitReactTaskOutcome(frame) {
+        if (_isPetWindowInMultiWindowMode()) return false;
+        if (!frame || typeof frame !== 'object') return false;
+        var deliveryId = String(frame.delivery_id || frame.deliveryId || '').trim();
+        var mode = String(frame.mode || '').trim();
+        if (!deliveryId) return false;
+
+        // withdraw 仅用于清理过期冗余（同委托更新覆盖 / 切角色 / 清聊），绝不上屏
+        if (mode === 'withdraw') {
+            _removeStagedDelivery(deliveryId);
+            _removePendingAttachDelivery(deliveryId);
+            _withdrawPendingHostMessageOutcome(deliveryId);
+            return true;
+        }
+
+        if (_committedDeliveryIds[deliveryId]) {
+            _removeStagedDelivery(deliveryId);
+            return true;
+        }
+
+        var staged = _stagedTaskOutcomes[deliveryId];
+        var block = (staged && staged.block) || normalizeTaskOutcomeBlock(frame.block);
+        if (!block) return false;
+
+        var turnId = String(frame.turn_id || frame.turnId || '').trim();
+        if (mode === 'attach' && turnId) {
+            var target = _findLatestAssistantMessageByTurnId(turnId);
+            if (target) {
+                var attached = _appendOutcomeBlockToTarget(target, block, deliveryId);
+                if (attached) {
+                    _removeStagedDelivery(deliveryId);
+                } else if (!staged) {
+                    _storeStagedOutcome(deliveryId, block);
+                }
+                return attached;
+            }
+            _pendingAttachByTurnId[turnId] = _pendingAttachByTurnId[turnId] || [];
+            var alreadyQueued = _pendingAttachByTurnId[turnId].some(function (entry) {
+                return entry && entry.deliveryId === deliveryId;
+            });
+            if (!alreadyQueued) {
+                _pendingAttachByTurnId[turnId].push({ deliveryId: deliveryId, block: block });
+            }
+            _removeStagedDelivery(deliveryId);
+            return true;
+        }
+
+        // standalone（以及缺少 turn_id 的兜底）：直接独立上屏，写宿主成功后再清暂存并记账，失败保留暂存并有界重试
+        var fallbackAuthor = (block.familiar && block.familiar.title)
+            || (window.t ? window.t('agent.taskOutcome.familiarFallback', 'Familiar') : 'Familiar');
+        var standaloneMessage = {
+            id: 'task-outcome-' + deliveryId,
+            role: 'system',
+            author: String(fallbackAuthor || 'Familiar').trim() || 'Familiar',
+            time: getCurrentTimeString(),
+            createdAt: Date.now(),
+            blocks: [block],
+            status: 'sent'
+        };
+        var host = getHost();
+        if (host && typeof host.appendMessage === 'function') {
+            _bindPowerDetailBridgeToHost(host);
+            _tryFlushPendingHostMessages();
+            if (_pendingHostMessages.length > 0) {
+                _recordPendingMessageOutcomes(standaloneMessage, [{
+                    deliveryId: deliveryId,
+                    turnId: '',
+                    block: block
+                }]);
+                _queuePendingHostMessage(standaloneMessage);
+                _removeStagedDelivery(deliveryId);
+                _removePendingAttachDelivery(deliveryId);
+                _rememberCommittedDelivery(deliveryId);
+                return true;
+            } else if (!appendHostMessageSafely(host, standaloneMessage, 'task_outcome_standalone')) {
+                if (!staged) _storeStagedOutcome(deliveryId, block);
+                _scheduleStandaloneOutcomeRetry(deliveryId);
+                return false;
+            }
+            _removeStagedDelivery(deliveryId);
+            _removePendingAttachDelivery(deliveryId);
+            _rememberCommittedDelivery(deliveryId);
+            return true;
+        }
+        _recordPendingMessageOutcomes(standaloneMessage, [{
+            deliveryId: deliveryId,
+            turnId: '',
+            block: block
+        }]);
+        _queuePendingHostMessage(standaloneMessage);
+        _removeStagedDelivery(deliveryId);
+        _removePendingAttachDelivery(deliveryId);
+        _rememberCommittedDelivery(deliveryId);
+        _tryFlushPendingHostMessages();
+        return true;
+    }
+
+    // 严禁走 openExternalUrl 甩进系统浏览器：所有使魔详文深链统一经由 AgentHUD.openPowerWindow(ref)
+    // 返回 undefined 以满足 React Chat Zod hostCallback 的 z.void() 校验。
+    function openReactPowerDetail(ref) {
+        var normalized = normalizePowerDetailRef(ref);
+        if (!normalized) return undefined;
+        if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
+            try {
+                window.AgentHUD.openPowerWindow(normalized);
+            } catch (error) {
+                console.warn('[ChatAdapter] AgentHUD.openPowerWindow failed', error);
+            }
+        }
+        return undefined;
+    }
+
+    function _bindPowerDetailBridgeToHost(host) {
+        if (!host || typeof host.setViewProps !== 'function') return;
+        if (_powerDetailBridgeBoundHost === host) return;
+        _powerDetailBridgeBoundHost = host;
+        try {
+            host.setViewProps({ onOpenPowerDetail: openReactPowerDetail });
+        } catch (error) {
+            _powerDetailBridgeBoundHost = null;
+            console.warn('[ChatAdapter] bind onOpenPowerDetail failed', error);
+        }
     }
 
     // ======================== 串门台词（visit_line / visit_line_delta） ========================
@@ -1279,6 +2427,12 @@
     window.appendReactTopicHint = appendReactTopicHint;
     window.appendReactChatBlocks = appendReactChatBlocks;
     window.removeReactTopicHint = removeReactTopicHint;
+    window.stageReactTaskOutcome = stageReactTaskOutcome;
+    window.commitReactTaskOutcome = commitReactTaskOutcome;
+    window.handleReactTaskOutcomeStage = stageReactTaskOutcome;
+    window.handleReactTaskOutcomeCommit = commitReactTaskOutcome;
+    window.openReactPowerDetail = openReactPowerDetail;
+    window.getGeminiTurnSpokenText = getGeminiTurnSpokenText;
 
     // 覆盖 appChat 上的方法
     if (window.appChat) {
@@ -1289,6 +2443,12 @@
         window.appChat.appendReactChatBlocks = appendReactChatBlocks;
         window.appChat.appendReactTopicHint = appendReactTopicHint;
         window.appChat.removeReactTopicHint = removeReactTopicHint;
+        window.appChat.stageReactTaskOutcome = stageReactTaskOutcome;
+        window.appChat.commitReactTaskOutcome = commitReactTaskOutcome;
+        window.appChat.handleTaskOutcomeStage = stageReactTaskOutcome;
+        window.appChat.handleTaskOutcomeCommit = commitReactTaskOutcome;
+        window.appChat.openPowerDetail = openReactPowerDetail;
+        window.appChat.getGeminiTurnSpokenText = getGeminiTurnSpokenText;
         window.appChat.setReactMessageStatus = setReactMessageStatus;
         window.appChat.renderVisitLine = renderVisitLine;
     }
@@ -1301,8 +2461,12 @@
     // init() 的 chat-avatar-preview-updated 事件可能在本脚本或 reactChatWindowHost 就绪前触发，
     // 延迟到所有同步脚本加载完成后主动刷新一次
     setTimeout(refreshReactAssistantAvatars, 0);
-    // 同时尝试重放 host 未就绪期间缓存的消息
-    setTimeout(_tryFlushPendingHostMessages, 0);
+    // 同时尝试重放 host 未就绪期间缓存的消息并绑定使魔详文深链回调
+    setTimeout(function () {
+        var host = getHost();
+        if (host) _bindPowerDetailBridgeToHost(host);
+        _tryFlushPendingHostMessages();
+    }, 0);
 
     // ======================== 隐藏旧 chat container ========================
 
@@ -1344,6 +2508,7 @@
         }
         var host = getHost();
         if (host && typeof host.openWindow === 'function') {
+            _bindPowerDetailBridgeToHost(host);
             host.openWindow();
         } else {
             setTimeout(autoOpenReactChat, 200);

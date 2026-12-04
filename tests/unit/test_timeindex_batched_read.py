@@ -200,6 +200,82 @@ def test_latest_assistant_texts_are_bounded_filtered_and_chronological(
     assert result.skipped_row_count == 1
 
 
+def test_latest_assistant_timestamps_stay_aligned_with_messages(
+    timeindex_module,
+    tmp_path,
+):
+    """One timestamp per returned message, skipped rows contributing none.
+
+    The habitual-phrase job rebuilds sessions from these, so a timestamp
+    taken from a skipped user row, or a list compacted past a NULL, would
+    attach a reply to the wrong sitting.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    rows = [
+        {"session_id": "1", "message": _stored_message("ai", "first"), "timestamp": None},
+        {
+            "session_id": "2",
+            "message": _stored_message("human", "user turn"),
+            "timestamp": "2026-01-01 09:30:00.000000",
+        },
+        {
+            "session_id": "3",
+            "message": _stored_message("ai", "second"),
+            "timestamp": "2026-01-01 10:00:00.000000",
+        },
+        {
+            "session_id": "4",
+            "message": _stored_message("ai", "third"),
+            # An unusual offset on purpose: it differs from the local zone of
+            # any machine running this, so dropping it without converting fails.
+            "timestamp": "2026-01-02T08:15:00+05:45",
+        },
+    ]
+    manager, engine = _create_manager(timeindex_module, tmp_path, rows)
+    try:
+        result = manager.retrieve_latest_assistant_texts("cat", 10, batch_size=1)
+    finally:
+        engine.dispose()
+
+    offset = timezone(timedelta(hours=5, minutes=45))
+    assert result.messages == ["first", "second", "third"]
+    assert result.timestamps == [
+        None,
+        datetime(2026, 1, 1, 10, 0, 0),
+        datetime(2026, 1, 2, 8, 15, 0, tzinfo=offset).astimezone().replace(tzinfo=None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00", "1960-01-01T00:00:00+00:00"],
+    ids=["year-1-ahead", "year-9999-behind", "before-epoch"],
+)
+def test_an_unconvertible_timestamp_costs_one_cell_not_the_read(
+    timeindex_module,
+    tmp_path,
+    stamp,
+):
+    """Converting an offset to local time can fail; the row keeps its text."""
+    rows = [
+        {"session_id": "1", "message": _stored_message("ai", "odd"), "timestamp": stamp},
+        {
+            "session_id": "2",
+            "message": _stored_message("ai", "fine"),
+            "timestamp": "2026-01-01 10:00:00.000000",
+        },
+    ]
+    manager, engine = _create_manager(timeindex_module, tmp_path, rows)
+    try:
+        result = manager.retrieve_latest_assistant_texts("cat", 10)
+    finally:
+        engine.dispose()
+
+    assert sorted(result.messages) == ["fine", "odd"]
+    assert len(result.timestamps) == len(result.messages)
+
+
 def test_latest_assistant_texts_include_null_timestamps_across_pages(
     timeindex_module,
     tmp_path,
@@ -845,87 +921,6 @@ async def test_async_later_page_exception_propagates_after_closing_connection(
         await anext(iterator)
     assert tracker["active"] == 0
     assert tracker["exits"] == 2
-
-
-def test_wide_corpus_reader_consumes_batches_and_still_cleans_up(
-    timeindex_module,
-    tmp_path,
-    monkeypatch,
-):
-    logger_module = types.ModuleType("tests.testbench.logger")
-    logger_module.python_logger = _NullLogger
-    monkeypatch.setitem(sys.modules, "tests.testbench.logger", logger_module)
-
-    calls: dict = {"cleanup": 0}
-
-    class _FakeTimeIndexedMemory:
-        def __init__(self, _recent_history_manager):
-            pass
-
-        def iter_original_by_timeframe_batches(
-            self,
-            character,
-            start_time,
-            end_time,
-            *,
-            batch_size,
-            limit_rows,
-        ):
-            calls["args"] = (
-                character,
-                start_time,
-                end_time,
-                batch_size,
-                limit_rows,
-            )
-            yield [
-                ("2026-01-01", "s0", '{"type":"human","data":{"content":"hello"}}'),
-                ("2026-01-02", "s1", '{"type":"ai","data":{"content":""}}'),
-            ]
-            if calls.get("fail_after_first"):
-                raise RuntimeError("later page failed")
-            yield [
-                ("2026-01-03", "s2", '{"type":"ai","data":{"content":"world"}}'),
-            ]
-
-        def cleanup(self):
-            calls["cleanup"] += 1
-
-    fake_timeindex = types.ModuleType("memory.timeindex")
-    fake_timeindex.TimeIndexedMemory = _FakeTimeIndexedMemory
-    monkeypatch.setitem(sys.modules, "memory.timeindex", fake_timeindex)
-
-    module_name = "_conversation_corpus_batched_read_under_test"
-    module_path = (
-        Path(__file__).parents[1] / "testbench" / "pipeline" / "conversation_corpus.py"
-    )
-    spec = importlib.util.spec_from_file_location(module_name, module_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    character_dir = tmp_path / "cat"
-    character_dir.mkdir()
-    (character_dir / "time_indexed.db").touch()
-    monkeypatch.setattr(module, "_character_memory_dir", lambda _name: character_dir)
-
-    turns, warnings, present = module.load_time_indexed_turns("cat", limit_rows=3)
-
-    assert present is True
-    assert warnings == []
-    assert [turn["content"] for turn in turns] == ["hello", "world"]
-    assert turns[1]["id"] == module._db_turn_id("s2", 2)
-    assert calls["args"][0] == "cat"
-    assert calls["args"][3:] == (module._TIME_INDEX_BATCH_SIZE, 3)
-    assert calls["cleanup"] == 1
-
-    calls["fail_after_first"] = True
-    turns, warnings, present = module.load_time_indexed_turns("cat", limit_rows=3)
-    assert present is True
-    assert turns == []
-    assert len(warnings) == 1
-    assert "later page failed" in warnings[0]
-    assert calls["cleanup"] == 2
 
 
 def test_schema_migration_adds_timestamp_indexes(timeindex_module, tmp_path):

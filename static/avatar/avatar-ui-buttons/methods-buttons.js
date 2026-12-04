@@ -246,6 +246,134 @@
     };
 })();
 
+// 「隐藏喵宇宙入口」：只收起角色旁按钮栏里的喵宇宙按钮，让按钮栏更简洁；社区功能本身不受影响。
+// 偏好由本模块独占一个 localStorage 键（与自动变猫等猫咪设置同一做法），
+// 不进 project_neko_settings，避免其他窗口带着旧值保存时把它覆盖回去。
+// 开关入口：设置弹窗「动画设置」最后一行，以及桌面端聚合设置页「通用 → 喵宇宙」
+// （经 NEKO-PC pet-preference-actions 调用 setHidden）。
+(function setupCommunityEntryVisibility() {
+    const STORAGE_KEY = 'neko.communityEntry.hidden';
+    const CHANGE_EVENT = 'neko-community-entry-visibility-changed';
+    let hidden = false;
+
+    try {
+        hidden = window.localStorage && window.localStorage.getItem(STORAGE_KEY) === 'true';
+    } catch (_) {
+        hidden = false;
+    }
+
+    function isHidden() {
+        return hidden === true;
+    }
+
+    function apply() {
+        document.querySelectorAll('[data-community-entry="true"]').forEach((wrapper) => {
+            wrapper.style.display = hidden ? 'none' : 'flex';
+        });
+    }
+
+    function update(next, { persist }) {
+        const changed = hidden !== next;
+        hidden = next;
+        if (persist) {
+            try {
+                if (window.localStorage) window.localStorage.setItem(STORAGE_KEY, next ? 'true' : 'false');
+            } catch (_) {}
+        }
+        apply();
+        if (!changed) return;
+        try {
+            window.dispatchEvent(new CustomEvent(CHANGE_EVENT, { detail: { hidden: next } }));
+        } catch (_) {}
+    }
+
+    function setHidden(next) {
+        update(next === true, { persist: true });
+        return isHidden();
+    }
+
+    // 其他窗口改了偏好时同步（storage 事件只在别的窗口写入时触发）。
+    window.addEventListener('storage', (event) => {
+        if (event.key !== STORAGE_KEY) return;
+        update(event.newValue === 'true', { persist: false });
+    });
+
+    window.nekoCommunityEntry = window.nekoCommunityEntry || {
+        STORAGE_KEY,
+        CHANGE_EVENT,
+        isHidden,
+        setHidden,
+        apply
+    };
+})();
+
+// 锤子按钮（id 'agent'）：点一下直接打开喵能力界面，不再弹小面板。
+// 小面板照常建在页面里，只留给新手教程：教程平时自己调 showPopup 打开它，
+// 退路里还会模拟点一下锤子再等面板出现，所以教程运行时这里不拦，照旧弹面板。
+// 面板已经开着（比如教程留下的）时也不拦，让原来的点击把它收起。
+// 要靠屏幕共享流截图的平台（个别 Linux Wayland）也不拦：小面板的键鼠开关会在这次点击里先拿屏幕共享，
+// 喵能力界面在另一个窗口、另一个端口，做不了这一步。
+(function () {
+    function isReservedForTutorial() {
+        try {
+            if (window.isInTutorial === true) return true;
+            const manager = window.universalTutorialManager;
+            if (manager && manager.isTutorialRunning === true) return true;
+            if (typeof window.isNekoShortcutBlockedByTutorial === 'function'
+                && window.isNekoShortcutBlockedByTutorial() === true) {
+                return true;
+            }
+        } catch (_) {}
+        return false;
+    }
+
+    function isPopupOpen(prefix) {
+        const popup = document.getElementById(`${prefix}-popup-agent`);
+        return !!(popup && popup.style.display === 'flex' && popup.style.opacity === '1');
+    }
+
+    function needsCaptureStream() {
+        try {
+            return typeof window.computerUseNeedsCaptureStream === 'function'
+                && window.computerUseNeedsCaptureStream() === true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    // 返回 true 表示已经打开了喵能力界面、这次点击到此为止。
+    function handleClick(event, prefix, manager) {
+        if (isReservedForTutorial() || isPopupOpen(prefix) || needsCaptureStream()) return false;
+        const hud = window.AgentHUD;
+        if (!hud || typeof hud.openPowerWindow !== 'function') return false;
+        let opened = null;
+        try {
+            opened = hud.openPowerWindow();
+        } catch (_) {
+            opened = null;
+        }
+        // 窗口没开出来（被拦截、壳拒绝打开）：照旧弹小面板，这次点击不白点。
+        if (!opened) return false;
+        if (event) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+        // 原来点锤子会收起互斥的「设置」面板（渲染器监听里的 config.exclusive），这里照做。
+        if (manager && typeof manager.closePopupById === 'function') {
+            try {
+                manager.closePopupById('settings');
+            } catch (_) {}
+        }
+        return true;
+    }
+
+    window.nekoAgentButton = window.nekoAgentButton || {
+        isReservedForTutorial,
+        needsCaptureStream,
+        handleClick
+    };
+})();
+
 Object.assign(AvatarButtonMixin.methods, {
     buttons(ManagerPrototype, prefix, options) {
         ManagerPrototype.getDefaultButtonConfigs = function() {
@@ -330,6 +458,9 @@ Object.assign(AvatarButtonMixin.methods, {
             if (config.mobileOnly) {
                 btnWrapper.dataset.mobileOnly = 'true';
             }
+            if (config.id === 'social') {
+                btnWrapper.dataset.communityEntry = 'true';
+            }
             Object.assign(btnWrapper.style, {
                 position: 'relative',
                 display: 'flex',
@@ -341,6 +472,10 @@ Object.assign(AvatarButtonMixin.methods, {
                 flex: '0 0 48px',
                 boxSizing: 'border-box'
             });
+            if (btnWrapper.dataset.communityEntry === 'true'
+                && window.nekoCommunityEntry && window.nekoCommunityEntry.isHidden()) {
+                btnWrapper.style.display = 'none';
+            }
 
             const stopWrapperEvent = (e) => { e.stopPropagation(); };
             ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'mouseup', 'touchstart', 'touchmove', 'touchend'].forEach(evt => {
@@ -440,6 +575,13 @@ Object.assign(AvatarButtonMixin.methods, {
                 window.nekoSocialUnlock.registerButton(btn, imgOff, imgOn);
             }
 
+            if (config.id === 'agent' && window.nekoAgentButton) {
+                // 捕获阶段先处理：打开了喵能力界面就不再走各渲染器弹小面板的监听器。
+                btn.addEventListener('click', (e) => {
+                    window.nekoAgentButton.handleClick(e, prefix, this);
+                }, true);
+            }
+
             // 阻止按钮上的指针事件传播
             const stopBtnEvent = (e) => { e.stopPropagation(); };
             ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'mouseup', 'touchstart', 'touchmove', 'touchend'].forEach(evt => {
@@ -501,6 +643,10 @@ Object.assign(AvatarButtonMixin.methods, {
                 : window.innerWidth <= 768;
             buttonsContainer.querySelectorAll('[data-mobile-only="true"]').forEach((wrapper) => {
                 wrapper.style.display = isMobile ? 'flex' : 'none';
+            });
+            const communityHidden = !!(window.nekoCommunityEntry && window.nekoCommunityEntry.isHidden());
+            buttonsContainer.querySelectorAll('[data-community-entry="true"]').forEach((wrapper) => {
+                wrapper.style.display = communityHidden ? 'none' : 'flex';
             });
         };
 

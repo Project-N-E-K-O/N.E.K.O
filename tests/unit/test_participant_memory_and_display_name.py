@@ -780,11 +780,15 @@ async def test_scoped_forget_serializes_with_archive_sweep(tmp_path):
         await save_task
         stats = await forget_task
 
+    from memory.archive_shards import read_fact_archive_sync
+
     assert stats == {"facts": 0, "facts_archive": 1}
     assert [row["id"] for row in json.loads(
         facts_path.read_text(encoding="utf-8")
     )] == ["other"]
-    assert json.loads(archive_path.read_text(encoding="utf-8")) == []
+    assert read_fact_archive_sync(
+        str(tmp_path), strict=True, legacy_path=str(archive_path)
+    ) == []
 
 
 @pytest.mark.asyncio
@@ -1891,9 +1895,14 @@ def test_scoped_synthesis_rechecks_forget_epoch_before_append():
 
     source = inspect.getsource(SynthesisMixin.synthesize_reflections)
     assert "forget_epoch = (" in source
-    assert source.count("_subject_forget_epoch(") >= 2
-    assert "_subject_forget_is_active(" in source
+    assert "_subject_forget_epoch(" in source
+    # Both late writes (skip -> covered_fact_ids, and the append) recheck.
+    assert source.count("self._subject_forget_overlapped(") >= 2
     assert "dropping late result" in source
+    assert "dropping late skip" in source
+    helper = inspect.getsource(SynthesisMixin._subject_forget_overlapped)
+    assert "_subject_forget_epoch(" in helper
+    assert "_subject_forget_is_active(" in helper
 
 
 @pytest.mark.asyncio

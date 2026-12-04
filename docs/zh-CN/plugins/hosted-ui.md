@@ -106,13 +106,15 @@ permissions = ["state:read"]
 | `.md`, `.mdx` | `markdown` |
 | `.html`, `.htm` | `static` |
 
+在托管静态面板的 `permissions` 列表中加入 `file:download`，即可允许面板在 iframe 内触发浏览器下载。此权限仅对托管的静态 `panel` 生效。文件保存位置由浏览器或 Electron 宿主决定。
+
 ## 2. Python 侧提供状态和动作
 
 ```python
 from plugin.sdk.plugin import (
     NekoPluginBase,  # 默认插件基类。
     neko_plugin,     # 默认插件发现装饰器。
-    plugin_entry,    # 默认后端 entry，也是 LLM 可见工具。
+    plugin_entry,    # 默认后端 entry，Agent 和其他插件也能调用。
     ui,              # Hosted UI 装饰器：context 和 action。
     tr,              # 推荐：声明插件本地 i18n 引用。
     Ok,              # 推荐：成功结果辅助函数。
@@ -146,7 +148,7 @@ class MyPlugin(NekoPluginBase):
         id="refresh_item",
         name=tr("entries.refresh.name", default="Refresh Item"),
         description=tr("entries.refresh.description", default="Refresh an item."),
-        # 推荐：schema 会用于表单、参数提示和 LLM 工具元数据。
+        # 推荐：schema 用于表单和校验提示，也会发布给调用方。
         input_schema={
             "type": "object",
             "properties": {
@@ -157,7 +159,7 @@ class MyPlugin(NekoPluginBase):
             },
             "required": ["item_id"],
         },
-        # 可选：告诉 LLM 侧重点关注哪些返回字段。
+        # 可选：读取结果的模型能看到的返回字段。
         llm_result_fields=["message"],
     )
     async def refresh_item(self, item_id: str, **_):
@@ -168,7 +170,8 @@ class MyPlugin(NekoPluginBase):
 
 - `@ui.context(id="dashboard")` 的返回值会进入 `props.state`。
 - `@ui.action(...)` 会把某个后端 entry 暴露为 UI 动作。
-- `@plugin_entry(...)` 仍然是后端可调用入口，也是 LLM 可见工具元数据。
+- `@plugin_entry(...)` 仍然是后端可调用入口，Agent 和其他插件也能调用它。它不是主对话模型的工具，见[选择 `@plugin_entry` 还是 `@llm_tool`](/zh-CN/plugins/tool-calling#choosing-an-entry-type)。
+- `llm_result_fields` 限定读取结果的模型能看到哪些返回字段，见[控制 AI 看到的返回内容](./entries#controlling-what-the-ai-sees)。
 - `tr(...)` 声明插件本地 i18n key，并提供英文默认值。
 - `refresh_context=True` 表示动作成功后自动刷新上下文。
 
@@ -284,6 +287,8 @@ tr("actions.refresh.label", default="Refresh")
 # Python 运行时：适合插件代码自己生成消息时使用。
 self.i18n.t("messages.done", default="Done")
 ```
+
+`self.i18n.t(...)` 不跟随查看者的语言：不传 `locale=` 时使用插件的 `default_locale`，然后是它的基础语言（例如 `fr-CA` 的 `fr`），再然后是 `en`，最后是 `default` 参数或键名。需要按每个用户语言显示的文本，请放在 `tr(...)` 声明里（由宿主按用户解析），或用 TSX 的 `props.t(...)`。
 
 ```tsx
 // TSX 运行时：所有可见 UI 文本优先用 props.t(...)。
@@ -531,3 +536,40 @@ plugin/plugins/mcp_adapter/
 - toast 和 confirm dialog
 - 插件本地 i18n
 - hosted TSX 测试
+
+## 请求专注模式与全屏
+
+Static UI 与 Hosted TSX 共用宿主确认弹窗，仅支持当前可见的 panel，guide/docs 不支持。
+`focus` 隐藏侧栏和页面操作区，`fullscreen` 全屏显示面板；iframe 保持挂载，保留草稿和组件状态。
+
+```tsx
+const result = await props.api.display.requestMode("fullscreen") // 也支持 "focus"
+const state = await props.api.display.getState()
+const unsubscribe = props.api.display.onStateChange(state => { /* 更新界面 */ })
+// 在 effect cleanup 中调用 unsubscribe。
+await props.api.display.exit()
+```
+
+Static 页面通过 `NekoPluginDisplay` 使用同一套 API：
+
+```html
+<script src="/plugin-ui-sdk/display.js"></script>
+<button id="expand">扩大显示</button>
+<script>
+document.getElementById("expand").onclick = () => NekoPluginDisplay.requestMode("focus")
+</script>
+```
+
+`getState()` 返回 `{ mode, supportedModes }`，mode 为 `normal`、`focus` 或 `fullscreen`。
+请求返回 `{ status, state, reason? }`，status 为 `applied`、`declined`、`unsupported`、
+`cancelled`、`busy` 或 `failed`。重复请求当前模式直接成功，不再弹窗。
+直接在顶层打开静态页面时返回 `unsupported`。
+
+- 进入模式需要宿主确认；确认按钮的真实点击直接调用 Fullscreen API，无需 Python action。
+- 确认请求不使用普通 action 超时，由用户确认、取消或文档销毁结束。
+- 其他功能占用全屏或原生转换尚未结束时返回 `busy`；原生操作失败返回 `failed`，不自动切换其他模式。
+- 退出恢复会话前布局；用户通过宿主明确退出专注时，保留其选择的普通布局。
+- 客户端在宿主加载握手完成后才发送请求；重新连接会同步状态监听器，包括缓存文档恢复。
+- 切换 panel、导航或替换文档会结束旧会话。客户端在 `pageshow` / `pagehide` 登记和释放文档，忽略旧响应；文档销毁时，待处理的 `getState()` 以 `AbortError` 拒绝。
+
+桌面全屏需要配套 Electron 宿主支持；此 API 不提供原生窗口尺寸调整或最大化能力。

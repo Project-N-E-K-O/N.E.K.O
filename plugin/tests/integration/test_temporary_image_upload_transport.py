@@ -43,6 +43,7 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
             host.downlink_endpoint,
             host.uplink_endpoint,
             host.uplink_token,
+            message_uplink_endpoint=host.message_uplink_endpoint,
             image_uplink_endpoint=host.image_uplink_endpoint,
         )
         manager = PluginCommunicationResourceManager(plugin_id="demo", transport=host)
@@ -52,7 +53,6 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
             config_path=tmp_path / "plugin.toml",
             logger=_Logger(),  # type: ignore[arg-type]
             status_queue=None,
-            _response_queue=responses,
             _image_transport=child,
         )
 
@@ -60,7 +60,7 @@ def test_public_image_upload_crosses_the_dedicated_media_transport(
             while True:
                 item = await child.recv_downlink(timeout_ms=100)
                 if item is not None and item[0] == CH_RESP:
-                    if not ctx._dispatch_direct_response(item[1]):
+                    if not ctx._dispatch_rpc_response(item[1]):
                         await responses.put(item[1])
 
         await manager.start()
@@ -98,23 +98,36 @@ def test_media_backpressure_does_not_block_control_uplink() -> None:
             host.downlink_endpoint,
             host.uplink_endpoint,
             host.uplink_token,
+            message_uplink_endpoint=host.message_uplink_endpoint,
             image_uplink_endpoint=host.image_uplink_endpoint,
         )
         payload = b"x" * (512 * 1024)
-        flood = [
-            asyncio.create_task(
-                child.send_image(
-                    f"flood-{index}",
-                    mime="image/jpeg",
-                    data=payload,
-                    timeout=0.25,
-                )
-            )
-            for index in range(32)
-        ]
+        flood: list[asyncio.Task[None]] = []
         try:
-            outcomes = await asyncio.gather(*flood, return_exceptions=True)
-            assert any(isinstance(item, TimeoutError) for item in outcomes)
+            # Nobody drains the host's image socket, so sends must start timing
+            # out once it is full. How much fits is platform dependent: besides
+            # the two 8-message HWMs, Linux autotunes loopback TCP buffers to
+            # several MB, enough to absorb a single 32 x 512 KiB wave. Flood in
+            # concurrent waves until one send times out (bounded at 8 waves).
+            saturated = False
+            for wave in range(8):
+                batch = [
+                    asyncio.create_task(
+                        child.send_image(
+                            f"flood-{wave}-{index}",
+                            mime="image/jpeg",
+                            data=payload,
+                            timeout=0.25,
+                        )
+                    )
+                    for index in range(32)
+                ]
+                flood.extend(batch)
+                outcomes = await asyncio.gather(*batch, return_exceptions=True)
+                if any(isinstance(item, TimeoutError) for item in outcomes):
+                    saturated = True
+                    break
+            assert saturated
             await asyncio.wait_for(
                 asyncio.to_thread(
                     child.send_uplink,
@@ -154,6 +167,7 @@ def test_image_upload_from_a_timer_thread_resolves_on_its_own_event_loop(
             host.downlink_endpoint,
             host.uplink_endpoint,
             host.uplink_token,
+            message_uplink_endpoint=host.message_uplink_endpoint,
             image_uplink_endpoint=host.image_uplink_endpoint,
         )
         manager = PluginCommunicationResourceManager(plugin_id="demo", transport=host)
@@ -162,7 +176,6 @@ def test_image_upload_from_a_timer_thread_resolves_on_its_own_event_loop(
             config_path=tmp_path / "plugin.toml",
             logger=_Logger(),  # type: ignore[arg-type]
             status_queue=None,
-            _response_queue=asyncio.Queue(),
             _image_transport=child,
         )
 
@@ -170,7 +183,7 @@ def test_image_upload_from_a_timer_thread_resolves_on_its_own_event_loop(
             while True:
                 item = await child.recv_downlink(timeout_ms=100)
                 if item is not None and item[0] == CH_RESP:
-                    ctx._dispatch_direct_response(item[1])
+                    ctx._dispatch_rpc_response(item[1])
 
         await manager.start()
         pump = asyncio.create_task(_pump_responses())
@@ -197,6 +210,7 @@ def test_image_transport_rejects_oversized_payload_before_sending() -> None:
             host.downlink_endpoint,
             host.uplink_endpoint,
             host.uplink_token,
+            message_uplink_endpoint=host.message_uplink_endpoint,
             image_uplink_endpoint=host.image_uplink_endpoint,
         )
         try:
@@ -238,6 +252,7 @@ def test_shutdown_completes_promptly_with_a_real_send_in_flight() -> None:
         host.downlink_endpoint,
         host.uplink_endpoint,
         host.uplink_token,
+        message_uplink_endpoint=host.message_uplink_endpoint,
         image_uplink_endpoint=host.image_uplink_endpoint,
     )
     # No consumer, tiny outbound queue: the send below genuinely blocks.

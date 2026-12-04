@@ -57,6 +57,18 @@ CLOUDSAVE_DISABLED_ENV = "NEKO_CLOUDSAVE_DISABLED"
 CLOUDSAVE_DISABLED_LOCAL_STATE_UNAVAILABLE = "local_state_unavailable"
 
 
+# Local deletion safety net for cloudsave exports:
+# - Hold back propagating sudden local disappearances of managed memory files
+#   for 30s so transient antivirus/editor temp-replace glitches never erase cloud copies.
+# - Trip a circuit-breaker before propagating mass deletions exceeding the per-sync
+#   file quota (set above len(MANAGED_MEMORY_FILENAMES) so one character's files
+#   cannot falsely trip it) or dropping >= 50% of untombstoned, non-renamed characters
+#   in a single sync.
+CLOUDSAVE_DELETE_GRACE_SECONDS = 30.0
+CLOUDSAVE_MAX_DELETES_PER_SYNC = 24
+CLOUDSAVE_MAX_CHARACTER_DELETE_RATIO = 0.5
+
+
 WRITE_BLOCKING_MODES = frozenset(
     {
         ROOT_MODE_BOOTSTRAP_IMPORTING,
@@ -123,6 +135,22 @@ MANAGED_MEMORY_FILENAMES = (
     # all-dedup days; independently syncing/rolling back them and facts desynchronizes ledger,
     # so hash/upload/delete/restore together (missing files skipped with is_file/exists).
     "external_import_state.json",
+    # Pinned important facts (memory/pinned_facts.py): what the user asked to
+    # be remembered, so it travels with facts.json. Its store keeps no cache,
+    # so an apply that rewrites it needs no eviction hook.
+    "pinned_facts.json",
+    # Shared experiences (memory/experiences.py): what the user and the
+    # character watched, played and did together. Summarized from
+    # conversations that are compressed away afterwards, so it cannot be
+    # rebuilt. Its store keeps no cache (every write re-reads the file), so an
+    # apply that rewrites it needs no eviction hook. The cards moved to
+    # experience_cold/ stay on this disk, like every other cold shard.
+    "shared_experiences.json",
+    # The user's allow / suppress choices on the habitual-phrase avoid list
+    # (memory/habitual_phrases.py). Unlike habitual_phrases.json, which is
+    # recomputed from time_indexed.db, they cannot be rebuilt. The store reads
+    # the file on every use, so an apply that rewrites it needs no eviction hook.
+    "habitual_phrase_overrides.json",
     "prompt_locale.json",
     "scoped_prompt_locales.json",
     "persona.json",
@@ -205,6 +233,9 @@ LEGACY_RUNTIME_DIR_NAMES = (
     "live2d",
     "vrm",
     "mmd",
+    # Completed model-workshop records belong to the runtime root alongside
+    # model resources; empty private infrastructure is handled by its probe.
+    "model_workshop",
     "workshop",
     "theater",
     "character_cards",
@@ -291,11 +322,19 @@ class MaintenanceModeError(RuntimeError):
 
 
 class CloudsaveOperationError(RuntimeError):
-    """Raised when a single-character cloudsave operation cannot proceed safely."""
+    """Raised when a cloudsave operation cannot proceed safely."""
 
-    def __init__(self, code: str, message: str, *, character_name: str = ""):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        character_name: str = "",
+        details: dict[str, Any] | None = None,
+    ):
         self.code = str(code or "CLOUDSAVE_OPERATION_FAILED")
         self.character_name = str(character_name or "")
+        self.details = dict(details) if isinstance(details, dict) else {}
         super().__init__(message)
 
 
@@ -389,7 +428,7 @@ def audit_cloudsave_character_names(
             allow_dots=True,
             max_units=PROFILE_NAME_MAX_UNITS,
         )
-        if not validation.ok:
+        if validation.code not in {None, "reserved_route_name"}:
             errors.append({
                 "type": "invalid_name",
                 "source": source,

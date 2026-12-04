@@ -1662,7 +1662,7 @@ def test_pngtuber_load_announces_identity_change_before_async_setup():
 def test_pngtuber_loader_finishes_loading_state_on_every_exit():
     source = PNGTUBER_CORE_PATH.read_text(encoding="utf-8")
     loader_block = source[
-        source.index("    async function loadPNGTuberAvatar(config) {"):
+        source.index("    async function loadPNGTuberAvatar("):
         source.index("    function playPNGTuberAnimation")
     ]
 
@@ -1678,17 +1678,19 @@ def test_pngtuber_loader_binds_lifecycle_events_to_one_load_token():
         source.index("        stateToSrc(state)")
     ]
     loader_block = source[
-        source.index("    async function loadPNGTuberAvatar(config) {"):
+        source.index("    async function loadPNGTuberAvatar("):
         source.index("    function playPNGTuberAnimation")
     ]
 
     assert "let pngtuberLoadSequence = 0;" in source
     assert "const loadToken = ++pngtuberLoadSequence;" in loader_block
-    assert "await window.pngtuberManager.load(config || {}, { loadToken });" in loader_block
+    assert "await window.pngtuberManager.load(config || {}, { loadToken, isCurrent: isCurrentLoad });" in loader_block
     assert "const loadToken = Number(options.loadToken) || 0;" in load_block
     assert "if (!isCurrentLoad()) return false;" in load_block
-    assert loader_block.count("if (loadToken !== pngtuberLoadSequence)") == 3
-    assert "if (!loaded || loadToken !== pngtuberLoadSequence)" in loader_block
+    assert "loadToken === pngtuberLoadSequence" in loader_block
+    assert "typeof options.isCurrent !== 'function' || options.isCurrent()" in loader_block
+    assert loader_block.count("if (!isCurrentLoad())") == 4
+    assert "if (!loaded || !isCurrentLoad())" in loader_block
     assert load_block.count("detail: { loadToken }") == 1
     assert loader_block.count("detail: { loadToken }") == 3
 
@@ -1803,7 +1805,9 @@ def test_layered_pngtuber_alt_one_cycles_states_without_imported_hotkeys():
     assert "event.key === '1' || event.code === 'Digit1' || event.keyCode === 49" in cycle_hotkey_block
     assert "this.getLayeredStateCount() <= 1" in cycle_block
     assert "const stateCount = this.getLayeredStateCount();" in cycle_block
-    assert "this.setLayeredStateIndex((this.layeredStateIndex + 1) % stateCount" in cycle_block
+    assert "next = (next + 1) % stateCount" in cycle_block
+    assert "group !== 'visit-leave' && group !== 'visit-return'" in cycle_block
+    assert "this.setLayeredStateIndex(next" in cycle_block
     assert "source: 'alt-one-cycle-hotkey'" in cycle_block
 
 
@@ -1912,7 +1916,7 @@ def test_layered_pngtuber_keeps_stable_breathing_without_raw_layer_motion():
         source.index("        attachLayeredHotkeys()")
     ]
     restart_block = source[
-        source.index("restartLayeredAnimationLoop()"):
+        source.index("        restartLayeredAnimationLoop(options = {})"):
         source.index("        motionValue(")
     ]
     animation_loop_block = source[
@@ -1939,7 +1943,7 @@ def test_layered_pngtuber_keeps_stable_breathing_without_raw_layer_motion():
     assert "this.layeredBreathingFrame = null;" in constructor_block
     assert "this.layeredBreathingStart = 0;" in constructor_block
     assert "this.stopLayeredBreathingLoop();" in timers_block
-    assert "this.startLayeredAnimationLoop();" in restart_block
+    assert "this.startLayeredAnimationLoop(options);" in restart_block
     assert "this.startLayeredBreathingLoop();" in animation_loop_block
     assert "features.layered_breathing === false" in breathing_enabled_block
     assert "return this.isLayeredActive();" in breathing_enabled_block
@@ -2218,6 +2222,83 @@ def test_pngtuber_floating_controls_auto_hide_like_live2d_without_touching_other
     # unmarkControlsHover must check whether relatedTarget remains inside the controls before removing the hover marker
     assert "const related = event && event.relatedTarget;" in setup_block
     assert "buttonsContainer.contains(related)" in setup_block
+
+
+@pytest.mark.parametrize("model_script", [
+    "static/live2d/live2d-ui-buttons.js",
+    "static/vrm/vrm-ui-buttons.js",
+    "static/mmd/mmd-ui-buttons.js",
+    "static/pngtuber-core.js",
+])
+def test_avatar_mic_startup_click_guard(model_script):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required for microphone button tests")
+
+    source = (PROJECT_ROOT / model_script).read_text(encoding="utf-8")
+    loop = source.index("buttonConfigs.forEach")
+    start = source.index("btn.addEventListener('click', (e) => {", loop)
+    end = source.index("btnWrapper.appendChild(btn);", start)
+    script = "const handlerSource = " + json.dumps(source[start:end]) + ";\n" + r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+
+function fixture({ starting = false, active = false } = {}) {
+  const events = [];
+  let click;
+  const btn = {
+    dataset: { active: String(active) }, style: {},
+    addEventListener(type, handler) { click = handler; },
+  };
+  const window = {
+    isMicStarting: starting, isRecording: false,
+    dispatchEvent(event) {
+      assert.equal(event.type, 'live2d-mic-toggle');
+      events.push(event.detail.active);
+      if (event.detail.active) this.isMicStarting = true;
+    },
+  };
+  const hiddenMic = {
+    classList: { contains: () => window.isMicStarting || window.isRecording },
+  };
+  vm.runInNewContext(handlerSource, {
+    btn, config: { id: 'mic' }, imgOff: { style: {} }, imgOn: { style: {} },
+    window, document: { getElementById: () => hiddenMic },
+    CustomEvent: class {
+      constructor(type, options) { this.type = type; this.detail = options.detail; }
+    },
+    setButtonActive(id, value) { btn.dataset.active = String(value); },
+  });
+  return {
+    btn, window, events,
+    click: () => click({ stopPropagation() {}, preventDefault() {} }),
+  };
+}
+
+// The first click starts voice; subsequent clicks during startup cannot stop it.
+const session = fixture();
+session.click();
+assert.deepEqual(session.events, [true]);
+assert.equal(session.btn.dataset.active, 'true');
+session.click();
+session.click();
+assert.deepEqual(session.events, [true]);
+assert.equal(session.btn.dataset.active, 'true');
+
+// Once recording is established, the button must still stop voice normally.
+session.window.isMicStarting = false;
+session.window.isRecording = true;
+session.click();
+assert.deepEqual(session.events, [true, false]);
+assert.equal(session.btn.dataset.active, 'false');
+
+// A stale inactive icon is reconciled without emitting another start request.
+const stale = fixture({ starting: true });
+stale.click();
+assert.deepEqual(stale.events, []);
+assert.equal(stale.btn.dataset.active, 'true');
+"""
+    run_node_script(node, script, check=True, cwd=PROJECT_ROOT)
 
 
 def test_pngtuber_get_stable_anchor_rect_strips_animation_transforms():

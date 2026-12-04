@@ -365,7 +365,7 @@ async def test_successful_proactive_query_is_remembered(monkeypatch) -> None:
     fetch = AsyncMock(
         return_value={
             "success": True,
-            "data": [{"name": "童年", "url": "/music/childhood"}],
+            "data": [{"name": "童年", "url": "/api/music/play/netease/1"}],
         }
     )
     monkeypatch.setattr(music_recommendation, "fetch_music_content", fetch)
@@ -403,7 +403,7 @@ async def test_music_failsafe_only_applies_to_strict_song_request(
     fetch = AsyncMock(
         return_value={
             "success": True,
-            "data": [{"name": "童年", "url": "/music/childhood"}],
+            "data": [{"name": "童年", "url": "/api/music/play/netease/1"}],
             "best_match": {"status": "fuzzy"},
         }
     )
@@ -1024,12 +1024,88 @@ async def test_voice_fast_path_passes_request_locale_without_mutating_manager(
         push_mini_game_invite_resolved=AsyncMock(),
     )
 
-    trigger.assert_awaited_once_with(language=expected_language)
+    trigger.assert_awaited_once_with(
+        language=expected_language, allow_vision=True, vision_consent_epoch=0,
+    )
     assert (
         manager.user_language,
         manager._user_language_explicit,
         manager._conversation_render_language,
     ) == original_language_state
+
+
+@pytest.mark.asyncio
+async def test_voice_fast_path_switch_off_during_entry_awaits_ends_the_nudge_vision(
+    monkeypatch,
+) -> None:
+    """A switch-off while the request awaits the mini-game invite push (#3800).
+
+    The nudge must judge vision against the epoch the request started under;
+    re-reading the epoch at the nudge would take the invalidated one as its
+    new baseline and still let the cached frame out.
+    """
+    class _VoiceSession:
+        pass
+
+    monkeypatch.setattr(service, "OmniRealtimeClient", _VoiceSession)
+    monkeypatch.setattr(
+        service,
+        "_advance_mini_game_invite_entry",
+        lambda *_args, **_kwargs: SimpleNamespace(session_id="s", action="dismissed"),
+    )
+    manager = SimpleNamespace(
+        is_active=True,
+        session=_VoiceSession(),
+        is_goodbye_silent=lambda: False,
+        last_user_message_time=None,
+        state=SimpleNamespace(can_start_proactive=lambda *, session: True),
+        user_language="en",
+        _user_language_explicit=False,
+        _conversation_render_language=None,
+        _proactive_vision_enabled=True,
+        _proactive_vision_revocation_epoch=0,
+    )
+    seen: list = []
+
+    async def _nudge(**kwargs):
+        # Same baseline rule as LLMSessionManager.trigger_voice_proactive_nudge.
+        epoch = kwargs.get("vision_consent_epoch")
+        if epoch is None:
+            epoch = manager._proactive_vision_revocation_epoch
+        seen.append(
+            kwargs["allow_vision"]
+            and manager._proactive_vision_revocation_epoch == epoch
+        )
+        return False
+
+    manager.trigger_voice_proactive_nudge = _nudge
+
+    async def _push_resolved(mgr, **_kwargs):
+        # The user turns Screen Share off while this push is awaited.
+        from main_logic.core import LLMSessionManager
+
+        LLMSessionManager.invalidate_proactive_vision_rounds(mgr)
+
+    await service.handle_proactive_chat(
+        contracts.ProactiveChatCommand(
+            lanlan_name="Yui",
+            voice_mode=True,
+            enabled_modes=["vision"],
+            enabled_modes_provided=True,
+        ),
+        config_manager=SimpleNamespace(),
+        session_manager=SimpleNamespace(get=lambda _lanlan_name: manager),
+        character_data=_CHARACTER_DATA,
+        game_route_active_for=lambda _lanlan_name: False,
+        break_config_manager_provider=lambda: SimpleNamespace(),
+        run_mini_game_invite_short_circuit=AsyncMock(),
+        push_mini_game_invite_options=AsyncMock(),
+        push_mini_game_invite_resolved=_push_resolved,
+    )
+
+    assert manager._proactive_vision_revocation_epoch == 1
+    assert seen == [False]
+
 
 
 @pytest.mark.parametrize(
@@ -1264,6 +1340,12 @@ async def test_community_source_uses_round_locale_through_http(
     import httpx
     from utils.web_scraper import trending_content
 
+    # Coverage can preload the compatibility facade before the collector is
+    # imported. Patch the dependency captured by that collector, so this test
+    # cannot fall through to the real credential loader of an older module instance.
+    source_fetch = service.collect_proactive_sources.__globals__["_fetch_source"]
+    feed_globals = source_fetch.__globals__["fetch_neko_community_feed"].__globals__
+
     requests = []
 
     def handle(request):
@@ -1281,8 +1363,8 @@ async def test_community_source_uses_round_locale_through_http(
     async with httpx.AsyncClient(transport=transport) as shared:
         monkeypatch.setattr(service, "get_global_language_full", lambda: "en")
         monkeypatch.setattr(trending_content, "get_global_language_full", lambda: "en")
-        monkeypatch.setattr(trending_content, "get_external_http_client", lambda: shared)
-        monkeypatch.setattr(trending_content, "_neko_community_access_token", AsyncMock(
+        monkeypatch.setitem(feed_globals, "get_external_http_client", lambda: shared)
+        monkeypatch.setitem(feed_globals, "_neko_community_access_token", AsyncMock(
             return_value="desktop-token" if auth_status else "",
         ))
         monkeypatch.setattr(trending_content.httpx, "AsyncClient", lambda **kwargs: isolated)
@@ -1303,3 +1385,808 @@ async def test_community_source_uses_round_locale_through_http(
         assert body["locale"] == expected
     assert manager.user_language == manager_locale
     assert manager._user_language_explicit is explicit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("privacy_mode_trigger", ["enabled", "read_error"])
+async def test_mid_round_privacy_mode_degrades_activity_enrichment_for_non_vision_round(
+    monkeypatch, privacy_mode_trigger,
+) -> None:
+    """Mid-round privacy activation degrades to no-tracker mode and preserves non-vision delivery."""
+    from main_logic.activity.snapshot import ActivitySnapshot
+    from utils import internal_http_client, preferences
+
+    privacy_state = {"enabled": False, "raise_err": False}
+
+    async def fake_privacy() -> bool:
+        if privacy_state["raise_err"]:
+            raise OSError("preferences unreadable")
+        return privacy_state["enabled"]
+
+    monkeypatch.setattr(preferences, "ais_privacy_mode_enabled", fake_privacy)
+
+    get_snapshot_calls = 0
+
+    async def fake_get_snapshot():
+        nonlocal get_snapshot_calls
+        get_snapshot_calls += 1
+        return ActivitySnapshot(
+            state="idle",
+            state_age_seconds=120.0,
+            previous_state=None,
+            transitioned_recently=False,
+            stale_returning=False,
+            propensity="open",
+            skip_probability=0.0,
+            tone="warm",
+            activity_scores={"secret_ide_session": 0.9},
+            activity_guess="secret_ide_session",
+        )
+
+    async def _try_start_proactive(**_kwargs):
+        return True
+
+    state = SimpleNamespace(
+        try_start_proactive=AsyncMock(side_effect=_try_start_proactive),
+        fire=AsyncMock(),
+        is_proactive_preempted=lambda *_a, **_kw: False,
+        snapshot=lambda: {"focus_episode_id": 0, "focus_turn_count": 0},
+    )
+    mgr = SimpleNamespace(
+        is_active=True,
+        session=SimpleNamespace(is_active=True),
+        is_goodbye_silent=lambda: False,
+        last_user_message_time=None,
+        user_language="en",
+        _user_language_explicit=True,
+        _conversation_render_language="en",
+        _proactive_vision_enabled=True,
+        _proactive_vision_revocation_epoch=0,
+        _proactive_screenshot_request_id=None,
+        current_speech_id="speech-1",
+        state=state,
+        _activity_tracker=SimpleNamespace(
+            get_snapshot=fake_get_snapshot,
+            kickoff_open_threads_compute=lambda **_kw: None,
+        ),
+        prepare_proactive_delivery=AsyncMock(return_value=True),
+        _focus_idle_thinking=lambda: False,
+    )
+
+    config_manager = SimpleNamespace(
+        aget_core_config=AsyncMock(return_value={}),
+        aget_model_api_config=AsyncMock(
+            return_value={"model": "gpt-test", "api_key": "sk-test"}
+        ),
+    )
+
+    async def fake_http_get(url, **_kwargs):
+        if "/followup_topics/" in url:
+            return SimpleNamespace(status_code=200, json=lambda: {"topics": []})
+        return SimpleNamespace(status_code=200, text="", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(
+        internal_http_client,
+        "get_internal_http_client",
+        lambda: SimpleNamespace(get=AsyncMock(side_effect=fake_http_get)),
+    )
+    monkeypatch.setattr(service, "_ensure_source_history_loaded", AsyncMock())
+    monkeypatch.setattr(
+        service,
+        "_collect_sources_under_vision_consent",
+        AsyncMock(
+            return_value=(
+                ["news"],
+                {
+                    "news": {
+                        "formatted_content": "1. Headline | https://example.com",
+                        "links": [{"title": "Headline", "url": "https://example.com", "source": "news"}],
+                    }
+                },
+                False,
+            )
+        ),
+    )
+    monkeypatch.setattr(service, "_select_weighted_sources", lambda *_a, **_kw: SimpleNamespace(weights={}, suppressed=[]))
+    monkeypatch.setattr(service, "_should_skip_source", lambda *_a, **_kw: False)
+    monkeypatch.setattr(service, "_record_source_used", AsyncMock())
+    monkeypatch.setattr(service, "get_global_language_full", lambda: "en")
+    monkeypatch.setattr(service, "_format_recent_proactive_chats", lambda *_a, **_kw: "")
+    monkeypatch.setattr(service, "_advance_mini_game_invite_entry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        service,
+        "prepare_selected_web_candidate",
+        AsyncMock(return_value=("news topic", {"title": "Headline", "url": "https://example.com"})),
+    )
+
+    async def fake_phase1(**_kwargs):
+        if privacy_mode_trigger == "enabled":
+            privacy_state["enabled"] = True
+        else:
+            privacy_state["raise_err"] = True
+        return {"web": {"title": "Headline", "source": "news"}}
+
+    monkeypatch.setattr(service, "_run_unified_phase1", AsyncMock(side_effect=fake_phase1))
+    monkeypatch.setattr(service, "_enter_proactive_phase2", AsyncMock(return_value=True))
+
+    captured_prompts: list[str] = []
+
+    async def fake_phase2_generation(**kwargs):
+        captured_prompts.append(kwargs["system_prompt"])
+        return SimpleNamespace(
+            result=None,
+            response_text="Hello there",
+            source_tag="NEWS",
+            selected_music_link=None,
+            music_content=None,
+            is_music_used=False,
+        )
+
+    phase2_mock = AsyncMock(side_effect=fake_phase2_generation)
+    monkeypatch.setattr(service, "_run_phase2_generation", phase2_mock)
+    commit_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            result=None,
+            delivery=SimpleNamespace(
+                is_music_used=False,
+                delivered_music_link=None,
+            ),
+        )
+    )
+    monkeypatch.setattr(service, "_commit_proactive_delivery", commit_mock)
+    record_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            body={"action": "speak", "reply": "Hello there"},
+            status_code=200,
+        )
+    )
+    monkeypatch.setattr(service, "_record_committed_delivery", record_mock)
+
+    result = await service.handle_proactive_chat(
+        contracts.ProactiveChatCommand(lanlan_name="Yui", enabled_modes=["news"], enabled_modes_provided=True),
+        config_manager=config_manager,
+        session_manager=SimpleNamespace(get=lambda _name: mgr),
+        character_data=_CHARACTER_DATA,
+        game_route_active_for=lambda _name: False,
+        break_config_manager_provider=lambda: SimpleNamespace(),
+        run_mini_game_invite_short_circuit=AsyncMock(return_value=None),
+        push_mini_game_invite_options=AsyncMock(),
+        push_mini_game_invite_resolved=AsyncMock(),
+    )
+
+    assert result.status_code == 200
+    assert result.body["action"] == "speak"
+    assert get_snapshot_calls == 1  # No fresh enrichment fetch after privacy became active.
+    phase2_mock.assert_awaited_once()
+    commit_mock.assert_awaited_once()
+    record_mock.assert_awaited_once()
+    assert "secret_ide_session" not in captured_prompts[0]
+    assert record_mock.await_args.kwargs["has_unfinished_thread"] is False
+
+
+@pytest.mark.asyncio
+async def test_privacy_off_with_vision_consent_false_delivers_non_vision_round(
+    monkeypatch,
+) -> None:
+    """Browser vision consent=false alone must not trigger privacy degradation or abort non-vision chat."""
+    from main_logic.activity.snapshot import ActivitySnapshot
+    from utils import internal_http_client, preferences
+
+    monkeypatch.setattr(preferences, "ais_privacy_mode_enabled", AsyncMock(return_value=False))
+
+    get_snapshot_calls = 0
+
+    async def fake_get_snapshot():
+        nonlocal get_snapshot_calls
+        get_snapshot_calls += 1
+        return ActivitySnapshot(
+            state="idle",
+            state_age_seconds=120.0,
+            previous_state=None,
+            transitioned_recently=False,
+            stale_returning=False,
+            propensity="open",
+            skip_probability=0.0,
+            tone="warm",
+            activity_scores={"secret_ide_session": 0.9},
+            activity_guess="secret_ide_session",
+        )
+
+    async def _try_start_proactive(**_kwargs):
+        return True
+
+    state = SimpleNamespace(
+        try_start_proactive=AsyncMock(side_effect=_try_start_proactive),
+        fire=AsyncMock(),
+        is_proactive_preempted=lambda *_a, **_kw: False,
+        snapshot=lambda: {"focus_episode_id": 0, "focus_turn_count": 0},
+    )
+    mgr = SimpleNamespace(
+        is_active=True,
+        session=SimpleNamespace(is_active=True),
+        is_goodbye_silent=lambda: False,
+        last_user_message_time=None,
+        user_language="en",
+        _user_language_explicit=True,
+        _conversation_render_language="en",
+        _proactive_vision_enabled=False,
+        _proactive_vision_revocation_epoch=0,
+        _proactive_screenshot_request_id=None,
+        current_speech_id="speech-1",
+        state=state,
+        _activity_tracker=SimpleNamespace(
+            get_snapshot=fake_get_snapshot,
+            kickoff_open_threads_compute=lambda **_kw: None,
+        ),
+        prepare_proactive_delivery=AsyncMock(return_value=True),
+        _focus_idle_thinking=lambda: False,
+    )
+    config_manager = SimpleNamespace(
+        aget_core_config=AsyncMock(return_value={}),
+        aget_model_api_config=AsyncMock(
+            return_value={"model": "gpt-test", "api_key": "sk-test"}
+        ),
+    )
+
+    async def fake_http_get(url, **_kwargs):
+        if "/followup_topics/" in url:
+            return SimpleNamespace(status_code=200, json=lambda: {"topics": []})
+        return SimpleNamespace(status_code=200, text="", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(
+        internal_http_client,
+        "get_internal_http_client",
+        lambda: SimpleNamespace(get=AsyncMock(side_effect=fake_http_get)),
+    )
+    monkeypatch.setattr(service, "_ensure_source_history_loaded", AsyncMock())
+    monkeypatch.setattr(
+        service,
+        "_collect_sources_under_vision_consent",
+        AsyncMock(
+            return_value=(
+                ["news"],
+                {
+                    "news": {
+                        "formatted_content": "1. Headline | https://example.com",
+                        "links": [{"title": "Headline", "url": "https://example.com", "source": "news"}],
+                    }
+                },
+                False,
+            )
+        ),
+    )
+    monkeypatch.setattr(service, "_select_weighted_sources", lambda *_a, **_kw: SimpleNamespace(weights={}, suppressed=[]))
+    monkeypatch.setattr(service, "_should_skip_source", lambda *_a, **_kw: False)
+    monkeypatch.setattr(service, "_record_source_used", AsyncMock())
+    monkeypatch.setattr(service, "get_global_language_full", lambda: "en")
+    monkeypatch.setattr(service, "_format_recent_proactive_chats", lambda *_a, **_kw: "")
+    monkeypatch.setattr(service, "_advance_mini_game_invite_entry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        service,
+        "prepare_selected_web_candidate",
+        AsyncMock(return_value=("news topic", {"title": "Headline", "url": "https://example.com"})),
+    )
+    monkeypatch.setattr(service, "_run_unified_phase1", AsyncMock(return_value={"web": {"title": "Headline", "source": "news"}}))
+    monkeypatch.setattr(service, "_enter_proactive_phase2", AsyncMock(return_value=True))
+    phase2_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            result=None,
+            response_text="Hello there",
+            source_tag="NEWS",
+            selected_music_link=None,
+            music_content=None,
+            is_music_used=False,
+        )
+    )
+    monkeypatch.setattr(service, "_run_phase2_generation", phase2_mock)
+    commit_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            result=None,
+            delivery=SimpleNamespace(
+                is_music_used=False,
+                delivered_music_link=None,
+            ),
+        )
+    )
+    monkeypatch.setattr(service, "_commit_proactive_delivery", commit_mock)
+    record_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            body={"action": "speak", "reply": "Hello there"},
+            status_code=200,
+        )
+    )
+    monkeypatch.setattr(service, "_record_committed_delivery", record_mock)
+
+    result = await service.handle_proactive_chat(
+        contracts.ProactiveChatCommand(lanlan_name="Yui", enabled_modes=["news"], enabled_modes_provided=True),
+        config_manager=config_manager,
+        session_manager=SimpleNamespace(get=lambda _name: mgr),
+        character_data=_CHARACTER_DATA,
+        game_route_active_for=lambda _name: False,
+        break_config_manager_provider=lambda: SimpleNamespace(),
+        run_mini_game_invite_short_circuit=AsyncMock(return_value=None),
+        push_mini_game_invite_options=AsyncMock(),
+        push_mini_game_invite_resolved=AsyncMock(),
+    )
+
+    assert result.status_code == 200
+    assert result.body["action"] == "speak"
+    assert get_snapshot_calls == 2
+    phase2_mock.assert_awaited_once()
+    commit_mock.assert_awaited_once()
+    record_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_entry_privacy_mode_still_allows_non_vision_proactive_round(
+    monkeypatch,
+) -> None:
+    """Entry-time privacy mode disables tracker capture while allowing non-vision proactive chat."""
+    from utils import internal_http_client, preferences
+
+    monkeypatch.setattr(preferences, "ais_privacy_mode_enabled", AsyncMock(return_value=True))
+    get_snapshot_mock = AsyncMock()
+    kickoff_mock = MagicMock()
+
+    async def _try_start_proactive(**_kwargs):
+        return True
+
+    state = SimpleNamespace(
+        try_start_proactive=AsyncMock(side_effect=_try_start_proactive),
+        fire=AsyncMock(),
+        is_proactive_preempted=lambda *_a, **_kw: False,
+        snapshot=lambda: {"focus_episode_id": 0, "focus_turn_count": 0},
+    )
+    mgr = SimpleNamespace(
+        is_active=True,
+        session=SimpleNamespace(is_active=True),
+        is_goodbye_silent=lambda: False,
+        last_user_message_time=None,
+        user_language="en",
+        _user_language_explicit=True,
+        _conversation_render_language="en",
+        _proactive_vision_enabled=False,
+        _proactive_vision_revocation_epoch=0,
+        _proactive_screenshot_request_id=None,
+        current_speech_id="speech-1",
+        state=state,
+        _activity_tracker=SimpleNamespace(
+            get_snapshot=get_snapshot_mock,
+            kickoff_open_threads_compute=kickoff_mock,
+        ),
+        prepare_proactive_delivery=AsyncMock(return_value=True),
+        _focus_idle_thinking=lambda: False,
+    )
+    config_manager = SimpleNamespace(
+        aget_core_config=AsyncMock(return_value={}),
+        aget_model_api_config=AsyncMock(
+            return_value={"model": "gpt-test", "api_key": "sk-test"}
+        ),
+    )
+
+    async def fake_http_get(url, **_kwargs):
+        if "/followup_topics/" in url:
+            return SimpleNamespace(status_code=200, json=lambda: {"topics": []})
+        return SimpleNamespace(status_code=200, text="", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(
+        internal_http_client,
+        "get_internal_http_client",
+        lambda: SimpleNamespace(get=AsyncMock(side_effect=fake_http_get)),
+    )
+    monkeypatch.setattr(service, "_ensure_source_history_loaded", AsyncMock())
+    monkeypatch.setattr(
+        service,
+        "_collect_sources_under_vision_consent",
+        AsyncMock(
+            return_value=(
+                ["news"],
+                {
+                    "news": {
+                        "formatted_content": "1. Headline | https://example.com",
+                        "links": [{"title": "Headline", "url": "https://example.com", "source": "news"}],
+                    }
+                },
+                False,
+            )
+        ),
+    )
+    monkeypatch.setattr(service, "_select_weighted_sources", lambda *_a, **_kw: SimpleNamespace(weights={}, suppressed=[]))
+    monkeypatch.setattr(service, "_should_skip_source", lambda *_a, **_kw: False)
+    monkeypatch.setattr(service, "_record_source_used", AsyncMock())
+    monkeypatch.setattr(service, "get_global_language_full", lambda: "en")
+    monkeypatch.setattr(service, "_format_recent_proactive_chats", lambda *_a, **_kw: "")
+    monkeypatch.setattr(service, "_advance_mini_game_invite_entry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        service,
+        "prepare_selected_web_candidate",
+        AsyncMock(return_value=("news topic", {"title": "Headline", "url": "https://example.com"})),
+    )
+    monkeypatch.setattr(service, "_run_unified_phase1", AsyncMock(return_value={"web": {"title": "Headline", "source": "news"}}))
+    monkeypatch.setattr(service, "_enter_proactive_phase2", AsyncMock(return_value=True))
+    phase2_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            result=None,
+            response_text="Hello there",
+            source_tag="NEWS",
+            selected_music_link=None,
+            music_content=None,
+            is_music_used=False,
+        )
+    )
+    monkeypatch.setattr(service, "_run_phase2_generation", phase2_mock)
+    commit_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            result=None,
+            delivery=SimpleNamespace(
+                is_music_used=False,
+                delivered_music_link=None,
+            ),
+        )
+    )
+    monkeypatch.setattr(service, "_commit_proactive_delivery", commit_mock)
+    record_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            body={"action": "speak", "reply": "Hello there"},
+            status_code=200,
+        )
+    )
+    monkeypatch.setattr(service, "_record_committed_delivery", record_mock)
+
+    result = await service.handle_proactive_chat(
+        contracts.ProactiveChatCommand(lanlan_name="Yui", enabled_modes=["news"], enabled_modes_provided=True),
+        config_manager=config_manager,
+        session_manager=SimpleNamespace(get=lambda _name: mgr),
+        character_data=_CHARACTER_DATA,
+        game_route_active_for=lambda _name: False,
+        break_config_manager_provider=lambda: SimpleNamespace(),
+        run_mini_game_invite_short_circuit=AsyncMock(return_value=None),
+        push_mini_game_invite_options=AsyncMock(),
+        push_mini_game_invite_resolved=AsyncMock(),
+    )
+
+    get_snapshot_mock.assert_not_awaited()
+    phase2_mock.assert_awaited_once()
+    commit_mock.assert_awaited_once()
+    record_mock.assert_awaited_once()
+    assert result.status_code == 200
+    assert result.body["action"] == "speak"
+
+
+@pytest.mark.asyncio
+async def test_privacy_enabled_after_entry_snapshot_before_phase2_generation_strips_state_section(
+    monkeypatch,
+) -> None:
+    """Privacy turning on while awaiting delivery prep still strips state_section before Phase 2."""
+    from main_logic.activity.snapshot import ActivitySnapshot
+    from utils import internal_http_client, preferences
+
+    privacy_enabled = {"value": False}
+
+    async def fake_privacy() -> bool:
+        return privacy_enabled["value"]
+
+    monkeypatch.setattr(preferences, "ais_privacy_mode_enabled", fake_privacy)
+
+    snap = ActivitySnapshot(
+        state="idle",
+        state_age_seconds=120.0,
+        previous_state=None,
+        transitioned_recently=False,
+        stale_returning=False,
+        propensity="open",
+        skip_probability=0.0,
+        tone="warm",
+        activity_scores={"secret_ide_session": 0.9},
+        activity_guess="secret_ide_session",
+    )
+
+    state = SimpleNamespace(
+        try_start_proactive=AsyncMock(return_value=True),
+        fire=AsyncMock(),
+        is_proactive_preempted=lambda *_a, **_kw: False,
+        snapshot=lambda: {"focus_episode_id": 0, "focus_turn_count": 0},
+    )
+
+    async def prepare_and_enable_privacy(**_kwargs):
+        privacy_enabled["value"] = True
+        return True
+
+    mgr = SimpleNamespace(
+        is_active=True,
+        session=SimpleNamespace(is_active=True),
+        is_goodbye_silent=lambda: False,
+        last_user_message_time=None,
+        user_language="en",
+        _user_language_explicit=True,
+        _conversation_render_language="en",
+        _proactive_vision_enabled=True,
+        _proactive_vision_revocation_epoch=0,
+        _proactive_screenshot_request_id=None,
+        current_speech_id="speech-1",
+        state=state,
+        _activity_tracker=SimpleNamespace(
+            get_snapshot=AsyncMock(return_value=snap),
+            kickoff_open_threads_compute=lambda **_kw: None,
+        ),
+        prepare_proactive_delivery=AsyncMock(side_effect=prepare_and_enable_privacy),
+        _focus_idle_thinking=lambda: False,
+    )
+    config_manager = SimpleNamespace(
+        aget_core_config=AsyncMock(return_value={}),
+        aget_model_api_config=AsyncMock(
+            return_value={"model": "gpt-test", "api_key": "sk-test"}
+        ),
+    )
+
+    async def fake_http_get(url, **_kwargs):
+        if "/followup_topics/" in url:
+            return SimpleNamespace(status_code=200, json=lambda: {"topics": []})
+        return SimpleNamespace(status_code=200, text="", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(
+        internal_http_client,
+        "get_internal_http_client",
+        lambda: SimpleNamespace(get=AsyncMock(side_effect=fake_http_get)),
+    )
+    monkeypatch.setattr(service, "_ensure_source_history_loaded", AsyncMock())
+    monkeypatch.setattr(
+        service,
+        "_collect_sources_under_vision_consent",
+        AsyncMock(
+            return_value=(
+                ["news"],
+                {
+                    "news": {
+                        "formatted_content": "1. Headline | https://example.com",
+                        "links": [{"title": "Headline", "url": "https://example.com", "source": "news"}],
+                    }
+                },
+                False,
+            )
+        ),
+    )
+    monkeypatch.setattr(service, "_select_weighted_sources", lambda *_a, **_kw: SimpleNamespace(weights={}, suppressed=[]))
+    monkeypatch.setattr(service, "_should_skip_source", lambda *_a, **_kw: False)
+    monkeypatch.setattr(service, "_record_source_used", AsyncMock())
+    monkeypatch.setattr(service, "get_global_language_full", lambda: "en")
+    monkeypatch.setattr(service, "_format_recent_proactive_chats", lambda *_a, **_kw: "")
+    monkeypatch.setattr(service, "_advance_mini_game_invite_entry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        service,
+        "prepare_selected_web_candidate",
+        AsyncMock(return_value=("news topic", {"title": "Headline", "url": "https://example.com"})),
+    )
+    monkeypatch.setattr(service, "_run_unified_phase1", AsyncMock(return_value={"web": {"title": "Headline", "source": "news"}}))
+    monkeypatch.setattr(service, "_enter_proactive_phase2", AsyncMock(return_value=True))
+
+    captured_prompts: list[str] = []
+
+    async def fake_phase2_generation(**kwargs):
+        captured_prompts.append(kwargs["system_prompt"])
+        return SimpleNamespace(
+            result=None,
+            response_text="Hello there",
+            source_tag="NEWS",
+            selected_music_link=None,
+            music_content=None,
+            is_music_used=False,
+        )
+
+    phase2_mock = AsyncMock(side_effect=fake_phase2_generation)
+    monkeypatch.setattr(service, "_run_phase2_generation", phase2_mock)
+    monkeypatch.setattr(
+        service,
+        "_commit_proactive_delivery",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                result=None,
+                delivery=SimpleNamespace(
+                    is_music_used=False,
+                    delivered_music_link=None,
+                ),
+            )
+        ),
+    )
+    record_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            body={"action": "speak", "reply": "Hello there"},
+            status_code=200,
+        )
+    )
+    monkeypatch.setattr(service, "_record_committed_delivery", record_mock)
+
+    result = await service.handle_proactive_chat(
+        contracts.ProactiveChatCommand(lanlan_name="Yui", enabled_modes=["news"], enabled_modes_provided=True),
+        config_manager=config_manager,
+        session_manager=SimpleNamespace(get=lambda _name: mgr),
+        character_data=_CHARACTER_DATA,
+        game_route_active_for=lambda _name: False,
+        break_config_manager_provider=lambda: SimpleNamespace(),
+        run_mini_game_invite_short_circuit=AsyncMock(return_value=None),
+        push_mini_game_invite_options=AsyncMock(),
+        push_mini_game_invite_resolved=AsyncMock(),
+    )
+
+    assert result.status_code == 200
+    assert result.body["action"] == "speak"
+    assert "secret_ide_session" not in captured_prompts[0]
+    assert phase2_mock.await_args.kwargs["degraded_system_prompt"] is None
+    assert record_mock.await_args.kwargs["has_unfinished_thread"] is False
+
+
+@pytest.mark.asyncio
+async def test_run_phase2_generation_swaps_degraded_prompt_when_privacy_enables_during_llm_create(
+    monkeypatch,
+) -> None:
+    """Enabling privacy during create_chat_llm_async swaps SystemMessage before astream."""
+    seen_system_prompts: list[str] = []
+    privacy_state = {"enabled": False}
+    degraded_calls = 0
+
+    class FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def aclose(self):
+            return None
+
+        async def astream(self, msgs):
+            seen_system_prompts.append(str(msgs[0].content))
+            yield SimpleNamespace(content="[CHAT] Hello without state")
+
+    async def fake_create_chat_llm(*_args, **_kwargs):
+        privacy_state["enabled"] = True
+        return FakeLLM()
+
+    async def fake_privacy_check() -> bool:
+        return privacy_state["enabled"]
+
+    def mark_degraded() -> None:
+        nonlocal degraded_calls
+        degraded_calls += 1
+
+    mgr = SimpleNamespace(
+        current_speech_id="sid-1",
+        last_user_engagement_time=None,
+        _proactive_vision_enabled=False,
+        _proactive_vision_revocation_epoch=0,
+        state=SimpleNamespace(is_proactive_preempted=lambda *_a, **_kw: False),
+        handle_new_message=AsyncMock(),
+    )
+
+    monkeypatch.setattr(generation, "create_chat_llm_async", fake_create_chat_llm)
+    monkeypatch.setattr(generation, "_loc", lambda *_args: "begin")
+    guard_mock = AsyncMock(
+        return_value=generation.Phase2GuardedOutput(
+            result=None,
+            response_text="Hello without state",
+            source_tag="CHAT",
+        )
+    )
+    monkeypatch.setattr(generation, "_guard_phase2_output", guard_mock)
+
+    output = await generation._run_phase2_generation(
+        mgr=mgr,
+        proactive_sid="sid-1",
+        model_config=generation.ProactiveModelConfig(
+            conversation_model="gpt-test",
+            conversation_base_url=None,
+            conversation_api_key="sk-test",
+            conversation_provider_type=None,
+        ),
+        lanlan_name="Yui",
+        proactive_lang="en",
+        master_name="Master",
+        system_prompt="prompt WITH activity_scores",
+        degraded_system_prompt="prompt WITHOUT activity",
+        privacy_mode_check=fake_privacy_check,
+        on_privacy_degraded=mark_degraded,
+        dynamic_context="",
+        screenshot_b64=None,
+        focus_thinking=False,
+        expects_source_tag=True,
+        active_channels=["news"],
+        selected_music_link=None,
+        selected_meme_link=None,
+        music_content=None,
+        meme_content=None,
+        is_playing_music=False,
+        music_cooldown=False,
+    )
+
+    assert seen_system_prompts == ["prompt WITHOUT activity"]
+    assert degraded_calls == 1
+    assert guard_mock.await_args.kwargs["messages"][0].content == "prompt WITHOUT activity"
+    assert output.response_text == "Hello without state"
+
+
+@pytest.mark.asyncio
+async def test_run_phase2_generation_rechecks_live_consent_after_privacy_check(
+    monkeypatch,
+) -> None:
+    """Revoking live vision consent while privacy_mode_check awaits closes LLM and aborts."""
+    from utils import preferences
+
+    astream_calls = 0
+    aclose_calls = 0
+
+    class FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def aclose(self):
+            nonlocal aclose_calls
+            aclose_calls += 1
+
+        async def astream(self, _msgs):
+            nonlocal astream_calls
+            astream_calls += 1
+            yield SimpleNamespace(content="[CHAT] should not stream")
+
+    mgr = SimpleNamespace(
+        current_speech_id="sid-1",
+        last_user_engagement_time=None,
+        _proactive_vision_enabled=True,
+        _proactive_vision_revocation_epoch=0,
+        state=SimpleNamespace(is_proactive_preempted=lambda *_a, **_kw: False),
+        handle_new_message=AsyncMock(),
+    )
+
+    async def revoke_during_privacy_check() -> bool:
+        mgr._proactive_vision_enabled = False
+        mgr._proactive_vision_revocation_epoch = 1
+        return False
+
+    monkeypatch.setattr(
+        preferences,
+        "aload_global_conversation_settings",
+        AsyncMock(return_value={"proactiveVisionEnabled": True}),
+    )
+    monkeypatch.setattr(
+        generation,
+        "create_chat_llm_async",
+        AsyncMock(return_value=FakeLLM()),
+    )
+    monkeypatch.setattr(generation, "_loc", lambda *_args: "begin")
+
+    output = await generation._run_phase2_generation(
+        mgr=mgr,
+        proactive_sid="sid-1",
+        model_config=generation.ProactiveModelConfig(
+            conversation_model="gpt-test",
+            conversation_base_url=None,
+            conversation_api_key="sk-test",
+            conversation_provider_type=None,
+        ),
+        lanlan_name="Yui",
+        proactive_lang="en",
+        master_name="Master",
+        system_prompt="prompt WITH screen context",
+        degraded_system_prompt="prompt WITHOUT activity",
+        privacy_mode_check=revoke_during_privacy_check,
+        vision_consent_required=True,
+        dynamic_context="",
+        screenshot_b64=None,
+        focus_thinking=False,
+        expects_source_tag=True,
+        active_channels=["vision"],
+        selected_music_link=None,
+        selected_meme_link=None,
+        music_content=None,
+        meme_content=None,
+        is_playing_music=False,
+        music_cooldown=False,
+    )
+
+    assert aclose_calls == 1
+    assert astream_calls == 0
+    assert output.result is not None
+    assert output.result.body["action"] == "pass"
+    assert output.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY

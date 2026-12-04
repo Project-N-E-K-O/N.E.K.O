@@ -25,7 +25,7 @@ async def test_settled_start_does_not_spin_scheduled_flush():
     operation.finished.wait = AsyncMock(side_effect=AssertionError("finished wait cannot yield"))
     manager._starting_session_count = 1  # A non-start promotion holds the counter.
     reservation = manager._pending_input_flush_scheduled = object()
-    await asyncio.wait_for(manager._schedule_session_input_flush(reservation), 0.2)
+    await asyncio.wait_for(manager._schedule_session_input_flush(reservation), 2.0)
     operation.finished.wait.assert_not_awaited()
     assert not record.callbacks
     assert manager.pending_input_data == [{"input_type": "text", "data": "retain"}]

@@ -21,6 +21,7 @@ import plugin.server.application.plugins.installation_transactions.uninstall as 
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import runtime_overrides as runtime_overrides_module
 from plugin.sdk.plugin.decorators import plugin_entry
+from plugin.sdk.shared.permissions import PERMISSIONS
 
 
 class _FakeProcessHost:
@@ -36,8 +37,22 @@ class _FakeProcessHost:
         self.process = SimpleNamespace(is_alive=lambda: True, exitcode=None)
         self.started = False
         self.stopped = False
+        self.initial_permissions: dict | None = None
+        self.manifest_entry_ids: list[str] | None = None
+        self.permission_pushes: list[dict] = []
 
-    async def start(self, message_target_queue: object, startup_timeout: float | None = None) -> None:
+    def set_initial_permissions(self, snapshot: dict) -> None:
+        assert not self.started, "the launch snapshot must be set before the process starts"
+        self.initial_permissions = snapshot
+
+    def set_manifest_entry_ids(self, entry_ids: list[str]) -> None:
+        assert not self.started, "the manifest entry ids must be set before the process starts"
+        self.manifest_entry_ids = list(entry_ids)
+
+    async def push_permissions(self, snapshot: dict) -> None:
+        self.permission_pushes.append(snapshot)
+
+    async def start(self, startup_timeout: float | None = None) -> None:
         self.startup_timeout = startup_timeout
         self.started = True
 
@@ -479,9 +494,11 @@ def test_normalize_startup_failure_policy_rejects_falsy_non_default_values(raw_v
 
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("project", [False, True])
 async def test_start_plugin_refreshes_registry_before_loading(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    project: bool,
 ) -> None:
     config_path = tmp_path / "refresh_adapter" / "plugin.toml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -507,6 +524,7 @@ async def test_start_plugin_refreshes_registry_before_loading(
     handlers_backup = dict(module.state.event_handlers)
     cache_backup = copy.deepcopy(module.state._snapshot_cache)
     refresh_calls: list[str] = []
+    source_modes: list[bool] = []
     loop_thread = threading.current_thread()
     capability_threads: dict[str, threading.Thread] = {}
     for capability_name in ("create_plugin_host", "scan_plugin_metadata_isolated", "install_isolated_plugin_metadata"):
@@ -526,6 +544,8 @@ async def test_start_plugin_refreshes_registry_before_loading(
 
         async def _refresh_plugin(plugin_id: str) -> dict[str, object]:
             refresh_calls.append(plugin_id)
+            if project:
+                module.state.plugins[plugin_id] = {"id": plugin_id, "source": "project", "source_dir": str(config_path.parent), "config_path": str(config_path)}
             return {"success": True, "plugin_id": plugin_id, "status": "added"}
 
         monkeypatch.setattr(module.plugin_registry_service, "refresh_plugin", _refresh_plugin)
@@ -539,9 +559,13 @@ async def test_start_plugin_refreshes_registry_before_loading(
             },
         )
         monkeypatch.setattr(module, "_resolve_plugin_id_conflict", lambda *args, **kwargs: args[0])
+        created_hosts: list[_FakeProcessHost] = []
+
         def host_factory(**kwargs):
+            source_modes.append(kwargs.pop("source_only", False))
             capability_threads["create_plugin_host"] = threading.current_thread()
-            return _FakeProcessHost(**kwargs)
+            created_hosts.append(_FakeProcessHost(**kwargs))
+            return created_hosts[-1]
         scan = _metadata_scan_for(_FakeAdapterPlugin)
         def metadata_scan(**kwargs):
             capability_threads["scan_plugin_metadata_isolated"] = threading.current_thread()
@@ -550,15 +574,58 @@ async def test_start_plugin_refreshes_registry_before_loading(
         monkeypatch.setattr(module, "scan_plugin_metadata_isolated", metadata_scan)
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
 
+        # Permission source is reconciled after the registry refresh; a broken
+        # permission store must not stop the plugin from starting.
+        from plugin.server.application.plugins import permission_service
+        from plugin.server.domain.errors import ServerDomainError as _DomainError
+
+        reconciled: list[tuple[str, int]] = []
+        real_reconcile = module.reconcile_permission_source
+
+        def _reconcile(plugin_id: str) -> None:
+            reconciled.append((plugin_id, len(refresh_calls)))
+            real_reconcile(plugin_id)
+
+        def _broken_store(*_args: object, **_kwargs: object) -> None:
+            raise _DomainError("PLUGIN_PERMISSIONS_CORRUPT", "damaged", 500)
+
+        monkeypatch.setattr(module, "reconcile_permission_source", _reconcile)
+        monkeypatch.setattr(permission_service.permission_store, "sync_source", _broken_store)
+
         service = module.PluginLifecycleService()
         response = await service.start_plugin("refresh_adapter")
 
         assert response["success"] is True
+        assert reconciled == [("refresh_adapter", 1)]
+        # Launched with a permission snapshot, then sent the current one once
+        # registered (a newer revision).
+        (host,) = created_hosts
+        assert host.initial_permissions is not None
+        assert set(host.initial_permissions["states"]) == set(PERMISSIONS)
+        (pushed,) = host.permission_pushes
+        assert pushed["revision"] > host.initial_permissions["revision"]
         assert refresh_calls == ["refresh_adapter"]
+        assert source_modes == [project]
         assert set(capability_threads) == {
             "create_plugin_host", "scan_plugin_metadata_isolated", "install_isolated_plugin_metadata"
         }
         assert all(thread is not loop_thread for thread in capability_threads.values())
+
+        # With the push service running the post-registration push is queued
+        # on it instead of awaited under the operation lock.
+        from plugin.server.application.plugins import permission_push as push_module
+
+        queued: list[str] = []
+        monkeypatch.setattr(
+            push_module.permission_push_service, "push_soon", lambda plugin_id: queued.append(plugin_id) or True
+        )
+        created_hosts.clear()
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+        response = await service.start_plugin("refresh_adapter")
+        assert response["success"] is True
+        (host,) = created_hosts
+        assert queued == ["refresh_adapter"] and host.permission_pushes == []
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
@@ -1249,6 +1316,75 @@ async def test_start_plugin_checks_python_requirements_against_vendor_paths(
 
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
+async def test_start_plugin_hands_the_effective_manifest_entry_ids_to_the_host(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "manifest_entries" / "plugin.toml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        "\n".join(
+            [
+                "[plugin]",
+                "id = 'manifest_entries'",
+                "name = 'Manifest Entries'",
+                "entry = 'tests.fake:Plugin'",
+                "[[plugin.entries]]",
+                "id = 'from_manifest'",
+                "",
+                "[plugin_runtime]",
+                "enabled = true",
+                "auto_start = false",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    def _effective(*_args, **kwargs):
+        # A configuration overlay replacing the manifest's entries table.
+        effective = copy.deepcopy(kwargs["base_config"])
+        effective["plugin"]["entries"] = [{"id": "from_overlay"}]
+        return {"effective_config": effective, "warnings": []}
+
+    created: list[_FakeProcessHost] = []
+
+    def _host_factory(*args, **kwargs):
+        kwargs.pop("source_only", None)
+        host = _FakeProcessHost(*args, **kwargs)
+        created.append(host)
+        return host
+
+    monkeypatch.setattr(module.plugin_registry_service, "refresh_plugin", lambda _plugin_id: {"success": True})
+    monkeypatch.setattr(module, "_get_plugin_config_path", lambda _plugin_id: config_path)
+    monkeypatch.setattr(module, "resolve_plugin_config_from_path", _effective)
+    monkeypatch.setattr(module, "_resolve_plugin_id_conflict", lambda *args, **kwargs: args[0])
+    monkeypatch.setattr(module, "create_plugin_host", _host_factory)
+    monkeypatch.setattr(module, "scan_plugin_metadata_isolated", _metadata_scan_for(type("Plugin", (), {})))
+    monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
+
+    plugins_backup = copy.deepcopy(module.state.plugins)
+    hosts_backup = dict(module.state.plugin_hosts)
+    try:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+
+        response = await module.PluginLifecycleService().start_plugin("manifest_entries", refresh_registry=False)
+
+        assert response["success"] is True
+        assert [host.manifest_entry_ids for host in created] == [["from_overlay"]]
+    finally:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+            module.state.plugins.update(plugins_backup)
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+            module.state.plugin_hosts.update(hosts_backup)
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
 async def test_start_plugin_rejects_entry_directory_mismatch_before_creating_host(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1731,7 +1867,6 @@ async def test_start_plugin_defaults_startup_failure_to_warn_and_marks_degraded(
 
         async def start(
             self,
-            message_target_queue: object,
             startup_timeout: float | None = None,
             startup_failure: str = "warn",
         ) -> dict[str, object]:
@@ -1842,7 +1977,6 @@ async def test_start_plugin_startup_failure_fail_keeps_startup_error_fatal(
 
         async def start(
             self,
-            message_target_queue: object,
             startup_timeout: float | None = None,
             startup_failure: str = "warn",
         ) -> dict[str, object]:
@@ -1949,7 +2083,6 @@ async def test_start_plugin_does_not_map_startup_business_timeout_to_start_timeo
 
         async def start(
             self,
-            message_target_queue: object,
             startup_timeout: float | None = None,
             startup_failure: str = "warn",
         ) -> None:
@@ -2051,7 +2184,7 @@ async def test_start_plugin_applies_runtime_startup_timeout_to_legacy_host_and_c
             self.shutdown_timeout: float | None = None
             _SlowProcessHost.instances.append(self)
 
-        async def start(self, message_target_queue: object) -> None:
+        async def start(self) -> None:
             self.started = True
             await asyncio.sleep(0.05)
 
@@ -2153,7 +2286,7 @@ async def test_start_plugin_lets_timeout_aware_host_own_startup_timeout_cleanup(
             self.startup_cleanup_ran = False
             _TimeoutAwareHost.instances.append(self)
 
-        async def start(self, message_target_queue: object, startup_timeout: float | None = None) -> None:
+        async def start(self, startup_timeout: float | None = None) -> None:
             self.started = True
             self.startup_timeout = startup_timeout
             try:
@@ -2264,7 +2397,7 @@ async def test_start_plugin_classifies_exponent_form_startup_timeout(
             super().__init__(*args, **kwargs)
             _ExponentTimeoutHost.instances.append(self)
 
-        async def start(self, message_target_queue: object, startup_timeout: float | None = None) -> None:
+        async def start(self, startup_timeout: float | None = None) -> None:
             self.started = True
             self.startup_timeout = startup_timeout
             raise PluginLifecycleError(
@@ -3421,6 +3554,92 @@ async def test_start_plugin_checks_python_requirements_off_the_event_loop(
 
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
+async def test_start_plugin_reports_lock_installable_dependencies_as_pending(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """uv.lock and no vendor/: a distinct code, so the plugin manager offers to install them."""
+    config_path = tmp_path / "vendor_adapter" / "plugin.toml"
+    vendor_dir = config_path.parent / "vendor"
+    config_path.parent.mkdir(parents=True)
+    (config_path.parent / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    config_path.write_text(
+        "\n".join(
+            [
+                "[plugin]",
+                "id = 'vendor_adapter'",
+                "name = 'Vendor Adapter'",
+                "type = 'adapter'",
+                "entry = 'tests.fake_mcp:FakeAdapterPlugin'",
+                "",
+                "[plugin_runtime]",
+                "enabled = true",
+                "auto_start = false",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (config_path.parent / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["demo-lib>=2"]\n',
+        encoding="utf-8",
+    )
+
+    seen: dict[str, object] = {}
+
+    def _fake_find_missing(requirements, *, search_paths=None):
+        seen["thread"] = threading.current_thread()
+        seen["requirements"] = list(requirements)
+        seen["search_paths"] = list(search_paths or [])
+        # The returned name **intentionally differs from the declared name**: the gate must read the checker's verdict,
+        # not the plugin's own declaration. Both are nonempty, so merely asserting an error cannot distinguish
+        # swapped unpacking order, which reports the declared list as missing, telling the user
+        # to install a package already installed (revealed by a surviving mutation).
+        return ["missing-pkg>=9"]
+
+    monkeypatch.setattr(module.plugin_registry_service, "refresh_plugin", lambda _plugin_id: {"success": True})
+    monkeypatch.setattr(module, "_get_plugin_config_path", lambda _plugin_id: config_path)
+    monkeypatch.setattr(
+        module,
+        "resolve_plugin_config_from_path",
+        lambda *args, **kwargs: {
+            "effective_config": kwargs["base_config"],
+            "warnings": [],
+        },
+    )
+    monkeypatch.setattr(module, "_resolve_plugin_id_conflict", lambda *args, **kwargs: args[0])
+    monkeypatch.setattr(module, "_find_missing_python_requirements", _fake_find_missing)
+    monkeypatch.setattr(module, "create_plugin_host", _FakeProcessHost)
+    monkeypatch.setattr(module, "scan_plugin_metadata_isolated", _metadata_scan_for(_FakeAdapterPlugin))
+    monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
+
+    plugins_backup = copy.deepcopy(module.state.plugins)
+    hosts_backup = dict(module.state.plugin_hosts)
+    try:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+
+        with pytest.raises(ServerDomainError) as exc_info:
+            await module.PluginLifecycleService().start_plugin(
+                "vendor_adapter", refresh_registry=False
+            )
+
+        assert exc_info.value.code == "PLUGIN_PYTHON_DEPENDENCIES_PENDING"
+        assert "missing-pkg>=9" in str(exc_info.value)
+        assert seen["search_paths"] == []
+        assert not vendor_dir.exists()
+    finally:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+            module.state.plugins.update(plugins_backup)
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+            module.state.plugin_hosts.update(hosts_backup)
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("schema_version", ["current", 3])
 async def test_start_plugin_scans_once_when_the_packaged_schema_is_stale(
     monkeypatch: pytest.MonkeyPatch,
@@ -4173,3 +4392,206 @@ async def test_set_plugin_auto_start_leaves_approval_pending_when_preference_wri
         assert calls == []
     finally:
         _restore_lifecycle_state(*backup)
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_start_plugins_batch_with_refresh_registry_uses_borrowed_lock_without_deadlock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    _isolate_runtime_overrides: dict,
+) -> None:
+    from plugin.server.application.plugins import registry_service as registry_service_module
+
+    cfg_a = tmp_path / "alpha" / "plugin.toml"
+    cfg_b = tmp_path / "beta" / "plugin.toml"
+    for pid, cfg in (("alpha", cfg_a), ("beta", cfg_b)):
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(
+            "\n".join(
+                [
+                    "[plugin]",
+                    f"id = '{pid}'",
+                    f"name = '{pid}'",
+                    "version = '0.1.0'",
+                    "type = 'tool'",
+                    "description = 'demo'",
+                    "entry = 'tests.fake:Plugin'",
+                    "",
+                    "[plugin_runtime]",
+                    "enabled = true",
+                    "auto_start = true",
+                ]
+            ),
+            encoding="utf-8",
+        )
+    backup = _backup_lifecycle_state()
+    try:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+            for pid, cfg in (("alpha", cfg_a), ("beta", cfg_b)):
+                module.state.plugins[pid] = {
+                    "id": pid,
+                    "name": pid,
+                    "type": "tool",
+                    "description": "demo",
+                    "entry": "tests.fake:Plugin",
+                    "entry_point": "tests.fake:Plugin",
+                    "config_path": str(cfg),
+                    "runtime_enabled": True,
+                    "runtime_auto_start": True,
+                }
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+        with module.state.acquire_event_handlers_write_lock():
+            module.state.event_handlers.clear()
+
+        refreshed: list[str] = []
+
+        def _fake_refresh_sync(self, plugin_id: str) -> dict[str, object]:
+            refreshed.append(plugin_id)
+            return {"success": True, "plugin_id": plugin_id, "status": "ok"}
+
+        monkeypatch.setattr(
+            registry_service_module.PluginRegistryService,
+            "_refresh_plugin_sync",
+            _fake_refresh_sync,
+        )
+        monkeypatch.setattr(
+            module,
+            "_get_plugin_config_path",
+            lambda pid: cfg_a if pid == "alpha" else cfg_b,
+        )
+        monkeypatch.setattr(
+            module,
+            "resolve_plugin_config_from_path",
+            lambda *args, **kwargs: {
+                "effective_config": kwargs["base_config"],
+                "warnings": [],
+            },
+        )
+        monkeypatch.setattr(module, "_resolve_plugin_id_conflict", lambda *args, **kwargs: args[0])
+        monkeypatch.setattr(module, "_find_missing_python_requirements", lambda *args, **kwargs: [])
+        monkeypatch.setattr(module, "create_plugin_host", _FakeProcessHost)
+        monkeypatch.setattr(module, "scan_plugin_metadata_isolated", _metadata_scan_for(_FakeAdapterPlugin))
+        monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
+        monkeypatch.setattr(module, "reconcile_permission_source", lambda _pid: None)
+        monkeypatch.setattr(module, "permission_snapshot", lambda _pid: {})
+        monkeypatch.setattr(module, "denied_plugin_ids", lambda _ids: set())
+
+        result = await asyncio.wait_for(
+            module.PluginLifecycleService().start_plugins_batch(
+                ["alpha", "beta"],
+                concurrency=2,
+                refresh_registry=True,
+            ),
+            timeout=5.0,
+        )
+
+        assert set(result["started"]) == {"alpha", "beta"}
+        assert result["failed"] == []
+        assert set(refreshed) == {"alpha", "beta"}
+    finally:
+        _restore_lifecycle_state(*backup)
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize(
+    ("error_type", "status"),
+    [("PythonDependenciesPending", "dependencies_pending"), ("MissingPythonDependencies", "load_failed")],
+)
+def test_plugin_status_tells_pending_dependencies_from_load_failures(error_type: str, status: str) -> None:
+    from plugin.server.application.plugins.query_service import _resolve_plugin_status
+
+    meta = {"runtime_load_state": "failed", "runtime_load_error_type": error_type}
+    assert _resolve_plugin_status(plugin_id="demo", plugin_meta=meta, running_plugin_ids=set()) == status
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"uv.lock": "version = 1\n"}, "PythonDependenciesPending"),
+        ({"uv.lock": "version = 1\n", "vendor/dep.py": ""}, "MissingPythonDependencies"),
+        ({}, "MissingPythonDependencies"),
+    ],
+)
+def test_registry_marks_lock_installable_dependencies_as_pending(
+    tmp_path: Path, files: dict[str, str], expected: str,
+) -> None:
+    from plugin.core.registry import missing_dependencies_error_type
+
+    for name, content in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    assert missing_dependencies_error_type(tmp_path) == expected
+
+
+@pytest.mark.plugin_unit
+def test_start_gate_treats_a_vendor_built_for_another_python_as_pending(tmp_path: Path) -> None:
+    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1"\n', encoding="utf-8")
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    (tmp_path / "vendor").mkdir()
+    lock_install.write_lock_marker(tmp_path / "vendor", lock_install.lock_sha256(tmp_path))
+    assert module._lock_dependencies_pending(tmp_path, False) is None
+    assert module._lock_dependencies_pending(tmp_path, True) == "missing"
+
+    lock_install.write_lock_marker(tmp_path / "vendor", lock_install.lock_sha256(tmp_path), python="cp27-plan9")
+    assert module._lock_dependencies_pending(tmp_path, False) == "stale"
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize("damage", ["missing", "garbled"])
+def test_start_gate_refuses_a_lock_plugin_whose_pyproject_cannot_be_read(tmp_path: Path, damage: str) -> None:
+    """The dependency status reports it as pending (lock_invalid); the gate must agree."""
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    if damage == "garbled":
+        (tmp_path / "pyproject.toml").write_text("[project\nname = ", encoding="utf-8")
+    assert module._lock_dependencies_pending(tmp_path, False) == "unreadable"
+
+    (tmp_path / "requirements.txt").write_text("", encoding="utf-8")  # the legacy path is untouched
+    assert module._lock_dependencies_pending(tmp_path, False) is None
+
+
+@pytest.mark.plugin_unit
+def test_registry_flags_a_stale_lock_installed_vendor_without_missing_dependencies(tmp_path: Path) -> None:
+    from plugin.core.registry import lock_dependencies_stale, missing_dependencies_error_type
+    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    (tmp_path / "vendor").mkdir()
+    lock_install.write_lock_marker(tmp_path / "vendor", lock_install.lock_sha256(tmp_path))
+    assert lock_dependencies_stale(tmp_path) is False
+
+    (tmp_path / "uv.lock").write_text("version = 1\n# edited\n", encoding="utf-8")
+    assert lock_dependencies_stale(tmp_path) is True
+    assert missing_dependencies_error_type(tmp_path) == "PythonDependenciesPending"
+
+    shipped = tmp_path / "shipped"
+    (shipped / "vendor").mkdir(parents=True)
+    (shipped / "vendor" / "dep.py").write_text("", encoding="utf-8")
+    (shipped / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    assert lock_dependencies_stale(shipped) is False
+
+
+
+@pytest.mark.plugin_unit
+def test_builtin_plugin_with_a_lock_keeps_the_missing_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The install endpoint refuses built-in plugins, so they are never shown as pending."""
+    import plugin.settings as settings
+    from plugin.core.registry import lock_dependencies_stale, missing_dependencies_error_type
+    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+
+    builtin_root = tmp_path / "builtin"
+    plugin_dir = builtin_root / "demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+
+    assert missing_dependencies_error_type(plugin_dir) == "MissingPythonDependencies"
+    assert module._lock_dependencies_pending(plugin_dir, True) is None
+    (plugin_dir / "vendor").mkdir()
+    lock_install.write_lock_marker(plugin_dir / "vendor", "f" * 64)
+    assert lock_dependencies_stale(plugin_dir) is False

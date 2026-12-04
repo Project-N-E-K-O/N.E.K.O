@@ -208,7 +208,9 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
             args: action.args || {}, locale: document.documentElement.lang || 'en' }),
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error(getCardErrorMessage(payload));
+        if (!response.ok) {
+          throw new Error(getCardErrorMessage(payload, response.headers?.get?.('X-Error-Code')));
+        }
         const result = payload && typeof payload === 'object'
           ? (payload as Record<string, unknown>).result
           : undefined;

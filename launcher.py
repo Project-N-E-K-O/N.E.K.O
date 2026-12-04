@@ -20,10 +20,19 @@ from __future__ import annotations
 import os
 import sys
 
-from launcher_core.bootstrap import _ensure_utf8_filesystem_encoding, _pin_project_root_first
+from launcher_core.bootstrap import (
+    _configure_desktop_tool_path,
+    _ensure_utf8_filesystem_encoding,
+    _pin_project_root_first,
+)
 
 
 if __name__ == "__main__":
+    # Frozen spawn workers must consume their private arguments before loading
+    # dotenv, release modes, or the launcher runtime (which starts services).
+    from multiprocessing import freeze_support as _freeze_support
+
+    _freeze_support()
     # Local development overrides live in the git-ignored project .env.  Load
     # them before any config module is imported so a normal manual launch uses
     # the same settings as every spawned backend process.
@@ -32,6 +41,7 @@ if __name__ == "__main__":
 
     _load_dotenv(_Path(__file__).resolve().with_name(".env"), override=False)
     _ensure_utf8_filesystem_encoding()
+    _configure_desktop_tool_path()
     if os.environ.get("NEKO_WAKE_WORD_RELEASE_SMOKE") == "1":
         from multiprocessing import freeze_support as _wake_freeze_support
         _wake_freeze_support()

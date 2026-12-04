@@ -22,7 +22,7 @@ import json
 import mimetypes
 import os
 import re
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 from utils.deployment import has_forwarding_metadata
 
 from plugin.core.state import state
+from plugin.core.ui_manifest import sanitize_json_value as _sanitize_json_value
 from plugin.logging_config import get_logger
 from plugin.server.application.plugins.ui_query_service import PluginUiQueryService
 from plugin.server.domain.errors import ServerDomainError
@@ -60,7 +61,7 @@ _sse_clients: dict[str, list[asyncio.Queue]] = {}
 _sse_clients_lock = asyncio.Lock()
 # Maximum per-client queue buffer (slow/blocked clients cannot grow it indefinitely); discard new messages when full.
 _SSE_QUEUE_MAX = 100
-# Push body limit (bytes): 1MB, enough for catgirl avatar chat overlays while bounding memory from malicious local chunked requests.
+# Push body limit (bytes): 1MB, enough for neko avatar chat overlays while bounding memory from malicious local chunked requests.
 _PUSH_MAX_BODY = 1024 * 1024
 # Trusted Origin hosts (loopback): push broadcasts accept absent Origin (plugin backend/non-browser) or local pages only.
 _TRUSTED_ORIGIN_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -288,6 +289,20 @@ def _get_mime_type(file_path: Path) -> str:
         ".eot": "application/vnd.ms-fontobject",
     }
     return mime_map.get(suffix, "application/octet-stream")
+
+
+@router.get("/plugin-ui-sdk/display.js")
+async def plugin_display_sdk():
+    """Shared, framework-free display client for static plugin pages."""
+    sdk_file = Path(__file__).resolve().parents[3] / "static" / "plugin-ui-sdk" / "display.js"
+    return FileResponse(sdk_file, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/plugin-ui-sdk/service.js")
+async def plugin_service_sdk():
+    """Shared, framework-free service fetch/CSRF helper for plugin UI pages."""
+    sdk_file = Path(__file__).resolve().parents[3] / "static" / "plugin-ui-sdk" / "service.js"
+    return FileResponse(sdk_file, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/plugin/{plugin_id}/ui")
@@ -648,7 +663,31 @@ async def plugin_hosted_ui_context(plugin_id: str, kind: str = "panel", id: str 
         )
     except ServerDomainError as error:
         raise_http_from_domain(error, logger=logger)
-    return JSONResponse(context)
+    try:
+        return JSONResponse(context)
+    except (TypeError, ValueError) as exc:
+        logger.warning(
+            "Hosted UI context payload was not JSON-compliant for plugin '{}' ({}:{}): {}",
+            plugin_id,
+            kind,
+            id,
+            str(exc),
+        )
+        sanitized = json.loads(
+            json.dumps(_sanitize_json_value(context), default=str, ensure_ascii=False, allow_nan=False)
+        )
+        if not isinstance(sanitized, dict):
+            sanitized = {"state": {}, "warnings": []}
+        warnings = sanitized.get("warnings")
+        if not isinstance(warnings, list):
+            warnings = []
+        warnings.append({
+            "path": f"plugin.ui.{kind}.{id}.context",
+            "code": "ui_context_failed",
+            "message": f"Sanitized non-JSON-compliant UI context payload: {exc}",
+        })
+        sanitized["warnings"] = warnings
+        return JSONResponse(sanitized)
 
 
 @mutation_router.post("/plugin/{plugin_id}/hosted-ui/action/{action_id}")

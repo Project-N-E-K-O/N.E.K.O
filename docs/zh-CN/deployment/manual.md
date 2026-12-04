@@ -6,7 +6,7 @@ cd N.E.K.O
 uv sync
 ```
 
-Python 固定为 3.11；所有 Python 模块、脚本、测试和临时命令都通过 `uv run`。
+Python 固定为 3.11；所有 Python 模块、脚本、测试和临时命令都通过 `uv run`。重新构建前端需要 Node.js `^22.12.0 || >=24.0.0`（两个前端 `engines` 字段的交集；CI 使用 Node 22）。
 
 ## 构建前端
 
@@ -18,7 +18,7 @@ Python 固定为 3.11；所有 Python 模块、脚本、测试和临时命令都
 ./build_frontend.sh
 ```
 
-脚本校验/解压内置 Live2D 模型（Yui Lolita、Yui Origin），运行 `npm ci`，生成 plugin manager 与共享 React chat bundle。
+脚本解包内置 PNGTuber 模型，校验/解压内置 Live2D 模型（Yui Lolita、Yui Origin），运行 `npm ci`，生成 plugin manager 与共享 React chat bundle。
 
 ## 正常启动
 
@@ -37,6 +37,8 @@ uv run python -m app.agent_server
 ```
 
 只有 memory + main 时主 UI 可加载，但 Agent、托管插件、浏览器/电脑控制等需要 agent/tool。拆分模式不复现 launcher 的端口回退与生命周期。
+
+在诊断拆分模式下手动分别启动三个进程时，请在三个终端中导出相同的 `NEKO_INSTANCE_ID`（或统一设置 `NEKO_AUTOSTART_CSRF_TOKEN`）。否则各进程会各自随机生成不同的 `AUTOSTART_CSRF_TOKEN`，导致 `agent_server` 与插件 `console_proxy` 转发到 `main_server` 的内部写请求因 CSRF 校验不匹配返回 `403` / `502`。
 
 Cloud Save 的 Steam RemoteStorage 路径应通过 Steam/桌面 launcher 验证。拆分 main server 可执行后备 snapshot 导入并通知 memory reload；退出不会自动把运行时变化暂存，需由 Cloud Save Manager 准备上传 snapshot。
 

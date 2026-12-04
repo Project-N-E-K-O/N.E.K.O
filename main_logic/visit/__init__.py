@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Catgirl visit pure-logic layer (docs/design/visit-infrastructure.md PR-06)."""
+"""Neko visit pure-logic layer (docs/design/visit-infrastructure.md PR-06)."""
 
 from .forget import ForgetPlan, RevocationLog, plan_forget_person, run_revocation
 from .identity import (
@@ -41,6 +41,7 @@ from .sanitize import (
     defang_markdown_media,
     neutralize_display_name,
     redact_outbound,
+    sanitize_display_name,
     sanitize_relay_text,
 )
 from .spool import VisitSpool, is_digestable
@@ -88,6 +89,7 @@ __all__ = [
     "redact_outbound",
     "resolve_visit_recall_subjects",
     "run_revocation",
+    "sanitize_display_name",
     "sanitize_relay_text",
     "verify_identity_ticket",
 ]

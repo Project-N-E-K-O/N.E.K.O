@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextvars
 import copy
-from datetime import datetime, timezone
 import importlib
 import importlib.machinery
 import importlib.util
@@ -15,12 +16,13 @@ import socket
 import sys
 import threading
 import time
-import hashlib
-import types
 import uuid
 import weakref
+from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Type, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional
+from urllib.parse import quote
 
 from config import (
     MAIN_SERVER_PORT,
@@ -28,15 +30,24 @@ from config import (
     TOOL_SERVER_PORT,
     USER_PLUGIN_SERVER_PORT,
 )
-from plugin.logging_config import logger
-
 from plugin._types.events import EVENT_META_ATTR
-from plugin.core.entry_points import normalize_plugin_entry_point
-from plugin.core.model_gateway_access import model_gateway_access
-from plugin.sdk import PERSIST_ATTR
-from plugin.core.state import state
+from plugin.core.communication import (
+    STARTUP_RESULT_REQ_ID,
+    PluginCommunicationResourceManager,
+)
 from plugin.core.context import PluginContext
-from plugin.core.communication import PluginCommunicationResourceManager, STARTUP_RESULT_REQ_ID
+from plugin.sdk.shared.core.call_chain_view import call_chain_scope
+from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
+from plugin.core.entry_executor import EntryExecutor, execute_entry_command
+from plugin.core.entry_points import normalize_plugin_entry_point, plugin_package_matches_directory
+from plugin.core.model_gateway_access import model_gateway_access
+from plugin.core.service_proxy_registry import plugin_service_registry
+from plugin.core.rpc import request_deadline
+from plugin.core.state import state
+from plugin.core import system_audit
+from plugin.core.source_imports import ensure_plugins_namespace as _ensure_plugins_namespace
+from plugin.logging_config import logger
+from plugin.sdk import PERSIST_ATTR
 
 if TYPE_CHECKING:
     # Keep server API models out of the child startup import path. The SDK
@@ -45,44 +56,48 @@ if TYPE_CHECKING:
 
 from plugin._types.exceptions import (
     PluginLifecycleError,
-    PluginEntryNotFoundError,
-    PluginError,
 )
-from plugin.settings import (
-    PLUGIN_TRIGGER_TIMEOUT,
-    PLUGIN_SHUTDOWN_TIMEOUT,
-    QUEUE_GET_TIMEOUT,
-    PROCESS_SHUTDOWN_TIMEOUT,
-    PROCESS_TERMINATE_TIMEOUT,
+from plugin.core.bus.types import dispatch_bus_change
+from plugin.core.zmq_transport import (
+    CH_CMD,
+    CH_COMM,
+    CH_MSG,
+    CH_RES,
+    CH_RESP,
+    CH_STS,
+    ChildTransport,
+    HostTransport,
 )
-from plugin.sdk.shared.core.entry_runtime import prepare_entry_kwargs, resolve_entry_timeout
+from plugin.sdk.plugin.ui import UI_ACTION_META_ATTR, UI_CONTEXT_META_ATTR
 from plugin.sdk.shared.core.finish import normalize_structured_data
 from plugin.sdk.shared.core.result_contract import model_schema_from_type
 from plugin.sdk.shared.core.router import PluginRouter
-from plugin.sdk.plugin.ui import UI_ACTION_META_ATTR, UI_CONTEXT_META_ATTR
-from plugin.core.bus.types import dispatch_bus_change
-from plugin.core.zmq_transport import (
-    HostTransport, ChildTransport, CH_CMD, CH_RES, CH_STS, CH_MSG, CH_COMM, CH_RESP,
+from plugin.settings import (
+    PLUGIN_SHUTDOWN_TIMEOUT,
+    PLUGIN_TRIGGER_TIMEOUT,
+    PROCESS_SHUTDOWN_TIMEOUT,
+    PROCESS_TERMINATE_TIMEOUT,
+    QUEUE_GET_TIMEOUT,
 )
+from utils import process_creation
 
 
-def _sanitize_plugin_id(raw: Any, max_len: int = 64) -> str:
-    s = str(raw)
-    safe = "".join(c if (c.isalnum() or c in ("-", "_")) else "_" for c in s)
-    safe = safe.strip("_-")
-    if not safe:
-        safe = hashlib.sha256(s.encode("utf-8", errors="ignore")).hexdigest()[:16]
-    if len(safe) > max_len:
-        digest = hashlib.sha256(s.encode("utf-8", errors="ignore")).hexdigest()[:12]
-        safe = f"{safe[:max_len - 13]}_{digest}"
-    return safe
+from plugin.core.ui_manifest import sanitize_json_value as _sanitize_json_value
+from plugin.logging_layout import sanitize_log_identifier as _sanitize_plugin_id
 
 
 def _resolve_current_storage_layout() -> dict[str, Any]:
     from utils.config_manager import get_config_manager
-    from utils.storage_layout import resolve_storage_layout
+    from utils.storage_layout import build_storage_layout
 
-    return resolve_storage_layout(get_config_manager())
+    # The launcher has already selected the runtime layout. Reading the default
+    # policy again can redirect an isolated or recovering instance's plugins.
+    manager = get_config_manager(migrate=False)
+    return build_storage_layout(
+        selected_root=manager.app_docs_dir,
+        anchor_root=manager.anchor_root,
+        source="active_runtime",
+    )
 
 
 def _refresh_child_storage_layout_env(logger_obj: Any) -> None:
@@ -105,14 +120,11 @@ def _refresh_child_storage_layout_env(logger_obj: Any) -> None:
         )
 
 
-_TIMEOUT_UNSET = object()
-
-
 # ============================================================================
 # Drop inherited host HTTP sockets after fork.
 # ============================================================================
 
-# Plugins use bare multiprocessing.Process, hence fork on POSIX; children inherit the entire
+# Where plugins use fork, children inherit the entire
 # host descriptor table, including HTTP listeners and every accepted browser connection.
 # Children never read them, and TCP disconnects only when the last reference closes;
 # closing host copies therefore sends no FIN. Browsers/internal httpx-pool callers retain
@@ -138,8 +150,8 @@ _TIMEOUT_UNSET = object()
 #
 # Never touch ZMQ: zmq.Context.instance() retains descriptor numbers in libzmq accounting after fork.
 # Closing/reusing those numbers makes zmq_ctx_term close unrelated fds. Leave AF_UNIX
-# untouched too: state.plugin_response_map Manager proxies are intentionally
-# inherited by children.
+# untouched too: local IPC users may still own those descriptors.
+# Local IPC ownership remains with its original runtime.
 #
 # Inherited client-direction sockets are outside this change: children may inherit host clients targeting
 # these ports, but ephemeral local ports exclude them. They do not hang peers, merely delay closure
@@ -161,9 +173,7 @@ def _iter_open_fds() -> Iterator[int]:
     Fork inheritance applies only where per-process fd directories are enumerable: Linux /proc/self/fd,
     macOS/BSD fdescfs /dev/fd, both process-local numeric listings. Without either,
     enumerate nothing, typically Windows spawn where children re-execute without host descriptors.
-    macOS multiprocessing also defaults to spawn, but merged packaged mode explicitly
-    forks through app/main_server/__init__.py set_start_method,
-    making /dev/fd required coverage rather than optional support.
+    Raw forks can also run this hook on macOS, where /dev/fd is available.
     """
     for directory in ("/proc/self/fd", "/dev/fd"):
         try:
@@ -237,6 +247,9 @@ if hasattr(os, "register_at_fork"):
     # POSIX only; spawn platforms re-execute children and inherit no such descriptors.
     os.register_at_fork(after_in_child=_close_inherited_host_sockets)
     _FORK_SOCKET_HOOK_REGISTERED = True
+    # A parent thread may hold stdout/stderr buffer locks at fork; see the hook.
+    from plugin._logging_runtime import reopen_inherited_std_streams as _reopen_inherited_std_streams
+    os.register_at_fork(after_in_child=_reopen_inherited_std_streams)
 
 
 # ============================================================================
@@ -256,38 +269,13 @@ def _setup_plugin_logger(plugin_id: str, project_root: Path) -> Any:
     Returns:
         PluginLoggerAdapter bound to plugin_id.
     """
-    safe_pid = _sanitize_plugin_id(plugin_id)
-    # Let plugin/logging_config.get_logger() derive the correct service namespace.
-    os.environ["NEKO_PLUGIN_SERVICE_NAME"] = f"Plugin_{safe_pid}"
-
-    # Children first add project roots to sys.path, or utils.logger_config imports fail below.
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
+    from plugin.logging_config import get_logger, setup_plugin_logging
+    from plugin.logging_layout import plugin_log_service_name
 
-    try:
-        from utils.logger_config import setup_logging as _bootstrap_setup_logging
-        _bootstrap_setup_logging(
-            service_name=f"Plugin_{safe_pid}",
-            silent=True,
-            # Collect child-plugin logs under logs/plugin/, separate from PluginServer/
-            # Main/Memory/Agent host logs at logs/ top level.
-            log_subdir="plugin",
-        )
-    except Exception:
-        # RobustLoggerConfig provides multilevel fallback; this is last resort, never hide root causes.
-        pass
-
-    from plugin.logging_config import get_logger
-    return get_logger(f"plugin.{safe_pid}").bind(plugin_id=plugin_id)
-
-
-def _setup_logging_interception(logger: Any, project_root: Path) -> None:
-    """Compatibility noop: host logging already uses stdlib, requiring no interception.
-
-    Preserve signatures for old callers; ensure project_root is on sys.path only.
-    """
-    if str(project_root) not in sys.path:
-        sys.path.insert(0, str(project_root))
+    setup_plugin_logging(plugin_log_service_name(plugin_id), own_root=True)
+    return get_logger(f"plugin.{_sanitize_plugin_id(plugin_id)}").bind(plugin_id=plugin_id)
 
 
 # Parent UI-context default wait budget, matching CommManager.get_ui_context.
@@ -362,6 +350,113 @@ async def _await_within_budget(awaitable: Any, budget: float) -> tuple[bool, Any
     task.cancel()
     task.add_done_callback(_discard_abandoned_task_result)
     return False, None
+
+
+def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """The plugin process's first entry tables: ``collect_entries()``, else a method scan.
+
+    Returns ``(entry_map, entry_meta_map, events_by_type)``.
+    """
+    entry_map: Dict[str, Any] = {}
+    entry_meta_map: Dict[str, Any] = {}
+    events_by_type: Dict[str, Dict[str, Any]] = {}
+    # Prefer collect_entries(), supporting Hook wrappers.
+    collected_ok = False
+    if hasattr(instance, "collect_entries") and callable(instance.collect_entries):
+        try:
+            collected = instance.collect_entries(wrap_with_hooks=True)
+            collected_ok = True
+            for eid, event_handler in collected.items():
+                entry_map[eid] = event_handler.handler
+                entry_meta_map[eid] = event_handler.meta
+                etype = getattr(event_handler.meta, "event_type", "plugin_entry")
+                events_by_type.setdefault(etype, {})
+                events_by_type[etype][eid] = event_handler.handler
+            logger.info("Plugin entries collected via collect_entries(): {}", list(entry_map.keys()))
+        except Exception as e:
+            logger.warning("Failed to collect entries via collect_entries(): {}, falling back to scan", e)
+            entry_map.clear()
+            entry_meta_map.clear()
+            events_by_type.clear()
+    
+    # Fall back to method scanning if collect_entries is missing or fails.
+    # A plugin whose components were all refused by the narrowing check
+    # collected nothing on purpose: scanning would bring them back, plus
+    # every public method as an entry.
+    refused_all = collected_ok and bool(getattr(instance, "_narrowing_refused", None))
+    if not entry_map and not refused_all:
+        # The same narrowing check collect_entries() runs, for the case
+        # collect_entries() failed.
+        narrow = getattr(instance, "_apply_permission_narrowing", None)
+        scanned: list[tuple[str, Any, Any]] = []
+        for name, member in inspect.getmembers(instance, predicate=callable):
+            if name.startswith("_") and not hasattr(member, EVENT_META_ATTR):
+                continue
+            event_meta = getattr(member, EVENT_META_ATTR, None)
+            if not event_meta:
+                wrapped = getattr(member, "__wrapped__", None)
+                if wrapped is not None:
+                    event_meta = getattr(wrapped, EVENT_META_ATTR, None)
+            scanned.append((name, member, event_meta))
+        # Keyed by (event_type, id): a timer and an entry may share an id.
+        kept: Dict[tuple[str, str], Any] | None = None
+        check_failed = False
+        if callable(narrow):
+            from plugin.sdk.shared.core.events import EventHandler as _SdkEventHandler
+
+            try:
+                kept = {}
+                by_type: Dict[str, Dict[str, Any]] = {}
+                for name, member, event_meta in scanned:
+                    if event_meta:
+                        by_type.setdefault(str(getattr(event_meta, "event_type", None) or "plugin_entry"), {})[
+                            str(getattr(event_meta, "id", name))
+                        ] = _SdkEventHandler(meta=event_meta, handler=member)
+                for etype_key, group in by_type.items():
+                    for eid_key, item in narrow(group).items():
+                        kept[(etype_key, eid_key)] = item
+            except Exception as e:
+                kept = None
+                check_failed = True
+                logger.warning("Permission narrowing check failed during fallback scan: {}", e)
+
+        for name, member, event_meta in scanned:
+            if event_meta:
+                eid = getattr(event_meta, "id", name)
+                if check_failed and getattr(event_meta, "permissions", None) is not None:
+                    # The check could not run: a component that narrows is not
+                    # registered unverified. Components without narrowing are
+                    # mapped as before.
+                    logger.error(
+                        "Component not registered: {} {!r} narrows permissions and the narrowing check failed",
+                        getattr(event_meta, "event_type", "plugin_entry"), eid,
+                    )
+                    continue
+                if kept is not None:
+                    key = (str(getattr(event_meta, "event_type", None) or "plugin_entry"), str(eid))
+                    if key not in kept:
+                        continue
+                    event_meta = kept[key].meta
+                etype = getattr(event_meta, "event_type", "plugin_entry")
+                events_by_type.setdefault(etype, {})
+                events_by_type[etype][eid] = member
+                # The id-keyed maps hold one handler and its metadata per id:
+                # a plugin_entry keeps them when another event type shares the
+                # id (that one stays in events_by_type). Same type: later wins.
+                current = entry_meta_map.get(eid)
+                if (
+                    current is not None
+                    and (getattr(current, "event_type", None) or "plugin_entry") == "plugin_entry"
+                    and (etype or "plugin_entry") != "plugin_entry"
+                ):
+                    continue
+                entry_map[eid] = member
+                entry_meta_map[eid] = event_meta  # Store EventMeta for custom settings.
+            # Members without event metadata are not mapped: they are not
+            # declared entries. Plain methods the manifest declares are
+            # reached through the executor's attribute fallback.
+        logger.info("Plugin instance created. Mapped entries: {}", list(entry_map.keys()))
+    return entry_map, entry_meta_map, events_by_type
 
 
 def _find_project_root(config_path: Path) -> Path:
@@ -490,29 +585,6 @@ def _is_target_module_missing(exc: ModuleNotFoundError, module_path: str) -> boo
     return bool(missing_name and (missing_name == module_path or module_path.startswith(f"{missing_name}.")))
 
 
-def _ensure_plugins_namespace(plugin_root: Path, logger: Any) -> None:
-    """Create a namespace without exposing sibling installations."""
-
-    existing = sys.modules.get("plugins")
-    if existing is None or getattr(existing, "__path__", None) is None:
-        module = types.ModuleType("plugins")
-        module.__package__ = "plugins"
-        module.__path__ = []
-        module.__spec__ = importlib.machinery.ModuleSpec("plugins", loader=None, is_package=True)
-        if module.__spec__ is not None:
-            module.__spec__.submodule_search_locations = module.__path__
-        sys.modules["plugins"] = module
-        logger.info("[Plugin Process] Created plugins namespace for: {}", plugin_root)
-        return
-
-    existing.__path__ = []
-    spec = getattr(existing, "__spec__", None)
-    if spec is None:
-        spec = importlib.machinery.ModuleSpec("plugins", loader=None, is_package=True)
-        existing.__spec__ = spec
-    spec.submodule_search_locations = existing.__path__
-    logger.debug("[Plugin Process] Cleared inherited plugins namespace search paths")
-
 def _evict_plugin_module_tree(plugin_module_path: str) -> None:
     """Remove one synthetic plugin package without disturbing its siblings."""
 
@@ -578,7 +650,7 @@ def _evict_cached_plugin_source(module_path: str, config_path: Path, logger: Any
     except OSError as exc:
         logger.debug("[Plugin Process] Failed to resolve plugin directory for cache eviction: {}", exc)
         return
-    if plugin_id != plugin_dir.name:
+    if not plugin_package_matches_directory(plugin_id, plugin_dir.name):
         return
 
     package_prefixes = (f"plugins.{plugin_id}", f"plugin.plugins.{plugin_id}")
@@ -615,7 +687,7 @@ def _import_current_plugin_from_config(module_path: str, config_path: Path, logg
         logger.debug("[Plugin Process] Failed to resolve plugin directory for import fallback: {}", exc)
         return None
 
-    if parts[1] != plugin_dir.name:
+    if not plugin_package_matches_directory(parts[1], plugin_dir.name):
         logger.debug(
             "[Plugin Process] Import fallback skipped because module '{}' does not match plugin dir '{}'",
             module_path,
@@ -709,7 +781,7 @@ def _import_plugin_module(module_path: str, config_path: Path | None, logger: An
         canonical = module_path.removeprefix("plugin.")
         parts = canonical.split(".")
         directory = config_path.resolve().parent
-        if len(parts) < 2 or parts[0] != "plugins" or parts[1] != directory.name:
+        if len(parts) < 2 or parts[0] != "plugins" or not plugin_package_matches_directory(parts[1], directory.name):
             raise ValueError("Source-only plugin module must match its source directory")
         package = ".".join(parts[:2])
         _evict_plugin_module_tree(package)
@@ -768,13 +840,14 @@ async def _handle_config_update_command(
 ) -> None:
     """Handle CONFIG_UPDATE for hot configuration changes.
 
-    ``res_sender`` must expose ``.put(obj, timeout=...)`` — either a
-    :class:`ChannelSender` or legacy ``mp.Queue``.
+    ``res_sender`` is the :class:`ChannelSender` for the result channel.
     """
     req_id = msg.get("req_id", "unknown")
-    new_config = msg.get("config", {})
+    raw_new_config = msg.get("config", {})
+    new_config = dict(raw_new_config) if isinstance(raw_new_config, Mapping) else {}
     mode = msg.get("mode", "temporary")  # temporary | permanent
     profile_name = msg.get("profile")
+    replace = bool(msg.get("replace", False))
     
     ret_payload = {"req_id": req_id, "success": False, "data": None, "error": None}
     
@@ -784,34 +857,254 @@ async def _handle_config_update_command(
             plugin_id, mode, req_id,
         )
         
-        # Deep-copy old configuration for callbacks, avoiding shared nested references.
-        old_config = {}
-        if hasattr(ctx, '_effective_config'):
-            old_config = copy.deepcopy(ctx._effective_config) if ctx._effective_config else {}
-        
-        # Update process-local configuration cache.
-        if hasattr(ctx, '_effective_config') and ctx._effective_config is not None:
-            # Deep-merge configuration.
-            _deep_merge(ctx._effective_config, new_config)
-            logger.debug("[Plugin Process] Config cache updated")
-        else:
-            ctx._effective_config = new_config
-
+        replace_for_host = getattr(ctx, "_replace_effective_config_cache_for_host", None)
+        merge_for_host = getattr(ctx, "_merge_effective_config_cache_for_host", None)
+        apply_hydrated_merge_for_host = getattr(ctx, "_apply_hydrated_merge_for_host", None)
+        rollback_for_host = getattr(ctx, "_rollback_effective_config_cache_for_host", None)
+        wait_write_settled = getattr(ctx, "_wait_for_in_flight_config_write", None)
+        uses_context_publisher = (
+            callable(replace_for_host)
+            and callable(merge_for_host)
+            and callable(apply_hydrated_merge_for_host)
+            and callable(rollback_for_host)
+            and callable(wait_write_settled)
+        )
+        bump_gen = getattr(ctx, "_bump_effective_config_gen", None)
         refresh_runtime_config = getattr(ctx, "_refresh_instance_runtime_config", None)
-        if callable(refresh_runtime_config) and isinstance(ctx._effective_config, dict):
-            refresh_runtime_config(ctx._effective_config)
-        
-        # Trigger config_change lifecycle callbacks when present.
         lifecycle_events = events_by_type.get("lifecycle", {})
         config_change_handler = lifecycle_events.get("config_change")
+        register_pending_on_publish = bool(uses_context_publisher and config_change_handler)
+        pending_host_change_registered = False
+        applied_config: dict[str, Any] | None = None
+        applied_owner_token = 0
+        rollback_runtime_snapshot: dict[str, Any] | None = None
+
+        if uses_context_publisher:
+            if replace:
+                (
+                    had_cached_config,
+                    had_uncertain_config,
+                    old_config,
+                    applied_config,
+                    applied_owner_token,
+                    rollback_runtime_snapshot,
+                ) = replace_for_host(
+                    new_config,
+                    register_pending_change=register_pending_on_publish,
+                )
+                pending_host_change_registered = register_pending_on_publish
+                logger.debug("[Plugin Process] Config cache replaced")
+            else:
+                merge_budget = 8.0
+                raw_timeout = msg.get("timeout")
+                if (
+                    isinstance(raw_timeout, (int, float))
+                    and not isinstance(raw_timeout, bool)
+                    and math.isfinite(raw_timeout)
+                ):
+                    merge_budget = min(8.0, float(raw_timeout))
+                merge_deadline = time.monotonic() + merge_budget
+                applied_ok = False
+                for _ in range(8):
+                    if time.monotonic() >= merge_deadline:
+                        break
+                    (
+                        merge_status,
+                        had_cached_config,
+                        had_uncertain_config,
+                        old_config,
+                        applied_config,
+                        applied_owner_token,
+                        expected_gen,
+                        pre_runtime_snapshot,
+                    ) = merge_for_host(
+                        new_config,
+                        merge_fn=_deep_merge,
+                        register_pending_change=register_pending_on_publish,
+                    )
+                    if merge_status == "merged":
+                        pending_host_change_registered = register_pending_on_publish
+                        rollback_runtime_snapshot = (
+                            pre_runtime_snapshot
+                            if isinstance(pre_runtime_snapshot, dict)
+                            else copy.deepcopy(old_config)
+                        )
+                        applied_ok = True
+                        logger.debug("[Plugin Process] Config cache updated")
+                        break
+                    if merge_status == "wait_write":
+                        if not await wait_write_settled(deadline=merge_deadline):
+                            ret_payload["error"] = (
+                                "Timed out waiting for in-flight config write to settle"
+                            )
+                            res_sender.put(ret_payload, timeout=10.0)
+                            return
+                        continue
+
+                    remaining_budget = merge_deadline - time.monotonic()
+                    if remaining_budget <= 0.0:
+                        ret_payload["error"] = (
+                            "Timed out waiting to hydrate config before temporary update"
+                        )
+                        res_sender.put(ret_payload, timeout=10.0)
+                        return
+                    hydrated_base: dict[str, Any] | None = None
+                    get_own_config = getattr(ctx, "get_own_config", None)
+                    if callable(get_own_config):
+                        try:
+                            accepts_timeout = False
+                            try:
+                                sig = inspect.signature(get_own_config)
+                                accepts_timeout = "timeout" in sig.parameters or any(
+                                    param.kind == inspect.Parameter.VAR_KEYWORD
+                                    for param in sig.parameters.values()
+                                )
+                            except (TypeError, ValueError):
+                                accepts_timeout = False
+                            loaded = (
+                                get_own_config(timeout=remaining_budget)
+                                if accepts_timeout
+                                else get_own_config()
+                            )
+                            if inspect.isawaitable(loaded):
+                                loaded = await asyncio.wait_for(loaded, timeout=remaining_budget)
+                            if isinstance(loaded, Mapping) and isinstance(loaded.get("config"), Mapping):
+                                hydrated_base = copy.deepcopy(dict(loaded["config"]))
+                        except TimeoutError:
+                            ret_payload["error"] = (
+                                "Timed out hydrating config before temporary update"
+                            )
+                            res_sender.put(ret_payload, timeout=10.0)
+                            return
+                        except Exception:
+                            logger.debug(
+                                "[Plugin Process] Failed to hydrate base config before temporary update",
+                                exc_info=True,
+                            )
+                    if time.monotonic() >= merge_deadline:
+                        ret_payload["error"] = (
+                            "Timed out hydrating config before temporary update"
+                        )
+                        res_sender.put(ret_payload, timeout=10.0)
+                        return
+                    (
+                        apply_status,
+                        had_cached_config,
+                        had_uncertain_config,
+                        old_config,
+                        applied_config,
+                        applied_owner_token,
+                        _post_gen,
+                        rollback_runtime_snapshot,
+                    ) = apply_hydrated_merge_for_host(
+                        base_config=hydrated_base,
+                        new_config=new_config,
+                        merge_fn=_deep_merge,
+                        expected_gen=expected_gen,
+                        fallback_uncertain=had_uncertain_config,
+                        pre_runtime_snapshot=pre_runtime_snapshot,
+                        register_pending_change=register_pending_on_publish,
+                    )
+                    if apply_status == "merged":
+                        pending_host_change_registered = register_pending_on_publish
+                        applied_ok = True
+                        logger.debug("[Plugin Process] Config cache updated")
+                        break
+                    if apply_status == "hydrate_failed":
+                        ret_payload["error"] = (
+                            "Failed to hydrate base config before temporary update"
+                        )
+                        res_sender.put(ret_payload, timeout=10.0)
+                        return
+                    if apply_status == "wait_write":
+                        if not await wait_write_settled(deadline=merge_deadline):
+                            ret_payload["error"] = (
+                                "Timed out waiting for in-flight config write to settle"
+                            )
+                            res_sender.put(ret_payload, timeout=10.0)
+                            return
+                        continue
+                    if time.monotonic() >= merge_deadline:
+                        ret_payload["error"] = (
+                            "Timed out hydrating config before temporary update"
+                        )
+                        res_sender.put(ret_payload, timeout=10.0)
+                        return
+                if not applied_ok:
+                    ret_payload["error"] = (
+                        "Timed out hydrating config before temporary update"
+                        if time.monotonic() >= merge_deadline
+                        else "Config cache changed concurrently; temporary update could not be applied"
+                    )
+                    res_sender.put(ret_payload, timeout=10.0)
+                    return
+        else:
+            had_cached_config = hasattr(ctx, "_effective_config") and ctx._effective_config is not None
+            had_uncertain_config = bool(getattr(ctx, "_effective_config_uncertain", False))
+            if replace:
+                old_config = copy.deepcopy(ctx._effective_config) if had_cached_config else {}
+                ctx._effective_config = copy.deepcopy(new_config)
+                if callable(bump_gen):
+                    bump_gen()
+                if hasattr(ctx, "_effective_config_uncertain"):
+                    ctx._effective_config_uncertain = False
+                logger.debug("[Plugin Process] Config cache replaced")
+            elif had_cached_config:
+                old_config = copy.deepcopy(ctx._effective_config)
+                _deep_merge(ctx._effective_config, new_config)
+                if callable(bump_gen):
+                    bump_gen()
+                logger.debug("[Plugin Process] Config cache updated")
+            else:
+                base_config: dict[str, Any] = {}
+                get_own_config = getattr(ctx, "get_own_config", None)
+                if callable(get_own_config):
+                    hydrated_base_fallback: dict[str, Any] | None = None
+                    try:
+                        loaded = get_own_config()
+                        if inspect.isawaitable(loaded):
+                            loaded = await loaded
+                        if isinstance(loaded, Mapping) and isinstance(loaded.get("config"), Mapping):
+                            hydrated_base_fallback = copy.deepcopy(dict(loaded["config"]))
+                    except Exception:
+                        logger.debug(
+                            "[Plugin Process] Failed to hydrate base config before temporary update",
+                            exc_info=True,
+                        )
+                    if hydrated_base_fallback is None:
+                        ret_payload["error"] = (
+                            "Failed to hydrate base config before temporary update"
+                        )
+                        res_sender.put(ret_payload, timeout=10.0)
+                        return
+                    base_config = hydrated_base_fallback
+                old_config = copy.deepcopy(base_config)
+                _deep_merge(base_config, new_config)
+                ctx._effective_config = base_config
+                if callable(bump_gen):
+                    bump_gen()
+            applied_config = ctx._effective_config
+            if callable(refresh_runtime_config) and isinstance(applied_config, dict):
+                refresh_runtime_config(applied_config)
         
+        # Trigger config_change lifecycle callbacks when present.
         if config_change_handler:
             logger.debug("[Plugin Process] Triggering config_change lifecycle event")
+            begin_host_change = getattr(ctx, "_begin_host_config_change", None)
+            end_host_change = getattr(ctx, "_end_host_config_change", None)
+            host_change_owner_token = applied_owner_token if uses_context_publisher else None
+            handler_error: Exception | None = None
             try:
+                if not pending_host_change_registered and callable(begin_host_change):
+                    if host_change_owner_token is not None:
+                        begin_host_change(host_change_owner_token)
+                    else:
+                        begin_host_change()
+                    pending_host_change_registered = True
                 with ctx._handler_scope("lifecycle.config_change"):
                     result = config_change_handler(
-                        old_config=old_config,
-                        new_config=ctx._effective_config,
+                        old_config=copy.deepcopy(old_config),
+                        new_config=copy.deepcopy(applied_config),
                         mode=mode,
                     )
                     if inspect.isawaitable(result):
@@ -819,12 +1112,40 @@ async def _handle_config_update_command(
                 logger.info("[Plugin Process] config_change handler executed successfully")
             except Exception as e:
                 logger.exception("[Plugin Process] config_change handler failed")
-                # Restore prechange configuration.
-                ctx._effective_config = old_config
-                if callable(refresh_runtime_config) and isinstance(old_config, dict):
-                    refresh_runtime_config(old_config)
-                logger.debug("[Plugin Process] Config rolled back after handler failure")
-                ret_payload["error"] = f"config_change handler failed: {e}"
+                handler_error = e
+                # Restore prechange configuration while pending host guard and lineage remain active.
+                if uses_context_publisher:
+                    rolled_back = rollback_for_host(
+                        expected_owner_token=applied_owner_token,
+                        had_cached=had_cached_config,
+                        old_config=old_config,
+                        uncertain=had_uncertain_config,
+                        fallback_notify_config=rollback_runtime_snapshot,
+                    )
+                    if rolled_back:
+                        logger.debug("[Plugin Process] Config rolled back after handler failure")
+                    else:
+                        logger.debug(
+                            "[Plugin Process] Skipped config rollback after handler failure because a newer snapshot was published"
+                        )
+                else:
+                    ctx._effective_config = old_config if had_cached_config else None
+                    if callable(bump_gen):
+                        bump_gen()
+                    if hasattr(ctx, "_effective_config_uncertain"):
+                        ctx._effective_config_uncertain = had_uncertain_config
+                    if callable(refresh_runtime_config) and isinstance(old_config, dict):
+                        refresh_runtime_config(old_config)
+                    logger.debug("[Plugin Process] Config rolled back after handler failure")
+            finally:
+                if pending_host_change_registered and callable(end_host_change):
+                    pending_host_change_registered = False
+                    if host_change_owner_token is not None:
+                        end_host_change(host_change_owner_token)
+                    else:
+                        end_host_change()
+            if handler_error is not None:
+                ret_payload["error"] = f"config_change handler failed: {handler_error}"
                 res_sender.put(ret_payload, timeout=10.0)
                 return
         
@@ -866,6 +1187,31 @@ async def _handle_config_update_command(
         logger.exception("[Plugin Process] Failed to send CONFIG_UPDATE response")
 
 
+def _resolve_cancel_run_id(msg: Mapping[str, Any]) -> Optional[str]:
+    raw_run_id = msg.get("run_id")
+    if isinstance(raw_run_id, str):
+        stripped = raw_run_id.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def _resolve_trigger_task_key(msg: Mapping[str, Any]) -> str:
+    run_id: Optional[str] = None
+    args = msg.get("args")
+    if isinstance(args, Mapping):
+        ctx_obj = args.get("_ctx")
+        if isinstance(ctx_obj, Mapping):
+            raw_run_id = ctx_obj.get("run_id")
+            if isinstance(raw_run_id, str):
+                stripped = raw_run_id.strip()
+                if stripped:
+                    run_id = stripped
+    if run_id is not None:
+        return run_id
+    return f"trigger:{msg.get('req_id') or uuid.uuid4()}"
+
+
 def _deep_merge(base: dict, updates: dict) -> None:
     """
     Deep-merge updates into base.
@@ -875,14 +1221,44 @@ def _deep_merge(base: dict, updates: dict) -> None:
         updates: Updates dictionary.
     """
     for key, value in updates.items():
-        if key in base and isinstance(base[key], dict) and isinstance(value, dict):
+        if value == "__DELETE__":
+            base.pop(key, None)
+            continue
+        if isinstance(value, dict):
+            if not isinstance(base.get(key), dict):
+                base[key] = {}
             _deep_merge(base[key], value)
         else:
             base[key] = value
 
 
+class _ContextCopyingThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
+    """Run each submitted call in a copy of the submitting thread's context.
+
+    Installed as the loop's default executor, so ``run_in_executor(None, ...)``
+    and asyncio's own executor work (``loop.getaddrinfo``) see the context
+    variables of the task that scheduled them, like ``asyncio.to_thread`` does.
+    The copy is taken at submit time, so each call gets its own snapshot.
+    Its ``submit`` only passes the job on: the system.* audit counts the job
+    as its caller's (``system_audit.pass_through``).
+    """
+
+    @system_audit.pass_through
+    def submit(self, fn, /, *args, **kwargs):
+        ctx = contextvars.copy_context()
+        return super().submit(ctx.run, fn, *args, **kwargs)
+
+
 async def _run_with_model_client_cleanup(ctx: PluginContext, awaitable: Any) -> Any:
-    """Release this loop's HTTP client before an asyncio.run loop closes."""
+    """Run plugin code on this asyncio.run loop and clean up before it closes.
+
+    The loop gets a context-copying default executor; ``asyncio.run`` shuts it
+    down when the loop finishes. This loop's HTTP client is released here.
+    """
+    # Same thread name prefix as asyncio's lazily created default executor.
+    asyncio.get_running_loop().set_default_executor(
+        _ContextCopyingThreadPoolExecutor(thread_name_prefix="asyncio")
+    )
     try:
         return await awaitable
     finally:
@@ -895,6 +1271,185 @@ async def _run_with_model_client_cleanup(ctx: PluginContext, awaitable: Any) -> 
                 logger.warning("[Plugin Process] Model client cleanup failed: {}", type(exc).__name__)
 
 
+async def _persist_plugin_state(
+    instance: object,
+    freezable_keys: list[str],
+    reason: str,
+    log: Any = logger,
+) -> None:
+    """Persist freezable plugin state and raise on explicit Result failure."""
+    sp = getattr(instance, "_state_persistence", None) or getattr(instance, "_freeze_checkpoint", None)
+    if not sp:
+        return
+
+    save_method = getattr(sp, "save", None)
+    if not callable(save_method):
+        return
+
+    use_legacy_sig = False
+    try:
+        sig = inspect.signature(save_method)
+    except (ValueError, TypeError):
+        sig = None
+
+    if sig is not None:
+        try:
+            sig.bind(instance)
+        except TypeError:
+            sig.bind(instance, freezable_keys, reason=reason)
+            use_legacy_sig = True
+
+    if use_legacy_sig:
+        save_result = save_method(instance, freezable_keys, reason=reason)
+    else:
+        save_result = save_method(instance)
+
+    if inspect.isawaitable(save_result):
+        save_result = await save_result
+
+    is_ok = getattr(save_result, "is_ok", None)
+    if callable(is_ok) and not is_ok():
+        error_obj = getattr(save_result, "error", None)
+        log.warning(
+            "[Plugin Process] State persistence save failed (reason={}): {}",
+            reason,
+            error_obj,
+        )
+        raise RuntimeError(f"state persistence save failed: {error_obj}")
+
+
+def _resolve_persist_mode(
+    instance: object,
+    effective_cfg: object,
+    plugin_id: str = "",
+    log: Any = logger,
+) -> str:
+    """Return the state persist mode for a plugin instance.
+
+    Order: a valid ``[plugin_state].persist_mode`` wins, including an explicit
+    ``"off"``. Otherwise start from the instance default: ``__persist_mode__``
+    (``NekoPluginBase`` defines it as ``"off"``, so ``__freeze_mode__`` is only
+    read for objects without that attribute), else ``"off"``. When that default
+    is ``"off"``, a valid legacy ``[plugin_checkpoint].freeze_mode`` still applies.
+
+    An invalid instance default only logs a warning, and only when it is the
+    value that takes effect: it keeps its current effect (not "auto", so no
+    class-level auto persistence, yet not "off", so explicit method-level
+    persist settings still apply).
+    """
+    from plugin.sdk.shared.storage.state import PluginStatePersistence
+
+    valid_persist_modes = PluginStatePersistence.VALID_PERSIST_MODES
+    persist_mode = getattr(instance, "__persist_mode__", None)
+    if persist_mode is None:
+        persist_mode = getattr(instance, "__freeze_mode__", "off")
+    resolved = _resolve_configured_persist_mode(persist_mode, effective_cfg, valid_persist_modes, log)
+    if resolved is persist_mode and persist_mode not in valid_persist_modes:
+        log.warning(
+            "[Plugin Process] Plugin {} declares an invalid class persist mode {!r}; expected one of: {}",
+            plugin_id,
+            persist_mode,
+            ", ".join(valid_persist_modes),
+        )
+    return resolved
+
+
+def _resolve_configured_persist_mode(
+    persist_mode: Any,
+    effective_cfg: object,
+    valid_persist_modes: tuple[str, ...],
+    log: Any,
+) -> Any:
+    """Apply [plugin_state] and the legacy [plugin_checkpoint] on top of the instance default."""
+    if not isinstance(effective_cfg, dict):
+        return persist_mode
+
+    # New [plugin_state] settings; an explicit valid value is final.
+    state_cfg = effective_cfg.get("plugin_state")
+    if isinstance(state_cfg, dict):
+        cfg_persist_mode = state_cfg.get("persist_mode")
+        if cfg_persist_mode in valid_persist_modes:
+            log.debug("[Plugin Process] persist_mode from effective config: {}", cfg_persist_mode)
+            return cfg_persist_mode
+
+    # Backward-compatible old [plugin_checkpoint] settings, only when
+    # [plugin_state] left persist_mode unset or invalid.
+    if persist_mode == "off":
+        checkpoint_cfg = effective_cfg.get("plugin_checkpoint")
+        if isinstance(checkpoint_cfg, dict):
+            cfg_freeze_mode = checkpoint_cfg.get("freeze_mode")
+            if cfg_freeze_mode in valid_persist_modes:
+                log.debug("[Plugin Process] persist_mode from legacy plugin_checkpoint config: {}", cfg_freeze_mode)
+                return cfg_freeze_mode
+    return persist_mode
+
+
+def _install_system_audit(
+    plugin_id: str,
+    config_path: Path,
+    project_root: Path,
+    permissions: Any,
+    message_sender: Any,
+    logger: Any,
+) -> Any | None:
+    """Record this process's own ``system.*`` uses (observe only, see system_audit).
+
+    Installed before the plugin module is imported. A failure here leaves the
+    plugin running without the records.
+    """
+    try:
+        from types import SimpleNamespace
+
+        from plugin.core import system_audit
+        from plugin.logging_config import resolve_plugin_log_directory
+        from plugin.sdk.shared.core.base_runtime import (
+            resolve_plugin_shared_dir,
+            resolve_plugin_storage_dir,
+        )
+
+        exempt_dirs = [
+            resolve_plugin_storage_dir(SimpleNamespace(plugin_id=plugin_id)),
+            resolve_plugin_shared_dir(plugin_id),
+        ]
+        own_files = None
+        try:
+            from plugin.logging_layout import plugin_log_service_name
+            from utils.logging_layout import is_service_log_file
+
+            # Only this plugin's own log files (with error copies and
+            # rotations): the plugin log directory is shared by all plugins,
+            # and the log root also holds the host's logs and the audit.
+            service = plugin_log_service_name(plugin_id)
+            own_files = (
+                resolve_plugin_log_directory(log_subdir="plugin"),
+                lambda name: is_service_log_file(name, service),
+            )
+        except Exception:
+            pass  # no log directory known: its files are simply not exempt
+        auditor = system_audit.SystemAuditor(
+            plugin_dir=Path(config_path).parent,
+            exempt_dirs=exempt_dirs,
+            project_root=project_root,
+            permissions=permissions,
+            sender=message_sender.put_nowait,
+            own_files=own_files,
+        )
+        return system_audit.install(auditor)
+    except Exception as exc:
+        logger.warning("[Plugin Process] system permission audit not installed: {}", type(exc).__name__)
+        return None
+
+
+def _close_system_audit(auditor: Any | None) -> None:
+    """Send the records still queued while the uplink is open; never raises."""
+    if auditor is None:
+        return
+    try:
+        auditor.close()
+    except Exception:
+        pass  # shutting down: losing the last records must not stop the exit
+
+
 def _plugin_process_runner(
     plugin_id: str,
     entry_point: str,
@@ -904,16 +1459,16 @@ def _plugin_process_runner(
     uplink_token: str = "",
     stop_event: Any | None = None,
     startup_options: dict[str, object] | None = None,
-    message_uplink_endpoint: str = "",
-    image_uplink_endpoint: str | None = None,
     *,
+    message_uplink_endpoint: str,
+    image_uplink_endpoint: str | None = None,
     model_gateway_options: dict[str, str] | None = None,
+    service_options: dict[str, Any] | None = None,
 ) -> None:
     """Separate-process runner communicating with hosts through ZMQ."""
     uplink_token = str(uplink_token or "").strip()
     if not uplink_token:
         raise ValueError("Plugin child process requires an uplink token")
-    state.mark_plugin_child_process()
 
     # Store the process-level stop event.
     process_stop_event = stop_event
@@ -923,12 +1478,6 @@ def _plugin_process_runner(
     project_root = _find_project_root(config_path)
     logger = _setup_plugin_logger(plugin_id, project_root)
     
-    # Configure logging interception.
-    try:
-        _setup_logging_interception(logger, project_root)
-    except Exception as e:
-        logger.warning("[Plugin Process] Failed to setup logging interception: {}", e)
-
     # Fork inherited the host descriptor table; hooks already dropped HTTP sockets
     # (see _close_inherited_host_sockets above). Leave one observable trace here.
     released_sockets = inherited_host_sockets_closed()
@@ -939,11 +1488,9 @@ def _plugin_process_runner(
         )
     
     # ── ZMQ child-side transport ─────────────────────────────────
-    child_transport_kwargs: dict[str, object] = {}
-    if message_uplink_endpoint:
-        child_transport_kwargs["message_uplink_endpoint"] = (
-            message_uplink_endpoint
-        )
+    child_transport_kwargs: dict[str, object] = {
+        "message_uplink_endpoint": message_uplink_endpoint,
+    }
     if image_uplink_endpoint:
         child_transport_kwargs["image_uplink_endpoint"] = image_uplink_endpoint
     child_transport = ChildTransport(
@@ -956,6 +1503,31 @@ def _plugin_process_runner(
     status_sender = child_transport.channel_sender(CH_STS)
     message_sender = child_transport.channel_sender(CH_MSG)
     comm_sender = child_transport.channel_sender(CH_COMM)
+
+    # Grants as the host sent them at launch. ctx.permissions adopts this copy
+    # below; the audit hook reads it from before the plugin module is imported.
+    from plugin.sdk.shared.permissions.runtime import PluginPermissions
+
+    launch_permissions = PluginPermissions(logger)
+    initial_permissions = (startup_options or {}).get("permissions")
+    if initial_permissions is not None:
+        launch_permissions.apply(initial_permissions)
+    system_auditor = _install_system_audit(
+        plugin_id, config_path, project_root, launch_permissions, message_sender, logger,
+    )
+    ctx: Any = None
+
+    def _stop_plugin_service() -> None:
+        if ctx is None or not getattr(ctx, "_service_enabled", False):
+            return
+        inst = getattr(ctx, "_instance", None)
+        svc = inst.__dict__.get("service") if inst is not None and hasattr(inst, "__dict__") else None
+        stopper = getattr(svc, "_stop_managed_asgi", None)
+        if callable(stopper):
+            try:
+                stopper()
+            except Exception as exc:
+                logger.debug("[Plugin Process] Service stop failed: {}", exc)
 
     try:
         _prepare_child_plugin_import_roots(logger)
@@ -993,48 +1565,35 @@ def _plugin_process_runner(
             status_queue=status_sender,
             message_queue=message_sender,
             _plugin_comm_queue=comm_sender,
-            _zmq_ipc_client=None,
-            _cmd_queue=None,
-            _res_queue=None,
-            _response_queue=None,
-            _response_pending={},
             _image_transport=child_transport,
             _entry_map=None,
             _instance=None,
             _model_gateway_base_url=(model_gateway_options or {}).get("base_url", ""),
             _model_gateway_token=(model_gateway_options or {}).get("token", ""),
+            _service_enabled=bool((service_options or {}).get("enabled", False)),
+            _service_websocket=bool((service_options or {}).get("websocket", False)),
+            _service_token=str((service_options or {}).get("token", "") or ""),
+            _service_host_base_url=str((service_options or {}).get("host_base_url", "") or ""),
+            _service_public_path=str((service_options or {}).get("public_path", "") or ""),
+            _service_permission_checks_disabled=bool(
+                (service_options or {}).get("permission_checks_disabled", False)
+            ),
         )
         # The context owns this instance's credential from now on.
         if model_gateway_options is not None:
             model_gateway_options.clear()
+        if service_options is not None:
+            service_options.clear()
+        ctx._permissions = launch_permissions
+        if initial_permissions is None:
+            logger.warning(
+                "[Plugin Process] no permission snapshot at launch; ctx.permissions reports "
+                "enforced permissions as denied until the host sends one"
+            )
         # Cleared until the downlink loop starts reading. Uploads launched by
         # timer / custom-event handlers before that point would have no reader
         # for their reply, so they wait here instead of timing out (Codex).
         ctx._downlink_ready = threading.Event()
-
-        try:
-            from plugin.settings import PLUGIN_ZMQ_IPC_ENABLED, PLUGIN_ZMQ_IPC_ENDPOINT
-
-            enabled = os.getenv("NEKO_PLUGIN_ZMQ_IPC_ENABLED")
-            if enabled is None:
-                use_zmq = bool(PLUGIN_ZMQ_IPC_ENABLED)
-            else:
-                use_zmq = str(enabled).lower() in ("true", "1", "yes", "on")
-
-            if use_zmq:
-                from plugin.utils.zeromq_ipc import ZmqIpcClient
-                endpoint = os.getenv("NEKO_PLUGIN_ZMQ_IPC_ENDPOINT", PLUGIN_ZMQ_IPC_ENDPOINT)
-                ctx._zmq_ipc_client = ZmqIpcClient(plugin_id=plugin_id, endpoint=endpoint)
-                try:
-                    logger.info("[Plugin Process] ZeroMQ IPC enabled: {}", endpoint)
-                except Exception:
-                    pass
-        except Exception:
-            try:
-                logger.warning("[Plugin Process] ZeroMQ IPC enabled but client init failed")
-            except Exception:
-                pass
-            pass
 
         # Routers are composition units within ordinary plugins, never standalone plugin entry points.
         if isinstance(cls, type) and issubclass(cls, PluginRouter):
@@ -1055,6 +1614,7 @@ def _plugin_process_runner(
                          "/ 请在普通插件中用 include_router() 挂载。"
                          "/ 通常プラグインから include_router() でマウントしてください。",
             })
+            _close_system_audit(system_auditor)
             try:
                 ctx.close()
             except Exception as e:
@@ -1068,7 +1628,9 @@ def _plugin_process_runner(
         startup_config_fingerprint: str | None = None
         effective_cfg: dict[str, object] = {}
         try:
-            from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+            from plugin.server.infrastructure.config_resolver import (
+                resolve_plugin_config_from_path,
+            )
 
             resolved_config = resolve_plugin_config_from_path(
                 plugin_id,
@@ -1082,7 +1644,9 @@ def _plugin_process_runner(
             # Keep the applied identity in the child, where the effective
             # configuration is actually resolved immediately before startup.
             # The parent must not hash its earlier pre-spawn snapshot.
-            from plugin.server.infrastructure.config_fingerprint import fingerprint_config
+            from plugin.server.infrastructure.config_fingerprint import (
+                fingerprint_config,
+            )
 
             startup_config_fingerprint = fingerprint_config(effective_cfg)
         except Exception as e:
@@ -1099,35 +1663,21 @@ def _plugin_process_runner(
                     raise TypeError("Startup effective config must be a mapping")
                 effective_cfg = fallback_cfg
                 ctx._set_effective_config_cache(effective_cfg)
-                from plugin.server.infrastructure.config_fingerprint import fingerprint_config
+                from plugin.server.infrastructure.config_fingerprint import (
+                    fingerprint_config,
+                )
 
                 startup_config_fingerprint = fingerprint_config(effective_cfg)
             except Exception as e:
                 logger.debug("[Plugin Process] Could not read startup config through SDK: {}", type(e).__name__)
 
-        # Configuration overrides instance defaults, preserving old checkpoint fallback order.
         freezable_keys = getattr(instance, "__freezable__", []) or []
-        persist_mode = getattr(instance, "__persist_mode__", None)
-        if persist_mode is None:
-            persist_mode = getattr(instance, "__freeze_mode__", "off")
         try:
-            # New [plugin_state] settings.
-            state_cfg = effective_cfg.get("plugin_state", {})
-            if isinstance(state_cfg, dict):
-                cfg_persist_mode = state_cfg.get("persist_mode")
-                if cfg_persist_mode in ("auto", "manual", "off"):
-                    persist_mode = cfg_persist_mode
-                    logger.debug("[Plugin Process] persist_mode from effective config: {}", persist_mode)
-            # Backward-compatible old [plugin_checkpoint] settings.
-            if persist_mode == "off":
-                checkpoint_cfg = effective_cfg.get("plugin_checkpoint", {})
-                if isinstance(checkpoint_cfg, dict):
-                    cfg_freeze_mode = checkpoint_cfg.get("freeze_mode")
-                    if cfg_freeze_mode in ("auto", "manual", "off"):
-                        persist_mode = cfg_freeze_mode
-                        logger.debug("[Plugin Process] persist_mode from legacy plugin_checkpoint config: {}", persist_mode)
+            persist_mode = _resolve_persist_mode(instance, effective_cfg, plugin_id, logger)
         except Exception as e:
-            logger.debug("[Plugin Process] Could not read plugin_state from effective config: {}", e)
+            # Keep startup alive on odd class values, as the inline resolution did.
+            logger.warning("[Plugin Process] Could not resolve persist mode, using \"off\": {}", type(e).__name__)
+            persist_mode = "off"
 
         # Mark restored frozen state for unfreeze lifecycle events.
         ctx._restored_from_freeze = False
@@ -1229,7 +1779,13 @@ def _plugin_process_runner(
             # including action whitelists, from sending, leaving parents waiting until timeout.
             # Custom classes unavailable to parent imports also fail pickle.loads. Failing here
             # becomes ordinary context_error at callers, symmetric with provider exceptions.
-            data = json.loads(json.dumps(data, default=str, ensure_ascii=False))
+            data = json.loads(
+                json.dumps(_sanitize_json_value(data), default=str, ensure_ascii=False, allow_nan=False)
+            )
+            if schema is not None:
+                schema = json.loads(
+                    json.dumps(_sanitize_json_value(schema), default=str, ensure_ascii=False, allow_nan=False)
+                )
             return {"state": data, "state_schema": schema}
 
         def _get_ui_action_meta(member: Any) -> dict[str, Any] | None:
@@ -1285,7 +1841,12 @@ def _plugin_process_runner(
             # json.dumps would let default=str turn it into
             # a useless string.
             return json.loads(
-                json.dumps(normalize_structured_data(actions), default=str, ensure_ascii=False)
+                json.dumps(
+                    _sanitize_json_value(normalize_structured_data(actions)),
+                    default=str,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
             )
 
         def _rebuild_entry_map() -> None:
@@ -1302,44 +1863,15 @@ def _plugin_process_runner(
                 events_by_type[etype][eid] = eh.handler
             ctx._entry_map = entry_map
 
-        # Prefer collect_entries(), supporting Hook wrappers.
-        if hasattr(instance, "collect_entries") and callable(instance.collect_entries):
-            try:
-                collected = instance.collect_entries(wrap_with_hooks=True)
-                for eid, event_handler in collected.items():
-                    entry_map[eid] = event_handler.handler
-                    entry_meta_map[eid] = event_handler.meta
-                    etype = getattr(event_handler.meta, "event_type", "plugin_entry")
-                    events_by_type.setdefault(etype, {})
-                    events_by_type[etype][eid] = event_handler.handler
-                logger.info("Plugin entries collected via collect_entries(): {}", list(entry_map.keys()))
-            except Exception as e:
-                logger.warning("Failed to collect entries via collect_entries(): {}, falling back to scan", e)
-                entry_map.clear()
-                entry_meta_map.clear()
-                events_by_type.clear()
-        
-        # Fall back to method scanning if collect_entries is missing or fails.
-        if not entry_map:
-            for name, member in inspect.getmembers(instance, predicate=callable):
-                if name.startswith("_") and not hasattr(member, EVENT_META_ATTR):
-                    continue
-                event_meta = getattr(member, EVENT_META_ATTR, None)
-                if not event_meta:
-                    wrapped = getattr(member, "__wrapped__", None)
-                    if wrapped is not None:
-                        event_meta = getattr(wrapped, EVENT_META_ATTR, None)
-
-                if event_meta:
-                    eid = getattr(event_meta, "id", name)
-                    entry_map[eid] = member
-                    entry_meta_map[eid] = event_meta  # Store EventMeta for custom settings.
-                    etype = getattr(event_meta, "event_type", "plugin_entry")
-                    events_by_type.setdefault(etype, {})
-                    events_by_type[etype][eid] = member
-                else:
-                    entry_map[name] = member
-            logger.info("Plugin instance created. Mapped entries: {}", list(entry_map.keys()))
+        # The components generation the maps reflect, read before the snapshot:
+        # a change made while it is taken leaves the recorded value behind, so
+        # the first call rebuilds (same order as EntryExecutor._resolve). The
+        # executor is built after on_startup, which may change components again.
+        initial_maps_generation = getattr(instance, "_components_generation", None)
+        initial_map, initial_meta_map, initial_events = _initial_entry_tables(instance, logger)
+        entry_map.update(initial_map)
+        entry_meta_map.update(initial_meta_map)
+        events_by_type.update(initial_events)
         
         ctx._entry_map = entry_map
         ctx._instance = instance
@@ -1347,42 +1879,33 @@ def _plugin_process_runner(
         if ui_context_map:
             logger.info("Plugin UI contexts collected: {}", list(ui_context_map.keys()))
 
-        # asyncio.Queue fed from the downlink for plugin-to-plugin responses
-        _response_inbox: asyncio.Queue = asyncio.Queue()
-        ctx._response_queue = _response_inbox
-        _startup_pending_downlink: list[tuple[str, dict]] = []
+        _pending_downlink: list[tuple[str, dict]] = []
 
         async def _route_response(msg: Any) -> None:
-            dispatch_direct = getattr(ctx, "_dispatch_direct_response", None)
-            if callable(dispatch_direct):
-                try:
-                    if dispatch_direct(msg):
-                        return
-                except Exception:
-                    logger.exception("Failed to dispatch SDK-owned response")
-            await _response_inbox.put(msg)
+            if not ctx._dispatch_rpc_response(msg):
+                logger.warning("Unknown plugin RPC response type")
 
-        async def _startup_downlink_pump(stop_event: asyncio.Event) -> None:
-            poll_ms = int(QUEUE_GET_TIMEOUT * 1000)
+        async def _lifecycle_downlink_pump(stop_event: asyncio.Event) -> None:
+            poll_ms = max(1, int(QUEUE_GET_TIMEOUT * 1000))
             while not stop_event.is_set():
                 result = await child_transport.recv_downlink(timeout_ms=poll_ms)
                 if result is None:
                     continue
                 ch, msg = result
                 if ch == CH_RESP:
-                    await _response_inbox.put(msg)
+                    await _route_response(msg)
                     continue
-                if ch == CH_CMD and isinstance(msg, dict) and msg.get("type") == "STOP":
-                    stop_event.set()
-                    break
                 if isinstance(msg, dict):
-                    _startup_pending_downlink.append((ch, msg))
+                    _pending_downlink.append((ch, msg))
 
-        async def _run_startup_with_downlink(startup_callable: Any) -> None:
+        async def _run_with_downlink(awaitable: Any) -> Any:
+            # Lifecycle callbacks may await host replies while the ordinary
+            # command reader is paused. Defer commands to preserve their order;
+            # even a queued STOP must not cut off the shutdown callback's replies.
             stop_event = asyncio.Event()
-            pump_task = asyncio.create_task(_startup_downlink_pump(stop_event), name="startup-downlink-pump")
+            pump_task = asyncio.create_task(_lifecycle_downlink_pump(stop_event), name="lifecycle-downlink-pump")
             try:
-                await startup_callable()
+                return await awaitable
             finally:
                 stop_event.set()
                 pump_task.cancel()
@@ -1402,6 +1925,19 @@ def _plugin_process_runner(
                 }
                 if startup_config_fingerprint:
                     startup_data["config_fingerprint"] = startup_config_fingerprint
+                if startup_success and ctx._service_enabled:
+                    svc = (
+                        instance.__dict__.get("service")
+                        if hasattr(instance, "__dict__")
+                        else None
+                    )
+                    bound_port = getattr(svc, "local_port", None)
+                    if (
+                        isinstance(bound_port, int)
+                        and not isinstance(bound_port, bool)
+                        and 1 <= bound_port <= 65535
+                    ):
+                        startup_data["service_port"] = bound_port
                 if startup_error is not None:
                     startup_data["startup_error"] = startup_error
                 res_sender.put(
@@ -1421,7 +1957,7 @@ def _plugin_process_runner(
         if startup_fn:
             try:
                 with ctx._handler_scope("lifecycle.startup"):
-                    asyncio.run(_run_with_model_client_cleanup(ctx, _run_startup_with_downlink(startup_fn)))
+                    asyncio.run(_run_with_model_client_cleanup(ctx, _run_with_downlink(startup_fn())))
             except (KeyboardInterrupt, SystemExit):
                 # Propagate system-level interruptions directly.
                 raise
@@ -1445,16 +1981,33 @@ def _plugin_process_runner(
             try:
                 logger.info("[Plugin Process] Executing unfreeze lifecycle (restored from frozen state)...")
                 with ctx._handler_scope("lifecycle.unfreeze"):
-                    asyncio.run(_run_with_model_client_cleanup(ctx, unfreeze_fn()))
+                    asyncio.run(_run_with_model_client_cleanup(ctx, _run_with_downlink(unfreeze_fn())))
             except (KeyboardInterrupt, SystemExit):
                 raise
             except Exception as e:
                 error_msg = f"Error in lifecycle.unfreeze: {str(e)}"
                 logger.exception(error_msg)
 
+        if startup_error is None and ctx._service_enabled:
+            svc = getattr(instance, "service", None)
+            starter = getattr(svc, "_start_managed_asgi_if_declared", None)
+            if callable(starter):
+                try:
+                    with ctx._handler_scope("service.asgi"):
+                        asyncio.run(_run_with_model_client_cleanup(ctx, _run_with_downlink(starter())))
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except Exception as e:
+                    error_msg = f"Error starting plugin service: {str(e)}"
+                    logger.exception(error_msg)
+                    startup_error = error_msg
+
+        ctx._service_startup_ok = startup_error is None
         _send_startup_result(startup_error)
         if startup_error is not None and startup_failure_policy == "fail":
             logger.info("[Plugin Process] Startup failed with policy='fail'; skipping auto-start work")
+            _stop_plugin_service()
+            _close_system_audit(system_auditor)
             try:
                 ctx.close()
             except Exception as e:
@@ -1540,258 +2093,38 @@ def _plugin_process_runner(
         #  Async command loop  (replaces the old sync while-loop)
         # ────────────────────────────────────────────────────
 
-        _STALL_THRESHOLD = 5.0
-
-        async def _run_with_watchdog(coro, label: str, timeout_seconds):
-            """Run *coro* with a stall-detection watchdog and timeout."""
-            task = asyncio.ensure_future(coro)
-
-            async def _watchdog():
-                while not task.done():
-                    t0 = time.monotonic()
-                    await asyncio.sleep(1.0)
-                    wall = time.monotonic() - t0
-                    if wall > _STALL_THRESHOLD and not task.done():
-                        logger.warning(
-                            "[Plugin Process] Event-loop stall: sleep(1s) took {:.1f}s "
-                            "in '{}'. Likely blocking I/O in async code.",
-                            wall, label,
-                        )
-
-            wd = asyncio.create_task(_watchdog())
-            try:
-                return await asyncio.wait_for(task, timeout=timeout_seconds)
-            finally:
-                wd.cancel()
-
-        def _resolve_timeout(entry_id: str, requested_timeout: Any = _TIMEOUT_UNSET):
-            # _TIMEOUT_UNSET distinguishes absent entry timeouts from explicit timeout<=0 -> None.
-            entry_timeout = resolve_entry_timeout(entry_meta_map.get(entry_id), _TIMEOUT_UNSET)
-            entry_has_timeout = entry_timeout is not _TIMEOUT_UNSET
-
-            if requested_timeout is not _TIMEOUT_UNSET:
-                if requested_timeout is None:
-                    # Caller None delegates to entry settings.
-                    return entry_timeout if entry_has_timeout else None
-                try:
-                    explicit_timeout = float(requested_timeout)
-                except (TypeError, ValueError):
-                    pass
-                else:
-                    if explicit_timeout <= 0:
-                        return entry_timeout if entry_has_timeout else None
-                    # Explicit entry timeout None disables limits; respect it.
-                    if entry_has_timeout and entry_timeout is None:
-                        return None
-                    # Positive entry timeout uses the smaller limit.
-                    if entry_has_timeout:
-                        return min(explicit_timeout, entry_timeout)
-                    return explicit_timeout
-
-            if entry_has_timeout:
-                return entry_timeout
-            return PLUGIN_TRIGGER_TIMEOUT
 
         async def _save_plugin_state(reason: str) -> None:
-            sp = getattr(instance, "_state_persistence", None) or getattr(instance, "_freeze_checkpoint", None)
-            if not sp:
-                return
-
-            save_method = getattr(sp, "save", None)
-            if not callable(save_method):
-                return
-
-            try:
-                save_result = save_method(instance)
-            except TypeError:
-                save_result = save_method(instance, freezable_keys, reason=reason)
-
-            if inspect.isawaitable(save_result):
-                await save_result
+            await _persist_plugin_state(instance, freezable_keys, reason, log=logger)
 
         # run_id → asyncio.Task – used by CANCEL_RUN to propagate cancellation
         _run_tasks: Dict[str, asyncio.Task] = {}
 
-        async def _handle_trigger(msg: dict):
-            entry_id = msg.get("entry_id")
-            args = msg.get("args", {})
-            req_id = msg.get("req_id", "unknown")
+        executor = EntryExecutor(
+            plugin_id=plugin_id, context=ctx, instance=instance, entries=entry_map,
+            metadata=entry_meta_map, events=events_by_type, default_timeout=PLUGIN_TRIGGER_TIMEOUT,
+            refresh=_rebuild_entry_map, should_persist=_should_persist, persist=_save_plugin_state, logger=logger,
+            maps_generation=initial_maps_generation,
+            manifest_entry_ids=(startup_options or {}).get("manifest_entry_ids"),
+        )
 
-            if not entry_id or not isinstance(args, dict):
-                res_sender.put(
-                    {"req_id": req_id, "success": False, "data": None,
-                     "error": "Invalid TRIGGER payload: 'entry_id' required, 'args' must be dict"},
-                    timeout=10.0,
-                )
-                return
-
-            logger.info("[Plugin Process] TRIGGER entry='{}' req_id={}", entry_id, req_id)
-
-            method = (
-                entry_map.get(entry_id)
-                or getattr(instance, entry_id, None)
-                or getattr(instance, f"entry_{entry_id}", None)
-            )
-            if method is None and hasattr(instance, "collect_entries") and callable(instance.collect_entries):
-                try:
-                    _rebuild_entry_map()
-                    method = (
-                        entry_map.get(entry_id)
-                        or getattr(instance, entry_id, None)
-                        or getattr(instance, f"entry_{entry_id}", None)
-                    )
-                    if method is not None:
-                        logger.info(
-                            "[Plugin Process] Rebuilt dynamic entry map and resolved entry='{}' req_id={}",
-                            entry_id,
-                            req_id,
-                        )
-                except Exception as e:
-                    logger.warning(
-                        "Failed to rebuild entry map while resolving '{}' req_id={}: {}",
-                        entry_id,
-                        req_id,
-                        e,
-                    )
-            ret = {"req_id": req_id, "success": False, "data": None, "error": None}
-
-            run_id = None
-            lanlan_name = None
+        async def _execute_command(msg: dict):
+            logger.info("[Plugin Process] {} entry={} req_id={}", msg.get("type"),
+                        msg.get("event_id") or msg.get("entry_id"), msg.get("req_id"))
+            # Host-built call-chain view for ctx.call_chain; covers function,
+            # router and dynamic entries alike since all run through the executor.
+            with call_chain_scope(plugin_id, msg.get("_call_chain")):
+                ret = await execute_entry_command(executor, msg)
             try:
-                ctx_obj = args.get("_ctx") if isinstance(args, dict) else None
-                if isinstance(ctx_obj, dict):
-                    run_id = ctx_obj.get("run_id")
-                    lanlan_name = ctx_obj.get("lanlan_name")
-                    if lanlan_name:
-                        ctx._current_lanlan = str(lanlan_name)
+                await asyncio.to_thread(res_sender.put, ret, timeout=10.0)
             except Exception:
-                pass
+                logger.exception("Failed to send response for req_id={}", msg.get("req_id"))
 
-            try:
-                if not method:
-                    raise PluginEntryNotFoundError(plugin_id, entry_id)
-
-                if not (asyncio.iscoroutinefunction(method) or inspect.iscoroutinefunction(method)):
-                    ret["error"] = f"Entry '{entry_id}' must be 'async def'. Sync entries are not supported."
-                    return
-
-                requested_timeout = msg["timeout"] if "timeout" in msg else _TIMEOUT_UNSET
-                timeout_seconds = _resolve_timeout(entry_id, requested_timeout)
-                call_args = prepare_entry_kwargs(
-                    plugin_id=plugin_id,
-                    entry_id=entry_id,
-                    handler=method,
-                    meta=entry_meta_map.get(entry_id),
-                    args=args,
-                )
-
-                with ctx._handler_scope(f"plugin_entry.{entry_id}"), ctx._run_scope(run_id), ctx._lanlan_scope(lanlan_name):
-                    result = await _run_with_watchdog(
-                        method(**call_args), entry_id, timeout_seconds,
-                    )
-
-                if hasattr(result, "is_ok") and callable(result.is_ok):
-                    if result.is_ok():
-                        ret["success"] = True
-                        ret["data"] = result.value
-                    else:
-                        ret["success"] = False
-                        err = result.error
-                        ret["error"] = str(err) if err is not None else "Unknown error"
-                else:
-                    ret["success"] = True
-                    ret["data"] = result
-
-                if _should_persist(method):
-                    try:
-                        await _save_plugin_state("auto")
-                    except Exception:
-                        pass
-
-            except asyncio.CancelledError:
-                ret["error"] = "Execution cancelled"
-            except asyncio.TimeoutError:
-                requested_timeout = msg["timeout"] if "timeout" in msg else _TIMEOUT_UNSET
-                resolved_timeout = _resolve_timeout(entry_id, requested_timeout)
-                logger.error("Entry '{}' timed out after {}s", entry_id, resolved_timeout)
-                ret["error"] = f"Execution timed out after {resolved_timeout}s"
-            except PluginError as e:
-                logger.warning("Plugin error executing '{}': {}", entry_id, e)
-                ret["error"] = str(e)
-            except Exception as e:
-                logger.exception("Unexpected error executing '{}'", entry_id)
-                ret["error"] = f"Unexpected error: {e}"
-            finally:
-                if run_id:
-                    _run_tasks.pop(run_id, None)
-                try:
-                    res_sender.put(ret, timeout=10.0)
-                except Exception:
-                    logger.exception("Failed to send response for req_id={}", req_id)
+        async def _handle_trigger(msg: dict):
+            await _execute_command(msg)
 
         async def _handle_trigger_custom(msg: dict):
-            event_type = msg.get("event_type")
-            event_id = msg.get("event_id")
-            args = msg.get("args", {})
-            req_id = msg.get("req_id", "unknown")
-
-            logger.info("[Plugin Process] TRIGGER_CUSTOM {}.{} req_id={}", event_type, event_id, req_id)
-
-            lanlan_name = None
-            try:
-                ctx_obj = args.get("_ctx") if isinstance(args, dict) else None
-                if isinstance(ctx_obj, dict):
-                    lanlan_name = ctx_obj.get("lanlan_name")
-                    if lanlan_name:
-                        ctx._current_lanlan = str(lanlan_name)
-            except Exception:
-                pass
-
-            custom_events = events_by_type.get(event_type, {})
-            method = custom_events.get(event_id)
-            ret = {"req_id": req_id, "success": False, "data": None, "error": None}
-
-            try:
-                if not method:
-                    ret["error"] = f"Custom event '{event_type}.{event_id}' not found"
-                    return
-
-                if not asyncio.iscoroutinefunction(method):
-                    ret["error"] = f"Custom event '{event_type}.{event_id}' must be 'async def'."
-                    return
-
-                with ctx._handler_scope(f"{event_type}.{event_id}"), ctx._lanlan_scope(lanlan_name):
-                    result = await _run_with_watchdog(
-                        method(**args),
-                        f"{event_type}.{event_id}",
-                        PLUGIN_TRIGGER_TIMEOUT,
-                    )
-
-                if hasattr(result, "is_ok") and callable(result.is_ok):
-                    if result.is_ok():
-                        ret["success"] = True
-                        ret["data"] = result.value
-                    else:
-                        ret["success"] = False
-                        err = result.error
-                        ret["error"] = str(err) if err is not None else "Unknown error"
-                else:
-                    ret["success"] = True
-                    ret["data"] = result
-
-            except asyncio.CancelledError:
-                ret["error"] = "Execution cancelled"
-            except asyncio.TimeoutError:
-                logger.error("Custom event {}.{} timed out", event_type, event_id)
-                ret["error"] = f"Custom event timed out after {PLUGIN_TRIGGER_TIMEOUT}s"
-            except Exception as e:
-                logger.exception("Error executing custom event {}.{}", event_type, event_id)
-                ret["error"] = str(e)
-            finally:
-                try:
-                    res_sender.put(ret, timeout=10.0)
-                except Exception:
-                    logger.exception("Failed to send response for req_id={}", req_id)
+            await _execute_command(msg)
 
         async def _handle_ui_context(msg: dict):
             req_id = msg.get("req_id", "unknown")
@@ -1812,6 +2145,16 @@ def _plugin_process_runner(
                     ret.update(success=True, data={"state": {}, "actions": actions})
                     return
                 provider_budget = _ui_context_provider_budget(msg.get("timeout"))
+                # The caller's clock started when it sent the request, not when this process read
+                # it: a busy process reads late, and that wait must come out of the provider's share.
+                deadline = request_deadline(msg, None)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    provider_budget = (
+                        min(provider_budget, _ui_context_provider_budget(remaining))
+                        if remaining >= _UI_CONTEXT_MIN_SENSIBLE_BUDGET
+                        else 0.0
+                    )
 
                 provider = ui_context_map.get(context_id)
                 if provider is None:
@@ -1877,7 +2220,7 @@ def _plugin_process_runner(
                     logger.exception("Failed to send UI context response for req_id={}", req_id)
 
         async def _async_command_loop():
-            poll_ms = int(QUEUE_GET_TIMEOUT * 1000)
+            poll_ms = max(1, int(QUEUE_GET_TIMEOUT * 1000))
             on_command_loop_start = getattr(instance, "_on_command_loop_start", None)
             if callable(on_command_loop_start):
                 try:
@@ -1895,6 +2238,9 @@ def _plugin_process_runner(
             # this instead of sending into a void (Codex).
             try:
                 ctx._downlink_ready.set()
+                from plugin.core.bus.rev import notify_receiver_ready
+
+                notify_receiver_ready()
             except Exception:
                 logger.exception("[Plugin Process] failed to mark downlink ready")
 
@@ -1906,8 +2252,8 @@ def _plugin_process_runner(
                     pass
 
                 try:
-                    if _startup_pending_downlink:
-                        result = _startup_pending_downlink.pop(0)
+                    if _pending_downlink:
+                        result = _pending_downlink.pop(0)
                     else:
                         result = await child_transport.recv_downlink(timeout_ms=poll_ms)
                 except asyncio.CancelledError:
@@ -1934,7 +2280,7 @@ def _plugin_process_runner(
 
                 # ── CANCEL_RUN ──
                 if msg_type == "CANCEL_RUN":
-                    run_id = msg.get("run_id")
+                    run_id = _resolve_cancel_run_id(msg)
                     task = _run_tasks.get(run_id) if run_id else None
                     if task and not task.done():
                         task.cancel()
@@ -1951,7 +2297,7 @@ def _plugin_process_runner(
                         freeze_fn = lifecycle_events.get("freeze")
                         if freeze_fn:
                             with ctx._handler_scope("lifecycle.freeze"):
-                                await freeze_fn()
+                                await _run_with_downlink(freeze_fn())
                         if freezable_keys:
                             await _save_plugin_state("freeze")
                         ret["success"] = True
@@ -1978,26 +2324,36 @@ def _plugin_process_runner(
                         logger.debug("Failed to dispatch bus change: {}", e)
                     continue
 
+                # ── PERMISSIONS_UPDATE ──
+                if msg_type == PERMISSIONS_UPDATE:
+                    try:
+                        with ctx._handler_scope("lifecycle.permissions_update"):
+                            accepted = ctx.permissions.apply(msg)
+                        if accepted:
+                            checks_off = msg.get("checks_disabled")
+                            if isinstance(checks_off, bool):
+                                ctx._service_permission_checks_disabled = checks_off
+                            if ctx._service_enabled:
+                                svc = getattr(instance, "service", None)
+                                sync_fn = getattr(svc, "_sync_permission_state", None)
+                                if callable(sync_fn):
+                                    await _run_with_downlink(sync_fn())
+                    except Exception:
+                        logger.exception("[Plugin Process] failed to apply permission update")
+                    continue
+
                 # ── CONFIG_UPDATE ──
                 if msg_type == "CONFIG_UPDATE":
-                    # The loop awaits this handler INLINE, so it cannot route
-                    # anyone else's IMAGE_UPLOAD_RESULT until it returns. A
-                    # timer or custom-event upload running concurrently would
-                    # otherwise send into a loop that is not reading and could
-                    # only time out (Codex P2) -- the same failure as the
-                    # startup window, from the same cause.
-                    #
-                    # So the flag means "responses are being routed right now",
-                    # not "the loop started once". Cleared for the duration and
-                    # restored in a finally, so a handler that raises cannot
-                    # leave uploads blocked for the rest of the process.
+                    # Preserve the image-upload gate during config changes.
+                    # Control replies still drain, but business commands wait
+                    # until the update and its callbacks have completed.
                     ctx._downlink_ready.clear()
                     try:
-                        await _handle_config_update_command(
+                        await _run_with_downlink(_handle_config_update_command(
                             msg=msg, ctx=ctx, events_by_type=events_by_type,
                             plugin_id=plugin_id, res_sender=res_sender,
                             logger=logger,
-                        )
+                        ))
                     finally:
                         ctx._downlink_ready.set()
                     continue
@@ -2022,17 +2378,10 @@ def _plugin_process_runner(
 
                 # ── TRIGGER ──
                 if msg_type == "TRIGGER":
-                    run_id = None
-                    try:
-                        ctx_obj = msg.get("args", {}).get("_ctx")
-                        if isinstance(ctx_obj, dict):
-                            run_id = ctx_obj.get("run_id")
-                    except Exception:
-                        pass
                     task = asyncio.create_task(_handle_trigger(msg))
                     # Register every trigger so shutdown cancels it before the
                     # model clients close; only run_id keys are cancellable by CANCEL_RUN.
-                    task_key = run_id if run_id else f"trigger:{msg.get('req_id') or uuid.uuid4()}"
+                    task_key = _resolve_trigger_task_key(msg)
                     _run_tasks[task_key] = task
                     task.add_done_callback(
                         lambda _t, key=task_key: _run_tasks.pop(key, None) if _run_tasks.get(key) is _t else None
@@ -2065,18 +2414,21 @@ def _plugin_process_runner(
         except Exception:
             pass
 
+        _stop_plugin_service()
+
         shutdown_fn = lifecycle_events.get("shutdown")
         if shutdown_fn:
             try:
                 with ctx._handler_scope("lifecycle.shutdown"):
                     result = shutdown_fn()
                     if asyncio.iscoroutine(result):
-                        asyncio.run(_run_with_model_client_cleanup(ctx, result))
+                        asyncio.run(_run_with_model_client_cleanup(ctx, _run_with_downlink(result)))
             except (KeyboardInterrupt, SystemExit):
                 raise
             except Exception as e:
                 logger.exception("Error in lifecycle.shutdown: {}", e)
 
+        _close_system_audit(system_auditor)
         try:
             ctx.close()
         except Exception as e:
@@ -2094,15 +2446,17 @@ def _plugin_process_runner(
                     pass
         except Exception:
             pass
+        _stop_plugin_service()
         try:
             shutdown_fn = lifecycle_events.get("shutdown")
             if shutdown_fn:
                 with ctx._handler_scope("lifecycle.shutdown"):
                     result = shutdown_fn()
                     if asyncio.iscoroutine(result):
-                        asyncio.run(_run_with_model_client_cleanup(ctx, result))
+                        asyncio.run(_run_with_model_client_cleanup(ctx, _run_with_downlink(result)))
         except BaseException:
             pass
+        _close_system_audit(system_auditor)
         try:
             ctx.close()
         except Exception:
@@ -2114,6 +2468,8 @@ def _plugin_process_runner(
     except Exception as e:
         # Process crash: record details.
         logger.exception("Plugin process {} crashed", plugin_id)
+        _stop_plugin_service()
+        _close_system_audit(system_auditor)
         # Try reporting errors through the result queue.
         try:
             res_sender.put({
@@ -2183,35 +2539,28 @@ class PluginHost:
         # Only the three child->host uplinks carry tokens; downlinks carry no credentials.
         self.transport = HostTransport()
 
-        self._process_stop_event: Any = multiprocessing.Event()
+        context = multiprocessing
+        if sys.platform == "darwin" and multiprocessing.get_start_method() == "fork":
+            # The merged server selects fork. Native networking (e.g. getaddrinfo)
+            # can crash in a forked child of the multithreaded macOS host.
+            context = multiprocessing.get_context("spawn")
+        self._process_stop_event: Any = context.Event()
         self._startup_options: dict[str, object] = {"startup_failure": "warn"}
         self._model_gateway_token = ""
         self._model_gateway_starting = False
         # Mutated only for launch; no credentials enter environment/config/logs.
         self._model_gateway_options: dict[str, str] = {}
+        self._service_enabled = False
+        self._service_websocket = False
+        self._service_token = ""
+        self._service_starting = False
+        self._service_options: dict[str, Any] = {}
         if source_only:
             self._startup_options["source_only"] = True
 
-        # Shared response notification primitives must be initialized before
-        # forking, otherwise each child creates its own Manager proxies.
-        try:
-            _ = state.plugin_response_map
-        except Exception as e:
-            logger.warning(
-                "Failed to pre-initialize plugin_response_map for plugin {}: {}",
-                plugin_id, e
-            )
-        try:
-            _ = state.plugin_response_notify_event
-        except Exception as e:
-            logger.warning(
-                "Failed to pre-initialize plugin_response_notify_event for plugin {}: {}",
-                plugin_id, e
-            )
-
         # POSIX fork inherits all host fds; _close_inherited_host_sockets
         # drops HTTP sockets inside children, described above.
-        self.process = multiprocessing.Process(
+        self.process = context.Process(
             target=_plugin_process_runner,
             args=(
                 plugin_id,
@@ -2222,15 +2571,16 @@ class PluginHost:
                 getattr(self.transport, "uplink_token", ""),
                 self._process_stop_event,
                 self._startup_options,
-                getattr(self.transport, "message_uplink_endpoint", ""),
             ),
             kwargs={
+                "message_uplink_endpoint": self.transport.message_uplink_endpoint,
                 "image_uplink_endpoint": getattr(
                     self.transport,
                     "image_uplink_endpoint",
                     None,
                 ),
                 "model_gateway_options": self._model_gateway_options,
+                "service_options": self._service_options,
             },
             # Plugin code may spawn subprocesses/Managers; daemon process would forbid that.
             daemon=False,
@@ -2239,41 +2589,52 @@ class PluginHost:
         self.comm_manager = PluginCommunicationResourceManager(
             plugin_id=plugin_id,
             transport=self.transport,
+            process_status=lambda: self.process.is_alive() if self.process.pid is not None else None,
+            on_process_exit=self._on_process_exit,
         )
-    
+
+    def _on_process_exit(self) -> None:
+        self._revoke_model_gateway_access()
+        self._revoke_service_access()
+
+    def set_service_config(self, *, enabled: bool, websocket: bool = False) -> None:
+        """Configure whether this plugin exposes a local reverse-proxied HTTP/WS service."""
+        self._service_enabled = bool(enabled)
+        self._service_websocket = bool(enabled and websocket)
+
     def clear_inherited_credentials(self, *, keep_launch_options: bool = False) -> None:
         """Erase copied host secrets while retaining this child's launch arguments."""
         self._model_gateway_token = ""
+        self._service_token = ""
         options = getattr(self, "_model_gateway_options", None)
         if not keep_launch_options and options is not None:
             options.clear()
+        svc_options = getattr(self, "_service_options", None)
+        if not keep_launch_options and svc_options is not None:
+            svc_options.clear()
 
-    def _start_process(self) -> None:
+    def _start_process(
+        self, *, deadline: float | None = None, cancel_event: threading.Event | None = None,
+    ) -> None:
         # The fork hook must retain this child's own launch options while
         # clearing credentials of every other host, including in-flight starts.
         _FORKING_HOST.host = self
         try:
-            self.process.start()
+            process_creation.start(self.process, deadline=deadline, cancel_event=cancel_event)
         finally:
             del _FORKING_HOST.host
 
     async def start(
         self,
-        message_target_queue=None,
         startup_timeout: float | None = None,
         startup_failure: str = "warn",
     ) -> Any:
-        """
-        Start background tasks from async contexts.
-        
-        Args:
-            message_target_queue: Main-process queue receiving plugin pushes.
-        """
+        """Start background tasks from async contexts."""
         # Register this plugin's downlink sender so plugin_router can
         # route plugin-to-plugin responses back to the child process.
         state.register_downlink_sender(self.plugin_id, self.comm_manager.send_plugin_response)
 
-        await self.comm_manager.start(message_target_queue=message_target_queue)
+        await self.comm_manager.start()
         should_wait_for_startup = startup_timeout is not None and startup_timeout > 0
         startup_failure_policy = str(startup_failure or "warn").strip().lower()
         self._startup_options["startup_failure"] = startup_failure_policy
@@ -2290,6 +2651,8 @@ class PluginHost:
             await self.comm_manager.prepare_startup_wait()
 
         start_task: asyncio.Task | None = None
+        creation_cancelled = threading.Event()
+        creation_deadline: float | None = None
         try:
             from config.network import resolve_user_plugin_base
 
@@ -2301,11 +2664,35 @@ class PluginHost:
                 "base_url": f"{resolve_user_plugin_base()}/api/models/v1",
                 "token": self._model_gateway_token,
             })
+            if self._service_enabled:
+                from plugin.core.capability_policy import checks_disabled as _permission_checks_disabled
+
+                self._service_starting = True
+                self._service_token = plugin_service_registry.issue(
+                    self.plugin_id,
+                    self._service_is_alive,
+                    websocket_enabled=self._service_websocket,
+                )
+                self._service_options.clear()
+                self._service_options.update({
+                    "enabled": True,
+                    "websocket": self._service_websocket,
+                    "token": self._service_token,
+                    "host_base_url": resolve_user_plugin_base(),
+                    "public_path": f"/plugin/{quote(self.plugin_id, safe='')}/service/",
+                    "permission_checks_disabled": bool(_permission_checks_disabled()),
+                })
             _refresh_child_storage_layout_env(self.logger)
-            start_task = asyncio.create_task(asyncio.to_thread(self._start_process))
+            if should_wait_for_startup:
+                creation_deadline = time.monotonic() + float(startup_timeout)
+            start_task = asyncio.create_task(asyncio.to_thread(
+                self._start_process, deadline=creation_deadline, cancel_event=creation_cancelled,
+            ))
             await asyncio.shield(start_task)
         except asyncio.CancelledError:
+            creation_cancelled.set()
             self._revoke_model_gateway_access()
+            self._revoke_service_access()
             # Canceling to_thread does not stop spawn or its argument pickling.
             # Keep launch options and transport intact until the worker exits,
             # then stop any child it created. Repeated caller cancellation must
@@ -2318,8 +2705,9 @@ class PluginHost:
                     continue
             cleanup_task.result()
             raise
-        except BaseException:
+        except BaseException as exc:
             self._revoke_model_gateway_access()
+            self._revoke_service_access()
             self.logger.error(
                 "Plugin {} process failed to start, shutting down comm_manager",
                 self.plugin_id,
@@ -2330,17 +2718,24 @@ class PluginHost:
             except Exception:
                 pass
             await self.comm_manager.shutdown(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+            if isinstance(exc, process_creation.ProcessCreationTimeout):
+                raise PluginLifecycleError(
+                    self.plugin_id, "startup", f"startup timed out after {startup_timeout}s",
+                ) from exc
             raise
         finally:
             self._model_gateway_starting = False
+            self._service_starting = False
             # multiprocessing has copied these arguments into the child. Do not
             # leave launch credentials for future forked sibling plugins.
             self._model_gateway_options.clear()
+            self._service_options.clear()
         self.logger.info("Plugin {} process started (pid: {})", self.plugin_id, self.process.pid)
 
         # Validate process state.
         if not self.process.is_alive():
             self._revoke_model_gateway_access()
+            self._revoke_service_access()
             exitcode = self.process.exitcode
             self.logger.error(
                 "Plugin {} process is not alive after startup (exitcode: {})",
@@ -2367,8 +2762,11 @@ class PluginHost:
 
         if should_wait_for_startup:
             try:
+                remaining = creation_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("startup deadline expired during process creation")
                 startup_result = await self.comm_manager.wait_for_startup(
-                    timeout=float(startup_timeout),
+                    timeout=remaining,
                     allow_startup_error=startup_failure_policy != "fail",
                 )
                 if isinstance(startup_result, dict) and startup_result.get("startup_error"):
@@ -2399,6 +2797,20 @@ class PluginHost:
                     if isinstance(fingerprint, str) and fingerprint:
                         self.applied_config_fingerprint = fingerprint
                         self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+                    service_port = startup_result.get("service_port")
+                    if (
+                        self._service_enabled
+                        and self._service_token
+                        and not self.comm_manager.has_service_port_update(self._service_token)
+                        and isinstance(service_port, int)
+                        and not isinstance(service_port, bool)
+                        and 1 <= service_port <= 65535
+                    ):
+                        plugin_service_registry.bind_port(
+                            self.plugin_id,
+                            self._service_token,
+                            service_port,
+                        )
                 return startup_result
             except asyncio.CancelledError:
                 await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
@@ -2440,6 +2852,7 @@ class PluginHost:
 
     async def _abort_startup_after_failure(self, timeout: float) -> None:
         self._revoke_model_gateway_access()
+        self._revoke_service_access()
         try:
             if getattr(self, "_process_stop_event", None) is not None:
                 self._process_stop_event.set()
@@ -2466,11 +2879,12 @@ class PluginHost:
         
         Close sequentially:
         1. Send stop.
-        2. Close communication resources.
-        3. Close the process.
+        2. Wait for process cleanup while control communication remains available.
+        3. Close communication resources and transport.
         """
         self.logger.info(f"Shutting down plugin {self.plugin_id}")
         self._revoke_model_gateway_access()
+        self._revoke_service_access()
 
         # Set out-of-band stop event first so the child can exit promptly.
         try:
@@ -2482,15 +2896,14 @@ class PluginHost:
         # 1. Send stop.
         await self.comm_manager.send_stop_command()
 
-        # 2. Close communication resources.
-        await self.comm_manager.shutdown(timeout=timeout)
-
-        # 3. Unregister downlink sender & close ZMQ transport
-        state.remove_downlink_sender(self.plugin_id)
-        self.transport.close()
-
-        # 4. Close the process.
-        success = await asyncio.to_thread(self._shutdown_process, timeout)
+        try:
+            success = await asyncio.to_thread(self._shutdown_process, timeout)
+        finally:
+            try:
+                await self.comm_manager.shutdown(timeout=timeout)
+            finally:
+                state.remove_downlink_sender(self.plugin_id)
+                self.transport.close()
         
         if success:
             self.logger.info(f"Plugin {self.plugin_id} shutdown successfully")
@@ -2504,6 +2917,7 @@ class PluginHost:
         Does not await async tasks; prefer shutdown().
         """
         self._revoke_model_gateway_access()
+        self._revoke_service_access()
         try:
             if getattr(self, "_process_stop_event", None) is not None:
                 self._process_stop_event.set()
@@ -2594,12 +3008,27 @@ class PluginHost:
     async def push_bus_change(self, *, sub_id: str, bus: str, op: str, delta: Dict[str, Any] | None = None) -> None:
         await self.comm_manager.push_bus_change(sub_id=sub_id, bus=bus, op=op, delta=delta)
 
+    def set_initial_permissions(self, snapshot: Dict[str, Any]) -> None:
+        """Permission snapshot handed to the child with its launch options,
+        so ``ctx.permissions`` is filled before plugin code runs."""
+        self._startup_options["permissions"] = snapshot
+
+    def set_manifest_entry_ids(self, entry_ids: list[str]) -> None:
+        """Entry ids the effective manifest's ``entries`` table declares,
+        handed to the child with its launch options (see ``EntryExecutor``)."""
+        self._startup_options["manifest_entry_ids"] = [str(eid) for eid in entry_ids]
+
+    async def push_permissions(self, snapshot: Dict[str, Any]) -> None:
+        """Send a newer permission snapshot to the running child."""
+        await self.comm_manager.push_permissions(snapshot)
+
     async def send_config_update(
         self,
         config: Dict[str, Any],
         mode: str = "temporary",
         profile: str | None = None,
-        timeout: float = 10.0
+        timeout: float = 10.0,
+        replace: bool = False,
     ) -> Dict[str, Any]:
         """
         Send CONFIG_UPDATE to children for hot updates.
@@ -2609,6 +3038,8 @@ class PluginHost:
             mode: "temporary" | "permanent"
             profile: Profile name in permanent mode.
             timeout: Timeout.
+            replace: When True, replace the child's effective config cache
+                instead of deep-merging into it.
         
         Returns:
             {
@@ -2618,13 +3049,20 @@ class PluginHost:
             }
         """
         req_id = str(uuid.uuid4())
-        cmd = {
+        cmd: Dict[str, Any] = {
             "type": "CONFIG_UPDATE",
             "req_id": req_id,
             "config": config,
             "mode": mode,
             "profile": profile,
+            "replace": bool(replace),
         }
+        if (
+            isinstance(timeout, (int, float))
+            and not isinstance(timeout, bool)
+            and math.isfinite(timeout)
+        ):
+            cmd["timeout"] = float(timeout)
         return await self.comm_manager._send_command_and_wait(req_id, cmd, timeout, "CONFIG_UPDATE")
 
     async def get_ui_context(self, context_id: str = "main", timeout: float = 5.0) -> Any:
@@ -2635,6 +3073,8 @@ class PluginHost:
         alive = self.process.is_alive() and self.process.exitcode is None
         if not alive and not getattr(self, "_model_gateway_starting", False):
             self._revoke_model_gateway_access()
+        if not alive and not getattr(self, "_service_starting", False):
+            self._revoke_service_access()
         return alive
 
     def _model_gateway_is_alive(self) -> bool:
@@ -2649,6 +3089,17 @@ class PluginHost:
         self._model_gateway_token = ""
         if token:
             model_gateway_access.revoke(token)
+
+    def _service_is_alive(self) -> bool:
+        return self._service_starting or (
+            self.process.is_alive() and self.process.exitcode is None
+        )
+
+    def _revoke_service_access(self) -> None:
+        token = getattr(self, "_service_token", "")
+        self._service_token = ""
+        if token:
+            plugin_service_registry.revoke(token)
     
     def health_check(self) -> HealthCheckResponse:
         """Perform health checks and return detailed status."""
@@ -2673,7 +3124,7 @@ class PluginHost:
             pid=pid,
             status=status,
             communication={
-                "pending_requests": len(self.comm_manager._pending_futures),
+                "pending_requests": self.comm_manager.get_pending_requests_count(),
                 "consumer_running": (
                     self.comm_manager._uplink_consumer_task is not None
                     and not self.comm_manager._uplink_consumer_task.done()
@@ -2698,6 +3149,7 @@ class PluginHost:
         
         if result.get("success"):
             self._revoke_model_gateway_access()
+            self._revoke_service_access()
             await asyncio.to_thread(self._shutdown_process, timeout)
             await self.comm_manager.shutdown(timeout=timeout)
             state.remove_downlink_sender(self.plugin_id)
@@ -2719,6 +3171,7 @@ class PluginHost:
             True on successful closure, False on timeout/error.
         """
         self._revoke_model_gateway_access()
+        self._revoke_service_access()
         if not self.process.is_alive():
             self.logger.info(f"Plugin {self.plugin_id} process already stopped")
             return True

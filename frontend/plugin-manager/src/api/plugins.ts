@@ -98,10 +98,7 @@ export function refreshPluginsRegistry(config?: AxiosRequestConfig & { preserveM
   failed: Array<{ plugin_id: string; config_path: string; error: string }>
   scanned_count: number
 }> {
-  return post('/plugins/refresh', undefined, {
-    ...config,
-    headers: { ...config?.headers, 'X-Neko-Development': '1' },
-  })
+  return post('/plugins/refresh', undefined, config)
 }
 
 /**
@@ -175,7 +172,6 @@ export function reloadAllPlugins(): Promise<{
 }> {
   return post('/plugins/reload', undefined, {
     timeout: PLUGIN_RELOAD_ALL_TIMEOUT,
-    headers: { 'X-Neko-Development': '1' },
   })
 }
 
@@ -193,6 +189,15 @@ export interface DeletePluginResult {
     code: string
     message: string
     error_type: string
+  } | null
+  /**
+   * Set when the permission records could not be read, so the grants were not
+   * cleared. ``message`` is untranslated diagnostic text; the UI shows its own
+   * localized notice instead.
+   */
+  permission_warning?: {
+    code: string
+    message: string
   } | null
   message: string
 }
@@ -221,7 +226,7 @@ function normalizeSurface(raw: any, fallbackKind: PluginUiSurface['kind'] = 'pan
   if (!raw || typeof raw !== 'object') return null
   const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : 'main'
   const kind = raw.kind === 'guide' || raw.kind === 'docs' || raw.kind === 'panel' ? raw.kind : fallbackKind
-  const mode = raw.mode === 'hosted-tsx' || raw.mode === 'markdown' || raw.mode === 'auto' || raw.mode === 'static'
+  const mode = raw.mode === 'hosted-tsx' || raw.mode === 'markdown' || raw.mode === 'auto' || raw.mode === 'static' || raw.mode === 'service'
     ? raw.mode
     : 'static'
   return {
@@ -431,4 +436,54 @@ export function getServerInfo(): Promise<{
   time: string
 }> {
   return get('/server/info')
+}
+
+/** One package of a plugin's uv.lock install plan; size in bytes (null when the lock has none). */
+export interface PythonDependencyPackage {
+  name: string
+  version: string
+  size: number | null
+}
+
+export type PythonDependencyTaskState =
+  | 'planning'
+  | 'awaiting_confirmation'
+  | 'installing'
+  | 'completed'
+  | 'failed'
+
+export interface PythonDependencyStatus {
+  plugin_id: string
+  /** null when no install task exists for the plugin in this server process. */
+  state: PythonDependencyTaskState | null
+  /** Whether the plugin still needs its uv.lock dependencies installed (read from disk). */
+  pending: boolean
+  phase?: string | null
+  lock_sha256?: string | null
+  packages?: PythonDependencyPackage[]
+  total_size?: number
+  size_complete?: boolean
+  error_code?: string | null
+  error_detail?: string | null
+}
+
+/** Whether a plugin needs its uv.lock dependencies, and the install task if any. */
+export function getPythonDependencies(
+  pluginId: string,
+  config?: ErrorDisplayRequestConfig,
+): Promise<PythonDependencyStatus> {
+  return get(`/plugin/${encodeURIComponent(pluginId)}/python-dependencies`, config)
+}
+
+/**
+ * Plan the install (no lock digest) or run it for the plan the user confirmed.
+ * Also the retry after a failure. Poll getPythonDependencies for progress.
+ */
+export function requestPythonDependencyInstall(
+  pluginId: string,
+  confirmLockSha256?: string | null,
+): Promise<PythonDependencyStatus> {
+  return post(`/plugin/${encodeURIComponent(pluginId)}/python-dependencies`, {
+    confirm_lock_sha256: confirmLockSha256 ?? null,
+  })
 }

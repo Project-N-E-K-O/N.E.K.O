@@ -35,7 +35,13 @@ state co-located with its consumers):
                             sweep / migrations / slow recheck loops
   - ``refine_loops``      — persona/reflection refine + synthesis loops
   - ``post_turn``         — per-turn signals task + outbox op registration
-  - ``routes``            — session API endpoints + /new_dialog QPS loop
+  - ``routes``            — core session API endpoints, /new_dialog QPS loop,
+                            and re-export facade for the domain route modules:
+                            ``external_import_routes``, ``theater_visit_routes``,
+                            ``scoped_trust_helpers``, ``scoped_history_routes``,
+                            ``scoped_keyed_routes``, ``scoped_keyed_cancel``,
+                            ``scoped_forget_routes``, ``trust_identity_routes``,
+                            and ``browser_routes``
 
 Submodules are imported below in dependency order (endpoints register on
 ``runtime.app`` as ``routes``/``runtime`` import), and the top-level names
@@ -84,6 +90,8 @@ from .gates import (  # noqa: F401
     REVIEW_SKIP_HISTORY_LEN,
     _INITIAL_DELAY_ARCHIVE,
     _INITIAL_DELAY_AUTO_PROMOTE,
+    _INITIAL_DELAY_EVENT_LOG_COMPACT,
+    _INITIAL_DELAY_HABITUAL_PHRASES,
     _INITIAL_DELAY_IDLE_MAINT,
     _INITIAL_DELAY_PERSONA_REFINE,
     _INITIAL_DELAY_REBUTTAL,
@@ -182,7 +190,11 @@ from .review import (  # noqa: F401
     compress_backup_tasks,
     correction_cancel_flags,
     correction_tasks,
+    introspection_tasks,
     maybe_spawn_review,
+    persona_refine_tasks,
+    reflection_refine_tasks,
+    scoped_refine_tasks,
 )
 
 from . import evidence_loops  # noqa: F401
@@ -199,6 +211,7 @@ from .evidence_loops import (  # noqa: F401
     _migration_seed_from_reflection_status,
     _periodic_archive_sweep_loop,
     _periodic_auto_promote_loop,
+    _periodic_event_log_compact_loop,
     _periodic_idle_maintenance_loop,
     _periodic_rebuttal_loop,
     _periodic_slow_memory_recheck_loop,
@@ -210,11 +223,19 @@ from .evidence_loops import (  # noqa: F401
 
 from . import refine_loops  # noqa: F401
 from .refine_loops import (  # noqa: F401
+    _periodic_introspection_loop,
     _periodic_persona_refine_loop,
     _periodic_reflection_refine_loop,
     _periodic_reflection_synthesis_loop,
     _run_persona_refine_for_character,
     _run_reflection_refine_for_character,
+)
+
+from . import habitual_phrase_loop  # noqa: F401
+from .habitual_phrase_loop import (  # noqa: F401
+    HABITUAL_PHRASE_POLL_INTERVAL,
+    _arefresh_habitual_phrases_once,
+    _periodic_habitual_phrase_loop,
 )
 
 from . import post_turn  # noqa: F401

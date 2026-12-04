@@ -25,11 +25,13 @@ import os
 import shutil
 import tempfile
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from config import DEFAULT_CONFIG_DATA
-from utils.file_utils import atomic_write_json
+from utils.file_utils import atomic_write_json, scrub_non_finite_numbers
+from utils.preferences_sanitize import sanitize_preferences_payload
 from utils.storage_path_rewrite import rebase_runtime_bound_workshop_config_paths
 
 from ._shared import (
@@ -40,6 +42,7 @@ from ._shared import (
     TRANSACTIONAL_RUNTIME_ENTRY_PATTERNS,
     RUNTIME_ASSET_DIR_NAMES,
     TARGET_OPTIONAL_STATE_FILES,
+    logger,
 )
 from .staging import (
     _json_canonical_dumps,
@@ -175,6 +178,14 @@ def _runtime_root_has_user_content(root: Path, *, config_manager=None) -> bool:
         if name in NON_RUNTIME_CONTENT_DIR_NAMES:
             continue
         candidate = root / name
+        if name == "model_workshop":
+            from utils.model_workshop_storage import model_workshop_has_user_content
+
+            # This read-only probe also preserves dangling links/unknown files;
+            # opening an empty workshop must not make a fresh root user-owned.
+            if model_workshop_has_user_content(candidate):
+                return True
+            continue
         if candidate.is_file():
             return True
         if candidate.is_dir():
@@ -282,7 +293,7 @@ def _load_seed_characters_payload(config_manager) -> dict[str, Any]:
 
 
 def _catgirl_payload_without_character_id(payload: Any) -> dict[str, Any] | None:
-    """Return a deep copy of a catgirl payload without its device-local ``_reserved.character_id``."""
+    """Return a deep copy of a neko payload without its device-local ``_reserved.character_id``."""
     if not isinstance(payload, dict):
         return None
     from utils.config_manager import delete_reserved
@@ -600,6 +611,14 @@ def _stage_merged_runtime_configs(config_manager, *, source_root: Path, target_r
         target_root / "state" / "character_tombstones.json"
     )
 
+    def _log_scrubbed(filename: str, path: str) -> None:
+        """Report one dropped non-finite value; the value itself is never logged."""
+        logger.warning(
+            "legacy root import: dropped non-finite value while merging %s (path=%r)",
+            filename,
+            path,
+        )
+
     source_characters = _load_json_if_exists(source_root / "config" / "characters.json")
     target_characters = _load_json_if_exists(target_root / "config" / "characters.json")
     if source_characters is not None or target_characters is not None:
@@ -617,13 +636,33 @@ def _stage_merged_runtime_configs(config_manager, *, source_root: Path, target_r
             current_name = str(merged_characters.get("当前猫娘") or "")
             if current_name in target_tombstone_names:
                 merged_characters["当前猫娘"] = next(iter(merged_catgirls), "")
-        atomic_write_json(config_dir / "characters.json", merged_characters, ensure_ascii=False, indent=2)
+        # Same M-001 class as the preferences merge below: ``_load_json_if_exists``
+        # accepts NaN/Infinity, ``atomic_write_json`` refuses to emit them, so a
+        # legacy character carrying a poisoned number would abort the whole import.
+        atomic_write_json(
+            config_dir / "characters.json",
+            scrub_non_finite_numbers(
+                merged_characters, on_drop=partial(_log_scrubbed, "characters.json")
+            ),
+            ensure_ascii=False,
+            indent=2,
+        )
 
     source_preferences = _load_json_if_exists(source_root / "config" / "user_preferences.json")
     target_preferences = _load_json_if_exists(target_root / "config" / "user_preferences.json")
     if source_preferences is not None or target_preferences is not None:
         merged_preferences = _merge_preferences_payloads(source_preferences, target_preferences)
-        atomic_write_json(config_dir / "user_preferences.json", merged_preferences, ensure_ascii=False, indent=2)
+        # The legacy file is read with ``json.load``, which accepts the non-finite
+        # literals ``atomic_write_json`` rejects (M-001). Merging copies the
+        # poisoned model entry -- and any poisoned number inside the settings
+        # journal -- straight through, so the import would fail and leave the user
+        # on the old root. Clean the payload instead of dropping it.
+        atomic_write_json(
+            config_dir / "user_preferences.json",
+            sanitize_preferences_payload(merged_preferences),
+            ensure_ascii=False,
+            indent=2,
+        )
 
     # plugin_models.json is copied as one configuration unit by
     # _copy_runtime_root_entries (the current root wins). Deep-merging it could
@@ -640,7 +679,14 @@ def _stage_merged_runtime_configs(config_manager, *, source_root: Path, target_r
                 source_root=source_root,
                 target_root=target_root,
             )
-        atomic_write_json(config_dir / filename, merged_payload, ensure_ascii=False, indent=2)
+        atomic_write_json(
+            config_dir / filename,
+            scrub_non_finite_numbers(
+                merged_payload, on_drop=partial(_log_scrubbed, filename)
+            ),
+            ensure_ascii=False,
+            indent=2,
+        )
 
 
 def _copy_optional_legacy_state(*, source_root: Path, target_root: Path, temp_root: Path) -> list[str]:
@@ -708,7 +754,8 @@ def _legacy_source_was_already_imported(
     if str(root_state.get("last_migration_source") or "") != str(source_root):
         return False
     last_result = str(root_state.get("last_migration_result") or "")
-    return last_result.startswith("legacy_root_")
+    # Older builds could persist a deferred result with the same prefix.
+    return last_result in {"legacy_root_imported", "legacy_root_repaired_target"}
 
 
 def _root_has_staged_cloudsave_snapshot(root: Path) -> bool:
@@ -771,6 +818,16 @@ def import_legacy_runtime_root_if_needed(config_manager) -> dict[str, Any]:
         ):
             continue
 
+        from utils.model_workshop_storage import ModelWorkshopStorageError, inspect_model_workshop_metadata, model_workshop_has_user_content
+        try:
+            inspect_model_workshop_metadata(source_root)
+        except ModelWorkshopStorageError as error:
+            # Preserve the original root; never transplant an unfinished commit
+            # into a fresh runtime where its identities cannot be recovered.
+            logger.warning("Legacy runtime import deferred: %s", str(error))
+            return {"migrated": False, "source": str(source_root), "copied_paths": [],
+                    "backup_path": "", "repair_reason": "", "result": "legacy_root_" + str(error)}
+
         source_summary = _runtime_root_summary(config_manager, source_root)
         should_repair, repair_reason = _legacy_root_provides_repair_benefit(
             config_manager,
@@ -779,6 +836,20 @@ def import_legacy_runtime_root_if_needed(config_manager) -> dict[str, Any]:
         )
         if target_has_user_content and not should_repair:
             continue
+        if target_has_user_content:
+            try:
+                inspect_model_workshop_metadata(target_root)
+            except ModelWorkshopStorageError as error:
+                # Replacing the current root with a copy changes the file
+                # identities needed to recover an unfinished installation.
+                logger.warning("Legacy runtime import deferred: %s", str(error))
+                return {"migrated": False, "source": str(source_root), "copied_paths": [],
+                        "backup_path": "", "repair_reason": "", "result": "legacy_root_" + str(error)}
+        if (target_has_user_content and model_workshop_has_user_content(source_root / "model_workshop")
+                and os.path.lexists(target_root / "model_workshop")):
+            logger.warning("Legacy runtime import deferred: model workshop roots conflict")
+            return {"migrated": False, "source": str(source_root), "copied_paths": [],
+                    "backup_path": "", "repair_reason": "", "result": "legacy_root_model_workshop_root_conflict"}
 
         temp_root = target_root.parent / f".{target_root.name}.bootstrap-import"
         if temp_root.exists():

@@ -5,6 +5,7 @@
       :effect="effect"
       size="small"
       :class="['status-tag', `status-${status}`]"
+      :style="{ '--status-color': statusColor }"
     >
       <span class="status-dot" :style="{ backgroundColor: statusColor }"></span>
       {{ statusText }}
@@ -47,6 +48,7 @@ const tagType = computed(() => {
       return 'danger'
     case PluginStatus.LOADING:
     case PluginStatus.PENDING:
+    case PluginStatus.DEPENDENCIES_PENDING:
       return 'warning'
     case PluginStatus.DISABLED:
       return 'info'
@@ -66,6 +68,11 @@ const tagType = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.status-tag.el-tag--light {
+  background: color-mix(in srgb, var(--status-color) 6%, var(--surface-card));
+  border-color: transparent;
 }
 
 .status-dot {

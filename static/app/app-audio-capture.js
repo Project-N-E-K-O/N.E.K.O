@@ -230,6 +230,87 @@
     // so async ownership checks cannot lose intermediate changes.
     let microphoneSelectionGeneration = 0;
 
+    // Start attribution for host-mediated (mini-game) microphone starts.
+    //
+    // A receipt is a plain object owned by its requester; this module only
+    // writes facts onto it. It travels by a one-shot hand-off slot that is
+    // always consumed synchronously by the very next consumer (the mic-button
+    // handler, then startMicCapture), so it cannot leak onto an unrelated
+    // start. While an attempt is in flight its receipt is indexed by that
+    // attempt's own immutable token -- never by "the latest start" -- and the
+    // entry is dropped in the attempt's finally, so the table is bounded by
+    // the attempts in flight. The commit fact is recorded at the single
+    // publish point inside startAudioWorklet, which is the only place a
+    // capture ever becomes live: neither startMicCapture's return value (a
+    // superseded attempt returns true to protect the live winner) nor the
+    // global S.isRecording can prove that THIS attempt committed.
+    let voiceStartReceiptHandoff = null;
+    const micStartReceipts = new Map();
+    let publishedMicStartToken = 0;
+
+    function offerVoiceStartReceipt(receipt) {
+        voiceStartReceiptHandoff = receipt && typeof receipt === 'object' ? receipt : null;
+    }
+
+    function takeVoiceStartReceipt() {
+        const receipt = voiceStartReceiptHandoff;
+        voiceStartReceiptHandoff = null;
+        return receipt;
+    }
+
+    // Whether a capture pipeline is actually live right now, whoever owns it.
+    // S.isRecording alone is not enough: a device switch tears the old graph
+    // down and keeps the flag set until the replacement commits.
+    // The game STT gate is the one sanctioned "recording without the ordinary
+    // pipeline" state: startGameVoiceSttGate() releases the pipeline (S.stream
+    // goes null) and the browser recogniser holds the microphone instead. That
+    // is a live host capture, not a reopen -- but only once the recogniser has
+    // CONFIRMED it started (onstart -> S.gameVoiceSttCapturing).
+    // S.gameVoiceSttListening is set as soon as start() returns, to guard
+    // against a duplicate start, while the ordinary pipeline is already gone;
+    // that window is a reopen.
+    function gameVoiceSttHoldsMicrophone() {
+        return (
+            S.isRecording === true
+            && S.gameVoiceSttGateActive === true
+            && S.gameVoiceSttCapturing === true
+            && S.isMicMuted !== true
+        );
+    }
+
+    function hostMicrophoneCaptureLive() {
+        return hasLiveCommittedMicrophonePipeline() || gameVoiceSttHoldsMicrophone();
+    }
+
+    // A host capture that is being reopened: the recording intent stands but
+    // the old graph has been released and the replacement has not committed
+    // (a device switch drops S.stream first). Not a reopen: a fail-closed
+    // route, or a live graph whose device went away (its track ended, S.stream
+    // still set) -- nothing is going to bring either back on its own.
+    function hostMicrophoneCaptureReopening() {
+        return (
+            S.isRecording === true
+            && S.voiceInputRouteBlocked !== true
+            // A muted STT gate is a deliberate pause, not a reopen: the gate
+            // stops its recogniser on mute and released the ordinary
+            // pipeline. A muted ordinary device switch still reopens.
+            && !(S.isMicMuted === true && S.gameVoiceSttGateActive === true)
+            && !S.stream
+            && !hostMicrophoneCaptureLive()
+        );
+    }
+
+    function micStartTokenOwnsLiveCapture(token) {
+        return (
+            typeof token === 'number'
+            && token > 0
+            && token === publishedMicStartToken
+            // Still this attempt's capture when the game STT gate took the
+            // microphone over from its pipeline: no newer publish happened.
+            && hostMicrophoneCaptureLive()
+        );
+    }
+
     function invalidatePendingMicStart() {
         micStartGeneration += 1;
     }
@@ -794,19 +875,58 @@
         }
         const requestId = gameVoiceRequestId();
         console.log(`[GameVoiceSTT] 最终转写 | game=${gameType} request=${requestId} text="${text}"`);
+        async function getGameVoiceSttMutationHeaders(forceRefresh) {
+            try {
+                const security = window.nekoLocalMutationSecurity;
+                if (security && typeof security.getMutationHeaders === 'function') {
+                    if (forceRefresh && typeof security.refreshToken === 'function') {
+                        await security.refreshToken();
+                    }
+                    const headers = await security.getMutationHeaders();
+                    if (headers && typeof headers === 'object') {
+                        return headers;
+                    }
+                }
+            } catch (_) { /* fall back to page_config */ }
+            try {
+                const cfgResp = await fetch('/api/config/page_config', { cache: 'no-store' });
+                const cfg = cfgResp && cfgResp.ok ? await cfgResp.json() : null;
+                const token = cfg && cfg.autostart_csrf_token;
+                if (typeof token === 'string' && token) {
+                    return { 'X-CSRF-Token': token };
+                }
+            } catch (_) { /* guarded POST will surface rejection */ }
+            return {};
+        }
         try {
-            const response = await fetch(`/api/game/${encodeURIComponent(gameType)}/route/voice-transcript`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    lanlan_name: lanlanName,
-                    session_id: sessionId,
-                    sdk_route_instance_id: routeInstanceId,
-                    transcript: text,
-                    request_id: requestId,
-                    source: 'main_voice_stt_gate'
-                })
+            const url = `/api/game/${encodeURIComponent(gameType)}/route/voice-transcript`;
+            const bodyJson = JSON.stringify({
+                lanlan_name: lanlanName,
+                session_id: sessionId,
+                sdk_route_instance_id: routeInstanceId,
+                transcript: text,
+                request_id: requestId,
+                source: 'main_voice_stt_gate'
             });
+            async function sendOnce(forceRefresh) {
+                const csrfHeaders = await getGameVoiceSttMutationHeaders(forceRefresh);
+                return fetch(url, {
+                    method: 'POST',
+                    headers: Object.assign({ 'Content-Type': 'application/json' }, csrfHeaders),
+                    body: bodyJson
+                });
+            }
+            let response = await sendOnce(false);
+            if (response.status === 403 && typeof response.clone === 'function') {
+                let shouldRetryCsrf = false;
+                try {
+                    const errPayload = await response.clone().json();
+                    shouldRetryCsrf = Boolean(errPayload && errPayload.error_code === 'csrf_validation_failed');
+                } catch (_) { /* keep original 403 */ }
+                if (shouldRetryCsrf) {
+                    response = await sendOnce(true);
+                }
+            }
             const result = await response.json().catch(() => null);
             if (!response.ok) {
                 console.warn('[GameVoiceSTT] transcript route failed:', response.status, result);
@@ -930,6 +1050,7 @@
         recognition.onstart = function () {
             if (S.gameVoiceSttRecognition !== recognition) return;
             S.gameVoiceSttListening = true;
+            S.gameVoiceSttCapturing = true;
             S.gameVoiceSttStopping = false;
             publishGameVoiceBrowserTranscriptionState(true, 'browser_ready');
             console.log('[GameVoiceSTT][Diag] recognition start');
@@ -951,6 +1072,11 @@
         };
         recognition.onaudioend = function () {
             console.log('[GameVoiceSTT][Diag] audio end');
+            // Audio capture is over even though the service has not ended yet
+            // (onend follows). Only the report flag: the duplicate-start
+            // guard (gameVoiceSttListening) stays until onend.
+            if (S.gameVoiceSttRecognition !== recognition) return;
+            S.gameVoiceSttCapturing = false;
         };
         recognition.onnomatch = function (event) {
             console.warn('[GameVoiceSTT][Diag] no match:', event);
@@ -1001,6 +1127,7 @@
         recognition.onend = function () {
             if (S.gameVoiceSttRecognition !== recognition) return;
             S.gameVoiceSttListening = false;
+            S.gameVoiceSttCapturing = false;
             if (S.gameVoiceSttRestartTimer) {
                 clearTimeout(S.gameVoiceSttRestartTimer);
                 S.gameVoiceSttRestartTimer = null;
@@ -1011,6 +1138,8 @@
             S.gameVoiceSttStopping = false;
         };
         S.gameVoiceSttRecognition = recognition;
+        // A new recogniser has not confirmed anything yet.
+        S.gameVoiceSttCapturing = false;
 
         try {
             S.gameVoiceSttStopping = false;
@@ -1028,6 +1157,7 @@
             }
             console.warn('[GameVoiceSTT] recognition start failed:', error);
             S.gameVoiceSttListening = false;
+            S.gameVoiceSttCapturing = false;
             publishGameVoiceBrowserTranscriptionState(false, 'browser_start_failed');
             restoreOrdinaryMicCaptureAfterGameVoiceSttFailure('recognition_start_failed', error);
             return false;
@@ -1057,6 +1187,7 @@
             }
         }
         S.gameVoiceSttListening = false;
+        S.gameVoiceSttCapturing = false;
         S.gameVoiceSttStopping = false;
         if (!keepActive && restoreOrdinaryMic) {
             restoreOrdinaryMicCaptureAfterGameVoiceSttStop('gate stop');
@@ -1111,7 +1242,9 @@
             // 由抑制释放事件统一补挂，避免教程中途重启屏幕采集）
             const tutorialHoldsVision = typeof window.isNekoHomeTutorialProactiveSuppressed === 'function'
                 && window.isNekoHomeTutorialProactiveSuppressed() === true;
-            const shouldRestartProactiveVision = S.proactiveVisionEnabled && S.isRecording && !tutorialHoldsVision;
+            const speechVisionAllowed = typeof window.canProactiveVisionRunDuringSpeech === 'function'
+                && window.canProactiveVisionRunDuringSpeech() === true;
+            const shouldRestartProactiveVision = speechVisionAllowed && S.isRecording && !tutorialHoldsVision;
             const shouldRestartScreening = S.videoSenderInterval !== undefined && S.videoSenderInterval !== null;
 
             // 防止并发切换导致状态混乱
@@ -1207,8 +1340,10 @@
                             }
                         }
                     }
-                    // 重启主动视觉（如果之前已启用）
-                    if (shouldRestartProactiveVision) {
+                    // Restart proactive vision if it was on and was not revoked during the switch.
+                    if (shouldRestartProactiveVision
+                        && typeof window.canProactiveVisionRunDuringSpeech === 'function'
+                        && window.canProactiveVisionRunDuringSpeech() === true) {
                         if (typeof window.acquireProactiveVisionStream === 'function') {
                             await window.acquireProactiveVisionStream();
                         }
@@ -1951,6 +2086,11 @@
             S.micGainNode = ownGainNode;
             S.inputAnalyser = ownAnalyser;
             S.workletNode = ownWorkletNode;
+            // Same synchronous boundary as the publish above: from here on this
+            // attempt's capture is (or was) live, whatever happens next.
+            publishedMicStartToken = startToken;
+            const attributedStartReceipt = micStartReceipts.get(startToken);
+            if (attributedStartReceipt) attributedStartReceipt.committed = true;
 
             // 用户主动开麦，意味着要讲话；focus mode 的 isPlaying guard 此刻必须让路。
             // 切档案后自动触发的 greeting 音频播完如果没把 isPlaying 复位（finalize
@@ -2244,6 +2384,14 @@
     }
 
     async function startMicCapture() {
+        // Consumed first, before any early return, so an offered receipt can
+        // never outlive this synchronous call and attach to a later start.
+        const startReceipt = typeof window.takeVoiceStartReceipt === 'function'
+            ? window.takeVoiceStartReceipt()
+            : null;
+        if (typeof window.isNekoVisitVoiceBlocked === 'function' && window.isNekoVisitVoiceBlocked()) {
+            return false;
+        }
         // 小剧场使用独立文本输入与 TTS 队列，任一窗口演绎期间都不能重新打开普通聊天麦克风。
         if (window.nekoTheaterRuntime
                 && typeof window.nekoTheaterRuntime.blocksOrdinaryVoice === 'function'
@@ -2272,6 +2420,7 @@
         // getUserMedia() half of the window as well.
         micStartGeneration += 1;
         const micStartToken = micStartGeneration;
+        if (startReceipt) startReceipt.captureToken = micStartToken;
         // Bind capture constraints, Worklet output and the wire header before
         // permission/player awaits or selected-device fallback can interleave.
         const captureTargetSampleRate = window.appUtils.isMobile() ? 16000 : 48000;
@@ -2296,6 +2445,9 @@
         // UI reported a failed start while the browser microphone stayed live.
         let ownStream = null;
         try {
+            // Indexed inside the try so its finally always drops the entry,
+            // even if something between here and the first await throws.
+            if (startReceipt) micStartReceipts.set(micStartToken, startReceipt);
             // 开始录音前添加录音状态类到两个按钮
             if (_mic) _mic.classList.add('recording');
 
@@ -2511,6 +2663,7 @@
             stopGameVoiceSttGate({ restoreOrdinaryMic: false });
             throw err;
         } finally {
+            micStartReceipts.delete(micStartToken);
             if (pendingMicStartUiOwnerToken === micStartToken) {
                 pendingMicStartUiOwnerToken = null;
             }
@@ -2715,6 +2868,40 @@
 
     // ======================== 音量可视化 ========================
 
+    // Live2D / VRM / MMD / PNGTuber 各有自己的麦克风弹窗。音量条画在当前打开的
+    // 那个里面；只认前三种时，PNGTuber 菜单会一直停在「未录音」。
+    var MIC_POPUP_IDS = ['live2d-popup-mic', 'vrm-popup-mic', 'mmd-popup-mic', 'pngtuber-popup-mic'];
+
+    function isMicPopupOpen(popup) {
+        return !!(popup && popup.isConnected && popup.style.display !== 'none' && popup.offsetParent);
+    }
+
+    function findOpenMicPopup() {
+        for (var i = 0; i < MIC_POPUP_IDS.length; i++) {
+            var popup = document.getElementById(MIC_POPUP_IDS[i]);
+            if (isMicPopupOpen(popup)) return popup;
+        }
+        return null;
+    }
+
+    function findDisplayedMicPopup() {
+        for (var i = 0; i < MIC_POPUP_IDS.length; i++) {
+            var popup = document.getElementById(MIC_POPUP_IDS[i]);
+            if (popup && popup.isConnected && popup.style.display === 'flex') return popup;
+        }
+        return null;
+    }
+
+    // 音量条和它的宿主弹窗是一起渲染的。优先从条往上找，避免先命中另一个
+    // 模型里已经 display:none 的同名弹窗。
+    function findMicPopupForVolume(barFill) {
+        if (barFill && typeof barFill.closest === 'function') {
+            var owner = barFill.closest('[id$="-popup-mic"]');
+            if (isMicPopupOpen(owner)) return owner;
+        }
+        return findOpenMicPopup();
+    }
+
     // 时域采样 buffer 提到闭包级复用，避免每帧分配 ~8KB Float32Array
     // 在 60fps 下产生 ~480KB/s 的 GC 抖动。
     let micVolumeSampleBuffer = null;
@@ -2812,7 +2999,6 @@
         let cachedBarFill = document.getElementById('mic-volume-bar-fill');
         let cachedStatus = document.getElementById('mic-volume-status');
         let cachedHint = document.getElementById('mic-volume-hint');
-        let cachedPopup = document.getElementById('live2d-popup-mic') || document.getElementById('vrm-popup-mic') || document.getElementById('mmd-popup-mic');
 
         function updateVolumeDisplay() {
             // 仅当缓存元素被移出 DOM 时才重新查询（popup 重建场景）
@@ -2820,7 +3006,6 @@
                 cachedBarFill = document.getElementById('mic-volume-bar-fill');
                 cachedStatus = document.getElementById('mic-volume-status');
                 cachedHint = document.getElementById('mic-volume-hint');
-                cachedPopup = document.getElementById('live2d-popup-mic') || document.getElementById('vrm-popup-mic') || document.getElementById('mmd-popup-mic');
             }
 
             if (!cachedBarFill) {
@@ -2828,9 +3013,11 @@
                 return;
             }
 
-            // 检查弹出框是否仍然可见：不可见时只需低频探测它何时重新出现，
-            // 不必按刷新率排 rAF（弹窗关着也让 Blink 每 vsync 跑主帧）
-            if (!cachedPopup || cachedPopup.style.display === 'none' || !cachedPopup.offsetParent) {
+            // 每帧按当前音量条重新找宿主。PNGTuber 与 Live2D/3D 不会同时打开菜单，
+            // 缓存第一次查到的弹窗会在切模型后盯着已经拆掉的节点。
+            // 不可见时只需低频探测它何时重新出现，不必按刷新率排 rAF。
+            var cachedPopup = findMicPopupForVolume(cachedBarFill);
+            if (!cachedPopup) {
                 scheduleMicVolumeFrame(MIC_VOLUME_HIDDEN_POLL_MS);
                 return;
             }
@@ -3168,6 +3355,11 @@
     window.stopMicCapture = stopMicCapture;
     window.abortVoiceStartForBlockedRoute = abortVoiceStartForBlockedRoute;
     window.invalidatePendingMicStart = invalidatePendingMicStart;
+    window.offerVoiceStartReceipt = offerVoiceStartReceipt;
+    window.takeVoiceStartReceipt = takeVoiceStartReceipt;
+    window.micStartTokenOwnsLiveCapture = micStartTokenOwnsLiveCapture;
+    window.hostMicrophoneCaptureLive = hostMicrophoneCaptureLive;
+    window.hostMicrophoneCaptureReopening = hostMicrophoneCaptureReopening;
     window.stopRecording = stopRecording;
     // Only same-origin, same-Session storage events carry device preferences.
     // Electron partitions retain their separately salted device identifiers.
@@ -3304,6 +3496,11 @@
     mod.startMicCapture = startMicCapture;
     mod.stopMicCapture = stopMicCapture;
     mod.invalidatePendingMicStart = invalidatePendingMicStart;
+    mod.offerVoiceStartReceipt = offerVoiceStartReceipt;
+    mod.takeVoiceStartReceipt = takeVoiceStartReceipt;
+    mod.micStartTokenOwnsLiveCapture = micStartTokenOwnsLiveCapture;
+    mod.hostMicrophoneCaptureLive = hostMicrophoneCaptureLive;
+    mod.hostMicrophoneCaptureReopening = hostMicrophoneCaptureReopening;
     mod.stopRecording = stopRecording;
     mod.sampleMicVolumeLevel = sampleMicVolumeLevel;
     mod.startSettingsMicVolumeTest = startSettingsMicVolumeTestFromSettings;
@@ -3336,10 +3533,12 @@
         style.textContent = [
             '#live2d-popup-mic.neko-mic-popup-surface,',
             '#vrm-popup-mic.neko-mic-popup-surface,',
-            '#mmd-popup-mic.neko-mic-popup-surface{overflow-y:hidden!important;scrollbar-width:none;}',
+            '#mmd-popup-mic.neko-mic-popup-surface,',
+            '#pngtuber-popup-mic.neko-mic-popup-surface{overflow-y:hidden!important;scrollbar-width:none;}',
             '#live2d-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '#vrm-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '#mmd-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
+            '#pngtuber-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '.neko-mic-popup-scroll::-webkit-scrollbar{width:0;height:0;}',
             '.neko-mic-popup-scroll{scrollbar-width:none;-ms-overflow-style:none;}',
             '.neko-mic-popup-scrollbar-thumb{position:absolute;right:3px;top:0;width:4px;min-height:18px;border-radius:999px;background:rgba(128,128,128,0.55);opacity:0;transition:opacity 120ms ease;pointer-events:none;z-index:2;}',
@@ -3468,9 +3667,9 @@
                     deviceChangeGeneration !== mediaDeviceChangeGeneration
                     || enumerationResult.generation !== mediaDeviceEnumerationGeneration
                 ) return;
-                var micPopup = document.getElementById('live2d-popup-mic') || document.getElementById('vrm-popup-mic') || document.getElementById('mmd-popup-mic');
-                if (micPopup && micPopup.style.display === 'flex') {
-                    await window.renderFloatingMicList();
+                var micPopup = findDisplayedMicPopup();
+                if (micPopup) {
+                    await window.renderFloatingMicList(micPopup);
                 }
             } catch (error) {
                 console.error('设备变化后更新列表失败:', error);
@@ -3480,7 +3679,7 @@
 
     /** 为浮动弹出框渲染麦克风列表 */
     window.renderFloatingMicList = async function (popupArg) {
-        var micPopup = popupArg || document.getElementById('live2d-popup-mic') || document.getElementById('vrm-popup-mic') || document.getElementById('mmd-popup-mic');
+        var micPopup = popupArg || findDisplayedMicPopup();
         if (!micPopup) return false;
         var renderGeneration = ++voiceRecognitionPopoverRenderGeneration;
         var coreApiCapabilityRefreshedAt = 0;
@@ -3935,10 +4134,17 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             var voiceStatus = null;
 
             function providerDisplayName(provider) {
-                var value = String(provider || '').trim();
+                // Slot sessions report "<vendor>_request" or "custom".
+                var value = String(provider || '').trim().replace(/_request$/i, '');
                 if (!value) return '';
+                if (value.toLowerCase() === 'custom') {
+                    return window.t
+                        ? window.t('microphone.asrSlotCustom')
+                        : '自定义端点';
+                }
                 var known = {
                     qwen: 'Qwen',
+                    qwen_intl: 'Qwen',
                     soniox: 'Soniox',
                     glm: 'GLM',
                     gemini: 'Gemini',
@@ -4079,6 +4285,12 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
 
             function updateVoiceRecognitionUi() {
                 var capabilityUnavailable = coreApiDisablesIndependentAsr();
+                // A speech-recognition slot set in API settings overrides the
+                // Core route and these switches on every Core, free included.
+                var slotActive = S.asrSlotActive === true;
+                var slotUnavailable = slotActive
+                    && !!S.asrSlotAvailability
+                    && S.asrSlotAvailability !== 'implemented';
                 var enabled = !capabilityUnavailable
                     && S.independentAsrEnabled === true;
                 if (
@@ -4100,8 +4312,14 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 var provider = providerDisplayName(S.independentAsrProvider);
                 var blocked = S.voiceInputLifecycleState === 'blocked';
                 asrToggle.setChecked(enabled);
-                asrToggle.setDisabled(capabilityUnavailable);
-                if (asrSummary) {
+                asrToggle.setDisabled(capabilityUnavailable || slotActive);
+                if (asrSummary && slotActive) {
+                    asrSummary.textContent = window.t
+                        ? window.t('microphone.asrSlotSummary', {
+                            provider: providerDisplayName(S.asrSlotProvider)
+                        })
+                        : ('语音识别 · ' + providerDisplayName(S.asrSlotProvider));
+                } else if (asrSummary) {
                     asrSummary.textContent = summaryUsesIndependentAsr
                         ? (
                             window.t
@@ -4130,7 +4348,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 // RNNoise is local PCM preprocessing shared by both the
                 // independent-ASR and Omni-native routes.
                 noiseToggle.setDisabled(false);
-                optimizationToggle.setDisabled(!enabled);
+                optimizationToggle.setDisabled(!enabled && !slotActive);
                 // Local recognition is an independent-ASR provider choice, so
                 // it follows the same Core capability gate and master switch.
                 if (localAsrToggle) {
@@ -4139,17 +4357,28 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     var localAsrChosen =
                         S.independentAsrProviderPreference === 'faster_whisper';
                     localAsrToggle.setChecked(localAsrChosen);
-                    localAsrToggle.setDisabled(!enabled && !localAsrChosen);
+                    localAsrToggle.setDisabled(
+                        (slotActive || !enabled) && !localAsrChosen
+                    );
                 }
-                if (capabilityUnavailable) {
+                if (slotUnavailable) {
+                    voiceStatus.textContent = window.t
+                        ? window.t('microphone.asrSlotUnavailable')
+                        : 'API 设置里指定的语音识别还不能用（缺少 Key 或配置无效），开启语音时会报错';
+                } else if (slotActive && S.voiceSettingsPendingUntilEpoch === null
+                    && !blocked && !S.independentAsrActive) {
+                    voiceStatus.textContent = window.t
+                        ? window.t('microphone.asrSlotHint')
+                        : '语音识别已在 API 设置里单独指定，这里的识别开关不影响它';
+                } else if (capabilityUnavailable && !slotActive) {
                     voiceStatus.textContent = window.t
                         ? window.t('microphone.voiceRecognitionNativeCoreHint')
-                        : '当前核心使用免费API；独立 ASR 相关开关不适用';
+                        : '当前语音模型供应商是免费版，独立 ASR 相关开关不适用';
                 } else if (S.voiceSettingsPendingUntilEpoch !== null) {
                     voiceStatus.textContent = window.t
                         ? window.t('microphone.voiceRecognitionSettingsPending')
                         : '◐ 设置将在下次语音会话生效';
-                } else if (!enabled) {
+                } else if (!enabled && !slotActive) {
                     voiceStatus.textContent = window.t
                         ? window.t('microphone.voiceRecognitionDisabledHint')
                         : '独立 ASR 已关闭；语音输入使用 Omni 原生语音识别';
@@ -4166,12 +4395,12 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                         ? window.t('microphone.voiceRecognitionSettingsPending')
                         : '◐ 设置将在下次语音会话生效';
                 }
-                var optimizationEnabled = !capabilityUnavailable
+                var optimizationEnabled = (!capabilityUnavailable || slotActive)
                     && S.voiceInputResourceOptimizationEnabled !== false;
                 optimizationToggle.setChecked(optimizationEnabled);
                 optimizationHint.textContent = window.t
                     ? window.t(
-                        capabilityUnavailable
+                        capabilityUnavailable && !slotActive
                             ? 'microphone.voiceRecognitionNativeCoreHint'
                             : (
                                 optimizationEnabled
@@ -4180,7 +4409,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                             )
                     )
                     : (
-                        capabilityUnavailable
+                        capabilityUnavailable && !slotActive
                             ? '当前核心使用免费API；独立 ASR 相关开关不适用'
                             : (
                                 optimizationEnabled
@@ -4391,6 +4620,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             leftColumn.appendChild(volumeContainer);
 
             var MIC_ACTION_HOVER_COLLAPSE_MS = 260;
+            var MIC_ACTION_HOVER_BRIDGE_MS = 900;
             var MIC_ACTION_HOVER_KEEP_ZONE_PX = 16;
             var MIC_SCREEN_RETURN_CLOSE_DELAY_MS = 220;
             var MIC_SCREEN_RETURN_RECHECK_MS = 90;
@@ -4470,9 +4700,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 return isPointerInMicHoverBridge(point);
             }
 
-            // 收起判定用：菜单会随模型呼吸/鼠标跟随在指针下方持续漂移，布局
-            // 变化会让浏览器补发合成的 mouseleave；指针停在语音菜单本体上、
-            // 贴着面板或仍在过渡走廊里一律视为仍在悬停，移出后才收起。
+            // 收起判定用：指针停在语音菜单本体上、贴着面板或仍在过渡走廊里，
+            // 在离开后的短宽限内视为还在穿越，宽限结束就收起。
             function isPointerInMicHoverKeepZone(point) {
                 if (!point) return false;
                 if (micPopup.isConnected && micHoverPointInRect(point, micPopup.getBoundingClientRect())) {
@@ -4690,18 +4919,18 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     document.addEventListener('mouseout', forgetMicHoverPointerOnExit, true);
                     window.addEventListener('blur', forgetMicHoverPointerOnExit);
                 }
+                // 行或面板上的 :hover 直接取消收起。菜单本体、面板外扩和过渡
+                // 走廊只再维持一小段，方便从按钮移到小三角面板；停在这些区域
+                // 里超过这段就收起。光标停在按钮或面板上时不靠这段宽限续命。
+                var bridgeStartedAt = Date.now();
                 function attemptCollapse() {
                     micActionHoverCollapseTimer = null;
                     if (isMicActionHoverSurfaceActive()) {
                         stopMicHoverPointerTracking();
                         return;
                     }
-                    // 指针仍贴着行/面板（含过渡缝隙）就不算离开：每次复查都
-                    // 重新取实时指针位置和实时矩形，真正移出的下一个动作会
-                    // 立即关闭。原先按 mouseleave 起算的固定宽限会在用户中途
-                    // 停顿、或菜单随模型呼吸在指针下漂移时把面板收走，表现为
-                    // 「悬停展开后一停就关」。
-                    if (isPointerInMicHoverKeepZone(micHoverPointer)) {
+                    if (isPointerInMicHoverKeepZone(micHoverPointer)
+                        && Date.now() - bridgeStartedAt < MIC_ACTION_HOVER_BRIDGE_MS) {
                         micActionHoverCollapseTimer = setTimeout(attemptCollapse, 90);
                         return;
                     }
@@ -5736,7 +5965,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
 
     /** 轻量级更新：仅更新选中状态 */
     function updateMicListSelection() {
-        var options = document.querySelectorAll('#live2d-popup-mic .mic-option, #vrm-popup-mic .mic-option, #mmd-popup-mic .mic-option, .neko-mic-device-subwindow .mic-option');
+        var options = document.querySelectorAll('#live2d-popup-mic .mic-option, #vrm-popup-mic .mic-option, #mmd-popup-mic .mic-option, #pngtuber-popup-mic .mic-option, .neko-mic-device-subwindow .mic-option');
         options.forEach(function (option) {
             var deviceId = option.dataset.deviceId;
             var isSelected = (deviceId === undefined && S.selectedMicrophoneId === null) ||

@@ -1,5 +1,6 @@
 import { useLayoutEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import App from './App';
 import MessageBlockView from './MessageBlockView';
 import { parseChatMessage, type MessageBlock } from './message-schema';
 import { MEME_IMAGE_LOAD_FAILED_STICKER_URL } from './memeImageFallback';
@@ -38,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem('neko.reactChatWindow.compactExportHistoryOpen');
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -46,6 +48,7 @@ afterEach(() => {
 describe('saving chat images', () => {
   it.each([
     ['/media/selfie-id', 'image/jpeg', 'jpg'],
+    ['/api/agent/media/artifact_token_123456', 'image/png', 'png'],
     ['data:image/png;base64,aW1hZ2U=', 'image/png', 'png'],
     ['blob:local-image', 'image/webp', 'webp'],
     ['https://images.example/animation', 'image/gif', 'gif'],
@@ -238,5 +241,37 @@ describe('saving chat images', () => {
     vi.stubGlobal('t', (key: string) => labels[key] || key);
     showImage();
     expect(screen.getByRole('button', { name: '保存图片' })).toBeInTheDocument();
+  });
+
+  it.each(['full', 'compact'] as const)('renders task-agent /api/agent/media blocks in %s surface', async (surfaceMode) => {
+    if (surfaceMode === 'compact') {
+      window.localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
+    }
+    const taskMediaMessage = parseChatMessage({
+      id: 'task-media:comm-1:rep-1',
+      role: 'system',
+      author: 'Chart task',
+      time: '10:05',
+      blocks: [
+        {
+          type: 'image',
+          url: '/api/agent/media/artifact_token_123456',
+          alt: 'Rendered chart',
+          width: 640,
+          height: 360,
+        },
+      ],
+      status: 'sent',
+    });
+    const { container } = render(
+      <App
+        chatSurfaceMode={surfaceMode}
+        messages={[taskMediaMessage]}
+      />,
+    );
+    const img = container.querySelector('img[src="/api/agent/media/artifact_token_123456"]');
+    expect(img).not.toBeNull();
+    expect(img).toHaveAttribute('alt', 'Rendered chart');
+    expect(img?.parentElement).toHaveStyle({ aspectRatio: '640 / 360' });
   });
 });

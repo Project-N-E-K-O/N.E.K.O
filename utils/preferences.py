@@ -14,10 +14,12 @@
 
 import asyncio
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Dict, Any, Optional, List
 
@@ -32,16 +34,28 @@ from utils.conversation_settings_constants import (
     MAX_SAFE_CONVERSATION_SETTINGS_REVISION,
 )
 from utils.file_utils import atomic_write_json
+from utils.logger_config import get_module_logger
 from utils.preferences_store_lock import (
     PREFERENCES_THREAD_LOCK as _PREFERENCES_THREAD_LOCK,
     PREFERENCES_LOCK_TIMEOUT_SECONDS as _PREFERENCES_LOCK_TIMEOUT_SECONDS,
     preferences_store_lock,
 )
+from utils.preferences_sanitize import (
+    GLOBAL_CONVERSATION_KEY,
+    _MAX_SAFE_INT,
+    _NUMERIC_KEYS,
+    _PARAMETERS_MAX_KEY_LENGTH,
+    _sanitize_preferences_entries,
+    is_finite_json_number,
+    sanitize_preferences_payload,
+)
 from utils.preferences_audit import (
     JOURNAL_KEY as _SETTINGS_JOURNAL_KEY,
     attach_journal as _attach_settings_journal,
     install_settings_attribution_context,
+    install_settings_capture_provider,
     prepare_atomic_preferences as _prepare_atomic_preferences,
+    proactive_snapshot as _proactive_settings_snapshot,
     read_journal as _read_settings_journal,
     settings_attribution_context as _settings_attribution_context,
     without_journal as _without_settings_journal,
@@ -49,6 +63,39 @@ from utils.preferences_audit import (
 
 # Initialize the configuration manager
 _config_manager = get_config_manager()
+
+logger = get_module_logger(__name__)
+
+_preferences_write_generation_lock = threading.Lock()
+_preferences_write_generation: int = 0
+_SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP: ContextVar[bool] = ContextVar(
+    "_suppress_preferences_write_generation_bump",
+    default=False,
+)
+
+
+@contextmanager
+def suppress_preferences_write_generation_bump():
+    """Suppress automatic preferences write-generation bumps for callers managing their own commit barrier."""
+    token = _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.reset(token)
+
+
+def _bump_preferences_write_generation() -> None:
+    global _preferences_write_generation
+    if _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.get():
+        return
+    with _preferences_write_generation_lock:
+        _preferences_write_generation += 1
+
+
+def get_preferences_write_generation() -> int:
+    """Return a monotonic counter incremented after persisted preference writes."""
+    with _preferences_write_generation_lock:
+        return _preferences_write_generation
 
 
 def _get_preferences_read_path() -> str:
@@ -84,9 +131,15 @@ def _locked_preferences_store(*, attribute=True, audit_origin="user"):
 # User-preferences file path from the configuration manager
 PREFERENCES_FILE = _get_active_preferences_path()
 
+
 def load_user_preferences() -> List[Dict[str, Any]]:
     """
     Load user preferences
+
+    The decoded entries are sanitised in memory (see the M-001 block above): a
+    ``NaN`` / ``Infinity`` that survived a previous bad write is dropped here so
+    that readers -- and the HTTP response built from them -- stay usable. The file
+    is *not* rewritten; the next ordinary save persists the cleaned view.
 
     Returns:
         List[Dict[str, Any]]: list of per-model preference entries; empty list when the file is missing or unreadable
@@ -100,11 +153,11 @@ def load_user_preferences() -> List[Dict[str, Any]]:
                 # Legacy compatibility: convert dictionary format to list format
                 if isinstance(data, dict):
                     if 'model_path' in data and 'position' in data and 'scale' in data:
-                        return _without_settings_journal([data])
+                        return _sanitize_preferences_entries(_without_settings_journal([data]))
                     else:
                         return []
                 elif isinstance(data, list):
-                    return _without_settings_journal(data)
+                    return _sanitize_preferences_entries(_without_settings_journal(data))
                 else:
                     return []
     except Exception as e:
@@ -129,7 +182,13 @@ def _save_user_preferences_unlocked(preferences: List[Dict[str, Any]]) -> None:
     previous = _load_preferences_data_for_write_unlocked()
     committed = _prepare_atomic_preferences(previous, preferences)
     # Settings and their journal share one temp-file + os.replace commit.
-    atomic_write_json(PREFERENCES_FILE, committed, ensure_ascii=False, indent=2)
+    # allow_nan=False (M-001 / P0-1a): NaN / Infinity are not valid JSON and would
+    # poison the file for every later read. json.dumps() raises before
+    # atomic_write_text() touches the target, so a rejected write leaves the
+    # existing file byte-identical.
+    atomic_write_json(
+        PREFERENCES_FILE, committed, ensure_ascii=False, indent=2, allow_nan=False
+    )
 
 
 def save_user_preferences(preferences: List[Dict[str, Any]]) -> bool:
@@ -155,7 +214,7 @@ def save_user_preferences(preferences: List[Dict[str, Any]]) -> bool:
         print(f"保存用户偏好失败: {e}")
         return False
 
-def update_model_preferences(model_path: str, position: Dict[str, float], scale: Dict[str, float], parameters: Optional[Dict[str, float]] = None, display: Optional[Dict[str, float]] = None, rotation: Optional[Dict[str, float]] = None, viewport: Optional[Dict[str, float]] = None, camera_position: Optional[Dict[str, float]] = None) -> bool:
+def update_model_preferences(model_path: str, position: Dict[str, float], scale: Dict[str, float], parameters: Optional[Dict[str, float]] = None, display: Optional[Dict[str, float]] = None, rotation: Optional[Dict[str, float]] = None, viewport: Optional[Dict[str, float]] = None, camera_position: Optional[Dict[str, float]] = None, *, parameters_mode: Optional[str] = None) -> bool:
     """Update one model without racing another preference-file writer."""
     try:
         assert_cloudsave_writable(_config_manager, operation="save", target="user_preferences.json")
@@ -163,7 +222,7 @@ def update_model_preferences(model_path: str, position: Dict[str, float], scale:
         with _locked_preferences_store():
             return _update_model_preferences_unlocked(
                 model_path, position, scale, parameters, display, rotation,
-                viewport, camera_position,
+                viewport, camera_position, parameters_mode=parameters_mode,
             )
     except MaintenanceModeError:
         raise
@@ -172,7 +231,7 @@ def update_model_preferences(model_path: str, position: Dict[str, float], scale:
         return False
 
 
-def _update_model_preferences_unlocked(model_path: str, position: Dict[str, float], scale: Dict[str, float], parameters: Optional[Dict[str, float]] = None, display: Optional[Dict[str, float]] = None, rotation: Optional[Dict[str, float]] = None, viewport: Optional[Dict[str, float]] = None, camera_position: Optional[Dict[str, float]] = None) -> bool:
+def _update_model_preferences_unlocked(model_path: str, position: Dict[str, float], scale: Dict[str, float], parameters: Optional[Dict[str, float]] = None, display: Optional[Dict[str, float]] = None, rotation: Optional[Dict[str, float]] = None, viewport: Optional[Dict[str, float]] = None, camera_position: Optional[Dict[str, float]] = None, *, parameters_mode: Optional[str] = None) -> bool:
     """
     Update preferences of the given model
 
@@ -181,6 +240,7 @@ def _update_model_preferences_unlocked(model_path: str, position: Dict[str, floa
         position (Dict[str, float]): position info {'x': float, 'y': float, 'z': float}
         scale (Dict[str, float]): scale info {'x': float, 'y': float, 'z': float}
         parameters (Optional[Dict[str, float]]): model parameters {'paramId': value}
+        parameters_mode (Optional[str]): 'replace' makes parameters the complete override snapshot
         display (Optional[Dict[str, float]]): display info {'screenX': float, 'screenY': float}, for multi-monitor position restore
         rotation (Optional[Dict[str, float]]): rotation info {'x': float, 'y': float, 'z': float}, for VRM model orientation
         viewport (Optional[Dict[str, float]]): viewport info {'width': float, 'height': float}, for cross-resolution position and scale normalization
@@ -214,6 +274,8 @@ def _update_model_preferences_unlocked(model_path: str, position: Dict[str, floa
         # Add parameters if present
         if parameters is not None:
             new_model_pref['parameters'] = parameters
+        if parameters_mode is not None:
+            new_model_pref['parameters_mode'] = parameters_mode
 
         # Add monitor information if present, for multi-monitor position restoration
         if display is not None:
@@ -239,6 +301,17 @@ def _update_model_preferences_unlocked(model_path: str, position: Dict[str, floa
             elif 'parameters' in existing_pref:
                 # Retain existing parameters
                 new_model_pref['parameters'] = existing_pref['parameters']
+            if (
+                parameters_mode is None
+                and 'parameters_mode' in existing_pref
+                and 'parameters' in new_model_pref
+            ):
+                # Position/scale saves must not revive the legacy directory mirror.
+                # ``parameters_mode`` is a promise that ``parameters`` is a complete
+                # snapshot, so it may only travel together with the parameters it
+                # describes: copying it alone would persist an entry that can never
+                # pass ``validate_model_preferences`` again (M-001 / B-2).
+                new_model_pref['parameters_mode'] = existing_pref['parameters_mode']
             # Handle monitor information
             if display is not None:
                 pass  # Already added to new_model_pref above
@@ -318,34 +391,120 @@ def get_preferred_model_path() -> Optional[str]:
             return pref.get('model_path')
     return None
 
+_MAX_MODEL_PATH_LENGTH = 4096
+
+
+def _numeric_mapping_is_valid(
+    value: Any,
+    *,
+    required_keys: tuple = (),
+    positive_keys: tuple = (),
+) -> bool:
+    """Validate a JSON mapping of numbers (``position``, ``scale``, ...).
+
+    Only keys listed in :data:`_NUMERIC_KEYS` are treated as numbers; anything
+    else is ignored so that a future extra field cannot turn this into a false
+    rejection. Every numeric key present must be a finite JSON number, and the
+    ``positive_keys`` subset must also be strictly positive.
+    """
+    if not isinstance(value, dict):
+        return False
+    for key in required_keys:
+        if key not in value:
+            return False
+    for key, item in value.items():
+        if key not in _NUMERIC_KEYS:
+            continue
+        if not is_finite_json_number(item):
+            return False
+        if key in positive_keys and item <= 0:
+            return False
+    return True
+
+
 def validate_model_preferences(preferences: Dict[str, Any]) -> bool:
     """
     Validate that model preferences contain the required fields
-    
+
+    The numeric contract lives here, in the service, and not only in the three
+    browser clients: they all guard ``position``/``scale`` with
+    ``Number.isFinite`` while ``parameters`` values reach the file unguarded, and
+    a non-finite number is what poisoned ``user_preferences.json`` in the first
+    place (M-001).
+
     Args:
         preferences (Dict[str, Any]): model preferences to validate
-        
+
     Returns:
         bool: True when valid, False otherwise
     """
-    required_fields = ['model_path', 'position', 'scale']
-    
-    # Check required fields
-    for field in required_fields:
-        if field not in preferences:
+    if not isinstance(preferences, dict):
+        return False
+
+    model_path = preferences.get('model_path')
+    if (
+        not isinstance(model_path, str)
+        or not model_path
+        or len(model_path) > _MAX_MODEL_PATH_LENGTH
+        or '\x00' in model_path
+    ):
+        return False
+
+    # position / scale are mandatory and carry the placement of the model.
+    if not _numeric_mapping_is_valid(preferences.get('position'), required_keys=('x', 'y')):
+        return False
+    # A scale of zero or less makes the model disappear; no client produces one.
+    if not _numeric_mapping_is_valid(
+        preferences.get('scale'), required_keys=('x', 'y'), positive_keys=('x', 'y')
+    ):
+        return False
+
+    # Optional mappings: validate whatever numeric keys they carry. An explicit
+    # JSON null is treated as "absent", which is how these were always accepted.
+    for field in ('rotation', 'camera_position', 'display'):
+        if field in preferences and preferences[field] is not None and not _numeric_mapping_is_valid(preferences[field]):
             return False
-    
-    # Check that position and scale contain required subfields
-    if not isinstance(preferences.get('position'), dict) or 'x' not in preferences['position'] or 'y' not in preferences['position']:
+
+    # viewport is meaningless without both dimensions, so require them when present.
+    if (
+        'viewport' in preferences
+        and preferences['viewport'] is not None
+        and not _numeric_mapping_is_valid(
+            preferences['viewport'],
+            required_keys=('width', 'height'),
+            positive_keys=('width', 'height'),
+        )
+    ):
         return False
-    
-    if not isinstance(preferences.get('scale'), dict) or 'x' not in preferences['scale'] or 'y' not in preferences['scale']:
+
+    # parameters is optional, but must be a dictionary of finite numbers when present
+    if 'parameters' in preferences:
+        parameters = preferences['parameters']
+        if not isinstance(parameters, dict):
+            return False
+        for key, value in parameters.items():
+            if (
+                not isinstance(key, str)
+                or len(key) > _PARAMETERS_MAX_KEY_LENGTH
+                or not is_finite_json_number(value)
+            ):
+                return False
+
+    if 'parameters_mode' in preferences and (
+        preferences['parameters_mode'] != 'replace' or 'parameters' not in preferences
+    ):
         return False
-    
-    # parameters is optional, but must be a dictionary when present
-    if 'parameters' in preferences and not isinstance(preferences['parameters'], dict):
+
+    # The checks above only know the documented numeric keys. Anything else in
+    # the request (an unknown key inside ``position``, a nested value, a new
+    # top-level field) still reaches the strict writer, which would refuse it and
+    # turn bad input into a 500. Apply the writer's own rule to the whole payload
+    # so every non-finite number is a validation failure, i.e. a 400.
+    try:
+        json.dumps(preferences, allow_nan=False)
+    except (TypeError, ValueError):
         return False
-    
+
     return True
 
 def move_model_to_top(model_path: str) -> bool:
@@ -400,7 +559,6 @@ def _move_model_to_top_unlocked(model_path: str) -> bool:
 
 # ========== Global conversation settings (localStorage synchronized backup) ==========
 
-GLOBAL_CONVERSATION_KEY = "__global_conversation__"
 
 _CONVERSATION_SETTINGS_REVISION_KEY = "_conversation_settings_revision"
 _CONVERSATION_SETTINGS_ASR_DECISION_KEY = "_independent_asr_decision"
@@ -568,7 +726,13 @@ def load_global_conversation_settings_snapshot(
         PREFERENCES_FILE = _get_active_preferences_path()
         if os.path.exists(PREFERENCES_FILE):
             with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
-                return _snapshot_from_preferences_data(json.load(f))
+                raw_data = json.load(f)
+            if strict:
+                if not isinstance(raw_data, (list, dict)):
+                    raise ValueError(f"Expected preferences list or dict, got {type(raw_data).__name__}")
+                if isinstance(raw_data, list) and any(not isinstance(item, dict) for item in raw_data):
+                    raise ValueError("Expected preference entries to be dicts")
+            return _snapshot_from_preferences_data(raw_data)
     except Exception as e:
         if strict:
             raise
@@ -673,6 +837,7 @@ def save_ui_language_override(language: Optional[str]) -> bool:
             else:
                 data.append(global_pref)
             _save_user_preferences_unlocked(data)
+            _bump_preferences_write_generation()
         return True
     except MaintenanceModeError:
         raise
@@ -757,26 +922,57 @@ async def asave_global_entry_flags(values: Dict[str, Any]) -> bool:
     return await asyncio.to_thread(save_global_entry_flags, values)
 
 
-def is_privacy_mode_enabled() -> bool:
+def is_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
     """Whether the frontend "privacy mode" switch is on.
 
     The internally stored field is ``proactiveVisionEnabled`` (True=allow autonomous
     vision); privacy mode is its inverse. Defaults to False when not yet synced
     (matching the frontend's first-launch behavior: privacy mode off, autonomous
     vision on by default).
+
+    When ``fail_closed=True``, any disk-read or JSON-parse error raises under
+    ``strict=True`` and degrades to ``True`` (privacy mode ON) so untrusted
+    channels never receive ambient desktop cues on unreadable settings.
     """
-    settings = load_global_conversation_settings()
-    return not settings.get('proactiveVisionEnabled', True)
+    try:
+        settings = load_global_conversation_settings(strict=fail_closed)
+    except Exception:  # noqa: BLE001 - fail-closed guard on corrupt/unreadable preferences
+        if fail_closed:
+            return True
+        return False
+    if not isinstance(settings, dict):
+        return True if fail_closed else False
+    raw = settings.get('proactiveVisionEnabled', True)
+    if not isinstance(raw, bool):
+        return True if fail_closed else not bool(raw)
+    return not raw
 
 
-async def ais_privacy_mode_enabled() -> bool:
+async def ais_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
     """Async version of ``is_privacy_mode_enabled``."""
-    settings = await aload_global_conversation_settings()
-    return not settings.get('proactiveVisionEnabled', True)
+    try:
+        settings = await aload_global_conversation_settings(strict=fail_closed)
+    except Exception:  # noqa: BLE001 - fail-closed guard on corrupt/unreadable preferences
+        if fail_closed:
+            return True
+        return False
+    if not isinstance(settings, dict):
+        return True if fail_closed else False
+    raw = settings.get('proactiveVisionEnabled', True)
+    if not isinstance(raw, bool):
+        return True if fail_closed else not bool(raw)
+    return not raw
 
 
 def _load_preferences_data_for_write_unlocked() -> List[Dict[str, Any]]:
-    """Load the latest write-root snapshot while the caller holds the lock."""
+    """Load the latest write-root snapshot while the caller holds the lock.
+
+    The snapshot is sanitised before it is handed back (M-001): every global
+    settings writer below reads this file, modifies one entry and writes the
+    whole payload again with ``allow_nan=False``. A model entry poisoned by an
+    older build would otherwise make that write fail forever, so the read heals
+    it in memory -- nothing is written here, and which file is read is unchanged.
+    """
     global PREFERENCES_FILE
     write_path = _get_preferences_write_path()
     read_path = _get_preferences_read_path()
@@ -792,11 +988,7 @@ def _load_preferences_data_for_write_unlocked() -> List[Dict[str, Any]]:
         PREFERENCES_FILE = write_path
         data = []
 
-    if isinstance(data, dict):
-        return [data]
-    if isinstance(data, list):
-        return data
-    return []
+    return sanitize_preferences_payload(data)
 
 
 def save_global_conversation_settings_versioned(
@@ -900,7 +1092,15 @@ def save_global_conversation_settings_versioned(
                     data.append(global_pref)
                 _save_user_preferences_unlocked(data)
 
+            if changed or (audit_origin == "user" and bool(validated)):
+                _bump_preferences_write_generation()
+
             snapshot = _snapshot_from_preferences_data(data) if changed else current
+            if changed and any(key.startswith("proactive") for key in validated):
+                # A proactive source switched on may need an SDK startup warmup skipped
+                # (bilibili_api). Non-blocking; a no-op outside main_server.
+                from utils.module_warmup import request_config_rewarm
+                request_config_rewarm("conversation_settings", only={"proactive_bilibili"})
             return ConversationSettingsWriteResult(
                 success=True, conflict=False, snapshot=snapshot, previous=current
             )
@@ -924,6 +1124,38 @@ def pending_settings_changes(limit: int = 100) -> List[Dict[str, Any]]:
         raise ValueError("Settings journal limit must be between 1 and 4096")
     with _locked_preferences_store(attribute=False):
         return _read_settings_journal(_load_preferences_data_for_write_unlocked())["entries"][:limit]
+
+
+def settings_capture_status() -> Dict[str, Any]:
+    """Minimal local diagnostic; no raw entries or values leave this boundary."""
+    with _locked_preferences_store(attribute=False):
+        journal = _read_settings_journal(_load_preferences_data_for_write_unlocked())
+        return {"scope": "all_local_accounts", "statistics_incomplete": bool(journal.get("incomplete")),
+                "protocol_version": journal.get("protocol_version", 1)}
+
+
+def reserve_current_settings_snapshot(owner, capture_provider) -> Dict[str, Any]:
+    """Reserve the shared revision without changing any current setting value.
+
+    Composition must already hold the credential attribution fence. This uses
+    only the preferences lock, preserving credential -> preferences -> SQLite
+    ordering. The snapshot has no custody promise until Store admission.
+    """
+    assert_cloudsave_writable(_config_manager, operation="save", target="user_preferences.json")
+    with _locked_preferences_store(attribute=False):
+        data = _load_preferences_data_for_write_unlocked()
+        journal = _read_settings_journal(data)
+        if journal["revision"] >= 2**53 - 1:
+            raise ValueError("Settings revision exhausted")
+        context = capture_provider(owner)
+        if not isinstance(context, dict) or context.get("owner_key") != owner.get("key"):
+            raise ValueError("Current settings capture unavailable")
+        snapshot = _proactive_settings_snapshot(data)
+        journal["revision"] += 1
+        committed = _attach_settings_journal(data, journal)
+        atomic_write_json(_get_preferences_write_path(), committed, ensure_ascii=False, indent=2)
+        return {"context": context, "payload": {"revision": journal["revision"], "origin": "baseline",
+                "occurred_at": time.time(), "previous": snapshot, "settings": snapshot}}
 
 
 def acknowledge_settings_changes(ids) -> int:

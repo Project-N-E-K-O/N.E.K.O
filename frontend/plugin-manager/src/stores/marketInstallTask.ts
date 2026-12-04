@@ -21,6 +21,7 @@ import { computed, ref } from 'vue'
 
 import { fetchBridge } from '@/api/marketBridge'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { messageKeyReady } from '@/i18n'
 import { collectPluginInstallWarnings } from '@/utils/pluginInstallResult'
 
 const LOG_PREFIX = '[market-install]'
@@ -61,6 +62,8 @@ export interface MarketInstallTask {
   message?: string
   downloaded_bytes?: number
   total_bytes?: number | null
+  /** The download route currently streaming the package, e.g. ``github-direct``. */
+  active_sources?: string[]
   error?: string | null
   error_code?: string | null
   error_details?: Record<string, unknown> | null
@@ -560,7 +563,11 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
           errorCode: current.error_code,
           detail: current.error,
         })
-        return { ok: false, errorKey: resolvePluginInstallErrorKey(current.error_code) }
+        // Shown once by its callers (ElMessage): its words must be there.
+        const errorKey = await messageKeyReady(resolvePluginInstallErrorKey(current.error_code))
+        // The dialog may have been closed or a new task started meanwhile.
+        if (myGeneration !== generation) return { ok: false, aborted: true }
+        return { ok: false, errorKey }
       }
       if (current.status === 'canceled') {
         log.info('task canceled', { taskId: id, pluginId: ctx.pluginId })
