@@ -632,13 +632,16 @@ class Engine:
             except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                 self._note_interruption(exc, during="wind_down")
             finally:
-                try:
-                    exit_code = await self.stack.stop()
-                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-                    # Not negotiable: a child left running keeps its ports and
-                    # goes on calling models. Once more, to the end.
-                    self._note_interruption(exc, during="wind_down")
-                    exit_code = await self.stack.stop()
+                # Not negotiable: a child left running keeps its ports and goes
+                # on calling models. A stop that is interrupted is done over,
+                # however often that happens. Every pass ends in a kill at the
+                # latest, so this is over as soon as the interruptions are.
+                while True:
+                    try:
+                        exit_code = await self.stack.stop()
+                        break
+                    except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                        self._note_interruption(exc, during="wind_down")
         return exit_code, token_usage, net, child_totals
 
     def _note_interruption(self, exc: BaseException, *, during: str) -> None:

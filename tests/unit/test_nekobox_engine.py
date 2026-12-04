@@ -745,21 +745,26 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
     interruptions = [event for event in engine.recorder.read_stream("events") if event["event"] == "run_interrupted"]
     assert [event["during"] for event in interruptions] == ["wind_down"]
 
-    # Even when it lands on stopping the stack: stopping is done over, to the end.
+    # Even when it lands on stopping the stack, and again on the stop that
+    # follows: stopping is done over until it has been done, and the summary
+    # is written after it.
     engine = harness(tmp_path / "stopping", None)
     real_stop, attempts = engine.stack.stop, []
 
     async def stop(*, reason: str = "orchestrator") -> int:
         attempts.append(reason)
-        if len(attempts) == 1:
+        if len(attempts) <= 2:
             raise asyncio.CancelledError()
         return await real_stop(reason=reason)
 
     engine.stack.stop = stop
     with pytest.raises(asyncio.CancelledError):
         await engine.run()
-    assert len(attempts) == 2 and engine.stack.stopped == 1
-    assert json.loads((tmp_path / "stopping" / "record" / "summary.json").read_text(encoding="utf-8"))["exit_code"] == 0
+    assert len(attempts) == 3 and engine.stack.stopped == 1
+    summary = json.loads((tmp_path / "stopping" / "record" / "summary.json").read_text(encoding="utf-8"))
+    assert summary == {"failure": "interrupted while winding down", "exit_code": 0}
+    interruptions = [event for event in engine.recorder.read_stream("events") if event["event"] == "run_interrupted"]
+    assert [event["during"] for event in interruptions] == ["wind_down"]
 
     # An ordinary failure is summed up the same way, and returned, not raised.
     engine = harness(tmp_path / "failed", EngineError("two sessions in a row failed"))
