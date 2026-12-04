@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sqlite3
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -194,6 +195,36 @@ def test_only_what_was_sent_to_the_model_counts_as_what_the_stack_was_shown(tmp_
     assert evidence["requests_recorded"] == 2 and evidence["requests_with_reply_recorded"] == 1
     assert evidence["window_titles_not_from_library"] == ["Stardew Valley Wiki - Browser"]
     assert "Somebody's real browser tab - Chrome" not in evidence["window_titles_in_prompts"]
+
+
+def test_a_library_title_with_a_quote_in_it_is_still_the_library_s_in_a_prompt(tmp_path):
+    engine = _engine(tmp_path)
+    quoted = 'He said "hi" - Notes'
+    engine.library = SimpleNamespace(scenes=[SimpleNamespace(screen=SimpleNamespace(window_title=quoted))])
+    lines = [
+        {"request": {"messages": [{"role": "user", "content": f"window_title: {quoted}"}]}, "response": None},
+        {"request": {"messages": [{"role": "user", "content": "window_title: He said goodbye"}]}, "response": None},
+    ]
+    (engine.layout.record / "neko_llm_calls.jsonl").write_bytes(
+        "".join(json.dumps(line, ensure_ascii=False) + chr(10) for line in lines).encode("utf-8")
+    )
+    evidence = engine._prompt_evidence()
+    # The pattern stops at the quote, and what it found ends in the space before it.
+    assert "He said " in evidence["window_titles_in_prompts"]
+    assert evidence["window_titles_not_from_library"] == ["He said goodbye"]
+
+
+def test_two_readers_that_both_find_an_orchestrator_ended_do_not_trip_over_each_other(monkeypatch):
+    class Ended:
+        def poll(self):
+            # The other reader lets go of it between this reader's look and its own letting go.
+            runctl._children.pop(21, None)
+            return 0
+
+    monkeypatch.setattr(runctl, "_children", {21: Ended()})
+    runctl._collect_ended_children()
+    monkeypatch.setattr(runctl, "_children", {21: Ended()})
+    assert runctl._pid_alive(21) is False and runctl._children == {}
 
 
 def test_a_run_configuration_that_is_not_an_object_is_refused_as_a_configuration(tmp_path):

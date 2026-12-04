@@ -91,7 +91,8 @@ def _collect_ended_children() -> None:
     """Let go of the orchestrators this process started that have ended."""
     for pid, child in list(_children.items()):
         if child.poll() is not None:
-            del _children[pid]
+            # pop, not del: two readers at once may both have found it ended.
+            _children.pop(pid, None)
 
 
 def process_started(pid: int) -> float | None:
@@ -110,7 +111,7 @@ def _pid_alive(pid: int, *, started: float | None = None) -> bool:
         return False
     child = _children.get(pid)
     if child is not None and child.poll() is not None:
-        del _children[pid]
+        _children.pop(pid, None)
         return False
     try:
         import psutil

@@ -114,7 +114,7 @@ def title_is_from(title: str, known: set[str]) -> bool:
     a beginning with a library title is not enough: "Stardew Valley Wiki -
     Browser" is not the game.
     """
-    for candidate in (title, _TITLE_KIND_NOTE.sub("", title)):
+    for candidate in (title, title.strip(), _TITLE_KIND_NOTE.sub("", title.strip())):
         if candidate in known:
             return True
         for name in known:
@@ -1768,7 +1768,10 @@ class Engine:
                 if match not in gap_lines:
                     gap_lines.append(match)
             for match in _PROMPT_WINDOW.findall(prompt):
-                window_titles[match.strip()] += 1
+                # As it was found, spaces at its end included: a title cut at a
+                # quote ends in the space before the quote, and that space is
+                # what tells it from a shorter, different title.
+                window_titles[match] += 1
         # Every window title a prompt mentions has to come from the picture
         # library: one that does not would be the real machine showing through.
         known: set[str] = set()
