@@ -145,7 +145,8 @@ def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None) -> d
     return report
 
 
-def run_once(library=None, *, now=None, active=frozenset(), protected=frozenset(), stop=None) -> dict:
+def run_once(library=None, *, now=None, active=frozenset(), protected=_protected, stop=None) -> dict:
+    """One cleanup pass. ``protected`` is read only when eviction is decided (see Library.maintain)."""
     library = library or application_library()
     now = now or datetime.now(timezone.utc)
     report = {"staging": sweep_staging(library, now=now, active=active, stop=stop)}
@@ -163,7 +164,7 @@ async def _run_periodically() -> None:
         if _executor is None:
             # Its own thread: the first run may hash a large backlog of staging copies.
             _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="watch-together-maintenance")
-        task = partial(run_once, active=_active_jobs(), protected=_protected(), stop=_stop)
+        task = partial(run_once, active=_active_jobs(), protected=_protected, stop=_stop)
         try:
             logger.info("watch-together maintenance: %s", await loop.run_in_executor(_executor, task))
         except Exception as error:

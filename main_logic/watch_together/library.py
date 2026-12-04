@@ -23,6 +23,8 @@ from collections import Counter, OrderedDict
 from functools import lru_cache
 from threading import Lock
 
+from filelock import FileLock, Timeout
+
 JOB_ID = re.compile(r"[a-f0-9]{32}")
 # Playback preload budget for distinct reaction audio files; the preparation
 # engine enforces the same limits before it marks a job ready.
@@ -45,7 +47,7 @@ _KEPT_AFTER_EVICTION = {'.json', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avi
 _ORPHAN_GRACE = timedelta(days=1)
 
 
-def _disposable(name: str) -> bool:
+def is_disposable(name: str) -> bool:
     """Analysis frames: read once during preparation, never kept by the library."""
     return name.startswith("frames/")
 
@@ -66,9 +68,28 @@ def _utc(value):
 
 
 _library_lock = Lock()
-# Held while objects are stored and the version naming them is committed, and
-# while maintenance decides which objects nothing needs and deletes them.
+# See _exclusive; the file lock alone would also exclude threads, this keeps
+# threads of this process from queueing on the operating system lock.
 _store_lock = Lock()
+# How long maintenance waits for an import before skipping its run.
+MAINTENANCE_WAIT_SECONDS = 60.0
+
+
+@contextmanager
+def _exclusive(root: Path, timeout: float = -1):
+    """Hold while storing objects and committing the version naming them, or while
+    maintenance decides which objects nothing needs and deletes them.
+
+    Covers other processes too (scripts/migrate_watch_together.py importing
+    while the server runs). Raises ``filelock.Timeout`` when not acquired in time.
+    """
+    if not _store_lock.acquire(timeout=timeout):
+        raise Timeout(str(root / "library.lock"))
+    try:
+        with FileLock(root / "library.lock", timeout=timeout, thread_local=False):
+            yield
+    finally:
+        _store_lock.release()
 # Probe results keyed by (path, size, mtime_ns, role): objects are immutable, stat
 # changes invalidate damaged files, and failures to run a probe are never stored.
 _probe_cache: OrderedDict = OrderedDict()
@@ -224,7 +245,7 @@ class Library:
 
     def import_sources(self, sources: list[Path], *, only_job=None, write_report=True) -> dict:
         # Maintenance must not delete an object between its store and the commit naming it.
-        with _store_lock:
+        with _exclusive(self.root):
             return self._import_sources(sources, only_job=only_job, write_report=write_report)
 
     def _import_sources(self, sources: list[Path], *, only_job, write_report) -> dict:
@@ -311,7 +332,7 @@ class Library:
     def import_audio_assets(self, source: Path) -> list[dict]:
         result = []
         for path in sorted(source.glob("*.mp3")):
-            with _store_lock:
+            with _exclusive(self.root):
                 entry = self.store(path)
                 with self.connect() as db:
                     db.execute("INSERT OR IGNORE INTO audio_assets VALUES(?,?,?)",
@@ -662,7 +683,7 @@ class Library:
                 if key not in checked:
                     checked[key] = path.stat().st_size if path.is_file() and digest(path) == key else None
                 # Maintenance deletes frames and the media of evicted versions on purpose.
-                removed = _disposable(name) or (gone and not _kept_after_eviction(name))
+                removed = is_disposable(name) or (gone and not _kept_after_eviction(name))
                 if checked[key] != entry['bytes'] and not (removed and not path.exists()):
                     failures.append(f"{row['job']}/{row['version']}/{name}")
                 file_count += 1
@@ -682,8 +703,8 @@ class Library:
     def holds_staged_copy(self, job: str, folder: Path) -> bool:
         """Whether a version of ``job`` names exactly ``folder``'s files, so the folder can go.
 
-        Hashes every file once, without copying. Objects the matching version
-        still needs are checked by size and restored from the folder when missing.
+        Objects the matching version still needs are compared with the folder by
+        content and restored from it when missing or damaged.
         """
         manifest = {}
         for file in sorted(folder.rglob("*")):
@@ -692,17 +713,19 @@ class Library:
             if file.is_file():
                 manifest[file.relative_to(folder).as_posix()] = {"sha256": digest(file), "bytes": file.stat().st_size}
         version = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        with _store_lock:
+        with _exclusive(self.root):
             with self.connect() as db:
                 if db.execute("SELECT 1 FROM versions WHERE job=? AND version=?", (job, version)).fetchone() is None:
                     return False
                 gone = db.execute("SELECT 1 FROM evictions WHERE job=? AND version=?",
                                   (job, version)).fetchone() is not None
             for name, entry in manifest.items():
-                if _disposable(name) or (gone and not _kept_after_eviction(name)):
+                if is_disposable(name) or (gone and not _kept_after_eviction(name)):
                     continue
+                target = self.objects / entry["sha256"]
                 try:
-                    intact = (self.objects / entry["sha256"]).stat().st_size == entry["bytes"]
+                    # The folder may be the only good copy left: compare contents, not sizes.
+                    intact = target.stat().st_size == entry["bytes"] and digest(target) == entry["sha256"]
                 except OSError:
                     intact = False
                 if not intact:
@@ -723,103 +746,113 @@ class Library:
         return max(stamps) if stamps else datetime.min.replace(tzinfo=timezone.utc)
 
     def maintain(self, now: datetime, *, retention: timedelta, capacity: int, recent: timedelta,
-                 protected=frozenset(), stop=None) -> dict:
+                 protected=frozenset(), stop=None, wait: float = MAINTENANCE_WAIT_SECONDS) -> dict:
         """Evict versions unused for ``retention``, then the least recently used while above ``capacity``.
 
         A version's last use is its newest playback or its import, whichever is
         later. Versions used within ``recent`` and ``protected`` (job, version)
-        pairs are never evicted. An evicted version keeps its timeline, evidence,
+        pairs are never evicted; ``protected`` may be a callable, read once the
+        library is held, so videos opened meanwhile count. An evicted version keeps its timeline, evidence,
         planning and cover, so viewing history keeps its title, and leaves the
         analysis list; its video and reaction audio are deleted unless a kept
         version shares them. Analysis frames are always deleted, as are objects
         no manifest names and interrupted temporary copies older than a day.
+        Skipped (``{"skipped": "busy"}``) when an import holds the library for ``wait`` seconds.
         """
-        with _store_lock:
-            with self.connect() as db:
-                rows = list(db.execute(
-                    "SELECT v.rowid AS position, v.job, v.version, v.manifest, v.imported_at, "
-                    "(SELECT MAX(w.last_watched) FROM watches w WHERE w.job=v.job AND w.version=v.version) AS played, "
-                    "EXISTS(SELECT 1 FROM evictions e WHERE e.job=v.job AND e.version=v.version) AS evicted "
-                    "FROM versions v"))
-                kept = {row["sha256"] for row in db.execute("SELECT sha256 FROM audio_assets")}
-            on_disk = {}
-            with os.scandir(self.objects) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_file(follow_symlinks=False):
-                            stat = entry.stat(follow_symlinks=False)
-                            on_disk[entry.name] = (stat.st_size, stat.st_mtime)
-                    except OSError:
-                        continue
-            named = set(kept)
-            references = Counter()
-            live = []
-            for row in rows:
-                try:
-                    manifest = json.loads(row["manifest"])
-                except ValueError:
-                    manifest = {}
-                if not isinstance(manifest, dict):
-                    manifest = {}
-                media = []
-                for name, entry in manifest.items():
-                    sha = entry.get("sha256") if isinstance(entry, dict) else None
-                    if not isinstance(sha, str):
-                        continue
-                    named.add(sha)
-                    if _disposable(str(name)):
-                        continue
-                    if _kept_after_eviction(str(name)):
-                        kept.add(sha)
-                    elif not row["evicted"]:
-                        media.append(sha)
-                if not row["evicted"]:
-                    references.update(media)
-                    live.append({"key": (row["job"], row["version"]), "position": row["position"],
-                                 "media": media, "used": self._last_use(row, manifest)})
-            total = sum(on_disk.get(sha, (0, 0))[0] for sha in kept | set(references))
+        try:
+            with _exclusive(self.root, timeout=wait):
+                return self._maintain(now, retention=retention, capacity=capacity, recent=recent,
+                                      protected=protected, stop=stop)
+        except Timeout:
+            return {"skipped": "busy"}
 
-            def release(item):
-                nonlocal total
-                for sha in item["media"]:
-                    references[sha] -= 1
-                    if references[sha] == 0:
-                        del references[sha]
-                        if sha not in kept:
-                            total -= on_disk.get(sha, (0, 0))[0]
-
-            evictions = []
-            candidates = sorted((item for item in live if item["key"] not in protected),
-                                key=lambda item: (item["used"], item["position"]))
-            for item in candidates:
-                if item["used"] < now - retention:
-                    reason = "unused"
-                elif total > capacity and item["used"] < now - recent:
-                    reason = "capacity"
-                else:
-                    continue
-                release(item)
-                evictions.append((*item["key"], now.isoformat(), reason))
-            if evictions:
-                with self.connect() as db:
-                    db.executemany("INSERT OR IGNORE INTO evictions(job, version, evicted_at, reason) "
-                                   "VALUES (?, ?, ?, ?)", evictions)
-            needed = kept | set(references)
-            removed = freed = 0
-            for name, (size, modified) in on_disk.items():
-                if stop is not None and stop.is_set():
-                    break
-                if name in needed:
-                    continue
-                if name not in named and modified > (now - _ORPHAN_GRACE).timestamp():
-                    continue
+    def _maintain(self, now, *, retention, capacity, recent, protected, stop) -> dict:
+        protected = frozenset(protected() if callable(protected) else protected)
+        with self.connect() as db:
+            rows = list(db.execute(
+                "SELECT v.rowid AS position, v.job, v.version, v.manifest, v.imported_at, "
+                "(SELECT MAX(w.last_watched) FROM watches w WHERE w.job=v.job AND w.version=v.version) AS played, "
+                "EXISTS(SELECT 1 FROM evictions e WHERE e.job=v.job AND e.version=v.version) AS evicted "
+                "FROM versions v"))
+            kept = {row["sha256"] for row in db.execute("SELECT sha256 FROM audio_assets")}
+        on_disk = {}
+        with os.scandir(self.objects) as entries:
+            for entry in entries:
                 try:
-                    (self.objects / name).unlink()
+                    if entry.is_file(follow_symlinks=False):
+                        stat = entry.stat(follow_symlinks=False)
+                        on_disk[entry.name] = (stat.st_size, stat.st_mtime)
                 except OSError:
-                    # Open for playback on Windows, or already gone; the next run retries.
                     continue
-                removed += 1
-                freed += size
+        named = set(kept)
+        references = Counter()
+        live = []
+        for row in rows:
+            try:
+                manifest = json.loads(row["manifest"])
+            except ValueError:
+                manifest = {}
+            if not isinstance(manifest, dict):
+                manifest = {}
+            media = []
+            for name, entry in manifest.items():
+                sha = entry.get("sha256") if isinstance(entry, dict) else None
+                if not isinstance(sha, str):
+                    continue
+                named.add(sha)
+                if is_disposable(str(name)):
+                    continue
+                if _kept_after_eviction(str(name)):
+                    kept.add(sha)
+                elif not row["evicted"]:
+                    media.append(sha)
+            if not row["evicted"]:
+                references.update(media)
+                live.append({"key": (row["job"], row["version"]), "position": row["position"],
+                             "media": media, "used": self._last_use(row, manifest)})
+        total = sum(on_disk.get(sha, (0, 0))[0] for sha in kept | set(references))
+
+        def release(item):
+            nonlocal total
+            for sha in item["media"]:
+                references[sha] -= 1
+                if references[sha] == 0:
+                    del references[sha]
+                    if sha not in kept:
+                        total -= on_disk.get(sha, (0, 0))[0]
+
+        evictions = []
+        candidates = sorted((item for item in live if item["key"] not in protected),
+                            key=lambda item: (item["used"], item["position"]))
+        for item in candidates:
+            if item["used"] < now - retention:
+                reason = "unused"
+            elif total > capacity and item["used"] < now - recent:
+                reason = "capacity"
+            else:
+                continue
+            release(item)
+            evictions.append((*item["key"], now.isoformat(), reason))
+        if evictions:
+            with self.connect() as db:
+                db.executemany("INSERT OR IGNORE INTO evictions(job, version, evicted_at, reason) "
+                               "VALUES (?, ?, ?, ?)", evictions)
+        needed = kept | set(references)
+        removed = freed = 0
+        for name, (size, modified) in on_disk.items():
+            if stop is not None and stop.is_set():
+                break
+            if name in needed:
+                continue
+            if name not in named and modified > (now - _ORPHAN_GRACE).timestamp():
+                continue
+            try:
+                (self.objects / name).unlink()
+            except OSError:
+                # Open for playback on Windows, or already gone; the next run retries.
+                continue
+            removed += 1
+            freed += size
         return {"evicted": sum(1 for item in evictions if item[3] == "unused"),
                 "evicted_for_capacity": sum(1 for item in evictions if item[3] == "capacity"),
                 "objects_removed": removed, "bytes_freed": freed, "library_bytes": total}

@@ -116,6 +116,20 @@ def test_missing_object_is_restored_from_staging_before_deletion(tmp_path):
     assert not folder.exists()
 
 
+def test_damaged_object_is_repaired_from_staging_before_deletion(tmp_path):
+    library = Library(tmp_path / "data")
+    folder = staged(library.root / "preparations", JOB_A, "a")
+    library.import_sources([library.root / "preparations"], only_job=JOB_A, write_report=False)
+    [key] = versions(library)
+    video = objects_of(library, key)["video.mp4"]
+    video.write_bytes(b"x" * 8)  # Same length, different content.
+    age(folder, 2 * HOUR)
+    maintenance.sweep_staging(library, now=datetime.now(timezone.utc))
+    assert video.read_bytes() == b"a" * 8
+    assert not folder.exists()
+    assert library.verify()["verified"]
+
+
 def test_running_or_fresh_preparations_are_left_alone(tmp_path):
     library = Library(tmp_path / "data")
     fresh = staged(library.root / "preparations", JOB_A, "a")
@@ -276,6 +290,37 @@ def test_legacy_versions_without_import_time_use_their_timeline_age(tmp_path):
     library.maintain(datetime.now(timezone.utc), retention=timedelta(days=7), capacity=10 ** 9,
                      recent=timedelta(hours=1))
     assert [row["job"] for row in library.history()] == [recent[0]]
+
+
+def test_maintenance_waits_for_an_import_in_another_process(tmp_path):
+    from filelock import FileLock
+    library = Library(tmp_path / "data")
+    key = add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
+    # What scripts/migrate_watch_together.py holds while it imports.
+    with FileLock(library.root / "library.lock", thread_local=False):
+        report = library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9,
+                                  recent=timedelta(hours=1), wait=0.2)
+    assert report == {"skipped": "busy"}
+    assert objects_of(library, key)["video.mp4"].exists()
+    assert [row["job"] for row in library.history()] == [JOB_A]
+    report = library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1))
+    assert report["evicted"] == 1 and not objects_of(library, key)["video.mp4"].exists()
+
+
+def test_video_opened_while_staging_is_swept_is_protected(tmp_path, monkeypatch):
+    library = Library(tmp_path / "data")
+    key = add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
+    monkeypatch.setattr(maintenance, "_opened", {})
+
+    def sweep(*_args, **_kwargs):
+        # The first sweep can take a while; the scene loads this video meanwhile.
+        maintenance.note_opened(*key)
+        return {}
+
+    monkeypatch.setattr(maintenance, "sweep_staging", sweep)
+    report = maintenance.run_once(library)
+    assert report["library"]["evicted"] == 0
+    assert [row["job"] for row in library.history()] == [JOB_A]
 
 
 def test_importing_an_evicted_version_again_brings_it_back(tmp_path):
