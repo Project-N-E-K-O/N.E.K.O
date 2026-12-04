@@ -799,13 +799,28 @@ class Library:
                            (job, version, now, job, version))
 
     def _needed_elsewhere(self, sha: str) -> bool:
-        """Whether a version that is not evicted, or an audio asset, names this object."""
+        """Whether maintenance keeps this object for some version or asset (see _maintain).
+
+        Kept: an audio asset, any file of a version that is not evicted (frames
+        excepted), and the kept files (timeline, cover...) of evicted versions.
+        """
         with self.connect() as db:
-            return db.execute(
-                "SELECT 1 FROM versions v WHERE instr(v.manifest, ?) > 0 AND NOT EXISTS ("
-                "SELECT 1 FROM evictions e WHERE e.job=v.job AND e.version=v.version) "
-                "UNION ALL SELECT 1 FROM audio_assets WHERE sha256=? LIMIT 1",
-                (f'"{sha}"', sha)).fetchone() is not None
+            if db.execute("SELECT 1 FROM audio_assets WHERE sha256=? LIMIT 1", (sha,)).fetchone():
+                return True
+            rows = list(db.execute(
+                "SELECT v.manifest, EXISTS(SELECT 1 FROM evictions e WHERE e.job=v.job AND e.version=v.version) "
+                "AS evicted FROM versions v WHERE instr(v.manifest, ?) > 0", (f'"{sha}"',)))
+        for row in rows:
+            try:
+                manifest = json.loads(row["manifest"])
+            except ValueError:
+                continue
+            for name, entry in manifest.items() if isinstance(manifest, dict) else ():
+                if not isinstance(entry, dict) or entry.get("sha256") != sha or is_disposable(str(name)):
+                    continue
+                if not row["evicted"] or _kept_after_eviction(str(name)):
+                    return True
+        return False
 
     def _last_use(self, row, manifest):
         """Newest playback or import of a version; legacy rows without an import time use the timeline's object."""

@@ -743,3 +743,22 @@ def test_a_missing_shared_object_is_restored_from_an_evicted_versions_staging_co
     age(folder, 2 * HOUR)
     maintenance.sweep_staging(library, now=datetime.now(timezone.utc))
     assert video.read_bytes() == b"a" * 8 and not audio.exists() and not folder.exists()
+
+
+def test_a_missing_object_kept_for_another_evicted_version_is_restored(tmp_path):
+    library = Library(tmp_path / "data")
+    folder = staged(library.root / "preparations", JOB_A, "a")
+    (folder / "source.bin").write_bytes(b"cover-b")  # Same bytes as the other video's cover.
+    library.import_sources([library.root / "preparations"], only_job=JOB_A, write_report=False)
+    [first] = versions(library)
+    second = add(library, tmp_path, JOB_B, "b", imported=NOW - timedelta(days=8))
+    with library.connect() as db:
+        db.execute("UPDATE versions SET imported_at=? WHERE job=?", ((NOW - timedelta(days=8)).isoformat(), JOB_A))
+    library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1))
+    shared = objects_of(library, first)["source.bin"]
+    assert shared == objects_of(library, second)["cover.jpg"] and shared.exists()  # Kept as the cover.
+    shared.unlink()
+    age(folder, 2 * HOUR)
+    maintenance.sweep_staging(library, now=datetime.now(timezone.utc))
+    assert shared.read_bytes() == b"cover-b" and not folder.exists()
+    assert not objects_of(library, first)["video.mp4"].exists()  # Its own media stays evicted.
