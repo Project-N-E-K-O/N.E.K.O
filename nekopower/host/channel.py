@@ -1123,13 +1123,21 @@ class ChannelService:
             for usage_ev, in_tok, out_tok, cache_r, cache_w in usages:
                 try:
                     await _persist_usage_event(usage_ev, in_tok, out_tok, cache_r, cache_w)
-                except Exception:  # noqa: BLE001 - best-effort per-event usage flush during cleanup
-                    pass
+                except Exception as exc:  # noqa: BLE001 - best-effort per-event usage flush during cleanup
+                    logger.warning(
+                        "[Dialogue] failed to flush drained usage event for session=%s (exc_type=%s)",
+                        session.id,
+                        type(exc).__name__,
+                    )
             for cap_ev in caps:
                 try:
                     await _record_model_cap(cap_ev)
-                except Exception:  # noqa: BLE001 - best-effort per-event capability flush during cleanup
-                    pass
+                except Exception as exc:  # noqa: BLE001 - best-effort per-event capability flush during cleanup
+                    logger.warning(
+                        "[Dialogue] failed to flush drained capability event for session=%s (exc_type=%s)",
+                        session.id,
+                        type(exc).__name__,
+                    )
 
         try:
             # Synchronously claim the session before stopping compaction so an

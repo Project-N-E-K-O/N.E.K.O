@@ -294,8 +294,12 @@ def _normalize_policy_fields(
             exp_num = float(expires_at)
         except (TypeError, ValueError, OverflowError):
             raise ValueError("invalid_expires_at") from None
-        if not math.isfinite(exp_num) or (now is not None and exp_num <= now):
+        if not math.isfinite(exp_num) or exp_num <= 0.0 or exp_num > 253402300799.0 or (now is not None and exp_num <= now):
             raise ValueError("invalid_expires_at")
+        try:
+            datetime.fromtimestamp(exp_num, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            raise ValueError("invalid_expires_at") from None
         exp_val = exp_num
     return {
         "policy_id": rid,
@@ -947,8 +951,8 @@ class GovernanceEngine:
                 reason="remote_unlock_settings_only",
             )
             raise PermissionError("remote_unlock_settings_only")
-        now = self._clock()
         clean_reason = str(reason or "").strip()[:200]
+        hours = 0.0
         if enabled:
             hours = (
                 float(settings.MESSENGER_REMOTE_UNLOCK_DEFAULT_HOURS)
@@ -957,66 +961,68 @@ class GovernanceEngine:
             )
             if not math.isfinite(hours) or hours <= 0.0 or hours > float(settings.MESSENGER_REMOTE_UNLOCK_MAX_HOURS):
                 raise ValueError("invalid_unlock_duration")
-            expires_at = now + (hours * 3600.0)
-        else:
-            expires_at = 0.0
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            tx_now = self._clock()
+            tx_expires_at = (tx_now + (hours * 3600.0)) if enabled else None
             if enabled:
                 conn.execute(
                     "INSERT INTO remote_unlocks (category, unlocked_at, expires_at, unlocked_by, reason) "
                     "VALUES (?, ?, ?, 'desktop_ui', ?) "
                     "ON CONFLICT(category) DO UPDATE SET unlocked_at = excluded.unlocked_at, "
                     "expires_at = excluded.expires_at, unlocked_by = excluded.unlocked_by, reason = excluded.reason",
-                    (clean_cat, now, expires_at, clean_reason),
+                    (clean_cat, tx_now, tx_expires_at, clean_reason),
                 )
-                return {
+                entry: dict[str, Any] = {
                     "category": clean_cat,
                     "unlocked": True,
-                    "unlocked_at": now,
-                    "expires_at": expires_at,
+                    "unlocked_at": tx_now,
+                    "expires_at": tx_expires_at,
                     "reason": clean_reason,
                 }
-            conn.execute("DELETE FROM remote_unlocks WHERE category = ?", (clean_cat,))
-            return {
-                "category": clean_cat,
-                "unlocked": False,
-                "unlocked_at": None,
-                "expires_at": None,
-                "reason": "",
-            }
+            else:
+                conn.execute("DELETE FROM remote_unlocks WHERE category = ?", (clean_cat,))
+                entry = {
+                    "category": clean_cat,
+                    "unlocked": False,
+                    "unlocked_at": None,
+                    "expires_at": None,
+                    "reason": "",
+                }
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, 'desktop:settings', 'T0', ?, ?, '', '', 'allow', 1, ?, ?)",
+                (
+                    tx_now,
+                    "remote_unlock_enable" if enabled else "remote_unlock_revoke",
+                    clean_cat,
+                    clean_reason,
+                    json.dumps({"expires_at": entry["expires_at"]}, ensure_ascii=False),
+                ),
+            )
+            return entry
 
-        entry = await self._ledger.run(work)
-        await self.record_audit(
-            actor_channel_slug="desktop:settings",
-            actor_trust_tier="T0",
-            action_kind="remote_unlock_enable" if enabled else "remote_unlock_revoke",
-            target_scope=clean_cat,
-            decision="allow",
-            ok=True,
-            reason=clean_reason,
-            detail={"expires_at": entry["expires_at"]},
-        )
-        return entry
+        return await self._ledger.run(work)
 
     async def revoke_all_remote_unlocks(self) -> int:
         """Immediately revoke every active remote 1A unlock (one-click Settings button)."""
 
         def work(conn: sqlite3.Connection) -> int:
+            tx_now = self._clock()
             cur = conn.execute("DELETE FROM remote_unlocks")
-            return int(cur.rowcount)
+            removed = int(cur.rowcount)
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, 'desktop:settings', 'T0', 'remote_unlock_revoke_all', 'all', '', '', 'allow', 1, '', ?)",
+                (tx_now, json.dumps({"revoked_count": removed}, ensure_ascii=False)),
+            )
+            return removed
 
-        removed = await self._ledger.run(work)
-        await self.record_audit(
-            actor_channel_slug="desktop:settings",
-            actor_trust_tier="T0",
-            action_kind="remote_unlock_revoke_all",
-            target_scope="all",
-            decision="allow",
-            ok=True,
-            detail={"revoked_count": removed},
-        )
-        return removed
+        return await self._ledger.run(work)
 
     async def is_remote_unlocked(self, category: str) -> bool:
         """Return True iff ``category`` is an active non-expired Settings remote unlock."""
@@ -1117,6 +1123,9 @@ class GovernanceEngine:
         target_scope = f"{clean_scope_kind}:{clean_scope_value or '*'}"
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            tx_now = self._clock()
+            if exp_val is not None and exp_val <= tx_now:
+                raise ValueError("invalid_expires_at")
             if actor_tier != "T0" and clean_ev_ref.startswith("M"):
                 reused = conn.execute(_EVIDENCE_CONSUMED_SQL, (clean_ev_ref,)).fetchone()
                 if reused is not None:
@@ -1140,8 +1149,8 @@ class GovernanceEngine:
                     clean_ev_ref,
                     clean_ev_excerpt,
                     actor_slug,
-                    now,
-                    now,
+                    tx_now,
+                    tx_now,
                     exp_val,
                     1 if enabled else 0,
                 ),
@@ -1152,7 +1161,7 @@ class GovernanceEngine:
                 "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
                 "VALUES (?, ?, ?, 'policy_upsert', ?, ?, ?, ?, 1, '', ?)",
                 (
-                    now,
+                    tx_now,
                     actor_slug,
                     actor_tier,
                     target_scope,
@@ -1171,7 +1180,7 @@ class GovernanceEngine:
                 "evidence_ref": clean_ev_ref,
                 "evidence_excerpt": clean_ev_excerpt,
                 "created_by": actor_slug,
-                "updated_at": now,
+                "updated_at": tx_now,
                 "expires_at": exp_val,
                 "enabled": bool(enabled),
             }
@@ -1537,6 +1546,96 @@ class GovernanceEngine:
 
         return await self._ledger.run(work)
 
+    async def _release_budget_usage_with_retry(
+        self,
+        usage_row_ids: Sequence[int],
+        *,
+        max_attempts: int = 5,
+        base_delay: float = 0.05,
+    ) -> int:
+        """Retry releasing unhanded-off budget reservations across transient SQLite lock/busy errors."""
+        ids = [int(rid) for rid in usage_row_ids if isinstance(rid, int) and rid > 0]
+        if not ids:
+            return 0
+        attempts = max(1, int(max_attempts))
+        for attempt in range(attempts):
+            try:
+                return await self.release_budget_usage(ids)
+            except sqlite3.OperationalError:
+                if attempt + 1 >= attempts:
+                    logger.warning(
+                        "[Governance] failed to refund reserved budget usage %s after %d attempts",
+                        ids,
+                        attempts,
+                    )
+                    return 0
+                await asyncio.sleep(base_delay * (2 ** attempt))
+        return 0
+
+    async def settle_budget_reservation(
+        self,
+        reserved_usage_ids: Sequence[int],
+        *,
+        scope_key: str,
+        platform: str = "",
+        chat_type: str = "",
+        actor_key: str = "",
+        actual_usage: dict[str, float] | None = None,
+        reference_id: str = "",
+        max_attempts: int = 5,
+        base_delay: float = 0.05,
+    ) -> tuple[int, ...]:
+        """Atomically replace reserved ``budget_usage_ledger`` rows with final measured usage."""
+        ids = [int(rid) for rid in reserved_usage_ids if isinstance(rid, int) and rid > 0]
+        clean_actual: dict[str, float] = {}
+        for raw_dim, raw_val in (actual_usage or {}).items():
+            clean_dim = str(raw_dim or "").strip().lower()
+            if clean_dim not in BUDGET_DIMENSIONS:
+                raise ValueError("invalid_budget_dimension")
+            val = float(raw_val)
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError("invalid_usage_amount")
+            if val > 0.0:
+                clean_actual[clean_dim] = val
+        if not ids and not clean_actual:
+            return ()
+
+        def work(conn: sqlite3.Connection) -> tuple[int, ...]:
+            tx_now = self._clock()
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                conn.execute(
+                    f"DELETE FROM budget_usage_ledger WHERE id IN ({placeholders})",
+                    tuple(ids),
+                )
+            if not clean_actual:
+                return ()
+            return self._insert_budget_usage_conn(
+                conn,
+                channel_slug=str(scope_key or "global"),
+                platform=platform,
+                chat_type=chat_type,
+                actor_key=actor_key,
+                proposed_usage=clean_actual,
+                now=tx_now,
+                reference_id=reference_id,
+            )
+
+        attempts = max(1, int(max_attempts))
+        for attempt in range(attempts):
+            try:
+                return await self._ledger.run(work)
+            except sqlite3.OperationalError:
+                if attempt + 1 >= attempts:
+                    logger.warning(
+                        "[Governance] failed to settle budget reservation %s after %d attempts",
+                        ids,
+                        attempts,
+                    )
+                    return ()
+                await asyncio.sleep(base_delay * (2 ** attempt))
+        return ()
+
     # ------------------------------------------------------------------
     # Unified numeric limit registry + limit_bonuses
     # ------------------------------------------------------------------
@@ -1852,6 +1951,7 @@ class GovernanceEngine:
         default_decision: str = "require_approval",
         reserve_budget: bool = False,
         reference_id: str = "",
+        already_approved: bool = False,
     ) -> EvaluationResult:
         """Evaluate an action against 12 ultra-high-risk rules, budget rules, and composable policies.
 
@@ -2011,7 +2111,10 @@ class GovernanceEngine:
                     return budget_hit, tx_now
 
             reserved_ids: tuple[int, ...] = ()
-            if reserve_budget and usage_check and mode in ("allow", "allow_and_notify"):
+            if reserve_budget and usage_check and (
+                mode in ("allow", "allow_and_notify")
+                or (already_approved and mode == "require_approval")
+            ):
                 reserved_ids = self._insert_budget_usage_conn(
                     conn,
                     channel_slug=channel_slug,
@@ -2055,7 +2158,7 @@ class GovernanceEngine:
                         return
                     late_res, _ = fut.result()
                     if late_res.reserved_usage_ids:
-                        self._track_bg_task(self.release_budget_usage(late_res.reserved_usage_ids))
+                        self._track_bg_task(self._release_budget_usage_with_retry(late_res.reserved_usage_ids))
 
                 ledger_task.add_done_callback(_refund_late_reservation)
             raise
@@ -2080,7 +2183,9 @@ class GovernanceEngine:
             except BaseException:
                 # Caller never received reserved_usage_ids, so refund before propagating cancellation/error.
                 if res.reserved_usage_ids:
-                    refund_task = self._track_bg_task(self.release_budget_usage(res.reserved_usage_ids))
+                    refund_task = self._track_bg_task(
+                        self._release_budget_usage_with_retry(res.reserved_usage_ids)
+                    )
                     try:
                         await asyncio.shield(refund_task)
                     except BaseException:  # noqa: BLE001 - refund stays tracked for aclose()
@@ -2361,13 +2466,38 @@ class GovernanceEngine:
         while preserving remaining approved ``waiting_msg_ids`` when a large approved batch
         is split across multiple sub-turns. Returns ``(approval_id, effect_row_id)``.
         """
+        appr_id, eff_id, _budget_hit, _reserved = await self.consume_approved_dialogue_messages_and_reserve_budget(
+            channel_slug=channel_slug,
+            msg_ids=msg_ids,
+            args_hash=args_hash,
+            tool_name=tool_name,
+        )
+        return appr_id, eff_id
+
+    async def consume_approved_dialogue_messages_and_reserve_budget(
+        self,
+        *,
+        channel_slug: str,
+        msg_ids: Sequence[int],
+        args_hash: str = "",
+        tool_name: str = "dialogue_turn",
+        platform: str = "",
+        chat_type: str = "group",
+        actor_key: str = "",
+        extra_actor_keys: Sequence[str] = (),
+        proposed_usage: dict[str, float] | None = None,
+        reference_id: str = "",
+    ) -> tuple[str | None, int, EvaluationResult | None, tuple[int, ...]]:
+        """Atomically check budgets, consume approved dialogue/prefilter coverage, and reserve usage."""
         clean_slug = str(channel_slug or "").strip()
         clean_tool = str(tool_name or "dialogue_turn").strip().lower()
         req_ids = sorted({int(m) for m in msg_ids if isinstance(m, int) and m > 0})
         if not clean_slug:
-            return None, 0
+            return None, 0, None, ()
+        usage_check = _normalize_proposed_usage(proposed_usage)
+        ref_id = str(reference_id or clean_tool)
 
-        def work(conn: sqlite3.Connection) -> tuple[str | None, int]:
+        def work(conn: sqlite3.Connection) -> tuple[str | None, int, EvaluationResult | None, tuple[int, ...]]:
             now = self._clock()
             rows = conn.execute(
                 "SELECT id, approval_id, payload_json FROM owner_effects "
@@ -2375,6 +2505,9 @@ class GovernanceEngine:
                 "ORDER BY applied_at ASC, id ASC",
                 (clean_slug,),
             ).fetchall()
+            matched_row: sqlite3.Row | None = None
+            matched_payload: dict[str, Any] | None = None
+            matched_remaining: list[int] | None = None
             for r in rows:
                 try:
                     payload = json.loads(r["payload_json"] or "{}")
@@ -2393,65 +2526,102 @@ class GovernanceEngine:
                 if req_ids:
                     if not set(req_ids).issubset(grant_ids):
                         continue
-                    remaining = sorted(grant_ids - set(req_ids))
-                    payload["waiting_msg_ids"] = remaining
-                    new_kind = "action" if remaining else "action_consumed"
-                    cur = conn.execute(
-                        "UPDATE owner_effects SET effect_kind = ?, payload_json = ? "
-                        "WHERE id = ? AND effect_kind = 'action'",
-                        (new_kind, json.dumps(payload, ensure_ascii=False), int(r["id"])),
-                    )
-                else:
-                    if args_hash and str(payload.get("args_hash") or "").strip() != args_hash:
-                        continue
-                    if grant_ids:
-                        continue
-                    cur = conn.execute(
-                        "UPDATE owner_effects SET effect_kind = 'action_consumed' "
-                        "WHERE id = ? AND effect_kind = 'action'",
-                        (int(r["id"]),),
-                    )
-                if cur.rowcount != 1:
+                    matched_remaining = sorted(grant_ids - set(req_ids))
+                    matched_row = r
+                    matched_payload = payload
+                    break
+                if args_hash and str(payload.get("args_hash") or "").strip() != args_hash:
                     continue
-                approval_id = str(r["approval_id"])
-                conn.execute(
-                    "INSERT INTO governance_audit "
-                    "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
-                    "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
-                    "VALUES (?, ?, 'T2', 'action_consumed:dialogue_turn', ?, ?, ?, 'allow', 1, "
-                    "'approved_action_consumed', ?)",
-                    (
-                        now,
-                        clean_slug,
-                        clean_slug,
-                        approval_id,
-                        f"{approval_id}: dialogue_turn"[:200],
-                        json.dumps({"approval_id": approval_id, "msg_ids": req_ids}, ensure_ascii=False),
-                    ),
+                if grant_ids:
+                    continue
+                matched_remaining = None
+                matched_row = r
+                matched_payload = payload
+                break
+            if matched_row is None or matched_payload is None:
+                return None, 0, None, ()
+            if usage_check:
+                budget_hit = self._check_budgets_conn(
+                    conn,
+                    channel_slug=clean_slug,
+                    platform=platform,
+                    chat_type=chat_type,
+                    actor_key=actor_key,
+                    extra_actor_keys=extra_actor_keys,
+                    proposed_usage=usage_check,
+                    now=now,
                 )
-                return approval_id, int(r["id"])
-            return None, 0
+                if budget_hit is not None:
+                    return None, 0, budget_hit, ()
+            if matched_remaining is not None:
+                matched_payload["waiting_msg_ids"] = matched_remaining
+                new_kind = "action" if matched_remaining else "action_consumed"
+                cur = conn.execute(
+                    "UPDATE owner_effects SET effect_kind = ?, payload_json = ? "
+                    "WHERE id = ? AND effect_kind = 'action'",
+                    (new_kind, json.dumps(matched_payload, ensure_ascii=False), int(matched_row["id"])),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE owner_effects SET effect_kind = 'action_consumed' "
+                    "WHERE id = ? AND effect_kind = 'action'",
+                    (int(matched_row["id"]),),
+                )
+            if cur.rowcount != 1:
+                return None, 0, None, ()
+            approval_id = str(matched_row["approval_id"])
+            reserved_ids: tuple[int, ...] = ()
+            if usage_check:
+                reserved_ids = self._insert_budget_usage_conn(
+                    conn,
+                    channel_slug=clean_slug,
+                    platform=platform,
+                    chat_type=chat_type,
+                    actor_key=actor_key,
+                    proposed_usage=usage_check,
+                    now=now,
+                    reference_id=ref_id,
+                )
+            conn.execute(
+                "INSERT INTO governance_audit "
+                "(ts, actor_channel_slug, actor_trust_tier, action_kind, target_scope, "
+                "evidence_ref, evidence_excerpt, decision, ok, reason, detail_json) "
+                "VALUES (?, ?, 'T2', ?, ?, ?, ?, 'allow', 1, 'approved_action_consumed', ?)",
+                (
+                    now,
+                    clean_slug,
+                    f"action_consumed:{clean_tool}",
+                    clean_slug,
+                    approval_id,
+                    f"{approval_id}: {clean_tool}"[:200],
+                    json.dumps({"approval_id": approval_id, "msg_ids": req_ids}, ensure_ascii=False),
+                ),
+            )
+            return approval_id, int(matched_row["id"]), None, reserved_ids
 
         consume_task = self._track_bg_task(self._ledger.run(work))
         try:
             return await asyncio.shield(consume_task)
         except asyncio.CancelledError:
-            # If cancelled while the SQLite consume transaction is in flight and it commits,
-            # restore the consumed dialogue message IDs back into owner_effects so nothing is lost.
+            # If cancelled while the SQLite consume+reserve transaction is in flight and it commits,
+            # restore the consumed message IDs and refund any reserved budget rows so neither is leaked.
             def _rollback_late_dialogue_consume(fut: asyncio.Future[Any]) -> None:
                 if fut.cancelled() or fut.exception() is not None:
                     return
-                late_appr_id, late_eff_id = fut.result()
+                late_appr_id, late_eff_id, _late_hit, late_res_ids = fut.result()
                 if late_appr_id is not None and late_eff_id > 0:
-                    self._track_bg_task(
-                        self.restore_approved_dialogue_messages(
+                    async def _undo_dialogue_consume() -> None:
+                        if late_res_ids:
+                            await self._release_budget_usage_with_retry(late_res_ids)
+                        await self.restore_approved_dialogue_messages(
                             effect_row_id=late_eff_id,
                             msg_ids=req_ids,
                             approval_id=late_appr_id,
                             channel_slug=clean_slug,
                             reason="cancelled_during_consume",
                         )
-                    )
+
+                    self._track_bg_task(_undo_dialogue_consume())
 
             consume_task.add_done_callback(_rollback_late_dialogue_consume)
             raise
@@ -2736,11 +2906,14 @@ class GovernanceEngine:
             p_id = str(payload.get("policy_id") or "").strip()
             p_id_part = f" [overwrite {p_id}]" if p_id else ""
             p_exp = payload.get("expires_at")
-            p_exp_part = (
-                f" (expires {datetime.fromtimestamp(float(p_exp), tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')})"
-                if isinstance(p_exp, (int, float)) and not isinstance(p_exp, bool) and float(p_exp) > 0
-                else ""
-            )
+            p_exp_part = ""
+            if isinstance(p_exp, (int, float)) and not isinstance(p_exp, bool) and math.isfinite(float(p_exp)) and float(p_exp) > 0:
+                try:
+                    p_exp_part = (
+                        f" (expires {datetime.fromtimestamp(float(p_exp), tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')})"
+                    )
+                except (OverflowError, OSError, ValueError):
+                    p_exp_part = ""
             change_summary = f"policy {p_mode} '{p_pat}' on {p_scope}{p_id_part}{p_exp_part}".strip()
             line = f"{change_summary} — {reason_text}" if reason_text and change_summary not in reason_text else change_summary
         elif kind == "budget_upsert":
@@ -2873,6 +3046,17 @@ class GovernanceEngine:
                     item = self._row_to_approval(existing_row, now=now)
                     if _approval_dedup_signature(clean_kind, item["payload"]) != req_sig:
                         continue
+                    new_origins = clean_payload.get("origin_actor_keys")
+                    if isinstance(new_origins, list) and new_origins:
+                        cur_origins = item["payload"].get("origin_actor_keys")
+                        existing_origins = [str(a) for a in (cur_origins if isinstance(cur_origins, list) else []) if str(a).strip()]
+                        merged_origins = list(dict.fromkeys([*existing_origins, *[str(a) for a in new_origins if str(a).strip()]]))
+                        if merged_origins != existing_origins:
+                            item["payload"]["origin_actor_keys"] = merged_origins
+                            conn.execute(
+                                "UPDATE approval_requests SET payload_json = ? WHERE id = ? AND status = 'pending'",
+                                (json.dumps(item["payload"], ensure_ascii=False), item["id"]),
+                            )
                     item["desktop_only"] = bool(
                         item["kind"] == "desktop_governance"
                         or item["payload"].get("_desktop_only") is True
@@ -3008,6 +3192,7 @@ class GovernanceEngine:
         requester_session_id: str = "",
         evidence_ref: str = "",
         evidence_excerpt: str = "",
+        origin_actor_keys: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Request a temporary numeric limit raise as a single-use ``Q<id>`` approval card."""
         clean_key = str(limit_key or "").strip()
@@ -3042,6 +3227,18 @@ class GovernanceEngine:
             raise ValueError(f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}")
         base_cap = raw_total - active_bonus
         proposed_effective = self._clamp_limit_value(spec, raw_total + num_delta, base_value=base_cap)
+        clean_origins = list(dict.fromkeys(str(a).strip() for a in (origin_actor_keys or ()) if str(a).strip()))
+        req_payload: dict[str, Any] = {
+            "limit_key": clean_key,
+            "delta": num_delta,
+            "scope_key": clean_scope,
+            "duration_hours": hours,
+            "unit": spec.unit,
+            "current_effective": current_effective,
+            "proposed_effective": proposed_effective,
+        }
+        if clean_origins:
+            req_payload["origin_actor_keys"] = clean_origins
         return await self.create_approval(
             kind="limit_raise",
             lanlan_name=lanlan_name,
@@ -3049,15 +3246,7 @@ class GovernanceEngine:
             requester_session_id=requester_session_id,
             action_kind=f"limit_raise:{clean_key}",
             target_scope=clean_scope,
-            payload={
-                "limit_key": clean_key,
-                "delta": num_delta,
-                "scope_key": clean_scope,
-                "duration_hours": hours,
-                "unit": spec.unit,
-                "current_effective": current_effective,
-                "proposed_effective": proposed_effective,
-            },
+            payload=req_payload,
             reason=reason or f"Raise {clean_key} by {num_delta:g} {spec.unit}",
             evidence_ref=evidence_ref,
             evidence_excerpt=evidence_excerpt,
@@ -3238,7 +3427,17 @@ class GovernanceEngine:
     async def list_pending_question_rows(self) -> list[dict[str, Any]]:
         """Return all non-expired pending ``Q<id>`` approvals formatted for ``GET /console/questions``."""
         pending = await self.list_approvals(status="pending", limit=None)
-        return [self.build_desktop_question_row(item) for item in pending]
+        rows: list[dict[str, Any]] = []
+        for item in pending:
+            try:
+                rows.append(self.build_desktop_question_row(item))
+            except Exception as exc:  # noqa: BLE001 - isolate one corrupt approval row from blocking others
+                logger.warning(
+                    "[Governance] skipped malformed pending approval card %s (exc_type=%s)",
+                    item.get("id", ""),
+                    type(exc).__name__,
+                )
+        return rows
 
     async def resolve_approval_desktop(
         self,
