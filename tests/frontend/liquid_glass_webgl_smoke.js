@@ -57,7 +57,7 @@ input => {
     gl.bindVertexArray(vao);
     const buffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0]), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     const texture = gl.createTexture();
@@ -106,8 +106,8 @@ input => {
     const rgba = new Uint8Array(4);
     // A non-zero clear sentinel proves readPixels sees a live framebuffer even
     // on headless software drivers whose compositor never presents the canvas.
-    // The production shader draw above must still compile, link and issue no GL
-    // error; shader-specific pixel values vary with lens/material branches.
+    // The production fullscreen quad must alter the center pixel; shader-specific
+    // values vary with lens/material branches.
     gl.clearColor(0.05, 0.1, 0.15, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.finish();
@@ -115,9 +115,13 @@ input => {
     if (rgba[3] !== 255 || rgba[0] + rgba[1] + rgba[2] === 0) {
       throw new Error(`${name}: framebuffer readback is empty before the shader draw`);
     }
-    gl.drawArrays(gl.POINTS, 0, 1);
+    const clearRgba = [...rgba];
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.finish();
     gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+    if (rgba.every((value, index) => value === clearRgba[index])) {
+      throw new Error(`${name}: shader draw left the center pixel unchanged from clear color ${clearRgba}`);
+    }
     pixels[name] = { rgba: [...rgba], alpha: rgba[3], sum: rgba[0] + rgba[1] + rgba[2] };
     const error = gl.getError();
     if (error !== gl.NO_ERROR) throw new Error(`${name} GL error after draw/readPixels: ${error}`);

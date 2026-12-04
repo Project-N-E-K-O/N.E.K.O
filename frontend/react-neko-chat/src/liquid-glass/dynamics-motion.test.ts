@@ -414,6 +414,38 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     renderer.destroy();
   });
 
+  it('rescales raw and smoothed pointers when DPR changes without another pointer event', () => {
+    const h = createHarness();
+    vi.stubGlobal('devicePixelRatio', 1.75);
+    glassChild(h.stage);
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(1);
+
+    h.stage.dispatchEvent(pointerEvent('pointermove', 400, 300) as Event);
+    expect(renderer.pointer).toEqual({ x: 700, y: 525 });
+    expect(renderer.smoothPointer).toEqual({ x: 700, y: 525 });
+    // Leave the raw target and smoothed highlight at different positions so
+    // the resize must rescale both, not merely the next pointer event.
+    h.stage.dispatchEvent(pointerEvent('pointermove', 200, 150) as Event);
+    expect(renderer.pointer).toEqual({ x: 350, y: 787.5 });
+    expect(renderer.smoothPointer).toEqual({ x: 700, y: 525 });
+
+    vi.stubGlobal('devicePixelRatio', 1.25);
+    window.dispatchEvent(new Event('resize'));
+    expect(renderer.dpr).toBe(1.25);
+    expect(renderer.pointer).toEqual({ x: 250, y: 562.5 });
+    expect(renderer.smoothPointer).toEqual({ x: 500, y: 375 });
+
+    // The rescaled highlight still interpolates toward the rescaled target at
+    // the normal per-frame rate; DPR changes must not snap or stall smoothing.
+    h.driver.steps(1);
+    const lerp = 1 - Math.exp(-(1000 / 60) / 1000 * 13);
+    const pointer = series(h, 'lens', 'uPointer').slice(-1)[0];
+    expect(pointer[0]).toBeCloseTo(500 + (250 - 500) * lerp, 10);
+    expect(pointer[1]).toBeCloseTo(375 + (562.5 - 375) * lerp, 10);
+  });
+
   it('suspends a zero-sized stage and resumes when layout returns', () => {
     let resizeObserver!: ResizeObserverCallback;
     vi.stubGlobal('ResizeObserver', class {
@@ -1060,6 +1092,88 @@ describe('GlassRenderer regression gates', () => {
     });
     renderer.destroy();
     expect(h.mock.resourceDeletions).toEqual(h.mock.resourceAllocations);
+  });
+
+  it('deletes the program and both shaders when shader compilation fails', () => {
+    const h = createHarness({ loseContextExtension: false });
+    const gl = h.mock.gl;
+    const getShaderParameter = gl.getShaderParameter.bind(gl);
+    let compileChecks = 0;
+    vi.spyOn(gl, 'getShaderParameter').mockImplementation((s, pname) => {
+      if (pname === gl.COMPILE_STATUS) return ++compileChecks === 1; // vertex succeeds, fragment fails
+      return getShaderParameter(s, pname);
+    });
+    const createShader = vi.spyOn(gl, 'createShader');
+    const createProgram = vi.spyOn(gl, 'createProgram');
+    const deleteShader = vi.spyOn(gl, 'deleteShader');
+    const deleteProgram = vi.spyOn(gl, 'deleteProgram');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+
+    renderer.startGPU();
+
+    expect(renderer.suspended).toBe(true);
+    expect(h.stage.classList.contains('neko-lg-fallback')).toBe(true);
+    expect(createProgram).toHaveBeenCalledTimes(1);
+    expect(deleteProgram).toHaveBeenCalledTimes(1);
+    expect(deleteProgram).toHaveBeenCalledWith(createProgram.mock.results[0].value);
+    expect(createShader).toHaveBeenCalledTimes(2);
+    expect(deleteShader).toHaveBeenCalledTimes(2);
+    for (const result of createShader.mock.results) {
+      expect(deleteShader).toHaveBeenCalledWith(result.value);
+    }
+    expect(h.mock.resourceAllocations.programs).toBe(1);
+    expect(h.mock.resourceDeletions.programs).toBe(1);
+  });
+
+  it('deletes the program and both shaders when program linking fails', () => {
+    const h = createHarness({ loseContextExtension: false });
+    const gl = h.mock.gl;
+    const getProgramParameter = gl.getProgramParameter.bind(gl);
+    vi.spyOn(gl, 'getProgramParameter').mockImplementation((p, pname) =>
+      pname === gl.LINK_STATUS ? false : getProgramParameter(p, pname));
+    const createShader = vi.spyOn(gl, 'createShader');
+    const createProgram = vi.spyOn(gl, 'createProgram');
+    const deleteShader = vi.spyOn(gl, 'deleteShader');
+    const deleteProgram = vi.spyOn(gl, 'deleteProgram');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+
+    renderer.startGPU();
+
+    expect(renderer.suspended).toBe(true);
+    expect(h.stage.classList.contains('neko-lg-fallback')).toBe(true);
+    expect(createProgram).toHaveBeenCalledTimes(1);
+    expect(deleteProgram).toHaveBeenCalledTimes(1);
+    expect(deleteProgram).toHaveBeenCalledWith(createProgram.mock.results[0].value);
+    expect(createShader).toHaveBeenCalledTimes(2);
+    expect(deleteShader).toHaveBeenCalledTimes(2);
+    for (const result of createShader.mock.results) {
+      expect(deleteShader).toHaveBeenCalledWith(result.value);
+    }
+    expect(h.mock.resourceAllocations.programs).toBe(1);
+    expect(h.mock.resourceDeletions.programs).toBe(1);
+  });
+
+  it('rolls back already-linked programs when a later program allocation fails', () => {
+    const h = createHarness({ loseContextExtension: false });
+    const gl = h.mock.gl;
+    const allocateProgram = gl.createProgram.bind(gl);
+    let allocations = 0;
+    const createProgram = vi.spyOn(gl, 'createProgram').mockImplementation(() =>
+      // WebGL returns null on allocation failure; the mock's declared return
+      // type is narrower, so cast only this intentional failure injection.
+      (++allocations === 3 ? null : allocateProgram()) as WebGLProgram);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const renderer = createRenderer(h.canvas, h.stage, { artwork: () => {} });
+
+    renderer.startGPU();
+
+    expect(createProgram).toHaveBeenCalledTimes(3);
+    expect(renderer.suspended).toBe(true);
+    expect(h.stage.classList.contains('neko-lg-fallback')).toBe(true);
+    expect(h.mock.resourceAllocations.programs).toBe(2);
+    expect(h.mock.resourceDeletions.programs).toBe(2);
   });
 
   it('honors reduced-motion changes after construction without reloading', () => {

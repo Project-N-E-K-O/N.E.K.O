@@ -419,22 +419,34 @@ function shader(gl: WebGL2RenderingContext, type: number, source: string): WebGL
 function program(gl: WebGL2RenderingContext, fragment: string): ProgramBundle {
   const p = gl.createProgram();
   if (!p) throw new Error('Program allocation failed');
-  const vs = shader(gl, gl.VERTEX_SHADER, VERTEX);
-  const fs = shader(gl, gl.FRAGMENT_SHADER, fragment);
-  gl.attachShader(p, vs);
-  gl.attachShader(p, fs);
-  gl.linkProgram(p);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'Link failed');
-  const uniforms: Record<string, WebGLUniformLocation | null> = {};
-  const count = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) as number;
-  for (let i = 0; i < count; i++) {
-    const u = gl.getActiveUniform(p, i);
-    if (!u) continue;
-    uniforms[u.name] = gl.getUniformLocation(p, u.name);
+  let vs: WebGLShader | null = null;
+  let fs: WebGLShader | null = null;
+  let complete = false;
+  try {
+    vs = shader(gl, gl.VERTEX_SHADER, VERTEX);
+    fs = shader(gl, gl.FRAGMENT_SHADER, fragment);
+    gl.attachShader(p, vs);
+    gl.attachShader(p, fs);
+    gl.linkProgram(p);
+    gl.deleteShader(vs);
+    vs = null;
+    gl.deleteShader(fs);
+    fs = null;
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'Link failed');
+    const uniforms: Record<string, WebGLUniformLocation | null> = {};
+    const count = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) as number;
+    for (let i = 0; i < count; i++) {
+      const u = gl.getActiveUniform(p, i);
+      if (!u) continue;
+      uniforms[u.name] = gl.getUniformLocation(p, u.name);
+    }
+    complete = true;
+    return { p, uniforms };
+  } finally {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    if (!complete) gl.deleteProgram(p);
   }
-  return { p, uniforms };
 }
 
 /** Single-host GPU lease: activate while the stage is on screen. */
@@ -855,28 +867,44 @@ export class GlassRenderer {
     // available. Drop the previous generation before allocating its replacement
     // so repeated GPU leases cannot leak programs, buffers, VAOs or targets.
     this.releaseGLResources();
-    this.programs = {
-      background: program(gl, BACKGROUND),
-      copy: program(gl, COPY),
-      lens: program(gl, LENS),
-    };
-    this.buffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
-    this.vao = gl.createVertexArray();
-    gl.bindVertexArray(this.vao);
-    this.textures = { art: this.makeTexture(), scene: this.makeTexture(), composite: this.makeTexture() };
-    this.targets = ['scene', 'composite'].map(name => {
-      const framebuffer = gl.createFramebuffer()!;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.textures[name], 0);
-      return { framebuffer, texture: this.textures[name] };
-    });
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.BLEND);
-    this.width = 0;
-    this.height = 0;
+    try {
+      // Register each linked program immediately so a later failure can delete
+      // the whole partially initialized generation.
+      this.programs.background = program(gl, BACKGROUND);
+      this.programs.copy = program(gl, COPY);
+      this.programs.lens = program(gl, LENS);
+
+      const buffer = gl.createBuffer();
+      if (!buffer) throw new Error('Buffer allocation failed');
+      this.buffer = buffer;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+      const vao = gl.createVertexArray();
+      if (!vao) throw new Error('Vertex array allocation failed');
+      this.vao = vao;
+      gl.bindVertexArray(this.vao);
+      this.textures = {};
+      this.textures.art = this.makeTexture();
+      this.textures.scene = this.makeTexture();
+      this.textures.composite = this.makeTexture();
+      this.targets = [];
+      for (const name of ['scene', 'composite'] as const) {
+        const framebuffer = gl.createFramebuffer();
+        if (!framebuffer) throw new Error('Framebuffer allocation failed');
+        const target = { framebuffer, texture: this.textures[name] };
+        this.targets.push(target);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+      this.width = 0;
+      this.height = 0;
+    } catch (error) {
+      this.releaseGLResources();
+      throw error;
+    }
   }
 
   private releaseGLResources(): void {
@@ -896,7 +924,8 @@ export class GlassRenderer {
 
   private makeTexture(): WebGLTexture {
     const gl = this.gl!;
-    const t = gl.createTexture()!;
+    const t = gl.createTexture();
+    if (!t) throw new Error('Texture allocation failed');
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -919,10 +948,22 @@ export class GlassRenderer {
     // into a fill-rate problem.
     const lensCount = this.stage.querySelectorAll('[data-glass]').length;
     const dprCap = lensCount > 80 ? 1 : lensCount > 40 ? 1.25 : 1.75;
-    this.dpr = Math.min(devicePixelRatio || 1, dprCap);
+    const nextDpr = Math.min(devicePixelRatio || 1, dprCap);
+    const dprChanged = nextDpr !== this.dpr;
+    if (dprChanged) {
+      const scale = nextDpr / this.dpr;
+      this.pointer.x *= scale;
+      this.pointer.y *= scale;
+      this.smoothPointer.x *= scale;
+      this.smoothPointer.y *= scale;
+      this.dpr = nextDpr;
+    }
     const width = Math.max(1, Math.round(rect.width * this.dpr));
     const height = Math.max(1, Math.round(rect.height * this.dpr));
-    if (width === this.width && height === this.height) return;
+    if (width === this.width && height === this.height) {
+      if (dprChanged) this.rectDirty = true;
+      return;
+    }
     this.width = width;
     this.height = height;
     this.canvas.width = width;

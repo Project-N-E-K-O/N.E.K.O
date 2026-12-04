@@ -40,6 +40,8 @@ export interface MockGL {
   dispatchContextRestored: (canvas: HTMLCanvasElement) => void;
 }
 
+const mockFactories = new WeakMap<MockGL, () => MockGL>();
+
 export interface ResourceCounts {
   programs: number;
   buffers: number;
@@ -184,7 +186,7 @@ export function createMockGL(
     uniform3fv: (l: any, v: Float32List) => record(l, ...Array.from(v as number[])),
     uniformMatrix2fv: (l: any, _t: boolean, v: Float32List) => record(l, ...Array.from(v as number[])),
   };
-  return {
+  const mock: MockGL = {
     gl: gl as unknown as WebGL2RenderingContext,
     events,
     lensDraws: () => lensDrawCount,
@@ -217,6 +219,8 @@ export function createMockGL(
       canvas.dispatchEvent(new Event('webglcontextrestored'));
     },
   };
+  mockFactories.set(mock, () => createMockGL(frameClock, { loseContextExtension }));
+  return mock;
 }
 
 /** Minimal 2×3 matrix — jsdom has no DOMMatrix; computed transforms are 'none'
@@ -281,14 +285,26 @@ export function installEnvironment({ autoActivateIO = false } = {}): { driver: R
   return { driver, mqState };
 }
 
-export function stubWebGL(mock: MockGL): void {
+export function stubWebGL(mock: MockGL): WeakMap<HTMLCanvasElement, MockGL> {
+  const contexts = new WeakMap<HTMLCanvasElement, MockGL>();
+  const create = mockFactories.get(mock) ?? (() => mock);
+  let first = true;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
     this: HTMLCanvasElement, type: string,
   ) {
     if (type !== 'webgl2') return null;
-    mock.contextOptions.push(arguments[1] as WebGLContextAttributes);
-    return mock.gl;
+    let context = contexts.get(this);
+    if (!context) {
+      // Capability probes lose their throwaway context. Keep that state away
+      // from the production canvas, which is normally the next one requested.
+      context = first ? mock : create();
+      first = false;
+      contexts.set(this, context);
+    }
+    context.contextOptions.push(arguments[1] as WebGLContextAttributes);
+    return context.gl;
   });
+  return contexts;
 }
 
 export function mockRect(el: HTMLElement, x: number, y: number, w: number, h: number): void {

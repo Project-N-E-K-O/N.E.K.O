@@ -148,8 +148,8 @@ describe('readGlassSceneTheme', () => {
     const theme = readGlassSceneTheme();
     expect(theme.dark).toBe(true);
     expect(theme.background).toBe('#101820');
-    expect(theme.gradient.angle).toBe(42);
-    expect(theme.gradient.stops.map(stop => stop.position)).toEqual([0.05, 0.35, 0.95]);
+    expect(theme.gradient!.angle).toBe(42);
+    expect(theme.gradient!.stops.map(stop => stop.position)).toEqual([0.05, 0.35, 0.95]);
     expect(theme.image).toBe('/api/theme-packages/image/abc123/waves.png');
     expect(theme.imageFit).toBe('contain');
     expect(theme.imagePosition).toBe('right');
@@ -199,11 +199,11 @@ describe('readGlassSceneTheme', () => {
     expect(readGlassSceneTheme().blur).toBe(0.99);
   });
 
-  it('detects dark mode and falls back when vars are missing', () => {
-    stubComputedStyle({}, true);
+  it.each([false, true])('preserves no gradient when vars are missing (dark: %s)', dark => {
+    stubComputedStyle({}, dark);
     const theme = readGlassSceneTheme();
-    expect(theme.dark).toBe(true);
-    expect(theme.gradient.stops).toHaveLength(2);
+    expect(theme.dark).toBe(dark);
+    expect(theme.gradient).toBeNull();
     expect(theme.refraction).toBeGreaterThan(0);
     expect(theme.imageFit).toBe('cover');
     expect(theme.imagePosition).toBe('center');
@@ -212,6 +212,24 @@ describe('readGlassSceneTheme', () => {
     expect(theme.refraction).toBe(0.9);
     expect(theme.dispersion).toBe(0.65);
     expect(theme.blur).toBe(0.24);
+  });
+
+  it.each(['none', ''])('preserves no gradient when the package gradient is %j', value => {
+    stubComputedStyle({ '--nts-chat-gradient': value }, false);
+    expect(readGlassSceneTheme().gradient).toBeNull();
+  });
+
+  it('accepts a valid gradient from either package variable', () => {
+    stubComputedStyle({
+      '--chat-theme-gradient': 'linear-gradient(90deg, red, blue)',
+    }, false);
+    expect(readGlassSceneTheme().gradient).toEqual({
+      angle: 90,
+      stops: [
+        { color: 'red', position: 0 },
+        { color: 'blue', position: 1 },
+      ],
+    });
   });
 
   it('extracts background image urls and rejects none', () => {
@@ -243,20 +261,24 @@ describe('paintThemeScene', () => {
     const pattern = { setTransform: vi.fn() };
     const createPattern = vi.fn(() => options.pattern === false ? null : pattern);
     const fills: Array<{ style: unknown; args: number[] }> = [];
-    const gradient = { addColorStop: vi.fn() };
+    const gradients: Array<{ addColorStop: ReturnType<typeof vi.fn> }> = [];
     const ctx = {
       drawImage,
       createPattern,
       fillRect: vi.fn((...args: number[]) => fills.push({ style: ctx.fillStyle, args })),
-      createLinearGradient: vi.fn(() => gradient),
-      createRadialGradient: vi.fn(() => gradient),
+      createLinearGradient: vi.fn(() => {
+        const gradient = { addColorStop: vi.fn() };
+        gradients.push(gradient);
+        return gradient;
+      }),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
       save: vi.fn(),
       restore: vi.fn(),
       clip: vi.fn(),
       stroke: vi.fn(),
       fill: vi.fn(),
     } as unknown as CanvasRenderingContext2D;
-    return { ctx, drawImage, fills, createPattern, pattern };
+    return { ctx, drawImage, fills, createPattern, pattern, gradients };
   }
 
   it('honors contain/right image placement and image brightness', () => {
@@ -270,6 +292,23 @@ describe('paintThemeScene', () => {
     paintThemeScene(theme)(ctx, { width: 300, height: 200, dpr: 1, scene: 'lens' });
     expect(drawImage).toHaveBeenCalledWith(expect.anything(), 200, 0, 100, 200);
     expect(fills).toContainEqual({ style: 'rgba(0,0,0,0.5)', args: [0, 0, 300, 200] });
+  });
+
+  it('renders a valid theme gradient overlay', () => {
+    const { ctx, gradients } = canvasStub();
+    paintThemeScene(sceneTheme())(ctx, { width: 300, height: 200, dpr: 1, scene: 'lens' });
+    expect(gradients[1].addColorStop).toHaveBeenNthCalledWith(1, 0, 'rgba(181,216,255,0.32)');
+    expect(gradients[1].addColorStop).toHaveBeenNthCalledWith(2, 1, 'rgba(255,214,182,0.26)');
+  });
+
+  it('skips the gradient overlay when the theme has no gradient', () => {
+    const { ctx, gradients } = canvasStub();
+    paintThemeScene(sceneTheme({ gradient: null }))(
+      ctx,
+      { width: 300, height: 200, dpr: 1, scene: 'lens' },
+    );
+    // One base gradient and two gradients per ribbon; no overlay is emitted.
+    expect(gradients).toHaveLength(9);
   });
 
   it('honors repeat-y and top placement', () => {
@@ -312,6 +351,38 @@ describe('paintThemeScene', () => {
     paintThemeScene(theme)(ctx, { width: 100, height: 100, dpr: 1, scene: 'lens' });
     expect(drawImage).not.toHaveBeenCalled();
     expect(fills.some(fill => fill.style === 'rgba(0,0,0,0.5)')).toBe(false);
+  });
+
+  it('draws repeat-x fallback tiles in only one row when patterns are unavailable', () => {
+    const { ctx, drawImage, createPattern } = canvasStub(100, 50, { pattern: false });
+    const theme = sceneTheme({
+      image: '/repeat-x-no-pattern.png',
+      imageFit: 'contain',
+      imagePosition: 'center',
+      imageRepeat: 'repeat-x',
+    });
+    paintThemeScene(theme)(ctx, { width: 200, height: 100, dpr: 1, scene: 'lens' });
+    expect(createPattern).toHaveBeenCalledWith(expect.anything(), 'repeat-x');
+    expect(drawImage.mock.calls).toEqual([
+      [expect.anything(), -200, 0, 200, 100],
+      [expect.anything(), 0, 0, 200, 100],
+    ]);
+  });
+
+  it('draws repeat-y fallback tiles in only one column when patterns are unavailable', () => {
+    const { ctx, drawImage, createPattern } = canvasStub(50, 100, { pattern: false });
+    const theme = sceneTheme({
+      image: '/repeat-y-no-pattern.png',
+      imageFit: 'contain',
+      imagePosition: 'center',
+      imageRepeat: 'repeat-y',
+    });
+    paintThemeScene(theme)(ctx, { width: 100, height: 200, dpr: 1, scene: 'lens' });
+    expect(createPattern).toHaveBeenCalledWith(expect.anything(), 'repeat-y');
+    expect(drawImage.mock.calls).toEqual([
+      [expect.anything(), 0, -200, 100, 200],
+      [expect.anything(), 0, 0, 100, 200],
+    ]);
   });
 });
 

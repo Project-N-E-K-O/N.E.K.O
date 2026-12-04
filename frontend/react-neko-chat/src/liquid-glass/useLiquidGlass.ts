@@ -109,6 +109,7 @@ interface LiquidGlassHandle {
   canvas: HTMLCanvasElement | null;
   tagObserver: MutationObserver | null;
   abort: AbortController;
+  refreshTheme(): void;
   destroy(): void;
 }
 
@@ -155,7 +156,6 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
   // motion.elasticity, app.js state.elasticity/100 all agree on 0.70).
   const jelly = new JellyPressController(renderer, { intensity: 0.7 });
   const abort = new AbortController();
-  const { signal } = abort;
   let tagObserver: MutationObserver | null = null;
   let themeObserver: MutationObserver | null = null;
   try {
@@ -196,8 +196,6 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
     tagObserver.observe(stage, { subtree: true, childList: true });
     // Re-read the theme package variables whenever the active stylesheet or
     // dark mode changes (theme-packages.js reloads the <link> on selection).
-    const stylesheet = document.getElementById('neko-theme-package');
-    stylesheet?.addEventListener('load', refreshTheme, { signal });
     themeObserver = new MutationObserver(refreshTheme);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     function refreshTheme() {
@@ -206,6 +204,9 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
       if (!renderer) return;
       // The artwork closure captured the theme at mount time; rebuild it so a
       // theme-package switch repaints the WebGL scene with the new variables.
+      // Retire the previous image listener first: a late load from the old
+      // theme must not upload another scene over the newly selected artwork.
+      renderer.artwork?.dispose?.();
       renderer.artwork = paintThemeScene(nextTheme, () => renderer.setScene('theme'));
       renderer.setScene('theme');
     }
@@ -215,6 +216,7 @@ function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null):
       canvas,
       tagObserver,
       abort,
+      refreshTheme,
       destroy() {
         abort.abort();
         tagObserver?.disconnect();
@@ -327,6 +329,10 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
             if (typeof state.webgl_enabled !== 'boolean') throw Error('failed');
             if (remoteRevision.current !== requestRevision) return;
             if (disposed || optimisticPreference.current !== requested || optimisticUntil.current !== deadline) return;
+            // An unconfigured backend's default is not an authoritative
+            // confirmation. In particular, do not invalidate the CSRF/PUT
+            // migration that is still carrying the old localStorage choice.
+            if (state.webgl_configured === false && optimisticSource.current === 'migration') return;
             if (state.webgl_enabled === requested) {
               applyRemote(requested, true, false);
             } else {
@@ -386,7 +392,12 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
       applyLocal((event.newValue ?? '1') !== '0');
     };
     window.addEventListener('storage', onStorage);
-    const onSheetChange = () => syncMount();
+    const onSheetChange = () => {
+      // Loading the active stylesheet can close the theme gate. Tear down
+      // first, and only refresh artwork if a live handle survived that check.
+      syncMount();
+      if (handle) handle.refreshTheme();
+    };
     const listenSheet = () => {
       document.getElementById('neko-theme-package')
         ?.addEventListener('load', onSheetChange, { signal: sheetAbort.signal });

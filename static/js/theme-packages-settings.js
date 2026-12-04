@@ -26,11 +26,13 @@
     // isolated /chat_full partition and survive restarts.
     const liquidGlassInput = byId('liquid-glass');
     const liquidGlassStorageKey = 'neko.liquidGlass.webgl';
+    const liquidGlassSyncStorageKey = liquidGlassStorageKey + '.sync';
     const liquidGlassChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('neko:liquid-glass') : null;
     if (liquidGlassInput) {
         let lastLiquidGlassPreference = null;
         let storedLiquidGlassPreference = null;
         let liquidGlassOverride = null;
+        let liquidGlassOperation = null;
         let liquidGlassWrite = 0;
         let liquidGlassSaving = false;
         let pendingLiquidGlassWrite = null;
@@ -63,7 +65,72 @@
             // for its PUT/SSE round trip; the matching event clears the override.
             if (liquidGlassOverride !== null && liquidGlassOverride !== enabled) return;
             liquidGlassOverride = null;
+            liquidGlassOperation = null;
             storeLiquidGlass(enabled, persist);
+        }
+
+        function nextLiquidGlassOperationId() {
+            return globalThis.crypto?.randomUUID?.()
+                ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+        }
+
+        function isLiquidGlassSyncMessage(message) {
+            return message && typeof message === 'object'
+                && ['set', 'rollback'].includes(message.type)
+                && typeof message.operationId === 'string'
+                && (typeof message.enabled === 'boolean'
+                    || (message.type === 'rollback' && message.enabled === null))
+                && (message.type !== 'rollback' || typeof message.failedEnabled === 'boolean');
+        }
+
+        function readLiquidGlassSyncMessage() {
+            try {
+                const message = JSON.parse(localStorage.getItem(liquidGlassSyncStorageKey) ?? 'null');
+                return isLiquidGlassSyncMessage(message) ? message : null;
+            } catch {
+                return null;
+            }
+        }
+
+        function publishLiquidGlassMessage(message) {
+            if (message.type === 'rollback') {
+                const current = readLiquidGlassSyncMessage();
+                // Do not replace a newer selection's storage metadata with a
+                // late failure from an older operation.
+                if (current && current.operationId !== message.operationId) {
+                    liquidGlassChannel?.postMessage(message);
+                    return;
+                }
+            }
+            liquidGlassChannel?.postMessage(message);
+            try {
+                localStorage.setItem(liquidGlassSyncStorageKey, JSON.stringify(message));
+            } catch {
+                // Restricted hosts still synchronize through BroadcastChannel.
+            }
+        }
+
+        function applyLiquidGlassMessage(message) {
+            if (!isLiquidGlassSyncMessage(message)) return;
+            if (message.type === 'set') {
+                liquidGlassOperation = { operationId: message.operationId, enabled: message.enabled };
+                applyLiquidGlassLocal(message.enabled);
+                return;
+            }
+            // A failure belongs only to the selection that created it. A later
+            // toggle in this tab (or a newer sync message) must survive it.
+            if (liquidGlassOperation?.operationId !== message.operationId) return;
+            if (liquidGlassOverride !== liquidGlassOperation.enabled) return;
+            const rollback = typeof message.enabled === 'boolean'
+                ? message.enabled : remoteLiquidGlassPreference;
+            liquidGlassOperation = null;
+            liquidGlassOverride = null;
+            if (typeof rollback === 'boolean') {
+                applyLiquidGlassRemote(rollback, { persist: false });
+            } else {
+                void refreshLiquidGlass({ persist: false });
+            }
+            updateStatus(status, 'failed');
         }
 
         async function flushLiquidGlassWrites() {
@@ -71,7 +138,7 @@
             liquidGlassSaving = true;
             try {
                 while (pendingLiquidGlassWrite !== null) {
-                    const { enabled, write } = pendingLiquidGlassWrite;
+                    const { enabled, write, operationId } = pendingLiquidGlassWrite;
                     pendingLiquidGlassWrite = null;
                     try {
                         await request('/webgl', {
@@ -81,20 +148,34 @@
                             isCurrent: () => write === liquidGlassWrite,
                         });
                         remoteLiquidGlassPreference = enabled;
-                        if (write === liquidGlassWrite) liquidGlassOverride = null;
-                    } catch {
-                        // Only the newest failed write controls rollback. An
-                        // older request finishing late must not undo a newer
-                        // selection that is already queued or confirmed.
-                        if (write === liquidGlassWrite) {
+                        if (write === liquidGlassWrite
+                            && liquidGlassOperation?.operationId === operationId) {
                             liquidGlassOverride = null;
-                            if (remoteLiquidGlassPreference === null) await refreshLiquidGlass({ persist: false });
-                            else applyLiquidGlassRemote(remoteLiquidGlassPreference, { persist: false });
-                            // Roll back only this settings tab. Persisting the
-                            // old value here would emit a storage event and
-                            // erase the other tabs' still-optimistic choice.
+                            liquidGlassOperation = null;
+                        }
+                    } catch (error) {
+                        if (error?.message === 'stale') continue;
+                        const isCurrent = write === liquidGlassWrite
+                            && liquidGlassOperation?.operationId === operationId;
+                        let rollback = remoteLiquidGlassPreference;
+                        if (isCurrent) {
+                            liquidGlassOverride = null;
+                            liquidGlassOperation = null;
+                            if (rollback === null) {
+                                await refreshLiquidGlass({ persist: false });
+                                rollback = remoteLiquidGlassPreference;
+                            } else {
+                                applyLiquidGlassRemote(rollback, { persist: false });
+                            }
                             updateStatus(status, 'failed');
                         }
+                        // Peers that still show this operation need the same
+                        // rollback. They ignore it if they already moved on.
+                        // Never persist the old value: that storage event could
+                        // erase a newer selection in another tab.
+                        publishLiquidGlassMessage({
+                            type: 'rollback', operationId, enabled: rollback, failedEnabled: enabled,
+                        });
                     }
                 }
             } finally {
@@ -142,20 +223,51 @@
         liquidGlassInput.addEventListener('change', async () => {
             const enabled = liquidGlassInput.checked;
             const write = ++liquidGlassWrite;
+            const operationId = nextLiquidGlassOperationId();
+            liquidGlassOperation = { operationId, enabled };
             applyLiquidGlassLocal(enabled);
-            if (liquidGlassChannel) liquidGlassChannel.postMessage(enabled ? 'on' : 'off');
+            const message = { type: 'set', operationId, enabled };
+            if (liquidGlassChannel) {
+                // Keep the string protocol for chat and older settings tabs.
+                // New settings tabs process the structured message second so
+                // they retain the operation id needed for rollback.
+                liquidGlassChannel.postMessage(enabled ? 'on' : 'off');
+            }
+            publishLiquidGlassMessage(message);
             // Serialize writes and keep only the newest pending intent. This
             // prevents a slow earlier PUT from overwriting a rapid off→on→off.
-            pendingLiquidGlassWrite = { enabled, write };
+            pendingLiquidGlassWrite = { enabled, write, operationId };
             void flushLiquidGlassWrites();
         });
         liquidGlassChannel?.addEventListener('message', event => {
-            if (event.data === 'on') applyLiquidGlassLocal(true);
-            if (event.data === 'off') applyLiquidGlassLocal(false);
+            if (event.data === 'on' || event.data === 'off') {
+                liquidGlassOperation = null;
+                applyLiquidGlassLocal(event.data === 'on');
+            } else {
+                applyLiquidGlassMessage(event.data);
+            }
         });
         window.addEventListener('storage', event => {
+            if (event.key === liquidGlassSyncStorageKey) {
+                if (!event.newValue) return;
+                try {
+                    applyLiquidGlassMessage(JSON.parse(event.newValue));
+                } catch {
+                    // Ignore malformed messages from other versions.
+                }
+                return;
+            }
             if (event.key !== liquidGlassStorageKey) return;
-            applyLiquidGlassLocal((event.newValue ?? '1') !== '0');
+            const enabled = (event.newValue ?? '1') !== '0';
+            const message = readLiquidGlassSyncMessage();
+            if (message && (message.enabled === enabled
+                || (message.type === 'rollback' && message.failedEnabled === enabled))) {
+                applyLiquidGlassMessage(message);
+            }
+            else {
+                liquidGlassOperation = null;
+                applyLiquidGlassLocal(enabled);
+            }
         });
         // Same-partition browser tabs synchronize through BroadcastChannel and
         // storage. Only Electron needs SSE: its /chat_full window uses a

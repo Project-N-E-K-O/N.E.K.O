@@ -16,8 +16,8 @@ export interface GlassSceneTheme {
   dark: boolean;
   /** Base fill color (chat.background). */
   background: string;
-  /** Gradient stops parsed from chat.gradient. */
-  gradient: { angle: number; stops: Array<{ color: string; position: number }> };
+  /** Gradient stops parsed from chat.gradient, or null when no gradient is set. */
+  gradient: { angle: number; stops: Array<{ color: string; position: number }> } | null;
   /** Optional background image URL (chat.image). */
   image: string | null;
   imageFit: 'cover' | 'contain';
@@ -56,13 +56,7 @@ interface Rgba {
 const FALLBACK_LIGHT: GlassSceneTheme = {
   dark: false,
   background: '#f7f8fa',
-  gradient: {
-    angle: 165,
-    stops: [
-      { color: 'rgba(181,216,255,0.32)', position: 0 },
-      { color: 'rgba(255,214,182,0.26)', position: 1 },
-    ],
-  },
+  gradient: null,
   image: null,
   imageFit: 'cover',
   imagePosition: 'center',
@@ -79,13 +73,7 @@ const FALLBACK_LIGHT: GlassSceneTheme = {
 const FALLBACK_DARK: GlassSceneTheme = {
   dark: true,
   background: '#12253c',
-  gradient: {
-    angle: 160,
-    stops: [
-      { color: 'rgba(48,105,152,0.42)', position: 0 },
-      { color: 'rgba(91,98,168,0.38)', position: 1 },
-    ],
-  },
+  gradient: null,
   image: null,
   imageFit: 'cover',
   imagePosition: 'center',
@@ -275,8 +263,7 @@ export function readGlassSceneTheme(root: Document | HTMLElement = document): Gl
     : root.closest?.('[data-theme="dark"]') != null;
   const fallback = dark ? FALLBACK_DARK : FALLBACK_LIGHT;
   const gradient = parseGradient(cssVar(style, '--nts-chat-gradient'))
-    ?? parseGradient(cssVar(style, '--chat-theme-gradient'))
-    ?? fallback.gradient;
+    ?? parseGradient(cssVar(style, '--chat-theme-gradient'));
   const background = cssVar(style, '--nts-chat-bg') || fallback.background;
   const imageValue = cssVar(style, '--nts-chat-bg-image');
   const imageMatch = imageValue ? /^url\(["']?([^"')]+)["']?\)$/.exec(imageValue) : null;
@@ -460,8 +447,10 @@ function drawThemeImage(
         // Older WebViews may not expose pattern transforms. Reject extreme
         // repeat layouts there instead of blocking the main thread.
         if (tilesX * tilesY <= MAX_REPEAT_DRAW_CALLS) {
-          for (let tileX = startX; tileX < width; tileX += iw) {
-            for (let tileY = startY; tileY < height; tileY += ih) {
+          for (let tile = 0; tile < tilesX; tile++) {
+            for (let row = 0; row < tilesY; row++) {
+              const tileX = startX + tile * iw;
+              const tileY = startY + row * ih;
               ctx.drawImage(image, tileX, tileY, iw, ih);
             }
           }
@@ -481,7 +470,7 @@ function drawThemeImage(
 
 /** A palette of six colors from the theme's own gradient and fill. */
 export function paletteFromTheme(theme: GlassSceneTheme): string[] {
-  const stops = theme.gradient.stops;
+  const stops = theme.gradient?.stops ?? [];
   const first = parseColor(stops[0]?.color) ?? { r: 186, g: 216, b: 255, a: 0.32 };
   const last = parseColor(stops[stops.length - 1]?.color) ?? { r: 255, g: 214, b: 182, a: 0.26 };
   const base = parseColor(theme.background) ?? { r: 247, g: 248, b: 250, a: 1 };
@@ -516,7 +505,7 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
     unsubscribeImage = undefined;
     const p = paletteFromTheme(theme);
     // Base fill from the angle of the theme gradient.
-    const angle = ((theme.gradient.angle - 90) * Math.PI) / 180;
+    const angle = (((theme.gradient?.angle ?? 180) - 90) * Math.PI) / 180;
     const cx = w / 2;
     const cy = h / 2;
     const len = Math.abs(w * Math.cos(angle)) + Math.abs(h * Math.sin(angle));
@@ -531,16 +520,18 @@ export function paintThemeScene(theme: GlassSceneTheme, onImageLoad?: () => void
     // Optional theme background image, using chat.image_* layout fields.
     unsubscribeImage = drawThemeImage(ctx, theme, w, h, onImageLoad);
     // The theme gradient rides on top of the base so both windows agree on hue.
-    const overlay = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
-    for (const stop of theme.gradient.stops) {
-      try {
-        overlay.addColorStop(Math.min(1, Math.max(0, stop.position)), stop.color);
-      } catch {
-        // Invalid stops are skipped; the palette gradient already shows.
+    if (theme.gradient) {
+      const overlay = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+      for (const stop of theme.gradient.stops) {
+        try {
+          overlay.addColorStop(Math.min(1, Math.max(0, stop.position)), stop.color);
+        } catch {
+          // Invalid stops are skipped; the palette gradient already shows.
+        }
       }
+      ctx.fillStyle = overlay;
+      ctx.fillRect(0, 0, w, h);
     }
-    ctx.fillStyle = overlay;
-    ctx.fillRect(0, 0, w, h);
     // Lens-inspired ribbon geometry with the derived palette.
     const ribbon = (offset: number, color1: string, color2: string) => {
       const contour = new Path2D();
