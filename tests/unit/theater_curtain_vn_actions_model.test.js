@@ -113,13 +113,25 @@ test('an exit still takes her off stage when its wave falls back on a non-Yui mo
     assert.ok(h.calls.includes('exit'), JSON.stringify(h.calls));
 });
 
-test("the requested action's binding is not followed by the fallback's", async () => {
+test("the requested action's binding is not followed by the fallback's (when it is visible)", async () => {
+    // Yui: the requested action's gesture binding is visible; the fallback's is not stacked on it.
+    const y = await load({ foreign: false, model: 'A', bindingsFor: { A: {
+        'gest.beckon': { gesture: 'beckon_bound' }, 'gest.wave.right': { exp3: 'expressions/by.exp3.json' } } } });
+    await y.api.RELOAD();
+    const rep = await y.api.play('gest.beckon', { now: true });
+    assert.equal(rep.usedBinding, 'gesture:beckon_bound');
+    assert.ok(!y.calls.includes('expr:laugh'), JSON.stringify(y.calls));
+});
+
+test('an invisible binding on a non-Yui model does not block the fallback\'s visible one', async () => {
     const h = await load({ foreign: true, model: 'A', bindingsFor: { A: {
-        'gest.beckon': { gesture: 'beckon_bound' }, 'gest.wave.right': { gesture: 'heart' } } } });
+        'gest.beckon': { gesture: 'heart' }, 'gest.wave.right': { exp3: 'expressions/by.exp3.json' } } } });
     await h.api.RELOAD();
     const rep = await h.api.play('gest.beckon', { now: true });
-    assert.equal(rep.usedBinding, 'gesture:beckon_bound');
-    assert.ok(!h.calls.includes('gesture:heart'), JSON.stringify(h.calls));
+    assert.equal(rep.invokedBinding, 'exp3→expression:laugh');
+    assert.equal(rep.chain[rep.chain.length - 1], 'gest.wave.right', JSON.stringify(rep.chain));
+    assert.equal(rep.usedBinding, 'exp3→expression:laugh', 'the visible binding is the one recorded as used');
+    assert.ok(h.calls.includes('expr:laugh'), JSON.stringify(h.calls));
 });
 
 test('an exit kept from the requested action counts in the busy time', async () => {

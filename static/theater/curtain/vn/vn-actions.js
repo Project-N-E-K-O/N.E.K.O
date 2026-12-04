@@ -418,6 +418,10 @@
   // model vn-motion does not write Yui's gesture switches, so a gesture step only counts there
   // when the model has a binding for the action; every other step (expression, tilt, blink,
   // peek, shot, a nested action...) runs on any model.
+  function foreignModel() {
+    var X = window.DemoVNExprAdapt;
+    return !!(X && typeof X.active === 'function' && safe(function () { return X.active(); }, false));
+  }
   function visibleBinding(id, foreign) {
     var b = currentBindings()[id];
     if (!b) return null;
@@ -625,24 +629,32 @@
   function applyBinding(id, action, report) {
     var bind = currentBindings()[id];
     if (!bind || !motion()) return;
+    // What was called and what can be seen are kept apart: on a non-Yui model a gesture
+    // binding is called but shows nothing (vn-motion writes no Yui switch there), so it is
+    // recorded in invokedBinding only and must not stop a visible fallback binding later.
+    var visible = !!visibleBinding(id, foreignModel());
+    function used(label, anyModel) {
+      report.invokedBinding = label;
+      if (visible || anyModel) report.usedBinding = label;
+    }
     var composeOwnsExpression = composeHasExpression(action);
     if (bind.gesture) {
       safe(function () { motion().gesture(bind.gesture); });
       markGesture();
-      report.usedBinding = 'gesture:' + bind.gesture;
+      used('gesture:' + bind.gesture);
     } else if (bind.exp3) {
       var mapped = exp3ToMotion(bind.exp3);
       if (mapped && mapped.kind === 'gesture') {
         safe(function () { motion().gesture(mapped.name); });
         markGesture();
-        report.usedBinding = 'exp3→gesture:' + mapped.name;
+        used('exp3→gesture:' + mapped.name);
       } else if (mapped && mapped.kind === 'expression' && composeOwnsExpression) {
         // The action's own expression wins; skip the binding (recorded in the report for debugging)
         report.bindingSkipped = 'exp3:' + bind.exp3 + '（动作自带 ' +
           '(compose) 语义优先）';
       } else if (mapped && mapped.kind === 'expression') {
         safe(function () { motion().expression(mapped.name, { duration: 250 }); });
-        report.usedBinding = 'exp3→expression:' + mapped.name;
+        used('exp3→expression:' + mapped.name);
       } else if (!mapped) {
         // Unmapped (e.g. yyy dizzy eyes): don't force an expression, leave it to pose.channels
         report.bindingSkipped = 'exp3:' + bind.exp3 + '（无对应表情）';
@@ -650,7 +662,7 @@
     }
     if (bind.motion3_group && action.category === 'idle') {
       safe(function () { motion().motion(bind.motion3_group); });
-      report.usedBinding = 'motion:' + bind.motion3_group;
+      used('motion:' + bind.motion3_group, true);   // the model's own motion: visible on any model
     }
   }
 
