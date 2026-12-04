@@ -1,5 +1,13 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { LIQUID_GLASS_CHANNEL, LIQUID_GLASS_STORAGE_KEY, readLiquidGlassEnabled } from './useLiquidGlass';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { createMockGL, installEnvironment, mockRect, stubWebGL } from './dynamics-motion.test';
+import {
+  glassThemeActive,
+  LIQUID_GLASS_CHANNEL,
+  LIQUID_GLASS_STORAGE_KEY,
+  readLiquidGlassEnabled,
+  useLiquidGlass,
+} from './useLiquidGlass';
 
 describe('readLiquidGlassEnabled', () => {
   beforeEach(() => {
@@ -27,5 +35,131 @@ describe('liquid glass channel contract', () => {
   it('uses the channel name the settings page posts to', () => {
     expect(LIQUID_GLASS_CHANNEL).toBe('neko:liquid-glass');
     expect(LIQUID_GLASS_STORAGE_KEY).toBe('neko.liquidGlass.webgl');
+  });
+});
+
+describe('glassThemeActive', () => {
+  afterEach(() => {
+    document.documentElement.style.removeProperty('--nts-glass-lens');
+  });
+
+  it('is false without a glass theme package (the stock look is untouched)', () => {
+    expect(glassThemeActive()).toBe(false);
+  });
+
+  it('is true while a glass theme package emits --nts-glass-lens on :root', () => {
+    document.documentElement.style.setProperty('--nts-glass-lens', '0.5');
+    expect(glassThemeActive()).toBe(true);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * Mount gating: the GPU tier (and the jelly gestures) must only
+ * engage while a glass theme is active, the user has not opted out,
+ * and the surface is the full chat window.
+ * ------------------------------------------------------------------ */
+describe('useLiquidGlass mount gating', () => {
+  const cleanups: Array<() => void> = [];
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  afterEach(() => {
+    cleanup();
+    for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
+    document.documentElement.style.removeProperty('--nts-glass-lens');
+    document.documentElement.removeAttribute('data-theme');
+    window.localStorage.removeItem(LIQUID_GLASS_STORAGE_KEY);
+    vi.unstubAllGlobals();
+  });
+
+  function setup({ webgl = true } = {}) {
+    // autoActivateIO: the renderer's IntersectionObserver lease fires on
+    // observe() like a real one would, so startGPU runs without a manual call.
+    const env = installEnvironment({ autoActivateIO: true });
+    if (webgl) stubWebGL(createMockGL(env.driver));
+    else vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const stage = document.createElement('div');
+    const bubble = document.createElement('div');
+    bubble.className = 'message-bubble';
+    stage.append(bubble);
+    document.body.append(stage);
+    mockRect(stage, 0, 0, 800, 600);
+    mockRect(bubble, 100, 100, 200, 60);
+    cleanups.push(() => stage.remove());
+    return { env, stage, bubble };
+  }
+
+  const setGlassTheme = (on: boolean) => {
+    if (on) document.documentElement.style.setProperty('--nts-glass-lens', '0.5');
+    else document.documentElement.style.removeProperty('--nts-glass-lens');
+  };
+
+  it('never mounts without a glass theme — the stock look stays CSS', () => {
+    const { stage, bubble } = setup();
+    renderHook(() => useLiquidGlass({ current: stage }, true));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    expect(bubble.dataset.glass).toBeUndefined(); // tagging only happens on mount
+    expect(bubble.dataset.nekoJelly).toBeUndefined();
+  });
+
+  it('without WebGL2 it degrades to jelly-on-CSS instead of nothing', async () => {
+    // NOTE: must run before any WebGL-positive test — supportsLiquidGlass()
+    // caches positive probes (a capability, not health), while negative
+    // probes are always re-run.
+    setGlassTheme(true);
+    const { stage, bubble } = setup({ webgl: false });
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {});
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull(); // no GPU tier
+    expect(bubble.dataset.nekoJelly).toBe('press'); // but the press gesture works
+    expect(bubble.dataset.glass).toBe('free'); // CSS fallback layers tagged
+    unmount();
+    expect(bubble.dataset.nekoJelly).toBeUndefined();
+  });
+
+  it('mounts the WebGL tier + jelly when a glass theme is active', async () => {
+    setGlassTheme(true);
+    const { stage, bubble } = setup();
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    await act(async () => {}); // flush the IntersectionObserver lease microtask
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    expect(stage.dataset.liquidGlass).toBe('webgl'); // renderer reached 'ready'
+    expect(bubble.dataset.glass).toBe('free');
+    expect(bubble.dataset.nekoJelly).toBe('press'); // jelly press physics active
+    unmount();
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull(); // canvas removed
+    expect(bubble.dataset.glass).toBeUndefined(); // tags removed
+    expect(bubble.dataset.nekoJelly).toBeUndefined();
+  });
+
+  it('the localStorage opt-out keeps even a glass theme on the CSS tier', () => {
+    setGlassTheme(true);
+    window.localStorage.setItem(LIQUID_GLASS_STORAGE_KEY, '0');
+    const { stage, bubble } = setup();
+    renderHook(() => useLiquidGlass({ current: stage }, true));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    expect(bubble.dataset.nekoJelly).toBeUndefined();
+  });
+
+  it('a non-full surface (enabled=false) never mounts', () => {
+    setGlassTheme(true);
+    const { stage, bubble } = setup();
+    renderHook(() => useLiquidGlass({ current: stage }, false));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    expect(bubble.dataset.nekoJelly).toBeUndefined();
+  });
+
+  it('switching the theme in-page mounts and unmounts the glass tier', async () => {
+    const { stage } = setup();
+    const { unmount } = renderHook(() => useLiquidGlass({ current: stage }, true));
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull();
+    setGlassTheme(true);
+    document.documentElement.setAttribute('data-theme', 'dark'); // theme attr flip re-evaluates
+    await tick();
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).not.toBeNull();
+    setGlassTheme(false);
+    document.documentElement.setAttribute('data-theme', 'light');
+    await tick();
+    expect(stage.querySelector('.neko-liquid-glass-canvas')).toBeNull(); // torn down again
+    unmount();
   });
 });

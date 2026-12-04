@@ -69,7 +69,7 @@ function lensJellyMatrix(stretch: number, angle: number, lift = 1): number[] {
  * ------------------------------------------------------------------ */
 const FRAME_MS = 1000 / 60;
 
-class RafDriver {
+export class RafDriver {
   private next = 1;
   private map = new Map<number, FrameRequestCallback>();
   time = 0;
@@ -112,7 +112,7 @@ interface MockGL {
 /** Uniforms the renderer looks up per program (keys of p.uniforms.*). */
 const UNIFORM_NAMES: Record<string, string[]> = {
   background: ['uArtwork', 'uTime', 'uAnimate', 'uGrid', 'uBrightness', 'uResolution', 'uQuad'],
-  copy: ['uScene', 'uResolution', 'uQuad'],
+  copy: ['uScene', 'uResolution', 'uQuad', 'uOpacity'],
   lens: [
     'uScene', 'uResolution', 'uQuad', 'uBox', 'uRadius', 'uScale', 'uLocalSize', 'uInverse',
     'uBend', 'uPressure', 'uEnergy', 'uPointer', 'uRefraction', 'uBlur', 'uDispersion',
@@ -121,7 +121,7 @@ const UNIFORM_NAMES: Record<string, string[]> = {
   ],
 };
 
-function createMockGL(frameClock: { frameIndex: number }): MockGL {
+export function createMockGL(frameClock: { frameIndex: number }): MockGL {
   const events: Record<string, UniformEvent[]> = { background: [], copy: [], lens: [] };
   let lensDrawCount = 0;
   let currentKind = '';
@@ -228,7 +228,7 @@ class DOMMatrixStub {
   }
 }
 
-function installEnvironment(): { driver: RafDriver; mqState: { matches: boolean } } {
+export function installEnvironment({ autoActivateIO = false } = {}): { driver: RafDriver; mqState: { matches: boolean } } {
   const driver = new RafDriver();
   const mqState = { matches: false };
   vi.stubGlobal('requestAnimationFrame', driver.raf);
@@ -239,13 +239,19 @@ function installEnvironment(): { driver: RafDriver; mqState: { matches: boolean 
     removeEventListener: () => {},
   }));
   vi.spyOn(performance, 'now').mockImplementation(() => driver.time);
-  class IOStub { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
+  class IOStub {
+    constructor(private cb: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe() {
+      if (autoActivateIO) queueMicrotask(() => this.cb([{ isIntersecting: true }]));
+    }
+    unobserve() {} disconnect() {} takeRecords() { return []; }
+  }
   vi.stubGlobal('IntersectionObserver', IOStub);
   if (typeof globalThis.DOMMatrix === 'undefined') vi.stubGlobal('DOMMatrix', DOMMatrixStub);
   return { driver, mqState };
 }
 
-function stubWebGL(mock: MockGL): void {
+export function stubWebGL(mock: MockGL): void {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
     this: HTMLCanvasElement, type: string,
   ) {
@@ -253,7 +259,7 @@ function stubWebGL(mock: MockGL): void {
   });
 }
 
-function mockRect(el: HTMLElement, x: number, y: number, w: number, h: number): void {
+export function mockRect(el: HTMLElement, x: number, y: number, w: number, h: number): void {
   const rect = { x, y, width: w, height: h, left: x, top: y, right: x + w, bottom: y + h, toJSON: () => rect };
   vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(rect as DOMRect);
   vi.spyOn(el, 'getClientRects').mockReturnValue([rect] as unknown as DOMRectList);
@@ -261,7 +267,7 @@ function mockRect(el: HTMLElement, x: number, y: number, w: number, h: number): 
   Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => h });
 }
 
-function pointerEvent(type: string, x: number, y: number): Event {
+export function pointerEvent(type: string, x: number, y: number): Event {
   const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
   Object.defineProperty(ev, 'pointerId', { value: 1 });
   Object.defineProperty(ev, 'isPrimary', { value: true });
@@ -478,6 +484,39 @@ describe('jelly DOM press/release trajectory (spring evidence)', () => {
     for (let i = 0; i < 60; i++) driver.step();
     expect(Math.abs(parseMatrix(el)[4])).toBeLessThanOrEqual(0.001); // second pointer ignored
   });
+
+  it('a lens hidden mid-release settles to rest instead of freezing in its dragged pose', () => {
+    const { driver, el } = setupJelly();
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    window.dispatchEvent(pointerEvent('pointermove', 145, 100) as Event);
+    for (let i = 0; i < 120; i++) driver.step();
+    expect(parseMatrix(el)[4]).toBeGreaterThan(3); // dragged and deformed
+    // The lens is removed from layout (virtualized away / display:none) and
+    // the pointer comes up while it is gone — the pose must not persist.
+    vi.spyOn(el, 'getClientRects').mockReturnValue([] as unknown as DOMRectList);
+    window.dispatchEvent(pointerEvent('pointerup', 145, 100) as Event);
+    driver.step();
+    expect(parseMatrix(el)[4]).toBe(0);
+    expect(el.style.getPropertyValue('--jelly-matrix')).toBe('matrix(1.00000,0.00000,0.00000,1.00000,0.000,0.000)');
+    expect(driver.pending).toBe(0); // settled in one pass, loop parked
+  });
+
+  it('unregister removes the pointerdown listener — a re-dispatched grab never starts', () => {
+    const { driver, jelly, el } = setupJelly();
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event);
+    for (let i = 0; i < 10; i++) driver.step();
+    expect(parseMatrix(el)[0]).toBeGreaterThan(1); // gesture really started
+    // Reset to a clean state, then unregister as the DOM teardown would.
+    el.dispatchEvent(pointerEvent('pointerup', 100, 100) as Event);
+    for (let i = 0; i < 250; i++) driver.step();
+    expect(parseMatrix(el)[4]).toBe(0);
+    jelly.unregister(el);
+    delete el.dataset.nekoJelly;
+    el.dispatchEvent(pointerEvent('pointerdown', 100, 100) as Event); // stale listener must be gone
+    for (let i = 0; i < 30; i++) driver.step();
+    expect(parseMatrix(el)[4]).toBe(0); // no new gesture — matrix never left identity
+    expect(parseMatrix(el)[0]).toBe(1);
+  });
 });
 
 /* ================================================================== *
@@ -604,6 +643,49 @@ describe('GlassRenderer dynamics (mock GL uniform capture)', () => {
     expect(accents.length).toBeGreaterThan(0);
     expect(accents.every(a => a[3] === 0)).toBe(true); // --glass-selection never set → no tint
     expect(series(h, 'lens', 'uOpticKind').every(a => a[0] === 0)).toBe(true);
+    renderer.destroy();
+  });
+
+  it('a square lens (border-radius 0) renders uRadius 0 — no silent 24px rounding', () => {
+    const h = createHarness();
+    const el = glassChild(h.stage);
+    el.style.borderTopLeftRadius = '0px'; // topbar / message-list are square on purpose
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(5);
+    const radii = series(h, 'lens', 'uRadius').map(a => a[0]);
+    expect(radii.length).toBeGreaterThan(0);
+    expect(radii.every(v => v === 0)).toBe(true);
+    renderer.destroy();
+  });
+
+  it('radius fallback: unparseable → 24, oversized → clamped to half-size', () => {
+    const h = createHarness();
+    const el = glassChild(h.stage); // 200×60: half-height clamp is 30
+    el.style.borderTopLeftRadius = '40px';
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(5);
+    const radii = series(h, 'lens', 'uRadius').map(a => a[0]);
+    expect(radii.length).toBeGreaterThan(0);
+    expect(radii.every(v => v === 30)).toBe(true); // min(40, 200/2, 60/2) = 30
+    renderer.destroy();
+  });
+
+  it('window translucency: --nts-chat-opacity drives the copy pass uOpacity (premultiplied)', () => {
+    const h = createHarness();
+    glassChild(h.stage);
+    const renderer = new GlassRenderer(h.canvas, h.stage, { artwork: () => {} });
+    renderer.startGPU();
+    h.driver.steps(3);
+    expect(series(h, 'copy', 'uOpacity').length).toBeGreaterThanOrEqual(3);
+    expect(series(h, 'copy', 'uOpacity').every(a => a[0] === 1)).toBe(true); // opaque default
+    h.stage.style.setProperty('--nts-chat-opacity', '0.6');
+    renderer.invalidate();
+    h.driver.steps(3);
+    const after = series(h, 'copy', 'uOpacity').filter(a => a[0] !== 1);
+    expect(after.length).toBeGreaterThanOrEqual(2); // subsequent frames picked up the theme value
+    expect(after.every(a => a[0] === 0.6)).toBe(true);
     renderer.destroy();
   });
 

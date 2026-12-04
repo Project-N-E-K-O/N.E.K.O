@@ -22,6 +22,8 @@ interface PressBody {
   angle: number;
   held: boolean;
   optical: OpticMotion;
+  /** Removes this element's pointerdown listener on unregister. */
+  listeners: AbortController;
 }
 
 export class JellyPressController implements MotionSource {
@@ -64,16 +66,18 @@ export class JellyPressController implements MotionSource {
       angle: 0,
       held: false,
       optical: { bend: [0, 0], pressure: 0, energy: 0 },
+      listeners: new AbortController(),
     };
     this.bodies.set(element, body);
     element.dataset.nekoJelly = 'press';
     element.style.setProperty('--jelly-matrix', 'matrix(1,0,0,1,0,0)');
-    element.addEventListener('pointerdown', e => this.grab(body, e), { signal: this.abort.signal, passive: true });
+    element.addEventListener('pointerdown', e => this.grab(body, e), { signal: body.listeners.signal, passive: true });
   }
 
   unregister(element: HTMLElement): void {
     const body = this.bodies.get(element);
     if (!body) return;
+    body.listeners.abort();
     this.bodies.delete(element);
     delete element.dataset.nekoJelly;
     element.style.removeProperty('--jelly-matrix');
@@ -170,7 +174,23 @@ export class JellyPressController implements MotionSource {
     const amount = this.intensity * (this.reduced ? 0.65 : 1);
     let moving = false;
     for (const b of this.bodies.values()) {
-      if (!b.element.getClientRects().length) continue;
+      if (!b.element.getClientRects().length) {
+        // A lens hidden mid-release must not freeze in its dragged pose:
+        // settle it to rest so it is clean whenever it reappears. A held
+        // gesture keeps its state — the pointer is still down.
+        if (!b.held) {
+          for (const key of ['x', 'y', 'press', 'stretch', 'bendX', 'bendY'] as const) {
+            b[key].snap(0);
+          }
+          const rest = jellyMatrix(0, 0, 1);
+          b.element.style.setProperty(
+            '--jelly-matrix',
+            `matrix(${rest.map(v => v.toFixed(5)).join(',')},0.000,0.000)`,
+          );
+          b.optical = { bend: [0, 0], pressure: 0, energy: 0 };
+        }
+        continue;
+      }
       const damping = this.reduced ? 34 : b.held ? 22 : 17;
       b.x.step(dt, 260, damping);
       b.y.step(dt, 260, damping);

@@ -112,7 +112,9 @@ export function parseColor(value: string): Rgba | null {
     const r = parseInt(hex[1] ?? hex[5] + hex[5], 16);
     const g = parseInt(hex[2] ?? hex[6] + hex[6], 16);
     const b = parseInt(hex[3] ?? hex[7] + hex[7], 16);
-    const a = hex[4] ? parseInt(hex[4] + hex[4], 16) / 255 : 1;
+    // hex[4] is already the full two-digit alpha — doubling it produced
+    // values far above 1 (#8080 → 129).
+    const a = hex[4] ? parseInt(hex[4], 16) / 255 : 1;
     return { r, g, b, a };
   }
   const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.%]+))?\s*\)$/.exec(value.replace(/\s+/g, ' ').trim());

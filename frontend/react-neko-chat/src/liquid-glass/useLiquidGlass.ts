@@ -4,6 +4,11 @@
  * scene plus every `[data-glass]` lens; the CSS only transparents its own
  * glass layers once the renderer reports `ready`, so the theme package's CSS
  * fallback stays intact whenever WebGL is off, unavailable, or suspended.
+ *
+ * Mounting is theme-gated: the GPU tier (and the jelly press gestures) only
+ * engage while a glass theme package is active — a theme that emits
+ * --nts-glass-lens on :root. The stock look never changes behind a user's
+ * back; localStorage remains the opt-out.
  */
 
 import { useEffect, type RefObject } from 'react';
@@ -20,6 +25,20 @@ export function readLiquidGlassEnabled(): boolean {
     return (window.localStorage?.getItem(LIQUID_GLASS_STORAGE_KEY) ?? '1') !== '0';
   } catch {
     return true;
+  }
+}
+
+/**
+ * True while a glass theme package is active. Theme packages emit their
+ * glass knobs on :root (theme_packages.py maps glass.lens to
+ * --nts-glass-lens); no default stylesheet defines that variable, so a
+ * non-empty resolved value means "a glass theme opted in".
+ */
+export function glassThemeActive(root: Element = document.documentElement): boolean {
+  try {
+    return getComputedStyle(root).getPropertyValue('--nts-glass-lens').trim() !== '';
+  } catch {
+    return false;
   }
 }
 
@@ -46,106 +65,148 @@ function supportsLiquidGlass(): boolean {
 let supportsCache: boolean | null = null;
 
 interface LiquidGlassHandle {
-  renderer: GlassRenderer;
+  renderer: GlassRenderer | null;
   jelly: JellyPressController;
-  canvas: HTMLCanvasElement;
-  tagObserver: MutationObserver;
+  canvas: HTMLCanvasElement | null;
+  tagObserver: MutationObserver | null;
   abort: AbortController;
   destroy(): void;
 }
 
-function mountLiquidGlass(stage: HTMLElement): LiquidGlassHandle {
-  const canvas = document.createElement('canvas');
-  canvas.className = 'neko-liquid-glass-canvas';
-  canvas.setAttribute('aria-hidden', 'true');
-  stage.prepend(canvas);
-  let handle: LiquidGlassHandle;
+/**
+ * Mount the liquid-glass stack. `webgl` controls the GPU tier only: without
+ * WebGL2 the jelly press physics still mount on the CSS fallback tier (the
+ * controller accepts a null renderer), matching the CSS tier's contract.
+ */
+function mountLiquidGlass(stage: HTMLElement, webgl: boolean): LiquidGlassHandle {
+  const canvas = webgl ? document.createElement('canvas') : null;
+  if (canvas) {
+    canvas.className = 'neko-liquid-glass-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    stage.prepend(canvas);
+  }
   try {
-    handle = buildLiquidGlass(stage, canvas);
+    return buildLiquidGlass(stage, canvas);
   } catch (error) {
     // Never leave an orphan canvas or stale stage classes behind.
-    canvas.remove();
+    canvas?.remove();
     stage.classList.remove('neko-lg-ready', 'neko-lg-fallback');
     delete stage.dataset.liquidGlass;
     throw error;
   }
-  return handle;
 }
 
-function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement): LiquidGlassHandle {
+function buildLiquidGlass(stage: HTMLElement, canvas: HTMLCanvasElement | null): LiquidGlassHandle {
   const theme = readGlassSceneTheme(document);
-  const applyTheme = () => renderer.set({
-    dark: nextTheme.dark,
-    refraction: Math.max(0.55, nextTheme.refraction),
-    dispersion: nextTheme.dispersion,
-  });
-  let nextTheme = theme;
-  const renderer = new GlassRenderer(canvas, stage, {
-    artwork: paintThemeScene(theme, () => renderer.setScene('theme')),
-    settings: {
-      refraction: Math.max(0.55, theme.refraction),
-      dispersion: theme.dispersion,
-      blur: theme.blur,
-      dark: theme.dark,
-    },
-    onState: state => {
-      if (state === 'ready') stage.dataset.liquidGlass = 'webgl';
-      else delete stage.dataset.liquidGlass;
-    },
-  });
+  let renderer: GlassRenderer | null = null;
+  if (canvas) {
+    renderer = new GlassRenderer(canvas, stage, {
+      artwork: paintThemeScene(theme, () => renderer?.setScene('theme')),
+      settings: {
+        refraction: Math.max(0.55, theme.refraction),
+        dispersion: theme.dispersion,
+        blur: theme.blur,
+        dark: theme.dark,
+      },
+      onState: state => {
+        if (state === 'ready') stage.dataset.liquidGlass = 'webgl';
+        else delete stage.dataset.liquidGlass;
+      },
+    });
+  }
   // 0.70 matches Lens tokens.motion.elasticity (jelly.js default, tokens.js
   // motion.elasticity, app.js state.elasticity/100 all agree on 0.70).
   const jelly = new JellyPressController(renderer, { intensity: 0.7 });
-  renderer.setMotionSource(jelly);
-  // The theme scene is idle-friendly: it only redraws inside wake windows.
-  // Entering it right away avoids the renderer default ('aurora') running a
-  // permanent 60fps wave.
-  renderer.setScene('theme');
-  applyTheme();
-  const registerJelly = (element: HTMLElement) => jelly.register(element);
-  tagGlassSurfaces(stage, { registerJelly });
-  const tagObserver = new MutationObserver(() => {
-    tagGlassSurfaces(stage, { registerJelly });
-  });
-  tagObserver.observe(stage, { subtree: true, childList: true });
   const abort = new AbortController();
   const { signal } = abort;
-  // Re-read the theme package variables whenever the active stylesheet or
-  // dark mode changes (theme-packages.js reloads the <link> on selection).
-  const stylesheet = document.getElementById('neko-theme-package');
-  stylesheet?.addEventListener('load', refreshTheme, { signal });
-  const themeObserver = new MutationObserver(refreshTheme);
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  function refreshTheme() {
-    nextTheme = readGlassSceneTheme(document);
+  let tagObserver: MutationObserver | null = null;
+  let themeObserver: MutationObserver | null = null;
+  try {
+    const applyTheme = () => renderer?.set({
+      dark: nextTheme.dark,
+      refraction: Math.max(0.55, nextTheme.refraction),
+      dispersion: nextTheme.dispersion,
+    });
+    let nextTheme = theme;
+    renderer?.setMotionSource(jelly);
+    // The theme scene is idle-friendly: it only redraws inside wake windows.
+    // Entering it right away avoids the renderer default ('aurora') running a
+    // permanent 60fps wave.
+    renderer?.setScene('theme');
     applyTheme();
-    // The artwork closure captured the theme at mount time; rebuild it so a
-    // theme-package switch repaints the WebGL scene with the new variables.
-    renderer.artwork = paintThemeScene(nextTheme, () => renderer.setScene('theme'));
-    renderer.setScene('theme');
+    // Track jelly registrations so lenses removed from the DOM (virtualized
+    // away, edited out) do not keep spring bodies and stale pointerdown
+    // listeners alive forever.
+    const registered = new Set<HTMLElement>();
+    const registerJelly = (element: HTMLElement) => {
+      registered.add(element);
+      jelly.register(element);
+    };
+    tagGlassSurfaces(stage, { registerJelly });
+    tagObserver = new MutationObserver(() => {
+      tagGlassSurfaces(stage, { registerJelly });
+      for (const element of registered) {
+        if (!stage.contains(element)) {
+          jelly.unregister(element);
+          registered.delete(element);
+        }
+      }
+    });
+    tagObserver.observe(stage, { subtree: true, childList: true });
+    // Re-read the theme package variables whenever the active stylesheet or
+    // dark mode changes (theme-packages.js reloads the <link> on selection).
+    const stylesheet = document.getElementById('neko-theme-package');
+    stylesheet?.addEventListener('load', refreshTheme, { signal });
+    themeObserver = new MutationObserver(refreshTheme);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    function refreshTheme() {
+      nextTheme = readGlassSceneTheme(document);
+      applyTheme();
+      if (!renderer) return;
+      // The artwork closure captured the theme at mount time; rebuild it so a
+      // theme-package switch repaints the WebGL scene with the new variables.
+      renderer.artwork = paintThemeScene(nextTheme, () => renderer.setScene('theme'));
+      renderer.setScene('theme');
+    }
+    return {
+      renderer,
+      jelly,
+      canvas,
+      tagObserver,
+      abort,
+      destroy() {
+        abort.abort();
+        tagObserver?.disconnect();
+        themeObserver?.disconnect();
+        for (const element of jellyElements(stage)) jelly.unregister(element);
+        jelly.destroy();
+        untagGlassSurfaces(stage);
+        delete stage.dataset.liquidGlass;
+        stage.classList.remove('neko-lg-ready', 'neko-lg-fallback');
+        renderer?.destroy();
+        canvas?.remove();
+      },
+    };
+  } catch (error) {
+    // A mount that threw halfway (renderer built, tagging half done) must
+    // not leak GPU state, observers or listeners into the fallback tier.
+    abort.abort();
+    tagObserver?.disconnect();
+    themeObserver?.disconnect();
+    jelly.destroy();
+    untagGlassSurfaces(stage);
+    renderer?.destroy();
+    canvas?.remove();
+    stage.classList.remove('neko-lg-ready', 'neko-lg-fallback');
+    delete stage.dataset.liquidGlass;
+    throw error;
   }
-  return {
-    renderer,
-    jelly,
-    canvas,
-    tagObserver,
-    abort,
-    destroy() {
-      abort.abort();
-      tagObserver.disconnect();
-      themeObserver.disconnect();
-      for (const element of jellyElements(stage)) jelly.unregister(element);
-      jelly.destroy();
-      untagGlassSurfaces(stage);
-      delete stage.dataset.liquidGlass;
-      stage.classList.remove('neko-lg-ready', 'neko-lg-fallback');
-      renderer.destroy();
-      canvas.remove();
-    },
-  };
 }
 
-/** Mount on the full chat window only. No-op without WebGL2 or when toggled off. */
+/**
+ * Mount on the full chat window only, and only while a glass theme package
+ * is active. No WebGL2 degrades to jelly-on-CSS rather than nothing.
+ */
 export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled: boolean): void {
   useEffect(() => {
     const stage = stageRef.current;
@@ -154,6 +215,22 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
     const channel = typeof BroadcastChannel !== 'undefined'
       ? new BroadcastChannel(LIQUID_GLASS_CHANNEL)
       : null;
+    const sheetAbort = new AbortController();
+    // Theme activity can flip at any moment (package selection reloads the
+    // <link>, data-theme toggles dark mode): re-evaluate the mount each time.
+    const wantGlass = () => enabled && readLiquidGlassEnabled() && glassThemeActive();
+    const syncMount = () => {
+      if (wantGlass() && !handle) {
+        try {
+          handle = mountLiquidGlass(stage, supportsLiquidGlass());
+        } catch (error) {
+          console.warn('Liquid glass mount failed, keeping CSS fallback.', error);
+        }
+      } else if (!wantGlass() && handle) {
+        handle.destroy();
+        handle = null;
+      }
+    };
     // Register the toggle listeners even when currently disabled, so a
     // window opened while the switch is off still receives later 'on'
     // broadcasts (the mount itself stays gated on the full-surface mode).
@@ -163,13 +240,7 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
         handle = null;
         return;
       }
-      if (!handle && enabled && readLiquidGlassEnabled() && supportsLiquidGlass()) {
-        try {
-          handle = mountLiquidGlass(stage);
-        } catch (error) {
-          console.warn('Liquid glass mount failed, keeping CSS fallback.', error);
-        }
-      }
+      syncMount();
     };
     const onChannelMessage = (event: MessageEvent) => {
       if (event.data === 'off') toggle(false);
@@ -181,14 +252,22 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
       toggle((event.newValue ?? '1') !== '0');
     };
     window.addEventListener('storage', onStorage);
-    if (enabled && readLiquidGlassEnabled() && supportsLiquidGlass()) {
-      try {
-        handle = mountLiquidGlass(stage);
-      } catch (error) {
-        console.warn('Liquid glass mount failed, keeping CSS fallback.', error);
-      }
-    }
+    const onSheetChange = () => syncMount();
+    const listenSheet = () => {
+      document.getElementById('neko-theme-package')
+        ?.addEventListener('load', onSheetChange, { signal: sheetAbort.signal });
+    };
+    listenSheet();
+    // The theme <link> may (re)appear after this effect first ran.
+    const sheetArrival = new MutationObserver(listenSheet);
+    sheetArrival.observe(document.head, { childList: true, subtree: true });
+    const themeAttrObserver = new MutationObserver(onSheetChange);
+    themeAttrObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    syncMount();
     return () => {
+      sheetAbort.abort();
+      sheetArrival.disconnect();
+      themeAttrObserver.disconnect();
       channel?.removeEventListener('message', onChannelMessage);
       channel?.close();
       window.removeEventListener('storage', onStorage);

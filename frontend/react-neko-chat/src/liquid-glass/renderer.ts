@@ -95,7 +95,13 @@ in vec2 vPixel;
 out vec4 outColor;
 uniform sampler2D uScene;
 uniform vec2 uResolution;
-void main(){ outColor = texture(uScene, vPixel / uResolution); }
+uniform float uOpacity;
+void main(){
+  // Premultiplied window translucency: --nts-chat-opacity thins the whole
+  // glass scene the same way the CSS tier factors its own fills.
+  vec3 c = texture(uScene, vPixel / uResolution).rgb;
+  outColor = vec4(c * uOpacity, uOpacity);
+}
 `;
 
 const LENS = `#version 300 es
@@ -245,17 +251,22 @@ void main(){
   vec3 environment=sampleScene(vPixel+n2*34.*uScale);
   c=mix(c,environment,fresnel*.12*(1.-uCompare));
   c += mix(vec3(1.),environment,.18)*spec;
-  float caustic=exp(-pow((d+3.*uScale)/(1.65*uScale),2.));
+  // pow(x,2.) with a negative x is undefined in GLSL ES 3.00 — square by
+  // hand everywhere the distance/face terms can go below zero.
+  float causticX=(d+3.*uScale)/(1.65*uScale);
+  float caustic=exp(-causticX*causticX);
   c += caustic*opposite*.038*(1.-uCompare);
   // Concentric rim: a polished bead just inside the border that swings
   // toward the light — the watch-crystal signature of Apple's glass.
-  float rim = exp(-pow((d+3.1*uScale)/(1.35*uScale),2.));
+  float rimX = (d+3.1*uScale)/(1.35*uScale);
+  float rim = exp(-rimX*rimX);
   c += mix(vec3(1.),environment,.25)*rim*(.02+pow(max(dot(n2,light),0.),2.2)*.15+opposite*.05)*(1.-uCompare);
   // A broad, quiet reflection follows the pointer inside the material.
   float glint = exp(-length((vPixel-uPointer)/vec2(180.,150.)/uScale)*2.);
   c += glint*.024*(.4+uHover)*(1.-uCompare);
   vec2 face=p/max(b,vec2(1.));
-  float broadReflection=exp(-pow((face.x*.55+face.y*.8-light.x*.4)*1.6,2.));
+  float broadX=(face.x*.55+face.y*.8-light.x*.4)*1.6;
+  float broadReflection=exp(-broadX*broadX);
   vec3 ambient=sampleScene(center+vec2(-b.x*.6,b.y*.55));
   c=mix(c,clamp(ambient+vec3(.15),0.,1.),broadReflection*(.045+uPressure*.035)*(1.-uCompare));
   c -= pow(edge,8.)*max(dot(n2,vec2(.45,-.89)),0.)*.085*(1.-uCompare);
@@ -269,12 +280,17 @@ void main(){
   float phase=fract(atan(local.y/max(b.y,1.),local.x/max(b.x,1.))/6.2831853+.5);
   float travel=fract(phase-uFlow*1.15+1.);
   float flow=uFlow>=0. ? exp(-pow(travel/.105,2.))*sin(3.14159265*clamp(uFlow,0.,1.)) : 0.;
-  float lightEdge=exp(-pow((d+1.4*uScale)/(1.25*uScale),2.));
-  float innerEdge=exp(-pow((d+4.*uScale)/(3.*uScale),2.));
+  float lightX=(d+1.4*uScale)/(1.25*uScale);
+  float lightEdge=exp(-lightX*lightX);
+  float innerX=(d+4.*uScale)/(3.*uScale);
+  float innerEdge=exp(-innerX*innerX);
   if(progressGlass){
     float fiberY=local.y/uScale-sin(opticalUV.x*16.-uWaveTime*2.8)*1.5-sin(opticalUV.x*31.-uWaveTime*4.1)*.35;
-    float fiber=exp(-pow(fiberY/1.0,2.))*.24+exp(-pow((fiberY-5.)/.65,2.))*.11;
-    float spark=exp(-pow((fract(opticalUV.x-uWaveTime*.12)-.08)/.065,2.));
+    float fiberA=fiberY/1.0;
+    float fiberB=(fiberY-5.)/.65;
+    float fiber=exp(-fiberA*fiberA)*.24+exp(-fiberB*fiberB)*.11;
+    float sparkX=(fract(opticalUV.x-uWaveTime*.12)-.08)/.065;
+    float spark=exp(-sparkX*sparkX);
     c += sourceColor*(filled*(fiber*(1.+spark*.42)+innerEdge*.10)+sourceGlow*.42+lightEdge*uOptic.y*.26);
     c += mix(vec3(.8,.98,1.),uEmission,uOptic.y)*(lightEdge*.75+innerEdge*.15)*flow;
   }
@@ -416,7 +432,6 @@ export class GlassRenderer {
   height = 0;
   dpr = 1;
   private hasPointer = false;
-  private lossObserved = false;
   private lossTimes: number[] = [];
   private contextExtension: WEBGL_lose_context | null = null;
   private programs: Record<string, ProgramBundle> = {};
@@ -439,6 +454,8 @@ export class GlassRenderer {
   private wasStreaming = new WeakSet<Element>();
   private opticsActive = false;
   private emission: [number, number, number] = [0.32, 0.73, 0.51];
+  /** Window translucency from the theme (--nts-chat-opacity, default 1). */
+  private windowOpacity = 1;
 
   constructor(canvas: HTMLCanvasElement, stage: HTMLElement, options: GlassRendererOptions = {}) {
     this.canvas = canvas;
@@ -523,7 +540,6 @@ export class GlassRenderer {
     }, { signal });
     canvas.addEventListener('webglcontextlost', e => {
       e.preventDefault();
-      this.lossObserved = true;
       this.lost = true;
       // Weak GPUs (software rasterizers) can keep losing the context. After
       // three losses inside a minute, stop restoring and keep the CSS glass
@@ -546,7 +562,6 @@ export class GlassRenderer {
       }
     }, { signal });
     canvas.addEventListener('webglcontextrestored', () => {
-      this.lossObserved = false;
       if (this.destroyed || this.lossTimes.length >= 3) {
         this.contextExtension?.loseContext();
         if (!this.destroyed && !this.suspended) this.onState?.('lost');
@@ -567,10 +582,12 @@ export class GlassRenderer {
       return;
     }
     if (this.gl?.isContextLost()) {
-      if (this.lossObserved) {
-        this.canvas.dataset.nekoLgState = 'restoring';
-        this.contextExtension?.restoreContext();
-      }
+      // restoreContext() is a no-op on a healthy context, so requesting it
+      // unconditionally also covers the race where resumeGPU re-enters after
+      // suspendGPU's loseContext() but before the 'lost' event was observed
+      // (lossObserved still false — previously that wedged the fallback).
+      this.canvas.dataset.nekoLgState = 'restoring';
+      this.contextExtension?.restoreContext();
       return;
     }
     this.startGPU();
@@ -578,8 +595,17 @@ export class GlassRenderer {
 
   startGPU(): void {
     try {
+      // A context pending its 'lost' event must not be re-initialized here;
+      // the restored path restarts us once the driver is actually back.
+      if (this.gl?.isContextLost()) {
+        this.canvas.dataset.nekoLgState = 'restoring';
+        return;
+      }
       this.gl ||= this.canvas.getContext('webgl2', {
-        alpha: false,
+        // alpha:true lets the composited glass honour the theme's window
+        // translucency (premultiplied, see the COPY program's uOpacity).
+        alpha: true,
+        premultipliedAlpha: true,
         antialias: false,
         preserveDrawingBuffer: true,
         powerPreference: 'low-power',
@@ -590,6 +616,10 @@ export class GlassRenderer {
       this.lost = false;
       this.initGL();
       this.resize();
+      // resize() may have found the framebuffer unusable and suspended us —
+      // publishing 'ready' then would strand a hidden canvas under a CSS
+      // fallback that is no longer engaged.
+      if (this.suspended) return;
       if (!this.hasPointer) {
         this.pointer = { x: this.width * 0.25, y: this.height * 0.85 };
         this.smoothPointer = { ...this.pointer };
@@ -618,6 +648,10 @@ export class GlassRenderer {
     this.stage.classList.remove('neko-lg-ready');
     this.stage.classList.add('neko-lg-fallback');
     if (this.gl && !this.gl.isContextLost()) this.contextExtension?.loseContext();
+    // Keep the CSS tier in charge while the GPU is down (canvas hidden):
+    // otherwise data-liquid-glass stays 'webgl' and neutralizes the very
+    // fallback layers that should be painting.
+    this.onState?.('lost');
   }
 
   private initGL(): void {
@@ -736,6 +770,13 @@ export class GlassRenderer {
     // Fill-light colour for semantic glass; theme CSS may override per theme.
     const emission = parseEmission(getComputedStyle(this.stage).getPropertyValue('--lg-emission'));
     if (emission) this.emission = emission;
+    // Window translucency: themes emit --nts-chat-opacity on :root (the CSS
+    // tier consumes it through --neko-chat-opacity-factor); the WebGL tier
+    // applies it to the final composite instead.
+    const opacityRaw = parseFloat(getComputedStyle(this.stage).getPropertyValue('--nts-chat-opacity'));
+    this.windowOpacity = Number.isFinite(opacityRaw)
+      ? Math.min(Math.max(opacityRaw, 0), 1)
+      : 1;
     const matrices = new Map<Element, DOMMatrix>();
     const transformFor = (el: Element | null): DOMMatrix => {
       if (!el || el === this.stage) return new DOMMatrix();
@@ -795,7 +836,12 @@ export class GlassRenderer {
         const kind = el.dataset.glass ?? '';
         const localW = el.offsetWidth;
         const localH = el.offsetHeight;
-        const radius = Math.min(parseFloat(cs.borderTopLeftRadius) || 24, localW / 2, localH / 2) * s;
+        // `0` is a real square-corner value, not a parse failure — only fall
+        // back to 24 when the computed radius cannot be parsed at all.
+        const radiusRaw = parseFloat(cs.borderTopLeftRadius);
+        const radius = (Number.isFinite(radiusRaw)
+          ? Math.min(Math.max(radiusRaw, 0), localW / 2, localH / 2)
+          : Math.min(24, localW / 2, localH / 2)) * s;
         const m = transformFor(el);
         const det = m.a * m.d - m.b * m.c;
         const inverse = Math.abs(det) > 0.001 ? [m.d / det, m.b / det, m.c / det, m.a / det] : [1, 0, 0, 1];
@@ -977,6 +1023,7 @@ export class GlassRenderer {
     gl.bindTexture(gl.TEXTURE_2D, source.texture);
     this.use(p.copy);
     gl.uniform1i(p.copy.uniforms.uScene, 0);
+    gl.uniform1f(p.copy.uniforms.uOpacity, this.windowOpacity);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.dirty = false;
     // The 'theme' scene only animates while something is actually happening
