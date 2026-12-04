@@ -769,9 +769,10 @@ class Library:
                 if is_disposable(name):
                     continue
                 target = self.objects / entry["sha256"]
-                if gone and not _kept_after_eviction(name) and not target.exists():
-                    # Evicted media stays deleted. A copy still on disk may serve another
-                    # version sharing it, so that one is checked like any other below.
+                if (gone and not _kept_after_eviction(name) and not target.exists()
+                        and not self._needed_elsewhere(entry["sha256"])):
+                    # Evicted media stays deleted, unless a kept version or audio asset
+                    # shares it; a copy still on disk is checked like any other below.
                     continue
                 try:
                     # The folder may be the only good copy left: compare contents, not sizes.
@@ -796,6 +797,15 @@ class Library:
                            "SELECT 1 FROM versions WHERE job=? AND version=?) "
                            "ON CONFLICT(job, version) DO UPDATE SET opened_at=excluded.opened_at",
                            (job, version, now, job, version))
+
+    def _needed_elsewhere(self, sha: str) -> bool:
+        """Whether a version that is not evicted, or an audio asset, names this object."""
+        with self.connect() as db:
+            return db.execute(
+                "SELECT 1 FROM versions v WHERE instr(v.manifest, ?) > 0 AND NOT EXISTS ("
+                "SELECT 1 FROM evictions e WHERE e.job=v.job AND e.version=v.version) "
+                "UNION ALL SELECT 1 FROM audio_assets WHERE sha256=? LIMIT 1",
+                (f'"{sha}"', sha)).fetchone() is not None
 
     def _last_use(self, row, manifest):
         """Newest playback or import of a version; legacy rows without an import time use the timeline's object."""

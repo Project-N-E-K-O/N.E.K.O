@@ -721,3 +721,25 @@ def test_a_cover_in_a_subfolder_survives_eviction(tmp_path):
     library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1))
     assert not objects_of(library, key)["video.mp4"].exists()
     assert library.timeline(*key)["cover"] is not None
+
+
+def test_a_missing_shared_object_is_restored_from_an_evicted_versions_staging_copy(tmp_path):
+    library = Library(tmp_path / "data")
+    folder = staged(library.root / "preparations", JOB_A, "a")
+    library.import_sources([library.root / "preparations"], only_job=JOB_A, write_report=False)
+    [old] = versions(library)
+    other = tmp_path / "other"
+    staged(other, JOB_B, "a")  # Same video file as the evicted one.
+    (other / JOB_B / "evidence.json").write_text("{}")
+    (other / JOB_B / "comment-0.wav").write_bytes(b"audio-b")  # Its own reaction audio.
+    library.import_sources([other], write_report=False)
+    with library.connect() as db:
+        db.execute("UPDATE versions SET imported_at=? WHERE job=?", ((NOW - timedelta(days=8)).isoformat(), JOB_A))
+    library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1))
+    video = objects_of(library, old)["video.mp4"]
+    audio = objects_of(library, old)["comment-0.wav"]
+    video.unlink()  # Lost, while the other video still needs it.
+    assert not audio.exists()  # Only the evicted version named this one.
+    age(folder, 2 * HOUR)
+    maintenance.sweep_staging(library, now=datetime.now(timezone.utc))
+    assert video.read_bytes() == b"a" * 8 and not audio.exists() and not folder.exists()
