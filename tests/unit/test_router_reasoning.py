@@ -432,3 +432,25 @@ def test_atlascloud_rules_stay_on_the_atlas_host(endpoint):
         assert 'reasoning_effort' not in params
     finally:
         client.close()
+
+
+@pytest.mark.unit
+def test_router_reasoning_uses_env_resolved_endpoint(monkeypatch):
+    """A base_url=None client looks the router row up via OPENAI_BASE_URL.
+
+    ``self.base_url`` stays None when the caller relies on the env var; keying
+    the router lookup off that raw constructor arg would skip the endpoint row
+    and leave the Opper Google knob unconverted.
+    """
+    from utils.llm_client import ChatOpenAI
+
+    monkeypatch.setenv('OPENAI_BASE_URL', OPPER)
+    client = ChatOpenAI('gemini-3.8-flash', None, 'test-key')
+    try:
+        assert client.base_url is None
+        assert client._effective_base_url == OPPER
+        params = client._params([], extra_body={**P.EXTRA_BODY_GEMINI_3, 'metadata': {'tag': 'x'}})
+        assert params['extra_body'] == {'metadata': {'tag': 'x'}}
+        assert params['reasoning_effort'] == 'low'
+    finally:
+        client.close()

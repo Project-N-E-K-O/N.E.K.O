@@ -209,6 +209,11 @@ class ChatOpenAI:
             if base_url is not None
             else os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
         )
+        # The endpoint the SDK actually talks to (constructor arg > OPENAI_BASE_URL >
+        # default). ``self.base_url`` stays None when the caller relies on the env var,
+        # so request-time endpoint checks must key off this resolved value, not the raw
+        # constructor argument.
+        self._effective_base_url = effective_base_url
         _timeout = build_split_http_timeout(timeout)
         if _timeout is None:
             _timeout = build_split_http_timeout(request_timeout)
@@ -428,9 +433,15 @@ class ChatOpenAI:
         extra_body = overrides.pop("extra_body", self.extra_body)
         # Router hosts that want a top-level reasoning_effort (Requesty, Opper;
         # see config.providers.ROUTER_REASONING). Applied at request time so
-        # Focus overrides use the same wire dialect.
+        # Focus overrides use the same wire dialect. Keyed off the resolved
+        # endpoint (constructor arg > OPENAI_BASE_URL > default): the raw
+        # ``self.base_url`` stays None when the caller relies on the env var,
+        # which would skip the router row lookup. Bare instances built via
+        # ``__new__`` skip ``__init__`` and fall back to the constructor arg.
         from config.providers import rewrite_router_reasoning
-        extra_body, router_effort = rewrite_router_reasoning(self.base_url, self.model, extra_body)
+        extra_body, router_effort = rewrite_router_reasoning(
+            getattr(self, "_effective_base_url", self.base_url), self.model, extra_body
+        )
         if router_effort is not None:
             p['reasoning_effort'] = router_effort
         if extra_body:
