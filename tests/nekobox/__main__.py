@@ -88,6 +88,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         summary = asyncio.run(engine.run())
     except KeyboardInterrupt:
         # The run winds itself down and writes its summary before this arrives.
+        # One Ctrl-C always gets that far; more of them while it is winding
+        # down can cut it short, and then the stack stops on its own.
         where = f" What was recorded until then is in {engine.run_dir}." if engine is not None else ""
         print(f"nekobox: interrupted.{where}", file=sys.stderr)
         return 130
