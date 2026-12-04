@@ -3853,7 +3853,9 @@ async def test_round11_codex_and_coderabbit_fixes(
             chat_type="group",
             external_chat_id="grp_conv_B",
             batch_speakers=["1"],
+            expand_cross_group=True,
         )
+        assert grp_local_policy.expand_cross_group is False
         assert all(s.subject_kind != "participant" for s in grp_local_policy.subjects)
         assert all(s.subject_kind != "participant" for s in grp_local_policy.boundary_subjects)
         # Note tool on per_conversation DM writes strictly to conversation-scoped dm:<chat_id>, not global participant.

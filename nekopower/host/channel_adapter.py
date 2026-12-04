@@ -1729,6 +1729,9 @@ class ExternalChannelAdapter:
 
         max_attempts = 3
         marked = False
+        # Register before the first attempt/backoff so shutdown cancellation during retry
+        # backoff still flushes the completion marker for this already-finished batch.
+        self._pending_mark_dispatched_ids.update(msg_ids)
         for attempt in range(max_attempts):
             try:
                 await self._ledger.run(work)
@@ -1754,7 +1757,6 @@ class ExternalChannelAdapter:
         else:
             # Keep msg_ids in _scheduled_msg_ids so recover_pending_inbound() never re-runs
             # this already-finished batch, and schedule deferred completion-write retries only.
-            self._pending_mark_dispatched_ids.update(msg_ids)
             if not self._closed:
                 self._schedule_pending_retry()
 
