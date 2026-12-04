@@ -2003,7 +2003,9 @@ class TaskBrain:
         task agent can be started) the answer is left open: ``can_do`` is None.
         """
         from config.nekopower_settings import (
+            MILESTONE_MAX_TOKENS,
             QUERY_LEDGER_ROWS,
+            QUERY_PROGRESS_MAX_TOKENS,
             QUERY_RESULT_MAX_TOKENS,
             QUERY_ROW_MAX_TOKENS,
         )
@@ -2073,6 +2075,16 @@ class TaskBrain:
         ended = [seen for seen, _said in looked if seen.status not in ACTIVE_STATUSES]
         active = [seen for seen, _said in looked if seen.status in ACTIVE_STATUSES]
         waiting = {seen.id: said for seen, said in looked if seen.status in ACTIVE_STATUSES}
+        # Where the work on each is at, as the HUD card shows it. Not read for one whose
+        # line is what it asks the user (``waiting_row``): the question, and the answers on
+        # offer at its end, take that line; the detail view by its id tells both.
+        def asks(commission: Commission) -> bool:
+            if commission.status != "waiting_user":
+                return False
+            question = commission.question() or {}
+            return question.get("kind") == "permission" or bool(pending_question_text(commission, lang))
+
+        at = {item.id: await self._where_it_is_at(item) for item in active if not asks(item)}
         recent = [*ended, *recent]
         listed = [*active, *recent]
         list_truncated = total_available > len(listed)
@@ -2110,12 +2122,19 @@ class TaskBrain:
                         if full_question and not chosen.endswith(f" {words['asked'].format(question=full_question)}"):
                             any_row_truncated = True
                         return chosen
+                doing, milestone = at.get(commission.id, ("", ""))
+                if doing:
+                    parts.append(words["doing"].format(doing=doing))
+                if milestone:
+                    parts.append(words["milestone"].format(summary=truncate_to_tokens(milestone, MILESTONE_MAX_TOKENS)))
                 if commission.result_summary:
                     parts.append(words["result"].format(summary=commission.result_summary))
                 elif commission.status_reason and commission.status in ("failed", "blocked"):
                     parts.append(words["result"].format(summary=commission.status_reason))
                 raw_line = " ".join(parts)
-                capped = truncate_to_tokens(raw_line, QUERY_ROW_MAX_TOKENS)
+                capped = truncate_to_tokens(
+                    raw_line, QUERY_ROW_MAX_TOKENS + (QUERY_PROGRESS_MAX_TOKENS if doing or milestone else 0)
+                )
                 if capped != raw_line:
                     any_row_truncated = True
                 return capped
@@ -2159,6 +2178,35 @@ class TaskBrain:
             text=truncate_to_tokens("\n".join(fitted), QUERY_RESULT_MAX_TOKENS),
             commissions=listed,
         )
+
+    async def _where_it_is_at(self, commission: Commission) -> tuple[str, str]:
+        """Return what a commission's task agent is doing right now and the latest milestone it reported; empty for none.
+
+        As the HUD card shows them, read from the ledger: no model is
+        asked. What it is doing only while it is worked on (not while it
+        rests, waits for its turn or for the user); the milestone while the
+        commission is under way, as the card shows it: not while it is stuck,
+        when what it is stuck on is told instead. A plugin called directly
+        has neither.
+        """
+        if commission.route != "task_agent" or commission.status not in UNDER_WAY_STATUSES:
+            return "", ""
+        from nekopower.host.commission_archive import extract_doing_step
+
+        doing = ""
+        try:
+            if commission.status == "working" and not commission.resting:
+                # Told to her model: the last call without what may carry a secret.
+                doing = extract_doing_step(
+                    commission, await self._ledger.latest_tool_calls(commission.id), for_a_model=True
+                )
+            milestone = await self._ledger.latest_milestone(commission.id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the answer goes on without it
+            logger.debug("reading where commission %s is at failed", commission.id, exc_info=True)
+            return "", ""
+        return doing, milestone
 
     async def _visible_query_commissions(
         self,
@@ -2206,6 +2254,7 @@ class TaskBrain:
         """Inspect one visible non-child commission by exact ID or >=6-char unambiguous prefix."""
         from config.nekopower_settings import (
             QUERY_DETAIL_MAX_TOKENS,
+            QUERY_DETAIL_MILESTONE_MAX_TOKENS,
             QUERY_DETAIL_REQUEST_MAX_TOKENS,
             QUERY_DETAIL_RESULT_MAX_TOKENS,
             QUERY_LEDGER_ROWS,
@@ -2275,6 +2324,13 @@ class TaskBrain:
                 words["detail_request"].format(
                     text=truncate_to_tokens(item.dispatch_text.strip(), QUERY_DETAIL_REQUEST_MAX_TOKENS)
                 )
+            )
+        doing, milestone = await self._where_it_is_at(item)
+        if doing:
+            detail_lines.append(words["doing"].format(doing=doing))
+        if milestone:
+            detail_lines.append(
+                words["milestone"].format(summary=truncate_to_tokens(milestone, QUERY_DETAIL_MILESTONE_MAX_TOKENS))
             )
         if item.status == "waiting_user":
             asked = pending_question_text(item, lang)

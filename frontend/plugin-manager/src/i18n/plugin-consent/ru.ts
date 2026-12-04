@@ -62,7 +62,7 @@ const messages: PluginConsentMessages = {
     legacyAny: "Прежнее одобрение сохранено",
     recordOnly: "Только запись, без блокировки",
     notEnforcedNotTracked: "Нельзя ни заблокировать, ни записать",
-    partialBlock: "Некоторые способы чтения пока нельзя заблокировать",
+    partialBlock: "Некоторые способы использования пока нельзя заблокировать",
     pluginSays: "Плагин пишет: «{reason}»",
     noReason: "Плагин не указал причину",
     hosts: "Подключается к {hosts} (со слов плагина)",

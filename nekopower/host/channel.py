@@ -33,7 +33,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -672,10 +672,15 @@ class ChannelService:
         timeout_seconds: float = settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS,
         memory_scope: str = SCOPE_MAIN,
         subjects: Sequence[Any] = (),
+        boundary_subjects: Sequence[Any] | None = None,
+        expand_cross_group: bool = False,
         context_tier: str = CONTEXT_TIER_SCREEN,
         language: str | None = None,
         max_output_tokens: int = settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS,
         max_requests: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
+        max_requests_ceiling: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
+        extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
+        prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
     ) -> DialogueTurnResult:
         """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for a channel."""
         if self._closing or self._closed:
@@ -685,7 +690,7 @@ class ChannelService:
 
         clean_name = str(lanlan_name or "").strip()
         clean_prompt = str(prompt_text or "").strip()
-        if not clean_name or not clean_prompt:
+        if not clean_name or (prompt_builder is None and not clean_prompt):
             return DialogueTurnResult(ok=False, fallback=True, reason="invalid_request")
 
         clean_channel = str(channel_kind or "main").strip() or "main"
@@ -703,18 +708,28 @@ class ChannelService:
             low=settings.DIALOGUE_TURN_MIN_OUTPUT_TOKENS,
             high=settings.DIALOGUE_TURN_MAX_OUTPUT_TOKENS,
         )
-        clamped_reqs = _clamp_int(
-            max_requests,
+        effective_ceiling = _clamp_int(
+            max_requests_ceiling,
             default=settings.DIALOGUE_TURN_MAX_REQUESTS,
             low=1,
-            high=settings.DIALOGUE_TURN_MAX_REQUESTS,
+            high=settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS,
+        )
+        clamped_reqs = _clamp_int(
+            max_requests,
+            default=min(settings.DIALOGUE_TURN_MAX_REQUESTS, effective_ceiling),
+            low=1,
+            high=effective_ceiling,
         )
         policy = MemoryAccessPolicy(
             scope=str(memory_scope or SCOPE_MAIN).strip(),
             subjects=tuple(subjects or ()),
+            boundary_subjects=(
+                tuple(boundary_subjects) if boundary_subjects is not None else None
+            ),
             max_tokens=settings.DIALOGUE_MEMORY_RECALL_MAX_TOKENS,
             allow_propose=False,
             context_tier=str(context_tier or CONTEXT_TIER_SCREEN).strip(),
+            expand_cross_group=bool(expand_cross_group),
         ).normalized()
         validated_images = validate_inbound_images(images)
 
@@ -776,7 +791,7 @@ class ChannelService:
                         else:
                             stored_policy = merge_policy_high_water(prev_policy, policy)
 
-                    _binding, session, _created = await _await_with_deadline(
+                    _binding, session, created = await _await_with_deadline(
                         self._ledger.bind_channel_session(
                             clean_name,
                             clean_channel,
@@ -804,6 +819,9 @@ class ChannelService:
                     max_requests=clamped_reqs,
                     policy=policy,
                     language=language,
+                    extra_tools=extra_tools,
+                    prompt_builder=prompt_builder,
+                    session_rotated=bool(rotate or created),
                 )
         finally:
             if current_task is not None:
@@ -824,11 +842,15 @@ class ChannelService:
         max_requests: int,
         policy: MemoryAccessPolicy,
         language: str | None,
+        extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
+        prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
+        session_rotated: bool = False,
     ) -> DialogueTurnResult:
         from nekopower.host.templates import (
             MESSENGER_WITHHELD,
             PROMPT_PROFILES,
             READ_ONLY_WITHHELD,
+            SOURCE_BUILTIN,
             TemplateError,
             builtin_templates,
         )
@@ -909,7 +931,11 @@ class ChannelService:
             if system_context
             else ""
         )
-        capped_prompt = truncate_to_tokens(prompt_text, settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
+        capped_prompt = (
+            truncate_to_tokens(prompt_text, settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
+            if prompt_text
+            else ""
+        )
         instructions_parts = [part for part in (template.body, capped_system_ctx) if part]
         instructions = "\n\n".join(instructions_parts) if instructions_parts else None
         head_digest = hashlib.sha256((instructions or "").encode("utf-8")).hexdigest()[:12]
@@ -924,6 +950,10 @@ class ChannelService:
         disabled_tools = sorted(template.withheld() | baseline_withheld | {"report"})
         turn_id = f"dialogue:{session.id}:{uuid.uuid4().hex[:12]}"
         custom_tools = self._build_dialogue_tools(lanlan_name=lanlan_name, language=language, policy=policy)
+        if extra_tools:
+            for tool_name, tool_entry in extra_tools.items():
+                if tool_name not in custom_tools:
+                    custom_tools[tool_name] = tool_entry
         budget_state: dict[str, Any] = {
             "free": bool(is_free),
             "usage_limit_tokens": usage_limit_tokens,
@@ -995,6 +1025,17 @@ class ChannelService:
                     return DialogueTurnResult(
                         ok=False, fallback=True, session_id=session.id, reason="session_busy"
                     )
+            if prompt_builder is not None:
+                built_prompt = await _await_with_deadline(
+                    prompt_builder(session.id, session_rotated), deadline
+                )
+                capped_prompt = truncate_to_tokens(
+                    str(built_prompt or "").strip(), settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS
+                )
+                if not capped_prompt:
+                    return DialogueTurnResult(
+                        ok=False, fallback=True, session_id=session.id, reason="invalid_request"
+                    )
             # Prepare or recreate session/work directories only AFTER any in-flight
             # cleanup hold (``_clearing``) and idle compaction have finished.
             session_dir = session.session_dir
@@ -1043,6 +1084,11 @@ class ChannelService:
             token = self._gateway.issue_custom(turn_id, custom_tools=custom_tools)
             token_issued = True
 
+            effective_max_turns = (
+                max_requests
+                if (template.source == SOURCE_BUILTIN and template.name == "messenger")
+                else min(max_requests, template.max_requests or max_requests)
+            )
             spec_kwargs: dict[str, Any] = {
                 "session_id": session.id,
                 "workdir": work_dir,
@@ -1054,7 +1100,7 @@ class ChannelService:
                 "top_level": False,
                 "disabled_tools": disabled_tools,
                 "gateway": GatewaySpec(url=gateway_url, token=token),
-                "limits": RuntimeLimits(max_turns=min(max_requests, template.max_requests or max_requests)),
+                "limits": RuntimeLimits(max_turns=effective_max_turns),
             }
             if "prompt_profile" in getattr(TaskAgentSpec, "model_fields", {}):
                 if "dialogue" not in PROMPT_PROFILES:

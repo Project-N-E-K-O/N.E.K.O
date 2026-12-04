@@ -130,9 +130,11 @@ class PromptLocalePreferenceRequest(BaseModel):
 
 class RecordSurfacedRequest(BaseModel):
     commitment_ids: list[str] = Field(default_factory=list)
+    clarification_ids: list[str] = Field(default_factory=list)
+    clarification_count_ask: bool = True
     reflection_ids: list[str] = Field(default_factory=list)
 
-    @field_validator("commitment_ids", "reflection_ids", mode="before")
+    @field_validator("commitment_ids", "clarification_ids", "reflection_ids", mode="before")
     @classmethod
     def _none_to_empty_list(cls, value: object) -> object:
         return [] if value is None else value
@@ -654,12 +656,62 @@ async def _record_surfaced_commitments(lanlan_name: str, pinned_ids: list[str]) 
     return bool(written)
 
 
+async def _due_clarification_topic(lanlan_name: str) -> dict | None:
+    """At most one private-chat ``needs_confirm`` conflict for proactive chat; None if none."""
+    pm = runtime.persona_manager
+    if pm is None:
+        return None
+    getter = getattr(pm, "aget_due_clarification", None)
+    if getter is None:
+        return None
+    try:
+        return await getter(lanlan_name)
+    except Exception as e:
+        logger.debug(f"[ReflectAPI] {lanlan_name}: 冲突澄清读取失败: {type(e).__name__}")
+        return None
+
+
+async def _record_surfaced_clarifications(
+    lanlan_name: str,
+    clarification_ids: list[str],
+    *,
+    count_ask: bool = True,
+) -> bool:
+    """Record offered or delivered conflict clarifications and update cooldown."""
+    pm = runtime.persona_manager
+    if pm is None or not clarification_ids:
+        return False
+    requested = {
+        str(cid).strip() for cid in clarification_ids
+        if isinstance(cid, str) and cid.strip()
+    }
+    if not requested:
+        return False
+    marker = getattr(pm, "amark_clarification_surfaced", None)
+    if marker is None:
+        return False
+    try:
+        written = await marker(lanlan_name, clarification_ids, count_ask=count_ask)
+    except Exception as e:
+        logger.debug(f"[ReflectAPI] {lanlan_name}: 冲突澄清 surfaced 记录失败: {type(e).__name__}")
+        return False
+    if isinstance(written, (list, tuple, set, frozenset)):
+        confirmed = {
+            str(cid).strip() for cid in written
+            if isinstance(cid, str) and cid.strip()
+        }
+        return requested.issubset(confirmed)
+    return bool(written)
+
+
 @app.get("/followup_topics/{lanlan_name}")
 async def api_followup_topics(lanlan_name: str):
     """Get follow-up topic candidates (does not mark them surfaced; the caller must call /record_surfaced afterwards).
 
     ``commitment`` is the open promise due soonest, offered ahead of the
-    reflection topics; its id comes back through /record_surfaced like theirs.
+    reflection topics; ``clarification`` is at most one uncertain private-chat
+    persona conflict that may be clarified casually. Both ids come back through
+    /record_surfaced like reflection ids.
     """
     lanlan_name = validate_lanlan_name(lanlan_name)
     try:
@@ -667,7 +719,55 @@ async def api_followup_topics(lanlan_name: str):
     except Exception as e:
         logger.debug(f"[ReflectAPI] {lanlan_name}: get_followup_topics 失败: {e}")
         topics = []
-    return {"topics": topics, "commitment": await _due_commitment_topic(lanlan_name)}
+    return {
+        "topics": topics,
+        "commitment": await _due_commitment_topic(lanlan_name),
+        "clarification": await _due_clarification_topic(lanlan_name),
+    }
+
+
+@app.get("/user_profile/{lanlan_name}")
+async def api_user_profile(
+    lanlan_name: str,
+    lang: str | None = None,
+    include_dialog: bool = True,
+):
+    """Return read-only, token-budgeted shared user-profile slices for this character.
+
+    Respects per-character ``share_user_profile`` opt-out and is never gated by
+    screen/OS privacy mode (built solely from private-chat dialogue memory).
+    Shares a single validated profile load across all requested slices.
+    """
+    lanlan_name = validate_lanlan_name(lanlan_name)
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return {
+            "enabled": False,
+            "dialog": "",
+            "proactive_p1": "",
+            "proactive_p2": "",
+        }
+    resolved_lang = _normalize_memory_prompt_lang(_activate_request_language(lang))
+    try:
+        slices = await store.arender_all_slices(
+            resolved_lang,
+            character_name=lanlan_name,
+            include_dialog=include_dialog,
+        )
+    except Exception as e:
+        logger.debug(f"[UserProfileAPI] {lanlan_name}: 画像切片读取失败: {type(e).__name__}")
+        return {
+            "enabled": False,
+            "dialog": "",
+            "proactive_p1": "",
+            "proactive_p2": "",
+        }
+    return {
+        "enabled": bool(slices.get("enabled")),
+        "dialog": str(slices.get("dialog") or ""),
+        "proactive_p1": str(slices.get("proactive_p1") or ""),
+        "proactive_p2": str(slices.get("proactive_p2") or ""),
+    }
 
 
 @app.post(
@@ -679,8 +779,10 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
 
     ``commitment_ids`` (the promise from /followup_topics, when it was
     offered) start that promise's own offer cooldown in the pinned section;
-    ``commitments_recorded`` tells the caller whether that write landed, so
-    a failed one is retried with the delivery record.
+    ``clarification_ids`` record offered conflict clarifications and start the
+    character-wide clarification cooldown. ``commitments_recorded`` and
+    ``clarifications_recorded`` tell the caller whether each write landed so a
+    failed one is retried with the delivery record.
     """
     lanlan_name = validate_lanlan_name(lanlan_name)
     try:
@@ -698,6 +800,13 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     if commitment_ids:
         result["commitments_recorded"] = await _record_surfaced_commitments(
             lanlan_name, commitment_ids,
+        )
+    clarification_ids = payload.clarification_ids
+    if clarification_ids:
+        result["clarifications_recorded"] = await _record_surfaced_clarifications(
+            lanlan_name,
+            clarification_ids,
+            count_ask=payload.clarification_count_ask,
         )
     reflection_ids = payload.reflection_ids
     if not reflection_ids:
@@ -725,6 +834,29 @@ async def api_restore_legacy_dedup(request: Request, lanlan_name: str):
     lanlan_name = validate_lanlan_name(lanlan_name)
     restored = await legacy_dedup.restore(lanlan_name)
     return {"ok": True, "restored": restored, "restored_as_new_ids": True}
+
+
+@app.post("/internal/memory/{lanlan_name}/legacy_ingame_cleanup/restore")
+async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
+    """Undo legacy in-game fact consolidation for one character.
+
+    Deletes generated ``legacy:*`` historical cards, brings cold-archived facts
+    back under fresh ids, revives cleanup-retired ``pending`` reflections under
+    fresh ids, and opts the character out of automatic cleanup via
+    ``restoredOptOut`` (delete ``legacy_ingame_cleanup.json`` to re-enable).
+    """
+    from . import legacy_ingame_cleanup
+    if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
+        raise HTTPException(status_code=403, detail={"ok": False, "reason": "untrusted_origin"})
+    lanlan_name = validate_lanlan_name(lanlan_name)
+    result = await legacy_ingame_cleanup.restore(lanlan_name)
+    return {
+        "ok": True,
+        "restored": result["restored"],
+        "removed_cards": result["removed_cards"],
+        "revived_reflections": result["revived_reflections"],
+        "restored_as_new_ids": True,
+    }
 
 
 @app.post("/cache/{lanlan_name}")
@@ -1990,17 +2122,33 @@ async def new_dialog(
     language: str | None = None,
     render_language: str | None = None,
     preempt_summary: bool = False,
+    include_user_profile: bool = True,
 ):
     """``preempt_summary``: the caller is starting a conversation and waits for this response
     (#3601), so a summary LLM call holding the settle lock is abandoned to background
     compression instead of being waited for. Hot-swap preparation leaves it off: the old
-    session is still serving, and the new one should start from the finished summary."""
+    session is still serving, and the new one should start from the finished summary.
+
+    ``include_user_profile``: defaults to True for ordinary dialogue starts; proactive
+    chat passes False so Phase 2 can fetch and revalidate both the shared dialog slice
+    and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``."""
     request_language = language if is_supported_language_code(language) else render_language
+    profile_kwargs = {} if include_user_profile else {"include_user_profile": False}
     with language_context(_activate_request_language(request_language)):
         if not preempt_summary:
-            return await _new_dialog(lanlan_name, language, render_language)
+            return await _new_dialog(
+                lanlan_name,
+                language,
+                render_language,
+                **profile_kwargs,
+            )
         with runtime._preempting_summaries(validate_lanlan_name(lanlan_name)):
-            return await _new_dialog(lanlan_name, language, render_language)
+            return await _new_dialog(
+                lanlan_name,
+                language,
+                render_language,
+                **profile_kwargs,
+            )
 
 
 async def _write_new_dialog_locale(
@@ -2135,6 +2283,8 @@ async def _new_dialog(
     lanlan_name: str,
     language: str | None = None,
     render_language: str | None = None,
+    *,
+    include_user_profile: bool = True,
 ):
     lanlan_name = validate_lanlan_name(lanlan_name)
     from .long_term_sync import consume_for_name
@@ -2290,6 +2440,16 @@ async def _new_dialog(
                 pinned_fact_store=runtime.pinned_fact_store, lang=_lang,
             )
         result += injected.pinned_prefix
+        user_profile_store = getattr(runtime, "user_profile_store", None)
+        if include_user_profile and user_profile_store is not None:
+            try:
+                shared_profile_block = await user_profile_store.arender_for_dialog(
+                    _lang, character_name=lanlan_name,
+                )
+                if shared_profile_block:
+                    result += shared_profile_block + "\n\n"
+            except Exception as e:
+                logger.debug(f"[MemoryServer] {lanlan_name}: 共享用户画像渲染跳过: {type(e).__name__}")
         if injected.persona:
             result += injected.persona
         else:

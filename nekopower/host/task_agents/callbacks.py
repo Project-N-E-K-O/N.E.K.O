@@ -1125,9 +1125,14 @@ class CallbacksMixin:
             GOAL_EVALUATOR_OUTPUT_MAX_TOKENS,
             GOAL_EVALUATOR_TIMEOUT_SECONDS,
         )
-        from config.prompts.prompts_nekopower import GOAL_EVALUATOR_SYSTEM_PROMPT
+        from config.prompts.prompts_nekopower import (
+            GOAL_EVALUATOR_INPUT_BEGIN,
+            GOAL_EVALUATOR_INPUT_END,
+            GOAL_EVALUATOR_SYSTEM_PROMPT,
+        )
         from utils.config_manager import get_config_manager
         from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
+        from utils.prompt_fence import fence_safe
         from utils.token_tracker import llm_call_context
         from utils.tokenize import count_tokens, truncate_head_tail_tokens
 
@@ -1154,13 +1159,21 @@ class CallbacksMixin:
             f"Goal rounds: {rounds_started}/{max_rounds}\n\n"
             f"Recent execution evidence:\n{raw_evidence}"
         )
-        # Reserve space for the system prompt and chat message framing overhead
-        # so total input stays within GOAL_EVALUATOR_INPUT_MAX_TOKENS.
+        # Reserve space for the system prompt, the block pair around the input
+        # and chat message framing overhead so total input stays within
+        # GOAL_EVALUATOR_INPUT_MAX_TOKENS.
         sys_tokens = await asyncio.to_thread(count_tokens, GOAL_EVALUATOR_SYSTEM_PROMPT)
-        user_budget = max(128, GOAL_EVALUATOR_INPUT_MAX_TOKENS - sys_tokens - 32)
+        frame_tokens = await asyncio.to_thread(
+            count_tokens, f"{GOAL_EVALUATOR_INPUT_BEGIN}\n\n{GOAL_EVALUATOR_INPUT_END}"
+        )
+        user_budget = max(128, GOAL_EVALUATOR_INPUT_MAX_TOKENS - sys_tokens - frame_tokens - 32)
         half = max(64, user_budget // 2)
-        bounded_user = truncate_head_tail_tokens(
-            raw_user, half, max(64, user_budget - half)
+        # Escape before truncating: escaping can lengthen the text, and the
+        # budget has to hold for what is actually sent.
+        bounded_user = (
+            f"{GOAL_EVALUATOR_INPUT_BEGIN}\n"
+            f"{truncate_head_tail_tokens(fence_safe(raw_user), half, max(64, user_budget - half))}\n"
+            f"{GOAL_EVALUATOR_INPUT_END}"
         )
         llm = None
         try:
@@ -1263,7 +1276,8 @@ class CallbacksMixin:
         parent_id = commission.parent_id
         parent_sid = self._session_of.get(parent_id) if parent_id else None
         return (
-            commission.id in self._tainted_commissions
+            getattr(commission, "origin_trust_tier", "T0") == "T2"
+            or commission.id in self._tainted_commissions
             or bool(self._pending_input_taint.get(commission.id))
             or bool(parent_id and self._pending_input_taint.get(parent_id))
             or bool(commission.session_id and commission.session_id in self._tainted_sessions)

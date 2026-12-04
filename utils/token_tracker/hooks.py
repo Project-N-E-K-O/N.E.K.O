@@ -154,7 +154,7 @@ def _extract_cached_tokens(usage_dict: dict) -> int:
     return 0
 
 _CACHE_WRITE_TOKEN_FIELDS = (
-    'cache_creation_input_tokens',      # Anthropic Claude
+    'cache_creation_input_tokens',      # DashScope prompt_tokens_details & Anthropic Claude
     'cache_write_tokens',               # Generic cache write tokens
     'cache_write_input_tokens',         # Alternate proxy spelling
 )
@@ -170,12 +170,12 @@ def _extract_cache_write_tokens(usage_dict: dict) -> int:
             nested = _usage_to_dict(nested)
         for field in _CACHE_WRITE_TOKEN_FIELDS:
             val = nested.get(field)
-            if val:
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
                 return int(val)
 
     for field in _CACHE_WRITE_TOKEN_FIELDS:
         val = usage_dict.get(field)
-        if val:
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
             return int(val)
 
     return 0

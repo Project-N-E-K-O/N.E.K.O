@@ -40,9 +40,10 @@ this module:
 
 Design notes
 --------
-- **Dispatch entry**: ``dispatch_user_utterance`` fan-out. This module
-  self-registers via ``register_user_utterance_sink`` at import time, same
-  style as ``plugin/core/state.py`` (dedup-on-identity; repeated registration
+- **Dispatch entry**: ``dispatch_user_utterance`` fan-out. This module does
+  not register itself (``memory`` may not import ``main_logic``);
+  ``app/runtime_bindings.py`` registers ``_on_user_utterance`` via
+  ``register_user_utterance_sink`` (dedup-on-identity; repeated registration
   doesn't re-fire).
 - **Extraction**: ``config.prompts.prompts_directives.extract_directives``
   runs all locales in parallel (mixed Chinese/English speech is common); on a

@@ -827,6 +827,8 @@ export default {
       openLogs: '查看日志',
       loadError: '加载插件界面失败',
       noUI: '该插件没有自定义界面',
+      serviceNotRunningTitle: '插件服务未启动',
+      serviceNotRunningDescription: '请先启动该插件以启动其本地 Web 服务并加载此面板。',
       hostedTsxPending: 'Hosted TSX 渲染即将支持',
       markdownPending: 'Markdown 教程渲染即将支持',
       autoPending: '自动生成面板即将支持',

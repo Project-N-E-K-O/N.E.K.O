@@ -827,6 +827,8 @@ export default {
       openLogs: '查看日誌',
       loadError: '載入外掛介面失敗',
       noUI: '該外掛沒有自訂介面',
+      serviceNotRunningTitle: '外掛服務尚未啟動',
+      serviceNotRunningDescription: '請先啟動此外掛以開啟其本機 Web 服務並載入此面板。',
       hostedTsxPending: 'Hosted TSX 渲染即將支援',
       markdownPending: 'Markdown 教程渲染即將支援',
       autoPending: '自動生成面板即將支援',

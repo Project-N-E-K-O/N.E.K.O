@@ -88,7 +88,7 @@ class PluginDependency(BaseModel):
 
 
 PluginUiSurfaceKind = Literal["panel", "guide", "docs"]
-PluginUiSurfaceMode = Literal["static", "hosted-tsx", "markdown", "auto"]
+PluginUiSurfaceMode = Literal["static", "hosted-tsx", "markdown", "service", "auto"]
 PluginUiOpenIn = Literal["iframe", "new_tab", "same_tab"]
 
 
@@ -143,6 +143,7 @@ class PluginMeta(BaseModel):
     author: Optional[PluginAuthor] = None
     dependencies: List[PluginDependency] = Field(default_factory=list)
     plugin_ui: Optional[Dict[str, Any]] = None
+    service: Optional[Dict[str, Any]] = None
     i18n: Optional[Dict[str, Any]] = None
 
     @field_validator("type", mode="before")

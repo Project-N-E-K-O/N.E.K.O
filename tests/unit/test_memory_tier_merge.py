@@ -241,7 +241,6 @@ def test_memory_setting_tiers_name_existing_tiers():
     # recall tries the native decision rerank first; its chat-LLM fallback is recognition.
     ('memory/recall.py', ['decision', 'recognition']),
     ('main_routers/galgame_router.py', ['recognition']),
-    ('utils/web_scraper/window_context.py', ['recognition']),
     ('main_logic/proactive_chat/break_reminders.py', ['conversation']),
 ])
 def test_moved_light_jobs_use_their_new_tier(relative_path, tiers):

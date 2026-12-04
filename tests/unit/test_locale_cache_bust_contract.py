@@ -66,7 +66,21 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-04-standardcompute-assist-provider-main-merge",
+        "2026-12-04-activity-context-prompt-standardcompute-merge",
+        "2026-12-04-cheaperinference-assist-provider-main-merge",
+        "2026-12-04-activity-context-prompt-takeover",
+        "2026-12-04-cheaperinference-assist-provider",
+        "2026-10-22-cheaperinference-assist-provider",
+        "2026-10-21-cheaperinference-assist-provider-2",
+        "2026-11-17-standardcompute-assist-provider-main-merge",
+        "2026-12-04-gravity-cat-yarn-mass",
+        "2026-11-17-activity-context-main-merge",
+        "2026-11-17-standardcompute-assist-provider-main-merge",
+        "2026-11-09-standardcompute-assist-provider",
         # Both sides of the #4318 main merge shipped their own version; keep every one of them.
+        "2026-12-04-gal-curtain-consent-i18n-main-merge",
+        "2026-12-04-activity-context-prompt-cheaper-inference-merge",
         "2026-12-03-gal-curtain-consent",
         "2026-12-03-i18n-boundary-cleanup-main-merge",
         "2026-12-03-i18n-boundary-cleanup",
@@ -241,6 +255,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-17-knowledge-source-labels",
         "2026-11-17-knowledge-package-scope",
         "2026-11-16-personal-knowledge-library",
+        "2026-11-12-activity-context-prompt-setting",
         "2026-11-15-nekoclaw-browser-custom-tts-merge",
         "2026-11-15-nekoclaw-browser-deepseek-tts-merge",
         "2026-11-15-custom-tts-voice-fallback-hint",
@@ -773,7 +788,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "46a0c0cefbcabcc9b3c5e886899d997d0a65893ff83676a0850fdfd4a6f47804"
+LOCALE_KEY_SIGNATURE = "37dde693afba12b496cca19818ef30b6a3c04e9f0511625cd701baa3ac77b944"
 
 
 _BUMP_INSTRUCTIONS = (

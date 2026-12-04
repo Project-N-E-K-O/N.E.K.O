@@ -34,6 +34,9 @@ Whoever embeds the host supplies what it cannot know by itself, all optional:
   quota of its model, and says when none is left;
 * ``on_commission`` - told whenever a commission is filed or changes its
   status (a ``Ledger.subscribe`` listener), for a display of the tasks;
+* ``on_doing`` / ``on_milestone`` - told what a commission's task agent is
+  doing right now, and the milestone it reported while it goes on working
+  (``report`` with status ``progress``), for the card of the commission;
 * ``on_builtin_activity`` - told when a commission begins and stops occupying
   the desktop or the browser (``leases.py``), for the banner that shows it;
 * ``capability_enabler`` - turns on the browser, the keyboard and mouse or the
@@ -61,6 +64,12 @@ from typing import Any, Literal
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
 from nekopower.host.channel import ChannelService, DialogueTurnResult
+from nekopower.host.channel_adapter import (
+    DefaultLanlanProvider,
+    DownlinkPusher,
+    ExternalChannelAdapter,
+    PrefilterFn,
+)
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
@@ -181,6 +190,7 @@ class NekoPowerHost:
         task_agent_quota_check: QuotaCheck | None = None,
         on_commission: Listener | None = None,
         on_doing: Callable[[str, str], None] | None = None,
+        on_milestone: Callable[[str, str], None] | None = None,
         on_builtin_activity: ActivityListener | None = None,
         dsh: Any = None,
         dsh_runtime_factory: Any = None,
@@ -188,6 +198,9 @@ class NekoPowerHost:
         model_slots: Any = None,
         capability_enabler: Any = None,
         memory_bridge: MemoryBridge | None = None,
+        downlink_pusher: DownlinkPusher | None = None,
+        channel_prefilter: PrefilterFn | None = None,
+        default_lanlan_provider: DefaultLanlanProvider | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -286,6 +299,7 @@ class NekoPowerHost:
             model_slots=model_slots,
             workbench=self.workbench,
             on_doing=on_doing,
+            on_milestone=on_milestone,
         )
         # How much the work on one commission may use before the user is
         # asked, where the user set a number of their own (``usage_limit.py``).
@@ -407,6 +421,17 @@ class NekoPowerHost:
             usage_limit_store=self.usage_limit_store,
             enabled=enabled,
         )
+        # External messaging channel bridge (ZMQ plugins, outbox, notes, seen-state).
+        self.channel_adapter = ExternalChannelAdapter(
+            ledger=self.ledger,
+            paths=self.paths,
+            channels=self.channels,
+            memory_bridge=self.memory_bridge,
+            downlink_pusher=downlink_pusher,
+            prefilter_fn=channel_prefilter,
+            default_lanlan_provider=default_lanlan_provider,
+        )
+        self.task_agents.set_dialogue_compacted_callback(self.channel_adapter.forget_seen_for_session)
         # Set when shutting down starts; the task finishes when it is done.
         self._shut_down = False
         # Changes of where a project works that are under way: kept so that they are carried through.
@@ -518,6 +543,7 @@ class NekoPowerHost:
         if not self._cron_kicked:
             self._cron_kicked = True
             self.cron.kick()
+            self.channel_adapter.kick_recovery()
         if self._trees_looked_at is not None:
             return
         # Likewise the git worktrees an earlier run left: gone through in the
@@ -3214,6 +3240,7 @@ class NekoPowerHost:
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
             ("cron", self.cron.close),
+            ("external channels", self.channel_adapter.shutdown),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),

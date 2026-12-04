@@ -39,6 +39,7 @@ These documents preserve design intent and implementation context. They are grou
 - [User-driven memory evidence](./memory-evidence-rfc)
 - [Learned-memory sync across devices, schema 3](./long-term-memory-sync-v3)
 - [Shared experiences, the sectioned recent memo and the people/works line in fact extraction](./shared-experience-memory)
+- [Legacy in-game memory cleanup](./legacy-memory-cleanup-rfc)
 - [Plugin control requests and entry execution](./plugin-control-rpc)
 - [PNGTuber lightweight avatar](./pngtuber-lightweight-avatar-plan)
 - [Proactive chat domain refactor](./proactive-chat-domain-refactor-design) — Chinese-only. The move of proactive-chat logic into `main_logic/proactive_chat/`; the body is the 2026-07-22 snapshot and a dated section lists modules and gates added since.

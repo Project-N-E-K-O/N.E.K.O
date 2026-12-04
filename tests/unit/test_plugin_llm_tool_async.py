@@ -2572,12 +2572,19 @@ async def test_host_name_lock_is_released_when_the_call_is_cancelled(monkeypatch
 
 
 async def _until_name_has_waiters(registry, count: int, name: str = "tool_a") -> None:
-    """Yield until ``count`` calls hold or wait for the name lock."""
-    for _ in range(1000):
+    """Wait until ``count`` calls hold or wait for the name lock.
+
+    Waits by the clock, not by turns of the loop: before it takes the name lock
+    a register checks the plugin in a worker thread, and a busy machine can take
+    longer over that hop than any number of bare loop turns.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 30
+    while loop.time() < deadline:
         entry = registry._name_locks.get((PLUGIN_ID, name))
         if entry is not None and entry[1] >= count:
             return
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.005)
     raise AssertionError(f"name lock never reached {count} holders/waiters")
 
 

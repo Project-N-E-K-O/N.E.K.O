@@ -597,3 +597,290 @@ test('synchronous release or new session during return-ball-drag-motion skips po
 });
 
 
+
+// --- Drag momentum push and eject cap -------------------------------------
+//
+// While a body is dragged, the push it hands to the body it touches follows
+// the measured drag speed (slow drags nudge, fast swings keep the original
+// 220px/s push and never exceed it), and one resolve pass may eject the pushed
+// body at most _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_EJECT_MAX_PX. Free-vs-free
+// contacts and calls without drag options keep the original resolver.
+
+function overlapPair(r, { desktop = false } = {}) {
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 300 + 96 - 60); // 60px horizontal overlap with the cat
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.desktop = desktop;
+  return yarn;
+}
+
+test('drag push velocity is bounded between the still-hold floor and the original push', () => {
+  const r = runtime();
+  const push = r.context._getNekoIdleCat1PlaygroundDragPushVelocity;
+  assert.equal(push(0), 20, 'a still hold still nudges');
+  assert.equal(push(-50), 20);
+  assert.equal(push(Number.NaN), 20);
+  assert.equal(push(undefined), 20);
+  assert.equal(push(Number.POSITIVE_INFINITY), 20, 'a non-finite speed never leaks into physics');
+  assert.equal(push(200), 200 * 0.45, 'mid speeds scale linearly');
+  assert.equal(push(1e6), 220, 'a hard fling keeps the original push and never exceeds it');
+});
+
+test('drag resolve options are empty unless a body is actually dragged', () => {
+  const r = runtime();
+  assert.deepEqual({ ...r.context._getNekoIdleCat1PlaygroundDragResolveOptions(r.state) }, {});
+  r.state.draggingBodyId = 'cat';
+  assert.deepEqual({ ...r.context._getNekoIdleCat1PlaygroundDragResolveOptions(r.state) }, {},
+    'a stale draggingBodyId without a dragging body is ignored');
+  r.body.dragging = true;
+  r.state.dragSpeedPxPerSec = 100;
+  const options = r.context._getNekoIdleCat1PlaygroundDragResolveOptions(r.state);
+  assert.equal(options.dragPushVelocityPxPerSec, 45);
+  assert.equal(options.dragEjectMaxPx, 24);
+});
+
+test('a dragged body caps how far one resolve pass ejects the touched body', () => {
+  const r = runtime();
+  const yarn = overlapPair(r);
+  r.body.dragging = true;
+  const yarnStartX = yarn.x;
+  r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state,
+    { dragPushVelocityPxPerSec: 220, dragEjectMaxPx: 24 });
+  assert.ok(Math.abs(yarn.x - yarnStartX - 24) < 1e-9, `yarn moved ${yarn.x - yarnStartX}px, expected 24`);
+  assert.ok(yarn.vx > 0, 'the eject direction is kept');
+  // Without drag options the original resolver ejects the full overlap.
+  const r2 = runtime();
+  const yarn2 = overlapPair(r2);
+  r2.body.dragging = true;
+  const yarn2StartX = yarn2.x;
+  r2.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r2.state);
+  assert.ok(yarn2.x - yarn2StartX > 24, 'no options keeps the original full eject');
+});
+
+test('the desktop mirror body is never eject-capped', () => {
+  const r = runtime();
+  const yarn = overlapPair(r, { desktop: true });
+  r.body.dragging = true;
+  const yarnStartX = yarn.x;
+  r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state,
+    { dragPushVelocityPxPerSec: 220, dragEjectMaxPx: 24 });
+  assert.ok(yarn.x - yarnStartX > 24, 'the desktop mirror keeps the full correction');
+});
+
+test('the push on the touched body scales with drag speed and stays finite at both extremes', () => {
+  const pushFor = (dragSpeed) => {
+    const r = runtime();
+    const yarn = overlapPair(r);
+    r.body.dragging = true;
+    r.state.draggingBodyId = 'cat';
+    r.state.dragSpeedPxPerSec = dragSpeed;
+    r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state,
+      r.context._getNekoIdleCat1PlaygroundDragResolveOptions(r.state));
+    assert.ok(Number.isFinite(yarn.vx) && Number.isFinite(yarn.vy) && Number.isFinite(yarn.x), 'finite state');
+    return Math.abs(yarn.vx);
+  };
+  const still = pushFor(0);
+  const slow = pushFor(150);
+  const fast = pushFor(5000);
+  const original = 220 / 0.65; // original push * inverse yarn mass (cat is heavier, ratio 1)
+  assert.ok(Math.abs(still - 20 / 0.65) < 1e-9, `still hold push ${still}`);
+  assert.ok(still < slow && slow < fast, `push grows with drag speed (${still}, ${slow}, ${fast})`);
+  assert.ok(Math.abs(fast - original) < 1e-9, `fast swing keeps the original push (${fast} vs ${original})`);
+  assert.ok(pushFor(Number.NaN) === still, 'a NaN drag speed behaves like a still hold');
+});
+
+test('free-vs-free contacts ignore drag options', () => {
+  const run = (options) => {
+    const r = runtime();
+    const yarn = overlapPair(r);
+    yarn.vx = -120;
+    r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state, options);
+    return { yarnX: yarn.x, yarnVx: yarn.vx, catX: r.body.x, catVx: r.body.vx };
+  };
+  assert.deepEqual(run({ dragPushVelocityPxPerSec: 20, dragEjectMaxPx: 24 }), run(undefined));
+});
+
+test('pointer drags measure speed from event time: slow drags push softly, fast drags keep the original push', async () => {
+  const dragInto = async (stepPx, stepMs) => {
+    const r = runtime();
+    settleCat(r, 300);
+    const yarn = settleYarn(r, 520);
+    r.body.mass = 2; r.body.inverseMass = 0.5;
+    yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+    grab(r, r.body);
+    let pointerX = r.body.x + 48;
+    const pointerY = r.body.y + 48;
+    let peak = 0;
+    for (let i = 0; i < 40 && peak === 0; i += 1) {
+      await r.advance(stepMs);
+      pointerX += stepPx;
+      movePointer(r, pointerX, pointerY);
+      peak = Math.max(peak, Math.abs(yarn.vx));
+    }
+    assert.ok(peak > 0, 'the drag reached the yarn');
+    assert.ok(Number.isFinite(r.state.dragSpeedPxPerSec));
+    return { peak, speed: r.state.dragSpeedPxPerSec };
+  };
+  const slow = await dragInto(4, 32); // ~125px/s
+  const fast = await dragInto(40, 16); // ~2500px/s
+  assert.ok(Math.abs(slow.speed - 125) < 1e-6, `slow drag speed ${slow.speed}`);
+  assert.ok(slow.peak < 0.5 * fast.peak, `slow push ${slow.peak} must be well below fast push ${fast.peak}`);
+  assert.ok(Math.abs(fast.peak - 220 / 0.65) < 1e-9, `fast push keeps the original value (${fast.peak})`);
+});
+
+test('a slow lift past the drag threshold pushes an adjacent yarn at the still-hold floor', async () => {
+  const r = runtime();
+  settleCat(r, 300);
+  const yarn = settleYarn(r, 300 + 96 - 30); // tucked against the cat's right side
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  grab(r, r.body);
+  // Hold for 500ms, then creep 8px: the threshold-crossing sample carries the
+  // whole pre-threshold distance and must not read as a one-frame fling.
+  await r.advance(500);
+  movePointer(r, r.body.x + 48 + 8, r.body.y + 48);
+  assert.equal(r.state.draggingBodyId, 'cat');
+  assert.ok(Math.abs(r.state.dragSpeedPxPerSec - 8 / 0.5) < 1e-6,
+    `the first sample is timed from the press (${r.state.dragSpeedPxPerSec})`);
+  assert.ok(Math.abs(yarn.vx) > 0, 'the creep touched the yarn');
+  assert.ok(Math.abs(yarn.vx) <= 20 / 0.65 + 1e-9, `push stays at the floor (${yarn.vx})`);
+});
+
+test('desktop-forwarded pointer events time the drag speed from their lowercase timestamp', () => {
+  const r = runtime();
+  settleCat(r, 300);
+  grab(r, r.body);
+  const x0 = r.body.x + 48;
+  const y0 = r.body.y + 48;
+  const move = (clientX, timestamp) => r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button, {
+    type: 'pointermove', pointerId: 7, clientX, clientY: y0, timestamp, preventDefault() {},
+  });
+  move(x0 + 12, 1000);
+  const before = { x: r.body.x, y: r.body.y };
+  move(x0 + 22, 1050); // forwarded 50ms apart, delivered in one batch
+  const expected = Math.hypot(r.body.x - before.x, r.body.y - before.y) / 0.05;
+  assert.ok(expected > 0);
+  assert.ok(Math.abs(r.state.dragSpeedPxPerSec - expected) < 1e-6,
+    `speed ${r.state.dragSpeedPxPerSec} vs ${expected}`);
+});
+
+test('a press and move timed on different clocks fall back to the local clock instead of a near-zero speed', async () => {
+  const r = runtime();
+  settleCat(r, 300);
+  grab(r, r.body); // DOM-style press: no event time, so the local clock is used
+  await r.advance(16);
+  const x0 = r.body.x;
+  // Forwarded move stamped with a wall-clock time far from the local clock.
+  r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button, {
+    type: 'pointermove', pointerId: 7, clientX: r.body.x + 48 + 120, clientY: r.body.y + 48,
+    timestamp: 1.7e12, preventDefault() {},
+  });
+  const moved = Math.abs(r.body.x - x0);
+  assert.ok(moved > 100);
+  assert.ok(Math.abs(r.state.dragSpeedPxPerSec - moved / 0.016) < 1e-6,
+    `a 16ms fling must read as fast (${r.state.dragSpeedPxPerSec})`);
+});
+
+test('a still hold after a fling decays the push speed instead of reusing the fling', async () => {
+  const r = runtime();
+  settleCat(r, 300);
+  settleYarn(r, 900);
+  grab(r, r.body);
+  const heldPointerX = r.body.x + 48 + 200;
+  const heldPointerY = r.body.y + 48;
+  movePointer(r, heldPointerX, heldPointerY);
+  const flingSpeed = r.state.dragSpeedPxPerSec;
+  assert.ok(flingSpeed > 1000);
+  for (let f = 0; f < 30; f += 1) await r.frame(16);
+  assert.ok(r.state.dragSpeedPxPerSec < flingSpeed * 0.02,
+    `held still for ~0.5s, drag speed should fade (got ${r.state.dragSpeedPxPerSec})`);
+  assert.ok(r.state.dragSpeedPxPerSec >= 0 && Number.isFinite(r.state.dragSpeedPxPerSec));
+  // A zero-length pointer move (no movement) records a zero speed, never NaN.
+  movePointer(r, heldPointerX, heldPointerY);
+  await r.advance(16);
+  movePointer(r, heldPointerX, heldPointerY);
+  assert.equal(r.state.dragSpeedPxPerSec, 0);
+});
+
+test('a deep overlap during a drag never leaves the yarn outside the viewport or overlapping at rest', async () => {
+  const r = runtime();
+  const yarn = overlapPair(r);
+  grab(r, r.body);
+  // Start dragging with a tiny move, then hold still while the RAF resolves.
+  movePointer(r, r.body.x + 48 + 6, r.body.y + 48);
+  for (let f = 0; f < 20; f += 1) {
+    await r.frame(16);
+    assert.ok(Number.isFinite(yarn.x) && Number.isFinite(yarn.y), `frame ${f}: finite yarn position`);
+    assert.ok(yarn.x >= yarn.wallLeft - 1e-6 && yarn.x <= yarn.wallRight + 1e-6, `frame ${f}: yarn inside walls`);
+  }
+  assertNotOverlapping(r.context, r.body, yarn, 'after holding still');
+});
+
+// --- Yarn mass setting -----------------------------------------------------
+
+function withStorage(r, initial = {}) {
+  const store = new Map(Object.entries(initial));
+  r.window.localStorage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)); },
+    removeItem: key => { store.delete(key); },
+  };
+  return store;
+}
+
+test('the yarn mass setting defaults to the original mass and clamps stored values', () => {
+  const r = runtime();
+  const api = r.window.nekoIdleCat1Playground;
+  const store = withStorage(r);
+  assert.equal(api.getYarnMass(), 0.65, 'no stored value keeps the original default');
+  for (const [raw, expected] of [['', 0.65], ['abc', 0.65], ['NaN', 0.65], ['2.5', 2.5],
+    ['0', 0.2], ['-3', 0.2], ['99', 5], ['0.2', 0.2], ['5', 5]]) {
+    store.set('neko.gravityCat.yarnMass', raw);
+    assert.equal(api.getYarnMass(), expected, `stored ${JSON.stringify(raw)}`);
+  }
+  r.window.localStorage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+  assert.equal(api.getYarnMass(), 0.65, 'storage errors fall back to the default');
+  assert.equal(api.setYarnMass(1.5), 1.5, 'storage errors do not break live updates');
+});
+
+test('setting the yarn mass persists it and live-applies it to active yarn bodies', () => {
+  const r = runtime();
+  const api = r.window.nekoIdleCat1Playground;
+  const store = withStorage(r);
+  const yarn = r.state.bodies.get('yarn');
+  assert.equal(api.setYarnMass(3), 3);
+  assert.equal(store.get('neko.gravityCat.yarnMass'), '3');
+  assert.equal(yarn.mass, 3);
+  assert.equal(yarn.inverseMass, 1 / 3);
+  assert.equal(api.getYarnMass(), 3);
+  assert.equal(api.setYarnMass(100), 5, 'out-of-range writes are clamped');
+  assert.equal(yarn.inverseMass, 1 / 5);
+  assert.equal(api.setYarnMass(0.01), 0.2);
+  assert.equal(yarn.inverseMass, 1 / 0.2, 'live inverse mass matches what body creation would normalize to');
+  assert.equal(api.setYarnMass('not a number'), 0.2, 'an invalid write keeps the current value');
+  assert.equal(store.get('neko.gravityCat.yarnMass'), '0.2');
+  assert.equal(r.body.mass !== yarn.mass, true, 'the cat body is untouched');
+});
+
+test('a yarn mass change from another window is applied through the storage event', () => {
+  const r = runtime();
+  const store = withStorage(r);
+  const yarn = r.state.bodies.get('yarn');
+  store.set('neko.gravityCat.yarnMass', '4');
+  r.window.dispatchEvent({ type: 'storage', key: 'neko.gravityCat.yarnMass', newValue: '4' });
+  assert.equal(yarn.mass, 4);
+  r.window.dispatchEvent({ type: 'storage', key: 'unrelated', newValue: '1' });
+  assert.equal(yarn.mass, 4);
+  store.delete('neko.gravityCat.yarnMass');
+  r.window.dispatchEvent({ type: 'storage', key: 'neko.gravityCat.yarnMass', newValue: null });
+  assert.equal(yarn.mass, 0.65, 'clearing the setting restores the original mass');
+  // localStorage.clear() in another window fires a storage event with a null key.
+  store.set('neko.gravityCat.yarnMass', '4');
+  r.window.dispatchEvent({ type: 'storage', key: 'neko.gravityCat.yarnMass', newValue: '4' });
+  assert.equal(yarn.mass, 4);
+  store.clear();
+  r.window.dispatchEvent({ type: 'storage', key: null, newValue: null });
+  assert.equal(yarn.mass, 0.65, 'clearing all storage restores the original mass');
+  assert.equal(yarn.inverseMass, 1 / 0.65);
+});

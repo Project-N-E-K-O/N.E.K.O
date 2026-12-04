@@ -1,0 +1,343 @@
+"""Command line of nekobox: ``python -m tests.nekobox <command>``.
+
+Commands:
+
+- ``run``     -- run a configuration end to end against the real stack
+- ``resume``  -- go on with a run that stopped, from its latest end-of-day snapshot
+- ``status``  -- where a run is: simulated time, sessions done, whether it is alive
+- ``stop`` / ``pause`` / ``continue`` -- steer a run that is going
+- ``plan``    -- print the session plan a configuration produces (no network, no stack)
+- ``check``   -- look at this machine before a run: key file, embedding model, ports
+- ``visuals`` -- the picture library: ``plan``, ``render`` (templates), ``generate`` (image model)
+- ``mcp``     -- serve the run records to an outside agent over MCP (stdio)
+
+Run from the repository root, with the project environment::
+
+    uv run python -m tests.nekobox run --config one_day
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as dt
+import json
+import sys
+
+from tests.nekobox import keys, paths, realroot, runctl
+from tests.nekobox.config import RunConfig, RunConfigError, load_run_config
+from tests.nekobox.schedule import ScheduleError, build_downtimes, build_schedule, summarize
+from tests.nekobox.simuser.persona import PersonaError, load_persona
+
+
+def _load(args: argparse.Namespace) -> RunConfig:
+    config = load_run_config(args.config)
+    # "is not None", not truthiness: ``--days 0`` is a mistake to report, not an
+    # override to drop while the run quietly uses the file's number of days.
+    if args.days is not None:
+        config.days = args.days
+    if args.start is not None:
+        try:
+            config.start = dt.datetime.fromisoformat(args.start)
+        except ValueError as exc:
+            raise RunConfigError("--start must be an ISO local datetime such as 2027-03-01T07:30:00") from exc
+    if args.name is not None:
+        config.name = args.name.strip()
+    if args.seed is not None:
+        config.seed = args.seed
+    if args.route is not None:
+        config.neko.free_route = args.route
+    if args.proactive_cap is not None:
+        config.proactive.max_requests_per_linger = args.proactive_cap
+    # The overrides go through the same checks as the file they replace.
+    return config.validate()
+
+
+def _print_summary(summary: dict) -> None:
+    def line(label: str, value) -> None:
+        print(f"  {label:<32}{value}")
+
+    print("")
+    print(f"nekobox run {summary['name']!r}: " + ("FAILED: " + summary["failure"] if summary["failure"] else "finished"))
+    line("run directory", summary["run_dir"])
+    line("simulated time", f"{summary['sim_start']} -> {summary['sim_end']} ({summary['days']} day(s))")
+    line("free tier entry / content", f"{summary.get('free_route')} / {summary.get('content_region')}")
+    line("real time", f"{summary['real_seconds'] / 60:.1f} min  {summary.get('real_seconds_by_part')}")
+    counts = summary["counts"]
+    line("sessions", f"{counts.get('sessions_ok', 0)} ok, {counts.get('sessions_failed', 0)} failed")
+    line("user messages / pictures", f"{counts.get('user:message', 0)} / {counts.get('images_sent', 0)}")
+    line("replies / greetings / proactive", "{} / {} / {}".format(
+        counts.get("assistant:reply", 0), counts.get("assistant:greeting", 0), counts.get("assistant:proactive", 0),
+    ))
+    line("turns without a reply", f"{counts.get('turns_without_reply', 0)} (rate limited: {counts.get('turns_rate_limited', 0)})")
+    line("proactive requests", f"{counts.get('proactive_requests', 0)}, with a screenshot {counts.get('proactive_with_screenshot', 0)}")
+    closed = {key.split(":", 1)[1]: value for key, value in counts.items() if key.startswith("app_closed:")}
+    line("application started / closed", f"{counts.get('boots', 0)} / {closed or 0}")
+    line("days snapshotted", summary.get("days_snapshotted"))
+    simuser = summary["simuser"]
+    line("simulated user", f"{simuser['calls']} calls, {simuser['prompt_tokens']} in / {simuser['completion_tokens']} out tokens ({simuser['model']})")
+    neko = summary["neko_tokens"]
+    line("NEKO side (token tracker)", f"{neko['calls']} calls, {neko['prompt_tokens']} in / {neko['completion_tokens']} out tokens")
+    calls = summary["neko_calls"]
+    line("NEKO side (HTTP)", f"{calls['total']} external calls, statuses {calls['by_status']}")
+    forward = summary["fast_forward"]
+    line("fast-forward", f"{forward['jumped_sim_seconds'] / 3600:.1f} simulated hours in {forward['steps']} steps, {forward['real_seconds']:.0f} real s")
+    line("truth ledger", summary["ledger"])
+    line("memory", summary["memory_evidence"].get("counts"))
+    foreign = summary["prompt_evidence"].get("window_titles_not_from_library")
+    line("window titles not from library", foreign if foreign else "none")
+    real_data = summary["real_data"]
+    unreadable = real_data.get("unreadable_count", 0)
+    line("real data untouched", f"{real_data['clean']}" + (f" (check incomplete: {unreadable} unreadable)" if unreadable else ""))
+    line("real application's ports", summary.get("connections_to_real_application_ports") or "never connected to")
+    worked = [row["loop"] for row in summary["loops"] if row["work_log_lines"]]
+    line("loops that logged work", ", ".join(worked) or "none")
+    print("  summary file: " + summary["run_dir"] + "/record/summary.json")
+
+
+def _run_engine(engine_factory) -> int:
+    from tests.nekobox.engine import EngineError
+    from tests.nekobox.snapshots import SnapshotError
+    from tests.nekobox.stack.process import StackError
+    from tests.nekobox.stack.provision import ProvisionError
+    from tests.nekobox.visuals.library import VisualsError
+
+    engine = None
+    try:
+        engine = engine_factory()
+        summary = asyncio.run(engine.run())
+    except KeyboardInterrupt:
+        # The run winds itself down and writes its summary before this arrives.
+        # One Ctrl-C always gets that far; more of them while it is winding
+        # down can cut it short, and then the stack stops on its own.
+        where = f" What was recorded until then is in {engine.run_dir}." if engine is not None else ""
+        print(f"nekobox: interrupted.{where}", file=sys.stderr)
+        return 130
+    except (
+        EngineError, keys.KeyError_, PersonaError, RunConfigError, ProvisionError, StackError, SnapshotError, VisualsError,
+    ) as exc:
+        # All of these stop a run before the stack starts: a key that is
+        # missing, a character or language there is no template for, no free
+        # block of ports. Once the stack is up, a failure is caught inside
+        # run() and ends in a summary and exit code 1 instead.
+        print(f"nekobox: {exc}", file=sys.stderr)
+        return 2
+    _print_summary(summary)
+    # A stop that was asked for and carried out. One after which the stack could not be stopped is a
+    # failure like any other, and falls through to the next line.
+    if summary.get("stopped_on_request") and not summary.get("stack_left_running"):
+        return 4
+    if summary["failure"]:
+        return 1
+    return 0 if summary["real_data"]["clean"] else 3
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    from tests.nekobox.engine import Engine
+
+    config = _load(args)
+    return _run_engine(lambda: Engine(config))
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    from tests.nekobox.engine import Engine
+
+    run_dir = runctl.resolve_run_dir(args.run)
+    if runctl.orchestrator_at_work(run_dir):
+        progress = runctl.read_progress(run_dir)
+        print(f"nekobox: run {run_dir.name} is still going (pid {progress.get('pid')}); stop it first", file=sys.stderr)
+        return 2
+    return _run_engine(lambda: Engine.for_resume(run_dir))
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    if args.run:
+        print(json.dumps(runctl.read_progress(runctl.resolve_run_dir(args.run)), ensure_ascii=False, indent=2))
+        return 0
+    for run_dir in runctl.list_run_dirs():
+        progress = runctl.read_progress(run_dir)
+        print(
+            f"{run_dir.name:<44} {progress.get('state', '?'):<12} day {progress.get('sim_day', '?')}/{progress.get('days', '?')}"
+            f"  {progress.get('sim_time', '')}"
+        )
+    return 0
+
+
+def cmd_flag(args: argparse.Namespace) -> int:
+    run_dir = runctl.resolve_run_dir(args.run)
+    if args.command == "continue":
+        cleared = runctl.clear_flag(run_dir, "pause")
+        print(f"{run_dir.name}: " + ("pause flag removed" if cleared else "was not paused"))
+    else:
+        print(f"{run_dir.name}: {args.command} flag set at {runctl.set_flag(run_dir, args.command, note='command line')}")
+    return 0
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    config = _load(args)
+    sessions = build_schedule(
+        config.routine,
+        run_start=config.start,
+        days=config.days,
+        seed=config.seed,
+        close_linger_seconds=config.proactive.linger_seconds,
+        walk_away_linger_seconds=config.routine.walk_away_linger_seconds,
+    )
+    downtimes, kept = build_downtimes(config.app_closed, sessions, run_start=config.start, days=config.days, seed=config.seed)
+    kept_ids = {session.session_id for session in kept}
+    for session in sessions:
+        after = [item for item in downtimes if item.session_id == session.session_id]
+        notes = "".join(
+            f"  [crash after turn {item.after_turn}, back in {item.downtime_seconds / 60:.0f} min]" if item.kind == "crash"
+            else f"  [then closed ({item.kind}) until {item.until:%m-%d %H:%M}]"
+            for item in after
+        )
+        dropped = "" if session.session_id in kept_ids else "  [does not happen: application closed]"
+        print(
+            f"day {session.day:>2}  {session.start.strftime('%Y-%m-%d %a %H:%M')}  {session.kind:<10} "
+            f"~{session.planned_turns:>2} turns  ends by {session.ending:<9} linger {session.linger_seconds / 60:.0f} min"
+            f"{notes}{dropped}"
+        )
+    print(json.dumps(summarize(kept, days=config.days, downtimes=downtimes), ensure_ascii=False))
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    from tests.nekobox.engine import EngineError, preflight
+    from tests.nekobox.visuals.library import Library, VisualsError
+
+    config = _load(args)
+    problems = 0
+    try:
+        persona = load_persona(config.persona)
+        for warning in preflight(config, persona):
+            print(f"warning: {warning}")
+        print(f"persona {persona.id!r}: {persona.length_in_days} days, {len(persona.facts_by_id)} facts, "
+              f"{len(persona.corrections())} corrections")
+        library = Library(persona)
+        print(f"picture library: {json.dumps(library.summary(), ensure_ascii=False)}")
+    except (EngineError, PersonaError, VisualsError) as exc:
+        print(f"problem: {exc}")
+        problems += 1
+    try:
+        model = keys.resolve_model_config(
+            provider=config.simuser.provider, model=config.simuser.model,
+            key_source=config.simuser.key_source, max_tokens=config.simuser.max_tokens, timeout=config.simuser.timeout,
+        )
+        print(f"simulated user model: {model.summary()}")
+    except keys.KeyError_ as exc:
+        print(f"problem: {exc}")
+        problems += 1
+    print(f"free tier entry: {config.neko.free_route}; content region: {config.neko.content_region}")
+    print(f"key file: {paths.keys_file()}")
+    print(f"run data: {paths.runs_dir()}")
+    print(f"real application ports listening: {realroot.real_app_ports_in_use() or 'none'}")
+    return 1 if problems else 0
+
+
+def cmd_visuals(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from tests.nekobox.visuals import generate
+    from tests.nekobox.visuals.library import Library, VisualsError
+
+    try:
+        persona = load_persona(args.persona)
+        library = Library(persona, directory=Path(args.library).expanduser() if args.library else None)
+        if args.action == "render":
+            drawn = library.render_templates()
+            print(json.dumps({"drawn": drawn, **library.summary()}, ensure_ascii=False, indent=2))
+            return 0
+        plan = generate.plan(
+            library, model=args.model, quality=args.quality, only=args.only, force=args.force,
+            describe_pictures=not args.no_describe,
+        )
+        if args.action == "plan":
+            print(json.dumps(
+                {**library.summary(), "generation": plan.to_dict(), "spent_so_far": generate.library_cost(library.directory)},
+                ensure_ascii=False, indent=2,
+            ))
+            return 0
+        if not args.yes:
+            print(
+                f"nekobox: this would ask {args.model} for {len(plan.todo)} pictures, about ${plan.estimate_usd:.2f}. "
+                "Nothing was sent. Say --yes to do it.", file=sys.stderr,
+            )
+            return 2
+        result = asyncio.run(generate.generate(
+            library, model=args.model, quality=args.quality, budget_usd=args.budget, only=args.only, force=args.force,
+            describe_pictures=not args.no_describe,
+        ))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result["stopped"] else 0
+    except (PersonaError, VisualsError, generate.GenerateError, keys.KeyError_) as exc:
+        print(f"nekobox: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from tests.nekobox import mcp_server
+
+    mcp_server.main()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    from tests.nekobox.visuals import generate as visuals_generate
+
+    parser = argparse.ArgumentParser(prog="python -m tests.nekobox", description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, handler, text in (
+        ("run", cmd_run, "run a configuration against the real stack"),
+        ("plan", cmd_plan, "print the session plan of a configuration"),
+        ("check", cmd_check, "check this machine before a run"),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--config", default="one_day", help="a shipped configuration name or a path to a JSON file")
+        command.add_argument("--days", type=int, help="override the number of simulated days")
+        command.add_argument("--start", help="override the simulated start, e.g. 2027-03-01T07:30:00")
+        command.add_argument("--name", help="override the run name")
+        command.add_argument("--seed", type=int, help="override the random seed")
+        command.add_argument("--route", help="override the free tier's entry: auto, mainland or overseas")
+        command.add_argument(
+            "--proactive-cap", type=int, dest="proactive_cap",
+            help="override the cap on proactive requests per idle window (0: none, as on the page)",
+        )
+        command.set_defaults(handler=handler)
+    resume = commands.add_parser("resume", help="go on with a stopped run from its latest end-of-day snapshot")
+    resume.add_argument("--run", required=True, help="the run's directory name under the runs directory")
+    resume.set_defaults(handler=cmd_resume)
+    status = commands.add_parser("status", help="where a run is; without --run, one line per run")
+    status.add_argument("--run", help="the run's directory name")
+    status.set_defaults(handler=cmd_status)
+    for name, text in (
+        ("stop", "make a run wind down at its next safe point (it can be resumed)"),
+        ("pause", "make a run wait at its next safe point"),
+        ("continue", "let a paused run go on"),
+    ):
+        flag = commands.add_parser(name, help=text)
+        flag.add_argument("--run", required=True, help="the run's directory name")
+        flag.set_defaults(handler=cmd_flag)
+    visuals = commands.add_parser("visuals", help="the picture library")
+    visuals.add_argument("action", choices=("plan", "render", "generate"))
+    visuals.add_argument("--persona", default="xiaoman")
+    visuals.add_argument("--library", help="library directory (default: <data dir>/visuals/<persona>)")
+    visuals.add_argument("--model", default=visuals_generate.DEFAULT_MODEL)
+    visuals.add_argument("--quality", default=visuals_generate.DEFAULT_QUALITY)
+    visuals.add_argument("--budget", type=float, default=visuals_generate.DEFAULT_BUDGET_USD, help="most US dollars to spend")
+    visuals.add_argument("--only", action="append", help="generate only this scene (repeatable)")
+    visuals.add_argument("--force", action="store_true", help="make a picture again even if it is in the library")
+    visuals.add_argument("--no-describe", action="store_true", help="do not ask a vision model what each picture shows")
+    visuals.add_argument("--yes", action="store_true", help="really call the image model (generate does nothing without it)")
+    visuals.set_defaults(handler=cmd_visuals)
+    mcp = commands.add_parser("mcp", help="serve run records over MCP on stdio")
+    mcp.set_defaults(handler=cmd_mcp)
+    args = parser.parse_args(argv)
+    try:
+        return args.handler(args)
+    except (RunConfigError, ScheduleError, runctl.RunControlError) as exc:
+        print(f"nekobox: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
