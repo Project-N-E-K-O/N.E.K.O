@@ -49,11 +49,12 @@ from utils.file_utils import (
 # fail while staging even though the final path would have fitted.
 _MIGRATION_STAGING_DIR = ".mig-staging"
 
-# Two threads can enter the migration: config_manager/__init__.py notes that
-# ``_config_manager_migrated`` is not thread-safe. Without this they share a
-# workspace parent, and one run's cleanup deletes the other's live copy.
-# Serialising is cheaper than making every step concurrency-safe, and this
-# runs once per process.
+# Outer singleton initialization now serialises ``get_config_manager(migrate=True)``
+# via ``_config_manager_migration_lock``, and ``_MIGRATION_LOCK`` remains as
+# defense-in-depth plus protection for direct ``migrate_memory_files()`` calls.
+# Without serialisation two runs would share a workspace parent, and one run's
+# cleanup would delete the other's live copy. Serialising is cheaper than making
+# every step concurrency-safe, and this runs once per process.
 # A workspace nothing has touched for this long is not a live migration,
 # it is what a run killed outright left behind. Generous on purpose: the
 # cost of being wrong is deleting a concurrent run's live copy, and the
@@ -1333,11 +1334,12 @@ class MigrationsMixin:
     def migrate_memory_files(self):
         """Migrate seeded memory into the runtime root, once, serialised.
 
-        Two threads can reach this: config_manager/__init__.py notes that
-        ``_config_manager_migrated`` is not thread-safe. Unserialised they
-        share the staging parent, and one run cleans up while the other
-        is still copying. It runs once per process, so a lock is cheaper
-        than making every step concurrency-safe.
+        ``get_config_manager(migrate=True)`` now serialises outer migrations with
+        ``_config_manager_migration_lock``, and ``_MIGRATION_LOCK`` stays as
+        defense-in-depth for direct ``migrate_memory_files()`` callers.
+        Unserialised they would share the staging parent, and one run would clean
+        up while another was still copying. A lock is cheaper than making every
+        step concurrency-safe.
         """
         with _MIGRATION_LOCK:
             self._migrate_memory_files_unlocked()
