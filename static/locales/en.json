@@ -127,7 +127,8 @@
             "message": "Looks like you're focused on work. I can turn off the screen-sharing source for proactive chat, so I won't distract you or seem to be peeking. Turn it off?",
             "accept": "Yes, turn off screen sharing",
             "decline": "No, keep it on"
-        }
+        },
+        "never": "Don't remind me"
     },
     "characterProfile": {
         "gender": "Gender",

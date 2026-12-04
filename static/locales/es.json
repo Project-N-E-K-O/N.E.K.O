@@ -127,7 +127,8 @@
             "message": "Parece que estás concentrado en el trabajo. Puedo desactivar la fuente de pantalla compartida de la charla proactiva, así no te distraigo ni parece que espío. ¿La desactivo?",
             "accept": "Sí, desactiva la pantalla compartida",
             "decline": "No, déjala"
-        }
+        },
+        "never": "No me lo recuerdes"
     },
     "characterProfile": {
         "gender": "Género",

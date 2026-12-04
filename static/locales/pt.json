@@ -127,7 +127,8 @@
             "message": "Parece que você está focado no trabalho. Posso desligar a fonte de compartilhamento de tela do bate-papo proativo, assim não atrapalho nem pareço estar espiando. Desligar?",
             "accept": "Sim, desliga o compartilhamento de tela",
             "decline": "Não, deixa ligado"
-        }
+        },
+        "never": "Não me lembre"
     },
     "characterProfile": {
         "gender": "Gênero",

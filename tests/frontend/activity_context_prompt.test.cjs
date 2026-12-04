@@ -354,3 +354,27 @@ for (const prefix of ['live2d', 'vrm', 'mmd']) {
     }
   });
 }
+for (const context of ['work', 'play']) {
+  test(`"don't remind me" on a ${context} prompt turns the switch off without touching screen sharing`, async () => {
+    const h = boot();
+    if (context === 'play') h.window.appState.proactiveVisionChatEnabled = false;
+    const other = context === 'work' ? 'play' : 'work';
+    if (other === 'play') h.window.appState.proactiveChatEnabled = false;
+    const pending = h.window.appContextPrompt.handle(context);
+    assert.equal(h.prompts.length, 1);
+    assert.equal(h.prompts[0].config.buttons.map(b => b.value).join(','), 'never,decline,accept');
+    // A signal of the other kind arrives while this dialog is open.
+    await h.window.appContextPrompt.handle(other);
+    h.prompts[0].resolve('never');
+    await pending;
+    await tick();
+    assert.equal(h.window.activityContextPromptEnabled, false);
+    assert.equal(h.window.appState.activityContextPromptEnabled, false);
+    assert.equal(h.saves, 1);
+    assert.equal(h.window.appState.proactiveVisionChatEnabled, context === 'work');
+    // The queued signal is dropped and later signals stay quiet.
+    assert.equal(h.prompts.length, 1);
+    await h.window.appContextPrompt.handle(other);
+    assert.equal(h.prompts.length, 1);
+  });
+}

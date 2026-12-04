@@ -8,6 +8,7 @@
  * 本模块只负责「要不要弹 + 弹什么 + 用户选了之后改哪个设置」：
  *   - 对所有用户生效（原 A/B 实验组 vision_chat_default_off 的机制已合并进 main）；
  *   - activityContextPromptEnabled 可持久关闭两类提示，不改变主动搭话或屏幕来源；
+ *     设置里的开关和弹窗里的「不再提醒」改的是同一个值，拦截只在前端做；
  *   - 每个 app 会话每类（play / work）最多弹一次（模块级标志，刷新页面即新会话）；
  *   - play（游戏/娱乐）→ 问要不要开启主动搭话里的「屏幕分享来源」；
  *   - work（专注工作）→ 问要不要关掉「屏幕分享来源」避嫌（不动搭话频率，尊重用户原设定）。
@@ -234,6 +235,21 @@
         return value !== false;
     }
 
+    // "Don't remind me" in the dialog: the same switch as in the proactive chat
+    // settings. Screen sharing and proactive chat stay as they are; only the
+    // two suggestion dialogs stop. Saving also syncs other windows.
+    function _disableFromPrompt() {
+        _setFlag('activityContextPromptEnabled', false);
+        try {
+            if (typeof window.saveNEKOSettings === 'function') {
+                window.saveNEKOSettings();
+            }
+        } catch (e) {
+            console.warn('[context-prompt] saveNEKOSettings 失败:', e);
+        }
+        syncSetting();
+    }
+
     function syncSetting() {
         if (_isEnabled()) return;
         _pendingGeneration += 1;
@@ -301,6 +317,7 @@
                 closeOnClickOutside: true,
                 closeOnEscape: true,
                 buttons: [
+                    { value: 'never', text: tr('contextPrompt.never', '不再提醒'), variant: 'secondary' },
                     { value: 'decline', text: cfg.decline, variant: 'secondary' },
                     { value: 'accept', text: cfg.accept, variant: 'primary' },
                 ],
@@ -320,7 +337,9 @@
                     }
                 },
             });
-            if (decision === 'accept' && !_cancelActivePrompt && _isEnabled()) {
+            if (decision === 'never') {
+                _disableFromPrompt();
+            } else if (decision === 'accept' && !_cancelActivePrompt && _isEnabled()) {
                 _apply(context);
             }
         } catch (e) {
