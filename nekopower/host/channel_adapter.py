@@ -635,7 +635,7 @@ async def default_group_prefilter(
     finally:
         if invoked and usage_sink is not None:
             usage_sink["invoked"] = True
-            usage_sink["tokens_used"] = max(int(usage_sink.get("tokens_used") or 0), measured_tokens)
+            usage_sink["tokens_used"] = measured_tokens if measured_tokens > 0 else int(usage_sink.get("tokens_used") or 0)
             usage_sink["duration_seconds"] = max(0.0, time.monotonic() - started_mono)
 
 
@@ -775,8 +775,11 @@ class ExternalChannelAdapter:
                         if isinstance(mid, int) and mid > 0 and mid not in msg_to_card:
                             msg_to_card[mid] = appr_id
 
-            if msg_to_card:
-                protected_ids = sorted(msg_to_card.keys())
+            protected_id_set = set(msg_to_card.keys()) | {
+                int(mid) for mid in self._scheduled_msg_ids if isinstance(mid, int) and mid > 0
+            }
+            if protected_id_set:
+                protected_ids = sorted(protected_id_set)
                 prot_placeholders = ",".join("?" for _ in protected_ids)
                 conn.execute(
                     "UPDATE channel_messages SET dispatch_pending = 0 "
@@ -1038,7 +1041,11 @@ class ExternalChannelAdapter:
                 "updated_at": now,
             }
 
-        return await self._ledger.run(work)
+        res = await self._ledger.run(work)
+        if enabled and not self._closed:
+            # Promptly recover any pending approval wakes queued while this binding was disabled.
+            self._schedule_pending_retry()
+        return res
 
     async def unbind_plugin_platform(self, plugin_id: str) -> bool:
         clean_plugin = str(plugin_id or "").strip()
@@ -3562,9 +3569,11 @@ class ExternalChannelAdapter:
                         pf_started_mono = time.monotonic()
                         pf_accounted = False
 
-                        def _launch_pf_accounting(invoked_flag: bool) -> asyncio.Task[Any] | None:
+                        def _launch_pf_accounting(
+                            invoked_flag: bool, *, mark_passed: bool = False
+                        ) -> asyncio.Task[Any] | None:
                             nonlocal pf_accounted, pf_reserved_ids, pf_eff_id
-                            if pf_accounted or self._governance is None:
+                            if pf_accounted or (self._governance is None and not (mark_passed and batch_in_ids)):
                                 return None
                             pf_accounted = True
                             gov_pf = self._governance
@@ -3583,9 +3592,10 @@ class ExternalChannelAdapter:
                                     actual_usage["tokens"] = float(pf_tok)
                                 if pf_dur > 0.0:
                                     actual_usage["duration"] = pf_dur
+                            pass_ids = list(batch_in_ids) if mark_passed else []
 
                             async def _settle_pf() -> None:
-                                if not invoked_flag and eff_id_saved > 0:
+                                if gov_pf is not None and not invoked_flag and eff_id_saved > 0:
                                     try:
                                         await gov_pf.restore_approved_dialogue_messages(
                                             effect_row_id=eff_id_saved,
@@ -3596,7 +3606,7 @@ class ExternalChannelAdapter:
                                         )
                                     except Exception:  # noqa: BLE001
                                         pass
-                                if res_ids or actual_usage:
+                                if gov_pf is not None and (res_ids or actual_usage):
                                     try:
                                         await gov_pf.settle_budget_reservation(
                                             res_ids,
@@ -3604,13 +3614,38 @@ class ExternalChannelAdapter:
                                             platform=platform,
                                             chat_type=chat_type,
                                             actor_key=usage_actor_key,
+                                            extra_actor_keys=eval_extra_actors,
                                             actual_usage=actual_usage,
                                             reference_id="group_prefilter",
                                         )
-                                    except Exception:  # noqa: BLE001 - accounting failure must not break prefilter
-                                        pass
+                                    except Exception as exc:  # noqa: BLE001 - deferred flush handles recovery
+                                        logger.warning(
+                                            "[Messenger] failed to settle prefilter budget usage for %s (exc_type=%s)",
+                                            channel_slug,
+                                            type(exc).__name__,
+                                        )
+                                if pass_ids:
+                                    def _mark_prefilter_passed(conn: sqlite3.Connection) -> None:
+                                        placeholders = ",".join("?" for _ in pass_ids)
+                                        conn.execute(
+                                            f"UPDATE channel_messages SET prefilter_passed = 1 WHERE id IN ({placeholders})",
+                                            tuple(pass_ids),
+                                        )
 
-                            track_pf = getattr(gov_pf, "_track_bg_task", None)
+                                    for attempt in range(5):
+                                        try:
+                                            await self._ledger.run(_mark_prefilter_passed)
+                                            break
+                                        except sqlite3.OperationalError:
+                                            if attempt >= 4:
+                                                logger.warning(
+                                                    "[Messenger] failed to persist prefilter_passed for %s after retries",
+                                                    channel_slug,
+                                                )
+                                                break
+                                            await asyncio.sleep(0.05 * (2 ** attempt))
+
+                            track_pf = getattr(gov_pf, "_track_bg_task", None) if gov_pf is not None else None
                             if callable(track_pf):
                                 return track_pf(_settle_pf())
                             return asyncio.create_task(_settle_pf())
@@ -3621,30 +3656,21 @@ class ExternalChannelAdapter:
                             invoked_on_exc = bool(
                                 pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter
                             )
-                            _launch_pf_accounting(invoked_on_exc)
+                            _launch_pf_accounting(invoked_on_exc, mark_passed=False)
                             raise
                         pf_invoked = bool(
                             pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter
                         )
-                        pf_settle_task = _launch_pf_accounting(pf_invoked)
+                        if should_reply:
+                            # Mark in-memory pass before shielding tracked finalize so both budget
+                            # settlement and prefilter_passed persistence finish together on shutdown.
+                            for it in non_wake_items:
+                                it["prefilter_passed"] = True
+                        pf_settle_task = _launch_pf_accounting(pf_invoked, mark_passed=bool(should_reply))
                         if pf_settle_task is not None:
                             await asyncio.shield(pf_settle_task)
                         if not should_reply:
                             return None
-                        # Persist prefilter completion so downstream dialogue_turn approval replays,
-                        # session_busy retries, and restart recoveries resume directly at dialogue
-                        # admission without re-requesting or re-charging recognition.
-                        for it in non_wake_items:
-                            it["prefilter_passed"] = True
-                        if batch_in_ids:
-                            def _mark_prefilter_passed(conn: sqlite3.Connection) -> None:
-                                placeholders = ",".join("?" for _ in batch_in_ids)
-                                conn.execute(
-                                    f"UPDATE channel_messages SET prefilter_passed = 1 WHERE id IN ({placeholders})",
-                                    tuple(batch_in_ids),
-                                )
-
-                            await self._ledger.run(_mark_prefilter_passed)
 
             # Rule 6: external channels unconditionally enforce CONTEXT_TIER_PRIVATE.
             # Refresh owner trust and platform identity scope live at dispatch; on transient
@@ -3734,7 +3760,7 @@ class ExternalChannelAdapter:
             turn_state["profile_sig"] = profile_sig
             turn_state["profile_complete"] = False
 
-            def _fetch_system_notices(conn: sqlite3.Connection) -> list[tuple[int, str]]:
+            def _fetch_system_notices(conn: sqlite3.Connection) -> tuple[list[tuple[int, str]], bool]:
                 rows = conn.execute(
                     "SELECT id, text, external_message_id FROM channel_messages "
                     "WHERE channel_slug = ? AND direction = 'system' AND dispatch_pending = 1 "
@@ -3751,7 +3777,7 @@ class ExternalChannelAdapter:
                     if int(r["id"]) not in batch_msg_ids and int(r["id"]) not in self._scheduled_msg_ids
                 ]
                 if not candidates:
-                    return []
+                    return [], False
                 covered_actors = set(participating_actors)
                 skip_ids: set[int] = set()
                 if chat_type == "group":
@@ -3789,13 +3815,16 @@ class ExternalChannelAdapter:
                                     for nid, qid in cand_qids.items():
                                         if qid == ar_id:
                                             skip_ids.add(nid)
-                return [
-                    (int(r["id"]), str(r["text"] or ""))
-                    for r in candidates
-                    if int(r["id"]) not in skip_ids
-                ]
+                return (
+                    [
+                        (int(r["id"]), str(r["text"] or ""))
+                        for r in candidates
+                        if int(r["id"]) not in skip_ids
+                    ],
+                    bool(skip_ids),
+                )
 
-            sys_notices = await self._ledger.run(_fetch_system_notices)
+            sys_notices, skipped_other_actor_notices = await self._ledger.run(_fetch_system_notices)
             # Re-filter against _scheduled_msg_ids on the single-threaded event loop right before
             # claiming included_notice_ids so recover_pending_inbound() cannot race with piggybacking.
             sys_notices = [pair for pair in sys_notices if pair[0] not in self._scheduled_msg_ids]
@@ -3838,7 +3867,9 @@ class ExternalChannelAdapter:
             for nid in included_notice_ids:
                 self._scheduled_msg_ids.add(nid)
             turn_state["system_notice_ids"] = included_notice_ids
-            turn_state["has_unconsumed_notices"] = len(included_notice_ids) < len(sys_notices)
+            turn_state["has_unconsumed_notices"] = (
+                len(included_notice_ids) < len(sys_notices) or skipped_other_actor_notices
+            )
 
             if profile_block:
                 profile_section = f"{CHANNEL_PROFILE_INTRO}\n{profile_block}"
@@ -4083,6 +4114,7 @@ class ExternalChannelAdapter:
                             platform=platform,
                             chat_type=chat_type,
                             actor_key=usage_actor_key,
+                            extra_actor_keys=eval_extra_actors,
                             actual_usage=actual_usage,
                             reference_id=reference_id,
                         )

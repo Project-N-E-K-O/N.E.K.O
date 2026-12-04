@@ -4463,6 +4463,7 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             return DialogueTurnResult(ok=True, fallback=False, text="done", tokens_used=95, duration_seconds=0.2)
 
         host.channels.run_dialogue_turn = _slow_turn  # type: ignore[method-assign]
+        t1: asyncio.Task[Any] | None = None
         try:
             t1 = asyncio.create_task(
                 host.channel_adapter.process_batch(
@@ -4486,28 +4487,31 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                 )
             )
             await asyncio.wait_for(in_turn_ev.wait(), timeout=5.0)
-            r_conc2 = await host.channel_adapter.process_batch(
-                [
-                    {
-                        "event_id": "M_conc_2",
-                        "plugin_id": "qq-bridge",
-                        "platform": "qq",
-                        "chat_type": "group",
-                        "external_chat_id": "g1",
-                        "channel_slug": grp_slug,
-                        "channel_kind": "ext_qq_group",
-                        "session_key": "g1",
-                        "lanlan_name": "Xiao8",
-                        "sender_id": "u2",
-                        "sender_name": "U2",
-                        "text": big_msg,
-                        "mentioned": True,
-                    }
-                ]
+            r_conc2 = await asyncio.wait_for(
+                host.channel_adapter.process_batch(
+                    [
+                        {
+                            "event_id": "M_conc_2",
+                            "plugin_id": "qq-bridge",
+                            "platform": "qq",
+                            "chat_type": "group",
+                            "external_chat_id": "g1",
+                            "channel_slug": grp_slug,
+                            "channel_kind": "ext_qq_group",
+                            "session_key": "g1",
+                            "lanlan_name": "Xiao8",
+                            "sender_id": "u2",
+                            "sender_name": "U2",
+                            "text": big_msg,
+                            "mentioned": True,
+                        }
+                    ]
+                ),
+                timeout=5.0,
             )
             assert r_conc2 is not None and r_conc2.reason == "budget_exceeded"
             release_turn_ev.set()
-            r_conc1 = await t1
+            r_conc1 = await asyncio.wait_for(t1, timeout=5.0)
             assert r_conc1 is not None and r_conc1.ok is True
             tot_row = await host.ledger.run(
                 lambda conn: conn.execute(
@@ -4517,6 +4521,9 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             assert tot_row is not None and abs(float(tot_row["tot"]) - 95.0) < 0.01
         finally:
             release_turn_ev.set()
+            if t1 is not None and not t1.done():
+                t1.cancel()
+                await asyncio.gather(t1, return_exceptions=True)
             host.channels.run_dialogue_turn = orig_run  # type: ignore[method-assign]
             await host.governance.delete_budget_rule(tok_cap["id"])
 
@@ -4581,9 +4588,10 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                     "SELECT dimension, amount FROM budget_usage_ledger WHERE reference_id = 'group_prefilter'"
                 ).fetchall()
             )
-            pf_map = {str(r["dimension"]): float(r["amount"]) for r in pf_rows}
-            assert abs(pf_map.get("tokens", 0.0) - 37.0) < 0.01
-            assert abs(pf_map.get("duration", 0.0) - 0.42) < 0.01
+            tok_vals = [float(r["amount"]) for r in pf_rows if str(r["dimension"]) == "tokens"]
+            dur_vals = [float(r["amount"]) for r in pf_rows if str(r["dimension"]) == "duration"]
+            assert len(tok_vals) == 1 and abs(sum(tok_vals) - 37.0) < 0.01
+            assert len(dur_vals) == 1 and abs(sum(dur_vals) - 0.42) < 0.01
         finally:
             pf_settle_release.set()
             host.governance.settle_budget_reservation = orig_settle  # type: ignore[method-assign]
@@ -4824,5 +4832,311 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         assert after_refund.decision == "allow_and_notify"
         await host.governance.delete_policy(notify_pol["id"])
         await host.governance.delete_budget_rule(retry_rule["id"])
+
+        # (l) Codex P2 PRRT_kwDOPD8VW86_rD1V + CR PRRT_kwDOPD8VW86_rDZK:
+        # Per-actor approval dedup isolation + mirror actor accounting without double-counting shared totals.
+        now[0] += 3700.0
+        lr_a = await host.governance.request_limit_raise(
+            limit_key="channel_daily_count",
+            delta=5,
+            scope_key=grp2_slug,
+            reason="alice raise",
+            requester_channel_slug=grp2_slug,
+            origin_actor_keys=["qq:alice"],
+        )
+        lr_b = await host.governance.request_limit_raise(
+            limit_key="channel_daily_count",
+            delta=5,
+            scope_key=grp2_slug,
+            reason="bob raise",
+            requester_channel_slug=grp2_slug,
+            origin_actor_keys=["qq:bob"],
+        )
+        assert lr_a["id"] != lr_b["id"]
+        await host.governance.resolve_approval_desktop(lr_a["id"], "deny", decided_by="desktop_ui")
+        await host.governance.resolve_approval_desktop(lr_b["id"], "deny", decided_by="desktop_ui")
+
+        r_alice1 = await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            actor_key="qq:alice",
+            dimension="count",
+            period="daily",
+            limit_value=1.0,
+            created_by="desktop_ui",
+        )
+        r_bob100 = await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            actor_key="qq:bob",
+            dimension="count",
+            period="daily",
+            limit_value=100.0,
+            created_by="desktop_ui",
+        )
+        r_shared2 = await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            dimension="count",
+            period="daily",
+            limit_value=2.0,
+            created_by="desktop_ui",
+        )
+        await host.ledger.run(lambda conn: conn.execute("DELETE FROM budget_usage_ledger WHERE dimension = 'count'"))
+        try:
+            # 1st multi-actor call advances BOTH Bob and Alice to 1, while shared channel total is ONLY 1.
+            e_m1 = await host.governance.evaluate_action(
+                action_kind="search_channel_messages",
+                channel_slug=grp2_slug,
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:bob",
+                extra_actor_keys=("qq:alice",),
+                proposed_usage={"count": 1.0},
+                default_decision="allow",
+                reserve_budget=True,
+            )
+            assert e_m1.decision == "allow"
+            # 2nd multi-actor call MUST now hit Alice's cap=1 (previously charged only Bob!).
+            e_m2 = await host.governance.evaluate_action(
+                action_kind="search_channel_messages",
+                channel_slug=grp2_slug,
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:bob",
+                extra_actor_keys=("qq:alice",),
+                proposed_usage={"count": 1.0},
+                default_decision="allow",
+                reserve_budget=True,
+            )
+            assert e_m2.decision == "budget_exceeded" and e_m2.budget_rule_id == r_alice1["id"]
+            # Bob alone still fits shared cap=2 (proving mirror row did NOT double-count shared total!).
+            e_b2 = await host.governance.evaluate_action(
+                action_kind="search_channel_messages",
+                channel_slug=grp2_slug,
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:bob",
+                proposed_usage={"count": 1.0},
+                default_decision="allow",
+                reserve_budget=True,
+            )
+            assert e_b2.decision == "allow"
+            # 3rd call hits shared cap=2.
+            e_b3 = await host.governance.evaluate_action(
+                action_kind="search_channel_messages",
+                channel_slug=grp2_slug,
+                platform="qq",
+                chat_type="group",
+                actor_key="qq:bob",
+                proposed_usage={"count": 1.0},
+                default_decision="allow",
+                reserve_budget=True,
+            )
+            assert e_b3.decision == "budget_exceeded" and e_b3.budget_rule_id == r_shared2["id"]
+        finally:
+            await host.governance.delete_budget_rule(r_alice1["id"])
+            await host.governance.delete_budget_rule(r_bob100["id"])
+            await host.governance.delete_budget_rule(r_shared2["id"])
+
+        # (m) CR PRRT_kwDOPD8VW86_rDYr:
+        # restore_approved_dialogue_messages re-asserts dispatch_pending=1 for over-TTL unexecuted rows.
+        m_rest = await _seed_channel_message(
+            host,
+            channel_slug=grp2_slug,
+            external_chat_id="g2",
+            sender_id="frank",
+            text="restored after ttl",
+            created_at=now[0] - (72 * 3600.0),
+        )
+        eff_rest_id = await host.ledger.run(
+            lambda conn: int(
+                conn.execute(
+                    "INSERT INTO owner_effects (approval_id, effect_kind, target_key, payload_json, applied_at) "
+                    "VALUES ('Qrest72h', 'action_consumed', ?, ?, ?)",
+                    (grp2_slug, json.dumps({"tool": "dialogue_turn", "waiting_msg_ids": []}), now[0]),
+                ).lastrowid
+            )
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 0 WHERE id = ?", (m_rest,))
+        )
+        await host.governance.restore_approved_dialogue_messages(
+            effect_row_id=eff_rest_id,
+            msg_ids=[m_rest],
+            approval_id="Qrest72h",
+            channel_slug=grp2_slug,
+            reason="session_busy",
+        )
+        dp_rest = await host.ledger.run(
+            lambda conn: conn.execute("SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_rest,)).fetchone()
+        )
+        assert dp_rest is not None and int(dp_rest["dispatch_pending"]) == 1
+        await host.ledger.run(
+            lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 0 WHERE id = ?", (m_rest,))
+        )
+        await host.ledger.run(lambda conn: conn.execute("DELETE FROM owner_effects WHERE id = ?", (eff_rest_id,)))
+
+        # (n) CR PRRT_kwDOPD8VW86_rDY1:
+        # Cancelling while shielded prefilter finalize is running still persists prefilter_passed=1 when True.
+        m_pf_pass_c = await _seed_channel_message(
+            host,
+            channel_slug=grp_slug,
+            external_chat_id="g1",
+            sender_id="grace",
+            text="prefilter pass cancel",
+            created_at=now[0] + 4.0,
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 0, prefilter_passed = 0, "
+                "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                (m_pf_pass_c,),
+            )
+        )
+        pf_pass_entered = asyncio.Event()
+        pf_pass_release = asyncio.Event()
+        orig_settle2 = host.governance.settle_budget_reservation
+
+        async def _slow_pf_settle2(*args: Any, **kwargs: Any) -> tuple[int, ...]:
+            if kwargs.get("reference_id") == "group_prefilter":
+                pf_pass_entered.set()
+                await pf_pass_release.wait()
+            return await orig_settle2(*args, **kwargs)
+
+        async def _pf_true(lanlan_name: str, batch: Any, **kwargs: Any) -> bool:
+            sink = kwargs.get("usage_sink")
+            if isinstance(sink, dict):
+                sink["invoked"] = True
+                sink["tokens_used"] = 19
+                sink["duration_seconds"] = 0.11
+            return True
+
+        host.governance.settle_budget_reservation = _slow_pf_settle2  # type: ignore[method-assign]
+        host.channel_adapter._prefilter_fn = _pf_true
+        try:
+            pf_t = asyncio.create_task(
+                host.channel_adapter.process_batch(
+                    [
+                        {
+                            "id": m_pf_pass_c,
+                            "event_id": f"M{m_pf_pass_c}",
+                            "plugin_id": "qq-bridge",
+                            "platform": "qq",
+                            "chat_type": "group",
+                            "external_chat_id": "g1",
+                            "channel_slug": grp_slug,
+                            "channel_kind": "ext_qq_group",
+                            "session_key": "g1",
+                            "lanlan_name": "Xiao8",
+                            "sender_id": "grace",
+                            "sender_name": "Grace",
+                            "text": "prefilter pass cancel",
+                            "mentioned": False,
+                            "prefilter_passed": False,
+                        }
+                    ]
+                )
+            )
+            await asyncio.wait_for(pf_pass_entered.wait(), timeout=5.0)
+            pf_t.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pf_t
+            pf_pass_release.set()
+            pending_bg2 = list(host.governance._bg_tasks)
+            if pending_bg2:
+                await asyncio.gather(*pending_bg2, return_exceptions=True)
+            pf_pass_row = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT prefilter_passed FROM channel_messages WHERE id = ?", (m_pf_pass_c,)
+                ).fetchone()
+            )
+            assert pf_pass_row is not None and int(pf_pass_row["prefilter_passed"]) == 1
+        finally:
+            pf_pass_release.set()
+            host.governance.settle_budget_reservation = orig_settle2  # type: ignore[method-assign]
+            host.channel_adapter._prefilter_fn = orig_pf
+            await host.ledger.run(
+                lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 0 WHERE id = ?", (m_pf_pass_c,))
+            )
+
+        # (o) CR PRRT_kwDOPD8VW86_rDZC:
+        # Exhausted OperationalError in settle_budget_reservation raises & queues deferred flush.
+        await host.ledger.run(
+            lambda conn: conn.execute("DELETE FROM budget_usage_ledger WHERE reference_id = 'deferred_settle_test'")
+        )
+        orig_ledger_run_s = host.ledger.run
+
+        async def _always_locked(fn: Any) -> Any:
+            raise sqlite3.OperationalError("database is locked")
+
+        host.ledger.run = _always_locked  # type: ignore[method-assign]
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                await host.governance.settle_budget_reservation(
+                    (),
+                    scope_key=grp2_slug,
+                    platform="qq",
+                    chat_type="group",
+                    actor_key="qq:u9",
+                    actual_usage={"tokens": 140.0},
+                    reference_id="deferred_settle_test",
+                    max_attempts=2,
+                    base_delay=0.0,
+                )
+        finally:
+            host.ledger.run = orig_ledger_run_s  # type: ignore[method-assign]
+        assert len(host.governance._pending_budget_settlements) == 1
+        flushed_cnt = await host.governance.flush_pending_budget_settlements()
+        assert flushed_cnt == 1 and len(host.governance._pending_budget_settlements) == 0
+        def_row = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COALESCE(SUM(amount), 0.0) AS tot FROM budget_usage_ledger WHERE reference_id = 'deferred_settle_test'"
+            ).fetchone()
+        )
+        assert def_row is not None and abs(float(def_row["tot"]) - 140.0) < 0.01
+
+        # (p) CR PRRT_kwDOPD8VW86_rDZV:
+        # Non-object payload_json ('[]') is skipped safely in list_approvals / list_pending_question_rows.
+        now[0] += 3700.0
+        good_q2 = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp2_slug,
+            action_kind="note",
+            target_scope=grp2_slug,
+            payload={"tool": "note", "args_hash": "h2"},
+            reason="good card beside list payload",
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "INSERT INTO approval_requests "
+                "(id, kind, lanlan_name, requester_channel_slug, requester_session_id, action_kind, "
+                "target_scope, ultra_high_risk_category, payload_json, reason, evidence_ref, "
+                "evidence_excerpt, status, created_at, expires_at) "
+                "VALUES ('Qbad0001', 'action', 'Xiao8', ?, '', 'note', ?, '', '[]', 'corrupt', '', '', 'pending', ?, ?)",
+                (grp2_slug, grp2_slug, now[0], now[0] + 3600.0),
+            )
+        )
+        try:
+            q_rows2 = await host.governance.list_pending_question_rows()
+            q_ids2 = {r["question"]["id"] for r in q_rows2}
+            assert good_q2["id"] in q_ids2 and "Qbad0001" not in q_ids2
+            bad_single = await host.governance.get_approval("Qbad0001")
+            assert bad_single is not None and bad_single["desktop_only"] is True
+        finally:
+            await host.ledger.run(lambda conn: conn.execute("DELETE FROM approval_requests WHERE id = 'Qbad0001'"))
+            await host.governance.resolve_approval_desktop(good_q2["id"], "deny", decided_by="desktop_ui")
+
+        # (q) CR PRRT_kwDOPD8VW86_rDY_:
+        # Re-enabling plugin binding schedules recovery so filtered cross-actor wakes never strand.
+        retry_rebind: list[int] = []
+        orig_sr2 = host.channel_adapter._schedule_pending_retry
+        host.channel_adapter._schedule_pending_retry = lambda: retry_rebind.append(1)  # type: ignore[method-assign]
+        try:
+            await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True)
+            assert len(retry_rebind) == 1
+        finally:
+            host.channel_adapter._schedule_pending_retry = orig_sr2  # type: ignore[method-assign]
     finally:
         await host.shutdown()

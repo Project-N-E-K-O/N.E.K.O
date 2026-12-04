@@ -614,6 +614,7 @@ class NekoPowerHost:
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
             except (asyncio.CancelledError, asyncio.TimeoutError):
+                # Expected when cancelling the periodic reaper or hitting the bounded shutdown wait.
                 pass
             except Exception:  # noqa: BLE001 - best-effort bounded shutdown stop
                 pass

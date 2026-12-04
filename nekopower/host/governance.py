@@ -201,34 +201,39 @@ _EVIDENCE_CONSUMED_SQL = (
 )
 
 
+_ACTOR_MIRROR_RULE_ID = "__actor_mirror__"
+
+
 def _approval_dedup_signature(kind: str, payload: dict[str, Any]) -> str:
     """Compute a deterministic canonical signature of an approval payload for pending deduplication."""
     clean = {k: v for k, v in (payload or {}).items() if k != "_desktop_only"}
+    raw_origins = clean.get("origin_actor_keys")
+    norm_origins = sorted(
+        {str(a).strip() for a in (raw_origins if isinstance(raw_origins, list) else []) if str(a).strip()}
+    )
     if kind == "action":
-        return json.dumps(
-            {
-                "tool": str(clean.get("tool") or "").strip().lower(),
-                "args_hash": str(clean.get("args_hash") or "").strip(),
-            },
-            sort_keys=True,
-            ensure_ascii=False,
-        )
+        sig_obj: dict[str, Any] = {
+            "tool": str(clean.get("tool") or "").strip().lower(),
+            "args_hash": str(clean.get("args_hash") or "").strip(),
+        }
+        if norm_origins:
+            sig_obj["origin_actor_keys"] = norm_origins
+        return json.dumps(sig_obj, sort_keys=True, ensure_ascii=False)
     if kind == "limit_raise":
-        return json.dumps(
-            {
-                "limit_key": str(clean.get("limit_key") or "").strip(),
-                "scope_key": _canonical_limit_scope(str(clean.get("scope_key") or "global")),
-                "delta": float(clean.get("delta") or 0.0),
-                "duration_hours": (
-                    float(clean["duration_hours"])
-                    if isinstance(clean.get("duration_hours"), (int, float))
-                    and not isinstance(clean.get("duration_hours"), bool)
-                    else None
-                ),
-            },
-            sort_keys=True,
-            ensure_ascii=False,
-        )
+        sig_obj = {
+            "limit_key": str(clean.get("limit_key") or "").strip(),
+            "scope_key": _canonical_limit_scope(str(clean.get("scope_key") or "global")),
+            "delta": float(clean.get("delta") or 0.0),
+            "duration_hours": (
+                float(clean["duration_hours"])
+                if isinstance(clean.get("duration_hours"), (int, float))
+                and not isinstance(clean.get("duration_hours"), bool)
+                else None
+            ),
+        }
+        if norm_origins:
+            sig_obj["origin_actor_keys"] = norm_origins
+        return json.dumps(sig_obj, sort_keys=True, ensure_ascii=False)
     return json.dumps(clean, sort_keys=True, ensure_ascii=False, default=str)
 
 
@@ -538,12 +543,14 @@ class GovernanceEngine:
         self._on_owner_notify = on_owner_notify
         self._on_requester_wake = on_requester_wake
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._pending_budget_settlements: list[dict[str, Any]] = []
 
     async def aclose(self) -> None:
         """Drain any shielded CAS/notification tasks (including late-commit callbacks) before ledger shutdown."""
         while self._bg_tasks:
             pending = list(self._bg_tasks)
             await asyncio.gather(*pending, return_exceptions=True)
+        await self.flush_pending_budget_settlements()
 
     def set_hooks(
         self,
@@ -1580,10 +1587,12 @@ class GovernanceEngine:
         platform: str = "",
         chat_type: str = "",
         actor_key: str = "",
+        extra_actor_keys: Sequence[str] = (),
         actual_usage: dict[str, float] | None = None,
         reference_id: str = "",
         max_attempts: int = 5,
         base_delay: float = 0.05,
+        _enqueue_on_failure: bool = True,
     ) -> tuple[int, ...]:
         """Atomically replace reserved ``budget_usage_ledger`` rows with final measured usage."""
         ids = [int(rid) for rid in reserved_usage_ids if isinstance(rid, int) and rid > 0]
@@ -1599,6 +1608,7 @@ class GovernanceEngine:
                 clean_actual[clean_dim] = val
         if not ids and not clean_actual:
             return ()
+        extra_actors = tuple(str(a).strip() for a in extra_actor_keys if str(a).strip())
 
         def work(conn: sqlite3.Connection) -> tuple[int, ...]:
             tx_now = self._clock()
@@ -1616,25 +1626,74 @@ class GovernanceEngine:
                 platform=platform,
                 chat_type=chat_type,
                 actor_key=actor_key,
+                extra_actor_keys=extra_actors,
                 proposed_usage=clean_actual,
                 now=tx_now,
                 reference_id=reference_id,
             )
 
         attempts = max(1, int(max_attempts))
+        last_exc: sqlite3.OperationalError | None = None
         for attempt in range(attempts):
             try:
                 return await self._ledger.run(work)
-            except sqlite3.OperationalError:
+            except sqlite3.OperationalError as exc:
+                last_exc = exc
                 if attempt + 1 >= attempts:
-                    logger.warning(
-                        "[Governance] failed to settle budget reservation %s after %d attempts",
-                        ids,
-                        attempts,
-                    )
-                    return ()
+                    break
                 await asyncio.sleep(base_delay * (2 ** attempt))
-        return ()
+        if _enqueue_on_failure and len(self._pending_budget_settlements) < 256:
+            self._pending_budget_settlements.append(
+                {
+                    "reserved_usage_ids": list(ids),
+                    "scope_key": str(scope_key or "global"),
+                    "platform": platform,
+                    "chat_type": chat_type,
+                    "actor_key": actor_key,
+                    "extra_actor_keys": list(extra_actors),
+                    "actual_usage": dict(clean_actual),
+                    "reference_id": reference_id,
+                }
+            )
+        logger.warning(
+            "[Governance] failed to settle budget reservation %s after %d attempts; queued for deferred flush",
+            ids,
+            attempts,
+        )
+        assert last_exc is not None
+        raise last_exc
+
+    async def flush_pending_budget_settlements(self) -> int:
+        """Retry any previously deferred budget settlements once SQLite recovers."""
+        if not self._pending_budget_settlements:
+            return 0
+        queued = list(self._pending_budget_settlements)
+        self._pending_budget_settlements.clear()
+        flushed = 0
+        remaining: list[dict[str, Any]] = []
+        for idx, item in enumerate(queued):
+            try:
+                await self.settle_budget_reservation(
+                    item["reserved_usage_ids"],
+                    scope_key=item["scope_key"],
+                    platform=item["platform"],
+                    chat_type=item["chat_type"],
+                    actor_key=item["actor_key"],
+                    extra_actor_keys=item.get("extra_actor_keys") or (),
+                    actual_usage=item["actual_usage"],
+                    reference_id=item["reference_id"],
+                    max_attempts=1,
+                    _enqueue_on_failure=False,
+                )
+                flushed += 1
+            except sqlite3.OperationalError:
+                remaining.extend(queued[idx:])
+                break
+            except Exception:  # noqa: BLE001 - drop malformed entry rather than wedging queue
+                logger.warning("[Governance] dropped malformed deferred budget settlement")
+        if remaining:
+            self._pending_budget_settlements[:0] = remaining
+        return flushed
 
     # ------------------------------------------------------------------
     # Unified numeric limit registry + limit_bonuses
@@ -2006,6 +2065,8 @@ class GovernanceEngine:
 
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
+        if self._pending_budget_settlements:
+            await self.flush_pending_budget_settlements()
 
         # 2 & 3. Atomically evaluate policies, check active budgets, reserve usage, and write audit
         # inside ONE SQLite transaction using the transaction-entry clock so post-commit audit errors
@@ -2121,6 +2182,7 @@ class GovernanceEngine:
                     platform=platform,
                     chat_type=chat_type,
                     actor_key=actor_key,
+                    extra_actor_keys=extra_actor_keys,
                     proposed_usage=usage_check,
                     now=tx_now,
                     reference_id=ref_id,
@@ -2201,12 +2263,19 @@ class GovernanceEngine:
         platform: str = "",
         chat_type: str = "",
         actor_key: str,
+        extra_actor_keys: Sequence[str] = (),
         proposed_usage: dict[str, float],
         now: float,
         reference_id: str,
     ) -> tuple[int, ...]:
         clean_plat = str(platform or "").strip().lower()
         clean_chat = str(chat_type or "").strip().lower()
+        primary_actor = str(actor_key or "").strip()
+        mirror_actors = [
+            ak
+            for ak in dict.fromkeys(str(a or "").strip() for a in extra_actor_keys)
+            if ak and ak != primary_actor
+        ]
         row_ids: list[int] = []
         for raw_dim, raw_amount in proposed_usage.items():
             clean_dim = str(raw_dim or "").strip().lower()
@@ -2223,7 +2292,7 @@ class GovernanceEngine:
                     str(channel_slug or "global"),
                     clean_plat,
                     clean_chat,
-                    str(actor_key or ""),
+                    primary_actor,
                     clean_dim,
                     val,
                     now,
@@ -2231,6 +2300,24 @@ class GovernanceEngine:
                 ),
             )
             row_ids.append(int(cur.lastrowid))
+            for mirror_ak in mirror_actors:
+                mcur = conn.execute(
+                    "INSERT INTO budget_usage_ledger "
+                    "(rule_id, scope_key, platform, chat_type, actor_key, dimension, amount, recorded_at, reference_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        _ACTOR_MIRROR_RULE_ID,
+                        str(channel_slug or "global"),
+                        clean_plat,
+                        clean_chat,
+                        mirror_ak,
+                        clean_dim,
+                        val,
+                        now,
+                        str(reference_id or ""),
+                    ),
+                )
+                row_ids.append(int(mcur.lastrowid))
         return tuple(row_ids)
 
     def _check_budgets_conn(
@@ -2288,8 +2375,8 @@ class GovernanceEngine:
                 else:
                     used_row = conn.execute(
                         "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
-                        "WHERE dimension = ? AND recorded_at >= ?",
-                        (dim, win_start),
+                        "WHERE dimension = ? AND rule_id != ? AND recorded_at >= ?",
+                        (dim, _ACTOR_MIRROR_RULE_ID, win_start),
                     ).fetchone()
                 used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
                 budget_scope_key = "global"
@@ -2304,8 +2391,8 @@ class GovernanceEngine:
                 else:
                     used_row = conn.execute(
                         "SELECT COALESCE(SUM(amount), 0.0) AS total FROM budget_usage_ledger "
-                        "WHERE dimension = ? AND scope_key = ? AND recorded_at >= ?",
-                        (dim, channel_slug, win_start),
+                        "WHERE dimension = ? AND scope_key = ? AND rule_id != ? AND recorded_at >= ?",
+                        (dim, channel_slug, _ACTOR_MIRROR_RULE_ID, win_start),
                     ).fetchone()
                 used = float(used_row["total"]) if used_row is not None and used_row["total"] is not None else 0.0
                 budget_scope_key = channel_slug
@@ -2320,8 +2407,8 @@ class GovernanceEngine:
                 else:
                     u_rows = conn.execute(
                         "SELECT scope_key, platform, chat_type, amount FROM budget_usage_ledger "
-                        "WHERE dimension = ? AND recorded_at >= ?",
-                        (dim, win_start),
+                        "WHERE dimension = ? AND rule_id != ? AND recorded_at >= ?",
+                        (dim, _ACTOR_MIRROR_RULE_ID, win_start),
                     ).fetchall()
                 target_val = rule_scope_value.lower()
 
@@ -2578,6 +2665,7 @@ class GovernanceEngine:
                     platform=platform,
                     chat_type=chat_type,
                     actor_key=actor_key,
+                    extra_actor_keys=extra_actor_keys,
                     proposed_usage=usage_check,
                     now=now,
                     reference_id=ref_id,
@@ -2668,6 +2756,18 @@ class GovernanceEngine:
                 "UPDATE owner_effects SET effect_kind = 'action', payload_json = ? WHERE id = ?",
                 (json.dumps(payload, ensure_ascii=False), int(effect_row_id)),
             )
+            if restore_ids:
+                # Re-assert dispatch_pending=1 for restored unexecuted messages in case a concurrent
+                # inbound TTL sweep cleared them while this grant was briefly action_consumed.
+                r_ph = ",".join("?" for _ in restore_ids)
+                try:
+                    conn.execute(
+                        f"UPDATE channel_messages SET dispatch_pending = 1 "
+                        f"WHERE id IN ({r_ph}) AND direction = 'in'",
+                        tuple(restore_ids),
+                    )
+                except sqlite3.OperationalError:
+                    pass
             appr = str(approval_id or row["approval_id"] or "")
             conn.execute(
                 "INSERT INTO governance_audit "
@@ -2725,6 +2825,8 @@ class GovernanceEngine:
             return None, None, ()
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
+        if self._pending_budget_settlements:
+            await self.flush_pending_budget_settlements()
 
         def work(conn: sqlite3.Connection) -> tuple[str | None, EvaluationResult | None, tuple[int, ...], int]:
             now = self._clock()
@@ -2782,6 +2884,7 @@ class GovernanceEngine:
                     platform=platform,
                     chat_type=chat_type,
                     actor_key=actor_key,
+                    extra_actor_keys=extra_actor_keys,
                     proposed_usage=usage_check,
                     now=now,
                     reference_id=ref_id,
@@ -3044,19 +3147,10 @@ class GovernanceEngine:
                 req_sig = _approval_dedup_signature(clean_kind, clean_payload)
                 for existing_row in existing_rows:
                     item = self._row_to_approval(existing_row, now=now)
+                    if not isinstance(item.get("payload"), dict):
+                        continue
                     if _approval_dedup_signature(clean_kind, item["payload"]) != req_sig:
                         continue
-                    new_origins = clean_payload.get("origin_actor_keys")
-                    if isinstance(new_origins, list) and new_origins:
-                        cur_origins = item["payload"].get("origin_actor_keys")
-                        existing_origins = [str(a) for a in (cur_origins if isinstance(cur_origins, list) else []) if str(a).strip()]
-                        merged_origins = list(dict.fromkeys([*existing_origins, *[str(a) for a in new_origins if str(a).strip()]]))
-                        if merged_origins != existing_origins:
-                            item["payload"]["origin_actor_keys"] = merged_origins
-                            conn.execute(
-                                "UPDATE approval_requests SET payload_json = ? WHERE id = ? AND status = 'pending'",
-                                (json.dumps(item["payload"], ensure_ascii=False), item["id"]),
-                            )
                     item["desktop_only"] = bool(
                         item["kind"] == "desktop_governance"
                         or item["payload"].get("_desktop_only") is True
@@ -3268,6 +3362,14 @@ class GovernanceEngine:
             if r is None:
                 return None
             item = self._row_to_approval(r, now=now)
+            if not isinstance(item.get("payload"), dict):
+                logger.warning(
+                    "[Governance] approval row %s has non-object payload; forcing desktop_only",
+                    item.get("id", ""),
+                )
+                item["payload"] = {}
+                item["desktop_only"] = True
+                return item
             cat = item["ultra_high_risk_category"]
             cat_unlocked = False
             if cat:
@@ -3413,6 +3515,12 @@ class GovernanceEngine:
             out: list[dict[str, Any]] = []
             for r in rows:
                 item = self._row_to_approval(r, now=now)
+                if not isinstance(item.get("payload"), dict):
+                    logger.warning(
+                        "[Governance] skipped approval row %s with non-object payload",
+                        item.get("id", ""),
+                    )
+                    continue
                 cat = item["ultra_high_risk_category"]
                 item["desktop_only"] = bool(
                     item["kind"] == "desktop_governance"
@@ -4086,6 +4194,7 @@ class GovernanceEngine:
 
     async def cleanup_expired(self) -> dict[str, int]:
         """Expire overdue approvals, remote unlocks, and aged limit bonuses (called by SpaceKeeper)."""
+        await self.flush_pending_budget_settlements()
         expired_approvals = await self.expire_stale_approvals()
         now = self._clock()
         stale_cutoff = now - (30 * 86400.0)
