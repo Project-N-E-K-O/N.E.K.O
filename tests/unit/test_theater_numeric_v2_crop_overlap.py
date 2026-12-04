@@ -82,3 +82,21 @@ def test_quote_without_parentheses_still_takes_the_bracketed_action():
     candidate = {"performance": "（你拿起箱子）好的，我们走吧。"}
     cropped = _crop(candidate, [{"rule": RULE, "quote": "你拿起箱子"}])
     assert cropped is not None and cropped["performance"] == "好的，我们走吧。"
+
+
+def test_nested_parentheses_take_the_whole_outer_action():
+    # CodeRabbit r4794292378: the inner closer must not end the outer action, or a
+    # dangling "走向门口）" is left in the narration.
+    candidate = {"performance": "「我等你。」",
+                 "scene_narration": "（你拿起箱子（蓝色的那只）走向门口）门边仍亮着灯。"}
+    cropped = _crop(candidate, [{"rule": RULE, "quote": "你拿起箱子"}])
+    assert cropped is not None
+    assert cropped["scene_narration"] == "门边仍亮着灯。"
+
+
+def test_a_quote_inside_the_inner_parentheses_takes_only_the_inner_pair():
+    candidate = {"performance": "「我等你。」",
+                 "scene_narration": "（她递来箱子（你接过箱子）后转身）门边仍亮着灯。"}
+    cropped = _crop(candidate, [{"rule": RULE, "quote": "你接过箱子"}])
+    assert cropped is not None
+    assert cropped["scene_narration"] == "（她递来箱子后转身）门边仍亮着灯。"

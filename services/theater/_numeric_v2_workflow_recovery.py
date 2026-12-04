@@ -371,16 +371,24 @@ def _cited_dialogue_recovery(candidate, findings, *, author_rules, dialogue_poli
 
 
 def _action_spans(text: str) -> list[tuple[int, int]]:
-    """Return (opener, closer) indexes of matched, non-nested action parentheses."""
+    """Return (opener, closer) indexes of properly matched parentheses, nested ones included.
+
+    A closer that does not match the innermost open parenthesis (e.g. a full-width
+    opener closed by an ASCII one) discards every pending opener, so no span is
+    built across a mismatch.
+    """
     pairs = {"（": "）", "(": ")"}
+    closers = frozenset(pairs.values())
     spans: list[tuple[int, int]] = []
-    opener, expected = -1, ""
+    stack: list[tuple[int, str]] = []
     for index, char in enumerate(text):
-        if not expected and char in pairs:
-            opener, expected = index, pairs[char]
-        elif expected and char == expected:
-            spans.append((opener, index))
-            expected = ""
+        if char in pairs:
+            stack.append((index, pairs[char]))
+        elif char in closers:
+            if stack and stack[-1][1] == char:
+                spans.append((stack.pop()[0], index))
+            else:
+                stack.clear()
     return spans
 
 
@@ -420,10 +428,12 @@ def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy)
         end = start + len(quote)
         # An action quote may omit its parentheses or cite only part of the action:
         # take the whole bracketed action (matched pair), so no "(you) ..." stub is left.
-        for opener, closer in _action_spans(text):
-            if opener < start and end <= closer:
-                start, end = opener, closer + 1
-                break
+        # The innermost matched pair around the quote is the cited action.
+        enclosing = [(opener, closer) for opener, closer in _action_spans(text)
+                     if opener < start and end <= closer]
+        if enclosing:
+            opener, closer = min(enclosing, key=lambda span: span[1] - span[0])
+            start, end = opener, closer + 1
         cuts_of.setdefault(key, []).append((start, end))
     for key, spans in cuts_of.items():
         text = fields[key]

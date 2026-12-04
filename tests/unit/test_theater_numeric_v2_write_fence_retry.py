@@ -44,14 +44,19 @@ def fast_retry(monkeypatch):
     monkeypatch.setattr(router, "_WRITE_FENCE_RETRY_INTERVAL_SECONDS", 0.01)
 
 
-def _fake_fence(monkeypatch, lock: threading.Lock, mode: str = "normal"):
-    """A cloud-apply fence that fails at once (like the non-blocking OS lock) while ``lock`` is held."""
+def _fake_fence(monkeypatch, lock: threading.Lock, mode: str = "normal", busy: threading.Event | None = None):
+    """A cloud-apply fence that fails at once (like the non-blocking OS lock) while ``lock`` is held.
+
+    ``busy`` is set after the first attempt that found the lock taken.
+    """
     attempts = []
 
     @contextmanager
     def fence(*args, **kwargs):
         attempts.append(time.monotonic())
         if not lock.acquire(blocking=False):
+            if busy is not None:
+                busy.set()
             raise MaintenanceModeError(mode, operation="save", target="theater/numeric_v2")
         try:
             yield
@@ -64,17 +69,23 @@ def _fake_fence(monkeypatch, lock: threading.Lock, mode: str = "normal"):
 
 def test_save_waits_for_a_briefly_held_lock_then_writes(tmp_path, monkeypatch, fast_retry):
     lock = threading.Lock()
-    attempts = _fake_fence(monkeypatch, lock)
+    busy = threading.Event()
+    attempts = _fake_fence(monkeypatch, lock, busy=busy)
     lock.acquire()
-    releaser = threading.Timer(0.2, lock.release)
+
+    def release_once_contended():
+        # Release only after the save has really hit the busy lock (no fixed delay).
+        busy.wait(timeout=10)
+        lock.release()
+
+    releaser = threading.Thread(target=release_once_contended)
     releaser.start()
     target = tmp_path / "save.txt"
-    started = time.monotonic()
     with _transaction(_ConfigManager(tmp_path))():
         target.write_text("saved", encoding="utf-8")
-    releaser.join()
+    releaser.join(timeout=10)
+    assert busy.is_set()
     assert target.read_text(encoding="utf-8") == "saved"
-    assert time.monotonic() - started >= 0.15
     assert len(attempts) > 1
     # The lock is released after the body, so the next save goes through at once.
     with _transaction(_ConfigManager(tmp_path))():
@@ -132,8 +143,9 @@ def test_error_inside_the_save_releases_the_lock(tmp_path, monkeypatch, fast_ret
 
 @pytest.mark.skipif(sys.platform == "win32", reason="holds the POSIX cloud-apply lock file directly")
 def test_concurrent_saves_with_the_real_fence_all_land(tmp_path, monkeypatch, fast_retry):
-    """Real fence: another holder of the cloud-apply lock file blocks for a moment, while
-    several theater saves race for it. Every save lands exactly once, none interleave."""
+    """Real fence: another holder of the cloud-apply lock file blocks until all four
+    theater saves have been turned away at least once; after it lets go, every save
+    lands exactly once and none interleave."""
     import fcntl
 
     manager = _ConfigManager(tmp_path)
@@ -142,6 +154,22 @@ def test_concurrent_saves_with_the_real_fence_all_land(tmp_path, monkeypatch, fa
     # another process (e.g. the memory server applying a write) would.
     holder = open(manager.local_state_dir / "cloud_apply.lock", "w", encoding="utf-8")
     fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+    from utils.cloudsave_runtime import fence as fence_module
+
+    # Wrap the real lock acquisition: record every save thread that found the lock busy.
+    contended: set[int] = set()
+    all_contended = threading.Event()
+    original_acquire = fence_module.acquire_cloud_apply_lock
+
+    def acquire(*args, **kwargs):
+        acquired = original_acquire(*args, **kwargs)
+        if not acquired:
+            contended.add(threading.get_ident())
+            if len(contended) == 4:
+                all_contended.set()
+        return acquired
+
+    monkeypatch.setattr(fence_module, "acquire_cloud_apply_lock", acquire)
     target = tmp_path / "log.txt"
     inside = []
     errors = []
@@ -164,7 +192,8 @@ def test_concurrent_saves_with_the_real_fence_all_land(tmp_path, monkeypatch, fa
     threads = [threading.Thread(target=save, args=(index,)) for index in range(4)]
     for thread in threads:
         thread.start()
-    time.sleep(0.2)
+    # Every save must have been turned away by the held lock before it is released.
+    assert all_contended.wait(timeout=10)
     assert not target.exists()
     fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
     holder.close()
