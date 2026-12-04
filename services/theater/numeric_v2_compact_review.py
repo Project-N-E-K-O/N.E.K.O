@@ -95,10 +95,14 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     # The fixed-original-cause rule is about that pointer, so it stays strict.
     # These rules are about the cause pointer itself (fixed original cause; the
     # departure rule needs d0): an unknown pointer there still fails the report.
-    strict_prior_rules = {rule for rule in (fixed_rule, route_rule, departure_rule) if rule is not None}
+    # The cause-bound generic rules (see _relocate) are checked downstream against
+    # their cause pointer as well, so a blanked pointer would be skipped silently.
+    strict_prior_rules = {rule for rule in (fixed_rule, route_rule, departure_rule, *cause_bound_rules)
+                          if rule is not None}
     prior_enum = item_schema["prior_ref"]["enum"]
     findings = [{**row, "prior_ref": ""} if isinstance(row, dict) and isinstance(row.get("prior_ref"), str)
-                and row["prior_ref"] not in prior_enum and row.get("rule_index") not in strict_prior_rules else row
+                and row["prior_ref"] not in prior_enum and type(row.get("rule_index")) is int
+                and row["rule_index"] not in strict_prior_rules else row
                 for row in payload["findings"]]
     payload = {**payload, "findings": findings}
     # The quote is verbatim but tagged with the wrong block: when it occurs in
@@ -217,17 +221,22 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
         and row["candidate_ref"] in allowed_refs and _grounded_outside_body(row))]
     # Author-rule rows are warnings only in the single-pass audit. One still filed
     # against an id that is not a draft block at all (d0, p0 ... copied from the
-    # data) after relocation, i.e. its quote is in no draft block or in several, is
-    # dropped instead of voiding the red-line verdicts in the same report. A quote
-    # invented for a real draft block still fails below, as do red-line rows (player
-    # authority, fixed original cause, departure, generic rules past the author
-    # block) and rows with an index outside the rule enum (rejected above).
+    # data) after relocation and whose quote is in no draft body block is dropped
+    # instead of voiding the red-line verdicts in the same report. If the quote does
+    # occur in the body (in several blocks, so it could not be relocated), the row
+    # may be about the draft: it is kept and fails below. A quote invented for a real
+    # draft block also fails below, as do red-line rows (player authority, fixed
+    # original cause, departure, generic rules past the author block) and rows with
+    # an index outside the rule enum (rejected above).
     def _unbindable_author_row(row):
         if (not isinstance(row, dict) or type(row.get("rule_index")) is not int
                 or not 0 <= row["rule_index"] < author_count):
             return False
-        ref = row.get("candidate_ref")
-        return isinstance(ref, str) and ref not in allowed_refs
+        ref, quote = row.get("candidate_ref"), row.get("quote")
+        if not (isinstance(ref, str) and ref not in allowed_refs):
+            return False
+        quote = quote.strip() if isinstance(quote, str) else ""
+        return not (quote and any(quote in (sources.get(body) or {}).get("text", "") for body in body_refs))
     findings = [row for row in findings if not _unbindable_author_row(row)]
     payload = {**payload, "findings": findings}
     remaining_violation = any(isinstance(row, dict) and row.get("verdict") == "violation" for row in findings)

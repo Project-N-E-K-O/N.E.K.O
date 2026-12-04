@@ -392,3 +392,65 @@ def test_expand_report_row_with_an_out_of_enum_rule_index_fails(index, ref, sour
     with pytest.raises(ValueError, match="compact_contract_finding_invalid"):
         expand_report({"verdict": "violation", "findings": [row]}, schema, author_count=2,
             player_rule=2, fixed_rule=None, sources=sources, fixed_refs=[])
+
+
+_REPRO_SOURCES = {"c0": {"text": "你点头答应了。"}, "c1": {"text": "然后你点头答应了。"}}
+
+
+def _repro_schema():
+    return compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0", "c1"], prior_refs=[""])
+
+
+@pytest.mark.parametrize("quote", ["你点头答应了", "编造的引文"])
+def test_wehos_round_7_repro_negative_index_row_fails_like_main(quote):
+    """wehos round 7 (r4795420104): both inputs reported compact_contract_finding_invalid on main."""
+    row = {"verdict": "violation", "rule_index": -1, "candidate_ref": "p0", "quote": quote, "prior_ref": ""}
+    with pytest.raises(ValueError, match="compact_contract_finding_invalid"):
+        expand_report({"verdict": "violation", "findings": [row]}, _repro_schema(), author_count=0,
+            player_rule=1, fixed_rule=None, sources=_REPRO_SOURCES, fixed_refs=[])
+
+
+@pytest.mark.parametrize("ref", ["p0", "d0"])
+def test_author_row_on_a_non_draft_id_whose_quote_is_in_the_body_is_kept_and_fails(ref):
+    """The quote is in two body blocks (cannot be relocated): it may be about the draft."""
+    row = {"verdict": "violation", "rule_index": 0, "candidate_ref": ref, "quote": "你点头答应了", "prior_ref": ""}
+    with pytest.raises(ValueError, match="compact_contract_finding_invalid"):
+        expand_report({"verdict": "violation", "findings": [row]}, _repro_schema(), author_count=1,
+            player_rule=1, fixed_rule=None, sources=_REPRO_SOURCES, fixed_refs=[])
+
+
+@pytest.mark.parametrize("quote", ["离幕说明", ""])
+def test_author_row_on_a_non_draft_id_with_a_quote_outside_the_body_is_still_dropped(quote):
+    """The case the drop was added for: a valid author rule tagged d0, quote not in the draft."""
+    row = {"verdict": "violation", "rule_index": 0, "candidate_ref": "d0", "quote": quote, "prior_ref": ""}
+    report = expand_report({"verdict": "violation", "findings": [row]}, _repro_schema(), author_count=1,
+        player_rule=1, fixed_rule=None, sources=_REPRO_SOURCES, fixed_refs=[])
+    assert report["violations"] == []
+
+
+def test_expand_report_cause_bound_rule_row_with_an_unknown_prior_fails():
+    """wehos round 7: an unknown cause pointer (p0) on a cause-bound rule is not blanked."""
+    row = {"verdict": "violation", "rule_index": 2, "candidate_ref": "c0", "quote": "已经到了大厅", "prior_ref": "p0"}
+    kwargs = dict(author_count=0, player_rule=1, fixed_rule=None, sources=_RELOCATION_SOURCES,
+                  fixed_refs=[], route_rule=3)
+    with pytest.raises(ValueError, match="compact_contract_finding_invalid"):
+        expand_report({"verdict": "violation", "findings": [row]}, _relocation_schema(),
+            cause_bound_rules=(2,), **kwargs)
+    # Other generic rules still treat it as "no prior".
+    report = expand_report({"verdict": "violation", "findings": [row]}, _relocation_schema(), **kwargs)
+    assert report["violations"][0]["prior_ref"] == ""
+
+
+@pytest.mark.parametrize("index", [[], {}, None, "0", True, 3])
+@pytest.mark.parametrize("ref", ["c0", "h3", "s0"])
+def test_expand_report_malformed_rule_index_fails_with_an_unknown_prior(index, ref):
+    """A non-int / unhashable / out-of-range index never escapes as TypeError or a dropped row."""
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0", "s0"], prior_refs=[""])
+    sources = {"c0": {"text": "她点头。"}, "s0": {"text": "我们出发吧"}, "h3": {"text": "我们出发吧。"}}
+    quote = "她点头" if ref == "c0" else "我们出发吧"
+    row = {"verdict": "violation", "rule_index": index, "candidate_ref": ref, "quote": quote, "prior_ref": "p0"}
+    with pytest.raises(ValueError, match="compact_contract_finding_invalid"):
+        expand_report({"verdict": "violation", "findings": [row]}, schema, author_count=0,
+            player_rule=1, fixed_rule=None, sources=sources, fixed_refs=[])
