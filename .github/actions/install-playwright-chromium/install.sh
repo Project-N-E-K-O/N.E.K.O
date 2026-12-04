@@ -122,13 +122,21 @@ if [ "${PW_DEBS_CACHED:-}" = "true" ] && compgen -G "$PW_DEB_DIR/*.deb" >/dev/nu
   if sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after="$KILL_GRACE" "$limit" \
       apt-get install -y --no-install-recommends --no-download "${staged[@]}" >/dev/null; then
     # The cache holds only what apt downloaded last time; make sure nothing
-    # Playwright needs is still missing before skipping apt.
-    if bash -c "$PW install-deps --dry-run chromium" 2>&1 | grep -q "Missing system dependencies"; then
-      echo "::warning::system packages are still missing after the cached install; falling back to apt"
-    else
+    # Playwright needs is still missing before skipping apt. `--dry-run`
+    # exits 1 when something is missing; only a clean 0 within the time left
+    # counts as ready.
+    check_rc=1 check_out=""
+    if limit="$(capped 60)"; then
+      check_out="$(timeout --kill-after="$KILL_GRACE" "$limit" \
+        bash -c "$PW install-deps --dry-run chromium" 2>&1)"
+      check_rc=$?
+    fi
+    if [ "$check_rc" -eq 0 ] && ! grep -q "Missing system dependencies" <<<"$check_out"; then
       echo "Cached system packages installed"
       exit 0
     fi
+    echo "::warning::system packages are not confirmed complete after the cached install (exit $check_rc); falling back to apt"
+    [ -n "$check_out" ] && echo "$check_out"
   else
     echo "::warning::installing the cached system packages failed; falling back to apt"
     repair_dpkg
