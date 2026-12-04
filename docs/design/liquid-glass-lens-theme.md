@@ -38,10 +38,10 @@ React 前端包含一套 **Lens 风格的 WebGL2 实折射渲染器**（见下�
 
 ```bash
 # 从源码 JSON 重新打包（字节级可复现，输出 sha256）
-python3 assets/themes/liquid-glass-lens/build.py
+python3 scripts/build_liquid_glass_lens.py
 
 # 先重建 ZIP，再生成 preview.html（内嵌渲染后的 stylesheet + 代表性合成公式快照）
-python3 assets/themes/liquid-glass-lens/build.py --preview
+python3 scripts/build_liquid_glass_lens.py --preview
 ```
 
 - 源码：`assets/themes/liquid-glass-lens/assets/neko/ui/*.json`（21 个资源文件，浅/深两套各 95 个变量）。

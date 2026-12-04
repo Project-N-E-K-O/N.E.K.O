@@ -3,8 +3,8 @@
 
 Usage (from the repo root or this directory):
 
-    python3 assets/themes/liquid-glass-lens/build.py [output.zip]
-    python3 assets/themes/liquid-glass-lens/build.py --preview
+    python3 scripts/build_liquid_glass_lens.py [output.zip]
+    python3 scripts/build_liquid_glass_lens.py --preview
 
 Writes assets/themes/liquid-glass-lens.zip by default and prints its sha256.
 The ZIP is byte-for-byte reproducible: fixed entry order (manifest first, then
@@ -23,7 +23,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parent
+SRC = Path(__file__).resolve().parents[1] / "assets" / "themes" / "liquid-glass-lens"
 _DEFAULT_OUTPUT = SRC.parent / "liquid-glass-lens.zip"
 _FIXED_DATE = (2026, 1, 1, 0, 0, 0)
 
