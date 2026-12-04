@@ -71,6 +71,15 @@ class IdentityEntityRequest(BaseModel):
     entity_id: str
 
 
+class OwnerBindRequest(BaseModel):
+    account_id: str
+    bound_by: str = "user_ui"
+
+
+class OwnerUnbindRequest(BaseModel):
+    account_id: str
+
+
 def _identity_error(exc) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=str(exc))
 
@@ -331,5 +340,39 @@ async def forget_identity_entity(req: IdentityEntityRequest):
     _require_loaded_identity_pool()
     try:
         return await trust_store.aforget_entity(req.entity_id)
+    except trust_store.TrustIdentityError as exc:
+        raise _identity_error(exc) from exc
+
+
+@app.get("/internal/identity/owner")
+async def get_owner_identity():
+    """Read-only view of the persisted owner entity and its bound external accounts."""
+    from memory import trust_store
+
+    return trust_store.trust_snapshot().owner_summary()
+
+
+@app.post("/internal/identity/owner/bind")
+async def bind_owner_identity(req: OwnerBindRequest):
+    """Bind an external account to the single persisted owner entity. HUMAN-TRIGGERED ONLY."""
+    from memory import trust_store
+
+    _require_loaded_identity_pool()
+    try:
+        return await trust_store.abind_owner_account(
+            req.account_id, bound_by=req.bound_by,
+        )
+    except trust_store.TrustIdentityError as exc:
+        raise _identity_error(exc) from exc
+
+
+@app.post("/internal/identity/owner/unbind")
+async def unbind_owner_identity(req: OwnerUnbindRequest):
+    """Detach an external account from the persisted owner entity. HUMAN-TRIGGERED ONLY."""
+    from memory import trust_store
+
+    _require_loaded_identity_pool()
+    try:
+        return await trust_store.aunbind_owner_account(req.account_id)
     except trust_store.TrustIdentityError as exc:
         raise _identity_error(exc) from exc

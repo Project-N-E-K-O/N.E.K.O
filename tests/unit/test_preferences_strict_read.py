@@ -47,6 +47,16 @@ def test_malformed_file_raises_under_strict(preferences_file: Path) -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("payload", [None, ["invalid entry"]])
+def test_strict_rejects_malformed_shapes_from_cache(preferences_file: Path, payload: object) -> None:
+    preferences_file.write_text(json.dumps(payload), encoding="utf-8")
+    assert preferences.load_global_conversation_settings() == {}
+
+    with pytest.raises(ValueError, match="Expected preference"):
+        preferences.load_global_conversation_settings(strict=True)
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("strict", [False, True])
 def test_absent_file_is_not_a_failure(preferences_file: Path, strict: bool) -> None:
     # The half that keeps a genuine first run defaulting normally: no file is

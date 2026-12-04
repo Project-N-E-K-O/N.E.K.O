@@ -123,6 +123,32 @@ def _require_block_types(
         raise NumericV2ActorOutputError("numeric_v2_actor_dialogue_required")
 
 
+def _close_unclosed_actions(text: str) -> str:
+    """Close a micro-action the model left open before the next one starts.
+
+    Models occasionally write "(action one ... (action two) dialogue": the first parenthesis
+    is never closed, so the whole draft was rejected. When an opener appears
+    while another is still open, the open one ends right there. Nothing else is
+    rewritten; anything still unbalanced stays invalid.
+    """
+    pairs = {"（": "）", "(": ")"}
+    out: list[str] = []
+    expected = ""
+    for char in text:
+        if expected and char in pairs:
+            out.append(expected)
+            expected = ""
+        if char in pairs:
+            expected = pairs[char]
+        elif expected and char == expected:
+            expected = ""
+        out.append(char)
+    if expected:
+        # An unclosed final action runs to the end of the text.
+        out.append(expected)
+    return "".join(out)
+
+
 def _parse_mixed_performance(
     value: Any,
     *,
@@ -135,6 +161,9 @@ def _parse_mixed_performance(
         raise NumericV2ActorOutputError("numeric_v2_actor_performance_invalid")
     text = _strip_inline_markdown(value.strip())
     blocks = mixed_performance_blocks(text)
+    if not blocks:
+        text = _close_unclosed_actions(text)
+        blocks = mixed_performance_blocks(text)
     if not blocks:
         raise NumericV2ActorOutputError("numeric_v2_actor_performance_invalid")
     if dialogue_policy not in {"required", "optional", "forbidden"}:

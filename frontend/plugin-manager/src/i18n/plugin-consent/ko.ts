@@ -62,7 +62,7 @@ const messages: PluginConsentMessages = {
     legacyAny: "이전 승인 유지",
     recordOnly: "기록만 함, 차단 안 함",
     notEnforcedNotTracked: "차단도 기록도 할 수 없음",
-    partialBlock: "일부 읽기 방식은 아직 막을 수 없음",
+    partialBlock: "일부 사용 방식은 아직 막을 수 없음",
     pluginSays: "플러그인 설명: 「{reason}」",
     noReason: "플러그인이 이유를 적지 않았습니다",
     hosts: "{hosts}에 연결(플러그인 자체 신고)",

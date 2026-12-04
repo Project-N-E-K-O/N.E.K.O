@@ -4449,6 +4449,7 @@
             "autoCatTooltip": "Vira um gatinho automaticamente após um tempo de inatividade",
             "gravityCat": "Gato gravitacional",
             "gravityCatTooltip": "Usa o modo de gravidade do Playground ao entrar no modo gatinho",
+            "yarnMass": "Peso do novelo",
             "catAudio": "Sons de gato",
             "catAudioTooltip": "Reproduz efeitos sonoros de gato no modo gatinho",
             "proactiveChat": "Bate-papo proativo",

@@ -5,7 +5,7 @@ import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
-import type { SpaceEntry, SpaceProject } from '@/api/console'
+import type { SpaceEntry, SpaceProject, SpaceStrayTopic } from '@/api/console'
 import FamiliarSpace from '@/views/FamiliarSpace.vue'
 import NotesPane from './NotesPane.vue'
 import PreferencesPane from './PreferencesPane.vue'
@@ -13,7 +13,7 @@ import ReviewsPane from './ReviewsPane.vue'
 import RulesPane from './RulesPane.vue'
 
 const api = vi.hoisted(() => ({
-  listProjects: vi.fn(), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
+  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as SpaceStrayTopic[] })), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
   listEntries: vi.fn(), readEntry: vi.fn(), fileEntry: vi.fn(), editEntry: vi.fn(), deleteEntry: vi.fn(), listRemoved: vi.fn(),
   listReviews: vi.fn(), readReview: vi.fn(), deleteReview: vi.fn(),
   listPreferences: vi.fn(), editPreference: vi.fn(), removePreference: vi.fn(),
@@ -312,6 +312,7 @@ describe('the familiar space page', () => {
       project(),
       project({ name: 'Moving list', archive_year: '2026', directory: 'moving-list', workdir: null, commissions: 2 }),
     ] })
+    api.listStrayTopics.mockResolvedValue({ topics: [] })
     api.readRules.mockResolvedValue({ text: '' })
     api.listEntries.mockResolvedValue({ entries: [] })
     api.listReviews.mockResolvedValue({ reviews: [] })
@@ -457,5 +458,79 @@ describe('the familiar space page', () => {
     route.query = { tab: 'reviews' }
     const { container } = await mount(FamiliarSpace)
     expect(container.querySelector('.el-tabs__item.is-active')?.textContent?.trim()).toBe(words.space.tabs.rules)
+  })
+
+  it('lists stray topics and opens notes and reviews without project-only controls', async () => {
+    api.listStrayTopics.mockResolvedValue({
+      topics: [
+        { topic: '_general', scope: 'stray:_general', summary: 'General tip', entries: 1, reviews: 1, updated_at: 10 },
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    const { container } = await mount(FamiliarSpace)
+    await click(container.querySelector('[data-scope="stray:python"]'))
+    expect(route.query).toEqual({ project: 'stray:python' })
+    expect(byTest('space-project')).toBeNull()
+    expect(byTest('space-stray-topic')?.textContent).toContain('python')
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:python' })
+    const tabs = [...container.querySelectorAll('.el-tabs__item')].map(tab => tab.textContent?.trim())
+    expect(tabs).toEqual([words.space.tabs.notes, words.space.tabs.reviews])
+    expect(container.querySelector('.el-tabs__item.is-active')?.textContent?.trim()).toBe(words.space.tabs.notes)
+
+    // Legacy ?project=_daily links resolve to stray:_general.
+    cleanup?.()
+    route.query = { project: '_daily' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-stray-topic')?.textContent).toContain(words.space.strayGeneral)
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:_general' })
+
+    // When listStrayTopics fails, show a warning alert and do NOT fall back to global NotesPane for stray:* URLs.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockRejectedValueOnce(refusal('agent_unreachable'))
+    route.query = { project: 'stray:python' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-error')?.textContent).toContain(words.errors.agent_unreachable)
+    expect(byTest('stray-not-found')).toBeNull()
+    expect(api.listEntries).not.toHaveBeenCalled()
+
+    // When listStrayTopics succeeds without the requested stray topic (e.g. fresh ?project=_daily or pruned topic),
+    // show an explicit not-found notice and still do NOT fall back to global content.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockResolvedValueOnce({ topics: [] })
+    route.query = { project: '_daily' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-error')).toBeNull()
+    expect(byTest('stray-not-found')?.textContent).toContain(words.space.strayNotFound)
+    expect(api.listEntries).not.toHaveBeenCalled()
+
+    // A stray:* URL carrying an unexpected ?year= parameter is treated as unresolved (never opens global notes).
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockResolvedValueOnce({
+      topics: [
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    route.query = { project: 'stray:python', year: '2025', tab: 'notes' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-not-found')?.textContent).toContain(words.space.strayNotFound)
+    expect(api.listEntries).not.toHaveBeenCalled()
+
+    // A listProjects() failure must not discard strayTopics when listStrayTopics() succeeded.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listProjects.mockRejectedValueOnce(refusal('agent_unreachable'))
+    api.listStrayTopics.mockResolvedValueOnce({
+      topics: [
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    route.query = { project: 'stray:python' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-stray-topic')?.textContent).toContain('python')
+    expect(byTest('stray-not-found')).toBeNull()
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:python' })
   })
 })

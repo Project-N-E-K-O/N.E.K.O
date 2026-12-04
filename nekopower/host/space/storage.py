@@ -28,7 +28,16 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
-from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
+from nekopower.host.paths import (
+    DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    SpacePaths,
+    is_stray_scope,
+    normalize_topic_slug,
+    parse_stray_topic,
+    safe_segment,
+    stray_scope,
+)
 
 from .models import logger, T, _STATE_FILE_VERSION, _WRITE_ATTEMPTS, SpaceError, _NotAsWritten, _WorkdirClearing
 from .markdown import (
@@ -553,7 +562,12 @@ class StorageMixin:
 
     @staticmethod
     def _usage_key(project: str | None) -> str:
-        return "" if project is None else project
+        if project is None:
+            return ""
+        topic = parse_stray_topic(project)
+        if topic is not None:
+            return DEFAULT_PROJECT if topic == DEFAULT_STRAY_TOPIC else stray_scope(topic)
+        return project
 
     @staticmethod
     def _usage_in(path: Path, *, strict_io: bool = False) -> dict[str, dict[str, dict[str, Any]]]:
@@ -641,13 +655,14 @@ class StorageMixin:
     ) -> dict[str, dict[str, Any]]:
         """Return read-activity stats for one layer (global when ``project`` is None). Blocking."""
         tombstones = frozenset(self._usage_tombstone)
-        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        tomb_scope = self._usage_key(project)
+        raw = self._usage_in(self._paths().usage_file()).get(tomb_scope, {})
         if not raw:
             return {}
         mem_dir = self._paths().memory_dir(project)
         filtered: dict[str, dict[str, Any]] = {}
         for eid, stats in raw.items():
-            if (project, eid) in tombstones:
+            if (tomb_scope, eid) in tombstones or (project, eid) in tombstones:
                 continue
             expected_id = stats.get("identity")
             if expected_id:
@@ -662,9 +677,10 @@ class StorageMixin:
 
     def _usage_for_entry(self, project: str | None, entry_id: str, raw_text: str) -> dict[str, dict[str, Any]]:
         """Return validated read-activity stats for one already-read entry without scanning the layer. Blocking."""
-        if (project, entry_id) in self._usage_tombstone:
+        tomb_scope = self._usage_key(project)
+        if (tomb_scope, entry_id) in self._usage_tombstone or (project, entry_id) in self._usage_tombstone:
             return {}
-        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        raw = self._usage_in(self._paths().usage_file()).get(tomb_scope, {})
         stats = raw.get(entry_id)
         if not stats:
             return {}
@@ -691,10 +707,24 @@ class StorageMixin:
         if (
             len(parts) == 4
             and parts[0] == "projects"
+            and parts[1] != DEFAULT_PROJECT
             and parts[2] == SpacePaths.MEMORY_DIR
             and parts[3].endswith(".md")
         ):
             return parts[1], Path(parts[3]).stem
+        if (
+            len(parts) == 4
+            and parts[0] == "strays"
+            and parts[2] == SpacePaths.MEMORY_DIR
+            and parts[3].endswith(".md")
+        ):
+            try:
+                safe_segment(parts[1], "topic")
+            except ValueError:
+                return None
+            if normalize_topic_slug(parts[1]) != parts[1]:
+                return None
+            return stray_scope(parts[1]), Path(parts[3]).stem
         return None
 
     def _entry_read_identity_from_text(
@@ -709,7 +739,7 @@ class StorageMixin:
         doc = _parse_document(text)
         texts_list = _listed(doc, "texts")
         body_id = texts_list[0] if texts_list else _text_mark(text)
-        effective_gen = self._usage_gen.get((project, entry_id), 0) if gen is None else gen
+        effective_gen = self._usage_gen.get((self._usage_key(project), entry_id), 0) if gen is None else gen
         return (effective_gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
 
     def _entry_read_identity(self, raw_path: str) -> tuple[int, str, str, str] | None:
@@ -760,7 +790,7 @@ class StorageMixin:
             scope_key = self._usage_key(project)
             path = self._paths().usage_file()
             data = self._usage_in(path, strict_io=True)
-            was_tombstoned = (project, entry_id) in self._usage_tombstone
+            was_tombstoned = (scope_key, entry_id) in self._usage_tombstone or (project, entry_id) in self._usage_tombstone
             self._purge_usage_tombstones(data)
             bucket = data.setdefault(scope_key, {})
             prev = {} if was_tombstoned else (bucket.get(entry_id) or {})
@@ -865,15 +895,16 @@ class StorageMixin:
         """Remove persisted read-activity stats for a deleted entry id. Blocking, best-effort."""
         from utils.file_utils import atomic_write_json
 
-        self._usage_gen[(project, entry_id)] = self._usage_gen.get((project, entry_id), 0) + 1
+        tomb_key = self._usage_key(project)
+        self._usage_gen[(tomb_key, entry_id)] = self._usage_gen.get((tomb_key, entry_id), 0) + 1
         usage_path = self._paths().usage_file()
         try:
             data = self._usage_in(usage_path, strict_io=True)
         except OSError:
-            self._usage_tombstone.add((project, entry_id))
+            self._usage_tombstone.add((tomb_key, entry_id))
             logger.debug("clearing usage stats for deleted entry %s failed", entry_id, exc_info=True)
             return
-        self._usage_tombstone.add((project, entry_id))
+        self._usage_tombstone.add((tomb_key, entry_id))
         self._purge_usage_tombstones(data)
         try:
             if usage_path.exists():
@@ -894,21 +925,21 @@ class StorageMixin:
         """Move persisted read and prefetch stats when an entry is refiled to another project. Blocking, best-effort."""
         from utils.file_utils import atomic_write_json
 
-        if source_project == target_project and old_entry_id == new_entry_id:
+        src_key = self._usage_key(source_project)
+        target_key = self._usage_key(target_project)
+        if src_key == target_key and old_entry_id == new_entry_id:
             return
-        self._usage_gen[(source_project, old_entry_id)] = self._usage_gen.get((source_project, old_entry_id), 0) + 1
-        self._usage_gen[(target_project, new_entry_id)] = self._usage_gen.get((target_project, new_entry_id), 0) + 1
+        self._usage_gen[(src_key, old_entry_id)] = self._usage_gen.get((src_key, old_entry_id), 0) + 1
+        self._usage_gen[(target_key, new_entry_id)] = self._usage_gen.get((target_key, new_entry_id), 0) + 1
         usage_path = self._paths().usage_file()
         try:
             data = self._usage_in(usage_path, strict_io=True)
         except OSError:
-            self._usage_tombstone.add((source_project, old_entry_id))
-            self._usage_tombstone.add((target_project, new_entry_id))
+            self._usage_tombstone.add((src_key, old_entry_id))
+            self._usage_tombstone.add((target_key, new_entry_id))
             logger.debug("migrating usage stats for moved entry %s failed", old_entry_id, exc_info=True)
             return
         self._purge_usage_tombstones(data)
-        src_key = self._usage_key(source_project)
-        target_key = self._usage_key(target_project)
         target_bucket_existing = data.get(target_key)
         cleared_target = False
         if isinstance(target_bucket_existing, dict) and new_entry_id in target_bucket_existing:
@@ -999,7 +1030,9 @@ class StorageMixin:
             "index_paths": index_paths,
         }
 
-    async def brief_fingerprint(self, project: str | None, *, rules_only: bool = False) -> dict[str, Any]:
+    async def brief_fingerprint(
+        self, project: str | None, *, topic: str | None = None, rules_only: bool = False
+    ) -> dict[str, Any]:
         """Return lightweight content marks for the rules and indexes shown in ``brief()``.
 
         Missing files yield empty scope marks; transient rules read failures
@@ -1008,7 +1041,15 @@ class StorageMixin:
         skipped when ``rules_only`` is True, and transient index read failures
         leave ``index_mark`` as ``None`` so readable rules are unaffected.
         """
-        name = project or DEFAULT_PROJECT
+        if project is None or is_stray_scope(project):
+            resolved_topic = (
+                normalize_topic_slug(topic)
+                if topic
+                else (parse_stray_topic(project) or DEFAULT_STRAY_TOPIC)
+            )
+            name = stray_scope(resolved_topic)
+        else:
+            name = project
 
         def work() -> dict[str, Any]:
             paths = self._paths()

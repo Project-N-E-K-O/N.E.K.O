@@ -922,8 +922,14 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
                 if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0:
                     cache_read = raw_top
                     break
-        fresh = max(0, number("prompt_tokens", "input_tokens") - cache_read)
         cache_write = 0
+        for details in (prompt_details, input_details):
+            if isinstance(details, dict):
+                raw_created = details.get("cache_creation_input_tokens")
+                if isinstance(raw_created, int) and not isinstance(raw_created, bool) and raw_created >= 0:
+                    cache_write = raw_created
+                    break
+        fresh = max(0, number("prompt_tokens", "input_tokens") - cache_read - cache_write)
     reasoning: int | None = None
     completion_details = metadata.get("completion_tokens_details")
     if isinstance(completion_details, dict) and isinstance(

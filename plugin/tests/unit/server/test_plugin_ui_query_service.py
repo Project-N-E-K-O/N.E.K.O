@@ -1465,3 +1465,84 @@ def test_call_surface_action_authoritatively_tags_channel_in_ctx(tmp_path, monke
     assert captured_contexts[0]["lanlan_name"] == "Alice"
     assert captured_contexts[1]["channel"] == "chat_card"
     assert captured_contexts[1]["card_id"] == "c1"
+
+
+def test_list_actions_prefer_service_panel_url_when_enabled(tmp_path) -> None:
+    plugin_dir = tmp_path / "svc_plugin"
+    plugin_dir.mkdir()
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text("[plugin]\nid='svc_plugin'\n", encoding="utf-8")
+    plugin_ui = normalize_plugin_ui_manifest(
+        {"plugin": {"ui": {"panel": [{"id": "main", "mode": "service", "entry": "/app"}]}}},
+        plugin_id="svc_plugin",
+    )
+    meta_enabled = {
+        "id": "svc_plugin",
+        "config_path": str(config_path),
+        "plugin_ui": plugin_ui,
+        "service": {"enabled": True, "websocket": True},
+    }
+    assert _build_plugin_list_actions_from_meta("svc_plugin", meta_enabled) == [
+        {
+            "id": "open_ui",
+            "kind": "ui",
+            "target": "/plugin/svc_plugin/service/app",
+            "open_in": "new_tab",
+            "requires_running": True,
+        },
+        {
+            "id": "open_panel",
+            "kind": "route",
+            "target": "/plugins/svc_plugin?tab=panel",
+        },
+    ]
+
+    meta_disabled = {
+        "id": "svc_plugin",
+        "config_path": str(config_path),
+        "plugin_ui": plugin_ui,
+        "service": {"enabled": False, "websocket": False},
+    }
+    assert _build_plugin_list_actions_from_meta("svc_plugin", meta_disabled) == []
+
+
+def test_query_service_async_get_surfaces_supports_service_mode_without_entry(tmp_path) -> None:
+    plugin_dir = tmp_path / "svc_async"
+    plugin_dir.mkdir()
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text("[plugin]\nid='svc_async'\n", encoding="utf-8")
+    plugin_ui = normalize_plugin_ui_manifest(
+        {
+            "plugin": {
+                "service": {"enabled": True},
+                "ui": {
+                    "panel": [{"id": "main", "mode": "service"}],
+                    "guide": {"mode": "service"},
+                },
+            }
+        },
+        plugin_id="svc_async",
+    )
+    meta = {
+        "id": "svc_async",
+        "config_path": str(config_path),
+        "plugin_ui": plugin_ui,
+        "service": {"enabled": True, "websocket": False},
+    }
+    plugins_backup = dict(state.plugins)
+    with state.acquire_plugins_write_lock():
+        state.plugins.clear()
+        state.plugins["svc_async"] = meta
+    try:
+        payload = asyncio.run(PluginUiQueryService().get_surfaces("svc_async"))
+    finally:
+        with state.acquire_plugins_write_lock():
+            state.plugins.clear()
+            state.plugins.update(plugins_backup)
+
+    panels = [s for s in payload["surfaces"] if s["kind"] == "panel"]
+    assert len(panels) == 1
+    assert panels[0]["mode"] == "service"
+    assert panels[0]["url"] == "/plugin/svc_async/service/"
+    assert panels[0]["available"] is True
+    assert any(w.get("code") == "service_mode_panel_only" for w in payload["warnings"])

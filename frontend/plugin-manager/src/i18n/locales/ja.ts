@@ -827,6 +827,8 @@ export default {
       openLogs: 'ログを表示',
       loadError: 'プラグインUIの読み込みに失敗しました',
       noUI: 'このプラグインにはカスタムUIがありません',
+      serviceNotRunningTitle: 'プラグインサービスが起動していません',
+      serviceNotRunningDescription: 'このパネルを表示するには、プラグインを起動してローカルWebサービスを開始してください。',
       hostedTsxPending: 'Hosted TSX レンダリングは近日対応予定です',
       markdownPending: 'Markdown チュートリアル表示は近日対応予定です',
       autoPending: '自動生成パネルは近日対応予定です',

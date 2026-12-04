@@ -827,6 +827,8 @@ export default {
       openLogs: '로그 보기',
       loadError: '플러그인 UI를 불러오지 못했습니다',
       noUI: '이 플러그인에는 사용자 정의 UI가 없습니다',
+      serviceNotRunningTitle: '플러그인 서비스가 실행 중이 아닙니다',
+      serviceNotRunningDescription: '로컬 웹 서비스를 시작하고 이 패널을 열려면 먼저 플러그인을 시작하세요.',
       hostedTsxPending: 'Hosted TSX 렌더링은 곧 지원됩니다',
       markdownPending: 'Markdown 튜토리얼 렌더링은 곧 지원됩니다',
       autoPending: '자동 생성 패널은 곧 지원됩니다',

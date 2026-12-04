@@ -4449,6 +4449,7 @@
             "autoCatTooltip": "一段时间无互动后自动变成小猫",
             "gravityCat": "重力猫猫",
             "gravityCatTooltip": "进入猫形态时使用 Playground 重力模式",
+            "yarnMass": "毛线球重量",
             "catAudio": "猫猫音效",
             "catAudioTooltip": "变猫后播放猫咪叫声等音效",
             "proactiveChat": "主动搭话",

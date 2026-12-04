@@ -995,6 +995,74 @@ class BillingUsageMixin:
             if key in self._usage_owed:
                 await self._write_usage(key, (0, 0, 0, 0, 0), None, 0)
 
+    async def _observe_prompt_cache_ttl(
+        self,
+        session_id: str,
+        *,
+        base_url: Any,
+        model_name: Any,
+        cache_read: int,
+        cache_write: int,
+        cache_write_1h: int | None = None,
+        request_started_at: Any = None,
+        prefix_changed: bool = False,
+        carries_on_for: str | None = None,
+    ) -> None:
+        """Shared bidirectional prompt-cache TTL observer for task agent and dialogue sessions."""
+        if self._model_capabilities is None or not model_name:
+            return
+        import math
+
+        from nekopower.host.model_capabilities import model_key
+
+        wall_now = self._ledger._clock()
+        req_start = (
+            min(wall_now, float(request_started_at))
+            if isinstance(request_started_at, (int, float))
+            and not isinstance(request_started_at, bool)
+            and math.isfinite(request_started_at)
+            and float(request_started_at) > 0
+            else wall_now
+        )
+        cur_key = model_key(base_url, model_name)
+        clean_read = max(0, int(cache_read))
+        clean_write = max(0, int(cache_write))
+        if prefix_changed:
+            prev = None
+        else:
+            prev = self._last_cache_request_at.get(session_id)
+            if prev is None and carries_on_for is not None:
+                prev = self._last_cache_request_at.get(carries_on_for)
+        gap_seconds: float | None = None
+        if isinstance(prev, tuple) and len(prev) == 3 and prev[2] == cur_key:
+            prev_start, prev_end, _prev_key = prev
+            # Use request start time (not response end time) so slow generation
+            # never inflates the learned cache TTL lower bound:
+            # - Hit proves cache survived from prev_end to req_start.
+            # - Miss proves cache expired within req_start - prev_start.
+            anchor = prev_end if clean_read > 0 else prev_start
+            gap_seconds = max(0.0, req_start - anchor)
+        self._last_cache_request_at.pop(session_id, None)
+        self._last_cache_request_at[session_id] = (req_start, wall_now, cur_key)
+        while len(self._last_cache_request_at) > _LAST_REQUESTS_KEPT:
+            oldest_sid = next(iter(self._last_cache_request_at))
+            if oldest_sid == session_id:
+                break
+            del self._last_cache_request_at[oldest_sid]
+        try:
+            await self._model_capabilities.observe_cache_usage(
+                base_url,
+                model_name,
+                gap_seconds=gap_seconds,
+                cache_read=clean_read,
+                cache_write=clean_write,
+                cache_write_1h=cache_write_1h,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - TTL observation is best effort
+            logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
+
     @staticmethod
     def _record_token_tracker_usage(
         event: dict[str, Any],
@@ -1097,59 +1165,20 @@ class BillingUsageMixin:
                 self._last_request_at[session.carries_on_for] = now
             # Bidirectional prompt-cache TTL self-learning (Decision 1 Option A).
             if self._model_capabilities is not None and session.model is not None and session.model[1]:
-                import math
-
-                from nekopower.host.model_capabilities import model_key
-
                 base_url, model_name = session.model
-                wall_now = self._ledger._clock()
-                raw_started = event.get("request_started_at")
-                req_start = (
-                    min(wall_now, float(raw_started))
-                    if isinstance(raw_started, (int, float))
-                    and not isinstance(raw_started, bool)
-                    and math.isfinite(raw_started)
-                    and float(raw_started) > 0
-                    else wall_now
-                )
-                cur_key = model_key(base_url, model_name)
-                cache_read = int(event.get("cache_read") or 0)
-                cache_write = int(event.get("cache_write") or 0)
-                if event.get("prefix_changed"):
-                    prev = None
-                else:
-                    prev = self._last_cache_request_at.get(session.session_id)
-                    if prev is None and session.carries_on_for is not None:
-                        prev = self._last_cache_request_at.get(session.carries_on_for)
-                gap_seconds: float | None = None
-                if prev is not None and prev[2] == cur_key:
-                    prev_start, prev_end, _prev_key = prev
-                    # Use request start time (not response end time) so slow
-                    # generation never inflates the learned cache TTL lower bound:
-                    # - Hit proves cache survived from prev_end to req_start.
-                    # - Miss proves cache expired within req_start - prev_start.
-                    anchor = prev_end if cache_read > 0 else prev_start
-                    gap_seconds = max(0.0, req_start - anchor)
-                self._last_cache_request_at[session.session_id] = (req_start, wall_now, cur_key)
-                if len(self._last_cache_request_at) > _LAST_REQUESTS_KEPT:
-                    oldest_sid = next(iter(self._last_cache_request_at))
-                    if oldest_sid != session.session_id:
-                        del self._last_cache_request_at[oldest_sid]
                 raw_1h = event.get("cache_write_1h")
                 cache_write_1h = int(raw_1h) if isinstance(raw_1h, int) and not isinstance(raw_1h, bool) else None
-                try:
-                    await self._model_capabilities.observe_cache_usage(
-                        base_url,
-                        model_name,
-                        gap_seconds=gap_seconds,
-                        cache_read=cache_read,
-                        cache_write=cache_write,
-                        cache_write_1h=cache_write_1h,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - TTL observation is best effort
-                    logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
+                await self._observe_prompt_cache_ttl(
+                    session.session_id,
+                    base_url=base_url,
+                    model_name=model_name,
+                    cache_read=int(event.get("cache_read") or 0),
+                    cache_write=int(event.get("cache_write") or 0),
+                    cache_write_1h=cache_write_1h,
+                    request_started_at=event.get("request_started_at"),
+                    prefix_changed=bool(event.get("prefix_changed")),
+                    carries_on_for=session.carries_on_for,
+                )
         await self._note_usage(session.session_id, session.commission_id, event)
         uses_free_key = bool(getattr(session, "fallback_free", False)) if is_fallback else bool(session.free)
         if not uses_free_key:

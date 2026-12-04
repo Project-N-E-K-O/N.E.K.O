@@ -379,6 +379,9 @@ class FactsMixin:
                     if isinstance(e, dict) and e.get('text') == old_text
                 ), None),
                 new_speaker_provenance=speaker_provenance,
+                new_source=source,
+                new_source_id=source_id,
+                new_initial_evidence=initial_evidence,
             )
             return self.FACT_QUEUED_CORRECTION
 
@@ -457,6 +460,9 @@ class FactsMixin:
                         if isinstance(e, dict) and e.get('text') == old_text
                     ), None),
                     new_speaker_provenance=speaker_provenance,
+                    new_source=source,
+                    new_source_id=source_id,
+                    new_initial_evidence=initial_evidence,
                 )
                 return self.FACT_QUEUED_CORRECTION
 

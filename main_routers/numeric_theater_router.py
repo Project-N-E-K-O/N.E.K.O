@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager, nullcontext
+import time
+from contextlib import ExitStack, contextmanager, nullcontext
 import functools
 import json
 import logging
@@ -83,6 +84,7 @@ from services.theater.numeric_v2_workflow import (
 )
 from services.theater.tts_bridge import speak_committed_line
 from utils.cloudsave_runtime import (
+    WRITE_BLOCKING_MODES,
     MaintenanceModeError,
     assert_cloudsave_writable,
     cloudsave_writable_transaction,
@@ -221,12 +223,34 @@ def _numeric_root(config_manager: Any) -> Path:
     return theater_root(config_manager)
 
 
+# Upper bound and fixed interval for waiting out a busy cloud-apply lock.
+_WRITE_FENCE_RETRY_SECONDS = 8.0
+_WRITE_FENCE_RETRY_INTERVAL_SECONDS = 0.15
+
+
 def _numeric_write_transaction(config_manager: Any, root: Path):
     expected_root = Path(root).resolve()
 
     @contextmanager
     def transaction():
-        with cloudsave_writable_transaction(config_manager, operation="save", target="theater/numeric_v2"):
+        with ExitStack() as stack:
+            # The cloud-apply lock is also taken briefly by memory writes; a theater
+            # save that lands in that window used to fail at once
+            # (CLOUDSAVE_WRITE_FENCE_ACTIVE in mode=normal). Retry at a fixed short
+            # interval for a bounded time; a write-blocking mode (migration, restore)
+            # still fails fast, and the final failure is raised to the caller as before.
+            # This runs in a storage worker thread (run_storage_mutation), so the
+            # sleep never blocks the event loop.
+            deadline = time.monotonic() + _WRITE_FENCE_RETRY_SECONDS
+            while True:
+                try:
+                    stack.enter_context(cloudsave_writable_transaction(
+                        config_manager, operation="save", target="theater/numeric_v2"))
+                    break
+                except MaintenanceModeError as exc:
+                    if exc.mode in WRITE_BLOCKING_MODES or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(_WRITE_FENCE_RETRY_INTERVAL_SECONDS)
             if _numeric_root(config_manager).resolve() != expected_root:
                 raise NumericV2StoreRevisionConflictError("numeric_storage_root_changed")
             yield

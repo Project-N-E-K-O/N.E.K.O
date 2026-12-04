@@ -29,6 +29,7 @@ failure downstream is no longer silent about its cause.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import math
@@ -226,9 +227,14 @@ async def aclose_quietly(llm, call_label: str) -> None:
         logger.warning(f"[MemoryThinking] {call_label}: LLM 关闭失败: {exc}")
 
 
+class ThinkingCallCancelled(Exception):
+    """Raised when a caller-supplied ``before_invoke`` gate cancels dispatch."""
+
+
 async def ainvoke_thinking(
     api_config: dict, prompt: Any, *, timeout: float, call_label: str,
     output_caps: tuple[int, ...] | None = None,
+    before_invoke: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[Any, int]:
     """Run one thinking-on memory call; return ``(response, output_cap_used)``.
 
@@ -238,27 +244,66 @@ async def ainvoke_thinking(
     the shared thinking allowance, then the shared guard. Transient upstream
     failures (429/5xx or connection errors, never timeouts or deterministic
     4xx) are retried at most once within the remaining timeout budget (capped
-    at ``MEMORY_LLM_HARD_TIMEOUT_SECONDS``). Any other exception, and a
+    at ``MEMORY_LLM_HARD_TIMEOUT_SECONDS``). When ``before_invoke`` is supplied,
+    it is awaited before client creation and again right before each dispatch
+    (including retries); returning ``False`` closes any created client quietly
+    and raises ``ThinkingCallCancelled``. Any other exception, and a
     rejection of the last step, propagates unchanged.
     """
     caps = output_caps or (MEMORY_THINKING_OUTPUT_MAX_TOKENS, LLM_OUTPUT_GUARD_MAX_TOKENS)
     effective_timeout = min(timeout, MEMORY_LLM_HARD_TIMEOUT_SECONDS)
     deadline = time.monotonic() + effective_timeout
     transient_retries_used = 0
+    pending_transient_exc: Exception | None = None
     step = 0
     call_timeout: float = effective_timeout
 
+    async def _await_before_invoke() -> float:
+        remaining = deadline - time.monotonic()
+        if pending_transient_exc is not None:
+            if remaining < _MIN_RETRY_REMAINING_SECONDS:
+                raise pending_transient_exc
+        elif remaining <= 0:
+            raise TimeoutError(f"{call_label}: timeout budget exhausted before before_invoke")
+        assert before_invoke is not None
+        try:
+            async with asyncio.timeout(remaining) as gate_timeout:
+                allowed = await before_invoke()
+        except TimeoutError:
+            if gate_timeout.expired() and pending_transient_exc is not None:
+                raise pending_transient_exc from None
+            raise
+        if not allowed:
+            raise ThinkingCallCancelled()
+        remaining = deadline - time.monotonic()
+        if pending_transient_exc is not None:
+            if remaining < _MIN_RETRY_REMAINING_SECONDS:
+                raise pending_transient_exc
+        elif remaining <= 0:
+            raise TimeoutError(f"{call_label}: timeout budget exhausted during before_invoke")
+        return remaining
+
     while True:
+        if before_invoke is not None:
+            call_timeout = await _await_before_invoke()
         output_cap = caps[step]
         llm = await _acreate(api_config, timeout=call_timeout, output_cap=output_cap)
         try:
             try:
+                if before_invoke is not None:
+                    call_timeout = await _await_before_invoke()
+                elif pending_transient_exc is not None:
+                    call_timeout = deadline - time.monotonic()
+                    if call_timeout < _MIN_RETRY_REMAINING_SECONDS:
+                        raise pending_transient_exc
                 response = await asyncio.wait_for(
                     llm.ainvoke(prompt),  # noqa: LLM_INPUT_BUDGET  # caller passes an already budgeted prompt.
                     timeout=call_timeout,
                 )
             finally:
                 await aclose_quietly(llm, call_label)
+        except ThinkingCallCancelled:
+            raise
         except Exception as exc:
             if step + 1 < len(caps) and output_cap_rejected(exc):
                 remaining = deadline - time.monotonic()
@@ -272,6 +317,7 @@ async def ainvoke_thinking(
                     f"[MemoryThinking] {call_label}: 模型拒绝 {output_cap} 输出额度，"
                     f"改用 {caps[step + 1]} 重试"
                 )
+                pending_transient_exc = None
                 step += 1
                 call_timeout = remaining
                 continue
@@ -286,6 +332,7 @@ async def ainvoke_thinking(
                     )
                     raise
                 transient_retries_used += 1
+                pending_transient_exc = exc
                 logger.warning(
                     f"[MemoryThinking] {call_label}: 上游瞬态错误 "
                     f"({type(exc).__name__}, status={_extract_status_code(exc)})，"

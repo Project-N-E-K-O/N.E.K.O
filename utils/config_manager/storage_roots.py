@@ -36,6 +36,27 @@ from ._shared import LocalStateDirectoryError, logger
 from .json_update import aupdate_json_config, update_json_config
 
 
+_ANNOUNCED_APP_DATA_LOCK = threading.Lock()
+_ANNOUNCED_APP_DATA_DIRS: set[str] = set()
+
+
+def _reset_announced_app_data_lock_after_fork() -> None:
+    """Recreate the announcement lock in a forked child (the holder thread is gone there)."""
+    global _ANNOUNCED_APP_DATA_LOCK
+    _ANNOUNCED_APP_DATA_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    # POSIX only, which is also the only place fork exists.
+    os.register_at_fork(after_in_child=_reset_announced_app_data_lock_after_fork)
+
+
+def reset_announced_app_data_dirs() -> None:
+    """Clear the per-process announced app-data directory cache."""
+    with _ANNOUNCED_APP_DATA_LOCK:
+        _ANNOUNCED_APP_DATA_DIRS.clear()
+
+
 def chat_avatar_directory(config_manager) -> Path:
     """Resolve local display resources against the currently connected backend root."""
     return Path(config_manager.app_docs_dir) / "chat_avatars"
@@ -337,6 +358,18 @@ class StorageRootsMixin:
         if self._verbose:
             print(msg, file=sys.stderr)
 
+    def _log_app_data_directory_once(self, docs_dir, *, created: bool = False) -> None:
+        """Log the selected app data directory once per process for a given path."""
+        if not self._verbose:
+            return
+        key = str(docs_dir)
+        with _ANNOUNCED_APP_DATA_LOCK:
+            if key in _ANNOUNCED_APP_DATA_DIRS:
+                return
+            _ANNOUNCED_APP_DATA_DIRS.add(key)
+        suffix = " (created)" if created else ""
+        self._log(f"[ConfigManager] ✓ Using app data directory{suffix}: {docs_dir}")
+
     def _can_write_existing_directory(self, directory):
         """Check whether an existing directory accepts a real write probe."""
         try:
@@ -535,7 +568,7 @@ class StorageRootsMixin:
             try:
                 if docs_dir.exists():
                     if self._can_write_existing_directory(docs_dir):
-                        self._log(f"[ConfigManager] ✓ Using app data directory: {docs_dir}")
+                        self._log_app_data_directory_once(docs_dir, created=False)
                         self._first_readable_candidate = first_readable
                         self._first_non_writable_readable_candidate = first_readable_non_writable
                         return docs_dir
@@ -558,7 +591,7 @@ class StorageRootsMixin:
                     test_path = docs_dir / ".test_neko_write"
                     test_path.touch()
                     test_path.unlink()
-                    self._log(f"[ConfigManager] ✓ Using app data directory (created): {docs_dir}")
+                    self._log_app_data_directory_once(docs_dir, created=True)
                     self._first_readable_candidate = first_readable
                     self._first_non_writable_readable_candidate = first_readable_non_writable
                     return docs_dir

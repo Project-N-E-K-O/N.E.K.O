@@ -307,7 +307,17 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "collisionDeformationProfile: { strength: 1, renderMode: 'legacy-child' }" in register_block
     assert "collisionDeformationElement: button" in register_block
     assert yarn_attach_block.count("collisionDeformationProfile: { strength: 0.5 }") == 2
-    assert yarn_attach_block.count("mass: _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_MASS") == 2
+    # Both yarn bodies read the user-tunable mass; the reader falls back to the
+    # original constant, so users without the setting keep the original physics.
+    assert yarn_attach_block.count("mass: _readNekoIdleCat1PlaygroundYarnMass()") == 2
+    yarn_mass_reader_block = _source_slice_between(
+        source,
+        "function _readNekoIdleCat1PlaygroundYarnMass()",
+        "function _applyNekoIdleCat1PlaygroundYarnMass(mass)",
+        "cat1 playground yarn mass reader",
+    )
+    assert yarn_mass_reader_block.count("return _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_MASS;") == 1
+    assert "? _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_MASS : value" in yarn_mass_reader_block
     assert yarn_attach_block.count(
         "groundHorizontalDampingAt60Hz: _NEKO_IDLE_CAT1_PLAYGROUND_YARN_GROUND_DAMPING_AT_60HZ"
     ) == 2
@@ -421,7 +431,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "state.bodies.forEach(_reclampNekoIdleCat1PlaygroundBodyAfterBoundsChange);" in resize_listener_block
     collision_tick_block = _source_slice_between(
         source,
-        "if (_resolveNekoIdleCat1PlaygroundBodyCollisions(state)) {",
+        "if (resolvedBodyPairs) {",
         "const catBody = state.bodies.get('cat');",
         "cat1 playground collision tick settling",
     )

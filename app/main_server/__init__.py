@@ -1774,6 +1774,20 @@ async def on_shutdown():
                 cancellation_budget=cancellation_budget,
             )
 
+        # Drain tracked self-settings turn-check tasks before closing HTTP/LLM pools.
+        try:
+            from .character_runtime import aclose_self_settings_turn_check_tasks
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_self_settings_turn_check_tasks,
+                what="self_settings_turn_check_tasks 清理",
+                deadline_monotonic=time.monotonic() + 2.5,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"self_settings_turn_check_tasks 清理失败: {e}", exc_info=True)
+
         # Close shared internal httpx pools after dependent release/upload.
         try:
             from utils.internal_http_client import aclose_internal_http_client
@@ -1801,6 +1815,21 @@ async def on_shutdown():
             )
         except Exception as e:
             logger.debug(f"external_http_client 清理失败: {e}", exc_info=True)
+
+        # ConfiguredTurnCheckLLM is exclusively owned by main_server, so close it even when
+        # merged-mode defers shared cross-server pool cleanup.
+        try:
+            from utils.turn_check import aclose_turn_check_llm
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_turn_check_llm,
+                what="turn_check_llm 清理",
+                deadline_monotonic=time.monotonic() + 2.0,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"turn_check_llm 清理失败: {e}", exc_info=True)
 
         # Close pooled LLM and decision httpx clients owned by this loop
         # unless a merged-mode host owns the shared loop and closes them after

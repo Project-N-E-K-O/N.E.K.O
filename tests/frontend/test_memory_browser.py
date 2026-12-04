@@ -16,9 +16,9 @@ def test_recent_sync_notification_refreshes_saved_view_and_preserves_dirty_draft
     mock_page.goto(f'{running_server}/memory_browser?tab=recent')
     rows = mock_page.locator('#memory-chat-edit .chat-item')
     expect(rows).to_have_count(3)
-    current = json.loads(seed_memory_file.read_text())
+    current = json.loads(seed_memory_file.read_text(encoding='utf-8'))
     current.append({'type': 'human', 'data': {'content': 'remote visible chat'}})
-    seed_memory_file.write_text(json.dumps(current, ensure_ascii=False))
+    seed_memory_file.write_text(json.dumps(current, ensure_ascii=False), encoding='utf-8')
     notify = """() => { const channel = new BroadcastChannel('neko_page_channel');
         channel.postMessage({action:'recent_memory_changed',catgirl_name:'测试猫娘'}); channel.close(); }"""
     mock_page.evaluate(notify)
@@ -26,7 +26,7 @@ def test_recent_sync_notification_refreshes_saved_view_and_preserves_dirty_draft
     memo = mock_page.locator('#memory-chat-edit .memo-textarea').first
     memo.fill('unsaved local draft')
     current.append({'type': 'ai', 'data': {'content': 'another remote chat'}})
-    seed_memory_file.write_text(json.dumps(current, ensure_ascii=False))
+    seed_memory_file.write_text(json.dumps(current, ensure_ascii=False), encoding='utf-8')
     mock_page.evaluate(notify)
     mock_page.wait_for_timeout(150)
     expect(rows).to_have_count(4)

@@ -108,6 +108,15 @@ export interface SpaceProject {
   directory: string | null
 }
 
+export interface SpaceStrayTopic {
+  topic: string
+  scope: string
+  summary: string
+  entries: number
+  reviews: number
+  updated_at: number
+}
+
 export interface SpaceEntry {
   id: string
   project: string | null
@@ -1356,6 +1365,7 @@ export const openStorageItem = (kind: StorageOpenKind, id: string) =>
 // -- the task agent space -------------------------------------------------------
 
 export const listProjects = () => get<{ projects: SpaceProject[] }>('/console/space/projects')
+export const listStrayTopics = () => get<{ topics: SpaceStrayTopic[] }>('/console/space/stray-topics')
 export const setProjectWorkdir = (project: string, workdir: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/workdir', { project, workdir })
 /** Put a project away into the archive: nothing is removed, and a commission that names it brings it back. */

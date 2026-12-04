@@ -67,10 +67,14 @@ from nekopower.host.decision import TIER_ARCHIVE, TIER_CONSOLIDATE, TIER_REVIEW
 from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, Commission, Ledger, LedgerEvent, Session
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
+    DEFAULT_STRAY_TOPIC,
+    STRAY_LAYER_SENTINEL,
     SYSTEM_SNAPSHOT_NAME,
     TRANSCRIPT_NAME,
     TRANSCRIPT_NAMES,
+    is_stray_scope,
     safe_segment,
+    stray_scope,
 )
 from nekopower.host.space import (
     ENTRY_EXPIRED,
@@ -401,8 +405,9 @@ def _consolidate_messages_with_meta(
             f"; files: {', '.join(_shown(path, 20) for path in ref_files)}" if ref_files else ""
         )
         reads_part = f"; reads {entry.reads}" if entry.reads > 0 else ""
+        topic_part = f" [topic:{entry.topic}]" if look.project == STRAY_LAYER_SENTINEL and entry.topic else ""
         line = _cut(
-            f"- {handle}: {entry.title}{about} ({entry.type}; {entry.confidence or 'not said how it is known'}; "
+            f"- {handle}:{topic_part} {entry.title}{about} ({entry.type}; {entry.confidence or 'not said how it is known'}; "
             f"seen {entry.seen}{reads_part}; {entry.created} to {entry.updated}{files_part})",
             _LIST_LINE_MAX_TOKENS,
         )
@@ -466,11 +471,12 @@ def _consolidate_messages_with_meta(
         else:
             truncated_bodies.add(entry.id)
     system = texts.SPACE_CONSOLIDATE_SYSTEM_PROMPT.format(max_operations=SPACE_CONSOLIDATE_MAX_OPERATIONS)
-    layer = (
-        texts.SPACE_CONSOLIDATE_LAYER_GLOBAL
-        if look.project is None
-        else texts.SPACE_CONSOLIDATE_LAYER_PROJECT.format(project=look.project)
-    )
+    if look.project is None:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_GLOBAL
+    elif look.project == STRAY_LAYER_SENTINEL:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_STRAYS
+    else:
+        layer = texts.SPACE_CONSOLIDATE_LAYER_PROJECT.format(project=look.project)
     raw_rules = look.rules.strip()
     rules_block = truncate_to_tokens(raw_rules, SPACE_CONSOLIDATE_RULES_MAX_TOKENS) if raw_rules else nothing
     rules_truncated = bool(raw_rules) and rules_block != raw_rules
@@ -746,7 +752,8 @@ class SpaceKeeper:
         except OSError:
             state = {}
         consolidated_raw = state.get("consolidated")
-        wanted_key = None if project is None else (_layer_key(project) or "_global")
+        norm_project = STRAY_LAYER_SENTINEL if (project is not None and is_stray_scope(project)) else project
+        wanted_key = None if norm_project is None else (_layer_key(norm_project) or "_global")
         layers: dict[str, dict[str, Any]] = {}
         if isinstance(consolidated_raw, dict):
             for key, rec in consolidated_raw.items():
@@ -973,7 +980,8 @@ class SpaceKeeper:
                 for k, v in (kept_raw.items() if isinstance(kept_raw, dict) else ())
                 if isinstance(k, str) and isinstance(v, dict)
             }
-            targets = [project] if project is not None else await self._space.tidy_layers()
+            norm_project = STRAY_LAYER_SENTINEL if (project is not None and is_stray_scope(project)) else project
+            targets = [norm_project] if norm_project is not None else await self._space.tidy_layers()
             for layer in targets:
                 if self._closed:
                     break
@@ -1643,11 +1651,43 @@ class SpaceKeeper:
             # It belongs to a project after all. What it and its task agents
             # filed while it was one of ``_daily`` goes with it: the model
             # was told not to repeat that, so it would be in no index of the
-            # project.
-            try:
-                refiled = await self._space.refile_entries(commission.id, current, project, also=children)
-            except (SpaceError, OSError) as exc:
-                logger.warning("what a commission filed could not be moved to its project (%s)", type(exc).__name__)
+            # project. Isolate failures per source scope so an unwritable topic
+            # never aborts refiling of remaining scopes.
+            refile_sources: list[str] = [current]
+            if current == DEFAULT_PROJECT:
+                list_topics = getattr(self._space, "list_stray_topics", None)
+                if callable(list_topics):
+                    try:
+                        for topic_slug, _summary, _mtime in await list_topics():
+                            if topic_slug != DEFAULT_STRAY_TOPIC:
+                                refile_sources.append(stray_scope(topic_slug))
+                    except (SpaceError, OSError) as exc:
+                        logger.warning(
+                            "listing stray topics while refiling commission %s failed (%s)",
+                            commission.id,
+                            type(exc).__name__,
+                        )
+            failed_refile_sources: list[str] = []
+            for src_scope in refile_sources:
+                try:
+                    refiled.extend(
+                        await self._space.refile_entries(commission.id, src_scope, project, also=children)
+                    )
+                except (SpaceError, OSError) as exc:
+                    failed_refile_sources.append(src_scope)
+                    logger.warning(
+                        "what commission %s filed in %s could not be moved to %s (%s)",
+                        commission.id,
+                        src_scope,
+                        project,
+                        type(exc).__name__,
+                    )
+            if failed_refile_sources:
+                logger.warning(
+                    "commission %s left unmoved entries in %s; retry or inspect manually",
+                    commission.id,
+                    ", ".join(failed_refile_sources),
+                )
         kept: list[str] = []
         # The pending entries what it made went into, by where they are.
         pending: list[tuple[str | None, str]] = []
@@ -2477,6 +2517,7 @@ class SpaceKeeper:
         """
         return conn.execute(
             "SELECT * FROM sessions WHERE status != 'cleared' "
+            "AND NOT (kind = 'dialogue' AND status = 'running') "
             "AND (last_active_at > ? OR (last_active_at = ? AND id > ?)) AND last_active_at <= ? "
             "AND NOT EXISTS (SELECT 1 FROM commissions WHERE commissions.session_id = sessions.id "
             "AND commissions.status IN ('queued', 'working', 'waiting_user', 'blocked')) "
@@ -2485,11 +2526,20 @@ class SpaceKeeper:
         ).fetchall()
 
     @staticmethod
+    def _is_trusted_session_dir(directory: Path, session_id: str) -> bool:
+        """Return whether ``directory`` matches a trusted project/dialogue or legacy dialogue session path."""
+        if directory.name != session_id:
+            return False
+        if directory.parent.name == "sessions":
+            return True
+        return directory.parent.name == "dialogue" and directory.parent.parent.name == "task_agents"
+
+    @staticmethod
     def _clean_session_with_bytes(
         directory: Path, session_id: str, *, measure_fn: Any = None
     ) -> tuple[str, int]:
         """Remove what was said in a session and report ``(outcome, freed_bytes)``. Blocking."""
-        if directory.name != session_id or directory.parent.name != "sessions":
+        if not SpaceKeeper._is_trusted_session_dir(directory, session_id):
             return _NOTHING, 0
         removed = failed = False
         freed = 0
@@ -2578,7 +2628,7 @@ class SpaceKeeper:
         """Remove what was said in a session, returning ``(outcome, freed_bytes)``."""
         outcome, freed = self._clean_session_with_bytes(directory, session_id, measure_fn=measure_fn)
         forget = self._forget_dsh_session
-        if forget is None or directory.name != session_id or directory.parent.name != "sessions":
+        if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome, freed
         try:
             if forget(directory) and outcome == _NOTHING:
@@ -2597,7 +2647,7 @@ class SpaceKeeper:
         """
         outcome = self._clean_session(directory, session_id)
         forget = self._forget_dsh_session
-        if forget is None or directory.name != session_id or directory.parent.name != "sessions":
+        if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome
         try:
             if forget(directory) and outcome == _NOTHING:
@@ -2638,6 +2688,8 @@ class SpaceKeeper:
             current = await self._ledger.get_session(session_id)
             if current is None or current.status == "cleared" or current.last_active_at > until:
                 return _NOTHING, 0
+            if current.kind == "dialogue" and current.status == "running":
+                return _SKIPPED, 0
             if await self._ledger.select(session_id=session_id, statuses=ACTIVE_STATUSES, limit=1):
                 return _SKIPPED, 0
             # What was copied from it goes with it, and first: a session
@@ -2918,6 +2970,14 @@ class SpaceKeeper:
                     continue
                 try:
                     # Re-check session idle state under file hold before compressing.
+                    current = await self._ledger.get_session(session_id)
+                    if (
+                        current is None
+                        or current.status != "closed"
+                        or current.last_active_at > archive_until
+                    ):
+                        skipped += 1
+                        continue
                     still_idle = await self._ledger.run(
                         lambda conn, sid=session_id: conn.execute(
                             "SELECT 1 FROM commissions WHERE session_id = ? "
@@ -3008,12 +3068,16 @@ class SpaceKeeper:
     @staticmethod
     def _session_storage_root(directory: Path, session_id: str) -> Path | None:
         """Return the trusted ``task_agents`` root for a session directory, or ``None`` if layout does not match."""
-        if directory.name != session_id or directory.parent.name != "sessions":
+        if directory.name != session_id:
             return None
-        projects_dir = directory.parent.parent.parent
-        ta_root = projects_dir.parent
-        if projects_dir.name == "projects" and ta_root.name == "task_agents":
-            return ta_root
+        if directory.parent.name == "sessions":
+            group_dir = directory.parent.parent.parent
+            ta_root = group_dir.parent
+            if group_dir.name in ("projects", "dialogue") and ta_root.name == "task_agents":
+                return ta_root
+            return None
+        if directory.parent.name == "dialogue" and directory.parent.parent.name == "task_agents":
+            return directory.parent.parent
         return None
 
     async def clean_inactive_outputs_now(self) -> dict[str, Any]:

@@ -62,7 +62,7 @@ const messages: PluginConsentMessages = {
     legacyAny: "以前の承認を継続",
     recordOnly: "記録のみ・ブロックしない",
     notEnforcedNotTracked: "ブロックも記録もできません",
-    partialBlock: "一部の読み取り方法はまだブロックできません",
+    partialBlock: "一部の使用方法はまだブロックできません",
     pluginSays: "プラグインの説明：「{reason}」",
     noReason: "プラグインは理由を書いていません",
     hosts: "{hosts} に接続（プラグインの自己申告）",

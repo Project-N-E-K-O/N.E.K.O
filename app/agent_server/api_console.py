@@ -624,13 +624,35 @@ def build_console_router(
                 raise _refuse(400, "bad_name")
         return project, archive_year
 
-    async def there(host: Any, project: str | None) -> None:
-        """Refuse to write for a project that is not there (or is archived).
+    def _is_stray_scope(project: str | None) -> bool:
+        if project is None:
+            return False
+        from nekopower.host.paths import is_stray_scope
+
+        try:
+            return is_stray_scope(project)
+        except ValueError:
+            raise _refuse(400, "bad_name") from None
+
+    async def there(host: Any, project: str | None, *, allow_stray: bool = False) -> None:
+        """Refuse to write for a project (or stray topic when ``allow_stray``) that is not there.
 
         Writing would make its directory: a project nobody began, which
         then stands in the way of the archived one of its name.
         """
-        if project is not None and await space_call(host.space.get_project(project)) is None:
+        if project is None:
+            return
+        if allow_stray and _is_stray_scope(project):
+            from nekopower.host.paths import DEFAULT_STRAY_TOPIC, parse_stray_topic
+
+            if parse_stray_topic(project) == DEFAULT_STRAY_TOPIC:
+                # Built-in default stray scope (`stray:_general` / legacy `_daily`) can be initialized on demand,
+                # including upgraded installs that only had legacy `projects/_daily`.
+                return
+            if not await space_call(host.space.has_stray_topic(project)):
+                raise _refuse(404, "no_project")
+            return
+        if await space_call(host.space.get_project(project)) is None:
             raise _refuse(404, "no_project")
 
     async def space_call(work: Awaitable[Any]) -> Any:
@@ -659,6 +681,13 @@ def build_console_router(
         host = await get_host()
         projects = await space_call(host.space.list_projects())
         return {"success": True, "projects": [project.to_json() for project in projects]}
+
+    @router.get("/space/stray-topics")
+    async def list_stray_topics() -> dict[str, Any]:
+        """Return active stray lesson topics so the console can inspect, edit, confirm, or delete them."""
+        host = await get_host()
+        topics = await space_call(host.space.list_stray_topic_details())
+        return {"success": True, "topics": topics}
 
     @router.post("/space/pick-directory")
     async def choose_directory(payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -731,8 +760,8 @@ def build_console_router(
         """Write the rules as the user gave them."""
         payload = payload or {}
         project, _ = scope(payload.get("project"))
-        if payload.get("archive_year") is not None:
-            # Archived rules are shown as they were; written, they would go to a project of the same name.
+        if payload.get("archive_year") is not None or _is_stray_scope(project):
+            # Archived projects are read-only and stray topics do not have per-topic AGENTS.md rules.
             raise _refuse(400, "space_refused")
         text = text_of(payload, "text", required=True)
         host = await get_host()
@@ -770,7 +799,7 @@ def build_console_router(
         if not title.strip():
             raise _refuse(400, "bad_text", field="title")
         host = await get_host()
-        await there(host, project)
+        await there(host, project, allow_stray=True)
         entry, _new = await space_call(host.space.file_entry(
             project, title=title, content=content, kind=kind, description=text_of(payload, "description") or "",
         ))
@@ -785,7 +814,7 @@ def build_console_router(
         if not raw_path.strip():
             raise _refuse(400, "bad_text", field="path")
         host = await get_host()
-        await there(host, project)
+        await there(host, project, allow_stray=True)
         result = await space_call(
             host.import_space_guides(raw_path.strip(), project=project)
         )
@@ -851,7 +880,7 @@ def build_console_router(
         """Return read-only space consolidation and review status."""
         project, _ = scope(project)
         host = await get_host()
-        return {"success": True, "status": await host.space_status(project)}
+        return {"success": True, "status": await space_call(host.space_status(project))}
 
     @router.post("/space/tidy")
     async def trigger_space_tidy(payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -2224,5 +2253,9 @@ def build_console_router(
         if result is None:
             raise _refuse(404, "no_cron_job")
         return {"success": True, **result}
+
+    from .api_messenger import register_messenger_console_routes
+
+    register_messenger_console_routes(router, get_host, character=character, refuse=_refuse)
 
     return router
