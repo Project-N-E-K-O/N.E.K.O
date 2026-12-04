@@ -405,7 +405,7 @@ def product_issues(
         issues.append({
             "id": "proactive_unanswered_streaks", "kind": "product",
             "title": f"有 {streaks['of_5_or_more']} 次连续 5 条以上主动搭话没人应答（最长连续 {streaks['longest']} 条）",
-            "detail": "页面的主动搭话定时器在没人应答时只拉长间隔、不停止；自带配置给每次停留设了请求上限，真实页面没有",
+            "detail": "页面的主动搭话定时器在没人应答时从第 5 条起拉长间隔，连续 8 条或满 30 分钟后停下，用户发消息才恢复；自带配置另外给每次停留设了请求上限",
             "evidence": [{"type": "events", "event": "proactive_request"}],
         })
     # Only facts that still stand: an entry that holds the new statement contradicts the one it

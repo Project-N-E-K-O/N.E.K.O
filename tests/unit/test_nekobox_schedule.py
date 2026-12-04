@@ -154,3 +154,86 @@ def test_user_message_resets_the_backoff():
     timer.reset()
     assert timer.level == 0
     assert timer.next_delay() >= 15.0 * 0.88 + 6.0
+
+
+# ------------------------------------------- nobody answering: slow down, then stop
+
+_SPOKE = {"status": 200, "reason_code": "CHAT_DELIVERED", "action": "chat", "success": True}
+
+
+def test_unanswered_messages_double_the_wait_from_the_fifth_and_stop_at_the_eighth():
+    # Same numbers as PROACTIVE_UNANSWERED_* in static/app/app-proactive.js.
+    assert (proactive.UNANSWERED_SLOWDOWN_AFTER, proactive.UNANSWERED_STOP_COUNT) == (5, 8)
+    assert proactive.UNANSWERED_STOP_SECONDS == 30 * 60
+    timer = proactive.ProactiveTimer(15.0, random.Random(6))
+    timer.next_delay()
+    multipliers = []
+    for n in range(1, 8):
+        timer.request_sent(now=1000.0 + n, **_SPOKE)
+        multipliers.append(timer.unanswered_multiplier())
+        assert timer.unanswered == n and timer.stopped is False
+    assert multipliers == [1, 1, 1, 1, 2, 4, 8]
+    level = timer.level
+    delay = timer.next_delay()
+    raw = timer.raw_delay() * 8
+    assert raw * 0.88 <= delay <= raw * 1.12 and timer.level == level
+    timer.request_sent(now=1010.0, **_SPOKE)
+    assert timer.unanswered == 8 and timer.stopped is True
+    assert timer.unanswered_since == 1001.0
+
+
+def test_only_requests_the_backend_spoke_on_count_as_unanswered():
+    timer = proactive.ProactiveTimer(15.0, random.Random(7))
+    timer.request_sent(status=200, reason_code="PASS_MODEL_PASS", action="pass", success=True, now=1.0)
+    timer.request_sent(status=200, reason_code="DELIVERY_PREEMPTED", action="pass", success=True, now=2.0)
+    timer.request_sent(status=200, reason_code="PASS_SYSTEM_INACTIVE", action="pass", success=True, now=3.0)
+    timer.request_sent(status=200, reason_code="", action="chat", success=False, now=4.0)
+    timer.request_sent(status=409, action="chat", success=True, now=5.0)
+    timer.request_sent(status=403, action="chat", success=True, now=6.0)
+    timer.request_sent(status=None, action="chat", success=True, now=7.0)
+    assert timer.unanswered == 0 and timer.unanswered_since is None
+    timer.request_sent(now=8.0, **_SPOKE)
+    assert timer.unanswered == 1 and timer.unanswered_since == 8.0
+    with pytest.raises(ValueError):
+        timer.request_sent(**_SPOKE)  # a spoken message needs its time
+
+
+def test_the_timer_stops_when_the_next_firing_is_thirty_minutes_after_the_first_unanswered():
+    timer = proactive.ProactiveTimer(15.0, random.Random(8))
+    timer.request_sent(now=100.0, **_SPOKE)
+    assert timer.stop_due(100.0 + 30 * 60 - 1) is False
+    assert timer.stop_due(100.0 + 30 * 60) is True and timer.stopped is True
+    # The line is counted from the first unanswered message, not the latest.
+    late = proactive.ProactiveTimer(15.0, random.Random(8))
+    late.request_sent(now=0.0, **_SPOKE)
+    late.request_sent(now=25 * 60.0, **_SPOKE)
+    assert late.stopped is False and late.unanswered_since == 0.0
+    assert late.stop_due(30 * 60.0) is True
+
+
+def test_nothing_unanswered_never_stops_the_timer():
+    timer = proactive.ProactiveTimer(15.0, random.Random(9))
+    for n in range(50):
+        timer.request_sent(status=200, reason_code="PASS_MODEL_PASS", action="pass", success=True, now=float(n))
+    assert timer.stop_due(10**9) is False and timer.stopped is False
+
+
+def test_a_user_message_clears_the_unanswered_run_and_the_stop():
+    timer = proactive.ProactiveTimer(15.0, random.Random(10))
+    for n in range(8):
+        timer.request_sent(now=float(n), **_SPOKE)
+    assert timer.stopped is True
+    timer.reset()
+    assert (timer.unanswered, timer.unanswered_since, timer.stopped, timer.level) == (0, None, False, 0)
+    assert timer.unanswered_multiplier() == 1
+
+
+def test_messages_in_the_fixed_interval_mode_count_too():
+    timer = proactive.ProactiveTimer(15.0, random.Random(11))
+    timer.next_delay()  # the first firing's extra six seconds
+    timer.request_sent(next_schedule_fixed_mode=True, now=0.0, **_SPOKE)
+    assert timer.fixed_mode is True and timer.unanswered == 1
+    for n in range(1, 6):
+        timer.request_sent(now=float(n), **_SPOKE)
+    assert timer.unanswered == 6 and timer.level == 0
+    assert timer.next_delay() == 15.0 * 4  # fixed base interval, doubled twice

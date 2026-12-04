@@ -1003,3 +1003,58 @@ def test_calls_to_this_machine_are_summed_per_port_under_the_service_each_port_w
         {"port": 47911, "service": "main", "calls": 2, "failed": 0, "started_by_sandbox": True},
         {"port": 47913, "service": "monitor", "calls": 8, "failed": 8, "started_by_sandbox": False},
     ]
+
+
+async def test_proactive_chat_stops_after_eight_unanswered_messages_like_the_page(tmp_path):
+    class SpeakingPage(FakePage):
+        async def proactive_chat(self, *, enabled_modes, base_interval_seconds, now=None) -> dict:
+            result = await super().proactive_chat(enabled_modes=enabled_modes, base_interval_seconds=base_interval_seconds)
+            result["body"]["success"] = True
+            return result
+
+    page = SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0)  # no sandbox cap: the page's own rule
+    session = _session("walk_away", linger=3 * 3600.0)
+    assert await engine._run_session(session) is True
+    assert page.log.count("proactive") == 8
+    events = engine.recorder.read_stream("events")
+    requests = [event for event in events if event["event"] == "proactive_request"]
+    assert [event["unanswered"] for event in requests] == list(range(1, 9))
+    stopped = [event for event in events if event["event"] == "proactive_stopped"]
+    assert len(stopped) == 1 and stopped[0]["unanswered"] == 8
+    # The window stays open to the end of the linger; nothing more is asked.
+    assert engine.stack.sim_epoch - session.start.timestamp() >= session.linger_seconds
+
+
+async def test_requests_the_backend_did_not_speak_on_never_stop_the_timer(tmp_path):
+    class PassingPage(FakePage):
+        async def proactive_chat(self, *, enabled_modes, base_interval_seconds, now=None) -> dict:
+            self.log.append("proactive")
+            return {"status": 200, "body": {"success": True, "action": "pass", "reason_code": "PASS_MODEL_PASS"}}
+
+    page = PassingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    assert await engine._run_session(_session("walk_away", linger=3600.0)) is True
+    assert page.log.count("proactive") > 8
+    assert not [event for event in engine.recorder.read_stream("events") if event["event"] == "proactive_stopped"]
+
+
+async def test_proactive_chat_stops_when_the_next_request_would_be_thirty_minutes_after_the_first(tmp_path):
+    class SpeakingPage(FakePage):
+        async def proactive_chat(self, *, enabled_modes, base_interval_seconds, now=None) -> dict:
+            result = await super().proactive_chat(enabled_modes=enabled_modes, base_interval_seconds=base_interval_seconds)
+            result["body"]["success"] = True
+            return result
+
+    page = SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine.config.proactive.base_interval_seconds = 300.0  # every wait 300 s (jitter aside) until the doubling
+    assert await engine._run_session(_session("walk_away", linger=3 * 3600.0)) is True
+    events = engine.recorder.read_stream("events")
+    requests = [event for event in events if event["event"] == "proactive_request"]
+    stopped = [event for event in events if event["event"] == "proactive_stopped"]
+    assert len(stopped) == 1 and stopped[0]["unanswered"] < 8
+    first = dt.datetime.fromisoformat(requests[0]["sim_time"]).timestamp()
+    last = dt.datetime.fromisoformat(requests[-1]["sim_time"]).timestamp()
+    assert last - first < 30 * 60
+    assert len(requests) == stopped[0]["unanswered"]

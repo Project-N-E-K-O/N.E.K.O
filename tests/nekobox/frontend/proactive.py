@@ -20,9 +20,16 @@ What is reproduced, with the page's constants:
   it judges the user to be gaming or working with focus, and then only looks
   at the screen) the next firing comes after exactly the base interval, with
   no jitter, and the level goes back to zero; the mode stays until an answer
-  says ``false``.
+  says ``false``;
+- nobody answering makes the page slow down and then stop: every request the
+  backend really spoke on (``success`` and ``action == "chat"``) counts as one
+  unanswered message until the user sends one. From the fifth on, the next
+  wait is doubled again each time (x2, x4, x8 on top of the back-off, also in
+  the fixed mode); at the eighth, or when the next firing would come 30
+  minutes or more after the first unanswered message, no more requests are
+  sent. A user message clears the count and goes back to the initial pace.
 
-The page puts no limit on how many requests one idle window sends.
+The page puts no other limit on how many requests one idle window sends.
 
 What is an approximation, and why it is acceptable for a text-only sandbox:
 
@@ -35,6 +42,10 @@ What is an approximation, and why it is acceptable for a text-only sandbox:
 - Music modes need a player; the headless frontend always reports that
   nothing is playing.
 - The page skips a firing while NEKO is still speaking; speech is off here.
+- On the page a click, a key, the mouse moving over a focused window or the
+  window coming to the front also clears the unanswered count (and, once
+  stopped, starts again at the initial pace). The simulated user does nothing
+  in the window but write, so only her messages do that here.
 """
 from __future__ import annotations
 
@@ -54,6 +65,14 @@ MIN_SECONDS_AFTER_USER_INPUT = 20.0
 #: Outcomes that do not advance the back-off level.
 UNCOUNTED_STATUS = frozenset({403, 409})
 UNCOUNTED_REASON = "PASS_SYSTEM_INACTIVE"
+#: Nobody answering (``PROACTIVE_UNANSWERED_*`` in the page): from this many
+#: unanswered messages on, each further wait is doubled again ...
+UNANSWERED_SLOWDOWN_AFTER = 5
+#: ... and at this many the page stops sending ...
+UNANSWERED_STOP_COUNT = 8
+#: ... as it does when the next firing would come this long or longer after
+#: the first unanswered message.
+UNANSWERED_STOP_SECONDS = 30 * 60.0
 
 
 class ProactiveTimer:
@@ -68,6 +87,11 @@ class ProactiveTimer:
         self._first = True
         #: The backend asked for a fixed interval (see the module docstring).
         self.fixed_mode = False
+        #: Messages the backend spoke since the user last wrote, and when the first was.
+        self.unanswered = 0
+        self.unanswered_since: float | None = None
+        #: Nobody answered for too long: the page sends nothing until the user writes.
+        self.stopped = False
         if self.base >= TARGET_SECONDS:
             self.cap1 = 0
         else:
@@ -75,9 +99,27 @@ class ProactiveTimer:
         self.cap2 = self.cap1 + SLOW_LEVELS
 
     def reset(self) -> None:
-        """The user sent a message: back to the shortest interval."""
+        """The user sent a message: back to the shortest interval, nothing unanswered."""
         self.level = 0
         self._first = True
+        self.unanswered = 0
+        self.unanswered_since = None
+        self.stopped = False
+
+    def unanswered_multiplier(self) -> int:
+        """How many times longer the next wait is because nobody answered."""
+        over = self.unanswered - UNANSWERED_SLOWDOWN_AFTER
+        return 2 ** (over + 1) if over >= 0 else 1
+
+    def stop_due(self, fire_at: float) -> bool:
+        """Whether a firing at ``fire_at`` is not sent because nobody answered; stops the timer if so."""
+        if (
+            not self.stopped
+            and self.unanswered_since is not None
+            and fire_at - self.unanswered_since >= UNANSWERED_STOP_SECONDS
+        ):
+            self.stopped = True
+        return self.stopped
 
     def raw_delay(self) -> float:
         """The delay of the current level before jitter."""
@@ -92,23 +134,36 @@ class ProactiveTimer:
             delay = self.base
         else:
             delay = self.raw_delay() * self._rng.uniform(1.0 - JITTER, 1.0 + JITTER)
+        delay *= self.unanswered_multiplier()
         if self._first:
             delay += FIRST_FIRE_EXTRA_SECONDS
             self._first = False
         return delay
 
     def request_sent(
-        self, *, status: int | None, reason_code: str = "", next_schedule_fixed_mode: object = None
+        self,
+        *,
+        status: int | None,
+        reason_code: str = "",
+        next_schedule_fixed_mode: object = None,
+        action: str = "",
+        success: object = None,
+        now: float | None = None,
     ) -> bool:
         """Account for one request. Returns whether it advanced the level.
 
-        ``next_schedule_fixed_mode`` is the field of that name in the answer;
-        only a real boolean changes the mode, as on the page.
+        ``next_schedule_fixed_mode``, ``action`` and ``success`` are the fields
+        of those names in the answer; only a real boolean changes the mode, as
+        on the page. ``now`` is when the answer came; a request the backend
+        spoke on (``success`` and ``action == "chat"``) is one more unanswered
+        message, and may stop the timer.
         """
         if isinstance(next_schedule_fixed_mode, bool):
             self.fixed_mode = next_schedule_fixed_mode
         if status in UNCOUNTED_STATUS or reason_code == UNCOUNTED_REASON or status is None:
             return False
+        if success and action == "chat":
+            self._note_unanswered(now)
         if self.fixed_mode:
             return False
         if self.level < self.cap1:
@@ -122,6 +177,15 @@ class ProactiveTimer:
         self.level += 1
         return True
 
+    def _note_unanswered(self, now: float | None) -> None:
+        if now is None:
+            raise ValueError("a message the backend spoke needs the time it came")
+        if not self.unanswered:
+            self.unanswered_since = now
+        self.unanswered += 1
+        if self.unanswered >= UNANSWERED_STOP_COUNT:
+            self.stopped = True
+
 
 __all__ = [
     "FIRST_FIRE_EXTRA_SECONDS",
@@ -129,4 +193,7 @@ __all__ = [
     "MIN_SECONDS_AFTER_USER_INPUT",
     "ProactiveTimer",
     "TARGET_SECONDS",
+    "UNANSWERED_SLOWDOWN_AFTER",
+    "UNANSWERED_STOP_COUNT",
+    "UNANSWERED_STOP_SECONDS",
 ]

@@ -1541,11 +1541,17 @@ class Engine:
         requests = 0
         cap = proactive.max_requests_per_linger
         while True:
+            if timer.stopped:
+                # Nobody answered for long enough: the page sends nothing more until she writes.
+                self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
+                break
             delay = timer.next_delay()
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
             fire_at = max(self.sim_epoch() + delay, earliest)
             if not proactive.enabled or (cap and requests >= cap) or fire_at >= end_epoch:
                 break
+            if timer.stop_due(fire_at):
+                continue
             await self._control_point(f"lingering in {session.session_id}")
             await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if self.sim_epoch() >= end_epoch:
@@ -1570,6 +1576,7 @@ class Engine:
             timer.request_sent(
                 status=result.get("status"), reason_code=reason,
                 next_schedule_fixed_mode=body.get("next_schedule_fixed_mode"),
+                action=action, success=body.get("success"), now=self.sim_epoch(),
             )
             sent = result.get("sent") or {}
             self._counts[f"proactive:{action or result.get('status')}"] += 1
@@ -1579,7 +1586,7 @@ class Engine:
             scene_id = self._screen_scene.id if self._screen_scene else None
             self._event(
                 "proactive_request", session_id=session.session_id, status=result.get("status"), action=action,
-                reason_code=reason, level=timer.level, fixed_mode=timer.fixed_mode,
+                reason_code=reason, level=timer.level, fixed_mode=timer.fixed_mode, unanswered=timer.unanswered,
                 source_mode=body.get("source_mode"), error=result.get("error"),
                 real_seconds=round(request_seconds, 2), modes=sent.get("enabled_modes"),
                 screenshot=bool(sent.get("screenshot")), window_title=sent.get("window_title"), scene=scene_id,
