@@ -668,8 +668,9 @@
         chain.push(fb);
         report.fellBack = true;
         action = libIndex[fb] || action;
-        // The chosen fallback plays with its own binding (that is what made it playable here).
-        applyBinding(fb, action, report);
+        // The chosen fallback plays with its own binding (that is what made it playable here),
+        // unless the requested action's binding already played: never two gestures at once.
+        if (!report.usedBinding) applyBinding(fb, action, report);
       }
     }
 

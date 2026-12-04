@@ -101,3 +101,12 @@ test('an exit still takes her off stage when its wave falls back on a non-Yui mo
     assert.equal(rep.fellBack, true);
     assert.ok(h.calls.includes('exit'), JSON.stringify(h.calls));
 });
+
+test("the requested action's binding is not followed by the fallback's", async () => {
+    const h = await load({ foreign: true, model: 'A', bindingsFor: { A: {
+        'gest.beckon': { gesture: 'beckon_bound' }, 'gest.wave.right': { gesture: 'heart' } } } });
+    await h.api.RELOAD();
+    const rep = await h.api.play('gest.beckon', { now: true });
+    assert.equal(rep.usedBinding, 'gesture:beckon_bound');
+    assert.ok(!h.calls.includes('gesture:heart'), JSON.stringify(h.calls));
+});
