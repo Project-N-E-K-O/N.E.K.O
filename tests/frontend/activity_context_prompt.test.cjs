@@ -427,6 +427,17 @@ for (const context of ['work', 'play']) {
     assert.equal(h.prompts.length, 0);
   });
 }
+// Runs pngtuber-core.js's avatar UI setup (from the sync state declaration to
+// the next helper) in the sandbox, without depending on indentation.
+function applyPNGTuberAvatarUi(sandbox) {
+  const core = fs.readFileSync(path.join(root, 'static/pngtuber-core.js'), 'utf8');
+  const start = core.search(/let\s+pngtuberSettingsPopupShowSync\b/);
+  const end = core.search(/function\s+isYuiGuideFloatingToolbarSuppressed\s*\(/);
+  assert.ok(start > 0 && end > start);
+  const slice = core.slice(start, end);
+  assert.ok(slice.includes('function applyPNGTuberAvatarUiMixins('));
+  vm.runInContext(slice + '\napplyPNGTuberAvatarUiMixins();', sandbox);
+}
 for (const configFirst of [true, false]) {
   test(`PNGTuber settings popup refreshes the switch on show (popup config loaded ${configFirst ? 'first' : 'later'})`, () => {
     const checkbox = {checked: true};
@@ -435,13 +446,9 @@ for (const configFirst of [true, false]) {
     const sandbox = {window, document, requestAnimationFrame(fn) {fn();}, PNGTuberManager: class {}};
     vm.createContext(sandbox);
     const run = file => vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), sandbox);
-    const core = fs.readFileSync(path.join(root, 'static/pngtuber-core.js'), 'utf8');
-    const start = core.indexOf('    let pngtuberSettingsPopupShowSync = null;');
-    const end = core.indexOf('    function isYuiGuideFloatingToolbarSuppressed(');
-    assert.ok(start > 0 && end > start);
     run('static/avatar/avatar-ui-popup.js');
     if (configFirst) run('static/avatar/avatar-ui-popup-config.js');
-    vm.runInContext(core.slice(start, end) + '\napplyPNGTuberAvatarUiMixins();', sandbox);
+    applyPNGTuberAvatarUi(sandbox);
     if (!configFirst) run('static/avatar/avatar-ui-popup-config.js');
     const manager = new sandbox.PNGTuberManager();
     for (const enabled of [false, true, false]) {
@@ -451,3 +458,21 @@ for (const configFirst of [true, false]) {
     }
   });
 }
+test('PNGTuber warns once when the popup config script is missing', () => {
+  const warnings = [];
+  const sandbox = {
+    window: {addEventListener() {}},
+    document: {getElementById() {return {};}, querySelector() {return null;}},
+    PNGTuberManager: class {},
+    console: {warn: (...args) => warnings.push(args.join(' ')), log() {}, error() {}},
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(root, 'static/avatar/avatar-ui-popup.js'), 'utf8'), sandbox);
+  applyPNGTuberAvatarUi(sandbox);
+  const manager = new sandbox.PNGTuberManager();
+  manager._onPopupShow({querySelector() {return null;}}, 'agent');
+  assert.equal(warnings.length, 0);
+  manager._onPopupShow({querySelector() {return null;}}, 'settings');
+  manager._onPopupShow({querySelector() {return null;}}, 'settings');
+  assert.equal(warnings.filter(w => w.includes('avatar-ui-popup-config.js')).length, 1);
+});

@@ -6620,6 +6620,7 @@
     }
 
     let pngtuberSettingsPopupShowSync = null;
+    let pngtuberSettingsPopupSyncWarned = false;
 
     function applyPNGTuberAvatarUiMixins() {
         if (PNGTuberManager.prototype._pngtuberAvatarUiApplied) return;
@@ -6658,6 +6659,9 @@
                         }
                         if (pngtuberSettingsPopupShowSync) {
                             pngtuberSettingsPopupShowSync.call(this, popup, buttonId);
+                        } else if (buttonId === 'settings' && !pngtuberSettingsPopupSyncWarned) {
+                            pngtuberSettingsPopupSyncWarned = true;
+                            console.warn('[PNGTuber] avatar-ui-popup-config.js is not loaded; settings switches will not refresh when the popup opens.');
                         }
                     }
                 }
