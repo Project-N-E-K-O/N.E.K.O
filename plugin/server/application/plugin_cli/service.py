@@ -7,6 +7,7 @@ import hashlib
 import secrets
 import shutil
 import threading
+import time
 import tomllib
 import uuid
 import zipfile
@@ -97,6 +98,8 @@ _ALLOWED_UPLOAD_SUFFIXES = frozenset({".neko-plugin", ".neko-bundle"})
 # Maximum upload size (500 MiB)
 _UPLOAD_MAX_BYTES = MAX_PLUGIN_PACKAGE_BYTES
 _UPLOAD_COPY_CHUNK_BYTES = 1024 * 1024
+# Preparing uv (and, packaged, Python) on first use downloads tens of megabytes.
+_LOCK_CHECK_TOOLS_SECONDS = 30 * 60.0
 
 from plugin.server.application.plugins.capability_analysis_service import (
     notify_install_committed_async,
@@ -202,6 +205,26 @@ def _replacement_error_details(
     if cause_code:
         details["cause_code"] = cause_code
     return details
+
+
+def _lock_check_tools(plugin_dirs: list[Path], cancelled: threading.Event) -> dict[str, str]:
+    """uv and the plugin Python for checking uv.lock files, when a plugin to pack has one.
+
+    From the shared tool layer, as dependency installs get them (a packaged
+    server has no uv of its own). When it can not provide them the build
+    refuses the locked plugins, saying uv is needed.
+    """
+    from plugin.neko_plugin_cli.core.uv_lock_install import has_lock
+    from plugin.server.infrastructure.plugin_tool_runtime import ToolRuntimeError, prepare_tool_runtime
+
+    if not any(has_lock(Path(plugin_dir)) for plugin_dir in plugin_dirs):
+        return {}
+    try:
+        runtime = prepare_tool_runtime(cancel=cancelled, deadline=time.monotonic() + _LOCK_CHECK_TOOLS_SECONDS)
+    except ToolRuntimeError as exc:
+        logger.warning("plugin tools unavailable for checking uv.lock: {} {}", exc.code, exc.detail)
+        return {}
+    return {"uv_executable": runtime.uv, "python": runtime.python}
 
 
 @dataclass(frozen=True, slots=True)
@@ -2160,6 +2183,7 @@ class PluginCliService:
                     source.plugin_dir for source in sources if source.root_id == "project"
                 ),
                 cancelled=cancelled.is_set,
+                **_lock_check_tools(plugin_dirs, cancelled),
             )
             resolved_target_dir = Path(target_dir).expanduser().resolve() if target_dir else target_root
             _require_within(resolved_target_dir, target_root, field="target_dir")

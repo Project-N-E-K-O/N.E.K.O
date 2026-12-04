@@ -47,6 +47,8 @@ def isolated(monkeypatch, tmp_path):
     packages._tasks.clear()
     packages._latest.clear()
     packages._workers.clear()
+    # Set by an offline pip fallback; it changes the installer the page shows.
+    monkeypatch.setattr(packages, "_source_uv_unavailable", False)
     yield
     for project_id in list(commands._busy):
         commands.release_project(project_id)
@@ -543,7 +545,41 @@ def test_environment_follows_the_shared_tool_status(record, monkeypatch):
     monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: source)
     monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: None)
     environment = packages.read_packages(record.project_id)["environment"]
-    assert environment["installer"] is None and environment["reason"] == "installer_missing"
+    # Without uv or pip, a source run still gets the pinned uv downloaded.
+    assert environment["installer"] == "uv" and environment["can_sync"] is True
+    assert environment["reason"] is None
+
+
+@pytest.mark.parametrize("has_pip", [True, False])
+def test_a_source_run_without_uv_shows_the_uv_it_will_download(record, monkeypatch, has_pip):
+    monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: tool_runtime.RuntimeStatus(
+        "source", False, "0.13.6", python=sys.executable, uv=None))
+    monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: object() if has_pip else None)
+    environment = packages.read_packages(record.project_id)["environment"]
+    # Not the host's pip: the sync prepares uv first and installs with it.
+    assert environment["installer"] == "uv" and environment["can_sync"] is True
+
+
+def test_the_installer_shown_follows_the_offline_pip_fallback(record, monkeypatch):
+    no_uv = tool_runtime.RuntimeStatus("source", False, "0.13.6", python=sys.executable, uv=None)
+    monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: no_uv)
+    monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: object() if name == "pip" else None)
+    monkeypatch.setattr(packages, "prepare_tool_runtime", _failing_prepare("download_failed"))
+    task = packages._Task("offline", record.project_id, "sync", record.source_dir, "package_demo", {})
+    assert packages._installer_options(task)["uv_executable"] is None
+    assert packages.read_packages(record.project_id)["environment"]["installer"] == "pip"
+
+    # A uv on PATH too old for the layer is what the fallback installs with.
+    old_uv = dataclasses.replace(no_uv, uv="/usr/bin/uv")
+    monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: old_uv)
+    assert packages.read_packages(record.project_id)["environment"]["installer"] == "uv"
+
+    # Once the layer provides uv again, so does the page.
+    monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: no_uv)
+    monkeypatch.setattr(packages, "prepare_tool_runtime", lambda **_kwargs: tool_runtime.ToolRuntime(
+        sys.executable, "/cache/uv", {}, None, False))
+    packages._installer_options(task)
+    assert packages.read_packages(record.project_id)["environment"]["installer"] == "uv"
 
 
 @pytest.mark.asyncio

@@ -591,6 +591,7 @@ export default {
     autoPending: '実際のパッケージで経路を選択し、ダウンロード中も調整します。',
     githubSource: 'GitHub プロキシ',
     pypiSource: 'PyPI ミラー（プラグインの依存関係）',
+    pypiAuto: '自動（速度を測って最速を選ぶ）',
     resetHistory: '次回のインストールで経路を再選択',
     resetSuccess: '履歴を消去しました。次回のインストールで経路を再選択します。',
     resetFailed: '最近の転送履歴を消去できませんでした。',

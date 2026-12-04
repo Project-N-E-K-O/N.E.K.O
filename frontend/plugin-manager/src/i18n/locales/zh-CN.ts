@@ -591,6 +591,7 @@ export default {
     autoPending: '安装时按实际插件包选择线路；下载中会调整。',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 镜像（插件依赖）',
+    pypiAuto: '自动（测速后选最快的）',
     resetHistory: '下次安装重新选源',
     resetSuccess: '已清除短期记录，下次安装将重新选源。',
     resetFailed: '无法清除短期下载记录。',

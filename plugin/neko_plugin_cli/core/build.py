@@ -4,6 +4,7 @@ import hashlib
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import zipfile
 from collections.abc import Callable
@@ -19,10 +20,12 @@ from .dependencies import (
     validate_source_dependency_layout,
     write_dependency_manifest,
 )
+from .lock_pack_checks import check_lock_for_pack
 from .metadata_probe import PACKAGED_METADATA_FILENAME, write_packaged_metadata
 from .plugin_source import load_plugin_source
 from .profile import write_bundle_profile, write_default_profile
 from .toml_utils import escape_string
+from .uv_lock_install import LOCK_FILE_NAME, VENDOR_DIR_NAME, has_lock
 
 _SCHEMA_VERSION = "1.0"
 _SAFE_PACKAGE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -136,10 +139,44 @@ class PluginBuilder:
     def __init__(
         self, *, source_only: bool = False, source_only_roots: tuple[Path, ...] = (),
         cancelled: Callable[[], bool] | None = None,
+        include_vendor: bool = False,
+        uv_executable: str | None = None,
+        python: str | None = None,
     ) -> None:
         self.source_only = source_only
         self.source_only_roots = frozenset(path.resolve() for path in source_only_roots)
         self.cancelled = cancelled
+        # A plugin with a uv.lock is packed without vendor/ (the host installs
+        # from the lock) unless the developer asks for it.
+        self.include_vendor = include_vendor
+        # uv for checking a lock is current (default: $UV or PATH) and the
+        # Python the plugin runs on (default: this one).
+        self.uv_executable = uv_executable
+        self.python = python or sys.executable
+        # Problems of the last build that do not block it, one line each.
+        self.warnings: list[str] = []
+
+    def packs_from_lock(self, source: PluginSource) -> bool:
+        """Whether ``source`` is packed with its uv.lock instead of vendor/."""
+        return not self.include_vendor and has_lock(source.plugin_dir)
+
+    def _validate_source(self, source: PluginSource) -> None:
+        if not self.packs_from_lock(source):
+            validate_source_dependency_layout(source)
+            return
+        validate_source_dependency_layout(source, vendored=False)
+        from .vendor_sync import _find_uv
+
+        report = check_lock_for_pack(
+            source.plugin_dir, uv=self.uv_executable or _find_uv(), python=self.python,
+        )
+        self.warnings.extend(f"{source.plugin_id}: {warning}" for warning in report.warnings)
+        if report.errors:
+            raise ValueError(
+                f"{source.plugin_id}: can not pack the plugin with its {LOCK_FILE_NAME} "
+                "(users' machines install its dependencies from it):\n"
+                + "\n".join(f"  - {error}" for error in report.errors)
+            )
 
     def _check_cancelled(self) -> None:
         if self.cancelled is not None and self.cancelled():
@@ -156,6 +193,7 @@ class PluginBuilder:
         keep_staging: bool = False,
     ) -> BuildResult:
         self._check_cancelled()
+        self.warnings = []
         source = load_plugin_source(plugin_dir)
         paths = BuildPaths.create(package_id=source.plugin_id)
         try:
@@ -208,6 +246,7 @@ class PluginBuilder:
         version: str = "0.1.0",
         keep_staging: bool = False,
     ) -> BuildResult:
+        self.warnings = []
         sources = []
         for item in plugin_dirs:
             self._check_cancelled()
@@ -285,7 +324,7 @@ class PluginBuilder:
         paths: BuildPaths,
     ) -> PayloadBuildResult:
         self._check_cancelled()
-        validate_source_dependency_layout(source)
+        self._validate_source(source)
         build_rules = load_build_rules(source.pyproject_toml)
         plugin_payload_dir = paths.plugins_dir / source.plugin_id
         plugin_payload_dir.mkdir(parents=True, exist_ok=True)
@@ -293,6 +332,7 @@ class PluginBuilder:
             source.plugin_dir,
             plugin_payload_dir,
             rules=build_rules,
+            skip_vendor=self.packs_from_lock(source),
         )
         self._check_cancelled()
         # Write before calculating payload_hash: plugin.meta.json is package content and must participate in
@@ -331,7 +371,7 @@ class PluginBuilder:
     ) -> PayloadBuildResult:
         for source in sources:
             self._check_cancelled()
-            validate_source_dependency_layout(source)
+            self._validate_source(source)
         staged_files: list[Path] = []
         for source in sources:
             self._check_cancelled()
@@ -343,6 +383,7 @@ class PluginBuilder:
                     source.plugin_dir,
                     plugin_payload_dir,
                     rules=build_rules,
+                    skip_vendor=self.packs_from_lock(source),
                 )
             )
             self._check_cancelled()
@@ -379,11 +420,14 @@ class PluginBuilder:
         destination_dir: Path,
         *,
         rules: BuildRuleSet,
+        skip_vendor: bool = False,
     ) -> list[Path]:
         copied: list[Path] = []
         for path in walk_plugin_tree(source_dir):
             self._check_cancelled()
             relative = path.relative_to(source_dir)
+            if skip_vendor and relative.parts[0] == VENDOR_DIR_NAME:
+                continue
             if self.should_skip(relative, is_dir=path.is_dir(), rules=rules):
                 continue
             destination_path = destination_dir / relative
@@ -393,6 +437,14 @@ class PluginBuilder:
             destination_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, destination_path)
             copied.append(destination_path.resolve())
+        # The host installs from uv.lock, which needs pyproject.toml beside
+        # it: build rules can not leave either out.
+        if (source_dir / LOCK_FILE_NAME).is_file():
+            for name in (LOCK_FILE_NAME, "pyproject.toml"):
+                source_path, destination_path = source_dir / name, destination_dir / name
+                if source_path.is_file() and not destination_path.exists():
+                    shutil.copy2(source_path, destination_path)
+                    copied.append(destination_path.resolve())
         return copied
 
     def should_skip(self, relative_path: Path, *, is_dir: bool, rules: BuildRuleSet) -> bool:
@@ -534,6 +586,7 @@ class PluginBuilder:
             profile_files=payload.profile_files if keep_staging else [],
             staged_files=payload.staged_files if keep_staging else [],
             payload_hash=payload.payload_hash,
+            warnings=list(self.warnings),
         )
 
     def build_bundle_id(self, plugin_ids: list[str]) -> str:
@@ -545,10 +598,11 @@ def build_plugin(
     out_file: str | Path | None = None,
     *,
     keep_staging: bool = False,
+    include_vendor: bool = False,
 ) -> BuildResult:
     """Public convenience wrapper for one-shot single-plugin builds."""
 
-    return PluginBuilder(source_only=True).build_plugin(
+    return PluginBuilder(source_only=True, include_vendor=include_vendor).build_plugin(
         plugin_dir=plugin_dir,
         out_file=out_file,
         keep_staging=keep_staging,
@@ -564,10 +618,11 @@ def build_bundle(
     package_description: str | None = None,
     version: str = "0.1.0",
     keep_staging: bool = False,
+    include_vendor: bool = False,
 ) -> BuildResult:
     """Public convenience wrapper for one-shot multi-plugin bundle builds."""
 
-    return PluginBuilder(source_only=True).build_bundle(
+    return PluginBuilder(source_only=True, include_vendor=include_vendor).build_bundle(
         plugin_dirs=plugin_dirs,
         out_file=out_file,
         bundle_id=bundle_id,

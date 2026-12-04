@@ -63,6 +63,7 @@ from plugin.server.infrastructure.package_sources import (
     read_preferences,
     reset_transfer_history,
     save_preferences,
+    saved_pypi_choice,
     validate_preferences,
     warmup_urls,
 )
@@ -994,11 +995,16 @@ async def update_market_download_preferences(
                 ) from exc
         else:
             preferences, configured = await asyncio.to_thread(load_preferences)
+        pypi_source_id = payload.specified_pypi_source_id
+        if payload.initialize_only and pypi_source_id is not None and await asyncio.to_thread(saved_pypi_choice):
+            # A browser's copy seeds only a server without a PyPI choice of
+            # its own: a damaged file can still hold a valid one, kept here.
+            pypi_source_id = None
         if not (payload.initialize_only and configured):
             preferences = DownloadPreferences(
                 mode=payload.mode, specified_source_id=payload.specified_source_id,
                 specified_pypi_source_id=(
-                    payload.specified_pypi_source_id or preferences.specified_pypi_source_id
+                    pypi_source_id or preferences.specified_pypi_source_id
                 ),
             )
             await asyncio.to_thread(save_preferences, preferences)

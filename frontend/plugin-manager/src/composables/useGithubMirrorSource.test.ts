@@ -66,7 +66,12 @@ describe('server download preferences', () => {
     await Promise.all([mirror.ensureDownloadPreferences(), mirror.ensureDownloadPreferences()])
 
     expect(putBodies()).toEqual([
-      { mode: 'specified', specified_source_id: 'cdn-gh-proxy-org', initialize_only: true },
+      {
+        mode: 'specified',
+        specified_source_id: 'cdn-gh-proxy-org',
+        specified_pypi_source_id: 'pypi-auto',
+        initialize_only: true,
+      },
     ])
     expect(mirror.specifiedSourceId.value).toBe('cdn-gh-proxy-org')
     expect(fetchBridge).toHaveBeenCalledTimes(2)
@@ -87,6 +92,47 @@ describe('server download preferences', () => {
     expect(mirror.specifiedSourceId.value).toBe('cdn-gh-proxy-org')
   })
 
+  it('seeds an unconfigured server with the PyPI choice the browser remembers', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      mode: 'specified',
+      specifiedSourceId: 'gh-proxy-org',
+      specifiedPypiSourceId: 'pypi-tencent',
+    }))
+    vi.mocked(fetchBridge)
+      .mockResolvedValueOnce(reply({ ...preferences, configured: false }))
+      .mockResolvedValueOnce(reply({
+        mode: 'specified',
+        specified_source_id: 'gh-proxy-org',
+        specified_pypi_source_id: 'pypi-tencent',
+        configured: true,
+      }))
+    const mirror = await loadComposable()
+
+    await mirror.ensureDownloadPreferences()
+
+    expect(putBodies()).toEqual([{
+      mode: 'specified',
+      specified_source_id: 'gh-proxy-org',
+      specified_pypi_source_id: 'pypi-tencent',
+      initialize_only: true,
+    }])
+    expect(mirror.specifiedPypiSourceId.value).toBe('pypi-tencent')
+  })
+
+  it('offers measuring the PyPI routes as a choice of its own', async () => {
+    const mirror = await loadComposable()
+
+    expect(mirror.specifiedPypiSourceId.value).toBe('pypi-auto')
+    mirror.setSpecifiedPypiSourceId('pypi-aliyun')
+    mirror.setSpecifiedPypiSourceId(mirror.pypiAutoSourceId)
+    await mirror.ensureDownloadPreferences()
+
+    expect(putBodies().at(-1)).toEqual({
+      mode: 'auto', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-auto',
+    })
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').specifiedPypiSourceId).toBe('pypi-auto')
+  })
+
   it('seeds an unconfigured server from the legacy single-proxy setting', async () => {
     localStorage.setItem('neko.market.github-mirror-source', 'github-proxy')
     vi.mocked(fetchBridge)
@@ -97,7 +143,12 @@ describe('server download preferences', () => {
     await mirror.ensureDownloadPreferences()
 
     expect(putBodies()).toEqual([
-      { mode: 'specified', specified_source_id: 'gh-proxy-com', initialize_only: true },
+      {
+        mode: 'specified',
+        specified_source_id: 'gh-proxy-com',
+        specified_pypi_source_id: 'pypi-auto',
+        initialize_only: true,
+      },
     ])
   })
 
@@ -116,7 +167,12 @@ describe('server download preferences', () => {
     await mirror.ensureDownloadPreferences()
 
     expect(putBodies()).toEqual([
-      { mode: 'specified', specified_source_id: 'gh-proxy-com', initialize_only: true },
+      {
+        mode: 'specified',
+        specified_source_id: 'gh-proxy-com',
+        specified_pypi_source_id: 'pypi-auto',
+        initialize_only: true,
+      },
     ])
   })
 
@@ -198,7 +254,7 @@ describe('server download preferences', () => {
     // saved stops the install.
     await expect(mirror.ensureDownloadPreferences()).rejects.toThrow('download_preferences_save_failed')
     expect(mirror.saveFailed.value).toBe(true)
-    expect(putBodies()[1]).toEqual({ mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna' })
+    expect(putBodies()[1]).toEqual({ mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-auto' })
   })
 
   it('still blocks installation on any other 503', async () => {
@@ -251,7 +307,7 @@ describe('server download preferences', () => {
     vi.mocked(fetchBridge).mockResolvedValueOnce(reply({ ...preferences, specified_pypi_source_id: 'pypi-ustc' }))
     const mirror = await loadComposable()
 
-    expect(mirror.specifiedPypiSourceId.value).toBe('pypi-tuna')
+    expect(mirror.specifiedPypiSourceId.value).toBe('pypi-auto')
     await mirror.ensureDownloadPreferences()
     expect(mirror.specifiedPypiSourceId.value).toBe('pypi-ustc')
     expect(mirror.pypiSources.map((source) => source.id)).not.toContain('pypi-direct')
