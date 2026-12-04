@@ -44,6 +44,9 @@ from tests.nekobox.evals import judge_model, pipeline, report as report_module, 
 EXIT_RUN_FAILED = 1
 EXIT_BAD_INPUT = 2
 EXIT_REAL_DATA_TOUCHED = 3
+#: There is a baseline and nothing of this run could be set against it: its report cannot be read
+#: or built again, or it is of another task. The run itself went well; what a patrol is for did not happen.
+EXIT_NOT_COMPARED = 5
 EXIT_REGRESSION = 6
 POLL_SECONDS = 5.0
 #: How long to wait for the run directory of a run that was just started, and for a killed
@@ -305,6 +308,9 @@ def patrol(
             old = _baseline_report(runctl.resolve_run_dir(against), result, log)
         except (tasks_module.TaskError, runctl.RunControlError) as exc:
             result["comparison_problem"] = str(exc)
+            log(f"[nekobox patrol] not compared with {against}: {exc}")
+            if not exit_code:
+                exit_code = EXIT_NOT_COMPARED
         else:
             comparison = report_module.compare(report, old)
             directory = tasks_module.eval_dir(run_dir)
@@ -316,6 +322,11 @@ def patrol(
             # parts that need none as they were).
             if comparison["regressions"] and not exit_code:
                 exit_code = EXIT_REGRESSION
+            elif all(row.get("not_compared") for row in comparison["parts"]) and not exit_code:
+                # Another task, or a report of another make: no part was set against the baseline,
+                # and "nothing fell" would be said of nothing.
+                result["comparison_problem"] = comparison["why_not_comparable"]
+                exit_code = EXIT_NOT_COMPARED
             log(
                 f"[nekobox patrol] against {against}: total {comparison['total']['new']} vs {comparison['total']['old']}; "
                 f"fell: {', '.join(comparison['regressions']) or 'nothing'}"
@@ -379,6 +390,7 @@ def _finish(scenario: scenarios.Scenario, stamp_dir: Path, result: dict[str, Any
         "at_real": result.get("started_at_real"), "run": result.get("run"), "exit_code": result.get("exit_code"),
         "total": scores.get("total"), "parts": scores.get("parts"), "judge_used": result.get("judge_used"),
         "regressions": (result.get("comparison") or {}).get("regressions"),
+        "comparison_problem": result.get("comparison_problem"),
         "against": (result.get("comparison") or {}).get("old"), "real_seconds": result.get("real_seconds"),
     }
     with (directory / "history.jsonl").open("ab") as handle:
@@ -386,6 +398,6 @@ def _finish(scenario: scenarios.Scenario, stamp_dir: Path, result: dict[str, Any
 
 
 __all__ = [
-    "EXIT_BAD_INPUT", "EXIT_REAL_DATA_TOUCHED", "EXIT_REGRESSION", "EXIT_RUN_FAILED", "PatrolError", "judge_settings",
+    "EXIT_BAD_INPUT", "EXIT_NOT_COMPARED", "EXIT_REAL_DATA_TOUCHED", "EXIT_REGRESSION", "EXIT_RUN_FAILED", "PatrolError", "judge_settings",
     "named_baseline", "patrol", "patrol_dir", "read_baseline", "run_outcome", "run_scenario", "write_baseline",
 ]

@@ -1060,7 +1060,17 @@ def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
     return ""
 
 
-def _not_set_against(part: str, *, other_task: str, same_judge: bool, same_labels: bool) -> str:
+def _found_duplicates_alike(new: dict[str, Any], old: dict[str, Any]) -> bool:
+    """Whether two evaluations looked for repeated entries the same way: both with vectors, or both by words alone.
+
+    With vectors, a paraphrase counts as a repeat; without (no model file,
+    or one that did not pass its check), only shared wording does. The same
+    memory then gets another share of repeats.
+    """
+    return [bool(((report.get("whitebox") or {}).get("vectors") or {}).get("used")) for report in (new, old)] in ([True, True], [False, False])
+
+
+def _not_set_against(part: str, *, other_task: str, same_judge: bool, same_labels: bool, same_duplicates: bool = True) -> str:
     """Why a part of two reports is not one to call a fall in; empty when it is.
 
     Runs that were set other tasks have nothing in them to set side by
@@ -1071,6 +1081,8 @@ def _not_set_against(part: str, *, other_task: str, same_judge: bool, same_label
     """
     if other_task:
         return other_task
+    if part == "no_duplicates" and not same_duplicates:
+        return "两次找重复条目的办法不同（一次用了向量，一次只按字面）"
     if part in DETERMINISTIC_PARTS:
         return ""
     if not same_judge:
@@ -1095,6 +1107,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     same_judge = (new.get("judge_used") or "").split(":")[0] == (old.get("judge_used") or "").split(":")[0]
     # A report a judge only half finished is made of other things than one it finished.
     same_labels = _labels_source(new) == _labels_source(old)
+    same_duplicates = _found_duplicates_alike(new, old)
     for name in WEIGHTS:
         now, before = new["scores"]["parts"].get(name), old["scores"]["parts"].get(name)
         delta = None if now is None or before is None else round(now - before, 4)
@@ -1105,7 +1118,9 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
             # item of three is 0.3333 against 0.6667, and that is one item and no more.
             "regressed": delta is not None and delta < -(allowed + ROUNDING_SLACK),
         }
-        apart = _not_set_against(name, other_task=other_task, same_judge=same_judge, same_labels=same_labels)
+        apart = _not_set_against(
+            name, other_task=other_task, same_judge=same_judge, same_labels=same_labels, same_duplicates=same_duplicates,
+        )
         if apart:
             row.update(regressed=False, not_compared=apart)
         elif name in unfinished:

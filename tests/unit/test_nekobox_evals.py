@@ -3220,6 +3220,11 @@ def test_prompts_whose_memory_part_is_not_known_here_are_not_read_as_carrying_no
     assert (rows[1]["calls_read"], rows[1]["calls_with_a_memory_part"], rows[1]["share_carried"], rows[1]["share_carried_or_maybe"]) == (1, 0, None, None)
     # Day 3: a memory part that is there and empty in one prompt, and has the entry in the other.
     assert (rows[2]["calls_with_a_memory_part"], rows[2]["share_carried"]) == (2, 0.5)
+    # One prompt of a day read and one not: the share is over the one that was read.
+    mixed = _prompt_run(tmp_path / "mixed", [other_language(301, 3), _prompt_call(302, 3, "21:00:00", held.text)], days=3)
+    row = whitebox.injection_by_day(mixed, truth, tracks, [1, 2, 3], labels, memory=days)[2]
+    assert (row["calls_read"], row["calls_with_a_memory_part"], row["share_carried"], row["share_carried_or_maybe"]) == (2, 1, 1.0, 1.0)
+    assert row["memory_chars"] == len(whitebox.memory_block(_prompt_call(302, 3, "21:00:00", held.text)["request"]["messages"][0]["content"]))
     assert whitebox.memory_parts("no heading at all") == []
     assert [part.strip() for part in whitebox.memory_parts("x" + MEMORY_HEAD + MEMORY_TAIL)] == [""], "there and empty is not the same as not there"
     both = ["a" + MEMORY_HEAD + "- 甲" + MEMORY_TAIL, "先前对话的备忘录: 乙"]
@@ -3268,3 +3273,31 @@ def test_a_score_that_is_no_number_is_no_score():
     assert found["most_evidence_stored"] == 0.4
     assert json.loads(json.dumps(found, allow_nan=False)) == found
     assert whitebox.reflection_evidence([one("r1", float("inf"))])["most_evidence_stored"] is None
+
+
+# ------------------------------------------------ what the eighth review round found
+
+
+def test_repeats_found_another_way_are_not_set_side_by_side(run_dir, box):
+    _judged(run_dir, box)
+    old = report_module.build(run_dir, box=box)
+    old = json.loads(json.dumps({key: value for key, value in old.items() if key != report_module.DETAILS_KEY}))
+    old["scores"]["samples"] = {name: 200 for name in old["scores"]["samples"]}
+    assert old["whitebox"]["vectors"]["used"] is False
+    new = json.loads(json.dumps(old))
+    for name in ("no_duplicates", "proactive_variety"):
+        new["scores"]["parts"][name] -= 0.3
+
+    def compared(new_used, old_used):
+        first, second = json.loads(json.dumps(new)), json.loads(json.dumps(old))
+        first["whitebox"]["vectors"]["used"], second["whitebox"]["vectors"]["used"] = new_used, old_used
+        result = report_module.compare(first, second)
+        return result["regressions"], next(row for row in result["parts"] if row["part"] == "no_duplicates").get("not_compared")
+
+    assert compared(False, False) == (["no_duplicates", "proactive_variety"], None)
+    assert compared(True, True) == (["no_duplicates", "proactive_variety"], None)
+    # This time the vectors were there (or were not): paraphrases count as repeats in one and not in
+    # the other, and the same memory gets another share. The other count goes on being compared.
+    for pair in ((True, False), (False, True)):
+        fallen, why = compared(*pair)
+        assert fallen == ["proactive_variety"] and "找重复条目的办法不同" in why

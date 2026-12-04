@@ -300,12 +300,19 @@ def test_a_run_that_failed_is_evaluated_but_is_no_baseline_and_says_so_in_its_ex
     assert empty["exit_code"] == patrol.EXIT_RUN_FAILED and empty["evaluated"] is False and len(patrolled["evaluated"]) == 2
 
 
-def test_runs_that_cannot_be_compared_fairly_do_not_fail_the_patrol(patrolled):
+def test_a_run_of_another_task_is_compared_with_nothing_and_the_patrol_says_so(patrolled):
     _go(patrolled, 80.0, {"retention_active": 0.8})
     other = _go(patrolled, 60.0, {"retention_active": 0.5, "no_duplicates": 0.5}, days=9)
-    # A run of another length: nothing in it is set against the baseline.
+    # A run of another length: nothing in it is set against the baseline, and the patrol does not
+    # end as one that looked and found nothing fallen.
     assert other["comparison"]["comparable"] is False and other["comparison"]["regressions"] == []
-    assert other["exit_code"] == 0
+    assert other["exit_code"] == patrol.EXIT_NOT_COMPARED and "天数不同" in other["comparison_problem"]
+    history = [json.loads(line) for line in (patrol.patrol_dir("smoke") / "history.jsonl").read_text("utf-8").splitlines()]
+    assert [row["comparison_problem"] for row in history] == [None, other["comparison_problem"]]
+    # Whoever decides that this is the task from now on says so, and later runs are compared with it.
+    moved = _go(patrolled, 60.0, {"retention_active": 0.5}, days=9, set_baseline=True)
+    assert moved["exit_code"] == patrol.EXIT_NOT_COMPARED and moved["baseline_set"] == "smoke-run3"
+    assert _go(patrolled, 61.0, {"retention_active": 0.51}, days=9)["exit_code"] == 0
 
 
 def test_a_fall_in_what_needs_no_judge_fails_the_patrol_whoever_judged(patrolled):
@@ -644,4 +651,10 @@ def test_a_baseline_whose_report_an_earlier_version_wrote_is_read_again_before_i
     monkeypatch.setattr(patrol.pipeline, "rebuild_report", broken, raising=False)
     fourth = _go(patrolled, 60.0, {"retention_active": 0.5})
     assert "could not be built again (OSError: snapshots are gone)" in fourth["comparison_problem"] and "comparison" not in fourth
-    assert fourth["exit_code"] == 0
+    # The run went well, and it was compared with nothing: not the same ending as "nothing fell".
+    assert fourth["exit_code"] == patrol.EXIT_NOT_COMPARED
+    history = [json.loads(line) for line in (patrol.patrol_dir("smoke") / "history.jsonl").read_text("utf-8").splitlines()]
+    assert "could not be built again" in history[-1]["comparison_problem"] and history[-1]["exit_code"] == patrol.EXIT_NOT_COMPARED
+    # A run that failed keeps the code that says so.
+    patrolled["next"]["failure"] = "stack died"
+    assert _go(patrolled, 10.0, {"retention_active": 0.1})["exit_code"] == patrol.EXIT_RUN_FAILED

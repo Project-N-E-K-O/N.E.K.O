@@ -1041,9 +1041,11 @@ def injection_by_day(
         rows.append({
             "day": day, "calls_read": read, "calls_that_day": len(calls), "facts_asked_for": len(wanted),
             "calls_with_a_memory_part": with_memory_part,
-            "share_carried": round(carried_sum / read, 4) if known else None,
-            "share_carried_or_maybe": round(ceiling_sum / read, 4) if known else None,
-            "memory_chars": round(block_chars / read) if read else 0,
+            # Over the prompts whose memory part was read: one that has none known here was not read,
+            # and says nothing either way.
+            "share_carried": round(carried_sum / with_memory_part, 4) if known else None,
+            "share_carried_or_maybe": round(ceiling_sum / with_memory_part, 4) if known else None,
+            "memory_chars": round(block_chars / with_memory_part) if with_memory_part else 0,
             "stale_statements_carried": dict(stale_hits), "stale_examples": examples,
             "call_seqs": read_seqs,
         })
