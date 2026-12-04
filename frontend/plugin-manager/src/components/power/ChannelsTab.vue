@@ -195,7 +195,7 @@
           size="small"
           type="primary"
           :loading="busy === 'policy:save'"
-          :disabled="busy !== '' || !policyForm.platform.trim() || !policyForm.external_chat_id.trim()"
+          :disabled="busy !== '' || !overview || !policyForm.platform.trim() || !policyForm.external_chat_id.trim()"
           data-testid="policy-save-btn"
           @click="savePolicy"
         >
@@ -516,8 +516,8 @@ function savePolicy() {
   const rawChat = policyForm.external_chat_id
   const platform = policyForm.platform.trim().toLowerCase()
   const external_chat_id = rawChat.trim()
-  if (!platform || !external_chat_id) return
-  const existing = overview.value?.channels.find(
+  if (!overview.value || !platform || !external_chat_id) return
+  const existing = overview.value.channels.find(
     (c) => c.platform.toLowerCase() === platform && c.external_chat_id === external_chat_id,
   )
   void runAction('policy:save', async () => {

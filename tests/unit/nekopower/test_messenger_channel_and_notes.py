@@ -1396,7 +1396,9 @@ async def test_memory_bridge_ledger_transition_dedup_retired_notes_and_nonbool_p
         ],
         subject=grp,
         semantic_dedup=False,
+        allow_messenger_note=True,
     )
+    assert pair_rows[0]["source"] == "messenger_note"
     resolver = fact_dedup.FactDedupResolver(store)
     applied, _ = await resolver._aapply_decisions(
         "Xiao8_upgrade_test",
@@ -3546,14 +3548,25 @@ async def test_round11_codex_and_coderabbit_fixes(
         subject=subj,
         semantic_dedup=False,
     )
-    loaded = await fs.aload_facts("Xiao8R11")
-    loaded[0]["id"] = ["not-hashable"]
-    await fs._apersist_new_facts(
+    facts_file = mem_dir / "Xiao8R11" / "facts.json"
+    raw_disk = json.loads(facts_file.read_text(encoding="utf-8"))
+    rows_on_disk = raw_disk["facts"] if isinstance(raw_disk, dict) and "facts" in raw_disk else raw_disk
+    rows_on_disk[0]["id"] = ["not-hashable"]
+    facts_file.write_text(json.dumps(raw_disk, ensure_ascii=False), encoding="utf-8")
+    fs_corrupt = FactStore()
+    monkeypatch.setattr(fs_corrupt._config_manager, "memory_dir", mem_dir)
+    loaded = await fs_corrupt.aload_facts("Xiao8R11")
+    assert loaded[0]["id"] == ["not-hashable"]
+    await fs_corrupt._apersist_new_facts(
         "Xiao8R11",
         [{"text": "unhashable survivor", "entity": "master", "source": "messenger_note", "importance": 5}],
         subject=subj,
         semantic_dedup=False,
+        allow_messenger_note=True,
     )
+    reloaded_corrupt = await fs_corrupt.aload_facts("Xiao8R11")
+    assert len(reloaded_corrupt) == 1 and reloaded_corrupt[0]["id"] == ["not-hashable"]
+    assert reloaded_corrupt[0].get("messenger_note") is not True
 
     # 3. Split batch preserves contiguous plugin_id runs so mixed plugins never authorize each other.
     c1, rest1 = ExternalChannelAdapter._split_fitting_batch(
@@ -4156,6 +4169,61 @@ async def test_round16_cloud_review_fixes(
         assert rebind_status is not None
         assert rebind_status["status"] == "expired"
         assert rebind_status["last_error"] == "plugin_rebound"
+
+        # 4b. CodeRabbit Minor: sibling share:no probe tasks are cancelled when one raises _TrustStoreUnavailableError.
+        await adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True)
+        await adapter.set_share_no("qq:some_blocked", blocked=True, platform="qq")
+        cancelled_siblings: list[str] = []
+        started_sibling = asyncio.Event()
+
+        async def _mixed_probe(acc: str) -> dict[str, Any]:
+            if acc == "qq:u_fail":
+                await started_sibling.wait()
+                raise RuntimeError("boom_probe")
+            started_sibling.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled_siblings.append(acc)
+                raise
+            return {"loaded": True, "is_owner": False}
+
+        orig_get_profile2 = bridge.get_trust_profile
+        bridge.get_trust_profile = _mixed_probe  # type: ignore[method-assign]
+        try:
+            with pytest.raises(RuntimeError, match="trust_profile_unavailable"):
+                await adapter._build_channel_policy(
+                    channel_slug="ext_qq_group-grp_r16",
+                    platform="qq",
+                    chat_type="group",
+                    external_chat_id="grp_r16",
+                    batch_speakers=["u_slow", "u_fail"],
+                    actor_scope_global=True,
+                    raise_on_unavailable=True,
+                )
+        finally:
+            bridge.get_trust_profile = orig_get_profile2  # type: ignore[method-assign]
+        assert "qq:u_slow" in cancelled_siblings
+
+        # 4c. CodeRabbit Minor: out-of-order queued batch ([M2, M1]) is sorted by ledger id before dispatch.
+        seen_order: list[int] = []
+        orig_proc = adapter.process_batch
+
+        async def _spy_proc(batch: Sequence[dict[str, Any]], *, _retried: bool = False) -> DialogueTurnResult | None:
+            seen_order.extend(int(it["id"]) for it in batch)
+            return None
+
+        adapter.process_batch = _spy_proc  # type: ignore[method-assign]
+        try:
+            adapter._pending_batches["slug_order_test"].extend([
+                {"id": 20, "event_id": "M20", "plugin_id": "qq-bridge", "chat_type": "dm", "platform": "qq", "sender_id": "u1", "text": "second"},
+                {"id": 10, "event_id": "M10", "plugin_id": "qq-bridge", "chat_type": "dm", "platform": "qq", "sender_id": "u1", "text": "first"},
+            ])
+            adapter._ensure_channel_runner("slug_order_test")
+            await adapter.drain_pending_dispatches()
+        finally:
+            adapter.process_batch = orig_proc  # type: ignore[method-assign]
+        assert seen_order == [10, 20]
     finally:
         await adapter.shutdown()
         await host.shutdown()

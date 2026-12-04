@@ -1832,6 +1832,8 @@ class ExternalChannelAdapter:
                 queued = self._pending_batches.pop(channel_slug, [])
                 if not queued:
                     continue
+                if len(queued) > 1:
+                    queued.sort(key=lambda it: (0, int(it["id"])) if isinstance(it.get("id"), int) else (1, 0))
                 batch, overflow = self._split_fitting_batch(
                     queued, max_tokens=int(settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
                 )
@@ -2039,7 +2041,15 @@ class ExternalChannelAdapter:
                         platform, sid, blocked, blocked_cache, raise_on_unavailable=raise_on_unavailable
                     )
 
-            await asyncio.gather(*(_probe_speaker(sid) for sid in all_speakers))
+            probe_tasks = [asyncio.create_task(_probe_speaker(sid)) for sid in all_speakers]
+            try:
+                await asyncio.gather(*probe_tasks)
+            except BaseException:
+                for task in probe_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*probe_tasks, return_exceptions=True)
+                raise
 
         boundary: list[MemorySubjectSpec] = [group_subj, team_subj]
         for sid in all_speakers:

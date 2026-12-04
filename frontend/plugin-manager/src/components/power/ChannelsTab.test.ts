@@ -261,4 +261,22 @@ describe('ChannelsTab', () => {
       expand_cross_group: true,
     })
   })
+
+  it('keeps policy save disabled when initial overview load fails so disabled channels are not auto-authorized', async () => {
+    api.getMessengerOverview.mockRejectedValueOnce(new Error('network_down'))
+    const root = await mountTab()
+    const platInput = root.querySelector('[data-testid="policy-platform-input"]') as HTMLInputElement
+    const chatInput = root.querySelector('[data-testid="policy-chat-input"]') as HTMLInputElement
+    platInput.value = 'qq'
+    platInput.dispatchEvent(new Event('input', { bubbles: true }))
+    chatInput.value = 'g_disabled'
+    chatInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    const saveBtn = root.querySelector('[data-testid="policy-save-btn"]') as HTMLButtonElement
+    expect(saveBtn.disabled).toBe(true)
+    saveBtn.click()
+    await flush()
+    expect(api.setMessengerChannelPolicy).not.toHaveBeenCalled()
+  })
 })
