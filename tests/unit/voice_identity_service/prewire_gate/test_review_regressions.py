@@ -251,7 +251,9 @@ class BlockedBackend:
     def score(self, pcm16, sample_rate_hz):
         self.calls += 1
         self.started.set()
-        assert self.release.wait(5), "test backend was not released"
+        # Longer than any wait of the tests that use this backend, so that it
+        # is never the backend that gives up first.
+        assert self.release.wait(30), "test backend was not released"
         return 0.8
 
 
@@ -278,6 +280,7 @@ async def test_queued_deadlines_preserve_physical_serialization(abandon_active):
     )
     first = scheduler.submit(request("first"))
     try:
+        assert first.absolute_deadline - first.enqueued_at == pytest.approx(1.0)
         assert await asyncio.to_thread(backend.started.wait, 5)
         physical_task = scheduler._active_score_task
         if abandon_active:
@@ -286,14 +289,19 @@ async def test_queued_deadlines_preserve_physical_serialization(abandon_active):
             with pytest.raises(UnknownReceiptError):
                 await scheduler.await_result(first)
         else:
-            assert (
-                await scheduler.await_result(first)
-            ).status is ScoreResultStatus.TIMED_OUT
+            timed_out = await scheduler.await_result(first)
+            assert timed_out.status is ScoreResultStatus.TIMED_OUT
+            # It ran out of time while running, not while waiting its turn.
+            assert timed_out.error_code == "execution_deadline_expired"
         # The queued jobs: they can only expire, the channel is taken. Short,
-        # so that four of them do not make the test slow.
+        # so that four of them do not make the test slow. The deadline is set
+        # through a private field; each receipt is checked to carry it, so
+        # that a scheduler that keeps its deadline elsewhere one day fails
+        # here and not by quietly testing something else.
         scheduler._deadline_seconds = 0.03
         for number in range(4):
             queued = scheduler.submit(request(f"queued-{number}"))
+            assert queued.absolute_deadline - queued.enqueued_at == pytest.approx(0.03)
             result = await asyncio.wait_for(scheduler.await_result(queued), 5)
             assert result.status is ScoreResultStatus.TIMED_OUT
             assert result.error_code == "deadline_expired_in_queue"
@@ -306,6 +314,7 @@ async def test_queued_deadlines_preserve_physical_serialization(abandon_active):
         # The last job: it only has to show that the channel is free again.
         scheduler._deadline_seconds = 5.0
         fresh = scheduler.submit(request("after_physical_return"))
+        assert fresh.absolute_deadline - fresh.enqueued_at == pytest.approx(5.0)
         assert (
             await scheduler.await_result(fresh)
         ).status is ScoreResultStatus.COMPLETED

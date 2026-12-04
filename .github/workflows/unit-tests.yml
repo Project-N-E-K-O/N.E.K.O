@@ -470,7 +470,11 @@ jobs:
     # 注意 `test:boot:e2e` 自己会先跑 build-only：preview 只服务 dist/，不重建就是
     # 在测上一次构建的产物。
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Room for a slow apt mirror in the Chromium install step (see the note on
+    # cat-basic-interactions-browser in unit-test-shards.yml): that step takes a
+    # minute as a rule and has taken close to 11 here, up to 14.5 in the jobs
+    # there. The suite keeps a limit of its own below.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -498,6 +502,7 @@ jobs:
 
       - name: Run plugin-manager boot e2e suite
         # 25 条：布局几何 14 + 适配器 surface 2 + 启动壳/主题/Element Plus 等 9。
+        timeout-minutes: 15
         working-directory: frontend/plugin-manager
         run: npm run test:boot:e2e
 
