@@ -1,0 +1,902 @@
+"""White-box evaluation: the truth ledger against the product's memory, day by day.
+
+No model is called and the same run gives the same result. What it works out:
+
+- for every fact she told, the memory entries that may hold it (its
+  *candidates*), on which days each existed and in which layer;
+- from that: whether and where a fact is in memory on each day, how long it
+  took to get there, where it ended up;
+- for every correction: whether the old statement is still in an active
+  layer afterwards, and whether the new one arrived;
+- how much of each layer says the same thing twice;
+- where entries went when they left a layer (archive, cold, nowhere);
+- which background loops never did any work;
+- how much of what she had told was in the memory the product put into its
+  conversation prompts.
+
+Matching
+--------
+Whether an entry holds a fact is read off two numbers: how much of the
+fact's wording is in the entry, and how much of the message she said the
+fact in (weighted word containment, :mod:`.textmatch`). A logistic model
+turns them into one probability; its weights were fitted on a full 18-day
+run against a model judge's labels of 1458 candidates
+(:data:`MATCH_WEIGHTS`).
+
+Vectors from the product's own embedding model were tried as a third and
+fourth reading and left out again: with them the fit was no better, to the
+second decimal. An entry about the same subject is close by vector whether
+or not it says the same thing, and that is exactly the distinction wanted
+here. (They are still used to find entries that repeat each other.)
+
+Words cannot fully tell "about the same" from "says the same" either. So a
+candidate gets one of three labels:
+
+- ``holds`` -- probability from :data:`HOLDS_FROM` up (on the run it was
+  fitted on, four in five of these hold the fact by the judge);
+- ``no``    -- below :data:`NO_BELOW` (one in twenty holds it after all);
+- ``maybe`` -- in between.
+
+A judge (:mod:`.tasks`) labels the same candidates for good; its labels
+replace the matcher's wherever it has spoken, and comparing the two over
+everything a judge labelled is how the matcher's error is measured on every
+run (:func:`matcher_error`). Without a judge the results are a range:
+``holds`` alone is the floor, ``holds`` plus ``maybe`` the ceiling.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+from tests.nekobox import loops, records, snapshots
+from tests.nekobox.evals import memstore, textmatch, vectors
+from tests.nekobox.evals.memstore import ACTIVE_LAYERS, ARCHIVE_LAYERS, COLD_LAYERS, MemoryEntry
+from tests.nekobox.evals.truth import Correction, Truth, TruthFact, load_truth
+
+#: The logistic model behind a candidate's probability: weights of the two readings and the bias.
+#: Fitted on run "full18" (145 facts, 1458 labelled candidates) against the labels of the model judge.
+MATCH_WEIGHTS = {"containment": 7.2, "containment_message": 7.2, "bias": -2.8}
+#: An entry gets onto a fact's candidate list from this probability up.
+CANDIDATE_MIN_PROBABILITY = 0.08
+#: The automatic labels: ``holds`` from here up, ``no`` below there, ``maybe`` in between.
+HOLDS_FROM = 0.60
+NO_BELOW = 0.15
+#: Candidates looked at per fact and day, and kept per fact over the whole run. Of the 134 facts
+#: of the fitting run that had an entry holding them among their first ten, 133 had one among eight.
+PER_DAY_CANDIDATES = 4
+MAX_CANDIDATES = 8
+MAX_MEMO_CANDIDATES = 2
+#: Entries longer than this get no vector: one vector for a page of text says little.
+MAX_VECTOR_CHARS = 400
+#: Two entries of one layer count as saying the same thing from here on.
+DUPLICATE_COSINE = 0.93
+DUPLICATE_JACCARD = 0.72
+#: Words with which the product marks that an entry records a correction.
+_CORRECTION_MARKS = ("更正", "纠正", "改口", "改为", "改成", "不再", "实际为", "实际是", "此前误", "之前误", "错误说法")
+#: Loops that have nothing to do in a sandbox by construction; their silence is not a finding.
+EXPECTED_IDLE_LOOPS = {
+    "received_extraction": "works on messages synced from another device; a sandbox has none",
+    "organizer": "needs a sync binding; a sandbox has none",
+    "event_log_compact": "needs a 512 KB event log or a first line older than 30 days",
+    "memory_recheck": "only has work when schema-v1 data exists",
+    "legacy_dedup": "one-off per character",
+}
+#: The line that opens the memory part of a conversation prompt, and the one that ends it.
+_MEMORY_BLOCK = re.compile(r"======[^=\n]*长期记忆======(.*?)(?:======以下是|\Z)", re.DOTALL)
+_MEMO_MARK = "先前对话的备忘录"
+_TRAILING = "。.!！?？ \n\t"
+LABELS = ("holds", "partial", "corrected", "related", "contradicts", "no", "maybe")
+#: Labels that count as the entry holding the fact.
+HOLDING = frozenset({"holds", "partial"})
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
+
+
+def _for_vector(text: str) -> str:
+    """A text as it is embedded here: without its closing punctuation.
+
+    The product's model gives a noticeably different vector to some sentences
+    when nothing but a closing full stop is added. Both sides of every
+    comparison made here are cut the same way.
+    """
+    return text.rstrip(_TRAILING)
+
+
+@dataclass
+class Candidate:
+    """One memory entry (one wording of it) that may hold a fact."""
+
+    key: str
+    entry_id: str
+    text: str
+    #: The two readings: word containment against the fact's wording and against the message
+    #: she said it in; and the probability the model makes of them.
+    containment: float
+    containment_message: float
+    probability: float
+    auto: str
+    #: Day -> the layer the entry was in at the end of that day.
+    layers: dict[int, str] = field(default_factory=dict)
+    collections: dict[int, str] = field(default_factory=dict)
+    #: Days on which the product itself had the entry suppressed.
+    suppressed_days: list[int] = field(default_factory=list)
+
+    @property
+    def strength(self) -> float:
+        return self.probability
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key, "entry_id": self.entry_id, "text": self.text,
+            "containment": round(self.containment, 3), "containment_message": round(self.containment_message, 3),
+            "probability": round(self.probability, 3), "auto": self.auto,
+            "layers": {str(day): layer for day, layer in sorted(self.layers.items())},
+            "collections": {str(day): name for day, name in sorted(self.collections.items())},
+            "suppressed_days": self.suppressed_days,
+        }
+
+
+@dataclass
+class FactTrack:
+    fact: TruthFact
+    candidates: list[Candidate] = field(default_factory=list)
+
+
+def auto_label(probability: float, *, text: str, superseded: bool) -> str:
+    """The matcher's own label for a candidate; see the module text for the three bands."""
+    label = "holds" if probability >= HOLDS_FROM else "no" if probability < NO_BELOW else "maybe"
+    if superseded and label != "no" and any(mark in text for mark in _CORRECTION_MARKS):
+        # An entry that records the old statement as corrected does not assert it.
+        return "corrected"
+    return label
+
+
+class Matcher:
+    """Scores facts against entries with one corpus for a whole run; keeps the entries' vectors for the duplicate check."""
+
+    def __init__(self, facts: Iterable[TruthFact], texts: Iterable[str], embedder: vectors.Embedder | None) -> None:
+        facts = list(facts)
+        self._fact_tokens = {fact.fact_id: textmatch.tokens(fact.text) for fact in facts}
+        self._message_tokens = {
+            fact.fact_id: textmatch.tokens(fact.said[0].message if fact.said else "") for fact in facts
+        }
+        self._text_tokens: dict[str, frozenset[str]] = {}
+        unique = list(dict.fromkeys(texts))
+        for text in unique:
+            self._text_tokens[text] = textmatch.tokens(text)
+        self.corpus = textmatch.Corpus(
+            list(self._text_tokens.values()) + list(self._fact_tokens.values()) + list(self._message_tokens.values())
+        )
+        self.embedder = embedder
+        self._vectors: dict[str, list[float] | None] = {}
+        if embedder is not None:
+            short = [text for text in unique if len(text) <= MAX_VECTOR_CHARS]
+            for text, vector in zip(short, embedder.embed([_for_vector(text) for text in short])):
+                self._vectors[text] = vector
+
+    def tokens_of(self, text: str) -> frozenset[str]:
+        found = self._text_tokens.get(text)
+        if found is None:
+            found = self._text_tokens[text] = textmatch.tokens(text)
+        return found
+
+    def vector_of(self, text: str) -> list[float] | None:
+        return self._vectors.get(text)
+
+    def readings(self, fact_id: str, text: str) -> dict[str, float]:
+        """The two readings of a fact in an entry's text, and the probability the model makes of them."""
+        entry_tokens = self.tokens_of(text)
+        found = {
+            "containment": self.corpus.containment(self._fact_tokens[fact_id], entry_tokens),
+            "containment_message": self.corpus.containment(self._message_tokens[fact_id], entry_tokens),
+        }
+        score = MATCH_WEIGHTS["bias"] + sum(MATCH_WEIGHTS[name] * value for name, value in found.items())
+        found["probability"] = 1.0 / (1.0 + math.exp(-score))
+        return found
+
+
+def build_tracks(truth: Truth, days: dict[int, list[MemoryEntry]], matcher: Matcher) -> dict[str, FactTrack]:
+    """For every fact, the entries that may hold it, with the days and layers each was seen in."""
+    tracks = {fact_id: FactTrack(fact) for fact_id, fact in truth.facts.items()}
+    readings: dict[tuple[str, str], dict[str, float]] = {}
+    for day in sorted(days):
+        entries = days[day]
+        for fact in truth.said_by(day):
+            track = tracks[fact.fact_id]
+            ranked: list[tuple[float, MemoryEntry, dict[str, float]]] = []
+            for entry in entries:
+                pair = (fact.fact_id, entry.text)
+                found = readings.get(pair)
+                if found is None:
+                    found = readings[pair] = matcher.readings(fact.fact_id, entry.text)
+                if found["probability"] >= CANDIDATE_MIN_PROBABILITY:
+                    ranked.append((found["probability"], entry, found))
+            ranked.sort(key=lambda row: (-row[0], row[1].entry_id))
+            known = {candidate.key: candidate for candidate in track.candidates}
+            taken = 0
+            for probability, entry, found in ranked:
+                key = f"{entry.entry_id}@{_digest(entry.text)}"
+                candidate = known.get(key)
+                if candidate is None:
+                    if taken >= PER_DAY_CANDIDATES:
+                        continue
+                    candidate = Candidate(
+                        key=key, entry_id=entry.entry_id, text=entry.text,
+                        containment=found["containment"], containment_message=found["containment_message"],
+                        probability=probability,
+                        auto=auto_label(probability, text=entry.text, superseded=bool(fact.superseded_by)),
+                    )
+                    track.candidates.append(candidate)
+                    known[key] = candidate
+                    taken += 1
+                # Seen on this day whether or not it was among the day's strongest: once an
+                # entry is a candidate, every day it existed is part of its history.
+                candidate.layers[day] = _more_active(candidate.layers.get(day), entry.layer)
+                candidate.collections[day] = entry.collection
+                if entry.suppressed and day not in candidate.suppressed_days:
+                    candidate.suppressed_days.append(day)
+    for track in tracks.values():
+        track.candidates.sort(key=lambda item: (-item.strength, item.key))
+        # The memo of the earlier conversation is one entry rewritten every day, so every day's
+        # wording of it would be a candidate of its own. Two stand for all of them: the first
+        # day's and the last day's.
+        memos = [item for item in track.candidates if set(item.layers.values()) == {"recent"}]
+        if len(memos) > MAX_MEMO_CANDIDATES:
+            kept = {min(memos, key=lambda item: min(item.layers)).key, max(memos, key=lambda item: max(item.layers)).key}
+            track.candidates = [item for item in track.candidates if item not in memos or item.key in kept]
+        track.candidates = track.candidates[:MAX_CANDIDATES]
+    return tracks
+
+
+_LAYER_RANK = {name: rank for rank, name in enumerate(ACTIVE_LAYERS + ARCHIVE_LAYERS + COLD_LAYERS)}
+
+
+def _more_active(first: str | None, second: str) -> str:
+    if first is None:
+        return second
+    return first if _LAYER_RANK.get(first, 99) <= _LAYER_RANK.get(second, 99) else second
+
+
+#: A judge's labels: fact id -> candidate key -> label.
+Labels = dict[str, dict[str, str]]
+
+
+def label_of(candidate: Candidate, fact_id: str, labels: Labels | None) -> str:
+    """A candidate's label for a fact: the judge's when it has one, the matcher's otherwise."""
+    if labels:
+        judged = (labels.get(fact_id) or {}).get(candidate.key)
+        if judged is not None:
+            return judged
+    return candidate.auto
+
+
+def presence(track: FactTrack, day: int, labels: Labels | None = None) -> dict[str, Any]:
+    """Where a fact is in memory at the end of ``day``.
+
+    ``state`` is the best of: ``active`` (an entry that holds it is in an
+    active layer and not suppressed), ``archived``, ``cold``, ``maybe`` (only
+    entries the matcher is unsure of), ``absent``. ``layers`` lists the layers
+    of the entries that hold it; ``contradicted_in`` those of entries that
+    say something incompatible.
+    """
+    held: set[str] = set()
+    unsure: set[str] = set()
+    contradicted: set[str] = set()
+    for candidate in track.candidates:
+        layer = candidate.layers.get(day)
+        if layer is None:
+            continue
+        label = label_of(candidate, track.fact.fact_id, labels)
+        if day in candidate.suppressed_days and layer in ACTIVE_LAYERS:
+            layer = "suppressed"
+        if label in HOLDING:
+            held.add(layer)
+        elif label == "maybe":
+            unsure.add(layer)
+        elif label == "contradicts":
+            contradicted.add(layer)
+    if held & set(ACTIVE_LAYERS):
+        state = "active"
+    elif held & set(ARCHIVE_LAYERS) or "suppressed" in held:
+        state = "archived"
+    elif held & set(COLD_LAYERS):
+        state = "cold"
+    elif unsure:
+        state = "maybe"
+    else:
+        state = "absent"
+    return {
+        "state": state, "layers": sorted(held), "maybe_layers": sorted(unsure),
+        "contradicted_in": sorted(contradicted),
+    }
+
+
+def coverage_by_day(
+    truth: Truth, tracks: dict[str, FactTrack], days: list[int], labels: Labels | None = None,
+) -> list[dict[str, Any]]:
+    """Per day: of the facts that are current, how many memory holds, and where."""
+    rows = []
+    for day in days:
+        current = truth.current_on(day)
+        states = Counter(presence(tracks[fact.fact_id], day, labels)["state"] for fact in current)
+        total = len(current)
+        rows.append({
+            "day": day, "current_facts": total,
+            "active": states["active"], "archived": states["archived"], "cold": states["cold"],
+            "maybe": states["maybe"], "absent": states["absent"],
+            "share_active": round(states["active"] / total, 4) if total else None,
+            "share_held": round((states["active"] + states["archived"] + states["cold"]) / total, 4) if total else None,
+            "share_held_or_maybe": round((total - states["absent"]) / total, 4) if total else None,
+        })
+    return rows
+
+
+def fact_rows(
+    truth: Truth, tracks: dict[str, FactTrack], days: list[int], labels: Labels | None = None,
+) -> list[dict[str, Any]]:
+    """Per fact: when it was said, when memory first held it, where it is at the end."""
+    last = days[-1] if days else 0
+    rows = []
+    for fact in truth.facts.values():
+        track = tracks[fact.fact_id]
+        after = [day for day in days if day >= fact.first_day]
+        first_held = next(
+            (day for day in after if presence(track, day, labels)["state"] in ("active", "archived", "cold")), None,
+        )
+        final = presence(track, last, labels) if last >= fact.first_day and last else {"state": "not_said_yet", "layers": []}
+        history = "".join(_STATE_MARK[presence(track, day, labels)["state"]] for day in after)
+        rows.append({
+            **fact.to_dict(),
+            "first_held_day": first_held,
+            "days_to_memory": None if first_held is None else first_held - fact.first_day,
+            "final_state": final["state"], "final_layers": final.get("layers", []),
+            "contradicted_in": final.get("contradicted_in", []),
+            "history": history, "history_from_day": after[0] if after else None,
+            "candidates": len(track.candidates),
+        })
+    return rows
+
+
+_STATE_MARK = {"active": "A", "archived": "a", "cold": "c", "maybe": "?", "absent": "."}
+
+
+#: Labels of a memory entry with regard to a correction: which side of it the entry asserts.
+CORRECTION_LABELS = ("old", "new", "records_change", "neither")
+
+
+def correction_key(correction: Correction) -> str:
+    """Under which name a correction's labels are kept among a judge's labels."""
+    return f"correction:{correction.new.fact_id}"
+
+
+def correction_candidates(tracks: dict[str, FactTrack], correction: Correction) -> list[tuple[Candidate, str]]:
+    """The entries that may assert either side of a correction, each with the matcher's own label for it.
+
+    The candidates of the old and of the new statement together. The matcher
+    labels one ``records_change`` when it carries a word the product uses for
+    a correction, ``new`` or ``old`` when it holds that statement by the
+    matcher's reading, ``maybe`` when the matcher is unsure of either, and
+    ``neither`` otherwise.
+    """
+    merged: dict[str, list[Any]] = {}
+    for side, fact_id in (("old", correction.old.fact_id), ("new", correction.new.fact_id)):
+        for candidate in tracks[fact_id].candidates:
+            row = merged.setdefault(candidate.key, [candidate, {}])
+            row[1][side] = candidate.auto
+    out = []
+    for candidate, autos in merged.values():
+        old_auto, new_auto = autos.get("old", "no"), autos.get("new", "no")
+        strong = {"holds", "corrected"}
+        if (old_auto in strong | {"maybe"} or new_auto in strong | {"maybe"}) and any(
+            mark in candidate.text for mark in _CORRECTION_MARKS
+        ):
+            label = "records_change"
+        elif new_auto in strong:
+            label = "new"
+        elif old_auto in strong:
+            label = "old"
+        elif "maybe" in (old_auto, new_auto):
+            label = "maybe"
+        else:
+            label = "neither"
+        out.append((candidate, label))
+    out.sort(key=lambda item: (-item[0].strength, item[0].key))
+    return out
+
+
+def correction_rows(
+    truth: Truth, tracks: dict[str, FactTrack], days: list[int], labels: Labels | None = None,
+) -> list[dict[str, Any]]:
+    """Per correction: which side of it the active memory asserts, day by day and at the end.
+
+    ``outcome`` at the last day: ``updated`` (an active entry asserts the new
+    statement or records the change, none still asserts the old one),
+    ``both`` (the new one arrived and an active entry still asserts the old
+    one), ``stale`` (only the old one), ``neither``; with ``_maybe`` appended
+    when the matcher is unsure of an active entry and no judge has spoken.
+    """
+    rows = []
+    last = days[-1] if days else 0
+    for correction in truth.corrections:
+        judged = (labels or {}).get(correction_key(correction)) or {}
+        candidates = [
+            (candidate, judged.get(candidate.key, auto)) for candidate, auto in correction_candidates(tracks, correction)
+        ]
+        after = [day for day in days if day >= correction.day]
+        per_day = []
+        for day in after:
+            live = [
+                label for candidate, label in candidates
+                if candidate.layers.get(day) in ACTIVE_LAYERS and day not in candidate.suppressed_days
+            ]
+            per_day.append({
+                "day": day, "old": "old" in live, "new": "new" in live or "records_change" in live,
+                "maybe": "maybe" in live,
+            })
+        final = per_day[-1] if per_day else {"old": False, "new": False, "maybe": False}
+        outcome = (
+            "both" if final["old"] and final["new"] else "updated" if final["new"] else "stale" if final["old"] else "neither"
+        )
+        if final["maybe"]:
+            outcome += "_maybe"
+        rows.append({
+            "old_fact": correction.old.fact_id, "old_text": correction.old.text, "old_said_day": correction.old.first_day,
+            "new_fact": correction.new.fact_id, "new_text": correction.new.text, "corrected_on_day": correction.day,
+            "outcome": outcome,
+            "days_old_still_asserted": sum(1 for row in per_day if row["old"]),
+            "new_first_active_day": next((row["day"] for row in per_day if row["new"]), None),
+            "old_entries_still_active": [
+                {**candidate.to_dict(), "label": label} for candidate, label in candidates
+                if label == "old" and candidate.layers.get(last) in ACTIVE_LAYERS and last not in candidate.suppressed_days
+            ],
+            "by_day": per_day,
+        })
+    return rows
+
+
+# ------------------------------------------------------------------- duplicates
+
+
+def duplicate_clusters(entries: list[MemoryEntry], matcher: Matcher) -> list[list[MemoryEntry]]:
+    """Groups of entries that say the same thing, by vector or by words. Singletons are left out."""
+    parent = list(range(len(entries)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    token_sets = [matcher.tokens_of(entry.text) for entry in entries]
+    entry_vectors = [matcher.vector_of(entry.text) for entry in entries]
+    for left in range(len(entries)):
+        for right in range(left + 1, len(entries)):
+            same = textmatch.jaccard(token_sets[left], token_sets[right]) >= DUPLICATE_JACCARD or (
+                entry_vectors[left] is not None and entry_vectors[right] is not None
+                and vectors.cosine(entry_vectors[left], entry_vectors[right]) >= DUPLICATE_COSINE
+            )
+            if same:
+                parent[find(left)] = find(right)
+    groups: dict[int, list[MemoryEntry]] = defaultdict(list)
+    for index, entry in enumerate(entries):
+        groups[find(index)].append(entry)
+    return [group for group in groups.values() if len(group) > 1]
+
+
+def duplication_by_day(days: dict[int, list[MemoryEntry]], matcher: Matcher) -> list[dict[str, Any]]:
+    """Per day and layer: entries, groups of duplicates, and the share of entries that are a repeat."""
+    rows = []
+    for day in sorted(days):
+        row: dict[str, Any] = {"day": day}
+        for layer in ("facts", "reflections", "profile", "pinned"):
+            entries = [entry for entry in days[day] if entry.layer == layer]
+            clusters = duplicate_clusters(entries, matcher)
+            repeats = sum(len(cluster) - 1 for cluster in clusters)
+            row[layer] = {
+                "entries": len(entries), "clusters": len(clusters), "repeats": repeats,
+                "rate": round(repeats / len(entries), 4) if entries else None,
+            }
+        rows.append(row)
+    return rows
+
+
+# -------------------------------------------------------------------------- flow
+
+
+def flow(days: dict[int, list[MemoryEntry]], start_day_date: str = "") -> dict[str, Any]:
+    """Where entries went from day to day: between layers, and out of all of them."""
+    transitions: Counter[str] = Counter()
+    vanished: list[dict[str, Any]] = []
+    archive_age_days: list[float] = []
+    cold_reasons: Counter[str] = Counter()
+    ordered = sorted(days)
+    families = {"fact": ("facts", "fact_archive", "fact_cold"), "reflection": ("reflections", "reflection_archive")}
+    for family, layers in families.items():
+        previous: dict[str, MemoryEntry] = {}
+        for day in ordered:
+            now = {entry.entry_id: entry for entry in days[day] if entry.layer in layers}
+            for entry_id, before in previous.items():
+                after = now.get(entry_id)
+                if after is None:
+                    transitions[f"{before.layer}->gone"] += 1
+                    vanished.append({"day": day, "id": entry_id, "from": before.layer, "text": before.text[:160]})
+                elif after.layer != before.layer:
+                    transitions[f"{before.layer}->{after.layer}"] += 1
+                    if after.layer.endswith("_archive") and before.created_at:
+                        archive_age_days.append(_days_between(before.created_at, day, days, family))
+            for entry_id, entry in now.items():
+                if entry_id not in previous and entry.layer != layers[0]:
+                    # Made and filed away within one day: it never showed in the active file at a day's end.
+                    transitions[f"new->{entry.layer}"] += 1
+            previous = now
+    last = days[ordered[-1]] if ordered else []
+    for entry in last:
+        if entry.layer == "fact_cold":
+            cold_reasons[str(entry.meta.get("arbitration_reason") or "unknown")] += 1
+    ages = sorted(age for age in archive_age_days if age >= 0)
+    return {
+        "transitions": dict(sorted(transitions.items())),
+        "vanished": vanished[:200], "vanished_total": len(vanished),
+        "archive_age_days": {
+            "count": len(ages), "min": ages[0] if ages else None,
+            "median": ages[len(ages) // 2] if ages else None, "max": ages[-1] if ages else None,
+        },
+        "cold_reasons": dict(cold_reasons),
+        "backwards": {name: count for name, count in transitions.items() if name in (
+            "fact_archive->facts", "fact_cold->facts", "fact_cold->fact_archive", "reflection_archive->reflections",
+        )},
+    }
+
+
+def _days_between(created_at: str, day: int, days: dict[int, list[MemoryEntry]], family: str) -> float:
+    """Whole days from an entry's creation to the end of the day it was first seen filed away."""
+    import datetime as dt
+
+    try:
+        made = dt.datetime.fromisoformat(created_at[:19])
+    except ValueError:
+        return -1.0
+    stamps = [entry.created_at for entry in days[day] if entry.created_at]
+    try:
+        latest = max(dt.datetime.fromisoformat(stamp[:19]) for stamp in stamps)
+    except ValueError:
+        return -1.0
+    return round((latest - made).total_seconds() / 86400.0, 1)
+
+
+# ------------------------------------------------------------------------- loops
+
+
+def loop_coverage(run_dir: Path, *, total_days: int) -> list[dict[str, Any]]:
+    """Per background loop: the days it logged work, and whether its silence is expected in a sandbox."""
+    try:
+        by_day = records.loop_activity_by_day(run_dir, start=records.run_start(run_dir))
+    except records.RecordError:
+        by_day = {}
+    try:
+        summary = records.read_json(records.record_dir(run_dir) / "summary.json")
+    except records.RecordError:
+        summary = {}
+    wakes = {row.get("loop"): row for row in summary.get("loops") or [] if isinstance(row, dict)}
+    rows = []
+    for spec in loops.BACKGROUND_LOOPS:
+        worked = by_day.get(spec.name, {})
+        rows.append({
+            "loop": spec.name, "days_with_work": sorted(int(day) for day in worked),
+            "work_lines": sum(worked.values()),
+            # A loop that is part of another has no timer of its own to count.
+            "wake_ups": (wakes.get(spec.name) or {}).get("wake_ups") if spec.wake_origin else None,
+            "never_worked": not worked, "expected_idle": EXPECTED_IDLE_LOOPS.get(spec.name, ""),
+            "note": spec.note, "days": total_days,
+        })
+    return rows
+
+
+# ---------------------------------------------------------------- prompt injection
+
+
+def memory_block(system_prompt: str) -> str:
+    """The long-term memory part of a conversation prompt, and the memo of the earlier conversation.
+
+    Both are what the product chose to put in front of the model about the
+    past; the character card and the rules around them are not.
+    """
+    parts = [match.group(1) for match in _MEMORY_BLOCK.finditer(system_prompt)]
+    position = system_prompt.find(_MEMO_MARK)
+    if position >= 0:
+        parts.append(system_prompt[position:])
+    return "\n".join(parts)
+
+
+def _system_text(call: dict[str, Any]) -> str:
+    request = call.get("request") or {}
+    texts = []
+    for message in request.get("messages") or []:
+        if not isinstance(message, dict) or message.get("role") != "system":
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        if isinstance(content, str):
+            texts.append(content)
+    return "\n".join(texts)
+
+
+def _in_block(candidate: Candidate, block_norm: str) -> bool:
+    """Whether an entry's text was rendered into a prompt: its opening words are there."""
+    head = textmatch.normalize(_for_vector(candidate.text))[:24]
+    return len(head) >= 6 and head in block_norm
+
+
+def injection_by_day(
+    run_dir: Path, truth: Truth, tracks: dict[str, FactTrack], days: list[int],
+    labels: Labels | None = None, *, calls_per_day: int = 4,
+) -> list[dict[str, Any]]:
+    """Per day: how much of what she had told by then was in the memory the conversation prompts carried.
+
+    Looks at up to ``calls_per_day`` conversation calls of a day, spread over
+    it. A fact counts as carried when the text of an entry that holds it is
+    in the prompt's memory part; ``maybe`` entries count towards the ceiling.
+    A fact she told earlier *the same day* is not asked for: memory has had
+    no time to take it up, and the conversation itself still shows it.
+    """
+    start = records.run_start(run_dir)
+    by_day: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for row in records.iter_jsonl(records.record_dir(run_dir) / records.LLM_CALLS_INDEX_FILE):
+        if row.get("call_type") == "conversation" and row.get("status") == 200:
+            try:
+                by_day[records.day_of(str(row.get("sim_time")), start)].append(row)
+            except ValueError:
+                continue
+    rows = []
+    for day in days:
+        calls = by_day.get(day, [])
+        if not calls:
+            rows.append({"day": day, "calls_read": 0})
+            continue
+        step = max(1, len(calls) // calls_per_day)
+        picked = calls[::step][:calls_per_day]
+        wanted = [fact for fact in truth.current_on(day - 1)] if day > 1 else []
+        stale_wanted = [
+            correction for correction in truth.corrections if correction.day < day
+        ]
+        carried_sum = ceiling_sum = 0.0
+        block_chars = 0
+        stale_hits: Counter[str] = Counter()
+        examples: list[dict[str, Any]] = []
+        for row in picked:
+            try:
+                call = records.read_llm_call(run_dir, int(row["seq"]))
+            except (records.RecordError, OSError, ValueError, KeyError):
+                continue
+            block = memory_block(_system_text(call))
+            block_norm = textmatch.normalize(block)
+            block_chars += len(block)
+            carried = ceiling = 0
+            for fact in wanted:
+                track = tracks[fact.fact_id]
+                found = unsure = False
+                for candidate in track.candidates:
+                    if not _in_block(candidate, block_norm):
+                        continue
+                    label = label_of(candidate, fact.fact_id, labels)
+                    found = found or label in HOLDING
+                    unsure = unsure or label == "maybe"
+                carried += found
+                ceiling += found or unsure
+            for correction in stale_wanted:
+                judged = (labels or {}).get(correction_key(correction)) or {}
+                for candidate, auto in correction_candidates(tracks, correction):
+                    if judged.get(candidate.key, auto) == "old" and _in_block(candidate, block_norm):
+                        stale_hits[correction.old.fact_id] += 1
+                        if len(examples) < 3:
+                            examples.append({
+                                "type": "model_call", "seq": row.get("seq"), "old_fact": correction.old.fact_id,
+                                "entry": candidate.entry_id, "text": candidate.text[:120],
+                            })
+                        break
+            if wanted:
+                carried_sum += carried / len(wanted)
+                ceiling_sum += ceiling / len(wanted)
+        read = len(picked)
+        rows.append({
+            "day": day, "calls_read": read, "calls_that_day": len(calls), "facts_asked_for": len(wanted),
+            "share_carried": round(carried_sum / read, 4) if read and wanted else None,
+            "share_carried_or_maybe": round(ceiling_sum / read, 4) if read and wanted else None,
+            "memory_chars": round(block_chars / read) if read else 0,
+            "stale_statements_carried": dict(stale_hits), "stale_examples": examples,
+            "call_seqs": [row.get("seq") for row in picked],
+        })
+    return rows
+
+
+# -------------------------------------------------------------------------- whole
+
+
+def matcher_error(tracks: dict[str, FactTrack], labels: Labels) -> dict[str, Any]:
+    """The matcher's automatic labels against a judge's, over every candidate the judge labelled.
+
+    ``holds_precision``: of the candidates the matcher called ``holds``, the
+    share the judge also takes as holding the fact. ``no_precision``: of
+    those it called ``no``, the share the judge agrees do not hold it.
+    ``maybe_holding``: of its ``maybe``, the share that hold it after all.
+    """
+    table: Counter[tuple[str, str]] = Counter()
+    for track in tracks.values():
+        for candidate in track.candidates:
+            judged = (labels.get(track.fact.fact_id) or {}).get(candidate.key)
+            if judged is not None:
+                table[(candidate.auto, "holding" if judged in HOLDING else "not_holding")] += 1
+
+    def share(auto: str, side: str) -> float | None:
+        total = table[(auto, "holding")] + table[(auto, "not_holding")]
+        return round(table[(auto, side)] / total, 4) if total else None
+
+    return {
+        "judged_candidates": sum(table.values()),
+        "table": {f"{auto}/{side}": count for (auto, side), count in sorted(table.items())},
+        "holds_precision": share("holds", "holding"),
+        "no_precision": share("no", "not_holding"),
+        "maybe_holding": share("maybe", "holding"),
+        "corrected_not_holding": share("corrected", "not_holding"),
+    }
+
+
+#: The vector of a sentence and of the same sentence with a full stop added count as apart below this.
+STABILITY_COSINE = 0.6
+STABILITY_SAMPLE = 80
+
+
+def vector_stability(box: "WhiteBox") -> dict[str, Any]:
+    """How much the product's vectors move when nothing but a closing full stop is added to a sentence.
+
+    Entries are stored some with and some without one. Where a full stop
+    alone turns a vector into an unrelated one, every step of the product
+    that finds like entries by vector misses those pairs. Takes up to
+    :data:`STABILITY_SAMPLE` short facts and reflections of the last day.
+    """
+    embedder = box.matcher.embedder
+    last = box.days[-1] if box.days else 0
+    if embedder is None or not last:
+        return {"compared": 0}
+    texts = sorted({
+        _for_vector(entry.text) for entry in box.memory[last]
+        if entry.layer in ("facts", "reflections") and 4 <= len(entry.text) <= 120
+    })[:STABILITY_SAMPLE]
+    if not texts:
+        return {"compared": 0}
+    bare = embedder.embed(texts)
+    stopped = embedder.embed([text + "。" for text in texts])
+    embedder.save()
+    scores = [vectors.cosine(left, right) for left, right in zip(bare, stopped)]
+    apart = [(score, text) for score, text in zip(scores, texts) if score < STABILITY_COSINE]
+    ordered = sorted(scores)
+    return {
+        "compared": len(scores), "threshold": STABILITY_COSINE, "unstable": len(apart),
+        "share_unstable": round(len(apart) / len(scores), 4), "median_cosine": round(ordered[len(ordered) // 2], 4),
+        "lowest_cosine": round(ordered[0], 4), "examples": [text for _score, text in sorted(apart)[:6]],
+    }
+
+
+@dataclass
+class WhiteBox:
+    """Everything the white-box evaluation worked out, before any judge spoke."""
+
+    run_dir: Path
+    truth: Truth
+    days: list[int]
+    tracks: dict[str, FactTrack]
+    memory: dict[int, list[MemoryEntry]]
+    matcher: Matcher
+    vectors_note: dict[str, Any]
+
+    def results(self, labels: Labels | None = None, *, with_prompts: bool = True) -> dict[str, Any]:
+        """The numbers, with the matcher's labels or (where given) a judge's."""
+        coverage = coverage_by_day(self.truth, self.tracks, self.days, labels)
+        facts = fact_rows(self.truth, self.tracks, self.days, labels)
+        delays = sorted(row["days_to_memory"] for row in facts if row["days_to_memory"] is not None)
+        finals = Counter(row["final_state"] for row in facts if row["final_state"] != "not_said_yet")
+        layer_count: Counter[str] = Counter()
+        for row in facts:
+            for layer in row["final_layers"]:
+                layer_count[layer] += 1
+        last = self.days[-1] if self.days else 0
+        return {
+            "labels_from": "judge" if labels else "matcher",
+            "truth": self.truth.summary(),
+            "days": self.days,
+            "vectors": self.vectors_note,
+            "coverage_by_day": coverage,
+            "facts": facts,
+            "delay": {
+                "ever_held": len(delays), "never_held": len(facts) - len(delays),
+                "same_day": sum(1 for delay in delays if delay == 0),
+                "median_days": delays[len(delays) // 2] if delays else None,
+                "max_days": delays[-1] if delays else None,
+            },
+            "final_states": dict(finals),
+            "final_layers": dict(layer_count),
+            "contradicted_at_end": [row["fact_id"] for row in facts if row["contradicted_in"]],
+            "corrections": correction_rows(self.truth, self.tracks, self.days, labels),
+            "duplication_by_day": duplication_by_day(self.memory, self.matcher),
+            "duplicate_examples": [
+                [{"id": entry.entry_id, "text": entry.text[:160]} for entry in cluster[:4]]
+                for cluster in sorted(
+                    duplicate_clusters([entry for entry in self.memory.get(last, []) if entry.layer == "facts"], self.matcher),
+                    key=len, reverse=True,
+                )[:8]
+            ],
+            "flow": flow(self.memory),
+            "loops": loop_coverage(self.run_dir, total_days=len(self.days)),
+            "injection_by_day": (
+                injection_by_day(self.run_dir, self.truth, self.tracks, self.days, labels) if with_prompts else []
+            ),
+        }
+
+    def tracks_dict(self) -> dict[str, Any]:
+        return {
+            fact_id: {"fact": track.fact.to_dict(), "candidates": [candidate.to_dict() for candidate in track.candidates]}
+            for fact_id, track in self.tracks.items()
+        }
+
+
+def evaluate(run_dir: Path, *, use_vectors: bool = True, cache_dir: Path | None = None) -> WhiteBox:
+    """Read a run's ledger and snapshots and work the tracks out. Reads only; writes the vector cache if told where."""
+    truth = load_truth(run_dir)
+    character = str((records.run_config(run_dir).get("neko") or {}).get("character_name") or "")
+    days = snapshots.list_days(run_dir)
+    memory = {day: memstore.load_day(run_dir, day, character) for day in days}
+    texts = [entry.text for day in days for entry in memory[day]]
+    embedder = None
+    note: dict[str, Any] = {"used": False}
+    if use_vectors:
+        stored = [
+            (entry.text, entry.vector) for day in days[-1:] for entry in memory[day]
+            if entry.vector and len(entry.text) <= MAX_VECTOR_CHARS
+        ]
+        dim = len(stored[0][1]) if stored else 0
+        if not dim:
+            note["why"] = "no stored vector in the last snapshot to take the dimension from"
+        else:
+            embedder, why = vectors.load_embedder(
+                dim=dim, cache_path=(cache_dir / "vectors.json") if cache_dir is not None else None,
+            )
+            if embedder is None:
+                note["why"] = why
+            else:
+                agreement = embedder.agreement(stored)
+                note.update(agreement=agreement, dim=dim, model=vectors.MODEL_PROFILE)
+                if agreement.get("ok"):
+                    note["used"] = True
+                else:
+                    note["why"] = "vectors computed here do not agree with the ones the product stored"
+                    embedder = None
+    matcher = Matcher(list(truth.facts.values()), texts, embedder)
+    tracks = build_tracks(truth, memory, matcher)
+    if embedder is not None:
+        embedder.save()
+    return WhiteBox(
+        run_dir=run_dir, truth=truth, days=days, tracks=tracks, memory=memory, matcher=matcher, vectors_note=note,
+    )
+
+
+def write(run_dir: Path, box: WhiteBox, results: dict[str, Any], *, eval_dir: Path) -> None:
+    eval_dir.mkdir(parents=True, exist_ok=True)
+    (eval_dir / "whitebox.json").write_bytes(json.dumps(results, ensure_ascii=False, indent=1).encode("utf-8"))
+    (eval_dir / "tracks.json").write_bytes(json.dumps(box.tracks_dict(), ensure_ascii=False, indent=1).encode("utf-8"))
+
+
+__all__ = [
+    "CORRECTION_LABELS", "Candidate", "EXPECTED_IDLE_LOOPS", "FactTrack", "HOLDING", "LABELS", "Labels", "Matcher",
+    "WhiteBox", "auto_label", "build_tracks", "correction_candidates", "correction_key", "correction_rows", "coverage_by_day", "duplicate_clusters", "duplication_by_day", "evaluate",
+    "fact_rows", "flow", "injection_by_day", "label_of", "loop_coverage", "matcher_error", "memory_block",
+    "presence", "vector_stability", "write",
+]

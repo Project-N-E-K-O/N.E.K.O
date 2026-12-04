@@ -37,15 +37,19 @@ def _module_names() -> list[str]:
 
 def test_every_nekobox_module_imports():
     names = _module_names()
-    assert "tests.nekobox.judge.judge_runner" in names and "tests.nekobox.engine" in names
+    assert "tests.nekobox.evals.judge_model" in names and "tests.nekobox.engine" in names
     for name in names:
         importlib.import_module(name)
 
 
 def test_nothing_of_the_old_testbench_is_left_importable():
     names = _module_names()
-    removed = ("pipeline", "routers", "sandbox", "virtual_clock", "session_store", "chat_runner", "memory_runner")
+    # ``tests.nekobox.evals.pipeline`` is the evaluation's own; the old testbench had one at its top level.
+    removed = ("routers", "sandbox", "virtual_clock", "session_store", "chat_runner", "memory_runner")
     assert not [name for name in names if name.rsplit(".", 1)[-1] in removed]
+    assert "tests.nekobox.pipeline" not in names
+    # The schema-driven scorer kept from the testbench went when the evaluation got its own judges.
+    assert not [name for name in names if name.startswith("tests.nekobox.judge")]
     # A checkout that had the old directory keeps it after switching branches
     # (git leaves untracked caches and local data behind), so "is it gone" is
     # asked of its source files, not of the directory.
@@ -62,7 +66,8 @@ def test_orchestrator_side_imports_no_product_module(tmp_path):
     code = (
         "import json, sys\n"
         "from pathlib import Path\n"
-        "import tests.nekobox.engine, tests.nekobox.__main__, tests.nekobox.judge.judge_runner\n"
+        "import tests.nekobox.engine, tests.nekobox.__main__, tests.nekobox.mcp_server\n"
+        "import tests.nekobox.evals.pipeline, tests.nekobox.evals.patrol\n"
         "from tests.nekobox.config import Ports\n"
         "from tests.nekobox.stack import process, provision\n"
         "process.arm_write_guard()\n"
@@ -104,22 +109,6 @@ def test_child_environment_carries_what_the_shared_isolation_helper_sets(tmp_pat
             assert env[key].split(os.pathsep)[: len(value.split(os.pathsep))] == value.split(os.pathsep)
         else:
             assert env.get(key) == value, key
-
-
-def test_judge_material_loads_its_shipped_schemas():
-    from tests.nekobox.judge import judge_runner, scoring_schema
-    from tests.nekobox.model_config import ModelGroupConfig
-
-    listed = scoring_schema.list_schemas()
-    ids = {item["id"] for item in listed}
-    assert {"builtin_human_like", "builtin_prompt_test", "builtin_comparative_basic"} <= ids
-    schema = judge_runner.load_schema_by_id("builtin_human_like")
-    judger = judge_runner.make_judger(
-        judge_model=ModelGroupConfig(base_url="http://example.invalid/v1", model="m"), schema=schema
-    )
-    assert judger._resolve_config().model == "m"
-    with pytest.raises(judge_runner.JudgeRunError):
-        judge_runner.make_judger(judge_model=ModelGroupConfig(), schema=schema)._resolve_config()
 
 
 # ------------------------------------------------------------------ run config

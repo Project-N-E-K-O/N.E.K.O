@@ -34,6 +34,8 @@ from collections import Counter
 from typing import Any
 from urllib.parse import urlsplit
 
+from tests.nekobox.stack import LOCAL_CALLS_PREFIX, LOCAL_FAILED_PREFIX
+
 _real_monotonic = time.monotonic  # bound before the simulated clock replaces the name
 
 #: Real seconds to hold fast-forward after an outbound call that was rate
@@ -632,6 +634,12 @@ class CallTracker:
                 self.totals["rate_limited"] += 1
             if failed:
                 self.totals[f"{key}_failed"] += 1
+            if info["loopback"]:
+                # Calls to this machine are not recorded one by one (there are tens of thousands a
+                # day to services the sandbox does not start). Counted per port, they still say which.
+                self.totals[f"{LOCAL_CALLS_PREFIX}{info['port']}"] += 1
+                if failed:
+                    self.totals[f"{LOCAL_FAILED_PREFIX}{info['port']}"] += 1
             if not info["loopback"]:
                 self.calls.append(record)
             prompt_file = self._prompt_file if payload is not None else None

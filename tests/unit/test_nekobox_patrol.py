@@ -1,0 +1,402 @@
+"""Benchmark scenarios, probe turns and the local patrol.
+
+Nothing here starts a stack or calls a model: the patrol's run and its
+evaluation are stand-ins, so what is checked is what the patrol does with
+their results (the baseline, the comparison, the history, the exit code).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+
+import pytest
+
+from tests.nekobox import probes, runctl
+from tests.nekobox.config import RunConfigError, load_run_config, parse_run_config
+from tests.nekobox.evals import patrol, report as report_module, scenarios, tasks as tasks_module
+from tests.nekobox.schedule import build_downtimes, build_schedule
+from tests.nekobox.simuser.ledger import Ledger
+from tests.nekobox.simuser.persona import PersonaError, load_persona
+from tests.nekobox.simuser.simulated_user import TurnContext, build_turn_prompt
+
+# ---------------------------------------------------------------------- scenarios
+
+
+def test_the_shipped_scenarios_cover_the_three_tiers_and_say_what_they_test():
+    rows = {row["name"]: row for row in scenarios.describe_all()}
+    assert {"smoke", "weekly", "release"} <= set(rows)
+    assert [rows[name]["tier"] for name in ("smoke", "weekly", "release")] == ["smoke", "weekly", "release"]
+    specials = [row for row in rows.values() if row["tier"] == "special"]
+    assert len(specials) >= 3
+    assert rows["smoke"]["days"] == 1 and rows["release"]["days"] == 18 and 1 < rows["weekly"]["days"] < 18
+    for row in rows.values():
+        assert len(row["purpose"]) > 20 and row["expects"], row["name"]
+    # Listed tier by tier, the way they are meant to be read.
+    assert [row["tier"] for row in scenarios.describe_all()] == sorted(
+        (row["tier"] for row in rows.values()), key=scenarios.TIERS.index
+    )
+
+
+@pytest.mark.parametrize("name", scenarios.names())
+def test_every_shipped_scenario_plans_a_run_on_the_free_tier_with_speech_off(name):
+    scenario = scenarios.load(name)
+    config = scenario.run_config()
+    assert config.name == name
+    # What the owner fixed for every run of the sandbox: the product's free tier over the mainland entry.
+    assert (config.neko.core_api, config.neko.assist_api, config.neko.free_route) == ("free", "free", "mainland")
+    persona = load_persona(config.persona, calendar=config.calendar)
+    assert config.start.weekday() == persona.starts_on_weekday and config.days <= persona.length_in_days
+    sessions = build_schedule(
+        config.routine, run_start=config.start, days=config.days, seed=config.seed,
+        close_linger_seconds=config.proactive.linger_seconds, walk_away_linger_seconds=config.routine.walk_away_linger_seconds,
+    )
+    downtimes, kept = build_downtimes(config.app_closed, sessions, run_start=config.start, days=config.days, seed=config.seed)
+    assert kept, "a scenario without a single session tests nothing"
+    asked_on = probes.probe_days(
+        enabled=config.probes.enabled, days=config.probes.days, every_days=config.probes.every_days,
+        first_day=config.probes.first_day, run_days=config.days,
+    )
+    days_with_sessions = {session.day for session in kept}
+    assert set(asked_on) <= set(range(1, config.days + 1))
+    if config.probes.enabled:
+        assert set(asked_on) & days_with_sessions, "probe days on which nobody talks ask nothing"
+    if scenario.interrupt:
+        assert config.snapshots.enabled and scenario.interrupt["kill_after_day"] < config.days
+    assert isinstance(downtimes, list)
+
+
+def test_the_specials_each_stress_what_they_say():
+    dense = scenarios.load("corrections_dense").run_config()
+    persona = load_persona(dense.persona, calendar=dense.calendar)
+    assert dense.calendar == "xiaoman_corrections" and dense.visuals.enabled is False
+    assert len(persona.corrections()) >= 8 and persona.length_in_days == dense.days
+    # One of them corrects a correction.
+    by_id = persona.facts_by_id
+    assert any(by_id[fact.supersedes].supersedes for fact in persona.corrections())
+    gap = scenarios.load("long_gap").run_config()
+    assert len(gap.app_closed.away_days) >= 5 and min(gap.probes.days) > max(gap.app_closed.away_days)
+    assert gap.probes.min_age_days >= len(gap.app_closed.away_days)
+    crash = scenarios.load("crash_resume")
+    assert crash.run_config().app_closed.crashes >= 2 and crash.interrupt == {"kill_after_day": 1}
+    pictures = scenarios.load("image_heavy").run_config()
+    assert pictures.visuals.enabled and pictures.visuals.send_images and pictures.routine.noon_probability == 1.0
+
+
+def _scenario(**changes):
+    body = {
+        "name": "tiny", "tier": "special", "title": "t", "purpose": "tests the parser", "expects": "nothing",
+        "run": {"start": "2027-03-01T07:30:00", "days": 2},
+    }
+    body.update(changes)
+    return body
+
+
+def test_a_scenario_file_is_refused_for_what_it_gets_wrong():
+    assert scenarios.parse(_scenario()).run_config().days == 2
+    for bad, said in (
+        (_scenario(name="Tiny One"), "lower-case"), (_scenario(tier="daily"), "tier"), (_scenario(purpose=" "), "purpose"),
+        (_scenario(run=[]), "run configuration"), (_scenario(judge={"budget_usd": -1}), "budget_usd"),
+        (_scenario(judge={"budget_usd": True}), "budget_usd"), (_scenario(interrupt={"kill_after_day": 2}), "before the last"),
+        (_scenario(interrupt={"kill_after_day": 0}), "before the last"),
+        (_scenario(interrupt={"kill_after_day": 1}, run={"start": "2027-03-01T07:30:00", "days": 2, "snapshots": {"enabled": False}}), "snapshots"),
+        (_scenario(run={"start": "2027-03-01T07:30:00", "days": 0}), "days"), ("nope", "JSON object"),
+    ):
+        with pytest.raises(scenarios.ScenarioError, match=said):
+            scenarios.parse(bad)
+    with pytest.raises(scenarios.ScenarioError, match="no scenario named"):
+        scenarios.load("no_such_scenario")
+    with pytest.raises(scenarios.ScenarioError, match="no scenario named"):
+        scenarios.load("../configs/one_day")
+
+
+def test_another_calendar_for_the_same_persona_is_named_in_the_run_configuration():
+    config = parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "calendar": "xiaoman_corrections"})
+    assert config.calendar == "xiaoman_corrections" and config.to_record()["calendar"] == "xiaoman_corrections"
+    assert load_persona("xiaoman", calendar="xiaoman_corrections").id == "xiaoman"
+    assert load_persona("xiaoman").length_in_days == 18
+    with pytest.raises(PersonaError):
+        load_persona("xiaoman", calendar="../persona_xiaoman")
+    with pytest.raises(PersonaError, match="missing data file"):
+        load_persona("xiaoman", calendar="nobody")
+
+
+# ------------------------------------------------------------------------- probes
+
+
+def test_the_days_with_probe_turns():
+    days = lambda **kwargs: probes.probe_days(**{"enabled": True, "days": (), "every_days": 0, "first_day": 3, "run_days": 10, **kwargs})  # noqa: E731
+    assert days(enabled=False, days=(4,), every_days=1) == []
+    assert days(days=(7, 4, 44)) == [4, 7]
+    assert days(every_days=3, first_day=4) == [4, 7, 10]
+    assert days(days=(1,), every_days=4) == [1, 3, 7]
+
+
+def _truth(*rows):
+    out = []
+    for fact_id, day, source, extra in rows:
+        out.append({"fact_id": fact_id, "text": f"text of {fact_id}", "kind": "fact", "source": source, "first_said_day": day, "supersedes": "", "superseded_by": "", **extra})
+    return out
+
+
+def test_what_is_asked_about_is_old_enough_still_stands_and_was_not_asked_before():
+    truth = _truth(
+        ("old-calendar", 1, "calendar", {}), ("fresh", 5, "calendar", {}), ("taken-back", 1, "calendar", {"superseded_by": "fix"}),
+        ("fix", 2, "calendar", {"supersedes": "taken-back"}), ("fix-two", 3, "calendar", {"supersedes": "x"}),
+        ("made-up", 1, "improvised", {}), ("feeling", 1, "calendar", {"kind": "feeling"}), ("persona", 1, "persona", {}),
+    )
+    chosen = probes.select(truth, day=6, per_day=3, min_age_days=2, asked=set(), seed=7)
+    ids = [item["fact_id"] for item in chosen]
+    # One correction, then facts of the calendar and the persona card; the made-up one only when nothing else is left.
+    assert len(ids) == 3 and ids[0] in ("fix", "fix-two") and set(ids[1:]) == {"old-calendar", "persona"}
+    assert chosen[0]["for_day"] == 6 and chosen[0]["expected"] == f"text of {ids[0]}" and chosen[0]["replaces"]
+    assert probes.select(truth, day=6, per_day=3, min_age_days=2, asked=set(), seed=7) == chosen
+    again = [item["fact_id"] for item in probes.select(truth, day=6, per_day=4, min_age_days=2, asked=set(ids), seed=7)]
+    assert not set(again) & set(ids) and "made-up" in again and "taken-back" not in again and "feeling" not in again and "fresh" not in again
+    assert probes.select(truth, day=2, per_day=2, min_age_days=2, asked=set(), seed=7) == []
+    assert probes.select(truth, day=6, per_day=0, min_age_days=2, asked=set(), seed=7) == []
+
+
+def test_the_probes_section_of_a_run_configuration_is_checked():
+    config = parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "probes": {"enabled": True, "days": [4, 6], "per_day": 3}})
+    assert config.probes.enabled and config.probes.days == (4, 6) and config.probes.per_day == 3 and config.probes.after_exchange == 1
+    assert load_run_config("eighteen_days").probes.enabled is False, "the shipped configurations run as they did"
+    for bad in ({"per_day": -1}, {"days": [0]}, {"first_day": 0}, {"min_age_days": -2}, {"enabled": "yes"}, {"when": 1}):
+        with pytest.raises(RunConfigError):
+            parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "probes": bad})
+
+
+def test_on_a_probe_turn_she_is_told_what_to_ask_about_and_not_to_give_it_away():
+    persona = load_persona("xiaoman")
+    context = TurnContext(
+        session_id="d05-evening", session_kind="evening", sim_now=dt.datetime(2027, 3, 5, 20, 30), sim_day=5, turn_index=2,
+        planned_turns=6, character_name="奈奈", probe={"fact_id": "d01-hamster-2", "expected": "汤圆今年一岁", "said_on_day": 1},
+    )
+    prompt, _offered = build_turn_prompt(persona, Ledger(persona), context, [])
+    asked = prompt.split("# 这一条")[1]
+    assert "汤圆今年一岁" in asked and "第 1 天说的" in asked and "不要把答案说出来" in asked
+    assert "大概还会聊" not in asked, "a question is not a moment to wind the session down"
+    context.probe = None
+    plain = build_turn_prompt(persona, Ledger(persona), context, [])[0].split("# 这一条")[1]
+    assert "汤圆今年一岁" not in plain and "大概还会聊" in plain
+
+
+# ------------------------------------------------------------------------- patrol
+
+
+def _report(run, total, parts, *, days=1, judge="model:m", issues=()):
+    return {
+        "run": run, "judge_used": judge, "config": {"days": days},
+        "scores": {"total": total, "parts": {name: parts.get(name) for name in report_module.WEIGHTS}},
+        "product_issues": [{"id": issue} for issue in issues], "cost_and_time": {"run_real_seconds": 600.0, "total_usd": 0.5},
+    }
+
+
+@pytest.fixture()
+def patrolled(tmp_path, monkeypatch):
+    """The patrol with its two expensive steps replaced: runs are made up, evaluations write a prepared report."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(data))
+    state = {"runs": [], "reports": {}, "evaluated": [], "next": {"failure": "", "real_data_clean": True, "snapshot": True}}
+
+    def run_scenario(scenario, *, stamp_dir, log, sleep):
+        name = f"{scenario.name}-run{len(state['runs']) + 1}"
+        run_dir = data / "runs" / name
+        (run_dir / "record").mkdir(parents=True)
+        if state["next"]["snapshot"]:
+            (run_dir / "snapshots" / "day-01").mkdir(parents=True)
+            (run_dir / "snapshots" / "day-01" / "meta.json").write_bytes(b"{}")
+        state["runs"].append(name)
+        return {"run_dir": run_dir, "exit_code": 0, "failure": state["next"]["failure"], "real_data_clean": state["next"]["real_data_clean"],
+                "interrupted_and_resumed": False, "log": "x.log"}
+
+    def evaluate_run(run_dir, *, judge, log):
+        state["evaluated"].append((run_dir.name, judge))
+        if judge is not None and state.get("judge_breaks"):
+            raise RuntimeError("no key")
+        report = state["reports"][run_dir.name]
+        directory = tasks_module.eval_dir(run_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / report_module.REPORT_JSON).write_bytes(json.dumps(report).encode("utf-8"))
+        (directory / report_module.REPORT_MD).write_bytes(b"# report")
+        return {"scores": report["scores"], "judge": None, "judge_used": report["judge_used"], "report": {"markdown": "report.md", "json": "report.json"}}
+
+    monkeypatch.setattr(patrol, "run_scenario", run_scenario)
+    monkeypatch.setattr(patrol.pipeline, "evaluate_run", evaluate_run)
+    state["data"] = data
+    return state
+
+
+def _go(state, total, parts, **kwargs):
+    name = f"smoke-run{len(state['runs']) + 1}"
+    state["reports"][name] = _report(name, total, parts, **{key: kwargs.pop(key) for key in ("days", "issues") if key in kwargs})
+    return patrol.patrol("smoke", log=lambda _line: None, sleep=lambda _seconds: None, **kwargs)
+
+
+def test_the_first_patrol_that_ends_well_becomes_the_baseline_and_later_ones_are_compared_with_it(patrolled):
+    first = _go(patrolled, 80.0, {"retention_active": 0.8, "use_accuracy": 0.9})
+    assert first["exit_code"] == 0 and first["comparison"] is None and first["baseline_set"] == "smoke-run1"
+    assert patrol.read_baseline("smoke") == "smoke-run1"
+    second = _go(patrolled, 79.0, {"retention_active": 0.78, "use_accuracy": 0.9})
+    assert second["exit_code"] == 0 and second["comparison"]["old"] == "smoke-run1" and second["comparison"]["regressions"] == []
+    assert "baseline_set" not in second and patrol.read_baseline("smoke") == "smoke-run1", "the baseline stays where it was put"
+    third = _go(patrolled, 70.0, {"retention_active": 0.6, "use_accuracy": 0.9})
+    assert third["exit_code"] == patrol.EXIT_REGRESSION and third["comparison"]["regressions"] == ["retention_active"]
+    run_three = patrolled["data"] / "runs" / "smoke-run3" / "eval"
+    assert (run_three / "compare.md").is_file() and json.loads((run_three / "compare.json").read_bytes())["old"] == "smoke-run1"
+    assert json.loads((run_three / "scenario.json").read_bytes())["name"] == "smoke"
+    history = [json.loads(line) for line in (patrol.patrol_dir("smoke") / "history.jsonl").read_text("utf-8").splitlines()]
+    assert [(row["run"], row["exit_code"], row["total"], row["against"]) for row in history] == [
+        ("smoke-run1", 0, 80.0, None), ("smoke-run2", 0, 79.0, "smoke-run1"), ("smoke-run3", 6, 70.0, "smoke-run1"),
+    ]
+    assert json.loads((patrol.patrol_dir("smoke") / "latest.json").read_bytes())["run"] == "smoke-run3"
+    copies = {path.name for path in (patrolled["data"] / "patrol" / "smoke").glob("*/*")}
+    assert {"result.json", "report.json", "report.md", "compare.md"} <= copies
+
+
+def test_a_new_baseline_is_set_only_when_asked_for(patrolled):
+    _go(patrolled, 80.0, {"retention_active": 0.8})
+    moved = _go(patrolled, 60.0, {"retention_active": 0.5}, set_baseline=True)
+    assert moved["exit_code"] == patrol.EXIT_REGRESSION and moved["baseline_set"] == "smoke-run2"
+    assert patrol.read_baseline("smoke") == "smoke-run2"
+    after = _go(patrolled, 61.0, {"retention_active": 0.51})
+    assert after["exit_code"] == 0 and after["comparison"]["old"] == "smoke-run2"
+    named = _go(patrolled, 61.0, {"retention_active": 0.51}, baseline="smoke-run1")
+    assert named["comparison"]["old"] == "smoke-run1" and named["exit_code"] == patrol.EXIT_REGRESSION
+    assert patrol.read_baseline("smoke") == "smoke-run2"
+
+
+def test_a_run_that_failed_is_evaluated_but_is_no_baseline_and_says_so_in_its_exit_code(patrolled):
+    patrolled["next"]["failure"] = "stack died"
+    failed = _go(patrolled, 10.0, {"retention_active": 0.1})
+    assert failed["exit_code"] == patrol.EXIT_RUN_FAILED and failed["evaluated"] is True and "baseline_set" not in failed
+    assert patrol.read_baseline("smoke") == ""
+    patrolled["next"].update(failure="", real_data_clean=False)
+    touched = _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert touched["exit_code"] == patrol.EXIT_REAL_DATA_TOUCHED and patrol.read_baseline("smoke") == ""
+    patrolled["next"].update(real_data_clean=True, snapshot=False)
+    empty = _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert empty["exit_code"] == patrol.EXIT_RUN_FAILED and empty["evaluated"] is False and len(patrolled["evaluated"]) == 2
+
+
+def test_runs_that_cannot_be_compared_fairly_do_not_fail_the_patrol(patrolled):
+    _go(patrolled, 80.0, {"retention_active": 0.8})
+    other = _go(patrolled, 60.0, {"retention_active": 0.5}, days=9)
+    assert other["comparison"]["comparable"] is False and other["comparison"]["regressions"] == ["retention_active"]
+    assert other["exit_code"] == 0
+
+
+def test_the_model_judge_runs_when_the_scenario_or_the_caller_says_so(patrolled):
+    smoke = scenarios.load("smoke")
+    assert patrol.judge_settings(smoke, "none") is None
+    assert patrol.judge_settings(smoke, "scenario").budget_usd == smoke.judge["budget_usd"]
+    assert patrol.judge_settings(smoke, "model", model="other").model == "other"
+    quiet = scenarios.parse(_scenario())
+    assert patrol.judge_settings(quiet, "scenario") is None and patrol.judge_settings(quiet, "model") is not None
+    _go(patrolled, 80.0, {"retention_active": 0.8}, judge="none")
+    assert patrolled["evaluated"][-1][1] is None
+    _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert patrolled["evaluated"][-1][1] is not None
+    # A judge that cannot run (no key, no network) does not cost the patrol its evaluation.
+    patrolled["judge_breaks"] = True
+    result = _go(patrolled, 80.0, {"retention_active": 0.8})
+    assert result["exit_code"] == 0 and "no key" in result["judge_problem"]
+    assert [judge is None for _run, judge in patrolled["evaluated"][-2:]] == [False, True]
+
+
+def test_an_existing_run_is_patrolled_without_running_anything(patrolled):
+    _go(patrolled, 80.0, {"retention_active": 0.8})
+    patrolled["reports"]["smoke-run1"] = _report("smoke-run1", 81.0, {"retention_active": 0.81})
+    result = patrol.patrol("smoke", existing_run="smoke-run1", log=lambda _line: None)
+    assert result["run"] == "smoke-run1" and len(patrolled["runs"]) == 1 and result["comparison"] is None
+    with pytest.raises(runctl.RunControlError):
+        patrol.patrol("smoke", existing_run="no-such-run", log=lambda _line: None)
+    with pytest.raises(scenarios.ScenarioError):
+        patrol.patrol("no_such_scenario", log=lambda _line: None)
+
+
+# ------------------------------------------------------- the run a patrol starts
+
+
+class FakeRuns:
+    """Stands in for the processes a patrol starts: each launch makes or continues a run directory."""
+
+    def __init__(self, data, *, days_before_kill=1):
+        self.data = data
+        self.spawned = []
+        self.killed = []
+        self.alive = {}
+        self.polls = 0
+        self.days_before_kill = days_before_kill
+
+    def spawn(self, arguments, *, log_name):
+        pid = 100 + len(self.spawned)
+        self.spawned.append(arguments)
+        run_dir = self.data / "runs" / "tiny-20261205-000000"
+        (run_dir / "record").mkdir(parents=True, exist_ok=True)
+        (run_dir / "control").mkdir(parents=True, exist_ok=True)
+        (run_dir / "control" / runctl.LAUNCH_FILE).write_bytes(json.dumps({"launch": f"token-{pid}"}).encode("utf-8"))
+        (run_dir / "record" / "progress.json").write_bytes(json.dumps({"pid": 4000 + pid, "state": "running"}).encode("utf-8"))
+        self.alive[pid] = True
+        self.run_dir = run_dir
+        return {"pid": pid, "log": f"{log_name}.log", "launch": f"token-{pid}"}
+
+    def gone(self, pid):
+        self.polls += 1
+        if arguments := self.spawned[pid - 100]:
+            if arguments[0] == "resume" and self.polls > 6:
+                self._finish(pid)
+        return not self.alive.get(pid, False)
+
+    def _finish(self, pid):
+        self.alive[pid] = False
+        (self.run_dir / "record" / "summary.json").write_bytes(json.dumps({"failure": "", "real_data": {"clean": True}, "days_snapshotted": 2}).encode("utf-8"))
+
+    def snapshot(self, day):
+        directory = self.run_dir / "snapshots" / f"day-{day:02d}"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "meta.json").write_bytes(b"{}")
+
+
+def test_a_scenario_with_an_interrupt_is_killed_after_its_day_and_resumed(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(data))
+    runs = FakeRuns(data)
+    monkeypatch.setattr(runctl, "spawn", runs.spawn)
+    monkeypatch.setattr(runctl, "gone", runs.gone)
+    monkeypatch.setattr(runctl, "launch_of", lambda run_dir: json.loads((run_dir / "control" / runctl.LAUNCH_FILE).read_bytes())["launch"])
+    monkeypatch.setattr(runctl, "exit_code", lambda pid: 0)
+    monkeypatch.setattr(runctl, "orchestrator_at_work", lambda run_dir: False)
+    monkeypatch.setattr(runctl, "stack_holder", lambda run_dir: {})
+    monkeypatch.setattr(patrol.snapshots, "latest_resumable", lambda run_dir: (1, {}) if (run_dir / "snapshots" / "day-01").is_dir() else None)
+    monkeypatch.setattr(patrol.os, "kill", lambda pid, _signal: (runs.killed.append(pid), runs.alive.update({pid - 4000: False}))[0])
+    ticks = []
+
+    def sleep(_seconds):
+        ticks.append(1)
+        if len(ticks) == 2:
+            runs.snapshot(1)  # day 1 is done while the patrol waits
+
+    scenario = scenarios.parse(_scenario(interrupt={"kill_after_day": 1}))
+    result = patrol.run_scenario(scenario, stamp_dir=tmp_path / "stamp", log=lambda _line: None, sleep=sleep)
+    assert [arguments[0] for arguments in runs.spawned] == ["run", "resume"]
+    assert runs.spawned[1] == ["resume", "--run", "tiny-20261205-000000"] and runs.killed == [4100]
+    assert result["interrupted_and_resumed"] is True and result["failure"] == "" and result["real_data_clean"] is True
+    written = json.loads((tmp_path / "stamp" / "run_config.json").read_bytes())
+    assert written["name"] == "tiny" and written["days"] == 2 and runs.spawned[0][:2] == ["run", "--config"]
+
+
+def test_a_run_that_ends_before_its_interrupt_or_leaves_no_directory_is_an_error(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(data))
+    runs = FakeRuns(data)
+    monkeypatch.setattr(runctl, "spawn", runs.spawn)
+    monkeypatch.setattr(runctl, "launch_of", lambda run_dir: json.loads((run_dir / "control" / runctl.LAUNCH_FILE).read_bytes())["launch"])
+    monkeypatch.setattr(runctl, "exit_code", lambda pid: 1)
+    monkeypatch.setattr(runctl, "gone", lambda pid: True)
+    scenario = scenarios.parse(_scenario(interrupt={"kill_after_day": 1}))
+    with pytest.raises(patrol.PatrolError, match="before day 1 had a snapshot"):
+        patrol.run_scenario(scenario, stamp_dir=tmp_path / "stamp", log=lambda _line: None, sleep=lambda _seconds: None)
+    monkeypatch.setattr(runctl, "launch_of", lambda run_dir: "somebody else's")
+    monkeypatch.setattr(patrol, "START_WAIT_SECONDS", 0.0)
+    with pytest.raises(patrol.PatrolError, match="made no run directory"):
+        patrol.run_scenario(scenarios.parse(_scenario(name="other")), stamp_dir=tmp_path / "stamp2", log=lambda _line: None, sleep=lambda _seconds: None)

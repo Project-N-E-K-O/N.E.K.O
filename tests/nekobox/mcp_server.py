@@ -18,6 +18,12 @@ What an agent can do:
 - background loops: ``loop_activity``
 - ``search`` in conversation and memory
 - ``add_finding`` / ``list_findings``: a place to write down what it found
+- evaluation: ``evaluate_run`` (no model is called), ``read_report``,
+  ``compare_runs``, ``list_scenarios``
+- judging: ``list_judge_tasks``, ``read_judge_task``, ``submit_verdict``,
+  ``judge_progress``, ``judge_agreement``. An agent that judges takes the same
+  tasks the model judge takes and its verdicts go into the same file, under
+  the name ``mcp:<its name>``; see :mod:`tests.nekobox.evals.tasks`.
 
 Every answer passes through :func:`redact` before it leaves: the keys in the
 local key file, and anything shaped like a provider key, are replaced. A
@@ -39,13 +45,16 @@ import httpx
 from pydantic import Field
 
 from tests.nekobox import keys, loops, paths, records, runctl, snapshots
+from tests.nekobox.evals import judge_model, memstore, pipeline, report as report_module, scenarios, tasks as judge_tasks
 
 SERVER_NAME = "nekobox"
 INSTRUCTIONS = (
     "Read-only access to the records of nekobox runs (a simulated user talking to the real N.E.K.O stack for "
     "simulated days), plus starting, pausing and stopping runs and writing findings. Start with list_runs, then "
     "run_status or run_summary. Times are simulated time unless a field says real. Days are simulated days, "
-    "counted from 1, rolling over at 04:00."
+    "counted from 1, rolling over at 04:00. To judge a run: evaluate_run once, then list_judge_tasks, "
+    "read_judge_task for each task (it carries the instructions and the evidence), submit_verdict; "
+    "read_report with rebuild=true shows the scores with your verdicts in."
 )
 #: Longest text one answer carries for a single field before it is cut, with a note saying so.
 DEFAULT_MAX_CHARS = 20000
@@ -341,7 +350,9 @@ def _read_sqlite(path: Path, table: str | None, limit: int) -> dict[str, Any]:
         connection.close()
 
 
-def read_snapshot_file_impl(run: str, day: int, path: str, offset: int, max_chars: int, table: str | None, limit: int) -> dict[str, Any]:
+def read_snapshot_file_impl(
+    run: str, day: int, path: str, offset: int, max_chars: int, table: str | None, limit: int, include_vectors: bool = False,
+) -> dict[str, Any]:
     run_dir = _run(run)
     directory = _snapshot_memory(run_dir, day)
     target = _inside(directory, path)
@@ -355,8 +366,21 @@ def read_snapshot_file_impl(run: str, day: int, path: str, offset: int, max_char
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return {**head, "kind": "binary", "note": "not text; only its size is given"}
+    vectors_left_out = False
+    if not include_vectors and target.suffix == ".json":
+        # A stored vector is some seven hundred characters of base64 per entry and says nothing to a
+        # reader; a memory file is mostly vectors. Left out, with a note of its size where each was.
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            stripped = memstore.strip_vectors(parsed)
+            if stripped != parsed:
+                text = json.dumps(stripped, ensure_ascii=False, indent=1)
+                vectors_left_out = True
     # Redacted whole, then paged: the offsets are positions in the text as it is shown.
-    return {**head, "kind": "text", **_cut(redact(text), max_chars, offset=offset)}
+    return {**head, "kind": "text", "vectors_left_out": vectors_left_out, **_cut(redact(text), max_chars, offset=offset)}
 
 
 def diff_snapshots_impl(run: str, day_a: int, day_b: int, collection: str | None) -> dict[str, Any]:
@@ -429,6 +453,88 @@ def add_finding_impl(run: str, title: str, detail: str, severity: str, day: int 
     )
 
 
+# ---------------------------------------------------------- evaluation and judging
+
+
+def evaluate_run_impl(run: str) -> dict[str, Any]:
+    run_dir = _run(run)
+    if not snapshots.list_days(run_dir):
+        raise NekoboxToolError(f"run {run_dir.name} has no end-of-day snapshot to evaluate against")
+    return pipeline.evaluate_run(run_dir, judge=None, log=lambda _line: None)
+
+
+def list_judge_tasks_impl(run: str, kind: str | None, judge: str | None, only_open: bool, offset: int, limit: int) -> dict[str, Any]:
+    run_dir = _run(run)
+    if kind is not None and kind not in judge_tasks.KINDS:
+        raise NekoboxToolError(f"kind must be one of {list(judge_tasks.KINDS)}")
+    name = judge_tasks.judge_name("mcp", judge) if judge else None
+    stored = judge_tasks.verdicts(run_dir)
+    rows = []
+    for task in judge_tasks.read_tasks(run_dir):
+        if kind is not None and task["kind"] != kind:
+            continue
+        # A verdict for candidates the task no longer has in full does not close it.
+        judged_by = sorted(
+            who for (task_id, who), row in stored.items() if task_id == task["task_id"] and judge_tasks.covers(task, row)
+        )
+        if only_open and name is not None and name in judged_by:
+            continue
+        rows.append({"task_id": task["task_id"], "kind": task["kind"], "day": task.get("day"), "title": task.get("title"), "judged_by": judged_by})
+    page = rows[max(0, offset): max(0, offset) + max(1, limit)]
+    return {"run": run_dir.name, "total": len(rows), "offset": offset, "returned": len(page), "tasks": page}
+
+
+def read_judge_task_impl(run: str, task_id: str, max_chars: int) -> dict[str, Any]:
+    run_dir = _run(run)
+    task = judge_tasks.task_by_id(run_dir, task_id)
+    how = {
+        "memory_presence": 'submit_verdict(labels={"<candidate key>": "<label>", ...}, rationale=...): one label for every candidate',
+        "correction_state": 'submit_verdict(labels={"<candidate key>": "<label>", ...}, rationale=...): one label for every candidate',
+        "conversation_audit": 'submit_verdict(items=[{"seq": n, "verdict": "...", "fact_id": "...", "note": "..."}], rationale=...): only NEKO\'s messages that show memory at work; an empty list when none does',
+        "probe_answer": 'submit_verdict(verdict="...", rationale=...)',
+    }[task["kind"]]
+    return {
+        "run": run_dir.name, **_shorten(task, max(500, min(max_chars, 200_000))),
+        # The same instructions the model judge is given, so that two judges answer the same question.
+        "instructions": judge_model.PROMPTS[task["kind"]], "how_to_submit": how,
+    }
+
+
+def submit_verdict_impl(
+    run: str, task_id: str, judge: str, labels: dict[str, str] | None, items: list[dict[str, Any]] | None,
+    verdict: str | None, rationale: str,
+) -> dict[str, Any]:
+    run_dir = _run(run)
+    payload: dict[str, Any] = {"rationale": rationale}
+    if labels is not None:
+        payload["labels"] = labels
+    if items is not None:
+        payload["items"] = items
+    if verdict is not None:
+        payload["verdict"] = verdict
+    row = judge_tasks.submit_verdict(run_dir, task_id, judge_tasks.judge_name("mcp", judge), redact(payload))
+    return {"run": run_dir.name, "stored": row}
+
+
+def read_report_impl(run: str, rebuild: bool, judge: str | None, form: str, max_chars: int, offset: int) -> dict[str, Any]:
+    run_dir = _run(run)
+    if form not in ("json", "markdown"):
+        raise NekoboxToolError("form must be 'json' or 'markdown'")
+    if rebuild:
+        pipeline.rebuild_report(run_dir, judge=judge or "auto")
+    if form == "markdown":
+        path = judge_tasks.eval_dir(run_dir) / report_module.REPORT_MD
+        if not path.is_file():
+            raise NekoboxToolError(f"run {run_dir.name} has no report yet; call evaluate_run first")
+        return {"run": run_dir.name, **_cut(redact(path.read_bytes().decode("utf-8")), max_chars, offset=offset)}
+    return {"run": run_dir.name, "report": _shorten(report_module.read(run_dir), 4000)}
+
+
+def compare_runs_impl(run: str, baseline: str) -> dict[str, Any]:
+    new, old = _run(run), _run(baseline)
+    return report_module.compare(report_module.read(new), report_module.read(old))
+
+
 # ------------------------------------------------------------------------ server
 
 
@@ -448,7 +554,10 @@ def build_server() -> Any:
     def answer(function, *args: Any) -> dict[str, Any]:
         try:
             return redact(function(*args))
-        except (NekoboxToolError, records.RecordError, snapshots.SnapshotError, runctl.RunControlError) as exc:
+        except (
+            NekoboxToolError, records.RecordError, snapshots.SnapshotError, runctl.RunControlError,
+            judge_tasks.TaskError, scenarios.ScenarioError,
+        ) as exc:
             raise ToolError(redact(str(exc))) from exc
 
     @server.tool(annotations=read_only)
@@ -560,9 +669,10 @@ def build_server() -> Any:
         max_chars: Annotated[int, Field(ge=200, le=200000)] = DEFAULT_MAX_CHARS,
         table: Annotated[str | None, Field(description="For a database file: the table to read rows of")] = None,
         limit: Annotated[int, Field(description="For a database table: most rows to return", ge=1, le=500)] = 50,
+        include_vectors: Annotated[bool, Field(description="Keep the stored embedding of every entry (about 700 characters each); left out by default")] = False,
     ) -> dict[str, Any]:
         """One memory file of a day's snapshot. Text comes in windows; a database lists its tables or the rows of one."""
-        return answer(read_snapshot_file_impl, run, day, path, offset, max_chars, table, limit)
+        return answer(read_snapshot_file_impl, run, day, path, offset, max_chars, table, limit, include_vectors)
 
     @server.tool(annotations=read_only)
     def diff_snapshots(
@@ -647,6 +757,87 @@ def build_server() -> Any:
             return {"run": run_dir.name, "count": len(rows), "findings": rows}
         return answer(impl)
 
+    @server.tool(annotations=writes_notes)
+    def evaluate_run(run: Run) -> dict[str, Any]:
+        """Evaluate a run without calling a model: scores, judge tasks and the report, written into the run's eval directory.
+
+        Takes up to a few minutes the first time. Verdicts handed in earlier are kept.
+        """
+        return answer(evaluate_run_impl, run)
+
+    @server.tool(annotations=read_only)
+    def list_judge_tasks(
+        run: Run,
+        kind: Annotated[str | None, Field(description="memory_presence, correction_state, conversation_audit or probe_answer")] = None,
+        judge: Annotated[str | None, Field(description="Your judge name; with only_open, tasks you have judged are left out")] = None,
+        only_open: Annotated[bool, Field(description="Leave out the tasks the named judge has a verdict for")] = True,
+        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1, le=500)] = 100,
+    ) -> dict[str, Any]:
+        """The judge tasks of an evaluated run, with who has judged each."""
+        return answer(list_judge_tasks_impl, run, kind, judge, only_open, offset, limit)
+
+    @server.tool(annotations=read_only)
+    def read_judge_task(
+        run: Run,
+        task_id: Annotated[str, Field(description="As list_judge_tasks gives it, e.g. mem-d03-sister-2 or conv-d05-evening")],
+        max_chars: Annotated[int, Field(description="Longest single text field before it is cut", ge=500, le=200000)] = DEFAULT_MAX_CHARS,
+    ) -> dict[str, Any]:
+        """One judge task: the instructions, the materials to judge on, the labels allowed, and how to hand the verdict in."""
+        return answer(read_judge_task_impl, run, task_id, max_chars)
+
+    @server.tool(annotations=writes_notes)
+    def submit_verdict(
+        run: Run,
+        task_id: Annotated[str, Field(description="The task this verdict is for")],
+        judge: Annotated[str, Field(description="Your name as a judge (letters, digits, '-', '_', '.'); stored as mcp:<name>")],
+        labels: Annotated[dict[str, str] | None, Field(description="memory_presence and correction_state: candidate key -> label, one for every candidate")] = None,
+        items: Annotated[list[dict[str, Any]] | None, Field(description="conversation_audit: [{seq, verdict, fact_id?, note?}] for NEKO's messages that show memory at work")] = None,
+        verdict: Annotated[str | None, Field(description="probe_answer: correct, partial, wrong or dodged")] = None,
+        rationale: Annotated[str, Field(description="A sentence or two on what the verdict rests on")] = "",
+    ) -> dict[str, Any]:
+        """Hand in a verdict. It is checked against its task and stored where the model judge's verdicts are; a second one for the same task replaces your first."""
+        return answer(submit_verdict_impl, run, task_id, judge, labels, items, verdict, rationale)
+
+    @server.tool(annotations=read_only)
+    def judge_progress(run: Run) -> dict[str, Any]:
+        """How many judge tasks a run has of each kind, and how many each judge has done."""
+        return answer(lambda: judge_tasks.progress(_run(run)))
+
+    @server.tool(annotations=read_only)
+    def judge_agreement(
+        run: Run,
+        judge_a: Annotated[str, Field(description="A judge as judge_progress names it, e.g. model:gpt-6.2-sol")],
+        judge_b: Annotated[str, Field(description="The other judge, e.g. mcp:claude")],
+    ) -> dict[str, Any]:
+        """How far two judges agree on the tasks both have judged: share of equal labels and Cohen's kappa per kind of task."""
+        return answer(lambda: judge_tasks.agreement(_run(run), judge_a, judge_b))
+
+    @server.tool(annotations=writes_notes)
+    def read_report(
+        run: Run,
+        rebuild: Annotated[bool, Field(description="Build the report again first, e.g. after handing in verdicts")] = False,
+        judge: Annotated[str | None, Field(description="With rebuild: whose verdicts the scores use; default the model judge, else whoever judged most")] = None,
+        form: Annotated[str, Field(description="json or markdown")] = "json",
+        max_chars: Annotated[int, Field(ge=200, le=200000)] = DEFAULT_MAX_CHARS,
+        offset: Annotated[int, Field(description="Character offset, for the markdown form", ge=0)] = 0,
+    ) -> dict[str, Any]:
+        """The evaluation report of a run: scores, day-by-day numbers, worst cases with evidence pointers, cost, product problems."""
+        return answer(read_report_impl, run, rebuild, judge, form, max_chars, offset)
+
+    @server.tool(annotations=read_only)
+    def compare_runs(
+        run: Run,
+        baseline: Annotated[str, Field(description="The run to compare against; both must have a report")],
+    ) -> dict[str, Any]:
+        """Two reports side by side: what changed against the baseline and which parts of the score fell."""
+        return answer(compare_runs_impl, run, baseline)
+
+    @server.tool(annotations=read_only)
+    def list_scenarios() -> dict[str, Any]:
+        """The named benchmark scenarios shipped with nekobox: what each one tests, how long it runs."""
+        return answer(lambda: {"scenarios": scenarios.describe_all()})
+
     return server
 
 
@@ -655,6 +846,8 @@ TOOL_NAMES = (
     "list_sessions", "read_conversation", "read_ledger", "list_snapshots", "list_snapshot_files",
     "read_snapshot_file", "diff_snapshots", "list_model_calls", "read_model_call", "loop_activity", "search",
     "add_finding", "list_findings",
+    "evaluate_run", "list_judge_tasks", "read_judge_task", "submit_verdict", "judge_progress", "judge_agreement",
+    "read_report", "compare_runs", "list_scenarios",
 )
 
 

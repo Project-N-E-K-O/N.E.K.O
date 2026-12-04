@@ -49,7 +49,7 @@ from typing import Any
 
 import httpx
 
-from tests.nekobox import filelock, keys, loops, paths, realroot, records, runctl, snapshots
+from tests.nekobox import filelock, keys, loops, paths, probes, realroot, records, runctl, snapshots
 from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfig, parse_run_config
 from tests.nekobox.frontend.headless import FrontendError, HeadlessFrontend, Turn
 from tests.nekobox.frontend.proactive import MIN_SECONDS_AFTER_USER_INPUT, ProactiveTimer
@@ -66,6 +66,7 @@ from tests.nekobox.simuser.simulated_user import (
     TurnContext,
     logical_day,
 )
+from tests.nekobox.stack import LOCAL_CALLS_PREFIX, LOCAL_FAILED_PREFIX
 from tests.nekobox.stack import process as stack_process
 from tests.nekobox.stack import provision
 from tests.nekobox.visuals.library import Library, Picture, Scene
@@ -102,6 +103,9 @@ _DOCUMENT_FILES = frozenset({"run_config.json", "plan.json", "progress.json", "w
 _RETIRED_ON_RESUME = frozenset({"summary.json"})
 
 _LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1", "localhost"})
+#: The port of the address the community base URL is pointed at, and the services the sandbox starts.
+_DEAD_PORT = int(stack_process.DEAD_LOOPBACK_URL.rsplit(":", 1)[1])
+_SERVICES_STARTED = frozenset({"main", "memory", "control"})
 #: The real application's port block (main, memory, monitor, commenter, tool, user plugin).
 _REAL_APPLICATION_PORTS = frozenset(range(48911, 48917))
 
@@ -222,7 +226,7 @@ class Engine:
         self.config = config
         self.log = log
         self.resuming = resume
-        self.persona = load_persona(config.persona)
+        self.persona = load_persona(config.persona, calendar=config.calendar)
         self.rng = random.Random(config.seed)
         self.run_dir = run_dir or provision.new_run_dir(config.name)
         self.layout: provision.RunPaths | None = None
@@ -273,6 +277,17 @@ class Engine:
         self._net_done: Counter[str] = Counter()
         self._net_current: dict[str, int] = {}
         self._loopback_done: Counter[str] = Counter()
+        #: The run's port plan, service name -> port, once the ports are reserved.
+        self._ports: dict[str, int] = {}
+        #: Probe turns: the days that have them, the questions chosen and not yet asked, and what
+        #: was asked. The last two are read back from the conversation when a run is resumed.
+        self._probe_days = set(probes.probe_days(
+            enabled=config.probes.enabled, days=config.probes.days, every_days=config.probes.every_days,
+            first_day=config.probes.first_day, run_days=config.days,
+        ))
+        self._probe_backlog: list[dict[str, Any]] = []
+        self._probe_days_chosen: set[int] = set()
+        self._probes_asked: set[str] = set()
         self._loopback_current: dict[str, int] = {}
         self._totals_done: Counter[str] = Counter()
         self._totals_current: dict[str, int] = {}
@@ -489,6 +504,29 @@ class Engine:
     def _child_totals(self) -> dict[str, int]:
         return dict(self._totals_done + Counter(self._totals_current))
 
+    def _local_calls_by_port(self) -> list[dict[str, Any]]:
+        """The stack's calls to this machine, per port, with the service each port was planned for.
+
+        The sandbox starts the main and the memory server only. The other
+        services the product talks to on this machine have a port in the plan
+        and nothing listening on it, and the community address is pointed at
+        a port nothing uses; the product keeps asking all of them. This table
+        says how often, so that the tens of thousands of failed local calls
+        of a day are accounted for by name.
+        """
+        names = {port: name for name, port in self._ports.items()}
+        names[_DEAD_PORT] = "community (pointed at a dead address)"
+        table: dict[int, dict[str, Any]] = {}
+        for key, count in self._child_totals().items():
+            for prefix, field_name in ((LOCAL_CALLS_PREFIX, "calls"), (LOCAL_FAILED_PREFIX, "failed")):
+                if key.startswith(prefix) and key[len(prefix):].isdigit():
+                    port = int(key[len(prefix):])
+                    row = table.setdefault(port, {"port": port, "service": names.get(port, "not in the port plan"), "calls": 0, "failed": 0})
+                    row[field_name] = count
+        for row in table.values():
+            row["started_by_sandbox"] = row["service"] in _SERVICES_STARTED
+        return [table[port] for port in sorted(table)]
+
     def _loopback_connections(self) -> dict[str, int]:
         return dict(self._loopback_done + Counter(self._loopback_current))
 
@@ -584,6 +622,10 @@ class Engine:
     def _load_library(self) -> None:
         visuals = self.config.visuals
         if not visuals.enabled:
+            return
+        if self.config.calendar and self.config.calendar != self.config.persona:
+            # The scenes are tied to facts of the persona's own calendar.
+            self._warnings.append(f"no pictures in this run: the picture library does not belong to calendar {self.config.calendar!r}")
             return
         directory = Path(visuals.library_dir).expanduser() if visuals.library_dir else None
         self.library = Library(self.persona, directory=directory)
@@ -782,6 +824,12 @@ class Engine:
                 item["image"] = row["image_caption"]
                 item["image_count"] = len(row.get("images") or [None])
             self.dialogue.append(item)
+            asked = row.get("probe")
+            if isinstance(asked, dict):
+                # A day whose questions were chosen is not chosen for again; what was not asked by the
+                # end of that day is not asked later.
+                self._probes_asked.add(str(asked.get("fact_id") or ""))
+                self._probe_days_chosen.add(int(asked.get("for_day") or 0))
         for row in self.recorder.read_stream("wakes"):
             for number, origin in (row.get("new_origins") or {}).items():
                 while len(self._wake_origins) <= int(number):
@@ -1165,10 +1213,32 @@ class Engine:
         except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError):
             return None
 
+    def _next_probe(self, session: PlannedSession, exchanges: int) -> dict[str, Any] | None:
+        """The question to ask in the turn that is about to happen, when this is the moment for one."""
+        assert self.ledger is not None
+        day = logical_day(self.sim_now(), self.config.start)
+        settings = self.config.probes
+        if day in self._probe_days and day not in self._probe_days_chosen:
+            self._probe_days_chosen.add(day)
+            chosen = probes.select(
+                self.ledger.current_truth(), day=day, per_day=settings.per_day, min_age_days=settings.min_age_days,
+                asked=self._probes_asked, seed=self.config.seed,
+            )
+            self._probe_backlog.extend(chosen)
+            self._event("probes_chosen", day=day, session_id=session.session_id, facts=[item["fact_id"] for item in chosen])
+        stale = [item for item in self._probe_backlog if item["for_day"] != day]
+        if stale:
+            self._event("probes_dropped", facts=[item["fact_id"] for item in stale], why="their day is over")
+            self._probe_backlog = [item for item in self._probe_backlog if item["for_day"] == day]
+        if not self._probe_backlog or exchanges < settings.after_exchange:
+            return None
+        return self._probe_backlog[0]
+
     async def _user_turn(
-        self, session: PlannedSession, *, turn_index: int, planned_turns: int, trigger: str
+        self, session: PlannedSession, *, turn_index: int, planned_turns: int, trigger: str,
+        probe: dict[str, Any] | None = None,
     ) -> TurnOutcome:
-        """One exchange: the simulated user writes, NEKO answers."""
+        """One exchange: the simulated user writes, NEKO answers. With ``probe``, she asks about that fact."""
         assert self.front is not None and self.simuser is not None and self.stack is not None and self.ledger is not None
         speed = self.config.speed
         moment = self.sim_now()
@@ -1181,6 +1251,7 @@ class Engine:
             planned_turns=planned_turns,
             character_name=self.config.neko.character_name,
             trigger=trigger,
+            probe=probe,
         )
         generation_started = time.monotonic()
         try:
@@ -1189,6 +1260,8 @@ class Engine:
             self._event("simuser_failed", session_id=session.session_id, error=str(exc)[:300])
             self._counts["simuser_failures"] += 1
             return TurnOutcome(reason="simuser_failed")
+        if probe is not None:
+            message.end_session = False  # a question is not a goodbye, whatever the model put there
         # Typing takes simulated time; the real seconds the model took are part of it.
         typing = min(max(len(message.text) * speed.type_seconds_per_char, speed.type_seconds_bounds[0]), speed.type_seconds_bounds[1])
         await self._advance(by=typing - (time.monotonic() - generation_started), why="typing")
@@ -1249,7 +1322,13 @@ class Engine:
             ledger_entries=written, end_session=message.end_session, parse_error=message.parse_error,
             unknown_fact_ids=message.unknown_fact_ids, trigger=trigger,
             request_id=getattr(pending, "request_id", None), **image_fields,
+            **({"probe": dict(probe)} if probe is not None else {}),
         )
+        if probe is not None:
+            # Asked, whatever comes back: the question is in the product's history now.
+            self._probes_asked.add(probe["fact_id"])
+            self._probe_backlog = [item for item in self._probe_backlog if item["fact_id"] != probe["fact_id"]]
+            self._counts["probes_asked"] += 1
         # Only now anything that waits: an interruption during it finds the message on record.
         await self._set_desktop(self._screen_scene, attended=True, touch=True)
         reply = await self.front.wait_reply(pending, timeout=speed.turn_timeout_real_seconds)
@@ -1324,14 +1403,21 @@ class Engine:
         turn_index = 0
         exchanges = 0
         unanswered = 0
+        probe_turns = 0
         while turn_index < hard_cap:
             await self._control_point(f"session {session.session_id}")
             turn_index += 1
             # A message that got nothing back was not an exchange: it does not
             # use up one of the turns she meant to have.
+            probe = self._next_probe(session, exchanges)
             outcome = await self._user_turn(
-                session, turn_index=turn_index, planned_turns=planned_turns + unanswered, trigger=trigger
+                session, turn_index=turn_index, planned_turns=planned_turns + unanswered + probe_turns, trigger=trigger,
+                probe=probe,
             )
+            if probe is not None and outcome.sent:
+                # A question is on top of what she meant to say: it uses up none of her turns.
+                probe_turns += 1
+                hard_cap += 1
             if not outcome.replied:
                 unanswered += 1
                 if outcome.limited:
@@ -1756,6 +1842,7 @@ class Engine:
         assert self.layout is not None and self.recorder is not None
         config = self.config
         ports, reservation = stack_process.reserve_ports(config.ports.plan, config.ports.base)
+        self._ports = dict(ports)
         self.stack = stack_process.StackProcess(
             self.layout,
             ports,
@@ -2036,7 +2123,11 @@ class Engine:
             "simuser": simuser,
             "neko_tokens": neko_tokens,
             "neko_calls": self._neko_call_stats(),
-            "child_totals": self._child_totals(),
+            "child_totals": {
+                name: count for name, count in self._child_totals().items()
+                if not name.startswith((LOCAL_CALLS_PREFIX, LOCAL_FAILED_PREFIX))
+            },
+            "local_calls_by_port": self._local_calls_by_port(),
             "ledger": self.ledger.summary(),
             "by_day": records.daily_table(self.run_dir, start=config.start, days=config.days),
             "loops": loops.loop_report(wake_log, log_dir),

@@ -1,0 +1,47 @@
+{
+  "name": "weekly",
+  "tier": "weekly",
+  "title": "每周巡检",
+  "purpose": "记忆主流程有没有退步：前 9 个模拟日，覆盖 3 处改口（第 6、8、9 天）、第一次每周自省和用户画像（第 8 天）、事实开始归档（第 8 天起）、一次会话中途闪退、几晚关机过夜；第 4、7 天各问 2 道回访题。和上一次基线逐项对比。",
+  "expects": "约 2.2 小时（按 18 天实测每个模拟日 14.6 分钟外推，待实测后更新）；模拟用户约 1 美元，模型裁判约 0.9 美元。",
+  "run": {
+    "start": "2027-03-01T07:30:00",
+    "seed": 7,
+    "persona": "xiaoman",
+    "greeting": true,
+    "simuser": {
+      "provider": "openai",
+      "key_source": {
+        "file_section": "openai"
+      },
+      "timeout": 90
+    },
+    "neko": {
+      "core_api": "free",
+      "assist_api": "free",
+      "character_name": "奈奈",
+      "language": "zh-CN",
+      "free_route": "mainland",
+      "content_region": "china"
+    },
+    "days": 9,
+    "app_closed": {
+      "overnight_probability": 0.25,
+      "crashes": 1
+    },
+    "proactive": {
+      "max_requests_per_linger": 12
+    },
+    "probes": {
+      "enabled": true,
+      "every_days": 3,
+      "first_day": 4,
+      "per_day": 2,
+      "min_age_days": 2
+    }
+  },
+  "judge": {
+    "enabled": true,
+    "budget_usd": 2.0
+  }
+}

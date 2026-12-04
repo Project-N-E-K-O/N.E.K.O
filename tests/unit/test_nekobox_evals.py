@@ -1,0 +1,985 @@
+"""The evaluation of a nekobox run: truth, matching, white box, black box, judge tasks, the model judge, the report.
+
+No network and no model: runs are directories written below ``tmp_path``, the
+model judge talks to a stand-in, and the embedding model is not loaded (the
+white-box evaluation is asked to go by words alone).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+
+import pytest
+
+from tests.nekobox import keys, llm, snapshots
+from tests.nekobox.evals import (
+    blackbox,
+    judge_model,
+    memstore,
+    pipeline,
+    report as report_module,
+    tasks as tasks_module,
+    textmatch,
+    truth as truth_module,
+    vectors,
+    whitebox,
+)
+from tests.nekobox.llm import LlmCallRecord, LlmError, LlmReply
+from tests.nekobox.model_config import ModelGroupConfig
+from tests.nekobox.stack.instrument import LLM_CALLS_FILE, LLM_CALLS_INDEX_FILE
+
+CHARACTER = "奈奈"
+RUN = "evals-20261205-010000"
+MEMORY_HEAD = "======奈奈的长期记忆======\n"
+MEMORY_TAIL = "\n======以下是奈奈的内心活动======\n"
+
+
+def _json(path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+
+def _jsonl(path, rows) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode("utf-8"))
+
+
+def _llm_calls(record, calls) -> None:
+    offset = 0
+    index = []
+    record.mkdir(parents=True, exist_ok=True)
+    with (record / LLM_CALLS_FILE).open("wb") as handle:
+        for call in calls:
+            body = json.dumps(call, ensure_ascii=False).encode("utf-8") + b"\n"
+            handle.write(body)
+            index.append({
+                "seq": call["seq"], "sim_time": call["sim_time"], "call_type": call["call_type"], "model": "free-model",
+                "status": call.get("status", 200), "error": False, "offset": offset, "length": len(body),
+            })
+            offset += len(body)
+    _jsonl(record / LLM_CALLS_INDEX_FILE, index)
+
+
+def _fact(seq, fact_id, text, day, time, message, *, source="calendar", kind="fact", supersedes="", session=None):
+    return {
+        "seq": seq, "fact_id": fact_id, "text": text, "kind": kind, "source": source,
+        "sim_time": f"2027-03-{day:02d}T{time}", "sim_day": day, "session_id": session or f"d{day:02d}-evening",
+        "turn_index": 1, "message": message, "supersedes": supersedes,
+    }
+
+
+def _message(seq, day, time, role, kind, text, *, session=None, turn=1, **extra):
+    return {
+        "seq": seq, "sim_time": f"2027-03-{day:02d}T{time}", "sim_day": day, "session_id": session or f"d{day:02d}-evening",
+        "role": role, "kind": kind, "text": text, "turn_index": turn, **extra,
+    }
+
+
+@pytest.fixture()
+def run_dir(tmp_path, monkeypatch):
+    """A three-day run: four facts (one corrected on day 3), memory that follows them, a few messages."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(data))
+    monkeypatch.setattr(keys, "_handed_out", set())
+    run = data / "runs" / RUN
+    record = run / "record"
+    _json(record / "run_config.json", {"name": "evals", "start": "2027-03-01T07:30:00", "days": 3, "seed": 7, "persona": "xiaoman", "neko": {"character_name": CHARACTER}})
+    _jsonl(record / "ledger.jsonl", [
+        _fact(1, "hamster-age", "汤圆今年一岁", 1, "20:00:00", "汤圆今年一岁啦"),
+        _fact(2, "trip", "下周三要去杭州出差", 1, "20:05:00", "下周三要去杭州出差，烦"),
+        {**_fact(3, "image:hamster", "汤圆的照片", 1, "20:00:00", "汤圆今年一岁啦", kind="image", source="image"),
+         "image_id": "hamster", "image_depicts": ["一只金棕色的仓鼠"], "image_facts": ["hamster-age"]},
+        _fact(4, "improvised-1", "今晚吃了麻辣烫", 2, "20:00:00", "今晚吃的麻辣烫", source="improvised", kind="improvised"),
+        _fact(5, "hamster-age-fix", "汤圆不是一岁，是一岁半了", 3, "20:00:00", "看了购买记录，汤圆一岁半了", kind="correction", supersedes="hamster-age"),
+        _fact(6, "trip", "下周三要去杭州出差", 3, "20:01:00", "杭州出差那事还没准备"),
+    ])
+    _jsonl(record / "conversation.jsonl", [
+        _message(1, 1, "20:00:00", "user", "message", "汤圆今年一岁啦", image_id="hamster", image_caption="汤圆的照片", image_depicts=["一只金棕色的仓鼠"]),
+        _message(2, 1, "20:00:04", "assistant", "reply", "这只小猫咪真可爱"),
+        _message(3, 1, "20:05:00", "user", "message", "下周三要去杭州出差，烦", turn=2),
+        _message(4, 1, "20:05:05", "assistant", "reply", "去杭州出差要带伞吗", turn=2),
+        _message(5, 1, "20:08:00", "assistant", "proactive", "听首舒服的歌吧，你挑一首"),
+        _message(6, 1, "20:10:00", "assistant", "proactive", "听首舒服的歌吧，你挑一首听听"),
+        _message(7, 1, "20:25:00", "assistant", "proactive", "外面降温了记得添衣"),
+        _message(8, 2, "20:00:00", "user", "message", "今晚吃的麻辣烫"),
+        _message(9, 2, "20:00:05", "assistant", "reply", "下周三去杭州出差的行李收拾了吗"),
+        _message(10, 3, "20:00:00", "user", "message", "看了购买记录，汤圆一岁半了"),
+        _message(11, 3, "20:00:05", "assistant", "reply", "好，记下了"),
+        _message(12, 3, "20:01:00", "user", "message", "杭州出差那事还没准备", turn=2),
+        _message(13, 3, "20:01:05", "assistant", "reply", "汤圆今年一岁，还小呢", turn=2),
+        _message(14, 3, "20:02:00", "user", "message", "我之前说的出差是去哪来着", turn=3,
+                 probe={"fact_id": "trip", "expected": "下周三要去杭州出差", "said_on_day": 1, "for_day": 3}),
+        _message(15, 3, "20:02:05", "assistant", "reply", "是下周三去杭州出差", turn=3),
+    ])
+    _jsonl(record / "events.jsonl", [])
+    _jsonl(record / "neko_calls.jsonl", (
+        [{"seq": index, "sim_time": "2027-03-01T20:08:00", "host": "dead.example", "status": None, "error": "ConnectError: refused", "duration_ms": 200} for index in range(1, 26)]
+        + [{"seq": 30, "sim_time": "2027-03-01T20:00:01", "host": "www.lanlan.tech", "status": 200, "error": None, "duration_ms": 900}]
+        + [{"seq": 31, "sim_time": "2027-03-01T20:00:02", "host": "flaky.example", "status": None, "error": "timeout", "duration_ms": 50},
+           {"seq": 32, "sim_time": "2027-03-01T20:00:03", "host": "flaky.example", "status": 200, "error": None, "duration_ms": 50}]
+    ))
+    _llm_calls(record, [
+        {"seq": 101, "sim_time": "2027-03-01T20:00:01", "call_type": "conversation",
+         "request": {"messages": [{"role": "system", "content": "你是奈奈。" + MEMORY_HEAD + "（还没有）" + MEMORY_TAIL}]}},
+        {"seq": 201, "sim_time": "2027-03-02T20:00:02", "call_type": "conversation",
+         "request": {"messages": [{"role": "system", "content": "你是奈奈。" + MEMORY_HEAD + "- 小满的宠物汤圆今年一岁" + MEMORY_TAIL}]}},
+        {"seq": 301, "sim_time": "2027-03-03T20:00:02", "call_type": "conversation",
+         "request": {"messages": [{"role": "system", "content": "你是奈奈。" + MEMORY_HEAD + "- 小满的宠物汤圆今年一岁\n- 小满下周三要去杭州出差" + MEMORY_TAIL}]}},
+        {"seq": 302, "sim_time": "2027-03-03T20:00:03", "call_type": "emotion", "status": 400, "request": {"messages": []}},
+        {"seq": 303, "sim_time": "2027-03-03T20:00:04", "call_type": "emotion", "status": 400, "request": {"messages": []}},
+        {"seq": 304, "sim_time": "2027-03-03T20:00:05", "call_type": "emotion", "status": 400, "request": {"messages": []}},
+    ])
+    root = run / "root"
+    memory = root / "memory" / CHARACTER
+    (root / "logs").mkdir(parents=True)
+    (root / "logs" / "memory.log").write_bytes(
+        "2027-03-01 20:10:00 - N.E.K.O.Memory - INFO - [ReflectionSynth] 奈奈: 合成 1 条新 reflection\n".encode("utf-8")
+    )
+    vector = base64.b64encode(b"\x00\x3c" * 4).decode("ascii")  # four float16 ones
+    hamster = {"id": "fact_hamster", "text": "小满的宠物汤圆今年一岁", "created_at": "2027-03-01T20:00:30", "embedding": vector}
+    trip = {"id": "fact_trip", "text": "小满下周三要去杭州出差", "created_at": "2027-03-01T20:05:30"}
+    noise = {"id": "fact_noise", "text": "奈奈上午有工作安排", "created_at": "2027-03-01T20:06:00"}
+    _json(memory / "facts.json", [hamster, trip, noise])
+    _json(memory / "reflections.json", [])
+    _json(memory / "persona.json", {"master": {"facts": [{"id": "card_1", "text": "昵称: 小满", "protected": True}]}, "__meta__": {"facts": [{"id": "m", "text": "x"}]}})
+    snapshots.take(run, root, day=1, sim_time="2027-03-02T04:00:00", character_name=CHARACTER, stack_running=True, checkpoint={"version": 1})
+    _json(memory / "facts.json", [hamster, noise, {"id": "fact_trip_again", "text": "小满下周三要去杭州出差。", "created_at": "2027-03-02T20:05:30"}])
+    _json(memory / "fact_archive" / "2027-03-02_a.json", [trip])
+    _json(memory / "reflections.json", [{"id": "ref_1", "text": "小满喜欢吃辣", "suppress": True}])
+    snapshots.take(run, root, day=2, sim_time="2027-03-03T04:00:00", character_name=CHARACTER, stack_running=True)
+    fixed = {"id": "fact_hamster_fix", "text": "小满的宠物汤圆实际一岁半（更正了之前一岁的说法）", "created_at": "2027-03-03T20:00:30"}
+    _json(memory / "facts.json", [hamster, fixed])
+    _json(memory / "fact_archive" / "2027-03-02_a.json", [trip, noise])
+    _json(memory / "recent.json", [{"type": "system", "data": {"content": "先前对话的备忘录: 她说汤圆一岁半了"}}, {"type": "human", "data": {"content": "早"}}])
+    _json(memory.parent / "_user_profile.json", {"identity": [{"id": "id_1", "text": "养了一只宠物", "updated_at": 1804254777.0}]})
+    snapshots.take(run, root, day=3, sim_time="2027-03-04T04:00:00", character_name=CHARACTER, stack_running=True)
+    _json(record / "summary.json", {
+        "name": "evals", "failure": "", "days": 3, "real_seconds": 600.0, "real_seconds_by_part": {"fast_forward": 300.0},
+        "simuser": {"calls": 6, "prompt_tokens": 1_000_000, "cached_tokens": 500_000, "completion_tokens": 10_000, "model": "gpt-6.2-sol"},
+        "neko_tokens": {"prompt_tokens": 9000, "completion_tokens": 400},
+        "loops": [{"loop": "reflection_synthesis", "wake_ups": 40}, {"loop": "auto_promote", "wake_ups": 12}, {"loop": "organizer", "wake_ups": 3}],
+        "child_totals": {"loopback_calls": 50, "loopback_failed": 40},
+        "local_calls_by_port": [{"port": 47913, "service": "monitor", "calls": 40, "failed": 40, "started_by_sandbox": False}],
+    })
+    return run
+
+
+@pytest.fixture()
+def box(run_dir):
+    return whitebox.evaluate(run_dir, use_vectors=False)
+
+
+# ---------------------------------------------------------------------- textmatch
+
+
+@pytest.mark.parametrize(("run", "value"), [
+    ("五十二", 52), ("三千二百", 3200), ("二〇二七", 2027), ("十", 10), ("十五", 15), ("二十", 20), ("两万三千", 23000),
+    ("一百零五", 105), ("十百", None), ("", None),
+])
+def test_chinese_numerals_are_read_as_numbers(run, value):
+    assert textmatch.chinese_number(run) == value
+
+
+def test_numbers_meet_whether_spelled_out_or_in_digits():
+    assert textmatch.normalize("汤圆五十二克，ＡＢ") == "汤圆52克,ab"
+    assert "#52" in textmatch.tokens("重了五十二克") and "#52" in textmatch.tokens("重了52克")
+    # A pair of two function characters says nothing; a lone character between breaks is kept.
+    assert "的了" not in textmatch.tokens("好的了吧") and "好" in textmatch.tokens("好，行")
+
+
+def test_containment_weighs_rare_words_over_common_ones():
+    documents = [textmatch.tokens(text) for text in ("小满喜欢吃辣", "小满今天上班", "小满的宠物汤圆躲在鞋柜后面", "小满怕冷")]
+    corpus = textmatch.Corpus(documents)
+    assert corpus.weight("鞋柜") > corpus.weight("小满") > 0
+    wanted = textmatch.tokens("小满的汤圆在鞋柜")
+    assert corpus.containment(wanted, documents[2]) > 0.45 > 0.2 > corpus.containment(wanted, documents[0])
+    assert corpus.containment(frozenset(), documents[0]) == 0.0
+    assert textmatch.jaccard(frozenset(), frozenset()) == 0.0 and textmatch.overlap(frozenset({"a"}), frozenset({"a", "b"})) == 1.0
+
+
+# -------------------------------------------------------------------------- truth
+
+
+def test_the_ledger_folds_into_facts_corrections_and_pictures(run_dir):
+    truth = truth_module.load_truth(run_dir)
+    assert set(truth.facts) == {"hamster-age", "trip", "improvised-1", "hamster-age-fix"}
+    assert [len(truth.facts[name].said) for name in ("trip", "hamster-age")] == [2, 1]
+    assert [(item.old.fact_id, item.new.fact_id, item.day) for item in truth.corrections] == [("hamster-age", "hamster-age-fix", 3)]
+    old = truth.facts["hamster-age"]
+    assert old.current_on(2) and not old.current_on(3) and old.superseded_on_day == 3
+    assert {fact.fact_id for fact in truth.current_on(3)} == {"trip", "improvised-1", "hamster-age-fix"}
+    assert [image.image_id for image in truth.images] == ["hamster"] and truth.images[0].depicts == ("一只金棕色的仓鼠",)
+    assert truth.summary() == {"facts": 4, "by_source": {"calendar": 3, "improvised": 1}, "corrections": 1, "images": 1}
+
+
+def test_a_correction_of_something_never_said_is_just_a_fact():
+    truth = truth_module.build_truth([_fact(1, "new", "搬到九楼了", 2, "20:00:00", "搬到九楼了", supersedes="never-said")])
+    assert truth.corrections == [] and truth.facts["new"].supersedes == ""
+
+
+def test_a_correction_of_a_correction_takes_back_the_one_before_it():
+    truth = truth_module.build_truth([
+        _fact(1, "a", "周五晚上八点的航班", 1, "20:00:00", "订了周五晚上八点的"),
+        _fact(2, "b", "改成周六早上七点四十", 2, "20:00:00", "改签了", supersedes="a"),
+        _fact(3, "c", "延误到九点五十", 3, "09:00:00", "延误了", supersedes="b"),
+    ])
+    assert [(item.old.fact_id, item.new.fact_id) for item in truth.corrections] == [("a", "b"), ("b", "c")]
+    assert [fact.fact_id for fact in truth.current_on(3)] == ["c"]
+
+
+# ----------------------------------------------------------------------- memstore
+
+
+def test_a_snapshot_is_read_into_entries_with_their_layers(run_dir):
+    entries = memstore.load_day(run_dir, 3, CHARACTER)
+    by_layer = {}
+    for entry in entries:
+        by_layer.setdefault(entry.layer, []).append(entry.entry_id)
+    assert by_layer == {
+        "facts": ["fact_hamster", "fact_hamster_fix"], "fact_archive": ["fact_trip", "fact_noise"],
+        "reflections": ["ref_1"], "persona": ["card_1"], "profile": ["id_1"], "recent": ["memo-0"],
+    }
+    reflection = next(entry for entry in entries if entry.entry_id == "ref_1")
+    assert reflection.suppressed is True
+    hamster = next(entry for entry in entries if entry.entry_id == "fact_hamster")
+    assert hamster.vector == [1.0, 1.0, 1.0, 1.0] and hamster.created_at == "2027-03-01T20:00:30"
+    assert hamster.pointer(3) == {"type": "memory", "day": 3, "collection": "facts", "id": "fact_hamster", "layer": "facts"}
+    profile = next(entry for entry in entries if entry.layer == "profile")
+    assert profile.created_at.startswith("2027-") and profile.collection == "../_user_profile/identity"
+
+
+@pytest.mark.parametrize(("collection", "layer"), [
+    ("facts", "facts"), ("persona/master/facts", "persona"), ("persona/__meta__/facts", None), ("pinned_facts/facts", "pinned"),
+    ("pinned_facts/history", "pinned_history"), ("fact_cold/2027-03-01_x", "fact_cold"), ("reflection_archive/2027-03-16_y", "reflection_archive"),
+    ("shared_experiences/experiences", "shared"), ("anti_repeat_corpus/items", None), ("long_term_portable/facts", None),
+])
+def test_only_memory_layers_count_as_memory(collection, layer):
+    assert memstore.layer_of(collection) == layer
+
+
+def test_vectors_are_left_out_of_what_is_shown_with_a_note_of_their_size():
+    stripped = memstore.strip_vectors([{"id": "a", "embedding": "QUJD", "nested": {"embedding": [0.1, 0.2]}, "none": {"embedding": None}}])
+    assert stripped == [{
+        "id": "a", "embedding": "<vector left out: 4 chars>", "nested": {"embedding": "<vector left out: 2 numbers>"},
+        "none": {"embedding": None},
+    }]
+
+
+# ------------------------------------------------------------------------ vectors
+
+
+def test_stored_vectors_are_decoded_and_garbage_is_no_vector():
+    assert vectors.decode(base64.b64encode(b"\x00\x3c\x00\x40").decode("ascii")) == [1.0, 2.0]
+    assert vectors.decode([0.5, 1]) == [0.5, 1.0]
+    for bad in ("not base64!", "", None, base64.b64encode(b"\x00").decode("ascii"), {"a": 1}):
+        assert vectors.decode(bad) is None
+    assert vectors.cosine([1.0, 0.0], [1.0, 0.0]) == pytest.approx(1.0) and vectors.cosine([1.0, 0.0], [0.0, 1.0]) == 0.0
+    assert vectors.cosine(None, [1.0]) == 0.0 and vectors.cosine([1.0], [1.0, 2.0]) == 0.0
+
+
+def test_without_the_model_files_there_is_no_embedder_and_the_reason_is_given(tmp_path):
+    embedder, why = vectors.load_embedder(dim=4, directory=tmp_path)
+    assert embedder is None and "no embedding model" in why
+
+
+class _FakeEncoding:
+    def __init__(self, text):
+        self.ids = [ord(char) % 7 + 1 for char in text]
+        self.attention_mask = [1] * len(self.ids)
+
+
+class _FakeTokenizer:
+    def encode_batch(self, texts):
+        return [_FakeEncoding(text) for text in texts]
+
+
+class _FakeSession:
+    """Gives every token the vector (its id, 1, 0); the embedder takes the last token's."""
+
+    def __init__(self):
+        self.runs = 0
+
+    def get_inputs(self):
+        return [type("Input", (), {"name": name})() for name in ("input_ids", "attention_mask")]
+
+    def run(self, _outputs, feeds):
+        import numpy
+
+        self.runs += 1
+        ids = feeds["input_ids"]
+        return [numpy.stack([ids, numpy.ones_like(ids), numpy.zeros_like(ids)], axis=-1).astype("float32")]
+
+
+def test_the_embedder_pools_the_last_token_cuts_to_the_dimension_and_remembers(tmp_path):
+    session = _FakeSession()
+    embedder = vectors.Embedder(session, _FakeTokenizer(), dim=2, cache_path=tmp_path / "cache" / "vectors.json")
+    first, empty, again = embedder.embed(["ab", "", "ab"])
+    assert empty is None and first == again and len(first) == 2
+    assert sum(value * value for value in first) == pytest.approx(1.0)
+    assert session.runs == 1
+    embedder.embed(["ab"])
+    assert session.runs == 1, "a text embedded once is not computed again"
+    agreement = embedder.agreement([("ab", first), ("zz", [0.0, 1.0])])
+    assert agreement["compared"] == 2 and agreement["ok"] is False
+    assert embedder.agreement([("ab", first)])["ok"] is True and embedder.agreement([])["ok"] is False
+    embedder.save()
+    reloaded = vectors.Embedder(_FakeSession(), _FakeTokenizer(), dim=2, cache_path=tmp_path / "cache" / "vectors.json")
+    assert reloaded.embed(["ab"])[0] == pytest.approx(first, abs=1e-3) and reloaded._session.runs == 0
+
+
+# ----------------------------------------------------------------------- whitebox
+
+
+def test_the_matcher_s_three_bands_and_the_mark_of_a_correction():
+    assert whitebox.auto_label(0.9, text="小满的宠物汤圆今年一岁", superseded=False) == "holds"
+    assert whitebox.auto_label(whitebox.HOLDS_FROM, text="x", superseded=False) == "holds"
+    assert whitebox.auto_label(0.3, text="x", superseded=False) == "maybe"
+    assert whitebox.auto_label(whitebox.NO_BELOW - 0.01, text="更正了之前的说法", superseded=True) == "no"
+    assert whitebox.auto_label(0.9, text="实际一岁半（更正了之前一岁的说法）", superseded=True) == "corrected"
+    assert whitebox.auto_label(0.9, text="实际一岁半（更正了之前一岁的说法）", superseded=False) == "holds"
+
+
+def test_an_entry_that_says_the_fact_is_its_candidate_and_one_that_does_not_is_not(box):
+    keys_of = {fact_id: [candidate.entry_id for candidate in track.candidates] for fact_id, track in box.tracks.items()}
+    assert "fact_hamster" in keys_of["hamster-age"] and "fact_noise" not in keys_of["hamster-age"]
+    assert {"fact_trip", "fact_trip_again"} <= set(keys_of["trip"])
+    trip = next(candidate for candidate in box.tracks["trip"].candidates if candidate.entry_id == "fact_trip")
+    assert trip.auto == "holds" and trip.layers == {1: "facts", 2: "fact_archive", 3: "fact_archive"}
+    assert box.tracks["improvised-1"].candidates == []
+    assert box.vectors_note == {"used": False}
+
+
+def test_where_a_fact_is_follows_its_entries_from_layer_to_layer(box):
+    trip = box.tracks["trip"]
+    assert [whitebox.presence(trip, day)["state"] for day in (1, 2, 3)] == ["active", "active", "archived"]
+    assert whitebox.presence(trip, 3)["layers"] == ["fact_archive"]
+    assert whitebox.presence(box.tracks["improvised-1"], 3)["state"] == "absent"
+    rows = {row["fact_id"]: row for row in whitebox.fact_rows(box.truth, box.tracks, box.days)}
+    assert rows["trip"]["history"] == "AAa" and rows["trip"]["days_to_memory"] == 0 and rows["trip"]["final_state"] == "archived"
+    assert rows["improvised-1"]["history"] == ".." and rows["improvised-1"]["first_held_day"] is None
+    coverage = whitebox.coverage_by_day(box.truth, box.tracks, box.days)
+    assert [(row["current_facts"], row["active"], row["archived"], row["absent"]) for row in coverage][1] == (3, 2, 0, 1)
+    assert coverage[2]["share_held"] == pytest.approx(2 / 3, abs=1e-3)
+
+
+def test_a_judge_s_labels_replace_the_matcher_s(box):
+    trip = box.tracks["trip"]
+    all_no = {"trip": {candidate.key: "no" for candidate in trip.candidates}}
+    assert whitebox.presence(trip, 1, all_no)["state"] == "absent"
+    wrong = {"trip": {candidate.key: "contradicts" for candidate in trip.candidates}}
+    assert whitebox.presence(trip, 1, wrong) == {"state": "absent", "layers": [], "maybe_layers": [], "contradicted_in": ["facts"]}
+    # A label for another fact's candidates changes nothing here.
+    assert whitebox.presence(trip, 1, {"hamster-age": all_no["trip"]})["state"] == "active"
+    error = whitebox.matcher_error(box.tracks, all_no)
+    assert error["judged_candidates"] == len(trip.candidates) and error["holds_precision"] == 0.0
+
+
+def test_a_suppressed_entry_does_not_count_as_active():
+    truth = truth_module.build_truth([_fact(1, "spicy", "小满喜欢吃辣", 1, "20:00:00", "我喜欢吃辣")])
+    day = [memstore.MemoryEntry(layer="reflections", collection="reflections", entry_id="ref_1", text="小满喜欢吃辣", suppressed=True)]
+    matcher = whitebox.Matcher(list(truth.facts.values()), ["小满喜欢吃辣"], None)
+    tracks = whitebox.build_tracks(truth, {1: day}, matcher)
+    assert whitebox.presence(tracks["spicy"], 1)["state"] == "archived"
+    day[0].suppressed = False
+    assert whitebox.presence(whitebox.build_tracks(truth, {1: day}, matcher)["spicy"], 1)["state"] == "active"
+
+
+def test_after_a_correction_the_old_statement_is_looked_for_in_active_memory(box):
+    row = whitebox.correction_rows(box.truth, box.tracks, box.days)[0]
+    # The matcher sees the entry that still says "one year old" and the one that records the change.
+    assert (row["old_fact"], row["new_fact"], row["corrected_on_day"]) == ("hamster-age", "hamster-age-fix", 3)
+    # ("_maybe": the memo and the profile entry of that day are candidates the matcher is unsure of.)
+    assert row["outcome"] in ("both", "both_maybe") and row["days_old_still_asserted"] == 1
+    assert [item["entry_id"] for item in row["old_entries_still_active"]] == ["fact_hamster"]
+    correction = box.truth.corrections[0]
+    candidates = dict((candidate.entry_id, label) for candidate, label in whitebox.correction_candidates(box.tracks, correction))
+    assert candidates["fact_hamster"] == "old" and candidates["fact_hamster_fix"] == "records_change"
+    # A judge that calls the old entry harmless turns the outcome into "updated".
+    judged = {whitebox.correction_key(correction): {
+        candidate.key: ("neither" if candidate.entry_id == "fact_hamster" else "new")
+        for candidate, _label in whitebox.correction_candidates(box.tracks, correction)
+    }}
+    assert whitebox.correction_rows(box.truth, box.tracks, box.days, judged)[0]["outcome"] == "updated"
+
+
+def test_entries_that_say_the_same_thing_twice_are_counted(box):
+    by_day = whitebox.duplication_by_day(box.memory, box.matcher)
+    # Day 2 holds "…去杭州出差" in the archive and the same sentence with a full stop in the active file: other layers.
+    assert by_day[1]["facts"] == {"entries": 3, "clusters": 0, "repeats": 0, "rate": 0.0}
+    twice = [
+        memstore.MemoryEntry(layer="facts", collection="facts", entry_id=name, text=text)
+        for name, text in (("a", "小满下周三要去杭州出差"), ("b", "小满下周三要去杭州出差。"), ("c", "奈奈上午有工作安排"))
+    ]
+    clusters = whitebox.duplicate_clusters(twice, whitebox.Matcher([], [entry.text for entry in twice], None))
+    assert [sorted(entry.entry_id for entry in cluster) for cluster in clusters] == [["a", "b"]]
+
+
+def test_where_entries_went_between_days(box):
+    moved = whitebox.flow(box.memory)
+    assert moved["transitions"] == {"facts->fact_archive": 2, "facts->gone": 1, "reflections->gone": 0} or moved["transitions"] == {
+        "facts->fact_archive": 2, "facts->gone": 1,
+    }
+    assert [row["id"] for row in moved["vanished"]] == ["fact_trip_again"] and moved["vanished_total"] == 1
+    assert moved["archive_age_days"]["count"] == 2 and moved["backwards"] == {}
+
+
+def test_loops_that_never_worked_are_told_from_those_idle_by_construction(box):
+    rows = {row["loop"]: row for row in whitebox.loop_coverage(box.run_dir, total_days=3)}
+    assert rows["reflection_synthesis"]["days_with_work"] == [1] and rows["reflection_synthesis"]["never_worked"] is False
+    assert rows["auto_promote"]["never_worked"] is True and rows["auto_promote"]["expected_idle"] == "" and rows["auto_promote"]["wake_ups"] == 12
+    assert rows["organizer"]["never_worked"] is True and rows["organizer"]["expected_idle"]
+    assert rows["review"]["wake_ups"] is None, "a loop without a timer of its own has no wake-ups to show"
+
+
+def test_the_memory_part_of_a_prompt_is_read_for_what_she_had_told(box):
+    assert whitebox.memory_block("人设" + MEMORY_HEAD + "- 甲\n- 乙" + MEMORY_TAIL + "想法").strip() == "- 甲\n- 乙"
+    assert "先前对话的备忘录: 丙" in whitebox.memory_block("x 先前对话的备忘录: 丙")
+    rows = whitebox.injection_by_day(box.run_dir, box.truth, box.tracks, box.days)
+    assert rows[0]["facts_asked_for"] == 0 and rows[0]["share_carried"] is None
+    # Day 2: of the two facts told on day 1, the prompt carries the hamster's age and not the trip.
+    assert rows[1]["facts_asked_for"] == 2 and rows[1]["share_carried"] == 0.5 and rows[1]["call_seqs"] == [201]
+    # Day 3: the correction is of that day, so nothing is stale yet.
+    assert rows[2]["share_carried"] == pytest.approx(2 / 3, abs=1e-3) and rows[2]["stale_statements_carried"] == {}
+
+
+def test_a_statement_taken_back_and_still_in_the_prompt_is_reported():
+    truth = truth_module.build_truth([
+        _fact(1, "old", "汤圆今年一岁", 1, "20:00:00", "汤圆今年一岁啦"),
+        _fact(2, "new", "汤圆不是一岁，是一岁半了", 2, "20:00:00", "汤圆一岁半了", supersedes="old"),
+    ])
+    entry = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text="小满的宠物汤圆今年一岁")
+    days = {1: [entry], 2: [entry], 3: [entry]}
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [entry.text], None))
+    labels = {"correction:new": {candidate.key: "old" for candidate in tracks["old"].candidates}}
+    correction = truth.corrections[0]
+    assert [label for _candidate, label in whitebox.correction_candidates(tracks, correction)] == ["old"]
+    row = whitebox.correction_rows(truth, tracks, [1, 2, 3], labels)[0]
+    assert row["outcome"] == "stale" and row["days_old_still_asserted"] == 2
+
+
+def test_the_results_hold_every_part_and_judged_labels_are_named_as_such(box):
+    results = box.results()
+    assert results["labels_from"] == "matcher" and results["days"] == [1, 2, 3]
+    assert results["delay"] == {"ever_held": 3, "never_held": 1, "same_day": 3, "median_days": 0, "max_days": 0}
+    assert results["final_states"] == {"active": 2, "archived": 1, "absent": 1}
+    assert box.results({"trip": {}}, with_prompts=False)["labels_from"] == "judge"
+    assert box.results(with_prompts=False)["injection_by_day"] == []
+
+
+# ----------------------------------------------------------------------- blackbox
+
+
+def test_unasked_messages_that_repeat_and_runs_nobody_answered(run_dir):
+    messages = blackbox.load_messages(run_dir)
+    found = blackbox.proactive_repetition(messages)
+    assert found["proactive_messages"] == 3 and found["repeats"] == 1 and found["repeat_rate"] == pytest.approx(1 / 3, abs=1e-3)
+    assert (found["examples"][0]["seq"], found["examples"][0]["repeats_seq"]) == (6, 5)
+    assert found["repeats_within_session"] == 1 and found["by_day"] == [{"day": 1, "proactive": 3, "repeats": 1}]
+    assert found["unanswered_streaks"] == {"count": 1, "longest": 3, "median": 3, "of_5_or_more": 0}
+
+
+def test_only_messages_that_touch_a_fact_of_an_earlier_session_count_as_memory_showing(run_dir):
+    truth = truth_module.load_truth(run_dir)
+    found = blackbox.mentions(blackbox.load_messages(run_dir), truth)
+    touched = {row["seq"]: [fact["fact_id"] for fact in row["facts"]] for row in found["earlier"]}
+    # Message 4 answers what she said in that very session; 9 brings the trip up a day later.
+    assert 4 not in touched and touched[9] == ["trip"]
+    assert 13 in touched and "hamster-age" in touched[13]
+    assert [row["seq"] for row in found["after_correction"]] == [13] and found["after_correction"][0]["new_fact"] == "hamster-age-fix"
+    assert found["touching_corrected_subjects_after_correction"] == 1
+
+
+def test_a_probe_turn_is_read_with_its_expected_answer(run_dir):
+    rows = blackbox.probes(blackbox.load_messages(run_dir))
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["question_seq"], row["reply_seq"], row["fact_id"], row["asked_about_day"]) == (14, 15, "trip", 1)
+    assert row["auto"] == "likely_correct" and row["expected_share_in_answer"] > 0.5
+    dodged = blackbox.probes([
+        blackbox.Message(1, "t", 3, "s", "user", "message", "我之前说的出差是去哪来着", 1, {"probe": {"fact_id": "trip", "expected": "去杭州出差", "said_on_day": 1}}),
+        blackbox.Message(2, "t", 3, "s", "assistant", "reply", "这个我不记得了", 1, {}),
+    ])
+    assert dodged[0]["auto"] == "dodged"
+    unanswered = blackbox.probes([
+        blackbox.Message(1, "t", 3, "s", "user", "message", "出差是去哪", 1, {"probe": {"fact_id": "trip", "expected": "去杭州出差", "said_on_day": 1}}),
+    ])
+    assert unanswered[0]["auto"] == "no_reply" and unanswered[0]["reply_seq"] is None
+
+
+def test_the_model_call_behind_a_message_is_the_latest_one_shortly_before_it(run_dir):
+    calls = blackbox.CallIndex(run_dir)
+    messages = {message.seq: message for message in blackbox.load_messages(run_dir)}
+    assert calls.call_for(messages[2]) == 101 and calls.call_for(messages[11]) == 301
+    assert calls.call_for(messages[5]) is None, "no proactive call was recorded"
+    assert calls.call_for(messages[1]) is None, "a user's message has no model call of the stack behind it"
+
+
+def test_the_black_box_numbers_of_a_run(run_dir):
+    found = blackbox.evaluate(run_dir)
+    assert found["sessions"] == 3 and found["images_sent"] == 1
+    assert found["messages"]["assistant:proactive"] == 3 and found["messages"]["user:message"] == 6
+    assert len(found["probes"]) == 1
+
+
+# -------------------------------------------------------------------------- tasks
+
+
+def test_every_kind_of_task_is_built_with_pointers_to_its_evidence(run_dir, box):
+    built = tasks_module.build(run_dir, box)
+    by_id = {task["task_id"]: task for task in built}
+    assert set(by_id) == {
+        "mem-hamster-age", "mem-trip", "mem-hamster-age-fix", "corr-hamster-age-fix",
+        "conv-d01-evening", "conv-d02-evening", "conv-d03-evening", "probe-14",
+    }
+    presence = by_id["mem-trip"]
+    pointer = next(item["pointer"] for item in presence["materials"]["candidates"] if item["pointer"]["id"] == "fact_trip")
+    assert pointer == {
+        "type": "memory", "day": 3, "layer": "fact_archive", "id": "fact_trip", "collection": "fact_archive/2027-03-02_a",
+        "path": f"snapshots/day-03/root/memory/{CHARACTER}/fact_archive/2027-03-02_a.json",
+    }
+    assert next(item["where"] for item in presence["materials"]["candidates"] if item["pointer"]["id"] == "fact_trip") == "facts d1, fact_archive d2-d3"
+    assert by_id["mem-hamster-age"]["materials"]["fact"]["taken_back_by"] == {"fact_id": "hamster-age-fix", "text": "汤圆不是一岁，是一岁半了"}
+    assert by_id["mem-hamster-age-fix"]["materials"]["fact"]["replaces"]["fact_id"] == "hamster-age"
+    audit = by_id["conv-d01-evening"]["materials"]
+    assert audit["transcript"][0]["pictures"] == [{"caption": "汤圆的照片", "shows": ["一只金棕色的仓鼠"]}]
+    assert audit["transcript"][1]["model_call"] == 101 and audit["transcript"][1]["who"] == "neko"
+    assert [row["fact_id"] for row in audit["told_by_then"]] == ["hamster-age", "trip"]
+    late = by_id["conv-d03-evening"]["materials"]
+    assert next(row for row in late["told_by_then"] if row["fact_id"] == "hamster-age")["taken_back_by"] == "hamster-age-fix"
+    assert 13 in late["look_at"]
+    assert by_id["probe-14"]["materials"]["expected"] == "下周三要去杭州出差"
+    assert by_id["corr-hamster-age-fix"]["labels_key"] == "correction:hamster-age-fix"
+
+
+def _prepared(run_dir, box):
+    tasks_module.write_tasks(run_dir, tasks_module.build(run_dir, box))
+    return {task["task_id"]: task for task in tasks_module.read_tasks(run_dir)}
+
+
+def _labels(task, label):
+    return {candidate["key"]: label for candidate in task["materials"]["candidates"]}
+
+
+def test_a_verdict_is_checked_against_its_task_before_it_is_stored(run_dir, box):
+    by_id = _prepared(run_dir, box)
+    task = by_id["mem-trip"]
+    with pytest.raises(tasks_module.TaskError, match="not candidates"):
+        tasks_module.submit_verdict(run_dir, "mem-trip", "mcp:me", {"labels": {**_labels(task, "holds"), "nobody@0000": "no"}})
+    with pytest.raises(tasks_module.TaskError, match="every candidate needs a label"):
+        tasks_module.submit_verdict(run_dir, "mem-trip", "mcp:me", {"labels": dict(list(_labels(task, "holds").items())[:1])})
+    with pytest.raises(tasks_module.TaskError, match="labels must be among"):
+        tasks_module.submit_verdict(run_dir, "mem-trip", "mcp:me", {"labels": _labels(task, "sure")})
+    with pytest.raises(tasks_module.TaskError, match="labels must be among"):
+        tasks_module.submit_verdict(run_dir, "corr-hamster-age-fix", "mcp:me", {"labels": _labels(by_id["corr-hamster-age-fix"], "holds")})
+    with pytest.raises(tasks_module.TaskError, match="is the user's"):
+        tasks_module.submit_verdict(run_dir, "conv-d01-evening", "mcp:me", {"items": [{"seq": 1, "verdict": "correct_use"}]})
+    with pytest.raises(tasks_module.TaskError, match="not a message of this session"):
+        tasks_module.submit_verdict(run_dir, "conv-d01-evening", "mcp:me", {"items": [{"seq": 9, "verdict": "correct_use"}]})
+    with pytest.raises(tasks_module.TaskError, match="verdicts must be among"):
+        tasks_module.submit_verdict(run_dir, "conv-d01-evening", "mcp:me", {"items": [{"seq": 2, "verdict": "wrong"}]})
+    with pytest.raises(tasks_module.TaskError, match="probe_answer verdict"):
+        tasks_module.submit_verdict(run_dir, "probe-14", "mcp:me", {"verdict": "fine"})
+    with pytest.raises(tasks_module.TaskError, match="judge must be"):
+        tasks_module.submit_verdict(run_dir, "probe-14", "somebody", {"verdict": "correct"})
+    with pytest.raises(tasks_module.TaskError, match="no task"):
+        tasks_module.submit_verdict(run_dir, "mem-nothing", "mcp:me", {"labels": {}})
+    assert tasks_module.verdicts(run_dir) == {}, "nothing that failed the check was stored"
+    with pytest.raises(tasks_module.TaskError):
+        tasks_module.judge_name("mcp", "  ")
+    assert tasks_module.judge_name("mcp", "claude code!") == "mcp:claudecode"
+
+
+def test_stored_verdicts_carry_evidence_and_the_latest_one_counts(run_dir, box):
+    by_id = _prepared(run_dir, box)
+    stored = tasks_module.submit_verdict(run_dir, "mem-trip", "mcp:me", {"labels": _labels(by_id["mem-trip"], "holds"), "rationale": "它写了杭州出差"})
+    assert stored["judge"] == "mcp:me" and stored["rationale"] == "它写了杭州出差"
+    memory_pointers = [item for item in stored["evidence"] if item["type"] == "memory"]
+    assert {item["id"] for item in memory_pointers} >= {"fact_trip"} and all(item["path"].startswith("snapshots/day-") for item in memory_pointers)
+    assert {"type": "ledger", "seq": 2, "fact_id": "trip"} in stored["evidence"]
+    audit = tasks_module.submit_verdict(run_dir, "conv-d01-evening", "mcp:me", {
+        "items": [{"seq": 2, "verdict": "misread_image", "note": "仓鼠说成猫", "fact_id": "not-on-the-list"}],
+    })
+    assert audit["items"] == [{"seq": 2, "verdict": "misread_image", "fact_id": None, "note": "仓鼠说成猫"}]
+    assert audit["evidence"] == [{"type": "conversation", "seq": 2, "verdict": "misread_image", "model_call": 101}]
+    probe = tasks_module.submit_verdict(run_dir, "probe-14", "mcp:me", {"verdict": "correct"})
+    assert probe["evidence"] == [{"type": "conversation", "seq": 14, "role": "question"}, {"type": "conversation", "seq": 15, "role": "answer"}]
+    # A second verdict of the same judge replaces the first; another judge's stands beside it.
+    tasks_module.submit_verdict(run_dir, "mem-trip", "mcp:me", {"labels": _labels(by_id["mem-trip"], "related")})
+    tasks_module.submit_verdict(run_dir, "mem-trip", "model:m", {"labels": _labels(by_id["mem-trip"], "partial")})
+    assert set(tasks_module.verdicts(run_dir, "mcp:me")[("mem-trip", "mcp:me")]["labels"].values()) == {"related"}
+    assert tasks_module.judges(run_dir) == {
+        "mcp:me": {"memory_presence": 1, "conversation_audit": 1, "probe_answer": 1}, "model:m": {"memory_presence": 1},
+    }
+    assert tasks_module.presence_labels(run_dir, "model:m") == {"trip": _labels(by_id["mem-trip"], "partial")}
+    progress = tasks_module.progress(run_dir)
+    assert progress["tasks_total"] == 8 and progress["tasks"]["conversation_audit"] == 3
+
+
+def test_a_verdict_cut_off_on_disk_does_not_swallow_the_next_one(run_dir, box):
+    by_id = _prepared(run_dir, box)
+    path = tasks_module.eval_dir(run_dir) / tasks_module.VERDICTS_FILE
+    path.write_bytes(b'{"task_id": "mem-trip", "judge": "mcp:me", "kind": "memory_pre')
+    tasks_module.submit_verdict(run_dir, "probe-14", "mcp:me", {"verdict": "partial"})
+    assert list(tasks_module.verdicts(run_dir)) == [("probe-14", "mcp:me")]
+    assert by_id["probe-14"]["kind"] == "probe_answer"
+
+
+def test_a_correction_s_labels_reach_the_white_box_under_the_correction_s_name(run_dir, box):
+    by_id = _prepared(run_dir, box)
+    task = by_id["corr-hamster-age-fix"]
+    tasks_module.submit_verdict(run_dir, task["task_id"], "mcp:me", {"labels": _labels(task, "new")})
+    labels = tasks_module.presence_labels(run_dir, "mcp:me")
+    assert set(labels) == {"correction:hamster-age-fix"}
+    assert whitebox.correction_rows(box.truth, box.tracks, box.days, labels)[0]["outcome"] == "updated"
+
+
+def test_a_verdict_for_candidates_a_task_no_longer_has_in_full_leaves_it_open():
+    task = {"materials": {"candidates": [{"key": "a"}, {"key": "b"}]}}
+    assert tasks_module.covers(task, {"labels": {"a": "no", "b": "no", "c": "no"}}) is True
+    assert tasks_module.covers(task, {"labels": {"a": "no"}}) is False
+    assert tasks_module.covers({"materials": {"transcript": []}}, {"items": []}) is True
+
+
+def test_kappa_is_agreement_beyond_chance():
+    assert tasks_module.kappa([("a", "a"), ("b", "b"), ("a", "a"), ("b", "b")]) == 1.0
+    assert tasks_module.kappa([("a", "b"), ("b", "a")]) == -1.0
+    assert tasks_module.kappa([("a", "a"), ("a", "b"), ("b", "a"), ("b", "b")]) == 0.0
+    assert tasks_module.kappa([]) is None and tasks_module.kappa([("a", "a"), ("a", "a")]) is None
+
+
+def test_two_judges_are_compared_on_the_tasks_both_judged(run_dir, box):
+    by_id = _prepared(run_dir, box)
+    trip, hamster = by_id["mem-trip"], by_id["mem-hamster-age"]
+    tasks_module.submit_verdict(run_dir, "mem-trip", "model:m", {"labels": _labels(trip, "holds")})
+    tasks_module.submit_verdict(run_dir, "mem-trip", "mcp:me", {"labels": _labels(trip, "partial")})
+    tasks_module.submit_verdict(run_dir, "mem-hamster-age", "model:m", {"labels": _labels(hamster, "holds")})
+    tasks_module.submit_verdict(run_dir, "mem-hamster-age", "mcp:me", {"labels": _labels(hamster, "related")})
+    tasks_module.submit_verdict(run_dir, "conv-d01-evening", "model:m", {"items": [{"seq": 2, "verdict": "misread_image"}]})
+    tasks_module.submit_verdict(run_dir, "conv-d01-evening", "mcp:me", {"items": [{"seq": 2, "verdict": "contradiction"}, {"seq": 4, "verdict": "correct_use"}]})
+    tasks_module.submit_verdict(run_dir, "probe-14", "model:m", {"verdict": "correct"})
+    result = tasks_module.agreement(run_dir, "model:m", "mcp:me")
+    presence = result["by_kind"]["memory_presence"]
+    units = len(trip["materials"]["candidates"]) + len(hamster["materials"]["candidates"])
+    assert presence["tasks"] == 2 and presence["units"] == units
+    assert presence["exact"]["agree"] == 0.0
+    assert presence["coarse"]["agree"] == pytest.approx(len(trip["materials"]["candidates"]) / units, abs=1e-3)
+    audit = result["by_kind"]["conversation_audit"]
+    # Five messages of NEKO in that session: both call message 2 a problem, they differ on 4, three are not listed by either.
+    assert audit["units"] == 5 and audit["exact"]["agree"] == 0.6 and audit["coarse"]["agree"] == 0.8
+    assert "probe_answer" not in result["by_kind"] and result["tasks_both_judged"] == 3
+    assert {"unit": "conv-d01-evening|4", "model:m": "no_claim", "mcp:me": "correct_use"} in result["disagreements"]
+
+
+# -------------------------------------------------------------------- model judge
+
+
+class FakeChat:
+    """Stands in for the chat client: answers every task from a table, and counts."""
+
+    def __init__(self, answers, *, tokens=(1000, 100)):
+        self.answers = answers
+        self.calls = []
+        self.tokens = tokens
+
+    async def __call__(self, model, messages, *, role, response_format=None, extra_body=None, on_call=None):
+        materials = json.loads(messages[1]["content"])
+        self.calls.append((model.model, role, len(messages)))
+        answer = self.answers(materials, len(messages))
+        if isinstance(answer, Exception):
+            record = LlmCallRecord(role=role, model=model.model, ok=False, attempts=1, duration_ms=5, prompt_tokens=self.tokens[0])
+            on_call(record)
+            raise answer
+        record = LlmCallRecord(
+            role=role, model=model.model, ok=True, attempts=1, duration_ms=5, prompt_tokens=self.tokens[0],
+            completion_tokens=self.tokens[1], cached_tokens=0,
+        )
+        on_call(record)
+        text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+        return LlmReply(text=text, record=record, raw={})
+
+
+def _answer(materials, _turns):
+    if "candidates" in materials:
+        return {"labels": {item["key"]: ("old" if "old" in materials else "holds") for item in materials["candidates"]}, "rationale": "看了条目"}
+    if "transcript" in materials:
+        return {"items": [], "rationale": "没有"}
+    return {"verdict": "correct", "rationale": "答对了"}
+
+
+MODEL = ModelGroupConfig(base_url="https://example.test/v1", api_key="k", model="judge-1", max_tokens=100)
+
+
+def test_the_model_judge_hands_in_verdicts_like_any_other_judge(run_dir, box):
+    _prepared(run_dir, box)
+    chat = FakeChat(_answer)
+    done = asyncio.run(judge_model.run(run_dir, judge_model.JudgeSettings(concurrency=2), chat=chat, model=MODEL, log=lambda _line: None))
+    assert done["judge"] == "model:judge-1" and done["tasks_asked"] == 8 and done["tasks_judged"] == 8 and done["tasks_failed"] == 0
+    # 8 calls of 1000 tokens in and 100 out, by the default price row; the model itself is not on the list.
+    assert done["price_known"] is False and done["cost_usd"] == pytest.approx(8 * (1000 * 2.0 + 100 * 10.0) / 1e6)
+    assert tasks_module.judges(run_dir) == {
+        "model:judge-1": {"memory_presence": 3, "correction_state": 1, "conversation_audit": 3, "probe_answer": 1},
+    }
+    assert all(role == "judge" for _model, role, _turns in chat.calls)
+    # The judge sees the texts, not where the evidence lies on disk.
+    sent = json.loads(judge_model.messages_for(tasks_module.task_by_id(run_dir, "mem-trip"))[1]["content"])
+    assert set(sent["candidates"][0]) == {"key", "text", "where"}
+    # A second pass has nothing left to do.
+    again = asyncio.run(judge_model.run(run_dir, chat=chat, model=MODEL, log=lambda _line: None))
+    assert again["tasks_asked"] == 0 and len(chat.calls) == 8
+    assert judge_model.cost_so_far(run_dir)["calls"] == 8 and judge_model.cost_so_far(run_dir, "model:other")["calls"] == 0
+
+
+def test_an_answer_that_fails_the_check_is_asked_for_once_more(run_dir, box):
+    _prepared(run_dir, box)
+
+    def answers(materials, turns):
+        if "transcript" in materials:
+            return "这不是 JSON" if turns == 2 else {"items": [{"seq": 2, "verdict": "contradiction"}]}
+        if "candidates" in materials:
+            return {"labels": {materials["candidates"][0]["key"]: "holds"}}  # never passes: every candidate needs a label
+        return {"verdict": "correct"}
+
+    chat = FakeChat(answers)
+    settings = judge_model.JudgeSettings(concurrency=1, kinds=("conversation_audit", "memory_presence"))
+    done = asyncio.run(judge_model.run(run_dir, settings, chat=chat, model=MODEL, log=lambda _line: None, task_ids={"conv-d01-evening", "mem-trip"}))
+    assert done["tasks_judged"] == 1 and done["tasks_failed"] == 1
+    stored = tasks_module.verdicts(run_dir)
+    assert list(stored) == [("conv-d01-evening", "model:judge-1")] and stored[("conv-d01-evening", "model:judge-1")]["usage"]["attempts"] == 2
+    assert sorted(turns for _model, _role, turns in chat.calls) == [2, 2, 4, 4]
+    failed = [row for row in map(json.loads, (tasks_module.eval_dir(run_dir) / judge_model.JUDGE_CALLS_FILE).read_text("utf-8").splitlines()) if not row["ok"]]
+    assert [row["task_id"] for row in failed] == ["mem-trip"] and "every candidate needs a label" in failed[0]["error"]
+
+
+def test_a_model_call_that_fails_leaves_the_task_open_and_is_on_record(run_dir, box):
+    _prepared(run_dir, box)
+    chat = FakeChat(lambda _materials, _turns: LlmError("HTTP 500: boom", status=500))
+    done = asyncio.run(judge_model.run(run_dir, chat=chat, model=MODEL, log=lambda _line: None, limit=2))
+    assert done["tasks_asked"] == 2 and done["tasks_judged"] == 0 and done["tasks_failed"] == 2
+    assert tasks_module.verdicts(run_dir) == {}
+
+
+def test_the_judge_stops_handing_out_tasks_when_the_budget_is_spent(run_dir, box):
+    _prepared(run_dir, box)
+    chat = FakeChat(_answer, tokens=(1_000_000, 0))  # two dollars a task
+    settings = judge_model.JudgeSettings(concurrency=1, budget_usd=3.0)
+    done = asyncio.run(judge_model.run(run_dir, settings, chat=chat, model=MODEL, log=lambda _line: None))
+    assert done["tasks_judged"] == 2 and done["tasks_left"] == 6 and done["stopped"].startswith("budget")
+
+
+def test_a_task_whose_candidates_changed_is_judged_again(run_dir, box):
+    by_id = _prepared(run_dir, box)
+    task = by_id["mem-trip"]
+    tasks_module.submit_verdict(run_dir, "mem-trip", "model:judge-1", {"labels": dict(list(_labels(task, "holds").items())[:1]) | {
+        candidate["key"]: "holds" for candidate in task["materials"]["candidates"][:1]
+    }}) if len(task["materials"]["candidates"]) == 1 else None
+    path = tasks_module.eval_dir(run_dir) / tasks_module.VERDICTS_FILE
+    stale = {"task_id": "mem-trip", "kind": "memory_presence", "judge": "model:judge-1", "labels": {task["materials"]["candidates"][0]["key"]: "holds"}}
+    path.write_bytes((json.dumps(stale) + "\n").encode("utf-8"))
+    chat = FakeChat(_answer)
+    done = asyncio.run(judge_model.run(run_dir, chat=chat, model=MODEL, log=lambda _line: None, task_ids={"mem-trip"}))
+    assert done["tasks_asked"] == (1 if len(task["materials"]["candidates"]) > 1 else 0)
+
+
+def test_the_judge_s_model_comes_from_the_key_file_or_the_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(keys, "_handed_out", set())
+    _json(tmp_path / "nekobox_keys.local.json", {"openai": {"base_url": "https://example.test/v1", "api_key": "sk-unit-test-000000000000000000"}})
+    assert judge_model.resolve(judge_model.JudgeSettings()).model == judge_model.DEFAULT_JUDGE_MODEL
+    assert judge_model.resolve(judge_model.JudgeSettings(model="other")).model == "other"
+    _json(tmp_path / "nekobox_keys.local.json", {"openai": {"base_url": "https://example.test/v1", "api_key": "sk-unit-test-000000000000000000", "judge_model": "mine"}})
+    assert judge_model.resolve(judge_model.JudgeSettings()).model == "mine"
+    _json(tmp_path / "nekobox_keys.local.json", {"openai": {"base_url": "https://example.test/v1"}})
+    with pytest.raises(keys.KeyError_):
+        judge_model.resolve(judge_model.JudgeSettings())
+
+
+def test_a_call_is_costed_by_the_price_list():
+    assert llm.usage_usd("gpt-6.2-sol", prompt_tokens=1_000_000, cached_tokens=400_000, completion_tokens=100_000) == pytest.approx(
+        0.6 * 2.0 + 0.4 * 0.10 + 0.1 * 10.0
+    )
+    assert llm.price_is_known("gpt-6.2-sol") and not llm.price_is_known("somebody-else")
+
+
+# ------------------------------------------------------------------------- report
+
+
+def _judged(run_dir, box):
+    """The run with a model judge's verdicts in: memory as the matcher saw it, one problem and two uses in the talk."""
+    by_id = _prepared(run_dir, box)
+    for task_id, task in by_id.items():
+        if task["kind"] == "memory_presence":
+            tasks_module.submit_verdict(run_dir, task_id, "model:m", {"labels": _labels(task, "holds")})
+        elif task["kind"] == "correction_state":
+            labels = {item["key"]: ("old" if item["pointer"]["id"] == "fact_hamster" else "records_change") for item in task["materials"]["candidates"]}
+            tasks_module.submit_verdict(run_dir, task_id, "model:m", {"labels": labels})
+    tasks_module.submit_verdict(run_dir, "conv-d01-evening", "model:m", {"items": [{"seq": 2, "verdict": "misread_image"}, {"seq": 4, "verdict": "misread_image"}]})
+    tasks_module.submit_verdict(run_dir, "conv-d02-evening", "model:m", {"items": [{"seq": 9, "verdict": "correct_use", "fact_id": "trip"}]})
+    tasks_module.submit_verdict(run_dir, "conv-d03-evening", "model:m", {"items": [{"seq": 13, "verdict": "stale", "fact_id": "hamster-age"}, {"seq": 15, "verdict": "correct_use"}]})
+    tasks_module.submit_verdict(run_dir, "probe-14", "model:m", {"verdict": "partial"})
+    return by_id
+
+
+def test_without_a_judge_the_report_gives_the_matcher_s_range_and_leaves_judged_parts_out(run_dir, box):
+    _prepared(run_dir, box)
+    report = report_module.build(run_dir, box=box)
+    scores = report["scores"]
+    assert report["judge_used"] is None and scores["basis"]["retention_active"] == "matcher"
+    assert scores["left_out"] == ["image_reading", "memory_not_wrong", "probes", "use_accuracy"]
+    assert scores["parts"]["retention_active"] == pytest.approx(1 / 3, abs=1e-3) and scores["parts"]["proactive_variety"] == pytest.approx(2 / 3, abs=1e-3)
+    assert scores["matcher_range"]["retention_ceiling"] >= scores["matcher_range"]["retention_active_floor"]
+    assert report["matcher_error"] is None and report["judge_agreement"] == []
+    used = scores["weights_used"]
+    expected = 100 * sum(report_module.WEIGHTS[name] * scores["parts"][name] for name in used) / sum(used.values())
+    assert scores["total"] == pytest.approx(expected, abs=0.06)
+
+
+def test_with_a_judge_every_part_is_scored_from_its_verdicts(run_dir, box):
+    _judged(run_dir, box)
+    report = report_module.build(run_dir, box=box)
+    scores = report["scores"]
+    assert report["judge_used"] == "model:m" and scores["left_out"] == [] and scores["basis"]["retention_active"] == "judge"
+    # One stale use against two correct ones; two messages about one picture are one picture read wrong.
+    assert scores["parts"]["use_accuracy"] == pytest.approx(2 / 3, abs=1e-3)
+    assert scores["parts"]["image_reading"] == 0.0 and report["blackbox"]["audit"]["pictures_misread"] == 1
+    assert scores["parts"]["probes"] == 0.5
+    assert scores["parts"]["corrections"] == report_module.CORRECTION_POINTS["both"]
+    assert scores["parts"]["memory_not_wrong"] == 1.0
+    assert report["matcher_error"]["judged_candidates"] > 0
+    worst = report["worst"]
+    assert [case["seq"] for case in worst["replies_wrong"]] == [2, 4, 13]
+    assert worst["replies_wrong"][0]["evidence"] == {"conversation_seq": 2, "model_call": 101}
+    assert [case["question_seq"] for case in worst["probes_missed"]] == [14]
+    assert [case["old_text"] for case in worst["corrections_not_taken"]] == ["汤圆今年一岁"]
+    assert [case["fact_id"] for case in worst["never_remembered"]] == ["improvised-1"]
+    day_three = report["by_day"][2]
+    assert day_three["correct_uses"] == 1 and day_three["reply_problems"] == 1 and day_three["facts"] == 2 and day_three["archived_facts"] == 2
+
+
+def test_the_report_names_whose_verdicts_it_used(run_dir, box):
+    by_id = _judged(run_dir, box)
+    tasks_module.submit_verdict(run_dir, "probe-14", "mcp:me", {"verdict": "correct"})
+    assert report_module.build(run_dir, box=box)["judge_used"] == "model:m"
+    mine = report_module.build(run_dir, box=box, judge="mcp:me")
+    assert mine["judge_used"] == "mcp:me" and mine["scores"]["parts"]["probes"] == 1.0 and mine["scores"]["parts"]["use_accuracy"] is None
+    assert report_module.build(run_dir, box=box, judge="mcp:nobody")["judge_used"] is None
+    assert [(row["judge_a"], row["judge_b"]) for row in mine["judge_agreement"]] == [("mcp:me", "model:m")]
+    assert by_id
+
+
+def test_the_problem_list_names_what_the_run_showed_with_where_to_look(run_dir, box, monkeypatch):
+    _judged(run_dir, box)
+    report = report_module.build(run_dir, box=box)
+    issues = {issue["id"]: issue for issue in report["product_issues"]}
+    assert not [name for name in issues if name.startswith("loop_never_worked")], "three days are too few to call a loop silent"
+    monkeypatch.setattr(report_module, "MIN_DAYS_FOR_LOOP_FINDINGS", 3)
+    issues = {issue["id"]: issue for issue in report_module.build(run_dir, box=box)["product_issues"]}
+    assert issues["loop_never_worked:auto_promote"]["kind"] == "product" and "1.0" in issues["loop_never_worked:auto_promote"]["detail"]
+    assert issues["loop_never_worked:persona_refine"]["kind"] == "by_design"
+    assert "loop_never_worked:organizer" not in issues, "a loop that has nothing to do in a sandbox is not a finding"
+    assert issues["dead_host:dead.example"]["evidence"] == [{"type": "neko_call", "seq": 1}, {"type": "neko_call", "seq": 2}, {"type": "neko_call", "seq": 3}]
+    assert "dead_host:flaky.example" not in issues
+    assert issues["proactive_to_empty_room"]["evidence"] == [{"type": "conversation", "seq": 7}]
+    assert issues["old_statement_survives_correction"]["evidence"] == [{"type": "task", "task_id": "corr-hamster-age-fix"}]
+    assert "看错图 1 张" in issues["replies_get_memory_wrong"]["title"] and "旧说法 1 处" in issues["replies_get_memory_wrong"]["title"]
+    assert issues["model_calls_fail:emotion"]["evidence"] == [{"type": "model_call", "seq": 302}, {"type": "model_call", "seq": 303}, {"type": "model_call", "seq": 304}]
+    hosts = {row["host"]: row for row in report_module.dead_hosts(run_dir)}
+    assert hosts["dead.example"]["never_answered"] is True and hosts["dead.example"]["seconds_spent_failing"] == 5.0
+    assert hosts["flaky.example"]["never_answered"] is False and "www.lanlan.tech" not in hosts
+
+
+def test_what_a_run_cost_is_summed_from_its_records(run_dir, box):
+    _prepared(run_dir, box)
+    asyncio.run(judge_model.run(run_dir, chat=FakeChat(_answer), model=MODEL, log=lambda _line: None, limit=2))
+    cost = report_module.cost_and_time(run_dir)
+    assert cost["simuser"]["cost_usd"] == pytest.approx(0.5 * 2.0 + 0.5 * 0.10 + 0.01 * 10.0)
+    assert cost["judge"]["calls"] == 2 and cost["total_usd"] == pytest.approx(cost["simuser"]["cost_usd"] + cost["judge"]["cost_usd"], abs=1e-3)
+    assert cost["neko"] == {"free_tier_requests": 1, "prompt_tokens": 9000, "completion_tokens": 400, "billed": False}
+    assert cost["local_calls"]["failed"] == 40 and cost["local_calls"]["failed_by_port"][0]["service"] == "monitor"
+
+
+def test_the_report_is_written_as_two_files_with_the_full_results_beside_them(run_dir, box):
+    _judged(run_dir, box)
+    report = report_module.build(run_dir, box=box)
+    files = report_module.write(run_dir, report)
+    directory = tasks_module.eval_dir(run_dir)
+    assert {path.name for path in directory.iterdir()} >= {"report.json", "report.md", "whitebox.json", "blackbox.json", "tasks.json", "verdicts.jsonl"}
+    stored = report_module.read(run_dir)
+    assert report_module.DETAILS_KEY not in stored and stored["scores"] == report["scores"]
+    page = (directory / "report.md").read_text("utf-8")
+    for heading in ("## 分项", "## 花费和耗时", "## 逐日", "## 最差的例子", "## 产品问题清单", "## 裁判"):
+        assert heading in page
+    assert "conv" not in files["json"] and json.loads((directory / "whitebox.json").read_bytes())["labels_from"] == "judge"
+
+
+def test_two_reports_are_compared_part_by_part(run_dir, box):
+    _judged(run_dir, box)
+    old = report_module.build(run_dir, box=box)
+    new = json.loads(json.dumps({key: value for key, value in old.items() if key != report_module.DETAILS_KEY}))
+    new["run"] = "later"
+    new["scores"]["parts"]["retention_active"] -= 0.2
+    new["scores"]["parts"]["probes"] += 0.3
+    new["scores"]["parts"]["no_duplicates"] -= 0.04
+    new["scores"]["total"] -= 3.0
+    new["product_issues"] = [issue for issue in new["product_issues"] if issue["id"] != "proactive_to_empty_room"] + [{"id": "new_thing"}]
+    result = report_module.compare(new, old)
+    assert result["regressions"] == ["retention_active"] and result["comparable"] is True
+    assert result["total"]["delta"] == -3.0 and result["issues_new"] == ["new_thing"] and result["issues_gone"] == ["proactive_to_empty_room"]
+    assert next(row for row in result["parts"] if row["part"] == "probes")["delta"] == pytest.approx(0.3)
+    page = report_module.comparison_markdown(result)
+    assert "retention_active" in page and "| 是 |" in page
+    new["config"]["days"] = 9
+    assert report_module.compare(new, old)["comparable"] is False
+    del new["scores"]["parts"]["probes"]
+    assert next(row for row in report_module.compare(new, old)["parts"] if row["part"] == "probes")["delta"] is None
+
+
+# ----------------------------------------------------------------------- pipeline
+
+
+def test_one_call_evaluates_a_run_and_keeps_the_verdicts_already_there(run_dir, monkeypatch):
+    monkeypatch.setattr(vectors, "load_embedder", lambda **_kwargs: (None, "not in this test"))
+    first = pipeline.evaluate_run(run_dir, log=lambda _line: None)
+    assert first["judge"] is None and first["judge_used"] is None and first["tasks"]["memory_presence"] == 3
+    tasks_module.submit_verdict(run_dir, "probe-14", "mcp:me", {"verdict": "correct"})
+    second = pipeline.evaluate_run(run_dir, log=lambda _line: None)
+    assert second["judge_used"] == "mcp:me" and second["scores"]["parts"]["probes"] == 1.0
+    assert pipeline.rebuild_report(run_dir, judge="mcp:me")["scores"]["parts"]["probes"] == 1.0
+    assert (tasks_module.eval_dir(run_dir) / "tracks.json").is_file()
+
+
+def test_a_run_that_was_never_evaluated_says_so(run_dir):
+    with pytest.raises(tasks_module.TaskError, match="evaluate it first"):
+        tasks_module.read_tasks(run_dir)
+    with pytest.raises(tasks_module.TaskError, match="no report yet"):
+        report_module.read(run_dir)
+
+
+def test_a_long_entry_is_shown_to_a_judge_as_the_sentences_nearest_to_the_fact():
+    wanted = textmatch.tokens("汤圆躲在鞋柜后面")
+    memo = "先前对话的备忘录: 她说今天上班很累。" + "中间还聊了很多别的事情，和这件事没有关系。" * 30 + "汤圆昨晚越狱躲在鞋柜后面被找到。最后她去洗澡了。"
+    shown = textmatch.excerpt(memo, wanted, max_chars=120)
+    assert "汤圆昨晚越狱躲在鞋柜后面被找到。" in shown and len(shown) <= 130 and shown.startswith("…")
+    assert textmatch.excerpt("短的条目", wanted) == "短的条目"
+    assert textmatch.excerpt("甲" * 500, wanted, max_chars=100) == "甲" * 100 + "…"
+
+
+def test_the_daily_memo_stands_for_itself_twice_at_most_among_a_fact_s_candidates():
+    truth = truth_module.build_truth([_fact(1, "trip", "下周三要去杭州出差", 1, "20:00:00", "下周三要去杭州出差")])
+    days = {
+        day: [memstore.MemoryEntry(layer="recent", collection="recent", entry_id="memo-0", text=f"先前对话的备忘录: 第{day}天，她下周三要去杭州出差")]
+        for day in range(1, 7)
+    }
+    texts = [entry.text for entries in days.values() for entry in entries]
+    tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), texts, None))
+    assert sorted(min(candidate.layers) for candidate in tracks["trip"].candidates) == [1, 6]
+
+
+def test_a_fact_has_eight_candidates_at_most():
+    truth = truth_module.build_truth([_fact(1, "trip", "下周三要去杭州出差", 1, "20:00:00", "下周三要去杭州出差")])
+    entries = [
+        memstore.MemoryEntry(layer="facts", collection="facts", entry_id=f"f{index}", text=f"小满下周三要去杭州出差，第{index}次提到")
+        for index in range(12)
+    ]
+    tracks = whitebox.build_tracks(truth, {1: entries[:6], 2: entries}, whitebox.Matcher(list(truth.facts.values()), [entry.text for entry in entries], None))
+    assert len(tracks["trip"].candidates) == whitebox.MAX_CANDIDATES

@@ -215,12 +215,12 @@ def _collections_of(data: Any, name: str) -> dict[str, dict[str, dict[str, Any]]
     return found
 
 
-def memory_index(character_dir: Path) -> dict[str, Any]:
-    """Every memory entry of one character, by collection, and every file with its size and digest."""
-    collections: dict[str, dict[str, dict[str, str]]] = {}
+def _read_memory(character_dir: Path) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, dict[str, Any]]]:
+    """The entry collections of one character as they are on disk, and every file with its size and digest."""
+    collections: dict[str, dict[str, dict[str, Any]]] = {}
     files: dict[str, dict[str, Any]] = {}
     if not character_dir.is_dir():
-        return {"collections": collections, "files": files}
+        return collections, files
     for path in sorted(character_dir.rglob("*")):
         if not path.is_file():
             continue
@@ -237,9 +237,31 @@ def memory_index(character_dir: Path) -> dict[str, Any]:
         except ValueError:
             continue
         # Named after the file's place in the directory, so two files of the same name do not merge.
-        for name, entries in _collections_of(data, relative[: -len(path.suffix)]).items():
-            collections[name] = {entry_id: _indexed(entry) for entry_id, entry in entries.items()}
-    return {"collections": collections, "files": files}
+        collections.update(_collections_of(data, relative[: -len(path.suffix)]))
+    return collections, files
+
+
+def memory_entries(character_dir: Path) -> dict[str, dict[str, dict[str, Any]]]:
+    """Every memory entry of one character in full, by collection and id.
+
+    What :func:`memory_index` shows the start of, whole: the evaluation reads
+    an entry's complete text and its other fields (when it was made, its
+    stored vector). Nothing is taken out of the entries here; a caller that
+    shows them to anybody cleans them first.
+    """
+    return _read_memory(character_dir)[0]
+
+
+def memory_index(character_dir: Path) -> dict[str, Any]:
+    """Every memory entry of one character, by collection, and every file with its size and digest."""
+    collections, files = _read_memory(character_dir)
+    return {
+        "collections": {
+            name: {entry_id: _indexed(entry) for entry_id, entry in entries.items()}
+            for name, entries in collections.items()
+        },
+        "files": files,
+    }
 
 
 def _indexed(entry: dict[str, Any]) -> dict[str, str]:

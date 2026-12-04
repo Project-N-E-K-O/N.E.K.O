@@ -30,6 +30,7 @@ SHARE_LEVELS = ("eager", "normal", "reluctant")
 #: The hour each named part of the day starts at.
 TIME_SLOTS = {"morning": 6, "day": 12, "evening": 19, "night": 22}
 _CLOCK_TIME = re.compile(r"^([01]?[0-9]|2[0-3]):([0-5][0-9])$")
+_DATA_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 #: Ids of facts the simulated user made up during a run. The ledger numbers
 #: them; no fact of a persona card or calendar may use the prefix.
 IMPROVISED_PREFIX = "improvised-"
@@ -232,11 +233,16 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
     )
 
 
-def load_persona(persona_id: str, *, data_dir: Path | None = None) -> Persona:
+def load_persona(persona_id: str, *, data_dir: Path | None = None, calendar: str = "") -> Persona:
+    """A persona with its life calendar. ``calendar`` names another calendar written for the same persona card."""
     directory = data_dir or paths.SIMUSER_DATA_DIR
+    calendar = calendar or persona_id
+    if not _DATA_NAME.match(persona_id) or not _DATA_NAME.match(calendar):
+        # Both become file names below the data directory, nothing else.
+        raise PersonaError("a persona and a calendar are named with letters, digits, '-' and '_'")
     return parse_persona(
         _read_json(directory / f"persona_{persona_id}.json"),
-        _read_json(directory / f"calendar_{persona_id}.json"),
+        _read_json(directory / f"calendar_{calendar}.json"),
     )
 
 

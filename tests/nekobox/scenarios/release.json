@@ -1,0 +1,50 @@
+{
+  "name": "release",
+  "tier": "release",
+  "title": "发版前",
+  "purpose": "完整 18 个模拟日：全部 6 处改口、两轮每周循环、事实和反思的归档、第 12 天整天不在、一次闪退；第 4、7、10、13、16 天各问 2 道回访题。发版前跑一次，和上一次发版的基线对比。",
+  "expects": "约 4.4 小时（实测 263.5 分钟，不含回访题）；模拟用户约 2.1 美元，模型裁判约 1.7 美元；发往免费版约 3900 次请求。",
+  "run": {
+    "start": "2027-03-01T07:30:00",
+    "seed": 7,
+    "persona": "xiaoman",
+    "greeting": true,
+    "simuser": {
+      "provider": "openai",
+      "key_source": {
+        "file_section": "openai"
+      },
+      "timeout": 90
+    },
+    "neko": {
+      "core_api": "free",
+      "assist_api": "free",
+      "character_name": "奈奈",
+      "language": "zh-CN",
+      "free_route": "mainland",
+      "content_region": "china"
+    },
+    "days": 18,
+    "app_closed": {
+      "overnight_probability": 0.25,
+      "away_days": [
+        12
+      ],
+      "crashes": 1
+    },
+    "proactive": {
+      "max_requests_per_linger": 12
+    },
+    "probes": {
+      "enabled": true,
+      "every_days": 3,
+      "first_day": 4,
+      "per_day": 2,
+      "min_age_days": 2
+    }
+  },
+  "judge": {
+    "enabled": true,
+    "budget_usd": 4.0
+  }
+}
