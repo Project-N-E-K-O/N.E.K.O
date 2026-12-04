@@ -611,14 +611,14 @@ async def test_warm_pool_normalizes_default_falsy_cache_kwargs() -> None:
 
 
 def test_tool_registry_deterministic_sorted_order_across_reregistration() -> None:
-    """Exported wire tool specs stay sorted regardless of registration order while names() preserves registration order."""
+    """ToolRegistry.all() and exported wire tool specs stay sorted while names() preserves registration order."""
     reg = ToolRegistry()
     for name in ("zeta_tool", "alpha_tool", "mid_tool"):
         reg.register(ToolDefinition(name=name, description=name, handler=lambda _: {}))
 
     expected_sorted = ["alpha_tool", "mid_tool", "zeta_tool"]
     assert reg.names() == ["zeta_tool", "alpha_tool", "mid_tool"]
-    assert [t.name for t in reg.all()] == ["zeta_tool", "alpha_tool", "mid_tool"]
+    assert [t.name for t in reg.all()] == expected_sorted
     chat_before = reg.specs_for(dialect="openai_chat")
     rt_before = reg.specs_for(dialect="openai_realtime")
     gem_before = reg.specs_for(dialect="gemini")
@@ -626,11 +626,12 @@ def test_tool_registry_deterministic_sorted_order_across_reregistration() -> Non
     assert [s["name"] for s in rt_before] == expected_sorted
     assert [s["name"] for s in gem_before] == expected_sorted
 
-    # Unregistering and re-registering alpha_tool moves it to the end of names()
-    # but wire specs stay byte-identical in alphabetical order.
+    # Unregistering and re-registering alpha_tool moves it to the end of names(),
+    # while all() (used by core set_tools/lifecycle sync) and wire specs stay sorted.
     assert reg.unregister("alpha_tool") is True
     reg.register(ToolDefinition(name="alpha_tool", description="alpha_tool", handler=lambda _: {}))
     assert reg.names() == ["zeta_tool", "mid_tool", "alpha_tool"]
+    assert [t.name for t in reg.all()] == expected_sorted
     assert reg.specs_for(dialect="openai_chat") == chat_before
     assert reg.specs_for(dialect="openai_realtime") == rt_before
     assert reg.specs_for(dialect="gemini") == gem_before
@@ -894,18 +895,49 @@ async def test_openai_probe_failure_and_cancellation_do_not_block_later_fallback
         with pytest.raises(_FakeAPIError, match="bad parameter foo"):
             await llm.ainvoke(msgs)
         assert llm._cache_control_rejected is False
-        assert llm._cache_control_probing is False
 
         with pytest.raises(asyncio.CancelledError):
             await llm.ainvoke(msgs)
         assert llm._cache_control_rejected is False
-        assert llm._cache_control_probing is False
 
         resp = await llm.ainvoke(msgs)
         assert resp.content == "ok"
         assert llm._cache_control_rejected is True
-        assert llm._cache_control_probing is False
         assert calls[5]["messages"][0]["content"] == "sys"
+    finally:
+        llm.close()
+
+
+@pytest.mark.asyncio
+async def test_openai_concurrent_requests_both_recover_on_generic_400_fallback() -> None:
+    """Two concurrent requests hitting generic 400 on the same client both retry stripped and succeed."""
+    import asyncio
+
+    fake_ok = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok"), finish_reason="stop")],
+        usage=None,
+    )
+    llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+    both_failed = asyncio.Event()
+    initial_failures = 0
+
+    async def _concurrent_endpoint(**kwargs):
+        nonlocal initial_failures
+        first_sys = kwargs["messages"][0]["content"]
+        if isinstance(first_sys, list):
+            initial_failures += 1
+            if initial_failures == 2:
+                both_failed.set()
+            await asyncio.wait_for(both_failed.wait(), timeout=2.0)
+            raise _FakeAPIError("Input should be a valid string", status_code=400)
+        return fake_ok
+
+    try:
+        llm._aclient.chat.completions.create = _concurrent_endpoint
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="hi")]
+        r1, r2 = await asyncio.gather(llm.ainvoke(msgs), llm.ainvoke(msgs))
+        assert r1.content == "ok" and r2.content == "ok"
+        assert llm._cache_control_rejected is True
     finally:
         llm.close()
 
@@ -948,7 +980,6 @@ async def test_openai_astream_empty_chunk_before_error_does_not_latch_downgrade(
             _ = [c async for c in llm.astream([SystemMessage(content="sys"), HumanMessage(content="hi")])]
         assert call_count == 2
         assert llm._cache_control_rejected is False
-        assert llm._cache_control_probing is False
     finally:
         llm.close()
 
@@ -1082,7 +1113,6 @@ async def test_openai_content_moderation_400_does_not_trigger_cache_probe_retry(
             await llm.ainvoke([SystemMessage(content="sys"), HumanMessage(content="hi")])
         assert call_count == 1
         assert llm._cache_control_rejected is False
-        assert llm._cache_control_probing is False
     finally:
         llm.close()
 
