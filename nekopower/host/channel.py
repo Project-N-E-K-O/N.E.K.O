@@ -143,7 +143,6 @@ class DialogueTurnResult:
     reason: str = ""
     tokens_used: int = 0
     duration_seconds: float = 0.0
-    cost_usd: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-serializable HTTP payload shape."""
@@ -996,7 +995,6 @@ class ChannelService:
         ended_stop_reason: str | None = None
         tools_called: list[str] = []
         turn_tokens_used = 0
-        turn_cost_usd = 0.0
         turn_started_mono = time.monotonic()
         quota_exhausted = False
         ended_reason = ""
@@ -1141,7 +1139,7 @@ class ChannelService:
             runtime = self._task_agents.dialogue_runtime()
 
             async def _drive_turn() -> None:
-                nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used, turn_cost_usd
+                nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used
                 nonlocal quota_exhausted, ended_reason, error_reason, first_counted_usage_seen
                 start_requested = True
                 await runtime.start(spec)
@@ -1201,13 +1199,6 @@ class ChannelService:
                         ctx_tok = ev.get("context_tokens")
                         is_summary = bool(ev.get("summary"))
                         turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
-                        raw_cost = ev.get("cost_usd") if ev.get("cost_usd") is not None else ev.get("cost")
-                        if (
-                            isinstance(raw_cost, (int, float))
-                            and not isinstance(raw_cost, bool)
-                            and raw_cost > 0
-                        ):
-                            turn_cost_usd += float(raw_cost)
                         budget_state["tokens_used"] = turn_tokens_used
                         cache_w_1h = ev.get("cache_write_1h")
                         raw_req_started = ev.get("request_started_at")
@@ -1310,7 +1301,6 @@ class ChannelService:
                 reason="timeout",
                 tokens_used=turn_tokens_used,
                 duration_seconds=max(0.0, time.monotonic() - turn_started_mono),
-                cost_usd=turn_cost_usd,
             )
         except asyncio.CancelledError:
             try:
@@ -1330,7 +1320,6 @@ class ChannelService:
                 reason="runtime_error",
                 tokens_used=turn_tokens_used,
                 duration_seconds=max(0.0, time.monotonic() - turn_started_mono),
-                cost_usd=turn_cost_usd,
             )
         finally:
             try:
@@ -1414,7 +1403,6 @@ class ChannelService:
                 reason="quota_exhausted",
                 tokens_used=turn_tokens_used,
                 duration_seconds=elapsed_sec,
-                cost_usd=turn_cost_usd,
             )
         if error_reason or ended_reason != "completed":
             return DialogueTurnResult(
@@ -1426,7 +1414,6 @@ class ChannelService:
                 reason="images_unsupported" if error_reason == "images_unsupported" else "runtime_error",
                 tokens_used=turn_tokens_used,
                 duration_seconds=elapsed_sec,
-                cost_usd=turn_cost_usd,
             )
         if ended_stop_reason != "stop":
             return DialogueTurnResult(
@@ -1438,7 +1425,6 @@ class ChannelService:
                 reason="empty_reply",
                 tokens_used=turn_tokens_used,
                 duration_seconds=elapsed_sec,
-                cost_usd=turn_cost_usd,
             )
         reply = ended_text.strip()
         if not reply:
@@ -1451,7 +1437,6 @@ class ChannelService:
                 reason="empty_reply",
                 tokens_used=turn_tokens_used,
                 duration_seconds=elapsed_sec,
-                cost_usd=turn_cost_usd,
             )
         return DialogueTurnResult(
             ok=True,
@@ -1463,5 +1448,4 @@ class ChannelService:
             reason="",
             tokens_used=turn_tokens_used,
             duration_seconds=elapsed_sec,
-            cost_usd=turn_cost_usd,
         )

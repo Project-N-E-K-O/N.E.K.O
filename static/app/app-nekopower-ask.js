@@ -610,7 +610,14 @@
             var response = got.response;
             var result = got.result;
             if (response.ok) return { ok: true, stale: false, noteLost: Boolean(result && result.note_taken === false) };
-            if (response.status !== 504) return { ok: false, stale: response.status === 409, noteLost: false };
+            var errCode = result && (result.code || (result.detail && result.detail.code));
+            if (response.status !== 504) {
+                return {
+                    ok: false,
+                    stale: response.status === 409 && errCode !== 'approval_conflict',
+                    noteLost: false
+                };
+            }
         } catch (_) {
             // The connection broke after the answer was sent: it may have been taken all the same.
             // Looked into as below, and not said to have failed.

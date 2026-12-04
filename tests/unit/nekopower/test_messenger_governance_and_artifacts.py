@@ -34,6 +34,9 @@ class _FakeMemoryBridge(MemoryBridge):
         self.owners: set[str] = set(owners or set())
         self.trust_unavailable: bool = False
 
+    async def get_scoped_context(self, *_args: Any, **_kwargs: Any) -> str:
+        return ""
+
     async def get_trust_profile(self, account_id: str) -> dict[str, Any]:
         if self.trust_unavailable:
             return {"loaded": False, "is_owner": False}
@@ -800,6 +803,44 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
             json={"choice": "deny", "question_id": q_id},
         )
         assert again.status_code == 409
+        assert again.json()["detail"]["code"] == "not_taken"
+
+        # Headroom conflict returns 409 approval_conflict with concrete reason on BOTH desktop endpoints
+        appr_conf = client.portal.call(
+            lambda: host.governance.request_limit_raise(
+                limit_key="dialogue_external_max_requests",
+                delta=5.0,
+                scope_key="global",
+                reason="exceeds headroom once filled",
+                lanlan_name="Xiao8",
+            )
+        )
+        q_conf = appr_conf["id"]
+        client.portal.call(
+            lambda: host.governance.apply_limit_bonus(
+                limit_key="dialogue_external_max_requests",
+                delta=13.0,
+                scope_key="global",
+                reason="fill max_bonus",
+                granted_by="desktop_ui",
+            )
+        )
+        conf_console = client.post(
+            f"/console/commissions/approval:{q_conf}/answer",
+            headers=headers,
+            json={"choice": "once", "question_id": q_conf},
+        )
+        assert conf_console.status_code == 409
+        assert conf_console.json()["detail"]["code"] == "approval_conflict"
+        assert str(conf_console.json()["detail"]["reason"]).startswith("limit_bonus_exceeds_max_bonus")
+        conf_messenger = client.post(
+            f"/console/messenger/approvals/{q_conf}/resolve",
+            headers=headers,
+            json={"choice": "once"},
+        )
+        assert conf_messenger.status_code == 409
+        assert conf_messenger.json()["detail"]["code"] == "approval_conflict"
+        assert str(conf_messenger.json()["detail"]["reason"]).startswith("limit_bonus_exceeds_max_bonus")
 
         # Governance read failure in GET /console/questions is isolated and flagged
         orig_list = host.governance.list_pending_question_rows
@@ -1808,7 +1849,9 @@ async def test_codex_round3_and_coderabbit_followup_regressions(
 
 
 @pytest.mark.asyncio
-async def test_codex_round4_and_coderabbit_round3_regressions(tmp_path: Path) -> None:
+async def test_codex_round4_and_coderabbit_round3_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Cover Codex round-4 P2s (non-count budgets, cancel-safe reservation refund, unlocked 1A approval)
     and CodeRabbit round-3 Majors/Minors (long platform slug budgets, scope validation per limit_key,
     snapshot normalization, conflict distinction, UTF-8 straddling continuation validation).
@@ -1947,7 +1990,6 @@ async def test_codex_round4_and_coderabbit_round3_regressions(tmp_path: Path) ->
             session_id="sess_1",
             tokens_used=500,
             duration_seconds=1.5,
-            cost_usd=0.05,
         )
 
     orig_turn = host.channels.run_dialogue_turn
@@ -2071,6 +2113,20 @@ async def test_codex_round4_and_coderabbit_round3_regressions(tmp_path: Path) ->
         await host.governance.resolve_approval_desktop(
             lr_full["id"], "once", raise_on_validation_conflict=True
         )
+    mid_conf_dm = await _seed_channel_message(
+        host,
+        channel_slug=dm_slug,
+        external_chat_id="10001",
+        text=f"Approve {lr_full['id']}",
+        created_at=now[0] - 1.0,
+    )
+    dm_conf_res = await host.governance.resolve_approval_from_owner_dm(
+        lr_full["id"],
+        decision="once",
+        evidence_ref=f"M{mid_conf_dm}",
+        channel_slug=dm_slug,
+    )
+    assert dm_conf_res["ok"] is False and str(dm_conf_res["reason"]).startswith("limit_bonus_exceeds_max_bonus")
 
     # 7. CR Minor #12 + PII summary redaction: Straddling UTF-8 + email/secret redaction in args_summary
     bad_straddle = (b"a" * 65_535) + b"\xe4" + b"AA" + (b"b" * 100)
@@ -2086,8 +2142,11 @@ async def test_codex_round4_and_coderabbit_round3_regressions(tmp_path: Path) ->
     assert "alice@example.com" not in pii_sum
     assert "[email]" in pii_sum and "#abcdef" in pii_sum
 
-    # 8. Codex Round-5 P2 (PRRT_kwDOPD8VW86_kz1Q & PRRT_kwDOPD8VW86_kz1b):
-    # (a) require_approval policy matching dialogue_turn blocks process_batch, issues Q<id>, and consumes once.
+    # 8. Codex Round-5 & Round-6 P2s (dialogue_turn approval lifecycle & no denial loop):
+    # End-to-end inbound queue: waiting inbound messages stay dispatch_pending=1 until approved,
+    # subsequent messages while pending merge into waiting_msg_ids, approval replays the REAL
+    # user messages to run_dialogue_turn, and denial clears dispatch_pending=0 without looping.
+    host.channel_adapter._debounce_seconds = 0.0
     pol_turn_req = await host.governance.upsert_policy(
         scope_kind="channel",
         scope_value=grp_slug,
@@ -2095,36 +2154,130 @@ async def test_codex_round4_and_coderabbit_round3_regressions(tmp_path: Path) ->
         mode="require_approval",
         created_by="desktop_ui",
     )
-    turn_calls: list[int] = []
+    turn_prompts: list[str] = []
 
-    async def _fake_turn_req(**_kwargs: Any) -> DialogueTurnResult:
-        turn_calls.append(1)
+    async def _fake_turn_req(**kwargs: Any) -> DialogueTurnResult:
+        builder = kwargs.get("prompt_builder")
+        prompt_text = await builder("sess_req", False) if callable(builder) else str(kwargs.get("prompt_text") or "")
+        turn_prompts.append(prompt_text)
         return DialogueTurnResult(ok=True, fallback=False, text="approved reply", session_id="sess_req")
 
     orig_turn_2 = host.channels.run_dialogue_turn
     host.channels.run_dialogue_turn = _fake_turn_req  # type: ignore[method-assign]
     try:
-        blocked_turn = await host.channel_adapter.process_batch(sample_batch)
-        assert blocked_turn is not None and blocked_turn.ok is False and blocked_turn.reason == "require_approval"
-        assert turn_calls == []
+        ing1 = await host.channel_adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "g1",
+                "external_message_id": "em_wait_1",
+                "sender_id": "u1",
+                "sender_name": "Alice",
+                "text": "real user question alpha",
+                "mentioned": True,
+            },
+        )
+        assert ing1["accepted"] is True
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turn_prompts == []
+
+        # Second message arrives while first approval card is still pending: merges into waiting_msg_ids
+        ing2 = await host.channel_adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "g1",
+                "external_message_id": "em_wait_2",
+                "sender_id": "u1",
+                "sender_name": "Alice",
+                "text": "follow up detail beta",
+                "mentioned": True,
+            },
+        )
+        assert ing2["accepted"] is True
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turn_prompts == []
+
         pending_turn_cards = [
             a
             for a in await host.governance.list_approvals(status="pending")
             if a["action_kind"] == "dialogue_turn" and a["requester_channel_slug"] == grp_slug
         ]
         assert len(pending_turn_cards) == 1
+        waiting_ids = pending_turn_cards[0]["payload"]["waiting_msg_ids"]
+        assert len(waiting_ids) == 2
+
+        # Both waiting messages remain dispatch_pending=1 before approval
+        pending_count_before = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COUNT(*) AS c FROM channel_messages WHERE channel_slug = ? AND dispatch_pending = 1",
+                (grp_slug,),
+            ).fetchone()["c"]
+        )
+        assert int(pending_count_before) == 2
+
+        # Approve once: wake_after_approval replays BOTH real waiting user messages to run_dialogue_turn
         await host.governance.resolve_approval_desktop(pending_turn_cards[0]["id"], "once")
-        ok_turn = await host.channel_adapter.process_batch(sample_batch)
-        assert ok_turn is not None and ok_turn.ok is True and len(turn_calls) == 1
-        # Next turn requires fresh approval (single-use)
-        blocked_again = await host.channel_adapter.process_batch(sample_batch)
-        assert blocked_again is not None and blocked_again.ok is False and blocked_again.reason == "require_approval"
-        assert len(turn_calls) == 1
+        await host.channel_adapter.drain_pending_dispatches()
+        assert len(turn_prompts) == 1
+        assert "real user question alpha" in turn_prompts[0]
+        assert "follow up detail beta" in turn_prompts[0]
+        pending_count_after_ok = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COUNT(*) AS c FROM channel_messages WHERE channel_slug = ? AND dispatch_pending = 1",
+                (grp_slug,),
+            ).fetchone()["c"]
+        )
+        assert int(pending_count_after_ok) == 0
+
+        # Next inbound message creates a fresh pending approval; DENYING it clears dispatch_pending=0
+        # and MUST NOT schedule a system wake or create a second approval card (zero denial loop).
+        ing3 = await host.channel_adapter.handle_inbound(
+            "qq-bridge",
+            {
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "g1",
+                "external_message_id": "em_deny_3",
+                "sender_id": "u1",
+                "sender_name": "Alice",
+                "text": "denied turn message gamma",
+                "mentioned": True,
+            },
+        )
+        assert ing3["accepted"] is True
+        await host.channel_adapter.drain_pending_dispatches()
+        assert len(turn_prompts) == 1
+        pending_deny_cards = [
+            a
+            for a in await host.governance.list_approvals(status="pending")
+            if a["action_kind"] == "dialogue_turn" and a["requester_channel_slug"] == grp_slug
+        ]
+        assert len(pending_deny_cards) == 1
+        await host.governance.resolve_approval_desktop(pending_deny_cards[0]["id"], "deny")
+        await host.channel_adapter.drain_pending_dispatches()
+        assert len(turn_prompts) == 1
+        pending_after_deny = [
+            a
+            for a in await host.governance.list_approvals(status="pending")
+            if a["action_kind"] == "dialogue_turn" and a["requester_channel_slug"] == grp_slug
+        ]
+        assert pending_after_deny == []
+        pending_count_after_deny = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COUNT(*) AS c FROM channel_messages WHERE channel_slug = ? AND dispatch_pending = 1",
+                (grp_slug,),
+            ).fetchone()["c"]
+        )
+        assert int(pending_count_after_deny) == 0
     finally:
         host.channels.run_dialogue_turn = orig_turn_2  # type: ignore[method-assign]
         await host.governance.delete_policy(pol_turn_req["id"])
 
-    # (b) Un-wired PR 4/4 session limit keys are rejected in PR 3/4 rather than accepting dead raises.
+    # 9. CodeRabbit Round-4 & Follow-up regressions:
+    # (a) Un-wired PR 4/4 keys and 'money' dimension are rejected rather than silently unenforced.
     with pytest.raises(ValueError, match="unknown_limit_key:message_session_max_tokens"):
         await host.governance.request_limit_raise(
             limit_key="message_session_max_tokens",
@@ -2132,5 +2285,249 @@ async def test_codex_round4_and_coderabbit_round3_regressions(tmp_path: Path) ->
             scope_key=grp_slug,
             reason="not wired until PR 4/4",
         )
+    with pytest.raises(ValueError, match="unknown_limit_key:channel_daily_money_usd"):
+        await host.governance.request_limit_raise(
+            limit_key="channel_daily_money_usd",
+            delta=1.0,
+            scope_key=grp_slug,
+            reason="money pricing deferred",
+        )
+    with pytest.raises(ValueError, match="invalid_budget_dimension"):
+        await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=grp_slug,
+            dimension="money",
+            period="daily",
+            limit_value=1.0,
+            created_by="desktop_ui",
+        )
+
+    # (b) proposed_usage keys are canonicalized before budget check and duplicates raise ValueError.
+    norm_rule = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        dimension="count",
+        period="daily",
+        limit_value=0.0,
+        created_by="desktop_ui",
+    )
+    try:
+        spaced_eval = await host.governance.evaluate_action(
+            action_kind="note",
+            channel_slug=grp_slug,
+            platform="qq",
+            chat_type="group",
+            proposed_usage={" Count ": 1.0},
+            default_decision="allow",
+        )
+        assert spaced_eval.decision == "budget_exceeded"
+        with pytest.raises(ValueError, match="duplicate_budget_dimension:count"):
+            await host.governance.evaluate_action(
+                action_kind="note",
+                channel_slug=grp_slug,
+                platform="qq",
+                chat_type="group",
+                proposed_usage={"count": 1.0, " Count ": 1.0},
+                default_decision="allow",
+            )
+    finally:
+        await host.governance.delete_budget_rule(norm_rule["id"])
+
+    # (c) CJK-adjacent email is redacted cleanly in _summarize_governed_tool_args.
+    cjk_pii = host.channel_adapter._summarize_governed_tool_args(
+        "search_channel_messages",
+        {"query": "联系alice@example.com即可"},
+        args_hash="123456abcdef",
+    )
+    assert "alice@example.com" not in cjk_pii
+    assert "联系[email]即可" in cjk_pii
+
+    # (d) Handle-level root verification rejects files whose opened final path escapes approved root.
+    import os as _os
+    from nekopower.host.shared_artifacts import _read_file_within_approved_roots_bounded
+
+    root_ok = tmp_path / "approved_r6"
+    root_ok.mkdir()
+    inside_file = root_ok / "ok.txt"
+    inside_file.write_text("safe", encoding="utf-8")
+    outside_file = tmp_path / "escaped.txt"
+    outside_file.write_text("secret", encoding="utf-8")
+    if _os.name == "nt":
+        monkeypatch.setattr(
+            "nekopower.host.shared_artifacts._win32_final_path_for_fd",
+            lambda _fd: outside_file.resolve(),
+        )
+        esc_data, _esc_name, esc_err = _read_file_within_approved_roots_bounded(
+            str(inside_file), [root_ok], max_bytes=1024
+        )
+        assert esc_data is None and esc_err == "outside_approved_roots"
+        monkeypatch.undo()
+    else:
+        sub_link = root_ok / "sub_escape"
+        sub_link.symlink_to(tmp_path)
+        esc_data, _esc_name, esc_err = _read_file_within_approved_roots_bounded(
+            str(sub_link / "escaped.txt"), [root_ok], max_bytes=1024
+        )
+        assert esc_data is None and esc_err == "outside_approved_roots"
+
+    # (e) In-flight ledger tx cancellation on BOTH evaluate_action(reserve_budget=True) and
+    # consume_approved_action_and_reserve_budget() triggers atomic background compensation,
+    # restoring budget capacity and single-use action approval.
+    cancel_bud = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        dimension="count",
+        period="daily",
+        limit_value=1.0,
+        created_by="desktop_ui",
+    )
+    # Flush any prior daily count rows for grp_slug so remaining capacity is cleanly 1.0
+    await host.ledger.run(
+        lambda conn: conn.execute(
+            "DELETE FROM budget_usage_ledger WHERE scope_key = ? AND dimension = 'count'", (grp_slug,)
+        )
+    )
+    orig_ledger_run = host.ledger.run
+    entered_eval_tx = asyncio.Event()
+    release_eval_tx = asyncio.Event()
+
+    async def _gated_eval_run(fn: Any) -> Any:
+        if not entered_eval_tx.is_set() and getattr(fn, "__name__", "") == "eval_and_maybe_reserve":
+            entered_eval_tx.set()
+            await release_eval_tx.wait()
+        return await orig_ledger_run(fn)
+
+    host.ledger.run = _gated_eval_run  # type: ignore[method-assign]
+    t_eval_cancel = asyncio.create_task(
+        host.governance.evaluate_action(
+            action_kind="note",
+            channel_slug=grp_slug,
+            platform="qq",
+            chat_type="group",
+            proposed_usage={"count": 1.0},
+            default_decision="allow",
+            reserve_budget=True,
+        )
+    )
+    try:
+        await asyncio.wait_for(entered_eval_tx.wait(), timeout=5.0)
+        t_eval_cancel.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_eval_cancel
+    finally:
+        host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
+        release_eval_tx.set()
+    # Wait for late commit + background refund task to settle
+    while host.governance._bg_tasks:
+        await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+    after_eval_cancel = await host.governance.evaluate_action(
+        action_kind="note",
+        channel_slug=grp_slug,
+        platform="qq",
+        chat_type="group",
+        proposed_usage={"count": 1.0},
+        default_decision="allow",
+        reserve_budget=False,
+    )
+    assert after_eval_cancel.decision == "allow"
+
+    # Now test in-flight ledger tx cancellation during consume_approved_action_and_reserve_budget
+    act_appr = await host.governance.create_approval(
+        kind="action",
+        lanlan_name="Xiao8",
+        requester_channel_slug=grp_slug,
+        action_kind="search_channel_messages",
+        target_scope=grp_slug,
+        payload={"tool": "search_channel_messages", "args_hash": "cancel_hash_01"},
+        reason="single-use cancel compensation check",
+    )
+    await host.governance.resolve_approval_desktop(act_appr["id"], "once")
+    entered_cons_tx = asyncio.Event()
+    release_cons_tx = asyncio.Event()
+
+    async def _gated_cons_run(fn: Any) -> Any:
+        if not entered_cons_tx.is_set() and getattr(fn, "__name__", "") == "work":
+            entered_cons_tx.set()
+            await release_cons_tx.wait()
+        return await orig_ledger_run(fn)
+
+    host.ledger.run = _gated_cons_run  # type: ignore[method-assign]
+    t_cons_cancel = asyncio.create_task(
+        host.governance.consume_approved_action_and_reserve_budget(
+            channel_slug=grp_slug,
+            action_kind="search_channel_messages",
+            args_hash="cancel_hash_01",
+            platform="qq",
+            chat_type="group",
+            proposed_usage={"count": 1.0},
+        )
+    )
+    try:
+        await asyncio.wait_for(entered_cons_tx.wait(), timeout=5.0)
+        t_cons_cancel.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_cons_cancel
+    finally:
+        host.ledger.run = orig_ledger_run  # type: ignore[method-assign]
+        release_cons_tx.set()
+    while host.governance._bg_tasks:
+        await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+
+    # Both single-use approval AND count=1.0 budget MUST be restored so retry succeeds!
+    re_appr_id, re_hit, re_res_ids = await host.governance.consume_approved_action_and_reserve_budget(
+        channel_slug=grp_slug,
+        action_kind="search_channel_messages",
+        args_hash="cancel_hash_01",
+        platform="qq",
+        chat_type="group",
+        proposed_usage={"count": 1.0},
+    )
+    assert re_appr_id == act_appr["id"] and re_hit is None and len(re_res_ids) == 1
+    await host.governance.delete_budget_rule(cancel_bud["id"])
+    await host.channel_adapter.drain_pending_dispatches()
+
+    # (f) Truncated piggybacked system notice remains dispatch_pending=1 AND schedules a follow-up retry.
+    from nekopower.host.channel_adapter import settings as _np_settings
+
+    long_notice_id = await host.ledger.run(
+        lambda conn: int(
+            conn.execute(
+                "INSERT INTO channel_messages "
+                "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, "
+                "direction, sender_id, sender_name, text, trust_tier, is_owner, mentioned, "
+                "chat_type, lanlan_name, dispatch_pending, created_at) "
+                "VALUES (?, 'qq-bridge', 'qq', 'g1', 'sys_trunc_r6', 'system', '', 'governance', "
+                "?, 'T2', 0, 1, 'group', 'Xiao8', 1, ?)",
+                (grp_slug, "notice " * 2000, now[0] - 1.0),
+            ).lastrowid
+        )
+    )
+    retry_scheduled: list[int] = []
+    orig_sched_retry = host.channel_adapter._schedule_pending_retry
+    host.channel_adapter._schedule_pending_retry = lambda: retry_scheduled.append(1)  # type: ignore[method-assign]
+    orig_turn_3 = host.channels.run_dialogue_turn
+
+    async def _fake_turn_trunc(**kwargs: Any) -> DialogueTurnResult:
+        builder = kwargs.get("prompt_builder")
+        if callable(builder):
+            await builder("sess_trunc", False)
+        return DialogueTurnResult(ok=True, fallback=False, text="ok", session_id="sess_trunc")
+
+    host.channels.run_dialogue_turn = _fake_turn_trunc  # type: ignore[method-assign]
+    monkeypatch.setattr(_np_settings, "DIALOGUE_PROMPT_TEXT_MAX_TOKENS", 120)
+    try:
+        res_trunc = await host.channel_adapter.process_batch(sample_batch)
+        assert res_trunc is not None and res_trunc.ok is True
+    finally:
+        monkeypatch.undo()
+        host.channels.run_dialogue_turn = orig_turn_3  # type: ignore[method-assign]
+        host.channel_adapter._schedule_pending_retry = orig_sched_retry  # type: ignore[method-assign]
+    still_pend_notice = await host.ledger.run(
+        lambda conn: conn.execute(
+            "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (long_notice_id,)
+        ).fetchone()["dispatch_pending"]
+    )
+    assert int(still_pend_notice) == 1
+    assert len(retry_scheduled) == 1
 
     await host.shutdown()

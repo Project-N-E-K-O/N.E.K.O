@@ -146,4 +146,24 @@ describe('RemoteUnlockCard', () => {
       vi.useRealTimers()
     }
   })
+
+  it('retries automatically with backoff when the initial load fails transiently', async () => {
+    vi.useFakeTimers()
+    try {
+      api.getMessengerRemoteUnlocks
+        .mockRejectedValueOnce(new Error('network_down'))
+        .mockResolvedValueOnce({ unlocks: makeUnlocks(['package_management']) })
+
+      const root = await mountCard()
+      expect(api.getMessengerRemoteUnlocks).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1100)
+      await flush()
+      expect(api.getMessengerRemoteUnlocks).toHaveBeenCalledTimes(2)
+      expect(root.querySelector('[data-testid="remote-unlock-status-package_management"]')?.textContent).toContain(
+        words.remoteUnlock.statusUnlocked,
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

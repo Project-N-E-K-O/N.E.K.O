@@ -48,6 +48,7 @@ const messages: PowerMessages = {
     draft_failed: '沒能幫你填上，請自己填。',
     no_familiar: '這隻使魔已經不在了。',
     not_taken: '它沒有收下：這件事已經結束，或者它已經不在等回答了。',
+    approval_conflict: '目前限額餘量或有效期限已變更，無法依原卡片內容生效，請依最新狀態重新提出申請。',
     no_commission: '這件事已經不在了。',
     bad_cursor: '從這裡接著讀不下去了，請重新載入頁面。',
     bad_limit: '這不是一個筆數。',

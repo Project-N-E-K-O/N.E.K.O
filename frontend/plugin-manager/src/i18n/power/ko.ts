@@ -48,6 +48,7 @@ const messages: PowerMessages = {
     draft_failed: '대신 채워 드리지 못했어요. 직접 입력해 주세요.',
     no_familiar: '이 사역마는 이제 없어요.',
     not_taken: '받아들이지 않았어요. 이 일이 이미 끝났거나, 더 이상 답을 기다리고 있지 않아요.',
+    approval_conflict: '현재 한도 잔여량이나 만료 시점이 바뀌어 이 승인을 적용할 수 없습니다. 최신 상태로 다시 요청해 주세요.',
     no_commission: '이 일은 이제 없어요.',
     bad_cursor: '여기서부터는 이어서 읽을 수 없어요. 페이지를 새로 고쳐 주세요.',
     bad_limit: '항목 수로 쓸 수 없는 값이에요.',

@@ -232,6 +232,26 @@ def _approval_dedup_signature(kind: str, payload: dict[str, Any]) -> str:
     return json.dumps(clean, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def _normalize_proposed_usage(proposed_usage: dict[str, float] | None) -> dict[str, float]:
+    """Validate and canonicalize budget usage dimensions before budget checks and ledger writes."""
+    if not proposed_usage:
+        return {}
+    normalized: dict[str, float] = {}
+    for raw_dim, raw_amount in proposed_usage.items():
+        clean_dim = str(raw_dim or "").strip().lower()
+        if clean_dim not in BUDGET_DIMENSIONS:
+            raise ValueError("invalid_budget_dimension")
+        if clean_dim in normalized:
+            raise ValueError(f"duplicate_budget_dimension:{clean_dim}")
+        if isinstance(raw_amount, bool):
+            raise ValueError("invalid_usage_amount")
+        val = float(raw_amount)
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError("invalid_usage_amount")
+        normalized[clean_dim] = val
+    return normalized
+
+
 def _normalize_policy_fields(
     *,
     scope_kind: Any,
@@ -1691,7 +1711,7 @@ class GovernanceEngine:
             )
             return res
 
-        usage_check = proposed_usage or {}
+        usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
 
         # 2 & 3. Atomically evaluate policies, check active budgets, reserve usage, and write audit
@@ -1929,15 +1949,15 @@ class GovernanceEngine:
             "tokens": "channel_daily_tokens",
             "count": "channel_daily_count",
             "duration": "channel_daily_duration_seconds",
-            "money": "channel_daily_money_usd",
         }
+        norm_usage = _normalize_proposed_usage(proposed_usage)
         rules = conn.execute(
             "SELECT id, scope_kind, scope_value, actor_key, dimension, period, limit_value "
             "FROM budget_rules WHERE enabled = 1"
         ).fetchall()
         for r in rules:
             dim = str(r["dimension"])
-            if dim not in proposed_usage:
+            if dim not in norm_usage:
                 continue
             if not self._scope_matches(
                 str(r["scope_kind"]),
@@ -2044,7 +2064,7 @@ class GovernanceEngine:
                 if spec is not None and spec.max_bonus is not None:
                     bonus = min(bonus, spec.max_bonus)
             effective_cap = max(0.0, float(r["limit_value"]) + bonus)
-            delta = float(proposed_usage[dim])
+            delta = float(norm_usage[dim])
             if used + delta > effective_cap:
                 return EvaluationResult(
                     decision="budget_exceeded",
@@ -2148,7 +2168,7 @@ class GovernanceEngine:
         clean_hash = str(args_hash or "").strip()
         if not clean_slug or not clean_action or not clean_hash:
             return None, None, ()
-        usage_check = proposed_usage or {}
+        usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
 
         def work(conn: sqlite3.Connection) -> tuple[str | None, EvaluationResult | None, tuple[int, ...], int]:
@@ -2224,16 +2244,34 @@ class GovernanceEngine:
                 late_appr, _late_hit, late_res_ids, late_effect_id = fut.result()
                 if late_appr is not None or late_res_ids:
                     async def _undo() -> None:
-                        if late_res_ids:
-                            await self.release_budget_usage(late_res_ids)
-                        if late_effect_id > 0:
-                            await self._ledger.run(
-                                lambda conn: conn.execute(
+                        ids = [int(rid) for rid in late_res_ids if isinstance(rid, int) and rid > 0]
+
+                        def _atomic_compensate(conn: sqlite3.Connection) -> None:
+                            if ids:
+                                placeholders = ",".join("?" for _ in ids)
+                                conn.execute(
+                                    f"DELETE FROM budget_usage_ledger WHERE id IN ({placeholders})",
+                                    tuple(ids),
+                                )
+                            if late_effect_id > 0:
+                                conn.execute(
                                     "UPDATE owner_effects SET effect_kind = 'action' "
                                     "WHERE id = ? AND effect_kind = 'action_consumed'",
                                     (late_effect_id,),
                                 )
-                            )
+
+                        for attempt in range(3):
+                            try:
+                                await self._ledger.run(_atomic_compensate)
+                                return
+                            except sqlite3.OperationalError:
+                                if attempt >= 2:
+                                    logger.warning(
+                                        "[Governance] failed to compensate cancelled action consume %s after retries",
+                                        late_appr,
+                                    )
+                                    return
+                                await asyncio.sleep(0.05 * (attempt + 1))
 
                     self._track_bg_task(_undo())
 

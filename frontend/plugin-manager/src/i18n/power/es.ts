@@ -48,6 +48,7 @@ const messages: PowerMessages = {
     draft_failed: 'No se pudo completar por ti. Complétalo tú.',
     no_familiar: 'Ese familiar ya no existe.',
     not_taken: 'No lo aceptó: la tarea ya terminó o ya no está esperando una respuesta.',
+    approval_conflict: 'Esta aprobación ya no puede aplicarse con los límites o vencimiento actuales; envía una solicitud nueva.',
     no_commission: 'Esa tarea ya no existe.',
     bad_cursor: 'No se pudo seguir leyendo la lista desde ahí. Recarga la página.',
     bad_limit: 'Eso no es un número de entradas.',

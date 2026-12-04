@@ -55,7 +55,10 @@ NON_RAISABLE_LIMITS: frozenset[str] = frozenset(
 
 POLICY_MODES: frozenset[str] = frozenset({"allow", "allow_and_notify", "require_approval", "deny"})
 POLICY_SCOPE_KINDS: frozenset[str] = frozenset({"channel", "platform", "chat_type", "all"})
-BUDGET_DIMENSIONS: frozenset[str] = frozenset({"money", "duration", "tokens", "count"})
+# Runtime-measured budget dimensions enforced in PR 3/4. Monetary ("money") budgets are
+# deferred until UsageEvent emits provider-verified cost data so no active rule silently
+# accrues zero consumption.
+BUDGET_DIMENSIONS: frozenset[str] = frozenset({"duration", "tokens", "count"})
 BUDGET_PERIODS: frozenset[str] = frozenset({"daily", "weekly"})
 APPROVAL_KINDS: frozenset[str] = frozenset(
     {
@@ -123,14 +126,6 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="channel",
             min_value=0.0,
             max_bonus=43_200.0,
-        ),
-        LimitSpec(
-            key="channel_daily_money_usd",
-            default=5.0,
-            unit="usd",
-            scope="channel",
-            min_value=0.0,
-            max_bonus=100.0,
         ),
     )
     return {spec.key: spec for spec in specs}

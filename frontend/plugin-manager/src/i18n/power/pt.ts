@@ -48,6 +48,7 @@ const messages: PowerMessages = {
     draft_failed: 'Não foi possível preencher para você. Preencha por conta própria.',
     no_familiar: 'Esse familiar não existe mais.',
     not_taken: 'Ele não aceitou: a tarefa já terminou ou ele não está mais esperando uma resposta.',
+    approval_conflict: 'Esta aprovação não pode mais ser aplicada com os limites ou validade atuais; envie uma nova solicitação.',
     no_commission: 'Essa tarefa não existe mais.',
     bad_cursor: 'Não foi possível continuar lendo a lista a partir dali. Recarregue a página.',
     bad_limit: 'Isso não é um número de entradas.',

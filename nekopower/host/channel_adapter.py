@@ -377,7 +377,7 @@ _MANAGE_GOVERNANCE_TOOL_DEF: dict[str, Any] = {
             "action_pattern": {"type": "string"},
             "mode": {"type": "string", "enum": ["allow", "allow_and_notify", "require_approval", "deny"]},
             "actor_key": {"type": "string"},
-            "dimension": {"type": "string", "enum": ["money", "duration", "tokens", "count"]},
+            "dimension": {"type": "string", "enum": ["duration", "tokens", "count"]},
             "period": {"type": "string", "enum": ["daily", "weekly"]},
             "limit_value": {"type": "number"},
         },
@@ -2032,6 +2032,11 @@ class ExternalChannelAdapter:
                         if (outcome is not None and not outcome.ok)
                         else ""
                     )
+                    if fail_reason == "awaiting_approval":
+                        # Hold the inbound batch with dispatch_pending=1 and keep its IDs in
+                        # _scheduled_msg_ids without scheduling periodic retries; wake_after_approval()
+                        # replays the original batch on approval or clears dispatch_pending on denial.
+                        continue
                     keep_pending = self._closed or (
                         outcome is not None
                         and not outcome.ok
@@ -2593,7 +2598,6 @@ class ExternalChannelAdapter:
                     "channel_daily_tokens",
                     "channel_daily_count",
                     "channel_daily_duration_seconds",
-                    "channel_daily_money_usd",
                 ):
                     allowed_scopes[f"platform:{platform}"] = f"platform:{platform}"
                     allowed_scopes[f"chat_type:{chat_type}"] = f"chat_type:{chat_type}"
@@ -2917,8 +2921,13 @@ class ExternalChannelAdapter:
         if not isinstance(args, dict) or not args:
             return f"#{args_hash[:6]}" if args_hash else ""
         secret_tokens = ("token", "secret", "password", "passwd", "api_key", "apikey", "cookie", "auth", "credential")
-        email_re = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-        long_secret_re = re.compile(r"\b(?:sk-|ghp_|gho_|xox[baprs]-)[A-Za-z0-9_-]{8,}\b", re.IGNORECASE)
+        # Use ASCII alphanumeric boundaries rather than \b so emails/secrets directly adjacent to
+        # CJK characters (e.g. "联系alice@example.com即可") are still redacted reliably.
+        email_re = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9.-])")
+        long_secret_re = re.compile(
+            r"(?<![A-Za-z0-9_-])(?:sk-|ghp_|gho_|xox[baprs]-)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])",
+            re.IGNORECASE,
+        )
         phone_re = re.compile(r"(?<!\d)(?:\+?\d[\d\s-]{8,}\d)(?!\d)")
 
         def _sanitize_and_clip(value: Any, limit: int = 32) -> str:
@@ -3158,6 +3167,9 @@ class ExternalChannelAdapter:
                 ]
 
             sys_notices = await self._ledger.run(_fetch_system_notices)
+            # Re-filter against _scheduled_msg_ids on the single-threaded event loop right before
+            # claiming included_notice_ids so recover_pending_inbound() cannot race with piggybacking.
+            sys_notices = [pair for pair in sys_notices if pair[0] not in self._scheduled_msg_ids]
 
             # Reserve incoming_section budget first; fit unscheduled governance notices and
             # profile context into the remaining token budget so incoming messages are never clipped.
@@ -3197,6 +3209,7 @@ class ExternalChannelAdapter:
             for nid in included_notice_ids:
                 self._scheduled_msg_ids.add(nid)
             turn_state["system_notice_ids"] = included_notice_ids
+            turn_state["has_unconsumed_notices"] = len(included_notice_ids) < len(sys_notices)
 
             if profile_block:
                 profile_section = f"{CHANNEL_PROFILE_INTRO}\n{profile_block}"
@@ -3238,7 +3251,7 @@ class ExternalChannelAdapter:
                     1,
                     int(await self._governance.effective_limit("dialogue_external_max_requests", channel_slug)),
                 )
-                # Pre-turn admission gate enforcing policies and tokens / duration / money budgets in production.
+                # Pre-turn admission gate enforcing policies and tokens / duration budgets in production.
                 turn_eval = await self._governance.evaluate_action(
                     action_kind="dialogue_turn",
                     channel_slug=channel_slug,
@@ -3249,7 +3262,6 @@ class ExternalChannelAdapter:
                     proposed_usage={
                         "tokens": float(max(1, incoming_tokens)),
                         "duration": 0.001,
-                        "money": 0.000001,
                     },
                     default_decision="allow",
                 )
@@ -3276,8 +3288,17 @@ class ExternalChannelAdapter:
                     args_hash=turn_key_hash,
                 )
                 if consumed_id is None:
+                    # Pure system-wake turns (e.g. an approval denial notice) must NEVER create
+                    # another approval card or loop; treat them as terminal.
+                    if all(bool(it.get("is_system_wake")) for it in batch):
+                        return DialogueTurnResult(ok=False, fallback=False, reason="require_approval_wake_dropped")
+                    waiting_msg_ids = [
+                        int(it["id"])
+                        for it in batch
+                        if isinstance(it.get("id"), int) and not it.get("is_system_wake")
+                    ]
                     try:
-                        await self._governance.create_approval(
+                        appr = await self._governance.create_approval(
                             kind="action",
                             lanlan_name=lanlan_name,
                             requester_channel_slug=channel_slug,
@@ -3286,6 +3307,7 @@ class ExternalChannelAdapter:
                             payload={
                                 "tool": "dialogue_turn",
                                 "args_hash": turn_key_hash,
+                                "waiting_msg_ids": waiting_msg_ids,
                                 "args_summary": f"{platform}/{chat_type} turn ({len(batch)} msg) [#{turn_key_hash[:6]}]",
                             },
                             reason=(
@@ -3300,7 +3322,56 @@ class ExternalChannelAdapter:
                             channel_slug,
                             exc,
                         )
-                    return DialogueTurnResult(ok=False, fallback=False, reason="require_approval")
+                        return DialogueTurnResult(ok=False, fallback=False, reason="require_approval")
+                    if waiting_msg_ids and isinstance(appr, dict):
+                        appr_id = str(appr.get("id") or "")
+                        appr_payload = appr.get("payload") if isinstance(appr.get("payload"), dict) else {}
+                        raw_existing = appr_payload.get("waiting_msg_ids")
+                        existing_ids = {
+                            int(m)
+                            for m in (raw_existing if isinstance(raw_existing, list) else [])
+                            if isinstance(m, int) and m > 0
+                        }
+                        if appr_id and not set(waiting_msg_ids).issubset(existing_ids):
+                            def _merge_waiting_ids(conn: sqlite3.Connection) -> bool:
+                                row = conn.execute(
+                                    "SELECT payload_json FROM approval_requests WHERE id = ? AND status = 'pending'",
+                                    (appr_id,),
+                                ).fetchone()
+                                if row is None:
+                                    return False
+                                try:
+                                    pobj = json.loads(row["payload_json"] or "{}")
+                                except Exception:  # noqa: BLE001
+                                    pobj = {}
+                                if not isinstance(pobj, dict):
+                                    pobj = {}
+                                cur_ids = {
+                                    int(m)
+                                    for m in (
+                                        pobj.get("waiting_msg_ids")
+                                        if isinstance(pobj.get("waiting_msg_ids"), list)
+                                        else []
+                                    )
+                                    if isinstance(m, int) and m > 0
+                                }
+                                pobj["waiting_msg_ids"] = sorted(cur_ids | set(waiting_msg_ids))
+                                cur = conn.execute(
+                                    "UPDATE approval_requests SET payload_json = ? WHERE id = ? AND status = 'pending'",
+                                    (json.dumps(pobj, ensure_ascii=False), appr_id),
+                                )
+                                return cur.rowcount == 1
+
+                            merged_ok = await self._ledger.run(_merge_waiting_ids)
+                            if not merged_ok:
+                                # Existing card resolved concurrently; re-evaluate immediately once so
+                                # this batch either consumes the approval or creates a fresh pending card.
+                                if not _retried and not self._closed:
+                                    return await self.process_batch(
+                                        batch, _retried=True, _approved_turn=turn_approved
+                                    )
+                                return DialogueTurnResult(ok=False, fallback=False, reason="governance_unavailable")
+                    return DialogueTurnResult(ok=False, fallback=False, reason="awaiting_approval")
                 turn_approved = True
 
         turn_started_mono = time.monotonic()
@@ -3320,7 +3391,7 @@ class ExternalChannelAdapter:
             max_requests_ceiling=effective_max_requests,
             extra_tools=extra_tools,
         )
-        # Record actual turn resource consumption (tokens / duration / money) into budget_usage_ledger
+        # Record actual turn resource consumption (tokens / duration) into budget_usage_ledger
         # so non-count budget dimensions accumulate across turns even on partial/failed runs.
         if self._governance is not None:
             actual_duration = (
@@ -3334,14 +3405,11 @@ class ExternalChannelAdapter:
                 if raw_tokens > 0
                 else (incoming_tokens + count_tokens(result.text) if result.ok else 0)
             )
-            actual_cost = float(getattr(result, "cost_usd", 0.0) or 0.0)
             usage_entries: list[tuple[str, float]] = []
             if actual_tokens > 0:
                 usage_entries.append(("tokens", float(actual_tokens)))
             if actual_duration > 0.0:
                 usage_entries.append(("duration", actual_duration))
-            if actual_cost > 0.0:
-                usage_entries.append(("money", actual_cost))
             for dim_name, dim_val in usage_entries:
                 try:
                     await self._governance.record_budget_usage(
@@ -3379,6 +3447,10 @@ class ExternalChannelAdapter:
             # Reuse _mark_batch_dispatched so failed completion writes retain _scheduled_msg_ids
             # and schedule deferred completion retries without re-running the notice.
             await self._mark_batch_dispatched([{"id": nid} for nid in consumed_notice_ids])
+        if turn_state.get("has_unconsumed_notices") and not self._closed:
+            # Schedule a deduplicated follow-up recovery pass so any truncated/deferred governance
+            # notice is delivered promptly without waiting for another user message or restart.
+            self._schedule_pending_retry()
 
         if (
             turn_state["profile_complete"]
@@ -4217,6 +4289,94 @@ class ExternalChannelAdapter:
                     )
                     return
             if channel_slug and not channel_slug.startswith("desktop:"):
+                action_kind = str(approval.get("action_kind") or "").strip().lower()
+                payload_obj = approval.get("payload") if isinstance(approval.get("payload"), dict) else {}
+                raw_waiting_ids = payload_obj.get("waiting_msg_ids")
+                waiting_ids = [
+                    int(mid)
+                    for mid in (raw_waiting_ids if isinstance(raw_waiting_ids, list) else [])
+                    if isinstance(mid, int) and mid > 0
+                ]
+                # Dedicated lifecycle for dialogue_turn approvals:
+                # - Denied/rejected: clear waiting inbound messages and stop (never loop by waking a denial notice).
+                # - Approved: replay the preserved waiting inbound messages so the model sees the real user turn.
+                if action_kind == "dialogue_turn":
+                    if status != "approved":
+                        if waiting_ids:
+                            def _clear_denied_waiting(conn: sqlite3.Connection) -> None:
+                                placeholders = ",".join("?" for _ in waiting_ids)
+                                conn.execute(
+                                    f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
+                                    tuple(waiting_ids),
+                                )
+
+                            await self._ledger.run(_clear_denied_waiting)
+                            for mid in waiting_ids:
+                                self._scheduled_msg_ids.discard(mid)
+                        return
+                    if waiting_ids:
+                        def _load_waiting_batch(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+                            placeholders = ",".join("?" for _ in waiting_ids)
+                            rows = conn.execute(
+                                "SELECT m.id, m.channel_slug, m.plugin_id, m.platform, m.external_chat_id, "
+                                "       m.external_message_id, m.sender_id, m.sender_name, m.text, "
+                                "       m.trust_tier, m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, "
+                                "       p.respond_mode AS pol_respond_mode "
+                                "FROM channel_messages m "
+                                "LEFT JOIN channel_policies p "
+                                "  ON p.platform = m.platform AND p.external_chat_id = m.external_chat_id "
+                                f"WHERE m.id IN ({placeholders}) AND m.channel_slug = ? "
+                                "  AND m.direction = 'in' AND m.dispatch_pending = 1 "
+                                "ORDER BY m.id ASC",
+                                (*waiting_ids, channel_slug),
+                            ).fetchall()
+                            out: list[dict[str, Any]] = []
+                            for r in rows:
+                                plat = str(r["platform"])
+                                ctype = str(r["chat_type"] or "group")
+                                lan = str(r["lanlan_name"] or "")
+                                if not lan:
+                                    continue
+                                out.append(
+                                    {
+                                        "id": int(r["id"]),
+                                        "event_id": f"M{int(r['id'])}",
+                                        "channel_slug": channel_slug,
+                                        "channel_kind": f"ext_{plat}_{ctype}",
+                                        "session_key": str(r["external_chat_id"]),
+                                        "plugin_id": str(r["plugin_id"]),
+                                        "platform": plat,
+                                        "chat_type": ctype,
+                                        "external_chat_id": str(r["external_chat_id"]),
+                                        "external_message_id": str(r["external_message_id"]),
+                                        "sender_id": str(r["sender_id"]),
+                                        "sender_name": str(r["sender_name"]),
+                                        "text": str(r["text"]),
+                                        "trust_tier": str(r["trust_tier"]),
+                                        "is_owner": bool(r["is_owner"]),
+                                        "mentioned": bool(r["mentioned"]),
+                                        "is_system_wake": False,
+                                        "synthetic_sender": False,
+                                        "lanlan_name": lan,
+                                        "respond_mode": str(
+                                            r["pol_respond_mode"] or ("always" if ctype == "dm" else "mention_only")
+                                        ),
+                                    }
+                                )
+                            return out
+
+                        replayed = await self._ledger.run(_load_waiting_batch)
+                        if replayed and not self._closed:
+                            queued_ids = {
+                                int(it["id"])
+                                for it in self._pending_batches.get(channel_slug, [])
+                                if isinstance(it.get("id"), int)
+                            }
+                            for item in replayed:
+                                if int(item["id"]) not in queued_ids:
+                                    self._schedule_batch_dispatch(channel_slug, item)
+                    return
+
                 now = self._clock()
                 fallback_lanlan = str(approval.get("lanlan_name") or "")
 

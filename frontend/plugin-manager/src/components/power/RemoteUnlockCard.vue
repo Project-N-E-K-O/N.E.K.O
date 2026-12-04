@@ -189,9 +189,9 @@ async function load() {
   } catch (failure) {
     if (!unmounted) {
       error.value = describeConsoleError(failure, t, te)
-      // If an expiry refresh fails transiently while any unlock is still shown as active,
-      // reschedule a capped backoff retry so the UI clears once connectivity returns.
-      if (unlockedCount.value > 0 && expiryTimer === null) {
+      // If initial load or an expiry refresh fails transiently, reschedule a capped
+      // backoff retry so the card recovers automatically once connectivity returns.
+      if ((!loaded.value || unlockedCount.value > 0) && expiryTimer === null) {
         loadRetryBackoffCount += 1
         const retryMs = Math.min(60_000, 1000 * (2 ** Math.min(loadRetryBackoffCount - 1, 6)))
         expiryTimer = setTimeout(() => {

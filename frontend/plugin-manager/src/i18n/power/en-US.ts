@@ -55,6 +55,7 @@ const messages = {
     draft_failed: 'The form could not be filled in. Fill it in yourself.',
     no_familiar: 'That familiar is not there any more.',
     not_taken: 'It did not take that: it has finished, or is not waiting for an answer any more.',
+    approval_conflict: 'This approval can no longer be applied under current limits or expiry; please submit a fresh request.',
     no_commission: 'That task is not there any more.',
     bad_cursor: 'The list could not be read on from there. Reload the page.',
     bad_limit: 'That is not a number of entries.',
