@@ -276,3 +276,28 @@ def test_status_waits_for_the_writers_lock(media):
         assert not answered.wait(0.2), 'the poll must not copy the result while a writer holds the lock'
     assert answered.wait(2)
     t.join(2)
+
+
+# ---------------------------------------------------------------- switched off while queued
+
+def test_media_job_whose_sources_were_switched_off_while_queued_writes_no_card(media, monkeypatch):
+    media.source_allows = lambda what: False
+    cards = []
+    monkeypatch.setattr(media, '_media_card', lambda text, lang=None: cards.append(text) or dict(CARD))
+    job = _job()
+    media._media_state()['jobs'][job['id']] = job
+    media._media_run(job)
+    assert cards == [], 'no scene-card chat call once both sources are off'
+    _, body = media.media_status(job['id'])
+    assert body['complete'] is False and body['missing'] == {'bg': 'source_disabled', 'bgm': 'source_disabled'}
+    assert 'k1' not in media._media_state()['index'], 'no empty index entry'
+
+
+def test_illustration_job_whose_source_was_switched_off_while_queued_writes_no_prompt(media, monkeypatch):
+    media.source_allows = lambda what: False
+    calls = []
+    monkeypatch.setattr(media, '_call_real_model', lambda messages, **kw: calls.append(1) or '{}', raising=False)
+    job = {'id': 'md-cg', 'key': 'cg_k', 'state': 'queued', 'notes': [], 'result': {'key': 'cg_k'}}
+    media._cg_run(job, 'scene', [], 'line', 'event', 'show', 'because')
+    assert calls == [], 'no illustration-prompt chat call'
+    assert job['state'] == 'failed' and job['error'] == 'source_disabled'

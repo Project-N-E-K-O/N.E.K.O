@@ -675,6 +675,9 @@ class SceneMediaMixin(object):
         st = self._media_state()
         with st['lock']:
             old = st['index'].get(job['key']) or {}
+            made = any(isinstance(job['result'].get(k), dict) and job['result'][k].get('url') for k in MEDIA_KINDS)
+            if not old and not made and 'bg_failed_at' not in job['result']:
+                return   # nothing to keep (e.g. every source was off): no empty entry in index.json
             merged = dict(old)
             merged.update({k: v for k, v in job['result'].items()
                            if not (isinstance(v, dict) and v.get('error'))})
