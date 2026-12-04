@@ -367,11 +367,12 @@ describe('paintThemeScene', () => {
       imagePosition: 'center',
       imageRepeat: 'repeat-x',
     });
-    paintThemeScene(theme)(ctx, { width: 200, height: 100, dpr: 1, scene: 'lens' });
+    paintThemeScene(theme)(ctx, { width: 300, height: 100, dpr: 1, scene: 'lens' });
     expect(createPattern).toHaveBeenCalledWith(expect.anything(), 'repeat-x');
     expect(drawImage.mock.calls).toEqual([
-      [expect.anything(), -200, 0, 200, 100],
-      [expect.anything(), 0, 0, 200, 100],
+      [expect.anything(), -150, 0, 200, 100],
+      [expect.anything(), 50, 0, 200, 100],
+      [expect.anything(), 250, 0, 200, 100],
     ]);
   });
 
@@ -383,11 +384,12 @@ describe('paintThemeScene', () => {
       imagePosition: 'center',
       imageRepeat: 'repeat-y',
     });
-    paintThemeScene(theme)(ctx, { width: 100, height: 200, dpr: 1, scene: 'lens' });
+    paintThemeScene(theme)(ctx, { width: 100, height: 300, dpr: 1, scene: 'lens' });
     expect(createPattern).toHaveBeenCalledWith(expect.anything(), 'repeat-y');
     expect(drawImage.mock.calls).toEqual([
-      [expect.anything(), 0, -200, 100, 200],
-      [expect.anything(), 0, 0, 100, 200],
+      [expect.anything(), 0, -150, 100, 200],
+      [expect.anything(), 0, 50, 100, 200],
+      [expect.anything(), 0, 250, 100, 200],
     ]);
   });
 });

@@ -442,11 +442,25 @@ export function useLiquidGlass(stageRef: RefObject<HTMLElement | null>, enabled:
               if (!config.ok || !token) throw Error('failed');
               if (disposed || remoteRevision.current !== requestRevision
                   || selectionVersion.current !== migrationSelection) return;
-              const saved = await fetch('/api/theme-packages/webgl', {
+              const saved = await fetch('/api/theme-packages/webgl?only_if_unconfigured=1', {
                 method: 'PUT', cache: 'no-store', signal: fetchAbort.signal,
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
                 body: JSON.stringify({ webgl_enabled: local }),
               });
+              if (saved.status === 409) {
+                const current = await fetch('/api/theme-packages/webgl', {
+                  cache: 'no-store', signal: fetchAbort.signal,
+                });
+                if (!current.ok) throw Error('failed');
+                const state = await current.json();
+                if (disposed || remoteRevision.current !== requestRevision
+                    || selectionVersion.current !== migrationSelection) return;
+                if (state.webgl_configured !== true || typeof state.webgl_enabled !== 'boolean') {
+                  throw Error('failed');
+                }
+                applyRemote(state.webgl_enabled, true, true);
+                return;
+              }
               if (!saved.ok) throw Error('failed');
               if (disposed || remoteRevision.current !== requestRevision
                   || selectionVersion.current !== migrationSelection) return;
