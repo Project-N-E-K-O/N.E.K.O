@@ -2086,6 +2086,17 @@ async def _rename_catgirl_transaction(
         finally:
             release_character_recent_transaction(recent_transaction)
 
+        # Still inside the journal: a process that dies here leaves the marker,
+        # and the launch that completes the rename moves the greeting state.
+        pending_rename_ok = True
+        pending_rename_error = ""
+        try:
+            await rename_new_character_greeting_pending(_config_manager, old_name, new_name)
+        except Exception as exc:
+            pending_rename_ok = False
+            pending_rename_error = str(exc)
+            logger.exception("rename new character greeting pending failed: %s -> %s", old_name, new_name)
+
     # Notify all open character pages only after the rename is durable. This
     # matches ordinary switch/delete delivery so every page advances the same
     # revision high-water instead of waiting for a later poll.
@@ -2099,15 +2110,6 @@ async def _rename_catgirl_transaction(
             raise
         except Exception as e:
             logger.warning(f"发送重命名通知 {old_name} -> {new_name} 失败: {e}")
-
-    pending_rename_ok = True
-    pending_rename_error = ""
-    try:
-        await rename_new_character_greeting_pending(_config_manager, old_name, new_name)
-    except Exception as exc:
-        pending_rename_ok = False
-        pending_rename_error = str(exc)
-        logger.exception("rename new character greeting pending failed: %s -> %s", old_name, new_name)
 
     result = {
         "success": True,
@@ -2993,6 +2995,20 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                 if unsafe_config_deleted:
                     _observe_character_delete_commit()
                     await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
+                else:
+                    # Cancelled before the entry was removed, while her theater
+                    # data was being purged. Leaving this block drops the
+                    # journal with its backups, so what is gone is put back
+                    # first, as on the main paths.
+                    await _await_cleanup_to_completion(
+                        _rollback_character_operation(
+                            _config_manager,
+                            characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
+                            memory_snapshot_records=memory_snapshot_records,
+                            journal=journal,
+                            reason=f"任务取消：救援删除非法角色名回滚 {name}",
+                        )
+                    )
                 raise
             except MaintenanceModeError as exc:
                 # Finished before a cancellation goes up, like the rollbacks of
@@ -3421,14 +3437,16 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
             if delete_committed:
                 avatar_cleanup_ok = await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
 
-    pending_remove_ok = True
-    pending_remove_error = ""
-    try:
-        await remove_new_character_greeting_pending(_config_manager, name)
-    except Exception as exc:
-        pending_remove_ok = False
-        pending_remove_error = str(exc)
-        logger.exception("remove new character greeting pending failed: %s", name)
+        # Still inside the journal: a process that dies here leaves the marker,
+        # and the launch that completes the delete drops the greeting state.
+        pending_remove_ok = True
+        pending_remove_error = ""
+        try:
+            await remove_new_character_greeting_pending(_config_manager, name)
+        except Exception as exc:
+            pending_remove_ok = False
+            pending_remove_error = str(exc)
+            logger.exception("remove new character greeting pending failed: %s", name)
 
     result = {"success": True, "memory_server_reloaded": memory_server_reloaded}
     if not avatar_cleanup_ok:

@@ -684,6 +684,92 @@ async def test_rescue_delete_finishes_its_rollback_before_cancellation_goes_up(s
     assert _journal_dirs(cm) == []
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rescue_delete_cancelled_before_the_entry_is_removed_rolls_back(stage):
+    """Leaving the transaction drops the journal with its backups: what was purged until then is put back first."""
+    cm, crud = stage.cm, stage.crud
+    characters = cm.load_characters()
+    characters["猫娘"]["."] = {"昵称": "unsafe", "_reserved": {"character_id": "unsafe-delete-id"}}
+    cm.save_characters(characters, bypass_write_fence=True)
+    purging = asyncio.Event()
+    real_restore = crud._restore_snapshot_paths
+    restored_at_step = []
+
+    async def purge(_plan):
+        purging.set()
+        await asyncio.sleep(3600)
+
+    def restore(records):
+        restored_at_step.append(_journal(cm)["step"])
+        real_restore(records)
+
+    reload_memory = AsyncMock(return_value=True)
+    with (
+        patch.object(crud, "purge_numeric_v2_character_data", purge),
+        patch.object(crud, "_restore_snapshot_paths", restore),
+        patch.object(crud, "notify_memory_server_reload", reload_memory),
+    ):
+        operation = asyncio.create_task(crud.delete_catgirl_by_body(_DummyRequest({"name": "."})))
+        await asyncio.wait_for(purging.wait(), 5)
+        operation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+
+    assert restored_at_step == ["rolling_back"], "rolled back while the journal was still there"
+    assert reload_memory.await_count == 1, "the rollback ran to its last step"
+    assert "." in _roster_on_disk(cm)["猫娘"]
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rename_killed_while_the_greeting_state_moves_is_finished_at_launch(stage):
+    """That step runs inside the journal, so the launch that completes the rename redoes it."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+
+    with (
+        patch.object(crud, "rename_new_character_greeting_pending", AsyncMock(side_effect=_ProcessKilled())),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    assert "New" in _roster_on_disk(cm)["猫娘"]
+    assert len(_journal_dirs(cm)) == 1
+
+    moved = AsyncMock()
+    with patch("utils.new_character_greeting_state.rename_pending", moved):
+        reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["completed"]
+    moved.assert_awaited_once_with(cm, "Old", "New")
+    assert _facts(cm, "New") == {"note": "three years"}
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_delete_killed_while_the_greeting_state_is_dropped_is_finished_at_launch(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Gone", memory="three years")
+
+    with (
+        patch.object(crud, "remove_new_character_greeting_pending", AsyncMock(side_effect=_ProcessKilled())),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.delete_catgirl("Gone")
+    assert "Gone" not in _roster_on_disk(cm)["猫娘"]
+    assert len(_journal_dirs(cm)) == 1
+
+    dropped = AsyncMock()
+    with patch("utils.new_character_greeting_state.remove_pending", dropped):
+        reports = recover_pending_character_operations(cm)
+
+    assert [report["outcome"] for report in reports] == ["completed"]
+    dropped.assert_awaited_once_with(cm, "Gone")
+    assert _journal_dirs(cm) == []
+
+
 # -- outcomes reached inside the process leave nothing behind ---------------
 
 
@@ -1917,6 +2003,52 @@ def test_old_marker_that_cannot_be_looked_up_is_not_taken_for_gone(tmp_path, mon
 
     assert carry_pending_character_operations(old_root, new_root) == 1
     assert events == ["old marker flushed", "copy gets its name"]
+
+
+@pytest.mark.unit
+def test_recovery_after_a_start_without_the_launcher_keeps_what_was_written_since(tmp_path):
+    """A container, or servers started by hand, recover nothing; a later launch must not delete what they wrote."""
+    cm, journal, root = _interrupted_rename(tmp_path)
+    backup_root = root / BACKUP_ROOT_DIRNAME
+
+    assert journal_module.defer_pending_character_operations(cm) == 1
+    assert _read_journal(journal)["recovery_attempts"] == 0, "noted, nothing attempted"
+    # The roster still says Old, so that is where the application put her new memory.
+    written = root / "memory" / "Old" / "recent.json"
+    written.parent.mkdir(parents=True)
+    written.write_text("written in between", encoding="utf-8")
+    assert journal_module.defer_pending_character_operations(cm) == 0, "one note is enough"
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+
+    assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    kept = [entry for entry in backup_root.iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
+    assert (kept[0] / "memory" / "Old" / "recent.json").read_text(encoding="utf-8") == "written in between"
+    assert not list(backup_root.glob("*.deferred")), "the note goes with the journal"
+
+
+@pytest.mark.unit
+def test_noting_pending_journals_skips_closed_ones_and_never_raises(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    journal_module._close_journal_in_place(journal.path)
+
+    assert journal_module.defer_pending_character_operations(cm) == 0
+    assert not list((root / BACKUP_ROOT_DIRNAME).glob("*.deferred"))
+    assert journal_module.defer_pending_character_operations(SimpleNamespace(app_docs_dir=None)) == 0
+    assert journal_module.defer_pending_character_operations(SimpleNamespace(app_docs_dir=tmp_path / "missing")) == 0
+    assert journal_module.defer_pending_character_operations(object()) == 0
+
+
+@pytest.mark.unit
+def test_main_server_puts_its_start_on_record_for_pending_journals():
+    """Read as text: importing the server module starts half the application."""
+    source = (Path(__file__).resolve().parents[2] / "app" / "main_server" / "__init__.py").read_text(encoding="utf-8")
+    startup = source[source.index("async def on_startup():"):source.index('@app.on_event("shutdown")')]
+    call = "await asyncio.to_thread(defer_pending_character_operations, _config_manager)"
+
+    assert startup.count(call) == 1
+    # Before the early return of a blocked storage start-up: requests are served in that mode too.
+    assert startup.index(call) < startup.index("get_storage_startup_blocking_reason(_config_manager)")
 
 
 @pytest.mark.unit

@@ -274,7 +274,9 @@ def _leave_deferred_note(directory: Path) -> None:
     The last resort when the marker cannot be written and the directory cannot
     be renamed either (a file in it is held open, say): the next launch still
     learns that the application may have run in between. If even this file
-    cannot be created, nothing about the journal can be recorded at all.
+    cannot be created, nothing about the journal can be recorded at all. Also
+    what a start of the servers without the launcher leaves, which recovers
+    nothing (``defer_pending_character_operations``).
     """
     note = _deferred_note(directory)
     try:
@@ -1175,6 +1177,48 @@ def _handover_state(directory: Path) -> str:
     return _CLOSED
 
 
+def defer_pending_character_operations(config_manager) -> int:
+    """Note beside every journal still waiting that the application starts without recovering it.
+
+    For the ways of starting the servers that do not go through the launcher
+    (a container, each server started by hand). Nothing recovers there, so
+    the application runs on the half-done state and may write where a journal
+    would restore. With the note, a recovery by a later launch keeps aside
+    what it finds at a target instead of deleting it, exactly as after a
+    launch that had already started on the journal. Behind the launcher every
+    journal still waiting says so in its marker already, and the note changes
+    nothing. One directory listing when nothing waits. Never raises; returns
+    how many notes it left.
+    """
+    noted = 0
+    try:
+        data_root = getattr(config_manager, "app_docs_dir", None)
+        if not isinstance(data_root, (str, os.PathLike)) or not str(data_root):
+            return noted
+        try:
+            directories = sorted(
+                entry for entry in (Path(data_root) / BACKUP_ROOT_DIRNAME).iterdir()
+                if JOURNALED_DIR_TAG in entry.name and entry.is_dir() and not entry.is_symlink()
+            )
+        except OSError:
+            return noted
+        for directory in directories:
+            note = _deferred_note(directory)
+            if _handover_state(directory) == _CLOSED or os.path.lexists(note):
+                continue
+            _leave_deferred_note(directory)
+            if os.path.lexists(note):
+                noted += 1
+                logger.warning(
+                    "character operation journal %s is still waiting and nothing recovers it in this start; "
+                    "noted, so that a later recovery keeps what is written from now on",
+                    directory,
+                )
+    except Exception:  # noqa: BLE001 - never fails the start of a server
+        logger.error("pending character operation journals could not be noted", exc_info=True)
+    return noted
+
+
 def _close_journal_in_place(directory: Path) -> None:
     """Durably turn the marker in ``directory`` into a settled one and keep everything else.
 
@@ -1375,6 +1419,7 @@ __all__ = [
     "OPERATION_RENAME",
     "SET_ASIDE_DIR_PREFIX",
     "carry_pending_character_operations",
+    "defer_pending_character_operations",
     "flush_tree",
     "migrate_renamed_card_file",
     "recover_pending_character_operations",
