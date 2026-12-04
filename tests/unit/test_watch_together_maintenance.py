@@ -219,7 +219,7 @@ def test_capacity_evicts_least_recently_used_first(tmp_path):
     report = library.maintain(NOW, retention=timedelta(days=7), capacity=15_000, recent=timedelta(hours=1))
     assert report["evicted"] == 0 and report["evicted_for_capacity"] == 2
     assert [row["job"] for row in library.history()] == [JOB_C]
-    assert report["library_bytes"] <= 15_000
+    assert report["media_bytes"] <= 15_000
     assert objects_of(library, newest)["video.mp4"].exists()
     assert not objects_of(library, oldest)["video.mp4"].exists()
     assert not objects_of(library, middle)["video.mp4"].exists()
@@ -472,3 +472,46 @@ def test_stop_ends_a_wait_for_the_library(tmp_path):
         worker.join(5)
         assert not worker.is_alive()
     assert result == [{"skipped": "busy"}]
+
+
+def test_unfreeable_files_do_not_count_toward_the_cap(tmp_path):
+    library = Library(tmp_path / "data")
+    add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=2), video_bytes=10_000)
+    assets = tmp_path / "big-assets"
+    assets.mkdir()
+    (assets / "laugh.mp3").write_bytes(b"x" * 20_000)  # Audio assets are never evicted.
+    library.import_audio_assets(assets)
+    report = library.maintain(NOW, retention=timedelta(days=7), capacity=15_000, recent=timedelta(hours=1))
+    assert report["evicted_for_capacity"] == 0
+    assert report["media_bytes"] <= 15_000 < report["library_bytes"]
+    assert [row["job"] for row in library.history()] == [JOB_A]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_open_record_still_loads_the_video(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from main_routers import watch_together_router as router
+
+    def locked(job, version):
+        raise sqlite3.OperationalError("database is locked")
+
+    fake = SimpleNamespace(mark_opened=locked, timeline=lambda job, version: {"status": "ready"})
+    monkeypatch.setattr(router, "application_library", lambda: fake)
+    assert await router.timeline(JOB_A, "v1") == {"status": "ready"}
+    assert "Watch open record failed: OperationalError" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_media_of_an_evicted_video_is_not_found(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from main_routers import watch_together_router as router
+    library = Library(tmp_path / "data")
+    key = add(library, tmp_path, JOB_A, "a", imported=NOW - timedelta(days=8))
+    library.maintain(NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1))
+    monkeypatch.setattr(router, "application_library", lambda: SimpleNamespace(resource=library.resource))
+    with pytest.raises(HTTPException) as missing:
+        await router.media(*key, "video.mp4")
+    assert missing.value.status_code == 404
+    response = await router.media(*key, "cover.jpg")  # Kept after eviction.
+    assert response.media_type == "image/jpeg"

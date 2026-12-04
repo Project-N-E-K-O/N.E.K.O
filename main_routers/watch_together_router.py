@@ -1,6 +1,7 @@
 """Trusted media library endpoints used exclusively by the official SDK host."""
 import asyncio
 import math
+import sqlite3
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -47,7 +48,11 @@ async def timeline(job: str, version: str):
         library = application_library()
         # The scene loads a video here before playing it; cleanup keeps its media
         # for a while. Recorded first: a cleanup run either sees it or has finished.
-        library.mark_opened(job, version)
+        try:
+            library.mark_opened(job, version)
+        except sqlite3.Error as exc:
+            # Only the cleanup protection is lost; the video still loads.
+            print(f"Watch open record failed: {type(exc).__name__}")
         return library.timeline(job, version)
     try:
         return await asyncio.to_thread(load)
@@ -57,8 +62,14 @@ async def timeline(job: str, version: str):
 
 @router.get("/media/{job}/{version}/{filename:path}")
 async def media(job: str, version: str, filename: str):
+    def locate():
+        path = _library_call("resource", job, version, filename)
+        # Cleanup deletes evicted videos' media and analysis frames; their manifest entries stay.
+        if not path.is_file():
+            raise KeyError(filename)
+        return path
     try:
-        path = await asyncio.to_thread(_library_call, "resource", job, version, filename)
+        path = await asyncio.to_thread(locate)
     except KeyError:
         raise HTTPException(404)
     # Resource names come from the immutable manifest, never a filesystem join.

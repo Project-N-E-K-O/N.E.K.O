@@ -786,7 +786,8 @@ class Library:
     def maintain(self, now: datetime, *, retention: timedelta, capacity: int, recent: timedelta,
                  opened_within: timedelta = timedelta(0), stop=None,
                  wait: float = MAINTENANCE_WAIT_SECONDS) -> dict:
-        """Evict versions unused for ``retention``, then the least recently used while above ``capacity``.
+        """Evict versions unused for ``retention``, then the least recently used while the media
+        eviction can free (video and reaction audio) exceeds ``capacity`` bytes.
 
         A version's last use is its newest playback or its import, whichever is
         later. Versions used within ``recent`` are never evicted for capacity;
@@ -850,16 +851,19 @@ class Library:
                 references.update(media)
                 live.append({"key": (row["job"], row["version"]), "position": row["position"],
                              "media": media, "used": self._last_use(row, manifest)})
-        total = sum(on_disk.get(sha, (0, 0))[0] for sha in kept | set(references))
+        # Kept files and audio assets stay whatever is evicted, so only media counts
+        # toward the cap; otherwise a large unfreeable part would evict every video.
+        media_bytes = sum(on_disk.get(sha, (0, 0))[0] for sha in references if sha not in kept)
+        kept_bytes = sum(on_disk.get(sha, (0, 0))[0] for sha in kept)
 
         def release(item):
-            nonlocal total
+            nonlocal media_bytes
             for sha in item["media"]:
                 references[sha] -= 1
                 if references[sha] == 0:
                     del references[sha]
                     if sha not in kept:
-                        total -= on_disk.get(sha, (0, 0))[0]
+                        media_bytes -= on_disk.get(sha, (0, 0))[0]
 
         evictions = []
         candidates = sorted((item for item in live if item["key"] not in protected),
@@ -867,7 +871,7 @@ class Library:
         for item in candidates:
             if item["used"] < now - retention:
                 reason = "unused"
-            elif total > capacity and item["used"] < now - recent:
+            elif media_bytes > capacity and item["used"] < now - recent:
                 reason = "capacity"
             else:
                 continue
@@ -895,4 +899,5 @@ class Library:
             freed += size
         return {"evicted": sum(1 for item in evictions if item[3] == "unused"),
                 "evicted_for_capacity": sum(1 for item in evictions if item[3] == "capacity"),
-                "objects_removed": removed, "bytes_freed": freed, "library_bytes": total}
+                "objects_removed": removed, "bytes_freed": freed, "media_bytes": media_bytes,
+                "library_bytes": media_bytes + kept_bytes}
