@@ -95,6 +95,7 @@ _PRE_EXECUTION_RETRIABLE_REASONS = frozenset({
     "trust_store_unavailable",
     "governance_unavailable",
     "approved_budget_exceeded",
+    "prefilter_unconfigured",
     "nekopower_disabled",
     "agent_api_not_ready",
     "quota_exhausted",
@@ -588,6 +589,8 @@ async def default_group_prefilter(
             else None
         )
         if not model_name or (not api_key and provider_type != "chatgpt"):
+            if usage_sink is not None:
+                usage_sink["unconfigured"] = True
             return False
         llm = create_chat_llm(
             model=model_name,
@@ -651,6 +654,8 @@ async def default_group_prefilter(
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - fail-safe silent on pre-filter error
+        if not invoked and usage_sink is not None:
+            usage_sink["unconfigured"] = True
         logger.debug("[Messenger] recognition prefilter degraded to silent (exc_type=%s)", type(exc).__name__)
         return False
     finally:
@@ -710,11 +715,13 @@ class ExternalChannelAdapter:
         self._restoring_grant_counts: dict[int, int] = {}
         self._deferred_approved_replays: dict[int, dict[str, Any]] = {}
         self._pending_mark_dispatched_ids: set[int] = set()
+        self._pending_mark_dispatched_preserve_ids: set[int] = set()
         self._channel_runners: dict[str, asyncio.Task[Any]] = {}
         self._dispatch_tasks: set[asyncio.Task[Any]] = set()
         self._recovery_completed: bool = False
         self._recovery_task: asyncio.Task[Any] | None = None
         self._retry_timer_task: asyncio.Task[Any] | None = None
+        self._retry_requested_during_scan: bool = False
         self._pending_retry_streak: int = 0
         self._owner_unbind_epoch: dict[tuple[str, str], int] = defaultdict(int)
         self._inflight_inbound: int = 0
@@ -1013,6 +1020,7 @@ class ExternalChannelAdapter:
         if self._closed:
             return
         if self._retry_timer_task is not None and not self._retry_timer_task.done():
+            self._retry_requested_during_scan = True
             return
         try:
             asyncio.get_running_loop()
@@ -1022,24 +1030,137 @@ class ExternalChannelAdapter:
         self._pending_retry_streak += 1
         self._retry_timer_task = asyncio.create_task(self._run_pending_retry(delay))
 
-    async def _flush_pending_mark_dispatched(self) -> None:
-        """Retry clearing ``dispatch_pending`` for already-finished batches without re-running turns."""
-        msg_ids = sorted(self._pending_mark_dispatched_ids)
-        if not msg_ids:
-            return
-        placeholders = ",".join("?" for _ in msg_ids)
-
-        def work(conn: sqlite3.Connection) -> None:
+    def _clear_dispatched_conn(
+        self,
+        conn: sqlite3.Connection,
+        msg_ids: list[int],
+        *,
+        now: float,
+        preserve_if_active_approval: bool,
+    ) -> tuple[list[int], set[int], set[int]]:
+        """Clear ``dispatch_pending`` in SQLite, optionally preserving stage-applicable active approvals."""
+        clear_ids = list(msg_ids)
+        active_approved_ids: set[int] = set()
+        active_pending_ids: set[int] = set()
+        if preserve_if_active_approval and msg_ids:
+            target_set = set(msg_ids)
+            with self._scheduled_ids_lock:
+                restoring_now = {
+                    mid for mid in target_set if self._restoring_grant_counts.get(mid, 0) > 0
+                }
+            # Determine which target messages still require group_prefilter so an obsolete Q1
+            # prefilter grant (e.g. after switching a group to respond_mode='always') cannot keep
+            # a message spinning on unrelated failures.
+            t_placeholders = ",".join("?" for _ in msg_ids)
+            msg_prefilter_applicable: dict[int, bool] = {}
+            meta_rows = conn.execute(
+                "SELECT m.id, m.chat_type, m.mentioned, m.prefilter_passed, "
+                "p.respond_mode AS pol_respond_mode "
+                "FROM channel_messages m "
+                "LEFT JOIN channel_policies p "
+                "  ON p.platform = m.platform AND p.external_chat_id = m.external_chat_id "
+                f"WHERE m.id IN ({t_placeholders})",
+                tuple(msg_ids),
+            ).fetchall()
+            for mr in meta_rows:
+                mid_m = int(mr["id"])
+                ct_m = str(mr["chat_type"] or "group")
+                rm_m = str(mr["pol_respond_mode"] or ("always" if ct_m == "dm" else "mention_only"))
+                msg_prefilter_applicable[mid_m] = (
+                    ct_m == "group"
+                    and not bool(mr["mentioned"])
+                    and rm_m == "prefilter"
+                    and not bool(mr["prefilter_passed"])
+                )
+            try:
+                eff_rows = conn.execute(
+                    "SELECT payload_json FROM owner_effects WHERE effect_kind = 'action'"
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+                eff_rows = []
+            for er in eff_rows:
+                try:
+                    ep = json.loads(er["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    continue
+                tool_name = str(ep.get("tool") or "").strip().lower() if isinstance(ep, dict) else ""
+                if tool_name not in ("dialogue_turn", "group_prefilter"):
+                    continue
+                raw_wids = ep.get("waiting_msg_ids")
+                if isinstance(raw_wids, list):
+                    for mid in raw_wids:
+                        if isinstance(mid, int) and not isinstance(mid, bool) and mid in target_set:
+                            if tool_name == "dialogue_turn" or msg_prefilter_applicable.get(mid, False):
+                                active_approved_ids.add(mid)
+            try:
+                pend_rows = conn.execute(
+                    "SELECT payload_json FROM approval_requests "
+                    "WHERE status = 'pending' AND expires_at > ?",
+                    (now,),
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+                pend_rows = []
+            for pr in pend_rows:
+                try:
+                    pp = json.loads(pr["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    continue
+                tool_name = str(pp.get("tool") or "").strip().lower() if isinstance(pp, dict) else ""
+                if tool_name not in ("dialogue_turn", "group_prefilter"):
+                    continue
+                raw_wids = pp.get("waiting_msg_ids")
+                if isinstance(raw_wids, list):
+                    for mid in raw_wids:
+                        if isinstance(mid, int) and not isinstance(mid, bool) and mid in target_set:
+                            if tool_name == "dialogue_turn" or msg_prefilter_applicable.get(mid, False):
+                                active_pending_ids.add(mid)
+            keep_set = active_approved_ids | active_pending_ids | restoring_now
+            if keep_set:
+                clear_ids = [mid for mid in msg_ids if mid not in keep_set]
+        if clear_ids:
+            placeholders = ",".join("?" for _ in clear_ids)
             conn.execute(
                 f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
-                tuple(msg_ids),
+                tuple(clear_ids),
             )
+        return clear_ids, active_approved_ids, active_pending_ids
 
-        await self._ledger.run(work)
+    async def _flush_pending_mark_dispatched(self) -> None:
+        """Retry clearing ``dispatch_pending`` for already-finished batches without re-running turns."""
         with self._scheduled_ids_lock:
-            for mid in msg_ids:
+            plain_ids = sorted(self._pending_mark_dispatched_ids)
+            preserve_ids = sorted(self._pending_mark_dispatched_preserve_ids - self._pending_mark_dispatched_ids)
+        if not plain_ids and not preserve_ids:
+            return
+        now = self._clock()
+        active_approved_found: set[int] = set()
+
+        def work(conn: sqlite3.Connection) -> set[int]:
+            approved_out: set[int] = set()
+            if plain_ids:
+                self._clear_dispatched_conn(conn, plain_ids, now=now, preserve_if_active_approval=False)
+            if preserve_ids:
+                _cleared, app_ids, _pend = self._clear_dispatched_conn(
+                    conn, preserve_ids, now=now, preserve_if_active_approval=True
+                )
+                approved_out.update(app_ids)
+            return approved_out
+
+        active_approved_found = await self._ledger.run(work)
+        with self._scheduled_ids_lock:
+            for mid in plain_ids:
                 self._pending_mark_dispatched_ids.discard(mid)
+                self._pending_mark_dispatched_preserve_ids.discard(mid)
                 self._scheduled_msg_ids.discard(mid)
+            for mid in preserve_ids:
+                self._pending_mark_dispatched_preserve_ids.discard(mid)
+                self._scheduled_msg_ids.discard(mid)
+        if active_approved_found and not self._closed:
+            self._schedule_pending_retry()
 
     async def _run_pending_retry(self, delay: float) -> None:
         failed = False
@@ -1048,6 +1169,7 @@ class ExternalChannelAdapter:
                 await asyncio.sleep(delay)
             if self._closed:
                 return
+            self._retry_requested_during_scan = False
             await self._flush_pending_mark_dispatched()
             await self.recover_pending_inbound()
         except asyncio.CancelledError:
@@ -1061,7 +1183,14 @@ class ExternalChannelAdapter:
         finally:
             if self._retry_timer_task is asyncio.current_task():
                 self._retry_timer_task = None
-        if (failed or self._pending_mark_dispatched_ids) and not self._closed:
+        rerun = self._retry_requested_during_scan
+        self._retry_requested_during_scan = False
+        if (
+            failed
+            or rerun
+            or self._pending_mark_dispatched_ids
+            or self._pending_mark_dispatched_preserve_ids
+        ) and not self._closed:
             self._schedule_pending_retry()
 
     async def shutdown(self) -> None:
@@ -1088,9 +1217,10 @@ class ExternalChannelAdapter:
         self._dispatch_tasks.clear()
         self._recovery_task = None
         self._retry_timer_task = None
+        self._retry_requested_during_scan = False
         # Best-effort bounded flush of already-finished batches whose dispatch_pending=0 write
-        # previously failed; keep any IDs that still fail to flush in _pending_mark_dispatched_ids.
-        if self._pending_mark_dispatched_ids:
+        # previously failed; keep any IDs that still fail to flush in the pending-mark sets.
+        if self._pending_mark_dispatched_ids or self._pending_mark_dispatched_preserve_ids:
             for attempt in range(2):
                 try:
                     await self._flush_pending_mark_dispatched()
@@ -1104,7 +1234,9 @@ class ExternalChannelAdapter:
                     if attempt == 0 and self._retry_base_delay > 0:
                         await asyncio.sleep(min(0.25, self._retry_base_delay))
         with self._scheduled_ids_lock:
-            self._scheduled_msg_ids.intersection_update(self._pending_mark_dispatched_ids)
+            self._scheduled_msg_ids.intersection_update(
+                self._pending_mark_dispatched_ids | self._pending_mark_dispatched_preserve_ids
+            )
             self._inflight_msg_ids.clear()
             self._restoring_grant_counts.clear()
         self._deferred_approved_replays.clear()
@@ -2160,82 +2292,24 @@ class ExternalChannelAdapter:
         now = self._clock()
 
         def work(conn: sqlite3.Connection) -> tuple[list[int], set[int], set[int]]:
-            clear_ids = list(msg_ids)
-            active_approved_ids: set[int] = set()
-            active_pending_ids: set[int] = set()
-            if preserve_if_active_approval:
-                target_set = set(msg_ids)
-                with self._scheduled_ids_lock:
-                    restoring_now = {
-                        mid for mid in target_set if self._restoring_grant_counts.get(mid, 0) > 0
-                    }
-                try:
-                    eff_rows = conn.execute(
-                        "SELECT payload_json FROM owner_effects WHERE effect_kind = 'action'"
-                    ).fetchall()
-                except sqlite3.OperationalError as exc:
-                    if "no such table" not in str(exc).lower():
-                        raise
-                    eff_rows = []
-                for er in eff_rows:
-                    try:
-                        ep = json.loads(er["payload_json"] or "{}")
-                    except Exception:  # noqa: BLE001
-                        continue
-                    if not isinstance(ep, dict) or str(ep.get("tool") or "").strip().lower() not in (
-                        "dialogue_turn",
-                        "group_prefilter",
-                    ):
-                        continue
-                    raw_wids = ep.get("waiting_msg_ids")
-                    if isinstance(raw_wids, list):
-                        for mid in raw_wids:
-                            if isinstance(mid, int) and not isinstance(mid, bool) and mid in target_set:
-                                active_approved_ids.add(mid)
-                try:
-                    pend_rows = conn.execute(
-                        "SELECT payload_json FROM approval_requests "
-                        "WHERE status = 'pending' AND expires_at > ?",
-                        (now,),
-                    ).fetchall()
-                except sqlite3.OperationalError as exc:
-                    if "no such table" not in str(exc).lower():
-                        raise
-                    pend_rows = []
-                for pr in pend_rows:
-                    try:
-                        pp = json.loads(pr["payload_json"] or "{}")
-                    except Exception:  # noqa: BLE001
-                        continue
-                    if not isinstance(pp, dict) or str(pp.get("tool") or "").strip().lower() not in (
-                        "dialogue_turn",
-                        "group_prefilter",
-                    ):
-                        continue
-                    raw_wids = pp.get("waiting_msg_ids")
-                    if isinstance(raw_wids, list):
-                        for mid in raw_wids:
-                            if isinstance(mid, int) and not isinstance(mid, bool) and mid in target_set:
-                                active_pending_ids.add(mid)
-                keep_set = active_approved_ids | active_pending_ids | restoring_now
-                if keep_set:
-                    clear_ids = [mid for mid in msg_ids if mid not in keep_set]
-            if clear_ids:
-                placeholders = ",".join("?" for _ in clear_ids)
-                conn.execute(
-                    f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
-                    tuple(clear_ids),
-                )
-            return clear_ids, active_approved_ids, active_pending_ids
+            return self._clear_dispatched_conn(
+                conn,
+                msg_ids,
+                now=now,
+                preserve_if_active_approval=preserve_if_active_approval,
+            )
 
         max_attempts = 3
         marked = False
         active_approved_found: set[int] = set()
-        # Register before the first attempt/backoff so shutdown cancellation during retry
-        # backoff still flushes the completion marker for already-finished turns; skip registration
-        # for non-ok outcomes so shutdown's unconditional flush never wipes an active approval.
-        if not preserve_if_active_approval:
-            self._pending_mark_dispatched_ids.update(msg_ids)
+        # Register before the first attempt/backoff so failed completion writes (or shutdown
+        # cancellation during retry backoff) defer to _flush_pending_mark_dispatched() without
+        # ever releasing _scheduled_msg_ids to re-run an already-executed turn/tool.
+        with self._scheduled_ids_lock:
+            if preserve_if_active_approval:
+                self._pending_mark_dispatched_preserve_ids.update(msg_ids)
+            else:
+                self._pending_mark_dispatched_ids.update(msg_ids)
         for attempt in range(max_attempts):
             try:
                 _cleared, active_approved_found, _active_pending = await self._ledger.run(work)
@@ -2258,16 +2332,14 @@ class ExternalChannelAdapter:
             with self._scheduled_ids_lock:
                 for mid in msg_ids:
                     self._pending_mark_dispatched_ids.discard(mid)
+                    self._pending_mark_dispatched_preserve_ids.discard(mid)
                     self._scheduled_msg_ids.discard(mid)
             if active_approved_found and not self._closed:
                 self._schedule_pending_retry()
         else:
-            if preserve_if_active_approval:
-                with self._scheduled_ids_lock:
-                    for mid in msg_ids:
-                        self._scheduled_msg_ids.discard(mid)
-            # Keep msg_ids in _scheduled_msg_ids for finished turns so recover_pending_inbound()
-            # never re-runs them, and schedule deferred completion-write retries only.
+            # Keep msg_ids in _scheduled_msg_ids and the matching pending-mark set so
+            # recover_pending_inbound() never re-runs the turn; _flush_pending_mark_dispatched()
+            # retries only the completion write (re-checking active approvals when preserve is set).
             if not self._closed:
                 self._schedule_pending_retry()
 
@@ -2497,7 +2569,12 @@ class ExternalChannelAdapter:
                             self._pending_retry_streak = 0
                             await self._mark_batch_dispatched(
                                 batch,
-                                preserve_if_active_approval=bool(outcome is not None and not outcome.ok),
+                                preserve_if_active_approval=bool(
+                                    outcome is not None
+                                    and not outcome.ok
+                                    and not outcome.tool_used
+                                    and fail_reason == "budget_exceeded"
+                                ),
                             )
                 finally:
                     if inflight_ids:
@@ -4101,6 +4178,18 @@ class ExternalChannelAdapter:
                         if pf_settle_task is not None:
                             await asyncio.shield(pf_settle_task)
                         if not should_reply:
+                            if (
+                                not pf_invoked
+                                and pf_usage.get("unconfigured")
+                                and (
+                                    pf_consumed_id
+                                    or _approved_turn
+                                    or any(it.get("approved_dialogue_card_id") for it in batch)
+                                )
+                            ):
+                                return DialogueTurnResult(
+                                    ok=False, fallback=False, reason="prefilter_unconfigured"
+                                )
                             return None
 
             # Rule 6: external channels unconditionally enforce CONTEXT_TIER_PRIVATE.
@@ -4930,6 +5019,7 @@ class ExternalChannelAdapter:
         peer_sender_id: str = "",
         mark_dispatched_ids: Sequence[int] = (),
         expected_lanlan_name: str = "",
+        owner_only: bool = False,
     ) -> dict[str, Any]:
         """Validate via ``OutboundGuard``, atomically check auth, lease & store in ``channel_outbox``, and push."""
         guard = check_outbound_guard(text)
@@ -4951,14 +5041,15 @@ class ExternalChannelAdapter:
             now + self._outbox_lease_seconds if allow_push else now
         )
         initial_lease_token = secrets.token_hex(8) if allow_push else ""
-        payload = {
+        wire_payload = {
             "platform": platform,
             "external_chat_id": external_chat_id,
             "reply_to_message_id": str(reply_to_message_id or ""),
             "text": guard.text,
             "semantic_key": semantic_key,
         }
-        payload_json = json.dumps(payload, ensure_ascii=False)
+        stored_payload = {**wire_payload, "owner_only": True} if owner_only else wire_payload
+        payload_json = json.dumps(stored_payload, ensure_ascii=False)
 
         def insert_outbox(conn: sqlite3.Connection) -> tuple[int, bool, str, bool]:
             def _clear_pending() -> None:
@@ -5003,6 +5094,15 @@ class ExternalChannelAdapter:
                 return 0, False, "channel_revoked", False
             else:
                 used_unconfigured_dm = True
+            if owner_only:
+                if clean_type != "dm" or not effective_peer:
+                    return 0, False, "channel_revoked", False
+                if self._owner_unbind_epoch.get(dm_epoch_key, 0) != dm_epoch_before:
+                    return 0, False, "channel_revoked", False
+                if not dm_owner_loaded:
+                    return 0, False, "trust_store_unavailable", False
+                if not dm_owner_allowed:
+                    return 0, False, "channel_revoked", False
             cur = conn.execute(
                 "INSERT INTO channel_outbox "
                 "(channel_slug, plugin_id, platform, external_chat_id, chat_type, peer_sender_id, "
@@ -5055,7 +5155,7 @@ class ExternalChannelAdapter:
         with self._scheduled_ids_lock:
             for mid in dispatched_ids:
                 self._scheduled_msg_ids.discard(mid)
-        if used_unconfigured_dm and self._owner_unbind_epoch.get(dm_epoch_key, 0) != dm_epoch_before:
+        if (used_unconfigured_dm or owner_only) and self._owner_unbind_epoch.get(dm_epoch_key, 0) != dm_epoch_before:
             def _expire_raced_dm(conn: sqlite3.Connection) -> None:
                 conn.execute(
                     "UPDATE channel_outbox SET status = 'expired', last_error = 'owner_unbound' "
@@ -5065,7 +5165,7 @@ class ExternalChannelAdapter:
 
             await self._ledger.run(_expire_raced_dm)
             return {"queued": False, "reason": "channel_revoked"}
-        wire_item = {"outbox_id": outbox_id, "attempt_token": initial_lease_token, **payload}
+        wire_item = {"outbox_id": outbox_id, "attempt_token": initial_lease_token, **wire_payload}
         pushed = False
         if not deduped and allow_push and self._downlink_pusher is not None:
             push_result: bool | None
@@ -5073,6 +5173,30 @@ class ExternalChannelAdapter:
                 # Adapter closed while awaiting outbox persistence: do not invoke pusher;
                 # fall through to CAS-release the initial lease so Pull can deliver cleanly.
                 push_result = False
+            elif owner_only:
+                live_ok, live_loaded = await self._live_owner_status(platform, effective_peer)
+                if not live_loaded:
+                    push_result = False
+                elif not live_ok or self._owner_unbind_epoch.get(dm_epoch_key, 0) != dm_epoch_before:
+                    def _expire_revoked_owner_notice(conn: sqlite3.Connection) -> None:
+                        conn.execute(
+                            "UPDATE channel_outbox SET status = 'expired', last_error = 'owner_unbound' "
+                            "WHERE id = ? AND status = 'pending'",
+                            (outbox_id,),
+                        )
+
+                    await self._ledger.run(_expire_revoked_owner_notice)
+                    return {"queued": False, "reason": "channel_revoked"}
+                else:
+                    try:
+                        push_result = await self._downlink_pusher(plugin_id, wire_item)
+                    except Exception as exc:  # noqa: BLE001 - uncertain transport error keeps lease held
+                        logger.warning(
+                            "[Messenger] downlink push uncertain after outbox persist for %s (exc_type=%s)",
+                            plugin_id,
+                            type(exc).__name__,
+                        )
+                        push_result = None
             else:
                 try:
                     push_result = await self._downlink_pusher(plugin_id, wire_item)
@@ -5128,18 +5252,37 @@ class ExternalChannelAdapter:
 
         def work(conn: sqlite3.Connection) -> int:
             self._owner_unbind_epoch[(platform, peer_id)] += 1
-            cur = conn.execute(
-                "UPDATE channel_outbox "
-                "SET status = 'expired', last_error = 'owner_unbound' "
-                "WHERE status = 'pending' AND platform = ? AND chat_type = 'dm' AND peer_sender_id = ? "
-                "AND NOT EXISTS ("
+            rows = conn.execute(
+                "SELECT o.id, o.payload_json, "
+                "EXISTS ("
                 "  SELECT 1 FROM channel_policies p "
-                "  WHERE p.platform = channel_outbox.platform "
-                "    AND p.external_chat_id = channel_outbox.external_chat_id "
+                "  WHERE p.platform = o.platform "
+                "    AND p.external_chat_id = o.external_chat_id "
                 "    AND p.chat_type = 'dm' "
                 "    AND p.authorized = 1"
-                ")",
+                ") AS has_dm_policy "
+                "FROM channel_outbox o "
+                "WHERE o.status = 'pending' AND o.platform = ? AND o.chat_type = 'dm' AND o.peer_sender_id = ?",
                 (platform, peer_id),
+            ).fetchall()
+            expire_ids: list[int] = []
+            for r in rows:
+                is_owner_only = False
+                try:
+                    body = json.loads(r["payload_json"] or "{}")
+                    if isinstance(body, dict) and body.get("owner_only") is True:
+                        is_owner_only = True
+                except Exception:  # noqa: BLE001
+                    pass
+                if not int(r["has_dm_policy"] or 0) or is_owner_only:
+                    expire_ids.append(int(r["id"]))
+            if not expire_ids:
+                return 0
+            placeholders = ",".join("?" for _ in expire_ids)
+            cur = conn.execute(
+                f"UPDATE channel_outbox SET status = 'expired', last_error = 'owner_unbound' "
+                f"WHERE status = 'pending' AND id IN ({placeholders})",
+                tuple(expire_ids),
             )
             return int(cur.rowcount or 0)
 
@@ -5174,6 +5317,7 @@ class ExternalChannelAdapter:
         approved_rows: list[dict[str, Any]] = []
         revoked_ids: list[int] = []
         owner_cache: dict[tuple[str, str], tuple[bool, bool]] = {}
+        owner_checked_epochs: dict[int, tuple[str, str, int]] = {}
 
         while len(approved_rows) < limit:
             cursor_id = after_id
@@ -5206,6 +5350,14 @@ class ExternalChannelAdapter:
                 row_type = str(row.get("chat_type") or "group")
                 pol_type = row.get("pol_chat_type")
                 pol_auth = row.get("pol_authorized")
+                is_owner_only = False
+                try:
+                    cand_body = json.loads(row["payload_json"] or "{}")
+                    if isinstance(cand_body, dict) and cand_body.get("owner_only") is True:
+                        is_owner_only = True
+                except Exception:  # noqa: BLE001
+                    pass
+                needs_live_owner = is_owner_only
                 if pol_type is not None:
                     if str(pol_type) != row_type or int(pol_auth or 0) != 1:
                         revoked_ids.append(row_id)
@@ -5214,20 +5366,24 @@ class ExternalChannelAdapter:
                     revoked_ids.append(row_id)
                     continue
                 else:
+                    needs_live_owner = True
+                if needs_live_owner:
                     peer_id = str(row.get("peer_sender_id") or "").strip()
                     if not peer_id:
                         revoked_ids.append(row_id)
                         continue
                     key = (str(row["platform"]), peer_id)
+                    ep_before = self._owner_unbind_epoch.get(key, 0)
                     if key not in owner_cache:
                         owner_cache[key] = await self._live_owner_status(key[0], key[1])
                     is_owner, loaded = owner_cache[key]
                     if not loaded:
                         # Transient trust-store outage: keep pending, advance past to avoid HoL blocking.
                         continue
-                    if not is_owner:
+                    if not is_owner or self._owner_unbind_epoch.get(key, 0) != ep_before:
                         revoked_ids.append(row_id)
                         continue
+                    owner_checked_epochs[row_id] = (key[0], key[1], ep_before)
                 approved_rows.append(row)
             if len(candidates) < batch_size:
                 break
@@ -5286,6 +5442,16 @@ class ExternalChannelAdapter:
                         (int(r["id"]), clean_plugin),
                     )
                     continue
+                owner_ep_info = owner_checked_epochs.get(int(r["id"]))
+                if owner_ep_info is not None:
+                    ep_plat, ep_peer, ep_before = owner_ep_info
+                    if self._owner_unbind_epoch.get((ep_plat, ep_peer), 0) != ep_before:
+                        conn.execute(
+                            "UPDATE channel_outbox SET status = 'expired', last_error = 'owner_unbound' "
+                            "WHERE id = ? AND plugin_id = ? AND status = 'pending'",
+                            (int(r["id"]), clean_plugin),
+                        )
+                        continue
                 attempt_token = secrets.token_hex(8)
                 cur = conn.execute(
                     "UPDATE channel_outbox SET next_attempt_at = ?, lease_token = ? "
@@ -5589,6 +5755,7 @@ class ExternalChannelAdapter:
                     text=notice_text,
                     semantic_key=f"{sem_prefix}:{plat}:{target_chat_id}",
                     expected_lanlan_name=target_lanlan,
+                    owner_only=True,
                 )
             except Exception as exc:  # noqa: BLE001 - isolate per-recipient failures so remaining owners are notified
                 logger.warning(

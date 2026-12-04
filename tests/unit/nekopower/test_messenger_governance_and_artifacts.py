@@ -6988,8 +6988,11 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                 bridge.get_trust_profile = orig_trust_prof  # type: ignore[method-assign]
 
             # (h2) Measured input_tokens=0 & output_tokens=0 preserves 0 tokens end-to-end (no fallback charge).
+            zero_llm_calls = [0]
+
             class _ZeroLLM:
                 async def ainvoke(self, messages: Any) -> Any:
+                    zero_llm_calls[0] += 1
                     return types.SimpleNamespace(
                         content='{"reply": false}',
                         usage_metadata={"input_tokens": 0, "output_tokens": 0},
@@ -7004,6 +7007,7 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                     "Xiao8", [{"id": 99, "sender_name": "Alice", "text": "zero cost"}], usage_sink=z_sink
                 )
                 assert z_res is False and z_sink["tokens_used"] == 0
+                assert zero_llm_calls[0] == 1
                 await host.ledger.run(
                     lambda conn: conn.execute(
                         "DELETE FROM budget_usage_ledger WHERE scope_key = ? AND reference_id = 'group_prefilter'",
@@ -7026,6 +7030,7 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                     )
                 )
                 host.channel_adapter._prefilter_fn = default_group_prefilter
+                before_batch_zero_calls = zero_llm_calls[0]
                 try:
                     z_out = await host.channel_adapter.process_batch(
                         [
@@ -7049,6 +7054,7 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                         ]
                     )
                     assert z_out is None
+                    assert zero_llm_calls[0] == before_batch_zero_calls + 1
                 finally:
                     host.channel_adapter._prefilter_fn = orig_pf_fn
                 while host.governance._bg_tasks:
@@ -7116,6 +7122,14 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
             finally:
                 host.channel_adapter._schedule_batch_dispatch = orig_sched_h  # type: ignore[method-assign]
             assert m_stage not in rec_stage_ids
+            m_stage_dp = await host.ledger.run(
+                lambda conn: int(
+                    conn.execute(
+                        "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_stage,)
+                    ).fetchone()["dispatch_pending"]
+                )
+            )
+            assert m_stage_dp == 1
             await host.governance.resolve_approval_desktop(q2_stage["id"], "deny", decided_by="desktop_ui")
 
             # (h4) Restore/dispatched race: _restoring_grant_counts defers recovery AND
@@ -7176,6 +7190,320 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                 )
             )
             assert dp_preserved == 1
+
+            # (i1) CR PRRT_kwDOPD8VW86_xqzQ: retry requested mid-scan triggers a follow-up recovery scan.
+            if host.channel_adapter._retry_timer_task is not None:
+                host.channel_adapter._retry_timer_task.cancel()
+                await asyncio.gather(host.channel_adapter._retry_timer_task, return_exceptions=True)
+                host.channel_adapter._retry_timer_task = None
+            host.channel_adapter._retry_requested_during_scan = False
+            scan_count = [0]
+            scan_entered = asyncio.Event()
+            scan_release = asyncio.Event()
+            second_scan_done = asyncio.Event()
+            orig_rec_i1 = host.channel_adapter.recover_pending_inbound
+            orig_delay_i1 = host.channel_adapter._pending_retry_delay
+
+            async def _spy_recover_i1() -> int:
+                scan_count[0] += 1
+                if scan_count[0] == 1:
+                    scan_entered.set()
+                    await scan_release.wait()
+                    return 0
+                second_scan_done.set()
+                return 0
+
+            host.channel_adapter._pending_retry_delay = 0.0
+            host.channel_adapter.recover_pending_inbound = _spy_recover_i1  # type: ignore[method-assign]
+            try:
+                host.channel_adapter._schedule_pending_retry()
+                await asyncio.wait_for(scan_entered.wait(), timeout=5.0)
+                # Request another retry while scan #1 is actively running.
+                host.channel_adapter._schedule_pending_retry()
+                assert host.channel_adapter._retry_requested_during_scan is True
+                scan_release.set()
+                await asyncio.wait_for(second_scan_done.wait(), timeout=5.0)
+                assert scan_count[0] == 2
+            finally:
+                scan_release.set()
+                if host.channel_adapter._retry_timer_task is not None:
+                    host.channel_adapter._retry_timer_task.cancel()
+                    await asyncio.gather(host.channel_adapter._retry_timer_task, return_exceptions=True)
+                    host.channel_adapter._retry_timer_task = None
+                host.channel_adapter._retry_requested_during_scan = False
+                host.channel_adapter.recover_pending_inbound = orig_rec_i1  # type: ignore[method-assign]
+                host.channel_adapter._pending_retry_delay = orig_delay_i1
+
+            # (i2) CR PRRT_kwDOPD8VW86_xqz0: unconfigured recognition model on an approved group_prefilter
+            # batch returns prefilter_unconfigured, preserves dispatch_pending=1, and restores the grant.
+            now[0] += 3700.0
+            pol_pf_i2 = await host.governance.upsert_policy(
+                scope_kind="channel",
+                scope_value=grp_slug,
+                action_pattern="group_prefilter",
+                mode="require_approval",
+                created_by="desktop_ui",
+            )
+            m_pf_unc = await _seed_channel_message(
+                host,
+                channel_slug=grp_slug,
+                external_chat_id="g1",
+                sender_id="alice",
+                text="unconfigured prefilter approved msg",
+                created_at=now[0] + 1.0,
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 0, prefilter_passed = 0, "
+                    "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                    (m_pf_unc,),
+                )
+            )
+            pf_unc_card = await host.governance.create_approval(
+                kind="action",
+                lanlan_name="Xiao8",
+                requester_channel_slug=grp_slug,
+                action_kind="group_prefilter",
+                target_scope=grp_slug,
+                payload={"tool": "group_prefilter", "args_hash": "h_pf_unc", "waiting_msg_ids": [m_pf_unc]},
+                reason="unconfigured prefilter test",
+            )
+            host.governance._on_requester_wake = None
+            try:
+                await host.governance.resolve_approval_desktop(pf_unc_card["id"], "once", decided_by="desktop_ui")
+            finally:
+                host.governance._on_requester_wake = orig_wake
+
+            class _EmptyCM:
+                def get_model_api_config(self, tier: str) -> dict[str, Any]:
+                    return {"model": "", "api_key": "", "base_url": ""}
+
+            monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _EmptyCM())
+            host.channel_adapter._prefilter_fn = default_group_prefilter
+            try:
+                unc_res = await host.channel_adapter.process_batch(
+                    [
+                        {
+                            "id": m_pf_unc,
+                            "event_id": f"M{m_pf_unc}",
+                            "plugin_id": "qq-bridge",
+                            "platform": "qq",
+                            "chat_type": "group",
+                            "external_chat_id": "g1",
+                            "channel_slug": grp_slug,
+                            "channel_kind": "ext_qq_group",
+                            "session_key": "g1",
+                            "lanlan_name": "Xiao8",
+                            "sender_id": "alice",
+                            "sender_name": "Alice",
+                            "text": "unconfigured prefilter approved msg",
+                            "mentioned": False,
+                            "prefilter_passed": False,
+                            "approved_dialogue_card_id": pf_unc_card["id"],
+                        }
+                    ]
+                )
+                assert unc_res is not None and unc_res.ok is False and unc_res.reason == "prefilter_unconfigured"
+            finally:
+                monkeypatch.undo()
+                host.channel_adapter._prefilter_fn = orig_pf_fn
+                await host.governance.delete_policy(pol_pf_i2["id"])
+            while host.governance._bg_tasks:
+                await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+            eff_unc = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (pf_unc_card["id"],)
+                ).fetchone()
+            )
+            dp_unc = await host.ledger.run(
+                lambda conn: int(
+                    conn.execute(
+                        "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_pf_unc,)
+                    ).fetchone()["dispatch_pending"]
+                )
+            )
+            assert eff_unc is not None and str(eff_unc["effect_kind"]) == "action"
+            assert dp_unc == 1
+
+            # (i3) CR PRRT_kwDOPD8VW86_xqzf + PRRT_kwDOPD8VW86_xqzo:
+            # Explicit dialogue_turn deny clears dispatch_pending=0 even with an obsolete Q1 prefilter grant,
+            # and failed completion writes retain _scheduled_msg_ids & flush via _flush_pending_mark_dispatched.
+            now[0] += 3700.0
+            pol_deny_i3 = await host.governance.upsert_policy(
+                scope_kind="channel",
+                scope_value=grp2_slug,
+                action_pattern="dialogue_turn",
+                mode="deny",
+                created_by="desktop_ui",
+            )
+            m_deny_q1 = await _seed_channel_message(
+                host,
+                channel_slug=grp2_slug,
+                external_chat_id="g2",
+                sender_id="alice",
+                text="denied turn with stale q1",
+                created_at=now[0] + 2.0,
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 0, prefilter_passed = 0, "
+                    "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                    (m_deny_q1,),
+                )
+            )
+            q1_obsolete = await host.governance.create_approval(
+                kind="action",
+                lanlan_name="Xiao8",
+                requester_channel_slug=grp2_slug,
+                action_kind="group_prefilter",
+                target_scope=grp2_slug,
+                payload={"tool": "group_prefilter", "args_hash": "h_obs_q1", "waiting_msg_ids": [m_deny_q1]},
+                reason="obsolete prefilter grant on always group",
+            )
+            host.governance._on_requester_wake = None
+            try:
+                await host.governance.resolve_approval_desktop(q1_obsolete["id"], "once", decided_by="desktop_ui")
+            finally:
+                host.governance._on_requester_wake = orig_wake
+            try:
+                host.channel_adapter._schedule_batch_dispatch(
+                    grp2_slug,
+                    {
+                        "id": m_deny_q1,
+                        "event_id": f"M{m_deny_q1}",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g2",
+                        "channel_slug": grp2_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g2",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "denied turn with stale q1",
+                        "mentioned": False,
+                        "prefilter_passed": False,
+                    },
+                )
+                await host.channel_adapter.drain_pending_dispatches()
+            finally:
+                await host.governance.delete_policy(pol_deny_i3["id"])
+            dp_deny_q1 = await host.ledger.run(
+                lambda conn: int(
+                    conn.execute(
+                        "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_deny_q1,)
+                    ).fetchone()["dispatch_pending"]
+                )
+            )
+            assert dp_deny_q1 == 0
+
+            # Simulate exhausted completion write retries with preserve_if_active_approval=True:
+            # must stay in _scheduled_msg_ids & _pending_mark_dispatched_preserve_ids (never re-run turn),
+            # and _flush_pending_mark_dispatched() re-checks active approvals and clears non-approved rows.
+            m_flush_p = await _seed_channel_message(
+                host,
+                channel_slug=grp2_slug,
+                external_chat_id="g2",
+                sender_id="alice",
+                text="failed mark dispatched preserve flush",
+                created_at=now[0] + 3.0,
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 1 WHERE id = ?", (m_flush_p,)
+                )
+            )
+            with host.channel_adapter._scheduled_ids_lock:
+                host.channel_adapter._scheduled_msg_ids.add(m_flush_p)
+            orig_lr_i4 = host.ledger.run
+            orig_rbd_i4 = host.channel_adapter._retry_base_delay
+
+            async def _fail_mark_all(fn: Any) -> Any:
+                raise sqlite3.OperationalError("locked during mark dispatched")
+
+            host.channel_adapter._retry_base_delay = 0.0
+            host.ledger.run = _fail_mark_all  # type: ignore[method-assign]
+            try:
+                await host.channel_adapter._mark_batch_dispatched(
+                    [{"id": m_flush_p}], preserve_if_active_approval=True
+                )
+            finally:
+                host.ledger.run = orig_lr_i4  # type: ignore[method-assign]
+                host.channel_adapter._retry_base_delay = orig_rbd_i4
+            assert m_flush_p in host.channel_adapter._scheduled_msg_ids
+            assert m_flush_p in host.channel_adapter._pending_mark_dispatched_preserve_ids
+            await host.channel_adapter._flush_pending_mark_dispatched()
+            assert m_flush_p not in host.channel_adapter._scheduled_msg_ids
+            assert m_flush_p not in host.channel_adapter._pending_mark_dispatched_preserve_ids
+            dp_flushed_p = await host.ledger.run(
+                lambda conn: int(
+                    conn.execute(
+                        "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_flush_p,)
+                    ).fetchone()["dispatch_pending"]
+                )
+            )
+            assert dp_flushed_p == 0
+
+            # (i5) CR PRRT_kwDOPD8VW86_xq0A: owner-only governance notices in outbox are expired on owner
+            # unbind AND blocked by pull_outbound even when DM policy stays authorized, while normal DM
+            # replies on the same authorized DM remain deliverable.
+            await host.channel_adapter.set_channel_policy(
+                platform="qq",
+                external_chat_id="10001",
+                chat_type="dm",
+                authorized=True,
+                lanlan_name="Xiao8",
+                respond_mode="always",
+            )
+            # Clear prior pending qq outbox rows first.
+            await host.ledger.run(
+                lambda conn: conn.execute("UPDATE channel_outbox SET status = 'delivered' WHERE status = 'pending'")
+            )
+            dm_owner_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
+            sent_gov = await host.channel_adapter.deliver_governance_notice(
+                {
+                    "kind": "allow_and_notify",
+                    "action_kind": "note",
+                    "channel_slug": grp2_slug,
+                    "reason": "owner unbind outbox guard",
+                }
+            )
+            assert sent_gov == 1
+            norm_dm_enq = await host.channel_adapter.enqueue_outbound(
+                channel_slug=dm_owner_slug,
+                plugin_id="qq-bridge",
+                platform="qq",
+                external_chat_id="10001",
+                chat_type="dm",
+                peer_sender_id="10001",
+                text="Normal authorized DM reply",
+                semantic_key="norm_dm_after_unbind_1",
+                expected_lanlan_name="Xiao8",
+            )
+            assert norm_dm_enq["queued"] is True
+            # Owner unbinds while DM policy stays authorized: expire_outbox_for_owner_unbind expires ONLY notice!
+            bridge.owners.discard("qq:10001")
+            try:
+                exp_cnt = await host.channel_adapter.expire_outbox_for_owner_unbind("qq:10001")
+                assert exp_cnt == 1
+                # Also verify pull_outbound directly blocks an un-expired owner_only notice if owner status flips!
+                bridge.owners.add("qq:10001")
+                sent_gov2 = await host.channel_adapter.deliver_governance_notice(
+                    {
+                        "kind": "allow_and_notify",
+                        "action_kind": "note",
+                        "channel_slug": grp2_slug,
+                        "reason": "pull outbound live owner guard",
+                    }
+                )
+                assert sent_gov2 == 1
+                bridge.owners.discard("qq:10001")
+                pulled_after_unbind = await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 10})
+                pulled_texts = [it["text"] for it in pulled_after_unbind["items"]]
+                assert pulled_texts == ["Normal authorized DM reply"]
+            finally:
+                bridge.owners.add("qq:10001")
         finally:
             host.channels.run_dialogue_turn = orig_run_turn  # type: ignore[method-assign]
             await host.governance.delete_policy(pol_dt2["id"])
