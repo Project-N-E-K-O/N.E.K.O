@@ -270,9 +270,8 @@ jobs:
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
     runs-on: ubuntu-latest
-    # The Chromium install step gives up after at most ~8.5 minutes (its shared
-    # 480 s deadline plus one kill grace period); this budget covers that plus
-    # the job's normal run time.
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -296,6 +295,10 @@ jobs:
 
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (480 s deadline) and
+        # cache save.
+        timeout-minutes: 9
         with:
           playwright: python -m playwright
 
@@ -313,9 +316,8 @@ jobs:
   social-hub-presence-browser:
     name: social hub presence (Chromium actual page)
     runs-on: ubuntu-latest
-    # The Chromium install step gives up after at most ~8.5 minutes (its shared
-    # 480 s deadline plus one kill grace period); this budget covers that plus
-    # the job's normal run time.
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -331,6 +333,10 @@ jobs:
 
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (480 s deadline) and
+        # cache save.
+        timeout-minutes: 9
         with:
           playwright: python -m playwright
 
@@ -340,9 +346,8 @@ jobs:
   remote-voice-chromium:
     name: remote voice manager (Chromium actual page)
     runs-on: ubuntu-latest
-    # The Chromium install step gives up after at most ~8.5 minutes (its shared
-    # 480 s deadline plus one kill grace period); this budget covers that plus
-    # the job's normal run time.
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -359,6 +364,10 @@ jobs:
 
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (480 s deadline) and
+        # cache save.
+        timeout-minutes: 9
         with:
           playwright: npx --no-install playwright
           working-directory: frontend/plugin-manager
@@ -395,9 +404,8 @@ jobs:
   voice-enrollment-browser:
     name: voice enrollment duration (Chromium actual page)
     runs-on: ubuntu-latest
-    # The Chromium install step gives up after at most ~8.5 minutes (its shared
-    # 480 s deadline plus one kill grace period); this budget covers that plus
-    # the job's normal run time.
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -411,6 +419,10 @@ jobs:
 
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (480 s deadline) and
+        # cache save.
+        timeout-minutes: 9
         with:
           playwright: ${{ runner.temp }}/voice-enrollment-browser/node_modules/.bin/playwright
 
