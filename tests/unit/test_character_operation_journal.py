@@ -1642,11 +1642,16 @@ def test_journal_is_never_pending_in_both_roots(tmp_path, monkeypatch):
     cm, journal, old_root = _interrupted_rename(tmp_path)
     new_root, moved_cm = _moved_root(tmp_path, old_root)
 
-    # The marker in the old root cannot be removed: the copy must not get its name.
-    monkeypatch.setattr(journal_module, "_settle_directory", lambda _directory: None)
+    # The marker in the old root cannot be closed: the copy must not get its name,
+    # and the old root keeps every backup it had.
+    def refuse(_directory):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(journal_module, "_close_journal_in_place", refuse)
     assert carry_pending_character_operations(old_root, new_root) == 0
     monkeypatch.undo()
-    assert (journal.path / JOURNAL_FILENAME).is_file()
+    assert _read_journal(journal)["state"] == "active"
+    assert (journal.path / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
     assert recover_pending_character_operations(moved_cm) == [], "nothing to scan in the new root yet"
 
     # The next launch can: one hand-over, one recovery, and nothing left to carry afterwards.
@@ -1659,6 +1664,53 @@ def test_journal_is_never_pending_in_both_roots(tmp_path, monkeypatch):
     assert carry_pending_character_operations(old_root, new_root) == 0
     assert recover_pending_character_operations(moved_cm) == []
     assert written.read_text(encoding="utf-8") == "written after the recovery"
+
+
+@pytest.mark.unit
+def test_old_marker_is_closed_on_disk_before_the_copy_is_visible_and_cleaned_up_after(tmp_path, monkeypatch):
+    """Closing rewrites the marker in place and flushes it; the old backups go only once the copy has its name."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, _moved_cm = _moved_root(tmp_path, old_root)
+    destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    old_backup = journal.path / "00" / "Old" / "facts.json"
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(descriptor):
+        if not destination.exists() and _read_journal(journal).get("state") == "settled":
+            events.append("old marker flushed as settled")
+        return real_fsync(descriptor)
+
+    def replace(source, target, *args, **kwargs):
+        if Path(target) == destination:
+            events.append(("copy gets its name", old_backup.exists()))
+        return real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(journal_module.os, "fsync", fsync)
+    monkeypatch.setattr(journal_module.os, "replace", replace)
+
+    assert carry_pending_character_operations(old_root, new_root) == 1
+
+    assert events == ["old marker flushed as settled", ("copy gets its name", True)]
+    assert not journal.path.exists()
+    assert (destination / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.unit
+def test_closed_or_torn_marker_in_the_old_root_is_not_carried(tmp_path):
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root = tmp_path / "moved"
+    marker = journal.path / JOURNAL_FILENAME
+
+    marker.write_text('{"schema": "neko.character-operation.v1", "state": "set', encoding="utf-8")
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    journal_module._close_journal_in_place(journal.path)
+    assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "settled"
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    assert not (new_root / BACKUP_ROOT_DIRNAME / journal.path.name).exists()
+    # Should the old root ever be launched from again, the closed journal is simply dropped.
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["discarded"]
+    assert (old_root / "memory" / "New" / "facts.json").exists()
 
 
 @pytest.mark.unit
@@ -1682,7 +1734,10 @@ def test_hand_over_cut_short_before_the_copy_got_its_name_is_finished_later(tmp_
         with pytest.raises(_ProcessKilled):
             carry_pending_character_operations(old_root, new_root)
     monkeypatch.undo()
-    assert not journal.path.exists() and not destination.exists()
+    assert not destination.exists()
+    # Closed in the old root, and its backups stay until the copy has its name.
+    assert _read_journal(journal)["state"] == "settled"
+    assert (journal.path / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
     assert recover_pending_character_operations(moved_cm) == []
 
     # The application ran in the new root in between.
@@ -1692,6 +1747,7 @@ def test_hand_over_cut_short_before_the_copy_got_its_name_is_finished_later(tmp_
 
     assert carry_pending_character_operations(old_root, new_root) == 1
     assert (destination / JOURNAL_FILENAME).is_file()
+    assert not journal.path.exists(), "the old directory goes once the copy is in place"
     assert [report["outcome"] for report in recover_pending_character_operations(moved_cm)] == ["rolled_back"]
     assert (new_root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
     kept = [entry for entry in (new_root / BACKUP_ROOT_DIRNAME).iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
