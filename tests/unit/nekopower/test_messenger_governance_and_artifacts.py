@@ -5103,10 +5103,51 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             host.ledger.run = orig_ledger_run_s  # type: ignore[method-assign]
         assert len(host.governance._pending_budget_settlements) == 1
         orig_settle_ts = float(host.governance._pending_budget_settlements[0]["recorded_at"])
-        # Advance clock across UTC midnight before flushing: recorded_at MUST stay in original window.
-        now[0] += 86400.0
-        flushed_cnt = await host.governance.flush_pending_budget_settlements()
-        assert flushed_cnt == 1 and len(host.governance._pending_budget_settlements) == 0
+        # Codex P2 PRRT_kwDOPD8VW86_r40F: Admission MUST refuse (propagate OperationalError) if
+        # pending settlements fail to flush, rather than evaluating budgets against incomplete usage.
+        cap_100 = await host.governance.upsert_budget_rule(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            dimension="tokens",
+            period="daily",
+            limit_value=100.0,
+            created_by="desktop_ui",
+        )
+        fail_once = [True]
+
+        async def _lock_flush_once(fn: Any) -> Any:
+            if fail_once[0]:
+                fail_once[0] = False
+                raise sqlite3.OperationalError("database is locked")
+            return await orig_ledger_run_s(fn)
+
+        host.ledger.run = _lock_flush_once  # type: ignore[method-assign]
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                await host.governance.evaluate_action(
+                    action_kind="dialogue_turn",
+                    channel_slug=grp2_slug,
+                    platform="qq",
+                    chat_type="group",
+                    proposed_usage={"tokens": 10.0},
+                    default_decision="allow",
+                    reserve_budget=True,
+                )
+        finally:
+            host.ledger.run = orig_ledger_run_s  # type: ignore[method-assign]
+        # Next admission flushes the 140-token settlement first and immediately enforces the 100-token cap.
+        blocked_after_flush = await host.governance.evaluate_action(
+            action_kind="dialogue_turn",
+            channel_slug=grp2_slug,
+            platform="qq",
+            chat_type="group",
+            proposed_usage={"tokens": 10.0},
+            default_decision="allow",
+            reserve_budget=True,
+        )
+        assert blocked_after_flush.decision == "budget_exceeded"
+        assert len(host.governance._pending_budget_settlements) == 0
+        await host.governance.delete_budget_rule(cap_100["id"])
         def_row = await host.ledger.run(
             lambda conn: conn.execute(
                 "SELECT amount, recorded_at FROM budget_usage_ledger WHERE reference_id = 'deferred_settle_test'"
@@ -5114,6 +5155,34 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         )
         assert def_row is not None and abs(float(def_row["amount"]) - 140.0) < 0.01
         assert abs(float(def_row["recorded_at"]) - orig_settle_ts) < 0.01
+        # Verify cross-midnight deferred settlement preserves original pre-midnight recorded_at.
+        host.ledger.run = _always_locked  # type: ignore[method-assign]
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                await host.governance.settle_budget_reservation(
+                    (),
+                    scope_key=grp2_slug,
+                    platform="qq",
+                    chat_type="group",
+                    actor_key="qq:u9",
+                    actual_usage={"tokens": 55.0},
+                    reference_id="deferred_midnight_test",
+                    max_attempts=1,
+                    base_delay=0.0,
+                )
+        finally:
+            host.ledger.run = orig_ledger_run_s  # type: ignore[method-assign]
+        pre_mid_ts = float(host.governance._pending_budget_settlements[0]["recorded_at"])
+        now[0] += 86400.0
+        flushed_cnt = await host.governance.flush_pending_budget_settlements()
+        assert flushed_cnt == 1 and len(host.governance._pending_budget_settlements) == 0
+        mid_row = await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT amount, recorded_at FROM budget_usage_ledger WHERE reference_id = 'deferred_midnight_test'"
+            ).fetchone()
+        )
+        assert mid_row is not None and abs(float(mid_row["amount"]) - 55.0) < 0.01
+        assert abs(float(mid_row["recorded_at"]) - pre_mid_ts) < 0.01
 
         # (p) CR PRRT_kwDOPD8VW86_rDZV:
         # Non-object payload_json ('[]') is skipped safely in list_approvals / list_pending_question_rows.

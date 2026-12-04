@@ -66,16 +66,22 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-04-messenger-governance-cards-main-merge-3",
+        "2026-12-04-activity-context-prompt-cheaper-inference-merge",
         "2026-12-04-messenger-governance-cards-main-merge-2",
         "2026-12-04-cheaperinference-assist-provider-main-merge",
         "2026-12-04-messenger-governance-cards-main-merge",
         "2026-12-04-standardcompute-assist-provider-main-merge",
         "2026-12-04-messenger-governance-cards",
+        "2026-12-04-activity-context-prompt-standardcompute-merge",
+        "2026-12-04-activity-context-prompt-takeover",
         "2026-12-04-cheaperinference-assist-provider",
         "2026-10-22-cheaperinference-assist-provider",
         "2026-10-21-cheaperinference-assist-provider-2",
         "2026-11-17-standardcompute-assist-provider-main-merge",
         "2026-12-04-gravity-cat-yarn-mass",
+        "2026-11-17-activity-context-main-merge",
+        "2026-11-17-standardcompute-assist-provider-main-merge",
         "2026-11-09-standardcompute-assist-provider",
         "2026-12-03-i18n-boundary-cleanup-main-merge",
         "2026-12-03-i18n-boundary-cleanup",
@@ -250,6 +256,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-17-knowledge-source-labels",
         "2026-11-17-knowledge-package-scope",
         "2026-11-16-personal-knowledge-library",
+        "2026-11-12-activity-context-prompt-setting",
         "2026-11-15-nekoclaw-browser-custom-tts-merge",
         "2026-11-15-nekoclaw-browser-deepseek-tts-merge",
         "2026-11-15-custom-tts-voice-fallback-hint",
@@ -782,7 +789,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "8966ee96beda4df131750189bbc4c02c5c78af6d8bd913ab85ae0834dc33844d"
+LOCALE_KEY_SIGNATURE = "9f99846af0a3dc18a18157cf8da81e6530b3592cb434ab8519c378c785b67d13"
 
 
 _BUMP_INSTRUCTIONS = (

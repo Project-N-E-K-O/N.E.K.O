@@ -544,7 +544,7 @@ class GovernanceEngine:
         self._on_requester_wake = on_requester_wake
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._pending_budget_settlements: list[dict[str, Any]] = []
-        self._flush_settlements_task: asyncio.Task[int] | None = None
+        self._flush_settlements_task: asyncio.Task[tuple[int, sqlite3.OperationalError | None]] | None = None
 
     async def aclose(self) -> None:
         """Drain any shielded CAS/notification tasks (including late-commit callbacks) before ledger shutdown."""
@@ -1667,20 +1667,26 @@ class GovernanceEngine:
         assert last_exc is not None
         raise last_exc
 
-    async def flush_pending_budget_settlements(self) -> int:
+    async def flush_pending_budget_settlements(self, *, raise_on_error: bool = False) -> int:
         """Atomically commit all queued deferred budget settlements inside one shielded tracked task."""
+        total_committed = 0
         while True:
             inflight = self._flush_settlements_task
             if inflight is not None and not inflight.done():
-                await asyncio.shield(inflight)
+                committed_in, err_in = await asyncio.shield(inflight)
+                total_committed += committed_in
+                if err_in is not None:
+                    if raise_on_error:
+                        raise err_in
+                    return total_committed
                 if not self._pending_budget_settlements:
-                    return 0
+                    return total_committed
                 continue
             if not self._pending_budget_settlements:
-                return 0
+                return total_committed
             batch = list(self._pending_budget_settlements)
 
-            async def _run_batch() -> int:
+            async def _run_batch() -> tuple[int, sqlite3.OperationalError | None]:
                 def work(conn: sqlite3.Connection) -> int:
                     committed = 0
                     for item in batch:
@@ -1709,23 +1715,30 @@ class GovernanceEngine:
 
                 try:
                     committed_count = await self._ledger.run(work)
-                except sqlite3.OperationalError:
-                    return 0
+                except sqlite3.OperationalError as exc:
+                    return 0, exc
                 # Remove committed batch items ONLY after the SQLite transaction succeeds so
                 # caller cancellation or transient errors can never drop unsettled entries.
                 batch_identities = {id(it) for it in batch}
                 self._pending_budget_settlements[:] = [
                     it for it in self._pending_budget_settlements if id(it) not in batch_identities
                 ]
-                return committed_count
+                return committed_count, None
 
             task = self._track_bg_task(_run_batch())
             self._flush_settlements_task = task
             try:
-                return await asyncio.shield(task)
+                committed_now, err_now = await asyncio.shield(task)
             finally:
                 if self._flush_settlements_task is task and task.done():
                     self._flush_settlements_task = None
+            total_committed += committed_now
+            if err_now is not None:
+                if raise_on_error:
+                    raise err_now
+                return total_committed
+            if not self._pending_budget_settlements:
+                return total_committed
 
     # ------------------------------------------------------------------
     # Unified numeric limit registry + limit_bonuses
@@ -2097,10 +2110,11 @@ class GovernanceEngine:
 
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
-        if self._pending_budget_settlements or (
-            self._flush_settlements_task is not None and not self._flush_settlements_task.done()
+        if usage_check and (
+            self._pending_budget_settlements
+            or (self._flush_settlements_task is not None and not self._flush_settlements_task.done())
         ):
-            await self.flush_pending_budget_settlements()
+            await self.flush_pending_budget_settlements(raise_on_error=True)
 
         # 2 & 3. Atomically evaluate policies, check active budgets, reserve usage, and write audit
         # inside ONE SQLite transaction using the transaction-entry clock so post-commit audit errors
@@ -2617,6 +2631,11 @@ class GovernanceEngine:
             return None, 0, None, ()
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_tool)
+        if usage_check and (
+            self._pending_budget_settlements
+            or (self._flush_settlements_task is not None and not self._flush_settlements_task.done())
+        ):
+            await self.flush_pending_budget_settlements(raise_on_error=True)
 
         def work(conn: sqlite3.Connection) -> tuple[str | None, int, EvaluationResult | None, tuple[int, ...]]:
             now = self._clock()
@@ -2862,10 +2881,11 @@ class GovernanceEngine:
             return None, None, ()
         usage_check = _normalize_proposed_usage(proposed_usage)
         ref_id = str(reference_id or clean_action)
-        if self._pending_budget_settlements or (
-            self._flush_settlements_task is not None and not self._flush_settlements_task.done()
+        if usage_check and (
+            self._pending_budget_settlements
+            or (self._flush_settlements_task is not None and not self._flush_settlements_task.done())
         ):
-            await self.flush_pending_budget_settlements()
+            await self.flush_pending_budget_settlements(raise_on_error=True)
 
         def work(conn: sqlite3.Connection) -> tuple[str | None, EvaluationResult | None, tuple[int, ...], int]:
             now = self._clock()

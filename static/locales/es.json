@@ -127,7 +127,8 @@
             "message": "Parece que estás concentrado en el trabajo. Puedo desactivar la fuente de pantalla compartida de la charla proactiva, así no te distraigo ni parece que espío. ¿La desactivo?",
             "accept": "Sí, desactiva la pantalla compartida",
             "decline": "No, déjala"
-        }
+        },
+        "never": "No me lo recuerdes"
     },
     "characterProfile": {
         "gender": "Género",
@@ -4455,6 +4456,8 @@
             "proactiveChat": "Chat proactivo",
             "proactiveVision": "Modo Privacidad",
             "proactiveVisionTooltip": "Desactivado: Neko ajusta su nivel de actividad y modo de chat según el título de la ventana activa. Con el chat proactivo y su opción Compartir pantalla activados, también mira tu pantalla al iniciar una conversación y durante las llamadas de voz.\nActivado: Neko no puede mirar tu pantalla por sí misma ni saber qué estás haciendo. Aún puedes enviar capturas de pantalla o compartir tu pantalla manualmente.",
+            "activityContextPrompt": "Sugerencias de compartir pantalla",
+            "activityContextPromptTooltip": "Preguntar si quieres cambiar la pantalla compartida al empezar a trabajar o relajarte. Desactivar conserva los ajustes de pantalla compartida y conversación proactiva.",
             "proactiveVisionChat": "Compartir pantalla",
             "proactiveVisionChatTooltip": "Cuando está activado, Neko mira tu pantalla al iniciar una conversación y durante las llamadas de voz. Requiere chat proactivo habilitado y Modo Privacidad deshabilitado.",
             "proactiveNewsChat": "Sitio web de noticias",

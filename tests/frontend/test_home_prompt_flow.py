@@ -500,6 +500,58 @@ def test_context_prompt_requeues_only_unresolved_decisions_during_tutorial(
 
 
 @pytest.mark.frontend
+def test_context_prompt_dont_remind_turns_the_switch_off(mock_page: Page):
+    _bootstrap_page(
+        mock_page,
+        setup_js="""
+            window.appState = {
+                gameRouteActive: false,
+                proactiveChatEnabled: true,
+                proactiveVisionChatEnabled: true,
+            };
+            window.nekoTelemetryBranch = 'main';
+            window.__saves = 0;
+            window.saveNEKOSettings = function () { window.__saves += 1; };
+        """,
+        script_names=("common_dialogs.js", "app/app-context-prompt.js"),
+    )
+
+    mock_page.evaluate(
+        """
+        () => {
+            window.__contextPromptSettled = false;
+            window.appContextPrompt.handle('work').then(function () {
+                window.__contextPromptSettled = true;
+            });
+        }
+        """
+    )
+    mock_page.wait_for_selector(".modal-overlay .modal-btn")
+    buttons = mock_page.locator(".modal-overlay .modal-btn")
+    assert buttons.count() == 3
+    buttons.nth(0).click()
+
+    mock_page.wait_for_function(
+        "() => window.__contextPromptSettled && !document.querySelector('.modal-overlay')",
+        timeout=5000,
+    )
+    state = mock_page.evaluate(
+        """
+        async () => {
+            await window.appContextPrompt.handle('play');
+            return {
+                enabled: window.activityContextPromptEnabled,
+                saves: window.__saves,
+                visionChat: window.appState.proactiveVisionChatEnabled,
+                overlay: !!document.querySelector('.modal-overlay'),
+            };
+        }
+        """
+    )
+    assert state == {"enabled": False, "saves": 1, "visionChat": True, "overlay": False}
+
+
+@pytest.mark.frontend
 def test_open_context_prompt_is_dismissed_when_internal_game_opens(mock_page: Page):
     _bootstrap_page(
         mock_page,
