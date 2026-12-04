@@ -269,3 +269,24 @@ def test_pre_handover_check_hooks_still_exist() -> None:
     assert "/static/common_dialogs.js" in model_manager
     assert "/static/js/model_manager/page-bridge.js" in model_manager
     assert "/static/js/memory_browser.js" in _read("templates/memory_browser.html")
+
+
+# ---- Promotion re-runs connect-time state the controller alone is told about -
+
+
+def _promotion_handshake(source: str) -> str:
+    start = source.index("window.nekoResendConnectHandshake = function")
+    return source[start:source.index("\n    };\n", start)]
+
+
+def test_promotion_reconciles_the_game_route_like_onopen() -> None:
+    # game_window_state_change goes to the controller only and is not copied, so
+    # a page that was read-only while a game started or ended has a stale game
+    # route. It is re-read from /api/game/route/active on connect and again when
+    # the page gains control.
+    source = _read("static/app/app-websocket.js")
+    assert re.search(r"(?m)^    function syncGameWindowStateOnWsConnect\(\) \{", source)
+    onopen = source[source.index("S.socket.onopen = "):source.index("S.socket.onmessage = ")]
+    assert "syncGameWindowStateOnWsConnect();" in onopen
+    assert "syncGameWindowStateOnWsConnect();" in _promotion_handshake(source)
+    assert "game_window_state_change" in NOT_COPIED

@@ -467,14 +467,24 @@ def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
         elif message_type == "reload_page":
             _on_config_reload(roster)
         readers = roster.readers()
-        if message_type.startswith(MIRRORED_TYPE_PREFIXES):
+        if message_type.startswith(MIRRORED_TYPE_PREFIXES) or _visit_write():
             # Visit frames go only to sockets that passed visit_bind (loopback,
-            # Origin and CSRF), as the visit module itself sends them.
+            # Origin and CSRF), as the visit module itself sends them. That
+            # includes what it writes under another type, such as the debrief
+            # cards and previews sent as chat_blocks.
             readers = [reader for reader in readers if _visit_bound(reader.websocket)]
         for reader in readers:
             _enqueue(reader, text)
     except Exception as exc:
         logger.debug("[%s] read-only copy failed: %s", lanlan_name, exc)
+
+
+def _visit_write() -> bool:
+    try:
+        from main_routers.visit_router.display_socket import writing_bound_only
+        return writing_bound_only()
+    except Exception:
+        return False
 
 
 def _visit_bound(websocket: Any) -> bool:
@@ -600,6 +610,12 @@ async def _reservation_lapsed(roster: _Roster, reservation: _Reservation) -> Non
     manager = roster.manager()
     readers = [t for t in readers if not _reload_stale(roster, t, manager)]
     if not readers:
+        # Only pages about to reload are here: keep the reservation for one
+        # more period, or every page would come back read-only with no one
+        # holding control (the reserved page may be slow to reload).
+        roster.reservation = _Reservation(reservation.kind, reservation.value,
+                                          time.monotonic() + RESERVATION_S, reservation.strict)
+        _ensure_reservation_timer(roster)
         return
     # The reserved terminal if it is here and read-only (a queued terminal
     # whose handover did not finish), otherwise the one waiting longest.
@@ -877,7 +893,13 @@ def note_input(terminal: Terminal | None, message: dict) -> None:
     action = message.get("action")
     input_type = message.get("input_type")
     now = time.monotonic()
-    if action == "start_session":
+    if _is_live_share_frame(message):
+        # A continuous screen / camera share frame is not part of any send.
+        return
+    if action == "avatar_interaction":
+        # Its reply starts from a background task: not idle until it begins.
+        roster.opening_until = max(roster.opening_until, now + REPLY_START_GRACE_S)
+    elif action == "start_session":
         if input_type in _TEXT_INPUT_TYPES:
             roster.opening_waits_text = True
             roster.opening_until = now + TEXT_OPENING_S
@@ -895,6 +917,14 @@ def note_input(terminal: Terminal | None, message: dict) -> None:
                 # lone screen / camera frame (screen sharing) is not a send.
                 roster.opening_waits_text = False
                 roster.opening_until = max(roster.opening_until, now + REPLY_START_GRACE_S)
+
+
+def _is_live_share_frame(message: dict) -> bool:
+    try:
+        from main_logic.core._shared import _is_live_share_frame as is_live_share_frame
+        return is_live_share_frame(message)
+    except Exception:
+        return message.get("live_share") is True
 
 
 def _clear_opening(roster: _Roster) -> None:
@@ -974,6 +1004,9 @@ def _deny_all(roster: _Roster, reason: str) -> None:
 
 
 def _restart_cycle_for_new_socket(roster: _Roster) -> None:
+    # The handover in progress was for the old socket: let it give up, so it
+    # cannot deny the check now asked of the new one.
+    roster.handover_gen += 1
     _stop_cycle_timers(roster)
     roster.check = None
     roster.approved = False

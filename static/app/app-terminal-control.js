@@ -82,6 +82,9 @@
     var activeCheck = null;
     var syncPending = false;
     var modelSnapshot = null; // Promise of the model key read when this page was locked
+    // The last check on gaining control could not be done (the config read or
+    // the reload failed): the model on screen may not match the backend's.
+    var modelUnverified = false;
 
     function tr(key, fallback) {
         if (typeof window.t === 'function') {
@@ -728,7 +731,9 @@
     // before its request returns waits for it instead of skipping the check.
     function snapshotModel() {
         if (!hasModelHost()) return;
-        modelSnapshot = fetchModelKey();
+        // An unverified model counts as unknown, so the next promotion reloads
+        // even if the backend's model does not change in between.
+        modelSnapshot = modelUnverified ? Promise.resolve(null) : fetchModelKey();
     }
 
     async function reloadModelIfChanged() {
@@ -743,10 +748,18 @@
             modelSnapshot = pending;
             return;
         }
-        if (!now || now === before) return;
+        if (!now) {
+            modelUnverified = true;
+            return;
+        }
+        if (now === before) return;
         // Changed, or the old model is unknown (its request failed): reload once.
         var name = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-        try { await window.handleModelReload(name); } catch (error) {
+        try {
+            await window.handleModelReload(name);
+            modelUnverified = false;
+        } catch (error) {
+            modelUnverified = true;
             console.warn('[terminal-control] model reload after gaining control failed:', error);
         }
     }

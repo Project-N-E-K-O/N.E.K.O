@@ -206,3 +206,26 @@ test('an unknown lock-time model is resynced once on promotion', async () => {
     stop();
   }
 });
+
+test('a model check that could not run reloads on the next promotion', async () => {
+  // Gaining control the first time, the backend cannot be read: nothing is
+  // reloaded. The backend model stays the same afterwards, but the page may
+  // still show an older one, so the next promotion reloads once.
+  const { control, fetches, reloads, stop } = loadModelHost([
+    pageConfig('m1'), pageConfig(null), pageConfig('m2'), pageConfig('m2'),
+  ]);
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => fetches.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(reloads, []);
+
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+    assert.deepEqual(reloads, ['Lan']);
+  } finally {
+    stop();
+  }
+});

@@ -1707,23 +1707,24 @@ async def test_promoted_reader_whose_send_times_out_is_reconnected_as_controller
     # B's pump is stuck sending a copy when B is promoted; its controller role
     # frame waits behind it. The send times out with B already the
     # controller: its socket is closed, and its page reconnects with control.
-    monkeypatch.setattr(terminal_control, "SEND_TIMEOUT_S", 0.5)
+    # The stuck send raises the timeout only once B is the controller, so a
+    # slow run cannot time it out while B is still read-only.
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
-    gate = asyncio.Event()
-    deliver = b.send_text
+    promoted = asyncio.Event()
 
     async def stuck(payload):
-        await gate.wait()
-        await deliver(payload)
+        await promoted.wait()
+        raise asyncio.TimeoutError
 
     b.send_text = stuck
     try:
         await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
         await _approved_and_switching(a, b, "take_now")
         await _until(lambda: terminal_control._rosters["Lan"].holder.websocket is b)
+        promoted.set()
         await _until(lambda: b.closed)
     finally:
-        gate.set()
+        promoted.set()
     assert b.close_code == terminal_control.CLOSE_CODE_TRY_AGAIN
     await asyncio.wait_for(b_task, 2)
 
@@ -1866,3 +1867,134 @@ async def test_reader_joining_mid_focus_gets_the_current_focus_glow(monkeypatch)
     assert glow == [{"type": "focus_charge", "level": 0.7}, {"type": "focus_state", "active": True}]
     assert b.control("role")[-1]["role"] == "readonly"
     await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_visit_debrief_blocks_reach_only_readers_that_passed_visit_bind(monkeypatch) -> None:
+    # The visit debrief cards and diary/fact previews go out as chat_blocks on
+    # the bound controller socket. They are visit display frames all the same:
+    # a read-only page that did not pass visit_bind must not get them, while an
+    # ordinary chat_blocks frame is still copied to every read-only page.
+    from main_routers.visit_router import display_socket
+    from main_routers.visit_router.host_port import ManagerHost
+
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    setattr(a, VISIT_SOCKET_BOUND_ATTR, True)
+    c = _LiveSocket("tid-c", "pid-c")
+    c_task = _connect(c)
+    await _until(lambda: c.control("role"))
+    setattr(c, VISIT_SOCKET_BOUND_ATTR, True)
+
+    block = {"type": "text", "text": "diary preview"}
+    assert await ManagerHost("Lan", manager).render_chat_blocks([block], request_id="debrief-1", source_name="visit")
+    frame = display_socket.chat_blocks_frame([block], request_id="debrief-2", source_name="visit")
+    assert await display_socket._send(manager.websocket, frame)
+    await manager.websocket.send_json({"type": "chat_blocks", "blocks": [block], "request_id": "chat-1"})
+    await _until(lambda: [f for f in b.frames() if f.get("request_id") == "chat-1"]
+                 and [f for f in c.frames() if f.get("request_id") == "chat-1"])
+    await _settle()
+
+    def copied(socket):
+        return [f["request_id"] for f in socket.frames() if f.get("type") == "chat_blocks"]
+
+    assert copied(b) == ["chat-1"]
+    assert copied(c) == ["debrief-1", "debrief-2", "chat-1"]
+    await _close((a, a_task), (b, b_task), (c, c_task))
+
+
+@pytest.mark.asyncio
+async def test_live_share_frames_do_not_keep_a_typed_opening_alive(monkeypatch) -> None:
+    # Screen sharing sends a frame every second. Those frames are not part of
+    # the typed send that opened the session, so they must not keep its
+    # opening alive past its limit and hold off (or slip text past) a handover.
+    monkeypatch.setattr(terminal_control, "TEXT_OPENING_S", 0.2)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    for i in range(8):
+        a.push({"action": "stream_data", "input_type": "screen", "data": f"live-{i}", "live_share": True})
+        await asyncio.sleep(0.05)
+    await _until(lambda: len([c for c in manager.calls if c[0] == "stream_data"]) == 8)
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    a.push({"action": "stream_data", "input_type": "text", "data": "new turn"})
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    assert "new turn" not in [c[1]["data"] for c in manager.calls if c[0] == "stream_data"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_avatar_interaction_holds_the_handover_until_its_reply_can_start(monkeypatch) -> None:
+    # Touching the model starts its reply from a background task. A request
+    # approved in between must not find the controller idle and hand over.
+    monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.4)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "avatar_interaction", "interactionId": "i-1", "toolId": "lollipop",
+            "actionId": "offer", "target": "avatar"})
+    await _until(lambda: any(c[0] == "avatar_interaction" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await asyncio.sleep(0.15)
+    assert len(a.control("check")) == 1  # not idle yet: no final check
+    assert b.control("role")[-1]["role"] == "readonly"
+
+    await _until(lambda: len(a.control("check")) == 2, timeout=3.0)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_controller_reconnecting_during_the_start_wait_is_asked_again(monkeypatch) -> None:
+    # Take now waits for the voice session to finish starting. The controller's
+    # page reconnects meanwhile and is asked again on its new socket; when the
+    # old wait gives up it must not deny that new check.
+    monkeypatch.setattr(terminal_control, "START_WAIT_S", 0.3)
+    manager = _Manager()
+    manager.input_mode = "audio"
+    manager.is_starting = True
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    await _approved_and_switching(a, b, "take_now")
+    a2 = _LiveSocket("tid-a", "pid-a")
+    a2_task = _connect(a2)
+    await _until(lambda: a2.control("check"))
+    await asyncio.sleep(0.5)  # the old wait has given up by now
+
+    assert not b.control("denied")
+    assert not a2.control("check_cancel")
+    assert terminal_control._rosters["Lan"].waiting[0].websocket is b
+    await _close((a, a_task), (a2, a2_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_reload_reservation_outlasts_a_slow_reload_of_the_controller(monkeypatch) -> None:
+    # After reload_page the controller's page takes longer than the
+    # reservation to come back, and only pages about to reload are connected
+    # when it lapses. The reservation is kept, so the controller's page still
+    # takes control when it returns, instead of every page coming back
+    # read-only with no one in control.
+    monkeypatch.setattr(terminal_control, "RESERVATION_S", 0.1)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "reload_page"})
+    manager._reload_pending = True
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "reload_page"])
+    await _close((a, a_task))
+    manager.websocket = None
+    await asyncio.sleep(0.35)  # lapses while only b (about to reload) is here
+
+    a2 = _LiveSocket("tid-a", "pid-a2")
+    a2_task = _connect(a2)
+    await _until(lambda: a2.control("role") or manager.websocket is a2)
+    await _until(lambda: manager.websocket is a2)
+    assert terminal_control._rosters["Lan"].holder.websocket is a2
+    await _close((a2, a2_task), (b, b_task))
