@@ -135,16 +135,20 @@ if [ "${PW_DEBS_CACHED:-}" = "true" ] && compgen -G "$PW_DEB_DIR/*.deb" >/dev/nu
       echo "Cached system packages installed"
       exit 0
     fi
-    echo "::warning::system packages are not confirmed complete after the cached install (exit $check_rc); falling back to apt"
+    # The cached packages are installed and good, just not enough. Keep them
+    # in PW_DEB_DIR: apt adds what is missing below, and the caller saves the
+    # union, so the next run gets a complete set.
+    echo "::warning::system packages are not confirmed complete after the cached install (exit $check_rc); falling back to apt for the rest"
     [ -n "$check_out" ] && echo "$check_out"
   else
+    # The cached set itself cannot be installed: drop it (and the copies made
+    # above, so they are not mistaken for fresh downloads) and let apt build
+    # a new set from scratch.
     echo "::warning::installing the cached system packages failed; falling back to apt"
     repair_dpkg
+    [ "${#copied[@]}" -gt 0 ] && sudo rm -f "${copied[@]}"
+    rm -f "$PW_DEB_DIR"/*.deb
   fi
-  # Fall back to a clean apt run: drop the copies made above so they are not
-  # mistaken for fresh downloads, and let the caller save a new set.
-  [ "${#copied[@]}" -gt 0 ] && sudo rm -f "${copied[@]}"
-  rm -f "$PW_DEB_DIR"/*.deb
 fi
 
 # Keep what apt downloads, both so the caller can cache it and so a retry after
