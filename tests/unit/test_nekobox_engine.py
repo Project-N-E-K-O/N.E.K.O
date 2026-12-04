@@ -42,6 +42,7 @@ class FakeStack:
         self.desktops: list[dict] = []
         self.lifecycle: list[str] = []
         self.rate_limited = 0
+        self.real_app_hits = 0
 
     def _clock(self) -> dict:
         return {
@@ -70,7 +71,10 @@ class FakeStack:
         return self.running
 
     async def net(self) -> dict:
-        return {"resolved": {"example.test:443": 2}}
+        return {
+            "resolved": {"example.test:443": 2},
+            "connected": {"127.0.0.1:47912": 5, "203.0.113.7:443": 2, "127.0.0.1:48911": self.real_app_hits},
+        }
 
     async def state(self) -> dict:
         return {"totals": {"calls": 3, "rate_limited": self.rate_limited}, "clock": self._clock(), "shims": []}

@@ -439,3 +439,17 @@ def test_a_window_title_that_is_not_from_the_library_is_reported(tmp_path):
     assert evidence["requests_recorded"] == 2 and evidence["requests_with_reply_recorded"] == 1
     assert evidence["window_titles_not_from_library"] == ["Somebody's real browser tab - Chrome"]
     assert evidence["window_titles_in_prompts"]["Stardew Valley"] == 1
+
+
+async def test_what_the_stack_connected_to_on_this_machine_is_added_up_over_its_boots(tmp_path):
+    engine = _engine(tmp_path)
+    await engine._read_child_audit()
+    # Only this machine's own ports are kept here; hosts elsewhere are in the resolved names.
+    assert engine._loopback_connections() == {"127.0.0.1:47912": 5}
+    engine._boot_is_over()
+    engine.stack.real_app_hits = 2
+    await engine._read_child_audit()
+    assert engine._loopback_connections() == {"127.0.0.1:47912": 10, "127.0.0.1:48911": 2}
+    assert engine._net_resolved() == {"example.test:443": 4}
+    checkpoint = engine._checkpoint(1)
+    assert checkpoint["loopback_connections"]["127.0.0.1:48911"] == 2

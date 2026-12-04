@@ -88,6 +88,7 @@ def _print_summary(summary: dict) -> None:
     real_data = summary["real_data"]
     unreadable = real_data.get("unreadable_count", 0)
     line("real data untouched", f"{real_data['clean']}" + (f" (check incomplete: {unreadable} unreadable)" if unreadable else ""))
+    line("real application's ports", summary.get("connections_to_real_application_ports") or "never connected to")
     worked = [row["loop"] for row in summary["loops"] if row["work_log_lines"]]
     line("loops that logged work", ", ".join(worked) or "none")
     print("  summary file: " + summary["run_dir"] + "/record/summary.json")

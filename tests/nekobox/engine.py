@@ -90,6 +90,10 @@ _DOCUMENT_FILES = frozenset(
     {"run_config.json", "plan.json", "progress.json", "summary.json", "wakes.json", records.FINDINGS_FILE}
 )
 
+_LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1", "localhost"})
+#: The real application's port block (main, memory, monitor, commenter, tool, user plugin).
+_REAL_APPLICATION_PORTS = frozenset(range(48911, 48917))
+
 _PROMPT_NOW = re.compile(r"现在时间是[^。\\\"]{0,80}")
 _PROMPT_GAP = re.compile(r"距离上次[^。\\\"]{0,80}")
 _PROMPT_WINDOW = re.compile(r"(?:window_title|active_window): ([^\\\"]{1,120})")
@@ -215,6 +219,8 @@ class Engine:
         #: boots that are over added up, and the latest reading of the one running.
         self._net_done: Counter[str] = Counter()
         self._net_current: dict[str, int] = {}
+        self._loopback_done: Counter[str] = Counter()
+        self._loopback_current: dict[str, int] = {}
         self._totals_done: Counter[str] = Counter()
         self._totals_current: dict[str, int] = {}
         self._last_user_message_epoch = 0.0
@@ -384,6 +390,11 @@ class Engine:
         assert self.stack is not None
         net = await self.stack.net()
         self._net_current = {str(host): int(count) for host, count in (net.get("resolved") or {}).items()}
+        # Which ports of this machine the stack connected to: its own, and none of the real application's.
+        self._loopback_current = {
+            str(address): int(count) for address, count in (net.get("connected") or {}).items()
+            if str(address).rsplit(":", 1)[0] in _LOOPBACK_ADDRESSES
+        }
         totals = (await self.stack.state()).get("totals") or {}
         self._totals_current = {str(name): int(count) for name, count in totals.items()}
 
@@ -391,14 +402,19 @@ class Engine:
         """The running boot ended: what was read of it joins the sums of the boots before."""
         self._net_done.update(self._net_current)
         self._totals_done.update(self._totals_current)
+        self._loopback_done.update(self._loopback_current)
         self._net_current = {}
         self._totals_current = {}
+        self._loopback_current = {}
 
     def _net_resolved(self) -> dict[str, int]:
         return dict(self._net_done + Counter(self._net_current))
 
     def _child_totals(self) -> dict[str, int]:
         return dict(self._totals_done + Counter(self._totals_current))
+
+    def _loopback_connections(self) -> dict[str, int]:
+        return dict(self._loopback_done + Counter(self._loopback_current))
 
     def _wake_log(self) -> dict[str, Any]:
         """Every wake-up of the run, as one table, read back from the record."""
@@ -589,6 +605,7 @@ class Engine:
         self._day_done = day
         self._call_seq_seen = int(checkpoint.get("call_seq_seen") or 0)
         self._net_done = Counter(checkpoint.get("net_resolved") or {})
+        self._loopback_done = Counter(checkpoint.get("loopback_connections") or {})
         self._totals_done = Counter(checkpoint.get("child_totals") or {})
         self._real_seconds_before = float(checkpoint.get("real_seconds") or 0.0)
         self._frozen_sim = float(checkpoint["sim_epoch"])
@@ -629,6 +646,7 @@ class Engine:
             "last_user_message_epoch": self._last_user_message_epoch,
             "call_seq_seen": self._call_seq_seen,
             "net_resolved": self._net_resolved(),
+            "loopback_connections": self._loopback_connections(),
             "child_totals": self._child_totals(),
             "boot": getattr(self.stack, "boot", 1),
             "real_seconds": self._real_seconds(),
@@ -1598,6 +1616,7 @@ class Engine:
                     target["prompt_tokens"] += int(row.get("prompt_tokens", 0))
                     target["completion_tokens"] += int(row.get("completion_tokens", 0))
         resolved = sorted(self._net_resolved().items())
+        loopback = self._loopback_connections()
         wake_log = self._wake_log()
         log_dir = self.layout.root / "logs"
         return {
@@ -1647,6 +1666,11 @@ class Engine:
                 "log_lines": {name: len(stamps) for name, stamps in loops.scan_logs(log_dir, {"tts": loops.TTS_PATTERNS}).items()},
             },
             "hosts_resolved": [f"{host} x{count}" for host, count in resolved],
+            "loopback_connections": dict(sorted(loopback.items())),
+            "connections_to_real_application_ports": {
+                address: count for address, count in sorted(loopback.items())
+                if address.rsplit(":", 1)[-1].isdigit() and int(address.rsplit(":", 1)[-1]) in _REAL_APPLICATION_PORTS
+            },
             "real_data": parts["real_data"],
         }
 
