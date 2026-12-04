@@ -193,10 +193,65 @@ def test_dependencies_reached_through_extras_are_checked(tmp_path):
     assert [error.split(" has ")[0] for error in report.errors] == ["srconly 1.0"]
 
 
-def test_a_lock_that_does_not_cover_the_hosts_python_warns(tmp_path):
-    report = _check(tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl"), requires_python=">=3.12"))
-    assert report.errors == []
-    assert report.warnings and "Python >=3.12" in report.warnings[0] and "3.11" in report.warnings[0]
+def test_a_lock_that_excludes_the_hosts_python_blocks_with_that_reason(tmp_path):
+    commands: list[list[str]] = []
+    report = _check(
+        tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl"), requires_python=">=3.12"),
+        run=_passing_uv(commands),
+    )
+    assert len(report.errors) == 1
+    assert "requires Python >=3.12" in report.errors[0] and "3.11.9" in report.errors[0]
+    # Not "out of date": uv lock --check would only fail on the interpreter.
+    assert "out of date" not in report.errors[0]
+    assert commands == []
+
+
+def test_a_project_excluding_the_hosts_python_blocks_before_its_lock_is_redone(tmp_path):
+    # pyproject.toml raised requires-python, the lock (not redone yet) did not:
+    # uv would fail on the interpreter, so say that rather than "out of date".
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = ">=3.14"\n', encoding="utf-8",
+    )
+    commands: list[list[str]] = []
+    report = _check(tmp_path, _lock(_registry("pure", "pure-1.0-py3-none-any.whl")), run=_passing_uv(commands))
+    assert len(report.errors) == 1 and "requires Python >=3.14" in report.errors[0]
+    assert commands == []
+
+
+def test_the_python_version_is_that_of_the_given_interpreter(tmp_path):
+    asked: list[list[str]] = []
+
+    def run(command, **kwargs):
+        asked.append(command)
+        if command[0] == "/other/python":
+            return subprocess.CompletedProcess(command, 0, "3 12 4\n", None)
+        return subprocess.CompletedProcess(command, 0, "", None)
+
+    (tmp_path / "uv.lock").write_text(
+        _lock(_registry("pure", "pure-1.0-py3-none-any.whl"), requires_python=">=3.12"), encoding="utf-8",
+    )
+    report = checks.check_lock_for_pack(tmp_path, uv="uv", python="/other/python", run=run)
+    assert report.errors == [] and asked[0][0] == "/other/python"
+
+
+def test_an_old_minor_pure_python_wheel_fits_a_newer_python(tmp_path):
+    report = _check(tmp_path, _lock(_registry("old", "old-1.0-py38-none-any.whl")))
+    assert report.errors == [] and report.warnings == []
+
+
+def test_every_lock_entry_is_source_checked_even_with_a_shared_name_and_version(tmp_path):
+    # uv keeps entries apart by source; a later registry entry must not hide the git one.
+    git = 'name = "dep"\nversion = "1.0"\nsource = { git = "https://github.com/x/dep#abc" }\n'
+    report = _check(tmp_path, _lock(git, _registry("dep", "dep-1.0-py3-none-any.whl")))
+    assert [error.split(" comes ")[0] for error in report.errors] == ["dep 1.0"]
+
+
+def test_a_dependency_for_another_machine_is_still_checked(tmp_path):
+    # Whatever machine builds the package: aarch64 Linux users need it.
+    lock = _lock(_registry("armonly"), root_deps='{ name = "armonly", marker = "platform_machine == \'aarch64\'" }')
+    report = _check(tmp_path, lock)
+    assert len(report.errors) == 1 and "armonly 1.0 has no wheel" in report.errors[0]
+    assert "(Linux)" in report.errors[0]
 
 
 def test_the_host_package_is_not_checked(tmp_path):
@@ -340,3 +395,43 @@ def test_the_cli_prints_warnings_and_passes_include_vendor(tmp_path, monkeypatch
     assert build_cmd._handle_single(args, plugin_dirs=[tmp_path / "demo"], target_dir=tmp_path) == 0
     assert calls == [True]
     assert "[WARN] demo: something to know" in capsys.readouterr().err
+
+
+def test_a_lock_without_dependencies_to_install_packs_as_before(tmp_path, lock_check, monkeypatch):
+    # `uv init` gives every plugin a lock; with nothing for the host to
+    # install from it, packing needs no uv and checks nothing.
+    plugin_dir = _plugin(tmp_path)
+    (plugin_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["n-e-k-o"]\n', encoding="utf-8",
+    )
+    (plugin_dir / "uv.lock").write_text(_lock(
+        'name = "devtool"\nversion = "1.0"\nsource = { git = "https://github.com/x/devtool#abc" }\n',
+        root_deps="",
+    ), encoding="utf-8")
+    from plugin.neko_plugin_cli.core import vendor_sync
+    monkeypatch.setattr(vendor_sync, "_find_uv", lambda: None)
+    package = tmp_path / "demo.neko-plugin"
+    build_plugin(plugin_dir, package)
+    assert lock_check["calls"] == []
+    assert "payload/plugins/demo/uv.lock" in _names(package)
+
+
+def test_include_vendor_with_vendor_left_out_by_rules_checks_the_lock(tmp_path, lock_check):
+    plugin_dir = _plugin(tmp_path, rules='[tool.neko.build]\nexclude_dirs = ["vendor"]\n')
+
+    def stale(command, **kwargs):
+        return subprocess.CompletedProcess(command, 1, "needs to be updated", None)
+
+    lock_check["run"] = stale
+    with pytest.raises(ValueError, match="out of date"):
+        build_plugin(plugin_dir, tmp_path / "demo.neko-plugin", include_vendor=True)
+    assert len(lock_check["calls"]) == 1
+
+
+def test_a_build_without_the_tools_refuses_the_lock_with_the_reason(tmp_path, lock_check):
+    from plugin.neko_plugin_cli.core.build import PluginBuilder
+
+    builder = PluginBuilder(source_only=True, lock_tools_error="the plugin tools could not be prepared (offline)")
+    with pytest.raises(ValueError, match="could not be prepared"):
+        builder.build_plugin(_plugin(tmp_path), tmp_path / "demo.neko-plugin")
+    assert lock_check["calls"] == []

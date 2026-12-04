@@ -204,3 +204,43 @@ def test_the_sync_command_installs_from_the_lock(monkeypatch, tmp_path):
     )
     assert deps_cmd.handle_sync(args) == 0
     assert seen["use_lock"] is True
+
+
+def test_a_lock_excluding_the_target_python_is_refused_with_that_reason(uv, plugin_dir, monkeypatch, capsys):
+    monkeypatch.setattr(vendor_sync, "interpreter_version", lambda python: (3, 11, 9))
+    (plugin_dir / "uv.lock").write_text(_LOCK.replace(">=3.10", ">=3.14"), encoding="utf-8")
+    assert _sync(plugin_dir) == 1
+    err = capsys.readouterr().err
+    assert "requires Python >=3.14" in err and "out of date" not in err
+    assert uv.commands == []
+
+
+@pytest.mark.parametrize("clear_empty_vendor", [True, False])
+def test_an_emptied_declaration_still_checks_the_lock(uv, plugin_dir, clear_empty_vendor):
+    # dependencies emptied but uv.lock not updated: refused, vendor/ kept.
+    (plugin_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n', encoding="utf-8",
+    )
+    uv.stale = True
+    assert _sync(plugin_dir, clear_empty_vendor=clear_empty_vendor) == 1
+    assert [command[1] for command in uv.commands] == ["lock"]
+    assert (plugin_dir / "vendor" / "dropped_pkg").is_dir()
+
+
+def test_a_current_lock_pinning_nothing_empties_vendor(uv, plugin_dir, monkeypatch):
+    (plugin_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n', encoding="utf-8",
+    )
+    real = uv.__call__
+
+    def export_nothing(command, **kwargs):
+        if command[1] == "export":
+            uv.commands.append(command)
+            Path(command[command.index("--output-file") + 1]).write_text("", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, "", None)
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(vendor_sync.subprocess, "run", export_nothing)
+    assert _sync(plugin_dir) == 0
+    assert [command[1] for command in uv.commands] == ["lock", "export"]
+    assert list((plugin_dir / "vendor").iterdir()) == []

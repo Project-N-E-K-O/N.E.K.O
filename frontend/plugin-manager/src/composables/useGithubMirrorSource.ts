@@ -39,6 +39,9 @@ export type PypiIndexSourceId = (typeof PYPI_INDEX_SOURCES)[number]['id']
  *  does. The default; ``PYPI_AUTO_SOURCE_ID`` in ``package_sources.py``. */
 export const PYPI_AUTO_SOURCE_ID = 'pypi-auto'
 
+/** The PyPI default before measuring became it. */
+const LEGACY_DEFAULT_PYPI_SOURCE_ID = 'pypi-tuna'
+
 export type PypiChoice = PypiIndexSourceId | typeof PYPI_AUTO_SOURCE_ID
 
 /** One mode for every source family, one specified mirror per family. */
@@ -201,12 +204,17 @@ async function loadServerPreferences() {
     // The browser's PyPI choice is used only by a server without one of its
     // own (it keeps one still valid in a damaged file), so a reset plugin
     // state directory gets it back.
-    preferences = await putPreferences({
+    const seed: Partial<DownloadPreferences> & { initialize_only: boolean } = {
       mode: cached.mode,
       specified_source_id: cached.specified_source_id,
-      specified_pypi_source_id: cached.specified_pypi_source_id,
       initialize_only: true,
-    })
+    }
+    // A cached Tsinghua mirror may be the old default copied from the
+    // server, not a choice: leave the server its own default then.
+    if (cached.specified_pypi_source_id !== LEGACY_DEFAULT_PYPI_SOURCE_ID) {
+      seed.specified_pypi_source_id = cached.specified_pypi_source_id
+    }
+    preferences = await putPreferences(seed)
   }
   loaded = {
     mode: preferences.mode,

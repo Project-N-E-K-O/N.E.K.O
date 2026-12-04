@@ -29,9 +29,14 @@ from packaging.markers import InvalidMarker, Marker, UndefinedComparison, Undefi
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
 
-from plugin.core.python_dependencies import HOST_PROVIDED_REQUIREMENT_NAMES
+from plugin.core.python_dependencies import (
+    HOST_PROVIDED_REQUIREMENT_NAMES,
+    collect_project_python_requirements,
+    load_pyproject_toml,
+    split_host_provided_requirements,
+)
 
-from .uv_lock_install import LOCK_FILE_NAME, PYPI_INDEX_ROUTES, read_lock, without_index_env
+from .uv_lock_install import LOCK_FILE_NAME, PYPI_INDEX_ROUTES, has_lock, read_lock, without_index_env
 
 # (family, marker environment). Enough of each for the markers locks carry.
 _PLATFORMS: tuple[tuple[str, dict[str, str]], ...] = (
@@ -39,10 +44,36 @@ _PLATFORMS: tuple[tuple[str, dict[str, str]], ...] = (
     ("macOS", {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix"}),
     ("Linux", {"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix"}),
 )
+# The machines of each family a user may run N.E.K.O on: a dependency is
+# needed on a family when its marker holds for any of them, never decided by
+# the machine this build happens to run on.
+_MACHINES = {
+    "Windows": ("AMD64", "ARM64", "x86"),
+    "macOS": ("x86_64", "arm64"),
+    "Linux": ("x86_64", "aarch64"),
+}
 _PYPI_INDEXES = frozenset(base.rstrip("/") for _route, base in PYPI_INDEX_ROUTES)
 _OUTPUT_LIMIT = 800
 
 Runner = Callable[..., subprocess.CompletedProcess]
+
+
+def lock_installs_dependencies(plugin_dir: Path, pyproject_toml: Mapping[str, object] | None = None) -> bool:
+    """Whether users' machines install this plugin's dependencies from its uv.lock.
+
+    Only when it has a uv.lock and declares dependencies the host does not
+    provide: otherwise the host never installs anything from the lock
+    (plugin_lock_dependencies.missing_requirements is always empty). An
+    unreadable pyproject.toml counts as declaring some, so it is checked.
+    """
+    if not has_lock(plugin_dir):
+        return False
+    try:
+        data = load_pyproject_toml(plugin_dir) if pyproject_toml is None else pyproject_toml
+        external, _host = split_host_provided_requirements(collect_project_python_requirements(data))
+    except (OSError, ValueError):
+        return True
+    return bool(external)
 
 
 @dataclass
@@ -75,17 +106,74 @@ def check_lock_for_pack(
     python_version: tuple[int, int, int] | None = None,
     run: Runner = subprocess.run,
 ) -> LockPackReport:
-    """Errors that block packing ``plugin_dir`` without vendor/, and warnings."""
+    """Errors that block packing ``plugin_dir`` without vendor/, and warnings.
+
+    ``python_version`` defaults to that of ``python`` (asked when it is not
+    this interpreter).
+    """
     report = LockPackReport()
+    if python_version is None:
+        python_version = interpreter_version(python, run)
     version = tuple(sys.version_info[:3]) if python_version is None else python_version
     try:
         lock = read_lock(plugin_dir)
     except (OSError, ValueError) as exc:
         report.errors.append(f"{LOCK_FILE_NAME} can not be read: {exc}")
         return report
-    _check_current(plugin_dir, uv, python, run, report)
+    try:
+        pyproject = load_pyproject_toml(plugin_dir)
+    except (OSError, ValueError):
+        pyproject = None  # uv lock --check reports it
+    excluded = python_excluded(lock, version, pyproject)
+    if excluded is not None:
+        # uv lock --check would fail on the interpreter, not on the lock.
+        report.errors.append(excluded)
+    else:
+        _check_current(plugin_dir, uv, python, run, report)
     _check_packages(lock, version, report)
     return report
+
+
+def interpreter_version(python: str, run: Runner = subprocess.run) -> tuple[int, int, int] | None:
+    """(major, minor, micro) of ``python``; None when it can not be asked."""
+    if python == sys.executable:
+        return tuple(sys.version_info[:3])  # type: ignore[return-value]
+    try:
+        result = run(
+            [python, "-I", "-c", "import sys; print(*sys.version_info[:3])"],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+        )
+        major, minor, micro = (int(part) for part in (result.stdout or "").split()[:3])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return (major, minor, micro) if result.returncode == 0 else None
+
+
+def python_excluded(
+    lock: Mapping[str, object], version: tuple[int, int, int], pyproject_toml: Mapping[str, object] | None = None,
+) -> str | None:
+    """Why the plugin can not run on Python ``version``; None if it can.
+
+    The project's requires-python (what uv checks the interpreter against)
+    and the lock's (what it was resolved for), whichever excludes it.
+    """
+    project = pyproject_toml.get("project") if isinstance(pyproject_toml, Mapping) else None
+    candidates = [project.get("requires-python") if isinstance(project, Mapping) else None, lock.get("requires-python")]
+    text = ".".join(str(part) for part in version)
+    for requires_python in candidates:
+        if not isinstance(requires_python, str):
+            continue
+        try:
+            covered = SpecifierSet(requires_python).contains(text, prereleases=True)
+        except InvalidSpecifier:
+            continue
+        if not covered:
+            return (
+                f"The plugin requires Python {requires_python} (requires-python), but N.E.K.O runs "
+                f"Python {text}, so its dependencies can not be installed for it. "
+                "Widen requires-python to include that version, run `uv lock`, and try again."
+            )
+    return None
 
 
 def _check_current(plugin_dir: Path, uv: str | None, python: str, run: Runner, report: LockPackReport) -> None:
@@ -116,30 +204,34 @@ def _check_current(plugin_dir: Path, uv: str | None, python: str, run: Runner, r
 
 def _check_packages(lock: Mapping[str, object], version: tuple[int, int, int], report: LockPackReport) -> None:
     python = f"{version[0]}.{version[1]}"
-    requires_python = lock.get("requires-python")
-    if isinstance(requires_python, str):
-        try:
-            covered = SpecifierSet(requires_python).contains(".".join(str(part) for part in version), prereleases=True)
-        except InvalidSpecifier:
-            covered = True
-        if not covered:
-            report.warnings.append(
-                f"{LOCK_FILE_NAME} was resolved for Python {requires_python}, which does not include "
-                f"N.E.K.O's Python {python}: its dependencies may not install there."
-            )
-    packages = _packages(lock)
-    needed = {family: _needed_on(packages, environment, version) for family, environment in _PLATFORMS}
-    for key, package in packages.items():
-        name, package_version = key
+    # Every [[package]] entry, needed or not, and before any is merged by
+    # name and version (entries for different platforms can share both): the
+    # host refuses the whole lock over one such source (unpinned_lock_sources).
+    blocked: set[tuple[str, str]] = set()
+    raw = lock.get("package")
+    for package in raw if isinstance(raw, list) else []:
+        if not isinstance(package, dict) or not isinstance(package.get("name"), str):
+            continue
+        name, package_version = package["name"], str(package.get("version") or "")
         if canonicalize_name(name) in HOST_PROVIDED_REQUIREMENT_NAMES or _is_project(package):
             continue
-        label = f"{name} {package_version}".strip()
-        # Every package of the lock, needed or not: the host refuses the
-        # whole lock over one such source (unpinned_lock_sources), as sync does.
         problem = _source_problem(package.get("source"))
         if problem is not None:
-            report.errors.append(f"{label} {problem}")
+            report.errors.append(f"{name} {package_version}".strip() + f" {problem}")
+            blocked.add((name, package_version))
+    packages = _packages(lock)
+    needed = {
+        family: set().union(*(
+            _needed_on(packages, {**environment, "platform_machine": machine}, version)
+            for machine in _MACHINES[family]
+        ))
+        for family, environment in _PLATFORMS
+    }
+    for key, package in packages.items():
+        name, package_version = key
+        if canonicalize_name(name) in HOST_PROVIDED_REQUIREMENT_NAMES or _is_project(package) or key in blocked:
             continue
+        label = f"{name} {package_version}".strip()
         families = [family for family, _environment in _PLATFORMS if key in needed[family]]
         if not families:
             continue  # not installed anywhere N.E.K.O runs
@@ -275,8 +367,11 @@ def _wheel_fits(filename: str, family: str, version: tuple[int, int, int]) -> bo
         if not _platform_fits(tag.platform, family):
             continue
         interpreter, abi = tag.interpreter, tag.abi
-        if interpreter in (f"py{major}", f"py{major}{minor}") and abi == "none":
-            return True
+        if abi == "none" and interpreter.startswith(f"py{major}"):
+            # py3, or py3N for any N up to this minor version (py38 installs on 3.11).
+            rest = interpreter[len(f"py{major}"):]
+            if not rest or (rest.isdigit() and int(rest) <= minor):
+                return True
         if interpreter == f"cp{major}{minor}" and abi in ("none", "abi3", f"cp{major}{minor}"):
             return True
         if abi == "abi3" and interpreter.startswith(f"cp{major}"):

@@ -569,6 +569,13 @@ def test_the_installer_shown_follows_the_offline_pip_fallback(record, monkeypatc
     assert packages._installer_options(task)["uv_executable"] is None
     assert packages.read_packages(record.project_id)["environment"]["installer"] == "pip"
 
+    # Without pip either, a sync can only fail: say so.
+    monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: None)
+    environment = packages.read_packages(record.project_id)["environment"]
+    assert environment["installer"] is None and environment["reason"] == "installer_missing"
+    assert environment["can_sync"] is False
+    monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: object() if name == "pip" else None)
+
     # A uv on PATH too old for the layer is what the fallback installs with.
     old_uv = dataclasses.replace(no_uv, uv="/usr/bin/uv")
     monkeypatch.setattr(packages, "read_tool_runtime_status", lambda: old_uv)

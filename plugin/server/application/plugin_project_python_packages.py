@@ -169,8 +169,14 @@ def _environment() -> dict:
         pip = importlib.util.find_spec("pip") is not None
         with _lock:
             uv_unavailable = _source_uv_unavailable
-        installer = "pip" if uv_unavailable and not tools.uv and pip else "uv"
-        reason = None
+        if not uv_unavailable or tools.uv:
+            installer = "uv"
+        else:
+            # Offline with no uv at hand: the fallback needs the host's pip,
+            # and without it a sync can only fail, as on a checkout from
+            # before the download; installing uv or pip lifts this.
+            installer = "pip" if pip else None
+        reason = None if installer else "installer_missing"
     return {
         "python_version": ".".join(str(part) for part in sys.version_info[:3]),
         "platform": sys.platform,

@@ -20,12 +20,12 @@ from .dependencies import (
     validate_source_dependency_layout,
     write_dependency_manifest,
 )
-from .lock_pack_checks import check_lock_for_pack
+from .lock_pack_checks import check_lock_for_pack, lock_installs_dependencies
 from .metadata_probe import PACKAGED_METADATA_FILENAME, write_packaged_metadata
 from .plugin_source import load_plugin_source
 from .profile import write_bundle_profile, write_default_profile
 from .toml_utils import escape_string
-from .uv_lock_install import LOCK_FILE_NAME, VENDOR_DIR_NAME, has_lock
+from .uv_lock_install import LOCK_FILE_NAME, VENDOR_DIR_NAME
 
 _SCHEMA_VERSION = "1.0"
 _SAFE_PACKAGE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -142,6 +142,7 @@ class PluginBuilder:
         include_vendor: bool = False,
         uv_executable: str | None = None,
         python: str | None = None,
+        lock_tools_error: str | None = None,
     ) -> None:
         self.source_only = source_only
         self.source_only_roots = frozenset(path.resolve() for path in source_only_roots)
@@ -153,18 +154,45 @@ class PluginBuilder:
         # Python the plugin runs on (default: this one).
         self.uv_executable = uv_executable
         self.python = python or sys.executable
+        # Set when the caller could not provide those tools: a lock to check
+        # is refused with this reason instead of checked with other ones.
+        self.lock_tools_error = lock_tools_error
         # Problems of the last build that do not block it, one line each.
         self.warnings: list[str] = []
 
     def packs_from_lock(self, source: PluginSource) -> bool:
-        """Whether ``source`` is packed with its uv.lock instead of vendor/."""
-        return not self.include_vendor and has_lock(source.plugin_dir)
+        """Whether ``source`` is packed with its uv.lock instead of vendor/.
+
+        Only a plugin whose dependencies users' machines install from the
+        lock: one with a uv.lock and dependencies the host does not provide.
+        """
+        return not self.include_vendor and lock_installs_dependencies(source.plugin_dir, source.pyproject_toml)
 
     def _validate_source(self, source: PluginSource) -> None:
         if not self.packs_from_lock(source):
             validate_source_dependency_layout(source)
             return
         validate_source_dependency_layout(source, vendored=False)
+        self._check_lock(source)
+
+    def _check_payload_lock(self, source: PluginSource, plugin_payload_dir: Path) -> None:
+        """Check the lock of a plugin asked to ship vendor/ whose package ended up without it.
+
+        Build rules can leave vendor/ out; the host then installs from the
+        lock, which must pass the same checks as one packed without vendor/.
+        """
+        if self.packs_from_lock(source) or not lock_installs_dependencies(source.plugin_dir, source.pyproject_toml):
+            return
+        vendor = plugin_payload_dir / VENDOR_DIR_NAME
+        if vendor.is_dir() and any(path.is_file() for path in vendor.rglob("*")):
+            return
+        self._check_lock(source)
+
+    def _check_lock(self, source: PluginSource) -> None:
+        if self.lock_tools_error is not None:
+            raise ValueError(
+                f"{source.plugin_id}: can not check its {LOCK_FILE_NAME}: {self.lock_tools_error}"
+            )
         from .vendor_sync import _find_uv
 
         report = check_lock_for_pack(
@@ -334,6 +362,7 @@ class PluginBuilder:
             rules=build_rules,
             skip_vendor=self.packs_from_lock(source),
         )
+        self._check_payload_lock(source, plugin_payload_dir)
         self._check_cancelled()
         # Write before calculating payload_hash: plugin.meta.json is package content and must participate in
         # integrity checks. Plugins that cannot be imported yield None; packaging continues without metadata.
@@ -386,6 +415,7 @@ class PluginBuilder:
                     skip_vendor=self.packs_from_lock(source),
                 )
             )
+            self._check_payload_lock(source, plugin_payload_dir)
             self._check_cancelled()
             staged_metadata = write_packaged_metadata(
                 source_dir=source.plugin_dir,

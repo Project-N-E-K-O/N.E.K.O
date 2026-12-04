@@ -40,7 +40,9 @@ from .uv_lock_install import (
     uv_install_command,
     without_index_env,
 )
-from .lock_pack_checks import uv_lock_check_command
+from plugin.core.python_dependencies import load_pyproject_toml
+
+from .lock_pack_checks import interpreter_version, python_excluded, uv_lock_check_command
 
 try:
     import tomllib
@@ -234,6 +236,10 @@ def sync_vendor(
             if not external_deps and (
                 not args.clean or not args.clear_empty_vendor or declared_deps is None
             ):
+                if args.lock_project is not None and _verify_lock(plugin_dir, args) is None:
+                    # Nothing to install, but a lock that is stale or that the
+                    # host would refuse is still reported, not passed over.
+                    return 1
                 # Missing declarations do not authorize replacing a manually
                 # maintained vendor/; an explicitly empty list does, but only
                 # for a sync the user asked to clean (not publish's default).
@@ -1356,7 +1362,8 @@ def _install_to_vendor(
 
 def _install(packages: list[str], target: Path, args: VendorSyncOptions) -> int:
     """Install into ``target``: what uv.lock pins in lock mode, else ``packages`` as declared."""
-    if args.lock_project is not None and packages:
+    if args.lock_project is not None:
+        # Even with nothing declared: the lock is checked before vendor/ is replaced.
         return _install_locked(args.lock_project, target, args)
     return _install_to_vendor(
         packages, vendor_dir=target, python=args.python,
@@ -1388,36 +1395,8 @@ def _install_locked(plugin_dir: Path, target: Path, args: VendorSyncOptions) -> 
     read a lock, so there is no pip fallback here.
     """
     emit = _diagnostic_emitter(args.report)
-    uv = args.uv_executable or _find_uv()
+    uv = _verify_lock(plugin_dir, args)
     if uv is None:
-        emit(
-            f"[FAIL] {plugin_dir.name} has a {LOCK_FILE_NAME}, which only uv can install; "
-            "install uv (https://docs.astral.sh/uv/) and run this command again.",
-            file=sys.stderr,
-        )
-        return 1
-    try:
-        offending = unpinned_lock_sources(read_lock(plugin_dir))
-    except (OSError, ValueError) as exc:
-        emit(f"[FAIL] {LOCK_FILE_NAME} can not be read: {exc}", file=sys.stderr)
-        return 1
-    if offending:
-        emit(
-            f"[FAIL] {LOCK_FILE_NAME} has packages that do not come from a package index, "
-            f"which have no hash to check: {', '.join(offending)}",
-            file=sys.stderr,
-        )
-        return 1
-    check = _run_lock_command(
-        uv_lock_check_command(uv, plugin_dir, args.python), "uv lock --check", without_index_env(git_env()), args,
-    )
-    if check is None or check.returncode != 0:
-        # --frozen would install the old lock as it is.
-        emit(
-            f"[FAIL] {LOCK_FILE_NAME} is out of date with pyproject.toml: run `uv lock` in "
-            f"{plugin_dir}, then sync again.",
-            file=sys.stderr,
-        )
         return 1
     env = lock_install_env(git_env(), args.index_url or lock_index_url())
     with tempfile.TemporaryDirectory(prefix="neko-lock-sync-") as temporary:
@@ -1435,9 +1414,59 @@ def _install_locked(plugin_dir: Path, target: Path, args: VendorSyncOptions) -> 
         if offending:
             emit(f"[FAIL] Not from the package index: {', '.join(offending)}", file=sys.stderr)
             return 1
+        if not any(line.strip() and not line.lstrip().startswith(("#", "--")) for line in exported.splitlines()):
+            return 0  # the lock pins nothing to install: vendor/ ends up empty
         command = uv_install_command(uv, args.python, requirements, target)
         result = _run_lock_command(command, "uv pip install", env, args)
     return 0 if result is not None and result.returncode == 0 else 1
+
+
+def _verify_lock(plugin_dir: Path, args: VendorSyncOptions) -> str | None:
+    """uv, once the lock is known installable for ``args.python``; None after reporting why not."""
+    emit = _diagnostic_emitter(args.report)
+    uv = args.uv_executable or _find_uv()
+    if uv is None:
+        emit(
+            f"[FAIL] {plugin_dir.name} has a {LOCK_FILE_NAME}, which only uv can install; "
+            "install uv (https://docs.astral.sh/uv/) and run this command again.",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        lock = read_lock(plugin_dir)
+    except (OSError, ValueError) as exc:
+        emit(f"[FAIL] {LOCK_FILE_NAME} can not be read: {exc}", file=sys.stderr)
+        return None
+    offending = unpinned_lock_sources(lock)
+    if offending:
+        emit(
+            f"[FAIL] {LOCK_FILE_NAME} has packages that do not come from a package index, "
+            f"which have no hash to check: {', '.join(offending)}",
+            file=sys.stderr,
+        )
+        return None
+    version = interpreter_version(args.python)
+    try:
+        pyproject = load_pyproject_toml(plugin_dir)
+    except (OSError, ValueError):
+        pyproject = None  # uv lock --check reports it
+    excluded = None if version is None else python_excluded(lock, version, pyproject)
+    if excluded is not None:
+        # uv lock --check would fail on the interpreter, not on the lock.
+        emit(f"[FAIL] {excluded}", file=sys.stderr)
+        return None
+    check = _run_lock_command(
+        uv_lock_check_command(uv, plugin_dir, args.python), "uv lock --check", without_index_env(git_env()), args,
+    )
+    if check is None or check.returncode != 0:
+        # --frozen would install the old lock as it is.
+        emit(
+            f"[FAIL] {LOCK_FILE_NAME} is out of date with pyproject.toml: run `uv lock` in "
+            f"{plugin_dir}, then sync again.",
+            file=sys.stderr,
+        )
+        return None
+    return uv
 
 
 def _run_lock_command(

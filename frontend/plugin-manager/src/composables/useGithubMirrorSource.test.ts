@@ -119,6 +119,24 @@ describe('server download preferences', () => {
     expect(mirror.specifiedPypiSourceId.value).toBe('pypi-tencent')
   })
 
+  it('does not seed the old Tsinghua default from the browser cache', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      mode: 'specified',
+      specifiedSourceId: 'gh-proxy-org',
+      specifiedPypiSourceId: 'pypi-tuna',
+    }))
+    vi.mocked(fetchBridge)
+      .mockResolvedValueOnce(reply({ ...preferences, configured: false }))
+      .mockResolvedValueOnce(reply({ ...preferences, mode: 'specified', specified_pypi_source_id: 'pypi-auto' }))
+    const mirror = await loadComposable()
+
+    await mirror.ensureDownloadPreferences()
+
+    expect(putBodies()).toEqual([
+      { mode: 'specified', specified_source_id: 'gh-proxy-org', initialize_only: true },
+    ])
+  })
+
   it('offers measuring the PyPI routes as a choice of its own', async () => {
     const mirror = await loadComposable()
 

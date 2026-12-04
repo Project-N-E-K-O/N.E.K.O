@@ -208,23 +208,37 @@ def _replacement_error_details(
 
 
 def _lock_check_tools(plugin_dirs: list[Path], cancelled: threading.Event) -> dict[str, str]:
-    """uv and the plugin Python for checking uv.lock files, when a plugin to pack has one.
+    """uv and the plugin Python for checking uv.lock files, when a plugin to pack needs them.
 
     From the shared tool layer, as dependency installs get them (a packaged
-    server has no uv of its own). When it can not provide them the build
-    refuses the locked plugins, saying uv is needed.
+    server has no uv of its own, and its own executable is not a Python).
+    When the layer can not provide them, a source checkout falls back to the
+    builder's defaults (uv on PATH, this interpreter); a packaged server
+    refuses the locked plugins with the reason.
     """
-    from plugin.neko_plugin_cli.core.uv_lock_install import has_lock
-    from plugin.server.infrastructure.plugin_tool_runtime import ToolRuntimeError, prepare_tool_runtime
+    from plugin.neko_plugin_cli.core.lock_pack_checks import lock_installs_dependencies
+    from plugin.server.infrastructure.plugin_tool_runtime import (
+        ToolRuntimeError,
+        prepare_tool_runtime,
+        read_tool_runtime_status,
+    )
 
-    if not any(has_lock(Path(plugin_dir)) for plugin_dir in plugin_dirs):
+    if not any(lock_installs_dependencies(Path(plugin_dir)) for plugin_dir in plugin_dirs):
         return {}
     try:
         runtime = prepare_tool_runtime(cancel=cancelled, deadline=time.monotonic() + _LOCK_CHECK_TOOLS_SECONDS)
     except ToolRuntimeError as exc:
         logger.warning("plugin tools unavailable for checking uv.lock: {} {}", exc.code, exc.detail)
-        return {}
+        if not read_tool_runtime_status().packaged:
+            return {}
+        return {"lock_tools_error": f"the plugin tools (uv and Python) could not be prepared ({exc.code}); retry"}
     return {"uv_executable": runtime.uv, "python": runtime.python}
+
+
+def _log_build_warnings(result) -> None:
+    # Packaging facts (package names, versions, platforms), no user content.
+    for warning in result.warnings:
+        logger.warning("plugin build warning: {}", warning)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2212,6 +2226,7 @@ class PluginCliService:
                     version=version or "0.1.0",
                     keep_staging=keep_staging,
                 )
+                _log_build_warnings(result)
                 built = [result.model_dump(mode="json")]
                 return {
                     "built": built,
@@ -2244,6 +2259,7 @@ class PluginCliService:
                         output_path,
                         keep_staging=keep_staging,
                     )
+                    _log_build_warnings(result)
                     built.append(result.model_dump(mode="json"))
                 except Exception as exc:
                     if isinstance(exc, BuildCancelled):
