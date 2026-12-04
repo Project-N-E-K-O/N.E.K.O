@@ -67,6 +67,13 @@ async def test_the_latest_milestone_is_the_latest_progress_report_of_the_work_un
     await _report(host, commission.id, "progress", "Started over from the videos.")
     assert await host.ledger.latest_milestone(commission.id) == "Started over from the videos."
 
+    # Over, and taken up again by way of the queue (no place was free at once): the same.
+    await host.ledger.transition(commission.id, "failed")
+    await host.ledger.transition(commission.id, "queued")
+    assert await host.ledger.latest_milestone(commission.id) == ""
+    await host.ledger.transition(commission.id, "working")
+    assert await host.ledger.latest_milestone(commission.id) == ""
+
 
 async def test_a_progress_report_goes_to_the_hud_of_its_commission(tmp_path: Path) -> None:
     told: list[tuple[str, str]] = []
@@ -189,7 +196,8 @@ def test_the_hud_keeps_the_latest_milestone_while_the_work_goes_on() -> None:
         )
 
     assert hud.milestone("c1", "early") is None  # not shown yet
-    hud.update(commission("working"))
+    # Always said, if only as none: the page merges what it is sent into what it has.
+    assert hud.update(commission("working"))["milestone"] is None
     task = hud.milestone("c1", "  Scanned 2,314 files.  ")
     assert task is not None and task["milestone"] == "Scanned 2,314 files."
     assert hud.milestone("c1", "Scanned 2,314 files.") is None  # nothing changed
@@ -202,8 +210,11 @@ def test_the_hud_keeps_the_latest_milestone_while_the_work_goes_on() -> None:
     assert hud.update(commission("blocked"))["milestone"] == "Scanned 2,314 files."
     assert hud.milestone("c1", "while stuck") is None
     assert hud.update(commission("working"))["milestone"] == "Scanned 2,314 files."
-    # Over: the card tells what came of it instead, and no milestone is noted any more.
-    assert "milestone" not in hud.update(commission("failed"))
+    # Over: the card tells what came of it instead, and no milestone is noted any more. Said as
+    # none, so the page drops what it had and does not show it again on the work taken up after.
+    assert hud.update(commission("failed"))["milestone"] is None
     assert hud.milestone("c1", "late") is None
-    # Taken up again after it was over: other work, with no milestone of its own yet.
-    assert "milestone" not in hud.update(commission("working"))
+    # Taken up again after it was over, by way of the queue or at once: other work, with no
+    # milestone of its own yet.
+    assert hud.update(commission("queued"))["milestone"] is None
+    assert hud.update(commission("working"))["milestone"] is None

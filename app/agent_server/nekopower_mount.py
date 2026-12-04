@@ -270,17 +270,18 @@ class HudTasks:
                 task["familiar"] = previous["familiar"]
             if task["status"] == "running" and previous.get("doing"):
                 task["doing"] = previous["doing"]
-            if task["status"] not in _HUD_OVER and previous.get("milestone"):
-                # The latest milestone its task agent reported stands while the work goes on:
-                # also while it waits for the user, and kept while it is stuck (the card does
-                # not show it then) for when it is taken up again. A task that is over keeps
-                # none, so work taken up after it was over starts without one
-                # (``Ledger.latest_milestone`` reads it alike).
-                task["milestone"] = previous["milestone"]
             if "has_artifacts" in previous:
                 task["has_artifacts"] = bool(previous["has_artifacts"])
             if "has_plan" in previous and not task.get("has_plan"):
                 task["has_plan"] = bool(previous["has_plan"])
+        # The latest milestone its task agent reported stands while the work goes on: also
+        # while it waits for the user, and kept while it is stuck (the card does not show it
+        # then) for when it is taken up again. A task that is over keeps none, so work taken
+        # up after it was over starts without one (``Ledger.latest_milestone`` reads it alike).
+        # Always said, if only as none: the page merges what it is sent into what it has, and
+        # a milestone left out would come back on the card of the work taken up again.
+        kept = previous.get("milestone") if previous is not None and task["status"] not in _HUD_OVER else None
+        task["milestone"] = kept or None
         self._tasks[task["id"]] = task
         if task["status"] in _HUD_ENDED:
             self._ended_at.setdefault(task["id"], self._clock())

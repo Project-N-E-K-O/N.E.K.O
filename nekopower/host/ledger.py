@@ -7986,10 +7986,10 @@ class Ledger:
         for row in rows:
             payload = _load(row["payload"])
             if row["type"] == "status":
-                # Taken up again after it was over: what was reported before
-                # was of the work before. (Stuck and taken up again is the
-                # same work going on.)
-                if payload.get("to") == "working" and payload.get("from") in ("done", "failed", "cancelled"):
+                # Taken up again after it was over, at once or by way of the
+                # queue: what was reported before was of the work before.
+                # (Stuck and taken up again is the same work going on.)
+                if payload.get("from") in ("done", "failed", "cancelled"):
                     return ""
                 continue
             if payload.get("status") != "progress":

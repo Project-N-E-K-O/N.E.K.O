@@ -134,6 +134,10 @@ test('no milestone, or a task that is over, shows no milestone row', () => {
     hud._syncTaskMilestoneRow(node, { status: 'running' });
     hud._syncTaskMilestoneRow(node, { status: 'running', milestone: '   ' });
     assert.equal(node.querySelector('.task-card-milestone'), null);
+    // The host says none as null once a task is over: a row that was there goes.
+    hud._syncTaskMilestoneRow(node, { status: 'running', milestone: 'Half done.' });
+    hud._syncTaskMilestoneRow(node, { status: 'queued', milestone: null });
+    assert.equal(node.querySelector('.task-card-milestone'), null);
 });
 
 test('both the new card and the update of a card keep the milestone row in step', () => {
