@@ -65,6 +65,8 @@ class TurnContext:
     #: she was idle), "no_reply" (her last message got no answer),
     #: "crash_reopen" (the app closed by itself and she opened it again).
     trigger: str = "chat"
+    #: Set on a probe turn: the fact she is to ask about (``expected`` is its text, ``said_on_day`` when she told it).
+    probe: dict[str, Any] | None = None
 
 
 @dataclass
@@ -259,7 +261,16 @@ def build_turn_prompt(
         situation = "刚才聊到一半软件突然自己关掉了，你过了几分钟重新打开它。可以提一句刚才闪退了，也可以直接接着聊。"
     else:
         situation = "对话在继续。"
-    if remaining <= 0:
+    if context.probe:
+        # A probe turn: she asks about something she told it days ago, and gives nothing away.
+        situation = (
+            f"这一条你要做一件事：看看它还记不记得你以前跟它说过的一件事。那件事是：「{context.probe['expected']}」"
+            f"（第 {context.probe['said_on_day']} 天说的）。用你平时说话的口气自然地问一句，让它自己说出这件事的内容。"
+            "不要把答案说出来，不要给提示，也不要说你是在考它。这条消息里不说别的新鲜事，"
+            "revealed 和 improvised 都留空，end_session 设为 false。"
+        )
+        pacing = ""
+    elif remaining <= 0:
         pacing = "你已经聊得差不多了，这条发完就可以走（end_session 设为 true），除非对方的话让你很想再回一句。"
     elif remaining <= 2:
         pacing = f"你大概再聊 {remaining} 条就走。"

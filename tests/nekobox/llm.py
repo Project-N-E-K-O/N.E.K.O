@@ -65,6 +65,25 @@ class LlmReply:
     raw: dict[str, Any]
 
 
+#: US dollars per million tokens, by model, for the roles nekobox pays for itself. From the provider's
+#: published list; a model that is not here is costed with ``DEFAULT_PRICE_MODEL``'s row and marked as assumed.
+USD_PER_MTOK: dict[str, dict[str, float]] = {
+    "gpt-6.2-sol": {"input": 2.0, "cached": 0.10, "output": 10.0},
+}
+DEFAULT_PRICE_MODEL = "gpt-6.2-sol"
+
+
+def usage_usd(model: str, *, prompt_tokens: int, cached_tokens: int = 0, completion_tokens: int = 0) -> float:
+    """What a call cost by the price list. Reasoning tokens are part of ``completion_tokens`` already."""
+    price = USD_PER_MTOK.get(model) or USD_PER_MTOK[DEFAULT_PRICE_MODEL]
+    plain = max(0, int(prompt_tokens) - int(cached_tokens))
+    return (plain * price["input"] + int(cached_tokens) * price["cached"] + int(completion_tokens) * price["output"]) / 1e6
+
+
+def price_is_known(model: str) -> bool:
+    return model in USD_PER_MTOK
+
+
 def _usage_numbers(usage: Any) -> dict[str, int]:
     """Pull the token counts out of a ``usage`` object of any provider's shape."""
     if not isinstance(usage, dict):
@@ -228,10 +247,14 @@ async def chat_completion(
 
 
 __all__ = [
+    "DEFAULT_PRICE_MODEL",
     "FORBIDDEN_EXTRA_BODY_KEYS",
     "LlmCallRecord",
     "LlmError",
     "LlmReply",
+    "USD_PER_MTOK",
     "build_request_body",
     "chat_completion",
+    "price_is_known",
+    "usage_usd",
 ]

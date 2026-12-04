@@ -10,6 +10,11 @@ Commands:
 - ``check``   -- look at this machine before a run: key file, embedding model, ports
 - ``visuals`` -- the picture library: ``plan``, ``render`` (templates), ``generate`` (image model)
 - ``mcp``     -- serve the run records to an outside agent over MCP (stdio)
+- ``evaluate`` -- evaluate a run: scores, judge tasks, report (``--judge model`` also asks the model judge)
+- ``judge`` / ``report`` / ``agreement`` -- the model judge alone; the report built again; two judges compared
+- ``compare`` -- two runs' reports side by side
+- ``scenarios`` -- the named benchmark scenarios
+- ``patrol``  -- run a scenario, evaluate it, report, and compare with its baseline, in one go
 
 Run from the repository root, with the project environment::
 
@@ -30,7 +35,12 @@ from tests.nekobox.simuser.persona import PersonaError, load_persona
 
 
 def _load(args: argparse.Namespace) -> RunConfig:
-    config = load_run_config(args.config)
+    if getattr(args, "scenario", None):
+        from tests.nekobox.evals import scenarios
+
+        config = scenarios.load(args.scenario).run_config()
+    else:
+        config = load_run_config(args.config)
     # "is not None", not truthiness: ``--days 0`` is a mistake to report, not an
     # override to drop while the run quietly uses the file's number of days.
     if args.days is not None:
@@ -208,13 +218,16 @@ def cmd_check(args: argparse.Namespace) -> int:
     config = _load(args)
     problems = 0
     try:
-        persona = load_persona(config.persona)
+        persona = load_persona(config.persona, calendar=config.calendar)
         for warning in preflight(config, persona):
             print(f"warning: {warning}")
         print(f"persona {persona.id!r}: {persona.length_in_days} days, {len(persona.facts_by_id)} facts, "
               f"{len(persona.corrections())} corrections")
-        library = Library(persona)
-        print(f"picture library: {json.dumps(library.summary(), ensure_ascii=False)}")
+        if config.calendar and config.calendar != config.persona:
+            print(f"picture library: not used with calendar {config.calendar!r}")
+        else:
+            library = Library(persona)
+            print(f"picture library: {json.dumps(library.summary(), ensure_ascii=False)}")
     except (EngineError, PersonaError, VisualsError) as exc:
         print(f"problem: {exc}")
         problems += 1
@@ -281,6 +294,114 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _judge_settings(args: argparse.Namespace):
+    from tests.nekobox.evals import judge_model
+
+    settings = judge_model.JudgeSettings(model=args.judge_model or "", budget_usd=args.budget)
+    if getattr(args, "kinds", None):
+        settings.kinds = tuple(args.kinds)
+    return settings
+
+
+def _print_scores(result: dict) -> None:
+    scores = result["scores"]
+    print(f"nekobox evaluation of {result['run']}: total {scores['total']} (judge used: {result.get('judge_used') or 'none'})")
+    for name, value in scores["parts"].items():
+        shown = "-" if value is None else f"{100 * value:.1f}%"
+        print(f"  {name:<22}{shown:>8}  ({scores['basis'].get(name, '')})")
+    print(f"  report: {result['report']['markdown']}")
+
+
+def cmd_evaluate(args: argparse.Namespace) -> int:
+    from tests.nekobox.evals import pipeline
+
+    run_dir = runctl.resolve_run_dir(args.run)
+    result = pipeline.evaluate_run(
+        run_dir, judge=_judge_settings(args) if args.judge == "model" else None, use_vectors=not args.no_vectors,
+    )
+    _print_scores(result)
+    return 0
+
+
+def cmd_judge(args: argparse.Namespace) -> int:
+    from tests.nekobox.evals import judge_model, pipeline
+
+    run_dir = runctl.resolve_run_dir(args.run)
+    done = asyncio.run(judge_model.run(run_dir, _judge_settings(args), limit=args.limit))
+    print(json.dumps(done, ensure_ascii=False, indent=2))
+    _print_scores(pipeline.rebuild_report(run_dir))
+    return 1 if done["tasks_failed"] or done["stopped"] else 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    from tests.nekobox.evals import pipeline
+
+    _print_scores(pipeline.rebuild_report(runctl.resolve_run_dir(args.run), judge=args.judge or "auto"))
+    return 0
+
+
+def cmd_agreement(args: argparse.Namespace) -> int:
+    from tests.nekobox.evals import tasks as judge_tasks
+
+    run_dir = runctl.resolve_run_dir(args.run)
+    known = sorted(judge_tasks.judges(run_dir))
+    if args.judges:
+        first, second = args.judges
+    elif len(known) == 2:
+        first, second = known
+    else:
+        print(f"nekobox: name two judges with --judges; this run has: {known}", file=sys.stderr)
+        return 2
+    print(json.dumps(judge_tasks.agreement(run_dir, first, second), ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    from tests.nekobox.evals import report as report_module
+    from tests.nekobox.evals import tasks as judge_tasks
+
+    new, old = runctl.resolve_run_dir(args.run), runctl.resolve_run_dir(args.against)
+    result = report_module.compare(report_module.read(new), report_module.read(old))
+    directory = judge_tasks.eval_dir(new)
+    (directory / "compare.json").write_bytes(json.dumps(result, ensure_ascii=False, indent=1).encode("utf-8"))
+    (directory / "compare.md").write_bytes(report_module.comparison_markdown(result).encode("utf-8"))
+    print(report_module.comparison_markdown(result))
+    print(f"written to {directory / 'compare.md'}")
+    return 0
+
+
+def cmd_scenarios(args: argparse.Namespace) -> int:
+    from tests.nekobox.evals import patrol, scenarios
+
+    for row in scenarios.describe_all():
+        print(f"{row['name']:<20}{row['tier']:<9}{row['days']:>3} day(s)  baseline: {patrol.read_baseline(row['name']) or '-'}")
+        print(f"    {row['title']}: {row['purpose']}")
+        print(f"    {row['expects']}")
+    return 0
+
+
+def cmd_patrol(args: argparse.Namespace) -> int:
+    from tests.nekobox.evals import patrol
+
+    try:
+        result = patrol.patrol(
+            args.scenario, judge=args.judge, judge_model_name=args.judge_model or "", existing_run=args.run or "",
+            baseline=args.baseline or "", set_baseline=args.set_baseline,
+        )
+    except patrol.PatrolError as exc:
+        print(f"nekobox: {exc}", file=sys.stderr)
+        return patrol.EXIT_RUN_FAILED
+    if result.get("scores"):
+        _print_scores(result)
+    comparison = result.get("comparison")
+    if comparison:
+        print(f"  against {comparison['old']}: total {comparison['total']['new']} vs {comparison['total']['old']}; fell: {comparison['regressions'] or 'nothing'}")
+    elif result.get("baseline_set"):
+        print(f"  no baseline before this patrol; {result['baseline_set']} is the baseline now")
+    print(f"  patrol record: {result['patrol_dir']}  (exit code {result['exit_code']})")
+    return int(result["exit_code"])
+
+
 def main(argv: list[str] | None = None) -> int:
     from tests.nekobox.visuals import generate as visuals_generate
 
@@ -293,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("--config", default="one_day", help="a shipped configuration name or a path to a JSON file")
+        command.add_argument("--scenario", help="a benchmark scenario's run configuration, instead of --config")
         command.add_argument("--days", type=int, help="override the number of simulated days")
         command.add_argument("--start", help="override the simulated start, e.g. 2027-03-01T07:30:00")
         command.add_argument("--name", help="override the run name")
@@ -331,10 +453,52 @@ def main(argv: list[str] | None = None) -> int:
     visuals.set_defaults(handler=cmd_visuals)
     mcp = commands.add_parser("mcp", help="serve run records over MCP on stdio")
     mcp.set_defaults(handler=cmd_mcp)
+
+    def judge_options(command: argparse.ArgumentParser) -> None:
+        command.add_argument("--judge-model", dest="judge_model", help="the judge's model; default: the key file's judge_model, else gpt-6.2-sol")
+        command.add_argument("--budget", type=float, default=3.0, help="most US dollars the model judge may spend in this pass")
+
+    evaluate = commands.add_parser("evaluate", help="evaluate a run: scores, judge tasks, report")
+    evaluate.add_argument("--run", required=True, help="the run's directory name")
+    evaluate.add_argument("--judge", choices=("none", "model"), default="none", help="also ask the model judge (needs a key)")
+    evaluate.add_argument("--no-vectors", action="store_true", help="do not load the embedding model (duplicates are then found by words only)")
+    judge_options(evaluate)
+    evaluate.set_defaults(handler=cmd_evaluate)
+    judge = commands.add_parser("judge", help="let the model judge the tasks of an evaluated run that it has not judged yet")
+    judge.add_argument("--run", required=True)
+    judge.add_argument("--kinds", nargs="+", help="only these kinds of task")
+    judge.add_argument("--limit", type=int, help="at most this many tasks")
+    judge_options(judge)
+    judge.set_defaults(handler=cmd_judge)
+    report = commands.add_parser("report", help="build a run's report again, e.g. after an outside judge handed in verdicts")
+    report.add_argument("--run", required=True)
+    report.add_argument("--judge", help="whose verdicts the scores use, e.g. mcp:claude; default the model judge")
+    report.set_defaults(handler=cmd_report)
+    agreement = commands.add_parser("agreement", help="how far two judges agree on a run")
+    agreement.add_argument("--run", required=True)
+    agreement.add_argument("--judges", nargs=2, metavar=("A", "B"), help="e.g. model:gpt-6.2-sol mcp:claude")
+    agreement.set_defaults(handler=cmd_agreement)
+    compare = commands.add_parser("compare", help="two runs' reports side by side")
+    compare.add_argument("--run", required=True)
+    compare.add_argument("--against", required=True, help="the baseline run")
+    compare.set_defaults(handler=cmd_compare)
+    listing = commands.add_parser("scenarios", help="list the benchmark scenarios")
+    listing.set_defaults(handler=cmd_scenarios)
+    patrol = commands.add_parser("patrol", help="run a scenario, evaluate, report and compare with its baseline")
+    patrol.add_argument("--scenario", required=True, help="a scenario name, see `scenarios`")
+    patrol.add_argument("--judge", choices=("scenario", "none", "model"), default="scenario", help="the model judge: as the scenario says, never, or always")
+    patrol.add_argument("--judge-model", dest="judge_model")
+    patrol.add_argument("--run", help="patrol a run that is already there instead of starting one")
+    patrol.add_argument("--baseline", help="compare with this run instead of the scenario's baseline")
+    patrol.add_argument("--set-baseline", action="store_true", dest="set_baseline", help="make this patrol's run the scenario's baseline")
+    patrol.set_defaults(handler=cmd_patrol)
     args = parser.parse_args(argv)
+    from tests.nekobox.evals.scenarios import ScenarioError
+    from tests.nekobox.evals.tasks import TaskError
+
     try:
         return args.handler(args)
-    except (RunConfigError, ScheduleError, runctl.RunControlError) as exc:
+    except (RunConfigError, ScheduleError, runctl.RunControlError, ScenarioError, TaskError, keys.KeyError_) as exc:
         print(f"nekobox: {exc}", file=sys.stderr)
         return 2
 

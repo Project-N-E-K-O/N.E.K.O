@@ -273,6 +273,12 @@ def gone(pid: int) -> bool:
     return process is None or process.poll() is not None
 
 
+def exit_code(pid: int) -> int | None:
+    """The exit code of a process this process started with ``spawn``; None while it runs or when it is not one."""
+    process = _children.get(pid)
+    return None if process is None else process.poll()
+
+
 def hold_stack(run_dir: Path) -> filelock.HeldLock | None:
     """Make this process the one stack under test in ``run_dir``. None while another one lives.
 
@@ -438,6 +444,7 @@ __all__ = [
     "clear_flag",
     "clear_flag_set_before",
     "control_dir",
+    "exit_code",
     "flag_is_set",
     "flag_path",
     "gone",

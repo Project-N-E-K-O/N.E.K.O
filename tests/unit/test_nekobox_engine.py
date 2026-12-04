@@ -834,3 +834,172 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
     progress = runctl.read_progress(engine.run_dir)
     assert progress["state"] == "finished" and progress["application_running"] is False
     assert not engine.stack_up and engine.stack.stopped == 1
+
+
+# ------------------------------------------------------------------- probe turns
+
+
+class AskingUser(FakeUser):
+    """Like :class:`FakeUser`, and remembers which turns were probe turns."""
+
+    async def next_message(self, context, dialogue, *, pictures=None) -> SimUserMessage:
+        self.probes = getattr(self, "probes", []) + [context.probe["fact_id"] if context.probe else None]
+        return await super().next_message(context, dialogue, pictures=pictures)
+
+
+def _told(engine: Engine, *fact_ids: str) -> None:
+    for fact_id in fact_ids:
+        engine.ledger.record_fact(
+            fact_id, sim_time=START, sim_day=1, session_id="earlier", turn_index=1, message=f"said {fact_id}",
+        )
+
+
+async def test_on_a_probe_day_she_asks_about_what_she_told_on_top_of_her_own_turns(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None)
+    engine.simuser = AskingUser()
+    engine._probe_days = {1}
+    engine.config.probes.per_day = 2
+    engine.config.probes.min_age_days = 0
+    _told(engine, "p-cold", "p-spicy", "p-hamster")
+    assert await engine._run_session(_session("close", turns=2)) is True
+    asked = [fact_id for fact_id in engine.simuser.probes if fact_id]
+    # Her first message is her own; then the two questions; then the turn she had left.
+    assert [bool(fact_id) for fact_id in engine.simuser.probes] == [False, True, True, False]
+    assert len(set(asked)) == 2 and set(asked) <= {"p-cold", "p-spicy", "p-hamster"}
+    rows = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
+    assert [row["probe"]["fact_id"] if row.get("probe") else None for row in rows] == engine.simuser.probes
+    probe = rows[1]["probe"]
+    assert probe["for_day"] == 1 and probe["said_on_day"] == 1 and probe["expected"] == engine.persona.facts_by_id[probe["fact_id"]].text
+    # A question does not use up one of the turns she meant to have, and is not a goodbye.
+    assert [planned for _trigger, _turn, planned, _seen in engine.simuser.contexts] == [2, 2, 3, 4]
+    assert engine._counts["probes_asked"] == 2 and engine._probe_backlog == [] and engine._probes_asked == set(asked)
+    chosen = [event for event in engine.recorder.read_stream("events") if event["event"] == "probes_chosen"]
+    assert len(chosen) == 1 and chosen[0]["facts"] == asked
+
+
+async def test_nothing_is_asked_twice_and_nothing_on_a_day_without_probes(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None)
+    engine.simuser = AskingUser()
+    _told(engine, "p-cold")
+    assert await engine._run_session(_session("close", turns=2)) is True
+    assert engine.simuser.probes == [None, None], "the shipped configurations ask nothing"
+    engine._probe_days = {1}
+    engine.config.probes.min_age_days = 0
+    assert await engine._run_session(_session("close", turns=2)) is True
+    assert [fact_id for fact_id in engine.simuser.probes if fact_id] == ["p-cold"]
+    # The day's questions were chosen once; a later session of the day finds nothing left to ask.
+    assert await engine._run_session(_session("close", turns=2)) is True
+    assert [fact_id for fact_id in engine.simuser.probes if fact_id] == ["p-cold"]
+
+
+async def test_a_question_whose_day_is_over_is_dropped(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None)
+    engine._probe_backlog = [{"fact_id": "p-cold", "expected": "x", "said_on_day": 1, "replaces": "", "for_day": 0}]
+    assert engine._next_probe(_session("close"), exchanges=5) is None and engine._probe_backlog == []
+    dropped = [event for event in engine.recorder.read_stream("events") if event["event"] == "probes_dropped"]
+    assert dropped[0]["facts"] == ["p-cold"]
+
+
+async def test_a_question_about_what_she_has_since_taken_back_is_dropped(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None)
+    correction = engine.persona.corrections()[0]
+    _told(engine, correction.supersedes, "p-cold")
+    engine._probe_days = {1}
+    engine._probe_days_chosen = {1}
+    engine._probe_backlog = [
+        {"fact_id": correction.supersedes, "expected": "what she said first", "said_on_day": 1, "replaces": "", "for_day": 1},
+        {"fact_id": "p-cold", "expected": "x", "said_on_day": 1, "replaces": "", "for_day": 1},
+    ]
+    session = _session("close")
+    assert engine._next_probe(session, exchanges=5)["fact_id"] == correction.supersedes, "it still stands: it is asked about"
+    # In the talk since, she corrected it.
+    _told(engine, correction.id)
+    assert engine._next_probe(session, exchanges=5)["fact_id"] == "p-cold"
+    assert [item["fact_id"] for item in engine._probe_backlog] == ["p-cold"]
+    dropped = [event for event in engine.recorder.read_stream("events") if event["event"] == "probes_dropped"]
+    assert [(event["facts"], event["why"]) for event in dropped] == [([correction.supersedes], "taken back since they were chosen")]
+    engine._probe_backlog = [{"fact_id": correction.supersedes, "expected": "x", "said_on_day": 1, "replaces": "", "for_day": 1}]
+    assert engine._next_probe(session, exchanges=5) is None and engine._probe_backlog == []
+
+
+class TellingUser(AskingUser):
+    """Lists a fact as told in every message, a question included, against what it was asked to do."""
+
+    async def next_message(self, context, dialogue, *, pictures=None) -> SimUserMessage:
+        message = await super().next_message(context, dialogue, pictures=pictures)
+        message.revealed = ["p-spicy"]
+        message.improvised = ["小满今晚吃了麻辣烫"]
+        return message
+
+    def record(self, message, context) -> int:
+        self.recorded_facts = getattr(self, "recorded_facts", []) + [(list(message.revealed), list(message.improvised))]
+        return len(message.revealed)
+
+
+async def test_a_question_tells_nothing_whatever_the_model_listed(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None)
+    engine.simuser = TellingUser()
+    engine._probe_days = {1}
+    engine.config.probes.min_age_days = 0
+    _told(engine, "p-cold")
+    assert await engine._run_session(_session("close", turns=2)) is True
+    assert [bool(fact_id) for fact_id in engine.simuser.probes] == [False, True, False]
+    # Her own messages go into the ledger with what they told; the question goes in with nothing.
+    assert engine.simuser.recorded_facts == [(["p-spicy"], ["小满今晚吃了麻辣烫"]), ([], []), (["p-spicy"], ["小满今晚吃了麻辣烫"])]
+    rows = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
+    assert [(row["revealed"], row["improvised"]) for row in rows][1] == ([], [])
+
+
+async def test_a_question_that_got_no_answer_is_made_up_for_once(tmp_path):
+    class DeafToQuestions(FakePage):
+        async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
+            if len(self.sent) == 2:  # the second message is the question
+                return Turn(kind="reply", request_id="r2", error="timeout", real_seconds=timeout)
+            return await super().reply_to(text, timeout=timeout)
+
+    engine = _engine(tmp_path, page=DeafToQuestions(), max_requests=None)
+    engine.simuser = AskingUser()
+    engine._probe_days = {1}
+    engine.config.probes.min_age_days = 0
+    _told(engine, "p-cold")
+    assert await engine._run_session(_session("close", turns=2)) is True
+    assert [bool(fact_id) for fact_id in engine.simuser.probes] == [False, True, False]
+    # Her first turn of two, the question on top of it, then the one turn she had left: the question
+    # that came to nothing adds one to what she is told she planned, not two.
+    assert [planned for _trigger, _turn, planned, _seen in engine.simuser.contexts] == [2, 2, 3]
+    assert [trigger for trigger, _turn, _planned, _seen in engine.simuser.contexts][2] == "no_reply"
+
+
+def test_what_was_counted_before_a_resume_keeps_the_names_of_the_ports_of_then(tmp_path):
+    engine = _engine(tmp_path, page=FakePage())
+    engine._ports = {"main": 47911, "monitor": 47913}
+    engine.layout = SimpleNamespace()
+    names = engine._port_names()
+    assert names == {47911: "main", 47913: "monitor"}
+    # Taken up again, the run got another block of ports.
+    second = _engine(tmp_path / "second", page=FakePage())
+    second._earlier_port_names = {int(port): name for port, name in {str(port): name for port, name in names.items()}.items()}
+    second._ports = {"main": 48911, "monitor": 48913}
+    second._totals_done.update({"local_calls:47913": 3, "local_failed:47913": 3})
+    second._totals_current = {"local_calls:48913": 5, "local_failed:48913": 5}
+    assert second._local_calls_by_port() == [
+        {"port": 47913, "service": "monitor", "calls": 3, "failed": 3, "started_by_sandbox": False},
+        {"port": 48913, "service": "monitor", "calls": 5, "failed": 5, "started_by_sandbox": False},
+    ]
+    assert second._port_names() == {47911: "main", 47913: "monitor", 48911: "main", 48913: "monitor"}
+
+
+def test_calls_to_this_machine_are_summed_per_port_under_the_service_each_port_was_planned_for(tmp_path):
+    engine = _engine(tmp_path, page=FakePage())
+    engine._ports = {"main": 47911, "monitor": 47913}
+    engine._totals_done.update({"local_calls:47913": 3, "local_failed:47913": 3})
+    engine._totals_current = {
+        "loopback_calls": 12, "loopback_failed": 9, "local_calls:47911": 2, "local_calls:47913": 5, "local_failed:47913": 5,
+        "local_calls:9": 1, "local_failed:9": 1, "local_calls:5555": 1,
+    }
+    assert engine._local_calls_by_port() == [
+        {"port": 9, "service": "community (pointed at a dead address)", "calls": 1, "failed": 1, "started_by_sandbox": False},
+        {"port": 5555, "service": "not in the port plan", "calls": 1, "failed": 0, "started_by_sandbox": False},
+        {"port": 47911, "service": "main", "calls": 2, "failed": 0, "started_by_sandbox": True},
+        {"port": 47913, "service": "monitor", "calls": 8, "failed": 8, "started_by_sandbox": False},
+    ]

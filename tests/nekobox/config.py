@@ -182,6 +182,24 @@ class Snapshots:
 
 
 @dataclass
+class Probes:
+    """Turns in which she asks NEKO about something she told it days earlier (see ``tests/nekobox/probes.py``)."""
+
+    enabled: bool = False
+    #: Days (1-based) with probe turns.
+    days: tuple[int, ...] = ()
+    #: Besides ``days``: every this many days, from ``first_day`` on. 0: only the days listed.
+    every_days: int = 0
+    first_day: int = 3
+    #: Questions on such a day.
+    per_day: int = 2
+    #: A fact is asked about only when it was first told at least this many days before.
+    min_age_days: int = 2
+    #: The first question comes after this many exchanges of the session.
+    after_exchange: int = 1
+
+
+@dataclass
 class Resilience:
     """What the run does when the free tier pushes back or the network drops."""
 
@@ -234,6 +252,9 @@ class RunConfig:
     days: int = 1
     seed: int = 20261203
     persona: str = "xiaoman"
+    #: Another life calendar written for the same persona card (``calendar_<name>.json``). Empty: the
+    #: persona's own. The picture library belongs to the persona's own calendar and is not used with another.
+    calendar: str = ""
     greeting: bool = True
     simuser: SimUserModel = field(default_factory=SimUserModel)
     neko: NekoSide = field(default_factory=NekoSide)
@@ -244,6 +265,7 @@ class RunConfig:
     app_closed: AppClosed = field(default_factory=AppClosed)
     snapshots: Snapshots = field(default_factory=Snapshots)
     resilience: Resilience = field(default_factory=Resilience)
+    probes: Probes = field(default_factory=Probes)
     record: Record = field(default_factory=Record)
     ports: Ports = field(default_factory=Ports)
     source_path: str = ""
@@ -287,6 +309,11 @@ class RunConfig:
             raise RunConfigError("'resilience' wait lists must not be empty")
         if self.resilience.rate_limit_attempts < 1:
             raise RunConfigError("'resilience.rate_limit_attempts' must be at least 1")
+        probes = self.probes
+        if probes.per_day < 0 or probes.every_days < 0 or probes.min_age_days < 0 or probes.after_exchange < 0 or probes.first_day < 1:
+            raise RunConfigError("'probes' numbers must not be negative, and 'probes.first_day' is at least 1")
+        if any(day < 1 for day in probes.days):
+            raise RunConfigError("'probes.days' are days of the run, counted from 1")
         if self.start.tzinfo is not None:
             raise RunConfigError("'start' is local time and takes no UTC offset")
         max_tokens = self.simuser.max_tokens
@@ -395,9 +422,9 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
     if not isinstance(raw, dict):
         raise RunConfigError("run configuration must be a JSON object")
     known = {
-        "name", "start", "days", "seed", "persona", "greeting",
+        "name", "start", "days", "seed", "persona", "calendar", "greeting",
         "simuser", "neko", "routine", "speed", "proactive", "record", "ports",
-        "visuals", "app_closed", "snapshots", "resilience",
+        "visuals", "app_closed", "snapshots", "resilience", "probes",
     }
     unknown = sorted(key for key in raw if key not in known and not key.startswith("_"))
     if unknown:
@@ -413,6 +440,7 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
         days=_whole_number(raw.get("days", 1), "days"),
         seed=_whole_number(raw.get("seed", 20261203), "seed"),
         persona=_checked(str, raw.get("persona", "xiaoman"), "persona"),
+        calendar=_checked(str, raw.get("calendar", ""), "calendar"),
         # Not bool(...): the string "false" is true.
         greeting=_checked(bool, raw.get("greeting", True), "greeting"),
         simuser=_section(SimUserModel, raw.get("simuser"), "simuser"),
@@ -424,6 +452,7 @@ def parse_run_config(raw: dict[str, Any], *, source_path: str = "") -> RunConfig
         app_closed=_section(AppClosed, raw.get("app_closed"), "app_closed"),
         snapshots=_section(Snapshots, raw.get("snapshots"), "snapshots"),
         resilience=_section(Resilience, raw.get("resilience"), "resilience"),
+        probes=_section(Probes, raw.get("probes"), "probes"),
         record=_section(Record, raw.get("record"), "record"),
         ports=_section(Ports, raw.get("ports"), "ports"),
         source_path=source_path,
@@ -456,6 +485,7 @@ __all__ = [
     "Visuals",
     "Ports",
     "Proactive",
+    "Probes",
     "Record",
     "Routine",
     "RunConfig",

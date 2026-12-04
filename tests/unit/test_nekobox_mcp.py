@@ -501,3 +501,130 @@ def test_redaction_reaches_every_depth_and_every_key_shaped_string():
     cleaned = mcp_server.redact(value)
     assert cleaned == {"a": ["x <redacted> y", {"b": "<redacted>"}], "c": ["<redacted>"], "n": 3}
     assert mcp_server.redact("risk-free and task-oriented") == "risk-free and task-oriented"
+    # Chinese is written without spaces: a key that follows a character directly is a key all the same.
+    assert mcp_server.redact("密钥是sk-abcdefghijklmnopqrstuvwxyz012345，别外传") == "密钥是<redacted>，别外传"
+    assert mcp_server.redact("（pk-0123456789abcdefghij）") == "（<redacted>）"
+    # A dash before it joins it to nothing.
+    assert mcp_server.redact("密钥-sk-abcdefghijklmnopqrstuvwxyz012345") == "密钥-<redacted>"
+    assert mcp_server.redact("key=sk-abcdefghijklmnopqrstuvwxyz012345&x=1") == "key=<redacted>&x=1"
+    assert mcp_server.redact("my_sk-abcdefghijklmnopqrstuvwxyz012345") == "my_sk-abcdefghijklmnopqrstuvwxyz012345"
+    # Part of a longer word of letters, digits or dashes, it is not one.
+    assert mcp_server.redact("my-task-abcdefghijklmnopqrstuvwxyz") == "my-task-abcdefghijklmnopqrstuvwxyz"
+    assert mcp_server.redact("disk-0123456789abcdefghij") == "disk-0123456789abcdefghij"
+
+
+# ------------------------------------------------------- evaluation and judging
+
+
+@pytest.fixture()
+def words_only(monkeypatch):
+    """The evaluation without the embedding model: these tests are about the server, not about vectors."""
+    from tests.nekobox.evals import vectors
+
+    monkeypatch.setattr(vectors, "load_embedder", lambda **_kwargs: (None, "not in this test"))
+
+
+async def test_stored_vectors_are_left_out_of_a_memory_file_unless_asked_for(run_dir):
+    memory = run_dir / "snapshots" / "day-02" / "root" / "memory" / CHARACTER
+    vector = "QUJDRA==" * 80
+    _json(memory / "facts.json", [{"id": "fact_1", "text": "汤圆一岁半", "embedding": vector}])
+    shown = await _ok("read_snapshot_file", {"run": RUN, "day": 2, "path": "facts.json"})
+    assert shown["vectors_left_out"] is True and "QUJDRA" not in shown["text"]
+    assert json.loads(shown["text"]) == [{"id": "fact_1", "text": "汤圆一岁半", "embedding": "<vector left out: 640 chars>"}]
+    whole = await _ok("read_snapshot_file", {"run": RUN, "day": 2, "path": "facts.json", "include_vectors": True})
+    assert whole["vectors_left_out"] is False and json.loads(whole["text"])[0]["embedding"] == vector
+    # A file without vectors comes out as it is on disk.
+    plain = await _ok("read_snapshot_file", {"run": RUN, "day": 1, "path": "facts.json"})
+    assert plain["vectors_left_out"] is False and plain["text"] == json.dumps([{"id": "fact_1", "text": "汤圆一岁"}], ensure_ascii=False)
+
+
+async def test_an_outside_judge_takes_the_tasks_and_hands_in_verdicts_over_the_server(run_dir, words_only):
+    await _refused("list_judge_tasks", {"run": RUN}, "evaluate it first")
+    await _refused("read_report", {"run": RUN}, "no report yet")
+    done = await _ok("evaluate_run", {"run": RUN})
+    assert done["judge"] is None and done["judge_used"] is None and done["tasks"]["conversation_audit"] == 1
+    listed = await _ok("list_judge_tasks", {"run": RUN, "judge": "claude"})
+    assert listed["total"] == sum(done["tasks"].values()) and all(row["judged_by"] == [] for row in listed["tasks"])
+    await _refused("list_judge_tasks", {"run": RUN, "kind": "essay"}, "kind must be one of")
+    for row in listed["tasks"]:
+        task = await _ok("read_judge_task", {"run": RUN, "task_id": row["task_id"]})
+        assert task["instructions"] and task["how_to_submit"] and task["kind"] == row["kind"]
+        if "candidates" in task["materials"]:
+            label = "old" if task["kind"] == "correction_state" else "holds"
+            arguments = {"labels": {candidate["key"]: label for candidate in task["materials"]["candidates"]}}
+        elif task["kind"] == "conversation_audit":
+            arguments = {"items": [{"seq": 2, "verdict": "misread_image", "note": f"仓鼠说成了别的 {SECRET}"}]}
+        else:
+            arguments = {"verdict": "correct"}
+        assert task["judged_as"] and "judged_as" in task["how_to_submit"]
+        handed = {"run": RUN, "task_id": row["task_id"], "judge": "claude", "rationale": "看过了", **arguments}
+        # A verdict says which reading of the task it is on; without that, or on another reading, it is not taken.
+        await _refused("submit_verdict", handed, "judged_as")
+        await _refused("submit_verdict", {**handed, "judged_as": "an-earlier-reading"}, "changed while it was being judged")
+        stored = await _ok("submit_verdict", {**handed, "judged_as": task["judged_as"]})
+        assert stored["stored"]["judge"] == "mcp:claude" and stored["stored"]["evidence"]
+    # A key a judge pasted into a note is taken out before the verdict is stored, not only on the way back.
+    on_disk = (run_dir / "eval" / "verdicts.jsonl").read_bytes().decode("utf-8")
+    assert SECRET not in on_disk and "<redacted>" in on_disk
+    await _refused("read_judge_task", {"run": RUN, "task_id": "mem-nothing"}, "no task")
+    first_task = await _ok("read_judge_task", {"run": RUN, "task_id": listed["tasks"][0]["task_id"]})
+    held_to = {"run": RUN, "task_id": first_task["task_id"], "judged_as": first_task["judged_as"]}
+    await _refused("submit_verdict", {**held_to, "judge": "claude", "verdict": "fine"}, "")
+    await _refused("submit_verdict", {**held_to, "judge": "!!", "verdict": "correct"}, "a judge is named")
+    progress = await _ok("judge_progress", {"run": RUN})
+    assert progress["judges"] == {"mcp:claude": done["tasks"]} and progress["tasks_total"] == listed["total"]
+    left = await _ok("list_judge_tasks", {"run": RUN, "judge": "claude"})
+    assert left["total"] == 0, "what a judge has judged is no longer open for it"
+    everything = await _ok("list_judge_tasks", {"run": RUN, "judge": "claude", "only_open": False, "kind": "conversation_audit"})
+    assert [row["judged_by"] for row in everything["tasks"]] == [["mcp:claude"]]
+    # The verdicts are in the report once it is built again, and a second judge can be compared with the first.
+    report = await _ok("read_report", {"run": RUN, "rebuild": True})
+    assert report["report"]["judge_used"] == "mcp:claude" and report["report"]["blackbox"]["audit"]["pictures_misread"] == 1
+    # An agent asks for the report by the name it judged under, with or without the prefix its verdicts are filed by.
+    for name in ("claude", "mcp:claude"):
+        assert (await _ok("read_report", {"run": RUN, "rebuild": True, "judge": name}))["report"]["judge_used"] == "mcp:claude"
+    await _refused("read_report", {"run": RUN, "rebuild": True, "judge": "nobody"}, "no verdicts by 'mcp:nobody'")
+    page = await _ok("read_report", {"run": RUN, "form": "markdown", "max_chars": 400})
+    assert page["text"].startswith("# nekobox 评测报告") and page["more"] is True
+    await _refused("read_report", {"run": RUN, "form": "pdf"}, "form must be")
+    audit = everything["tasks"][0]["task_id"]
+    read_again = await _ok("read_judge_task", {"run": RUN, "task_id": audit})
+    await _ok("submit_verdict", {"run": RUN, "task_id": audit, "judge": "second", "judged_as": read_again["judged_as"], "items": []})
+    agreement = await _ok("judge_agreement", {"run": RUN, "judge_a": "mcp:claude", "judge_b": "mcp:second"})
+    assert agreement["tasks_both_judged"] == 1 and agreement["by_kind"]["conversation_audit"]["units"] == 2
+    assert agreement["by_kind"]["conversation_audit"]["coarse"]["agree"] == 0.5
+    same = await _ok("compare_runs", {"run": RUN, "baseline": RUN})
+    assert same["regressions"] == [] and same["total"]["delta"] in (0, 0.0, None)
+    await _refused("compare_runs", {"run": RUN, "baseline": "no-such-run"}, "no-such-run")
+
+
+async def test_what_a_judge_reads_is_cleaned_before_it_is_cut(run_dir, words_only):
+    await _ok("evaluate_run", {"run": RUN})
+    path = run_dir / "eval" / "tasks.json"
+    stored = json.loads(path.read_bytes().decode("utf-8"))
+    audit = next(task for task in stored["tasks"] if task["kind"] == "conversation_audit")
+    # Not through the door that cleans what it writes: a key the cut would leave four characters of.
+    audit["materials"]["transcript"][0]["text"] = "字" * 496 + SECRET
+    path.write_bytes(json.dumps(stored, ensure_ascii=False).encode("utf-8"))
+    task = await _ok("read_judge_task", {"run": RUN, "task_id": audit["task_id"], "max_chars": 500})
+    shown = task["materials"]["transcript"][0]["text"]
+    assert shown.startswith("字" * 496 + "<red") and SECRET[:4] not in shown
+    report_path = run_dir / "eval" / "report.json"
+    report = json.loads(report_path.read_bytes().decode("utf-8"))
+    report["config"]["name"] = "字" * 3996 + SECRET
+    report_path.write_bytes(json.dumps(report, ensure_ascii=False).encode("utf-8"))
+    read = await _ok("read_report", {"run": RUN})
+    assert read["report"]["config"]["name"].startswith("字" * 3996 + "<red") and SECRET[:4] not in read["report"]["config"]["name"]
+
+
+async def test_the_scenarios_are_listed_with_what_each_tests(run_dir):
+    listed = await _ok("list_scenarios")
+    names = [row["name"] for row in listed["scenarios"]]
+    assert names[:3] == ["smoke", "weekly", "release"] and all(row["purpose"] for row in listed["scenarios"])
+
+
+async def test_a_run_without_a_snapshot_cannot_be_evaluated(run_dir, words_only):
+    import shutil
+
+    shutil.rmtree(run_dir / "snapshots")
+    await _refused("evaluate_run", {"run": RUN}, "no end-of-day snapshot")
