@@ -75,7 +75,9 @@ from config import (
     GAME_CONTEXT_OWN_APP_GRACE_SECONDS,
 )
 from config.activity_keywords import (
+    classify_browser_title,
     classify_process_name,
+    classify_window_title,
     classify_window_title_with_alias,
     is_browser_process,
 )
@@ -204,15 +206,42 @@ def _privacy_mode_active() -> bool:
         return True
 
 
+def _catalog_game_capture_allowed() -> bool:
+    """Whether explicit persisted settings permit stamping static-catalog games.
+
+    Unlike ``_privacy_mode_active()`` (which treats an absent
+    ``proactiveVisionEnabled`` key as vision-on), game context stamps persist
+    into conversation history and fact-extraction prompts. Mirror
+    ``lifecycle._maybe_kick_activity_loop_for_context_prompt``: require an
+    explicit ``proactiveVisionEnabled is True`` in persisted settings; missing
+    keys, ``False``, non-bool values, or read errors all fail closed (False).
+    """
+    try:
+        from utils.preferences import load_global_conversation_settings
+        settings = load_global_conversation_settings(strict=True)
+        return (
+            isinstance(settings, dict)
+            and settings.get('proactiveVisionEnabled') is True
+        )
+    except Exception as e:
+        logger.warning(
+            'catalog game capture permission check failed, disabling (fail-closed): %s',
+            e,
+        )
+        return False
+
+
 def _classify_static_catalog_game(
     sys_snap: SystemSnapshot,
 ) -> tuple[str, tuple[str, str] | None, str]:
     """Classify a system snapshot strictly against static catalog game rules.
 
-    Bypasses ``ActivityPreferences`` user overrides, rejects browser windows and
-    non-game processes (work, communication, entertainment, launcher, private)
-    before consulting window-title game hits, and refuses bare ``.exe`` fallback.
-    Returns ``(kind, (canonical, alias) | None, reason_code)``.
+    Bypasses ``ActivityPreferences`` user overrides, rejects browser windows
+    (except browser-hosted N.E.K.O web UI tabs matching ``own_app``, mirroring
+    ``state_machine.observation_from_system``) and non-game processes (work,
+    communication, entertainment, launcher, private) before consulting
+    window-title game hits, and refuses bare ``.exe`` fallback. Returns
+    ``(kind, (canonical, alias) | None, reason_code)``.
     """
     has_title = bool(sys_snap.window_title and sys_snap.window_title.strip())
     has_proc = bool(sys_snap.process_name and sys_snap.process_name.strip())
@@ -220,6 +249,11 @@ def _classify_static_catalog_game(
         return 'none', None, 'no_signal'
 
     if is_browser_process(sys_snap.process_name):
+        if (
+            classify_browser_title(sys_snap.window_title).category == 'unknown'
+            and classify_window_title(sys_snap.window_title).category == 'own_app'
+        ):
+            return 'own_app', None, 'own_app'
         return 'other', None, 'browser'
 
     proc_res = classify_process_name(sys_snap.process_name)
@@ -570,7 +604,7 @@ class UserActivityTracker:
             os_signals_available=has_window or (idle_seconds is not None),
         )
         self._external_system_snap = snap
-        if _privacy_mode_active():
+        if not _catalog_game_capture_allowed():
             self._last_catalog_game = None
         else:
             self._update_catalog_game_cache(snap, now=ts)
@@ -604,10 +638,11 @@ class UserActivityTracker:
     ) -> tuple[dict[str, str] | None, str]:
         """Read the current verified static-catalog game without advancing state.
 
-        Fail-closed when privacy mode is active. Used on the Main speech path
-        and replay evaluation; never calls ``get_snapshot()``.
+        Fail-closed unless ``proactiveVisionEnabled`` is explicitly ``True``.
+        Used on the Main speech path and replay evaluation; never calls
+        ``get_snapshot()``.
         """
-        if _privacy_mode_active():
+        if not _catalog_game_capture_allowed():
             self._last_catalog_game = None
             return None, 'privacy_mode'
         return self._peek_catalog_game_after_privacy(now=now)
@@ -615,7 +650,7 @@ class UserActivityTracker:
     def _peek_catalog_game_after_privacy(
         self, *, now: float | None = None,
     ) -> tuple[dict[str, str] | None, str]:
-        """Compute active catalog game after the caller verified privacy mode is off."""
+        """Compute active catalog game after the caller verified explicit capture permission."""
         ts = now if now is not None else time.time()
         sys_snap = self._select_system_snapshot(ts)
         return self._update_catalog_game_cache(sys_snap, now=ts)
@@ -629,8 +664,8 @@ class UserActivityTracker:
     async def apeek_active_catalog_game(
         self, *, now: float | None = None,
     ) -> dict[str, str] | None:
-        """Async variant offloading the fail-closed privacy check off the event loop."""
-        if await asyncio.to_thread(_privacy_mode_active):
+        """Async variant offloading the fail-closed opt-in check off the event loop."""
+        if not await asyncio.to_thread(_catalog_game_capture_allowed):
             self._last_catalog_game = None
             return None
         return self._peek_catalog_game_after_privacy(now=now)[0]
@@ -651,12 +686,12 @@ class UserActivityTracker:
         """
         await self._ensure_collector_started()
         self._refresh_prefs()
-        privacy_active = await asyncio.to_thread(_privacy_mode_active)
+        game_capture_allowed = await asyncio.to_thread(_catalog_game_capture_allowed)
 
         ts = now if now is not None else time.time()
 
         sys_snap = self._select_system_snapshot(ts)
-        if privacy_active:
+        if not game_capture_allowed:
             self._last_catalog_game = None
         else:
             self._update_catalog_game_cache(sys_snap, now=ts)
@@ -725,7 +760,7 @@ class UserActivityTracker:
         # would silently fall back to the local (server-side) collector
         # in sync callers.
         sys_snap = self._select_system_snapshot(ts)
-        if _privacy_mode_active():
+        if not _catalog_game_capture_allowed():
             self._last_catalog_game = None
         else:
             self._update_catalog_game_cache(sys_snap, now=ts)
@@ -1298,7 +1333,10 @@ class UserActivityTracker:
                 # Pull a fresh snapshot to compare against.
                 ts = time.time()
                 sys_snap = self._select_system_snapshot(ts)
-                self._update_catalog_game_cache(sys_snap, now=ts)
+                if await asyncio.to_thread(_catalog_game_capture_allowed):
+                    self._update_catalog_game_cache(sys_snap, now=ts)
+                else:
+                    self._last_catalog_game = None
                 self._sm.update_system(sys_snap)
                 self._sm.update_window(
                     observation_from_system(sys_snap, self._sm._prefs),

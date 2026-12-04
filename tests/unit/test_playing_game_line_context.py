@@ -88,6 +88,11 @@ def _make_tracker(
 ) -> tuple[UserActivityTracker, _StubCollector]:
     coll = collector or _StubCollector()
     monkeypatch.setattr(tracker_module, "_privacy_mode_active", lambda: privacy_on)
+    monkeypatch.setattr(
+        tracker_module,
+        "_catalog_game_capture_allowed",
+        lambda: not privacy_on,
+    )
     tr = UserActivityTracker("Xiao8", collector=coll)
     return tr, coll
 
@@ -141,6 +146,11 @@ async def test_privacy_mode_fail_closed_and_error_handling(monkeypatch):
     coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1000.0))
     tr = UserActivityTracker("Xiao8", collector=coll)
     monkeypatch.setattr(tracker_module, "_privacy_mode_active", lambda: privacy["on"])
+    monkeypatch.setattr(
+        tracker_module,
+        "_catalog_game_capture_allowed",
+        lambda: not privacy["on"],
+    )
 
     # Populate cache while privacy is off.
     game, reason = tr.peek_active_catalog_game_with_reason(now=1000.0)
@@ -171,11 +181,13 @@ async def test_privacy_mode_fail_closed_and_error_handling(monkeypatch):
 
 @pytest.mark.unit
 def test_privacy_mode_exception_is_fail_closed(monkeypatch):
-    def _boom():
+    def _boom(*args, **kwargs):
         raise OSError("preferences unavailable")
 
     monkeypatch.setattr("utils.preferences.is_privacy_mode_enabled", _boom)
+    monkeypatch.setattr("utils.preferences.load_global_conversation_settings", _boom)
     assert tracker_module._privacy_mode_active() is True
+    assert tracker_module._catalog_game_capture_allowed() is False
 
     coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1000.0))
     tr = UserActivityTracker("Xiao8", collector=coll)
@@ -183,6 +195,58 @@ def test_privacy_mode_exception_is_fail_closed(monkeypatch):
     assert tr.peek_active_catalog_game_with_reason(now=1000.0) == (None, "privacy_mode")
     assert tr._last_catalog_game is None
     assert coll.calls == 0
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "settings_payload",
+    [
+        {},
+        {"proactiveVisionEnabled": False},
+        {"proactiveVisionEnabled": None},
+        {"proactiveVisionEnabled": "true"},
+        {"proactiveVisionEnabled": 1},
+    ],
+)
+async def test_catalog_game_capture_requires_explicit_proactive_vision_enabled(
+    monkeypatch, settings_payload,
+):
+    observed_strict = []
+
+    def _load_settings(*, strict=False):
+        observed_strict.append(strict)
+        return dict(settings_payload)
+
+    monkeypatch.setattr("utils.preferences.load_global_conversation_settings", _load_settings)
+    assert tracker_module._catalog_game_capture_allowed() is False
+    assert all(observed_strict)
+
+    coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1000.0))
+    tr = UserActivityTracker("Xiao8", collector=coll)
+    monkeypatch.setattr(tr, "_refresh_prefs", lambda: None)
+    tr._last_catalog_game = ("Genshin Impact", "原神", 995.0)
+
+    assert tr.peek_active_catalog_game_with_reason(now=1000.0) == (None, "privacy_mode")
+    assert tr._last_catalog_game is None
+    assert await tr.apeek_active_catalog_game(now=1001.0) is None
+    tr.push_external_system_signal(window_title="原神", process_name="YuanShen.exe", now=1002.0)
+    assert tr._last_catalog_game is None
+    await tr.get_snapshot(now=1003.0)
+    assert tr._last_catalog_game is None
+    tr.get_snapshot_sync(now=1004.0)
+    assert tr._last_catalog_game is None
+
+    # Explicit opt-in enables stamping and returns privacy check to permitted.
+    monkeypatch.setattr(
+        "utils.preferences.load_global_conversation_settings",
+        lambda *, strict=False: {"proactiveVisionEnabled": True},
+    )
+    assert tracker_module._catalog_game_capture_allowed() is True
+    assert await tr.apeek_active_catalog_game(now=1005.0) == {
+        "canonical": "Genshin Impact",
+        "alias": "原神",
+    }
 
 
 # ── Group 3: Non-game process cross-check, Fable Table B, no .exe fallback ──
@@ -809,6 +873,11 @@ async def test_get_snapshot_and_sync_update_catalog_game_cache_with_privacy_guar
     coll = _StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1000.0))
     tr = UserActivityTracker("Xiao8", collector=coll)
     monkeypatch.setattr(tracker_module, "_privacy_mode_active", lambda: privacy["on"])
+    monkeypatch.setattr(
+        tracker_module,
+        "_catalog_game_capture_allowed",
+        lambda: not privacy["on"],
+    )
     monkeypatch.setattr(tr, "_refresh_prefs", lambda: None)
 
     # Async get_snapshot populates on game, clears on Chrome before next heartbeat.
@@ -939,4 +1008,179 @@ def test_review_history_commit_preserves_original_playing_game_and_strips_untrus
     assert status2 == "patched"
     persisted2 = messages_from_dict(json.loads(Path(p2).read_text(encoding="utf-8")))
     assert "playing_game" not in (persisted2[-1].metadata or {})
+
+
+# ── Group 11: cloud-pr-review Round 1 regressions ────────────────────────
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_browser_hosted_own_app_preserves_grace_while_blocking_browser_games(
+    monkeypatch,
+):
+    tr, coll = _make_tracker(
+        monkeypatch,
+        collector=_StubCollector(_sys_snap(title="原神", process="YuanShen.exe", ts=1000.0)),
+    )
+    assert tr.peek_active_catalog_game_with_reason(now=1000.0) == (
+        {"canonical": "Genshin Impact", "alias": "原神"},
+        "title_hit",
+    )
+
+    # Browser-hosted N.E.K.O tabs classify as own_app and keep the 180s grace window.
+    for browser_proc, browser_title in (
+        ("chrome.exe", "Project N.E.K.O. - Google Chrome"),
+        ("msedge.exe", "N.E.K.O. Chat - Microsoft Edge"),
+    ):
+        coll.snap = _sys_snap(title=browser_title, process=browser_proc, ts=1100.0)
+        assert _classify_static_catalog_game(coll.snap) == ("own_app", None, "own_app")
+        assert tr.peek_active_catalog_game_with_reason(now=1100.0) == (
+            {"canonical": "Genshin Impact", "alias": "原神"},
+            "own_app_grace",
+        )
+        assert await tr.apeek_active_catalog_game(now=1100.0) == {
+            "canonical": "Genshin Impact",
+            "alias": "原神",
+        }
+
+    # Browser tab with a known domain still classifies as browser and clears cache even if titled N.E.K.O.
+    github_snap = _sys_snap(
+        title="Project N.E.K.O. - github.com - Google Chrome",
+        process="chrome.exe",
+        ts=1110.0,
+    )
+    assert _classify_static_catalog_game(github_snap) == ("other", None, "browser")
+
+    # Regular browser tabs mentioning catalog games stay blocked and clear the cache.
+    for blocked_title in (
+        "原神 Bilibili 视频 - Google Chrome",
+        "原神 - Google Chrome",
+        "Project N.E.K.O. - github.com - Google Chrome",
+    ):
+        coll.snap = _sys_snap(title="原神", process="YuanShen.exe", ts=2000.0)
+        assert tr.peek_active_catalog_game_with_reason(now=2000.0)[1] == "title_hit"
+        coll.snap = _sys_snap(title=blocked_title, process="chrome.exe", ts=2005.0)
+        assert tr.peek_active_catalog_game_with_reason(now=2005.0) == (None, "browser")
+        assert tr._last_catalog_game is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_activity_signal_concurrent_throttle_and_error_rollback(monkeypatch):
+    import threading
+
+    import httpx
+    from fastapi import FastAPI
+    from main_routers.system_router import _shared as system_router_shared
+    from main_routers.system_router import activity_signal as system_router_module
+
+    blocking_started = threading.Event()
+    release_first = threading.Event()
+    should_fail = {"on": False}
+    call_count = {"n": 0}
+
+    def _fake_push(**kwargs):
+        call_count["n"] += 1
+        if should_fail["on"]:
+            raise RuntimeError("boom")
+        if call_count["n"] == 1:
+            blocking_started.set()
+            assert release_first.wait(timeout=3.0)
+
+    tracker = SimpleNamespace(push_external_system_signal=_fake_push)
+    mgr = SimpleNamespace(_activity_tracker=tracker)
+    monkeypatch.setattr(system_router_module, "get_session_manager", lambda: {"Xiao8": mgr})
+    monkeypatch.setattr(system_router_shared, "AUTOSTART_CSRF_TOKEN", "test-csrf-token")
+    system_router_module._ACTIVITY_SIGNAL_THROTTLE.clear()
+
+    app = FastAPI()
+    app.include_router(system_router_module.router)
+    headers = {"Origin": "http://testserver", "X-CSRF-Token": "test-csrf-token"}
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            first_task = asyncio.create_task(
+                client.post(
+                    "/api/activity_signal",
+                    json={"lanlan_name": "Xiao8", "idle_seconds": 0},
+                    headers=headers,
+                )
+            )
+            assert await asyncio.to_thread(blocking_started.wait, 3.0)
+            second_resp = await client.post(
+                "/api/activity_signal",
+                json={"lanlan_name": "Xiao8", "idle_seconds": 0},
+                headers=headers,
+            )
+            assert second_resp.status_code == 429
+            release_first.set()
+            first_resp = await first_task
+            assert first_resp.status_code == 200
+            assert call_count["n"] == 1
+
+            # Failed push rolls back throttle timestamp so immediate retry is not locked out.
+            system_router_module._ACTIVITY_SIGNAL_THROTTLE.clear()
+            should_fail["on"] = True
+            err_resp = await client.post(
+                "/api/activity_signal",
+                json={"lanlan_name": "Xiao8", "idle_seconds": 0},
+                headers=headers,
+            )
+            assert err_resp.status_code == 500
+            should_fail["on"] = False
+            retry_resp = await client.post(
+                "/api/activity_signal",
+                json={"lanlan_name": "Xiao8", "idle_seconds": 0},
+                headers=headers,
+            )
+            assert retry_resp.status_code == 200
+    finally:
+        release_first.set()
+        system_router_module._ACTIVITY_SIGNAL_THROTTLE.clear()
+
+
+@pytest.mark.unit
+def test_review_history_commit_accepts_string_playing_game_and_rejects_invalid_string(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(recent_module, "assert_cloudsave_writable", lambda *a, **kw: None)
+    recent_path = str(tmp_path / "recent_str.json")
+    snapshot = [
+        HumanMessage(
+            content="这把不错",
+            metadata={"playing_game": "Genshin Impact"},
+        ),
+        HumanMessage(
+            content="胡乱打标",
+            metadata={"playing_game": "Fake Game 999"},
+        ),
+    ]
+    Path(recent_path).write_text(
+        json.dumps(messages_to_dict(snapshot), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    mgr = object.__new__(CompressedRecentHistoryManager)
+    mgr._config_manager = object()
+    mgr.log_file_path = {"Xiao8": recent_path}
+    mgr.name_mapping = {"human": "Master", "ai": "Xiao8", "system": "SYSTEM_MESSAGE"}
+    mgr.user_histories = {"Xiao8": []}
+
+    status, _fp, _detail = mgr._commit_review_locked(
+        recent_path,
+        "Xiao8",
+        snapshot,
+        [HumanMessage(content="这把不错。"), HumanMessage(content="胡乱打标。")],
+        source_indexes=[0, 1],
+    )
+    assert status == "patched"
+    persisted = messages_from_dict(json.loads(Path(recent_path).read_text(encoding="utf-8")))
+    assert persisted[0].metadata.get("playing_game") == {
+        "canonical": "Genshin Impact",
+        "alias": "Genshin Impact",
+    }
+    assert "playing_game" not in (persisted[1].metadata or {})
+
 

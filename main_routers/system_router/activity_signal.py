@@ -297,6 +297,17 @@ async def push_activity_signal(request: Request):
             status_code=503,
         )
 
+    _ACTIVITY_SIGNAL_THROTTLE[lanlan_name] = now
+    # Bound the dict: in practice lanlan_names are 1-3, but if an
+    # attacker sprays unique names we trim oldest. Sorted ascending by
+    # timestamp; keep the freshest MAX entries.
+    if len(_ACTIVITY_SIGNAL_THROTTLE) > _ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES:
+        excess = sorted(
+            _ACTIVITY_SIGNAL_THROTTLE.items(), key=lambda kv: kv[1],
+        )[:-_ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES]
+        for key, _ in excess:
+            _ACTIVITY_SIGNAL_THROTTLE.pop(key, None)
+
     try:
         await asyncio.to_thread(
             tracker.push_external_system_signal,
@@ -308,6 +319,11 @@ async def push_activity_signal(request: Request):
             now=now,
         )
     except Exception as e:
+        if _ACTIVITY_SIGNAL_THROTTLE.get(lanlan_name) == now:
+            if last_push is None:
+                _ACTIVITY_SIGNAL_THROTTLE.pop(lanlan_name, None)
+            else:
+                _ACTIVITY_SIGNAL_THROTTLE[lanlan_name] = last_push
         logger.exception(
             "push_external_system_signal failed for %s", lanlan_name,
         )
@@ -315,16 +331,5 @@ async def push_activity_signal(request: Request):
             {"success": False, "error": f"tracker rejected push: {e}"},
             status_code=500,
         )
-
-    _ACTIVITY_SIGNAL_THROTTLE[lanlan_name] = now
-    # Bound the dict: in practice lanlan_names are 1-3, but if an
-    # attacker sprays unique names we trim oldest. Sorted ascending by
-    # timestamp; keep the freshest MAX entries.
-    if len(_ACTIVITY_SIGNAL_THROTTLE) > _ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES:
-        excess = sorted(
-            _ACTIVITY_SIGNAL_THROTTLE.items(), key=lambda kv: kv[1],
-        )[:-_ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES]
-        for key, _ in excess:
-            _ACTIVITY_SIGNAL_THROTTLE.pop(key, None)
 
     return _json_no_store_response({"success": True})

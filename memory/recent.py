@@ -68,6 +68,7 @@ from memory.message_sources import (
     PLAYING_GAME_KEY,
     has_playing_game_context,
     message_playing_game,
+    validate_playing_game,
 )
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.language_utils import (
@@ -3551,11 +3552,17 @@ class CompressedRecentHistoryManager:
                         sync_metadata[recent_file.RECENT_IDEMPOTENCY_META_KEY] = diary_key
                     rep_meta = dict(message_metadata(replacement))
                     stripped_untrusted_game = False
-                    if (
-                        getattr(replacement, 'type', '') in ('human', 'user')
-                        and isinstance(source.get(PLAYING_GAME_KEY), dict)
-                    ):
-                        sync_metadata[PLAYING_GAME_KEY] = dict(source[PLAYING_GAME_KEY])
+                    validated_game = (
+                        validate_playing_game(source.get(PLAYING_GAME_KEY))
+                        if getattr(replacement, 'type', '') in ('human', 'user')
+                        else None
+                    )
+                    if validated_game is not None:
+                        canonical, alias = validated_game
+                        sync_metadata[PLAYING_GAME_KEY] = {
+                            'canonical': canonical,
+                            'alias': alias,
+                        }
                     elif PLAYING_GAME_KEY in rep_meta and source_index not in truncated_set:
                         rep_meta.pop(PLAYING_GAME_KEY, None)
                         stripped_untrusted_game = True
