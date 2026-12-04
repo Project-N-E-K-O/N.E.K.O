@@ -299,6 +299,7 @@ def _ensure_config_manager_migrated(app_name=None, *, create_if_missing: bool = 
                         f"{type(exc).__name__}"
                     )
                 except Exception:
+                    # Ignore secondary logging failures in the best-effort migration error path.
                     pass
         finally:
             _migration_state.in_progress = False

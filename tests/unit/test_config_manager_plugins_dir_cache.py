@@ -628,12 +628,12 @@ def test_get_plugins_directory_slow_probe_does_not_block_get_config_manager(
     monkeypatch.setattr(storage_policy, "is_runtime_root_available", blocking_usable)
 
     t1_result: list[Path] = []
-    t1_error: list[BaseException] = []
+    t1_error: list[Exception] = []
 
     def run_plugins_dir() -> None:
         try:
             t1_result.append(Path(get_plugins_directory()))
-        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+        except Exception as exc:  # pragma: no cover - surfaced by assertion
             t1_error.append(exc)
 
     thread1 = threading.Thread(target=run_plugins_dir, daemon=True)
@@ -705,12 +705,12 @@ def test_get_plugins_directory_rechecks_singleton_identity_after_probe(
     monkeypatch.setattr(storage_policy, "is_runtime_root_available", paused_usable)
 
     result_box: list[Path] = []
-    error_box: list[BaseException] = []
+    error_box: list[Exception] = []
 
     def worker() -> None:
         try:
             result_box.append(Path(get_plugins_directory()))
-        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+        except Exception as exc:  # pragma: no cover - surfaced by assertion
             error_box.append(exc)
 
     thread = threading.Thread(target=worker, daemon=True)
@@ -792,12 +792,12 @@ def test_get_config_manager_serializes_concurrent_migrations_without_blocking_no
     t1_out: list[object] = []
     t2_out: list[object] = []
     t2_observed_finished: list[bool] = []
-    errors: list[BaseException] = []
+    errors: list[Exception] = []
 
     def run_t1() -> None:
         try:
             t1_out.append(get_config_manager(migrate=True))
-        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+        except Exception as exc:  # pragma: no cover - surfaced by assertion
             errors.append(exc)
 
     def run_t2() -> None:
@@ -805,7 +805,7 @@ def test_get_config_manager_serializes_concurrent_migrations_without_blocking_no
             res = get_config_manager(migrate=True)
             t2_observed_finished.append(migration_finished.is_set())
             t2_out.append(res)
-        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+        except Exception as exc:  # pragma: no cover - surfaced by assertion
             errors.append(exc)
         finally:
             t2_done.set()
@@ -926,12 +926,12 @@ def test_get_config_manager_reset_during_migration_does_not_crash_or_poison_new_
         monkeypatch.setattr(ConfigManager, name, lambda self: None)
 
     t1_result: list[object] = []
-    t1_error: list[BaseException] = []
+    t1_error: list[Exception] = []
 
     def run_t1() -> None:
         try:
             t1_result.append(get_config_manager(migrate=True))
-        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+        except Exception as exc:  # pragma: no cover - surfaced by assertion
             t1_error.append(exc)
 
     thread1 = threading.Thread(target=run_t1, daemon=True)
@@ -1056,12 +1056,12 @@ def test_get_config_manager_recovery_mode_skips_migration_lock(
         assert migration_entered.wait(timeout=10)
         done = threading.Event()
         result: list[object] = []
-        errors: list[BaseException] = []
+        errors: list[Exception] = []
 
         def read_recovery_singleton() -> None:
             try:
                 result.append(get_config_manager(migrate=True))
-            except BaseException as exc:  # pragma: no cover - surfaced by assertion
+            except Exception as exc:  # pragma: no cover - surfaced by assertion
                 errors.append(exc)
             finally:
                 done.set()
