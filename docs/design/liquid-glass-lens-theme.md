@@ -2,9 +2,9 @@
 
 把 [design-systems](https://github.com/ruiqichenbiec/design-systems) 项目里「透镜 Lens」体系的液态玻璃配方，移植成 N.E.K.O 的 v2 主题包。源码在 [`assets/themes/liquid-glass-lens/`](/assets/themes/liquid-glass-lens/)，成品是 [`assets/themes/liquid-glass-lens.zip`](/assets/themes/liquid-glass-lens.zip)。
 
-![Light (day scene)](/assets/themes/liquid-glass-lens/docs/lens-light.png)
+![Light (day scene)](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/themes/liquid-glass-lens/docs/lens-light.png)
 
-![Dark (ocean scene)](/assets/themes/liquid-glass-lens/docs/lens-dark.png)
+![Dark (ocean scene)](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/themes/liquid-glass-lens/docs/lens-dark.png)
 
 ## Lens 配方 → N.E.K.O 参数映射
 
