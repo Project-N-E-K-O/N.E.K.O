@@ -196,6 +196,18 @@ class PlannedDowntime:
         }
 
 
+def _away_stretches(away_days: tuple[int, ...]) -> dict[int, int]:
+    """Days away in a row as one absence: the first day of each, and the last day it runs to."""
+    stretches: dict[int, int] = {}
+    first = previous = None
+    for day in sorted(set(away_days)):
+        if previous is None or day != previous + 1:
+            first = day
+        stretches[first] = day
+        previous = day
+    return stretches
+
+
 def build_downtimes(
     app_closed: AppClosed, sessions: list[PlannedSession], *, run_start: dt.datetime, days: int, seed: int
 ) -> tuple[list[PlannedDowntime], list[PlannedSession]]:
@@ -204,52 +216,67 @@ def build_downtimes(
     A session that would start while the application is closed (the morning
     of a day she is away) is dropped from the plan. Deterministic in its
     arguments, and independent of the draws :func:`build_schedule` makes.
+
+    The days are gone through in order and every closure hangs on a session
+    that is still in the plan at that point. A closure only ever removes
+    sessions later than the one it hangs on, so nothing decided for an
+    earlier day is undone by a later one.
     """
     rng = random.Random(seed * _DOWNTIME_SEED_SALT + 17)
     first_date = run_start.date()
     morning = _parse_clock(app_closed.morning_start)
     back = _parse_clock(app_closed.away_until)
     away_days = set(app_closed.away_days)
-    last_of_day: dict[int, PlannedSession] = {}
-    for session in sessions:
-        last_of_day[session.day] = session  # sessions are in time order
-    downtimes: list[PlannedDowntime] = []
+    last_day_away = _away_stretches(app_closed.away_days)
+    kept = list(sessions)  # in time order
+    planned: dict[str, PlannedDowntime] = {}  # by the session each one hangs on
     for day in range(1, days):
         # Both draws are made for every day, so one day's outcome never shifts another's.
         overnight_draw = rng.random()
         delay_draw = rng.random()
-        last = last_of_day.get(day)
-        next_date = first_date + dt.timedelta(days=day)
-        away_next = (day + 1) in away_days
-        if last is None:
-            if away_next:
-                # No session to hang the stop on: the latest one before it will do.
-                earlier = [session for session in sessions if session.day < day]
-                last = earlier[-1] if earlier else None
-            if last is None:
-                continue
-        if not away_next and overnight_draw >= app_closed.overnight_probability:
-            continue
         delay = SHUTDOWN_DELAY_SECONDS[0] + (SHUTDOWN_DELAY_SECONDS[1] - SHUTDOWN_DELAY_SECONDS[0]) * delay_draw
-        if any(downtime.session_id == last.session_id for downtime in downtimes):
-            continue
-        downtimes.append(
-            PlannedDowntime(
-                downtime_id=f"d{day:02d}-{'away' if away_next else 'overnight'}",
-                kind="away" if away_next else "overnight",
-                session_id=last.session_id,
-                stop_delay_seconds=delay,
-                until=dt.datetime.combine(next_date, back if away_next else morning),
+        if day + 1 in last_day_away:
+            # She leaves tomorrow. The application is closed after the last thing she
+            # did before that, whichever day it was on, until she is back on the last
+            # day of the absence.
+            before = [session for session in kept if session.day <= day]
+            if not before:
+                raise ScheduleError(
+                    f"day {day + 1} is a day away, but no session happens before it with this seed: "
+                    "there is nothing to close the application after"
+                )
+            anchor = before[-1]
+            until = dt.datetime.combine(first_date + dt.timedelta(days=last_day_away[day + 1] - 1), back)
+            # That session can carry a closure already: the night after it, when the
+            # days in between have no session, or an absence just before this one.
+            # It stays one closure, now lasting until this return.
+            earlier = planned.get(anchor.session_id)
+            merged = earlier is not None and earlier.kind == "away"
+            downtime = PlannedDowntime(
+                downtime_id=earlier.downtime_id if merged else f"d{day:02d}-away",
+                kind="away",
+                session_id=anchor.session_id,
+                stop_delay_seconds=earlier.stop_delay_seconds if merged else delay,
+                until=until,
             )
-        )
-    closed = [(by_id.start, downtime.until) for downtime in downtimes
-              for by_id in sessions if by_id.session_id == downtime.session_id and downtime.until is not None]
-    kept = [
-        session for session in sessions
-        if not any(stop_after < session.start < until for stop_after, until in closed)
-    ]
-    kept_ids = {session.session_id for session in kept}
-    downtimes = [downtime for downtime in downtimes if downtime.session_id in kept_ids]
+        elif day + 1 in away_days:
+            continue  # in the middle of an absence
+        else:
+            today = [session for session in kept if session.day == day]
+            if not today or overnight_draw >= app_closed.overnight_probability:
+                continue
+            anchor = today[-1]
+            downtime = PlannedDowntime(
+                downtime_id=f"d{day:02d}-overnight",
+                kind="overnight",
+                session_id=anchor.session_id,
+                stop_delay_seconds=delay,
+                until=dt.datetime.combine(first_date + dt.timedelta(days=day), morning),
+            )
+        planned[anchor.session_id] = downtime
+        kept = [session for session in kept if not anchor.start < session.start < downtime.until]
+    started = {session.session_id: session.start for session in kept}
+    downtimes = sorted(planned.values(), key=lambda downtime: started[downtime.session_id])
     candidates = [
         session for session in kept
         if session.day > 1 and session.kind == "evening" and session.planned_turns >= MIN_TURNS_FOR_CRASH

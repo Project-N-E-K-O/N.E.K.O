@@ -192,6 +192,18 @@ async def test_runs_are_listed_and_their_status_and_summary_read(run_dir):
     await _refused("run_status", {"run": "nope"}, "no run named")
     await _refused("run_status", {"run": "../demo"}, "is not a run name")
 
+    # A run that was stopped and is going again still has the summary of the stop on disk for a
+    # moment. It is not this run's result: the run is reported as under way.
+    runctl.write_progress(run_dir, {"state": "running", "pid": __import__("os").getpid(), "sim_day": 2, "days": 2})
+    going = await _ok("run_summary", {"run": RUN})
+    assert going["finished"] is False and len(going["by_day"]) == 2 and "counts" not in going
+    assert (await _ok("list_runs"))["runs"][0]["has_summary"] is False
+    loops_now = await _ok("loop_activity", {"run": RUN})
+    assert all(row["wake_ups"] is None for row in loops_now["loops"])
+    runctl.write_progress(run_dir, {"state": "finished", "pid": 0, "sim_day": 2, "days": 2})
+    assert (await _ok("run_summary", {"run": RUN}))["finished"] is True
+    assert (await _ok("list_runs"))["runs"][0]["has_summary"] is True
+
     # A run that is still going has no summary yet; its days are worked out on the spot.
     (run_dir / "record" / "summary.json").unlink()
     unfinished = await _ok("run_summary", {"run": RUN})

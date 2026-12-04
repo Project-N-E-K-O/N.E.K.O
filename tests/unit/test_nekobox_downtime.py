@@ -14,9 +14,11 @@ import pytest
 from tests.nekobox import runctl, snapshots
 from tests.nekobox.config import AppClosed, load_run_config
 from tests.nekobox.engine import Engine, EngineError, StopRequested, plan_fingerprint
-from tests.nekobox.frontend.headless import Turn
+from tests.nekobox.frontend.headless import FrontendError, Turn
 from tests.nekobox.recorder import RunRecorder
-from tests.nekobox.schedule import PlannedDowntime, PlannedSession, build_downtimes, build_schedule, summarize
+from tests.nekobox.schedule import (
+    PlannedDowntime, PlannedSession, ScheduleError, build_downtimes, build_schedule, summarize,
+)
 from tests.nekobox.simuser.ledger import Ledger
 from tests.nekobox.simuser.simulated_user import SimUserMessage, build_turn_prompt, TurnContext
 from tests.nekobox.stack import provision
@@ -81,6 +83,109 @@ def test_an_away_day_without_a_session_the_evening_before_hangs_on_the_latest_on
     )
     assert [item.kind for item in downtimes] == ["away"]
     assert downtimes[0].session_id.startswith("d10-") and not any(session.day == 12 for session in kept)
+
+
+def _assert_closed_while_away(app_closed, sessions, downtimes, kept, *, first_date):
+    """What has to hold of any plan: closures hang on sessions that happen, nothing happens inside one,
+    and every day away is closed from before it began until she is back.
+    """
+    by_id = {session.session_id: session for session in sessions}
+    kept_ids = {session.session_id for session in kept}
+    assert all(item.session_id in kept_ids for item in downtimes)
+    assert len({item.session_id for item in downtimes if item.kind != "crash"}) == len(
+        [item for item in downtimes if item.kind != "crash"]
+    )
+    closures = [(by_id[item.session_id].start, item.until, item.kind) for item in downtimes if item.kind != "crash"]
+    for session in kept:
+        assert not any(closed < session.start < reopened for closed, reopened, _ in closures), session.session_id
+    back = dt.time.fromisoformat(app_closed.away_until)
+    for day in app_closed.away_days:
+        date = first_date + dt.timedelta(days=day - 1)
+        returns = dt.datetime.combine(date, back)
+        covering = [item for item in closures if item[2] == "away" and item[0] < returns <= item[1]]
+        assert covering, f"day {day} is not closed"
+        # Closed before the day began, or, when her last session ran past midnight, from that session on.
+        assert not any(session.day == day and session.start < returns for session in kept), f"day {day} has a session"
+
+
+def test_days_away_in_a_row_are_one_absence():
+    config = load_run_config("eighteen_days")
+    sessions = _plan(config)
+    app_closed = AppClosed(overnight_probability=0.0, away_days=(6, 7), crashes=0)
+    downtimes, kept = build_downtimes(app_closed, sessions, run_start=config.start, days=18, seed=config.seed)
+    # One closure, from her last session before day 6 until she is back on day 7.
+    assert [(item.kind, item.downtime_id) for item in downtimes] == [("away", "d05-away")]
+    away = downtimes[0]
+    assert away.until == dt.datetime(2027, 3, 7, 21, 45) and away.session_id.startswith("d05-")
+    anchor = next(session for session in kept if session.session_id == away.session_id)
+    gone = [session for session in sessions if session not in kept]
+    assert gone and all(anchor.start < session.start < away.until for session in gone)
+    assert {session.day for session in gone} == {6, 7}
+    _assert_closed_while_away(app_closed, sessions, downtimes, kept, first_date=config.start.date())
+
+
+def test_an_absence_takes_the_place_of_the_night_planned_on_the_same_session():
+    config = load_run_config("eighteen_days")
+    sessions = build_schedule(
+        config.routine, run_start=config.start, days=18, seed=0,
+        close_linger_seconds=config.proactive.linger_seconds,
+        walk_away_linger_seconds=config.routine.walk_away_linger_seconds,
+    )
+    # With this seed nothing happens on day 11, and every night the computer goes off.
+    assert not any(session.day == 11 for session in sessions) and any(session.day == 12 for session in sessions)
+    app_closed = AppClosed(overnight_probability=1.0, away_days=(12,), crashes=0)
+    downtimes, kept = build_downtimes(app_closed, sessions, run_start=config.start, days=18, seed=0)
+    away = [item for item in downtimes if item.kind == "away"]
+    assert len(away) == 1 and away[0].session_id.startswith("d10-") and away[0].until == dt.datetime(2027, 3, 12, 21, 45)
+    # The night after day 10 is not planned a second time on that session.
+    assert [item.kind for item in downtimes if item.session_id == away[0].session_id] == ["away"]
+    assert not any(session.day == 12 and session.start < away[0].until for session in kept)
+    _assert_closed_while_away(app_closed, sessions, downtimes, kept, first_date=config.start.date())
+
+
+def test_any_seed_and_any_days_away_give_a_plan_that_holds_together():
+    config = load_run_config("eighteen_days")
+    shapes = [
+        AppClosed(overnight_probability=0.25, away_days=(12,)),
+        AppClosed(overnight_probability=1.0, away_days=(12,)),
+        AppClosed(overnight_probability=0.0, away_days=(6, 7)),
+        AppClosed(overnight_probability=0.5, away_days=(4, 5, 9, 11, 12, 13, 18)),
+    ]
+    for app_closed in shapes:
+        for seed in range(60):
+            sessions = build_schedule(config.routine, run_start=config.start, days=18, seed=seed)
+            downtimes, kept = build_downtimes(app_closed, sessions, run_start=config.start, days=18, seed=seed)
+            _assert_closed_while_away(app_closed, sessions, downtimes, kept, first_date=config.start.date())
+            again, kept_again = build_downtimes(app_closed, sessions, run_start=config.start, days=18, seed=seed)
+            assert (again, kept_again) == (downtimes, kept)
+
+
+def test_two_absences_with_nothing_in_between_are_one_closure_and_with_a_session_in_between_two():
+    evening = _session("d05-evening", day=5)
+    late = _session("d08-late_night", day=8, hour=23, kind="late_night")
+    after = _session("d09-morning", day=9, hour=8, kind="morning")
+    app_closed = AppClosed(overnight_probability=0.0, away_days=(6, 8), crashes=0)
+    downtimes, kept = build_downtimes(app_closed, [evening, late, after], run_start=START, days=10, seed=1)
+    # Day 7 has no session: she was not at the computer between the two trips.
+    assert [(item.downtime_id, item.session_id, item.until) for item in downtimes] == [
+        ("d05-away", "d05-evening", dt.datetime(2027, 3, 8, 21, 45)),
+    ]
+    assert kept == [evening, late, after]
+    between = _session("d07-noon", day=7, hour=12, kind="noon")
+    sessions = [evening, between, _session("d08-noon", day=8, hour=12, kind="noon"), late, after]
+    downtimes, kept = build_downtimes(app_closed, sessions, run_start=START, days=10, seed=1)
+    assert [(item.downtime_id, item.session_id, item.until) for item in downtimes] == [
+        ("d05-away", "d05-evening", dt.datetime(2027, 3, 6, 21, 45)),
+        ("d07-away", "d07-noon", dt.datetime(2027, 3, 8, 21, 45)),
+    ]
+    assert [session.session_id for session in kept] == ["d05-evening", "d07-noon", "d08-late_night", "d09-morning"]
+    _assert_closed_while_away(app_closed, sessions, downtimes, kept, first_date=START.date())
+
+
+def test_a_day_away_with_nothing_before_it_is_refused_and_not_planned_as_if_she_were_there():
+    sessions = [_session("d03-evening", day=3), _session("d04-evening", day=4)]
+    with pytest.raises(ScheduleError, match="day 2 is a day away, but no session happens before it"):
+        build_downtimes(AppClosed(away_days=(2,)), sessions, run_start=START, days=5, seed=1)
 
 
 # -------------------------------------------------------- the orchestrator
@@ -190,6 +295,39 @@ async def test_a_crash_in_mid_session_kills_the_stack_and_the_conversation_goes_
     assert closings == ["app_crash", "close"]
 
 
+class Refuses(FakePage):
+    """Will not open on the attempts whose number is in ``refused``."""
+
+    def __init__(self, *, refused, **kwargs):
+        super().__init__(**kwargs)
+        self.refused = set(refused)
+        self.attempts = 0
+
+    async def open(self) -> None:
+        self.attempts += 1
+        if self.attempts in self.refused:
+            self.log.append("open_refused")
+            raise FrontendError("the socket would not open")
+        await super().open()
+
+
+async def test_a_page_that_will_not_open_again_after_a_crash_ends_the_session_and_not_the_run(tmp_path):
+    engine = _engine(tmp_path, page=Refuses(refused={2}))
+    first, second = _session(turns=4), _session("d02-morning", day=2, hour=8, kind="morning")
+    crash = PlannedDowntime(downtime_id="d01-crash", kind="crash", session_id=first.session_id, after_turn=2, downtime_seconds=300.0)
+    engine.plan, engine.downtimes = [first, second], [crash]
+    # The application came back and the page did not: the session is a failed one, nothing is raised.
+    assert await engine._run_session(first) is False
+    assert engine.stack.lifecycle[0] == "kill" and engine.stack.lifecycle[1].startswith("start:")
+    failed = _events(engine, "open_failed")
+    assert [(event["session_id"], event["after"]) for event in failed] == [(first.session_id, "crash")]
+    assert "would not open" in failed[0]["error"] and len(engine.front.sent) == 2
+    assert not engine.front.connected and engine._page_session is None and engine._page_opening is False
+    # The next session is a session like any other.
+    assert await engine._run_session(second) is True
+    assert len(engine.front.sent) == 4 and engine.front.attempts == 3
+
+
 class SilentOnce(FakePage):
     """Gives no answer to the messages whose number is in ``silent``."""
 
@@ -254,6 +392,49 @@ async def test_a_rate_limit_makes_the_run_wait_instead_of_failing(tmp_path):
     engine.config.resilience.rate_limit_attempts = 3
     assert await engine._run_session(_session(turns=2)) is False
     assert len(_events(engine, "waiting")) == 3 and _events(engine, "session_gave_up")
+
+
+class DropsAndRefuses(SilentOnce):
+    """Loses its socket with the message that gets no answer, and will not open again on some attempts."""
+
+    def __init__(self, silent, *, refused, **kwargs):
+        super().__init__(silent, **kwargs)
+        self.refused = set(refused)
+        self.attempts = 0
+
+    async def open(self) -> None:
+        self.attempts += 1
+        if self.attempts in self.refused:
+            self.log.append("open_refused")
+            raise FrontendError("the socket would not open")
+        await super().open()
+
+    async def reply_to(self, text, *, timeout=0.0):
+        turn = await super().reply_to(text, timeout=timeout)
+        if not turn.text:
+            self.connected = False
+            self.closed_by_server = "1011 internal error"
+        return turn
+
+
+async def test_a_page_that_will_not_reconnect_after_a_drop_ends_the_session_and_not_the_run(tmp_path):
+    page = DropsAndRefuses({1}, refused={2})
+    engine = _engine(tmp_path, page=page)
+    first, second = _session(turns=3), _session("d02-morning", day=2, hour=8, kind="morning")
+    assert await engine._run_session(first) is False
+    order = [event["event"] for event in _events(engine, "reply_failed", "page_reconnecting", "open_failed")]
+    assert order == ["reply_failed", "page_reconnecting", "open_failed"]
+    assert _events(engine, "open_failed")[0]["after"] == "drop"
+    # Nothing more was sent into a page that is not there.
+    assert page.sent == ["m1"] and not page.connected
+    assert await engine._run_session(second) is True
+    assert len(page.sent) == 3 and page.attempts == 3
+
+    # A page that does reconnect carries the session on, as before.
+    page = DropsAndRefuses({1}, refused=set())
+    engine = _engine(tmp_path / "second", page=page)
+    assert await engine._run_session(_session(turns=2)) is True
+    assert page.sent == ["m1", "m2", "m3"] and page.attempts == 2 and not _events(engine, "open_failed")
 
 
 class Tells(FakeUser):
@@ -377,10 +558,15 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path):
                                    session_id="d02", turn_index=1, message="m")
     first.rng.random()
     assert len(first.recorder.read_stream("conversation")) > said_on_day_one
+    # It had been stopped once before and wrote a summary then.
+    first.recorder.write_json("summary.json", {"stopped_on_request": True, "counts": {"user:message": 1}})
 
     second = Engine(first.config, run_dir=first.run_dir, log=lambda _line: None, resume=True)
     second._build_plan()
     second._prepare_resume()
+    # A run that is going again has no summary: the old one is with the rest of what was set aside.
+    assert not (second.layout.record / "summary.json").exists()
+    assert json.loads((second.layout.record / "discarded" / "01" / "summary.json").read_bytes())["stopped_on_request"] is True
     # The data root is day 1's again, and the record ends where day 1 ended.
     assert json.loads(facts.read_bytes()) == [{"id": "fact_1", "text": "第一天记下的"}]
     assert len(second.recorder.read_stream("conversation")) == said_on_day_one

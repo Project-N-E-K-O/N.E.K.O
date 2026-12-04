@@ -146,6 +146,10 @@ def test_streams_are_cut_back_to_the_checkpoint_and_the_rest_is_kept_aside(tmp_p
         handle.write(b'{"event": "b"}\n')
     assert snapshots.cut_back_streams(record, offsets, keep=frozenset({"plan.json", "findings.jsonl"})) == {"events.jsonl": 15}
     assert (record / "discarded" / "02" / "events.jsonl").is_file()
+    # A file named as retired is moved whole, though the checkpoint knows it and it has not grown.
+    cut = snapshots.cut_back_streams(record, offsets, keep=frozenset({"findings.jsonl"}), retire=frozenset({"plan.json"}))
+    assert cut == {"plan.json": 23} and not (record / "plan.json").exists()
+    assert (record / "discarded" / "03" / "plan.json").read_bytes() == b'{"sessions": [1, 2, 3]}'
 
 
 def test_the_root_is_put_back_from_a_snapshot_and_the_logs_stay(tmp_path):

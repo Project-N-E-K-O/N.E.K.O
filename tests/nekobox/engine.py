@@ -86,9 +86,10 @@ LIMIT_STATUS_CODES = frozenset({"API_QUOTA_TIME", "API_RATE_LIMIT", "API_RATE_LI
 GAMING_GPU_PERCENT = 72.0
 CHECKPOINT_VERSION = 1
 #: Record files that are whole documents, not streams: a resume leaves them alone.
-_DOCUMENT_FILES = frozenset(
-    {"run_config.json", "plan.json", "progress.json", "summary.json", "wakes.json", records.FINDINGS_FILE}
-)
+_DOCUMENT_FILES = frozenset({"run_config.json", "plan.json", "progress.json", "wakes.json", records.FINDINGS_FILE})
+#: Documents about how the run ended. A run that is taken up again has not ended:
+#: they go where the cut-off part of the record goes, and the end of this leg writes new ones.
+_RETIRED_ON_RESUME = frozenset({"summary.json"})
 
 _LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1", "localhost"})
 #: The real application's port block (main, memory, monitor, commenter, tool, user plugin).
@@ -581,7 +582,9 @@ class Engine:
             )
         self.layout = provision.run_paths(self.run_dir)
         restored = snapshots.restore_root(self.run_dir, self.layout.root, day)
-        cut = snapshots.cut_back_streams(self.layout.record, checkpoint["stream_offsets"], keep=_DOCUMENT_FILES)
+        cut = snapshots.cut_back_streams(
+            self.layout.record, checkpoint["stream_offsets"], keep=_DOCUMENT_FILES, retire=_RETIRED_ON_RESUME
+        )
         self.recorder = RunRecorder(self.layout.record)
         self.ledger = Ledger.load(self.persona, self.recorder.path("ledger.jsonl"))
         for row in self.recorder.read_stream("conversation"):
@@ -1054,9 +1057,10 @@ class Engine:
                         self._event("session_gave_up", session_id=session.session_id, why=outcome.reason)
                         return False
                     await self._wait_real(resilience.no_reply_waits[failures - 1], why="no_reply", session=session)
-                if not self.front.connected:
-                    # The socket went with the failure; the page reconnects.
-                    await self._reopen_after_drop(session)
+                if not self.front.connected and not await self._reopen_after_drop(session):
+                    # The socket went with the failure and the page could not
+                    # reconnect: this session is over, the run is not.
+                    return False
                 # She saw that nothing came back; what she does about it is hers.
                 if outcome.sent:
                     trigger = "no_reply"
@@ -1070,22 +1074,42 @@ class Engine:
             if outcome.message.end_session:
                 break
             if crash is not None and exchanges == crash.after_turn:
-                await self._crash_and_reopen(session, crash)
+                if not await self._crash_and_reopen(session, crash):
+                    return False
                 crash = None
                 trigger = "crash_reopen"
         return True
 
-    async def _reopen_after_drop(self, session: PlannedSession) -> None:
+    async def _reopen_page(self, session: PlannedSession, *, after: str) -> bool:
+        """Open the page again in the middle of a session. Returns False when it would not open.
+
+        The stack this happens against has just dropped a socket or been
+        started anew, which is when opening is most likely to fail. A failure
+        ends this session like a failure of its first opening does; it is not
+        a reason to give up the days that are left.
+        """
+        self._page_opening = True
+        try:
+            await self._open_page(session)
+        except (FrontendError, httpx.HTTPError, OSError) as exc:
+            self._event(
+                "open_failed", session_id=session.session_id, after=after,
+                error=f"{type(exc).__name__}: {exc}"[:300],
+            )
+            await self._close_page(session, ok=False, ending="open_failed", unsolicited_kind="greeting")
+            return False
+        self._page_opening = False
+        return True
+
+    async def _reopen_after_drop(self, session: PlannedSession) -> bool:
         assert self.front is not None
         leftover = await self.front.close() or []
         for turn in leftover:
             self._record_unsolicited(turn, session, kind="proactive", taken_at="drop")
         self._event("page_reconnecting", session_id=session.session_id)
-        self._page_opening = True
-        await self._open_page(session)
-        self._page_opening = False
+        return await self._reopen_page(session, after="drop")
 
-    async def _crash_and_reopen(self, session: PlannedSession, crash: PlannedDowntime) -> None:
+    async def _crash_and_reopen(self, session: PlannedSession, crash: PlannedDowntime) -> bool:
         """The application dies in the middle of a session and she opens it again a few minutes later."""
         assert self.front is not None
         self._event("app_crash", session_id=session.session_id, downtime=crash.to_dict())
@@ -1099,9 +1123,7 @@ class Engine:
         )
         reopen_at = self.sim_now() + dt.timedelta(seconds=crash.downtime_seconds)
         await self._start_stack(reopen_at, why="reopened after crash")
-        self._page_opening = True
-        await self._open_page(session)
-        self._page_opening = False
+        return await self._reopen_page(session, after="crash")
 
     async def _linger(self, session: PlannedSession) -> None:
         """The window stays open with the user idle; the proactive timer runs."""
@@ -1179,12 +1201,16 @@ class Engine:
             if delivered and answers and self.sim_epoch() < end_epoch:
                 reading = min(self.rng.uniform(5.0, 40.0), max(0.0, end_epoch - self.sim_epoch()))
                 await self._advance(by=reading, why="noticing_proactive")
-                await self._converse(
+                answered = await self._converse(
                     session,
                     planned_turns=self.rng.randint(1, MAX_PROACTIVE_REPLY_TURNS),
                     first_trigger="proactive",
                     hard_cap=MAX_PROACTIVE_REPLY_TURNS + 1,
                 )
+                if not answered and not self.front.connected:
+                    # The page went and would not come back: nothing is left to linger in.
+                    self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
+                    return
                 timer.reset()
         if self.sim_epoch() < end_epoch:
             await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why=f"linger_{session.ending}")

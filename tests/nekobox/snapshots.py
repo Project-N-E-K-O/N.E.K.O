@@ -328,13 +328,17 @@ def stream_offsets(record_dir: Path) -> dict[str, int]:
     return offsets
 
 
-def cut_back_streams(record_dir: Path, offsets: dict[str, int], *, keep: frozenset[str] = frozenset()) -> dict[str, int]:
+def cut_back_streams(
+    record_dir: Path, offsets: dict[str, int], *, keep: frozenset[str] = frozenset(),
+    retire: frozenset[str] = frozenset(),
+) -> dict[str, int]:
     """Cut every record stream back to its checkpoint offset. Returns the bytes cut per file.
 
     What is cut off is not deleted: it goes to ``record/discarded/<n>/`` under
     the same file name, so the part of the run that is being run again can
     still be looked at. Files the checkpoint does not know (written after it)
-    are moved there whole. ``keep`` names files that are left as they are.
+    are moved there whole, and so are the ones ``retire`` names, whatever the
+    checkpoint knows of them. ``keep`` names files that are left as they are.
     """
     discarded_base = record_dir / "discarded"
     number = 1
@@ -346,7 +350,7 @@ def cut_back_streams(record_dir: Path, offsets: dict[str, int], *, keep: frozens
         if not path.is_file() or path.name in keep:
             continue
         size = path.stat().st_size
-        offset = offsets.get(path.name)
+        offset = None if path.name in retire else offsets.get(path.name)
         if offset is None:
             discarded.mkdir(parents=True, exist_ok=True)
             shutil.move(str(path), str(discarded / path.name))

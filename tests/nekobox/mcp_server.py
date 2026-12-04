@@ -144,7 +144,7 @@ def list_runs_impl() -> dict[str, Any]:
             "sessions_done": progress.get("sessions_done"),
             "sessions_total": progress.get("sessions_total"),
             "days_snapshotted": snapshots.list_days(run_dir),
-            "has_summary": (run_dir / "record" / "summary.json").is_file(),
+            "has_summary": progress.get("state") not in runctl.LIVE_STATES and _summary_path(run_dir).is_file(),
             "updated_at_real": progress.get("updated_at"),
         })
     return {"runs_directory": str(paths.runs_dir()), "count": len(rows), "runs": rows}
@@ -221,11 +221,29 @@ def flag_impl(run: str, flag: str, on: bool, note: str) -> dict[str, Any]:
     return {"run": run_dir.name, "flags": progress.get("flags"), "state": progress.get("state")}
 
 
+def _summary_path(run_dir: Path) -> Path:
+    return run_dir / "record" / "summary.json"
+
+
+def _final_summary(run_dir: Path) -> dict[str, Any] | None:
+    """The summary of a run that has ended; None while the run is under way.
+
+    A run that was stopped wrote a summary. Taken up again it is under way
+    once more, and a summary found then says how the earlier leg ended, not
+    what this run came to.
+    """
+    if runctl.read_progress(run_dir).get("state") in runctl.LIVE_STATES:
+        return None
+    try:
+        return records.read_json(_summary_path(run_dir))
+    except records.RecordError:
+        return None
+
+
 def run_summary_impl(run: str) -> dict[str, Any]:
     run_dir = _run(run)
-    try:
-        summary = records.read_json(run_dir / "record" / "summary.json")
-    except records.RecordError:
+    summary = _final_summary(run_dir)
+    if summary is None:
         # A run that is still going has no summary yet; its days can be read all the same.
         config = records.run_config(run_dir)
         return {
@@ -342,12 +360,8 @@ def loop_activity_impl(run: str, loop: str | None) -> dict[str, Any]:
     known = {spec.name: spec for spec in loops.BACKGROUND_LOOPS}
     if loop is not None and loop not in known:
         raise NekoboxToolError(f"no loop named {loop!r}; known: {sorted(known)}")
-    wakes: dict[str, Any] = {}
-    try:
-        summary = records.read_json(run_dir / "record" / "summary.json")
-        wakes = {row["loop"]: row for row in summary.get("loops") or []}
-    except records.RecordError:
-        wakes = {}
+    summary = _final_summary(run_dir) or {}
+    wakes: dict[str, Any] = {row["loop"]: row for row in summary.get("loops") or []}
     rows = []
     for name, spec in known.items():
         if loop is not None and name != loop:
