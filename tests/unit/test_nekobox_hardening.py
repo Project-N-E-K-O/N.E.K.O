@@ -132,6 +132,80 @@ async def test_a_day_whose_stack_did_not_settle_is_copied_but_not_resumed_from(t
                        stack_running=True, checkpoint={"version": 1}, quiet=False)
 
 
+async def test_a_day_copied_while_something_was_written_under_the_copy_is_taken_again(tmp_path, monkeypatch):
+    # The stack is quiet when the copy starts, and nothing holds it still while the copy is made:
+    # its timers go on, and one may write to memory or call a model in that moment. A copy made
+    # across such a write does not go with the sizes its checkpoint took of the record.
+    engine = _engine(tmp_path, days=4)
+    engine._started_real = 1.0
+    engine.plan = [_session(), _session("d02-evening", day=2), _session("d03-evening", day=3)]
+    name = engine.config.neko.character_name
+    facts = engine.layout.root / "memory" / name / "facts.json"
+    facts.parent.mkdir(parents=True, exist_ok=True)
+    facts.write_bytes(b"[]")
+    real_take = snapshots.take
+    under_the_copy = []  # what the stack does while each copy is made, in turn
+
+    def take(run_dir, root, **arguments):
+        meta = real_take(run_dir, root, **arguments)
+        if under_the_copy:
+            under_the_copy.pop(0)()
+        return meta
+
+    def append(path, data):
+        with path.open("ab") as handle:
+            handle.write(data)
+
+    monkeypatch.setattr(snapshots, "take", take)
+
+    # Memory is written while day 1 is copied. The day is taken again, and the copy with nothing
+    # written under it is the one kept: it can be resumed from, and it has what was written.
+    under_the_copy[:] = [lambda: facts.write_bytes(json.dumps([{"id": "fact_1", "text": "拷到一半写下的"}], ensure_ascii=False).encode("utf-8"))]
+    await engine._reach(engine.day_end(1), why="test")
+    meta = snapshots.read_meta(engine.run_dir, 1)
+    assert meta["quiet"] is True and meta["resumable"] is True and engine._counts["snapshots_retaken"] == 1
+    seen = _events(engine, "day_snapshot_written_under")
+    assert len(seen) == 1 and seen[0]["written"] == [f"memory/{name}/facts.json"] and seen[0]["attempt"] == 1
+    kept = snapshots.day_dir(engine.run_dir, 1) / "root" / "memory" / name / "facts.json"
+    assert json.loads(kept.read_bytes())[0]["id"] == "fact_1"
+
+    # A model call that comes back while day 2 is copied shows in the record, not in the data root.
+    under_the_copy[:] = [lambda: append(engine.layout.record / "clock_journal.txt", b"a line more\n")]
+    await engine._reach(engine.day_end(2), why="test")
+    assert snapshots.read_meta(engine.run_dir, 2)["resumable"] is True and engine._counts["snapshots_retaken"] == 2
+    assert _events(engine, "day_snapshot_written_under")[-1]["written"] == ["record/clock_journal.txt"]
+
+    # Written under every copy: after the last try the day is kept like one of a stack that was
+    # not quiet, for what it shows, and a resume would start from the day before.
+    under_the_copy[:] = [lambda: append(facts, b" ")] * 3
+    await engine._reach(engine.day_end(3), why="test")
+    meta = snapshots.read_meta(engine.run_dir, 3)
+    assert meta["quiet"] is False and meta["resumable"] is False and snapshots.latest_resumable(engine.run_dir)[0] == 2
+    assert engine._counts["snapshots_retaken"] == 5 and engine._counts["snapshots_while_busy"] == 1
+    assert not under_the_copy and [event["attempt"] for event in _events(engine, "day_snapshot_written_under")[-3:]] == [1, 2, 3]
+
+
+def test_what_a_watch_over_the_data_root_goes_by(tmp_path):
+    root = tmp_path / "root"
+    for name in ("memory/a.json", "memory/time.db", "memory/time.db-wal", "memory/time.db-shm", "memory/x.lock", "logs/app.log"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"1")
+    before = snapshots.root_state(root)
+    assert sorted(before) == ["memory/a.json", "memory/time.db", "memory/time.db-wal"]
+    # A database's shared-memory file is written to by whoever reads it (the copy included), a
+    # lock is taken and given back, a log only grows: none of them is a write under the copy.
+    for name in ("memory/time.db-shm", "memory/x.lock", "logs/app.log"):
+        (root / name).write_bytes(b"22")
+    assert snapshots.written_between(before, snapshots.root_state(root)) == []
+    # A write to a database shows in its log first; one in progress, in its temporary file.
+    (root / "memory/time.db-wal").write_bytes(b"22")
+    (root / "memory/new.json.tmp").write_bytes(b"1")
+    (root / "memory/a.json").unlink()
+    assert snapshots.written_between(before, snapshots.root_state(root)) == [
+        "memory/a.json", "memory/new.json.tmp", "memory/time.db-wal",
+    ]
+
+
 async def test_days_gone_through_and_days_with_a_snapshot_are_told_apart(tmp_path):
     engine = _engine(tmp_path, days=2)
     engine._started_real = 1.0

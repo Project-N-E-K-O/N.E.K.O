@@ -28,6 +28,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -137,6 +138,39 @@ def copy_tree(source: Path, target: Path, *, skip_top_level: frozenset[str] = _S
         files += 1
         size += destination.stat().st_size
     return {"files": files, "bytes": size}
+
+
+#: Left out of a watch over the data root. A lock file is taken and given back
+#: with nothing written; a database's shared-memory file is written to by
+#: whoever reads the database, the copy a snapshot makes of it included.
+_UNWATCHED_SUFFIXES = (".lock", "-shm")
+
+
+def root_state(root: Path, *, skip_top_level: frozenset[str] = _SKIPPED_TOP_LEVEL) -> dict[str, tuple[int, int]]:
+    """Size and time of last write of every file in a data root, by its path below the root.
+
+    Taken before and after the root is copied, the two say whether anything
+    was written under the copy (see ``written_between``). A database's
+    write-ahead log and the temporary file of a write in progress are
+    watched although they are not copied: they are where a write shows first.
+    """
+    state: dict[str, tuple[int, int]] = {}
+    for path in root.rglob("*"):
+        relative = path.relative_to(root)
+        if relative.parts[0] in skip_top_level or path.name.endswith(_UNWATCHED_SUFFIXES):
+            continue
+        try:
+            info = path.stat()
+        except OSError:
+            continue  # gone since it was listed; that it is gone shows against the other state
+        if stat.S_ISREG(info.st_mode):
+            state[relative.as_posix()] = (info.st_size, info.st_mtime_ns)
+    return state
+
+
+def written_between(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]]) -> list[str]:
+    """The files added, removed or written to between two states of a data root."""
+    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
 
 # ----------------------------------------------------------------------- indexing
@@ -544,7 +578,9 @@ __all__ = [
     "read_meta",
     "restore_root",
     "retire_days_after",
+    "root_state",
     "snapshots_dir",
     "stream_offsets",
     "take",
+    "written_between",
 ]

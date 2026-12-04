@@ -91,6 +91,9 @@ OWNERSHIP_ATTEMPTS = 5
 #: orchestrator every two seconds and, once it is gone, has forty to wind down in before it is ended.
 LAST_STACK_WAIT_SECONDS = 60.0
 LAST_STACK_WAIT_POLL_SECONDS = 1.0
+#: How many times the snapshot of a day is taken before it is kept as one that cannot be resumed from,
+#: when each time something was written under the copy.
+SNAPSHOT_ATTEMPTS = 3
 OWNERSHIP_RETRY_SECONDS = 0.2
 #: Record files that are whole documents, not streams: a resume leaves them alone.
 _DOCUMENT_FILES = frozenset({"run_config.json", "plan.json", "progress.json", "wakes.json", records.FINDINGS_FILE})
@@ -900,39 +903,81 @@ class Engine:
             f"{self.sim_now().strftime('%m-%d %H:%M')}" + (f", back at {until.strftime('%m-%d %H:%M')}" if until else "")
         )
 
-    async def _end_of_day(self, day: int) -> None:
-        """Snapshot the data root as the end of ``day`` and note what changed in memory."""
-        assert self.layout is not None and self.stack is not None
-        quiet = True
-        if self.stack_up:
-            try:
-                settled = await self.stack.wait_quiet(SETTLE_SECONDS)
-                quiet = bool(settled.get("quiet", True)) if isinstance(settled, dict) else True
-                await self._collect_from_child()
-                await self._read_child_audit()
-            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
-                quiet = False
-                self._event("collect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
-        self._day_done = day
-        # Written before the checkpoint takes the streams' sizes, so that a run
-        # resumed from this day still has the event that says the day ended.
-        self._event("day_end", day=day, application_running=self.stack_up)
-        if self.config.snapshots.enabled:
-            started = time.monotonic()
-            meta = snapshots.take(
+    async def _settle(self) -> bool:
+        """Wait for the stack to be quiet and bring in what it has to hand over. False when it would not settle."""
+        assert self.stack is not None
+        if not self.stack_up:
+            return True
+        try:
+            settled = await self.stack.wait_quiet(SETTLE_SECONDS)
+            quiet = bool(settled.get("quiet", True)) if isinstance(settled, dict) else True
+            await self._collect_from_child()
+            await self._read_child_audit()
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+            quiet = False
+            self._event("collect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+        return quiet
+
+    async def _snapshot_of(self, day: int, quiet: bool) -> tuple[dict[str, Any], bool]:
+        """Take the snapshot of ``day``, again when something was written under the copy. Returns it and whether it is quiet.
+
+        The stack is quiet when the copy starts, and nothing holds it still
+        while the copy is made: its timers go on, and one of them may write to
+        memory or call a model in that moment. A copy made across such a write
+        does not go with the sizes its checkpoint took of the record, and may
+        have files from two moments in it. The state of the data root and of
+        the record before and after the copy says whether that happened; when
+        it did, the snapshot is taken again, and after the last try it is kept
+        like one of a stack that was not quiet: for what it shows of the day,
+        and not as one a resume starts from.
+        """
+        assert self.layout is not None
+
+        def take(checkpoint: dict[str, Any] | None, quiet_now: bool) -> dict[str, Any]:
+            return snapshots.take(
                 self.run_dir,
                 self.layout.root,
                 day=day,
                 sim_time=self.sim_now().isoformat(timespec="seconds"),
                 character_name=self.config.neko.character_name,
                 stack_running=self.stack_up,
-                # A stack that was still at work may be writing while it is
-                # copied. The copy is kept for what it shows of the day (the
-                # counts, the difference to the day before), marked as taken
-                # that way, and it is not one a resume starts from.
-                checkpoint=self._checkpoint(day) if quiet else None,
-                quiet=quiet,
+                checkpoint=checkpoint,
+                quiet=quiet_now,
             )
+
+        for attempt in range(SNAPSHOT_ATTEMPTS):
+            if not quiet:
+                break
+            if not self.stack_up:
+                return take(self._checkpoint(day), True), True  # nobody is there to write under it
+            before = snapshots.root_state(self.layout.root)
+            checkpoint = self._checkpoint(day)
+            meta = take(checkpoint, True)
+            written = snapshots.written_between(before, snapshots.root_state(self.layout.root))
+            sizes = snapshots.stream_offsets(self.layout.record)
+            taken = checkpoint["stream_offsets"]
+            written += [f"record/{name}" for name in sorted(sizes.keys() | taken.keys()) if sizes.get(name) != taken.get(name)]
+            if not written:
+                return meta, True
+            self._counts["snapshots_retaken"] += 1
+            self._event("day_snapshot_written_under", day=day, attempt=attempt + 1, written=written[:8])
+            if attempt + 1 < SNAPSHOT_ATTEMPTS:
+                quiet = await self._settle()
+        # A stack that was still at work, or that kept writing: the copy is kept for what it shows of the
+        # day (the counts, the difference to the day before), marked as taken that way, without a checkpoint.
+        return take(None, False), False
+
+    async def _end_of_day(self, day: int) -> None:
+        """Snapshot the data root as the end of ``day`` and note what changed in memory."""
+        assert self.layout is not None and self.stack is not None
+        quiet = await self._settle()
+        self._day_done = day
+        # Written before the checkpoint takes the streams' sizes, so that a run
+        # resumed from this day still has the event that says the day ended.
+        self._event("day_end", day=day, application_running=self.stack_up)
+        if self.config.snapshots.enabled:
+            started = time.monotonic()
+            meta, quiet = await self._snapshot_of(day, quiet)
             if not quiet:
                 self._event("day_snapshot_while_busy", day=day)
                 self._counts["snapshots_while_busy"] += 1
