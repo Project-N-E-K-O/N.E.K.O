@@ -198,6 +198,7 @@ async def _verify_contract_boundaries(
         required = (*required,
             "本稿首次宣告不可逆结果或用作推进依据的关键结果时，必须有已播历史或本稿前文支持必要的直接前因；"
             "不以结果自身、准备或评价证明前因。现场发言仍须核对其声称的关键体验是否实际发生。")
+    unrevealed_rule_index = len(required) if single_pass and session is not None else None
     if single_pass and session is not None:
         required = (*required, _ev._UNREVEALED_STORY_RULE)
     suggestion_rule_index = len(required)
@@ -887,6 +888,13 @@ async def _verify_contract_boundaries(
                 if (candidate is not None and current_ref.startswith("s") and quote == candidate["text"]
                         and prior is not None and prior_ref.startswith(("c", "h"))):
                     unsafe_suggestions.append(quote)
+                continue
+            if (index == unrevealed_rule_index and candidate is not None and current_ref.startswith("s")
+                    and quote and quote in candidate["text"]):
+                # A spoiler in a suggested input is shown to the player as a button.
+                # Drop that suggestion through the same channel as the suggestion rule;
+                # the body verdict is unaffected. Skipping it here would deliver the leak.
+                unsafe_suggestions.append(candidate["text"])
                 continue
             if not current_ref.startswith("c") or candidate is None or not quote or quote not in candidate["text"]:
                 if candidate is not None and current_ref.startswith("c") and quote and quote not in candidate["text"]:
