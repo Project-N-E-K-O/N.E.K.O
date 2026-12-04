@@ -614,14 +614,27 @@ async def default_group_prefilter(
         if not isinstance(usage_meta, dict):
             resp_meta = getattr(response, "response_metadata", None)
             usage_meta = resp_meta.get("token_usage") if isinstance(resp_meta, dict) else None
+        def _safe_nonneg_int(raw: Any) -> int:
+            if isinstance(raw, bool) or raw is None:
+                return 0
+            try:
+                val = int(raw)
+            except (TypeError, ValueError, OverflowError):
+                return 0
+            return val if val > 0 else 0
+
         if isinstance(usage_meta, dict):
-            tot = usage_meta.get("total_tokens")
-            if isinstance(tot, (int, float)) and not isinstance(tot, bool) and tot > 0:
-                measured_tokens = int(tot)
+            tot = _safe_nonneg_int(usage_meta.get("total_tokens"))
+            if tot > 0:
+                measured_tokens = tot
             else:
-                in_u = int(usage_meta.get("input_tokens") or usage_meta.get("prompt_tokens") or 0)
-                out_u = int(usage_meta.get("output_tokens") or usage_meta.get("completion_tokens") or 0)
-                measured_tokens = max(0, in_u) + max(0, out_u)
+                in_u = _safe_nonneg_int(usage_meta.get("input_tokens")) or _safe_nonneg_int(
+                    usage_meta.get("prompt_tokens")
+                )
+                out_u = _safe_nonneg_int(usage_meta.get("output_tokens")) or _safe_nonneg_int(
+                    usage_meta.get("completion_tokens")
+                )
+                measured_tokens = in_u + out_u
         if measured_tokens <= 0:
             measured_tokens = est_input_tokens + max(1, count_tokens(content))
         if content.startswith("```"):
@@ -683,6 +696,8 @@ class ExternalChannelAdapter:
         self._pending_batches: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self._scheduled_ids_lock = threading.Lock()
         self._scheduled_msg_ids: set[int] = set()
+        self._inflight_msg_ids: set[int] = set()
+        self._deferred_approved_replays: dict[int, dict[str, Any]] = {}
         self._pending_mark_dispatched_ids: set[int] = set()
         self._channel_runners: dict[str, asyncio.Task[Any]] = {}
         self._dispatch_tasks: set[asyncio.Task[Any]] = set()
@@ -784,7 +799,37 @@ class ExternalChannelAdapter:
                         if isinstance(mid, int) and mid > 0 and mid not in msg_to_card:
                             msg_to_card[mid] = appr_id
 
-            protected_id_set = set(msg_to_card.keys()) | set(scheduled_snapshot)
+            # Also protect messages referenced by live pending dialogue_turn / group_prefilter
+            # approval cards so a restart while a card is still awaiting decision never TTL-sweeps
+            # its waiting_msg_ids out from under the pending card.
+            pending_card_ids: set[int] = set()
+            try:
+                pend_rows = conn.execute(
+                    "SELECT payload_json FROM approval_requests "
+                    "WHERE status = 'pending' AND expires_at > ?",
+                    (now,),
+                ).fetchall()
+            except sqlite3.OperationalError as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+                pend_rows = []
+            for pr in pend_rows:
+                try:
+                    pp = json.loads(pr["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(pp, dict) or str(pp.get("tool") or "").strip().lower() not in (
+                    "dialogue_turn",
+                    "group_prefilter",
+                ):
+                    continue
+                raw_wids = pp.get("waiting_msg_ids")
+                if isinstance(raw_wids, list):
+                    for mid in raw_wids:
+                        if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+                            pending_card_ids.add(mid)
+
+            protected_id_set = set(msg_to_card.keys()) | pending_card_ids | set(scheduled_snapshot)
             if protected_id_set:
                 protected_ids = sorted(protected_id_set)
                 prot_placeholders = ",".join("?" for _ in protected_ids)
@@ -1012,6 +1057,8 @@ class ExternalChannelAdapter:
                         await asyncio.sleep(min(0.25, self._retry_base_delay))
         with self._scheduled_ids_lock:
             self._scheduled_msg_ids.intersection_update(self._pending_mark_dispatched_ids)
+            self._inflight_msg_ids.clear()
+        self._deferred_approved_replays.clear()
 
     # ------------------------------------------------------------------
     # Plugin <-> Platform 1:1 bindings
@@ -2183,122 +2230,156 @@ class ExternalChannelAdapter:
                 queued = self._pending_batches.pop(channel_slug, [])
                 if not queued:
                     continue
-                if len(queued) > 1:
-                    queued.sort(key=lambda it: (0, int(it["id"])) if isinstance(it.get("id"), int) else (1, 0))
-                batch, overflow = self._split_fitting_batch(
-                    queued, max_tokens=int(settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
-                )
-                # Isolate mixed-sender batches whenever any participating sender has an enabled
-                # actor-scoped budget rule so a trailing sender can neither bypass another actor's
-                # cap nor absorb that actor's usage.
-                if self._governance is not None and len(batch) > 1:
-                    b_plat = str(batch[-1].get("platform") or "")
-                    b_ct = str(batch[-1].get("chat_type") or "")
-
-                    def _item_actor_sig(it: dict[str, Any]) -> tuple[str, ...]:
-                        aks: list[str] = []
-                        if it.get("sender_id") and not it.get("synthetic_sender"):
-                            ak = _canonical_account_id(f"{b_plat}:{it['sender_id']}")
-                            if ak:
-                                aks.append(ak)
-                        raw_orig = it.get("origin_budget_actor_keys")
-                        if isinstance(raw_orig, (list, tuple)):
-                            for orig in raw_orig:
-                                ak = _canonical_account_id(str(orig or ""))
-                                if ak and ak not in aks:
-                                    aks.append(ak)
-                        return tuple(aks)
-
-                    item_sigs = [_item_actor_sig(it) for it in batch]
-                    b_actors = list(dict.fromkeys(ak for sig in item_sigs for ak in sig))
-                    if len(set(item_sigs)) > 1 and b_actors:
-                        try:
-                            constrained = await self._governance.actors_with_budget_rules(
-                                b_actors,
-                                channel_slug=channel_slug,
-                                platform=b_plat,
-                                chat_type=b_ct,
-                            )
-                        except Exception:  # noqa: BLE001 - fail closed by isolating per sender on lookup error
-                            constrained = set(b_actors)
-                        if constrained:
-                            first_sig = item_sigs[0]
-                            split_idx = 1
-                            while split_idx < len(batch) and item_sigs[split_idx] == first_sig:
-                                split_idx += 1
-                            if split_idx < len(batch):
-                                overflow = list(batch[split_idx:]) + list(overflow)
-                                batch = list(batch[:split_idx])
-                if overflow:
-                    self._pending_batches[channel_slug] = overflow + self._pending_batches.get(channel_slug, [])
-                try:
-                    outcome = await self.process_batch(batch)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - background dispatch must never crash loop
-                    logger.warning(
-                        "[Messenger] batch dispatch failed for %s (exc_type=%s)",
-                        channel_slug,
-                        type(exc).__name__,
-                    )
-                    # Preserve dispatch_pending=1 when dispatch/enqueue fails before committing
-                    # so transient ledger errors remain recoverable on runtime retry or restart.
+                inflight_ids: set[int] = {
+                    int(it["id"]) for it in queued if isinstance(it.get("id"), int)
+                }
+                if inflight_ids:
                     with self._scheduled_ids_lock:
-                        for it in batch:
-                            raw_id = it.get("id")
-                            if isinstance(raw_id, int):
-                                self._scheduled_msg_ids.discard(raw_id)
-                    if not self._closed:
-                        self._schedule_pending_retry()
-                else:
-                    fail_reason = (
-                        str(outcome.reason or "")
-                        if (outcome is not None and not outcome.ok)
-                        else ""
+                        self._inflight_msg_ids.update(inflight_ids)
+                requeue_after_finally: list[dict[str, Any]] = []
+                try:
+                    if len(queued) > 1:
+                        queued.sort(key=lambda it: (0, int(it["id"])) if isinstance(it.get("id"), int) else (1, 0))
+                    batch, overflow = self._split_fitting_batch(
+                        queued, max_tokens=int(settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
                     )
-                    if fail_reason == "awaiting_approval":
-                        # Hold only regular inbound waiting messages under the pending approval card;
-                        # release any system-wake IDs so they are never stranded outside waiting_msg_ids.
+                    # Isolate mixed-sender batches whenever any participating sender has an enabled
+                    # actor-scoped budget rule so a trailing sender can neither bypass another actor's
+                    # cap nor absorb that actor's usage.
+                    if self._governance is not None and len(batch) > 1:
+                        b_plat = str(batch[-1].get("platform") or "")
+                        b_ct = str(batch[-1].get("chat_type") or "")
+
+                        def _item_actor_sig(it: dict[str, Any]) -> tuple[str, ...]:
+                            aks: list[str] = []
+                            if it.get("sender_id") and not it.get("synthetic_sender"):
+                                ak = _canonical_account_id(f"{b_plat}:{it['sender_id']}")
+                                if ak:
+                                    aks.append(ak)
+                            raw_orig = it.get("origin_budget_actor_keys")
+                            if isinstance(raw_orig, (list, tuple)):
+                                for orig in raw_orig:
+                                    ak = _canonical_account_id(str(orig or ""))
+                                    if ak and ak not in aks:
+                                        aks.append(ak)
+                            return tuple(aks)
+
+                        item_sigs = [_item_actor_sig(it) for it in batch]
+                        b_actors = list(dict.fromkeys(ak for sig in item_sigs for ak in sig))
+                        if len(set(item_sigs)) > 1 and b_actors:
+                            try:
+                                constrained = await self._governance.actors_with_budget_rules(
+                                    b_actors,
+                                    channel_slug=channel_slug,
+                                    platform=b_plat,
+                                    chat_type=b_ct,
+                                )
+                            except Exception:  # noqa: BLE001 - fail closed by isolating per sender on lookup error
+                                constrained = set(b_actors)
+                            if constrained:
+                                first_sig = item_sigs[0]
+                                split_idx = 1
+                                while split_idx < len(batch) and item_sigs[split_idx] == first_sig:
+                                    split_idx += 1
+                                if split_idx < len(batch):
+                                    overflow = list(batch[split_idx:]) + list(overflow)
+                                    batch = list(batch[:split_idx])
+                    if overflow:
+                        for ov in overflow:
+                            ov_id = ov.get("id")
+                            if isinstance(ov_id, int):
+                                deferred_ov = self._deferred_approved_replays.pop(ov_id, None)
+                                if deferred_ov and not ov.get("approved_dialogue_card_id"):
+                                    ov["approved_dialogue_card_id"] = deferred_ov.get("approved_dialogue_card_id", "")
+                        self._pending_batches[channel_slug] = overflow + self._pending_batches.get(channel_slug, [])
+                        overflow_ids = {int(it["id"]) for it in overflow if isinstance(it.get("id"), int)}
+                        if overflow_ids:
+                            with self._scheduled_ids_lock:
+                                self._inflight_msg_ids.difference_update(overflow_ids)
+                            inflight_ids.difference_update(overflow_ids)
+                    try:
+                        outcome = await self.process_batch(batch)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - background dispatch must never crash loop
+                        logger.warning(
+                            "[Messenger] batch dispatch failed for %s (exc_type=%s)",
+                            channel_slug,
+                            type(exc).__name__,
+                        )
+                        # Preserve dispatch_pending=1 when dispatch/enqueue fails before committing
+                        # so transient ledger errors remain recoverable on runtime retry or restart.
                         with self._scheduled_ids_lock:
                             for it in batch:
-                                if it.get("is_system_wake"):
+                                raw_id = it.get("id")
+                                if isinstance(raw_id, int):
+                                    self._scheduled_msg_ids.discard(raw_id)
+                        if not self._closed:
+                            self._schedule_pending_retry()
+                    else:
+                        fail_reason = (
+                            str(outcome.reason or "")
+                            if (outcome is not None and not outcome.ok)
+                            else ""
+                        )
+                        if fail_reason == "awaiting_approval":
+                            # Hold only regular inbound waiting messages under the pending approval card;
+                            # release any system-wake IDs so they are never stranded outside waiting_msg_ids.
+                            with self._scheduled_ids_lock:
+                                for it in batch:
+                                    if it.get("is_system_wake"):
+                                        raw_id = it.get("id")
+                                        if isinstance(raw_id, int):
+                                            self._scheduled_msg_ids.discard(raw_id)
+                            for it in batch:
+                                raw_id = it.get("id")
+                                if isinstance(raw_id, int):
+                                    deferred_item = self._deferred_approved_replays.pop(raw_id, None)
+                                    if deferred_item is not None and not self._closed:
+                                        requeue_after_finally.append(deferred_item)
+                            continue
+                        if fail_reason == "plugin_binding_disabled":
+                            # Keep system-wake rows dispatch_pending=1 for recovery when the plugin
+                            # binding is re-enabled; release in-memory markers without spinning retries.
+                            with self._scheduled_ids_lock:
+                                for it in batch:
                                     raw_id = it.get("id")
                                     if isinstance(raw_id, int):
                                         self._scheduled_msg_ids.discard(raw_id)
-                        continue
-                    if fail_reason == "plugin_binding_disabled":
-                        # Keep system-wake rows dispatch_pending=1 for recovery when the plugin
-                        # binding is re-enabled; release in-memory markers without spinning retries.
-                        with self._scheduled_ids_lock:
-                            for it in batch:
-                                raw_id = it.get("id")
-                                if isinstance(raw_id, int):
-                                    self._scheduled_msg_ids.discard(raw_id)
-                        continue
-                    keep_pending = self._closed or (
-                        outcome is not None
-                        and not outcome.ok
-                        and (
-                            fail_reason == "host_shutting_down"
-                            or (not outcome.tool_used and _is_retriable_pre_execution_reason(fail_reason))
-                        )
-                    )
-                    if keep_pending:
-                        with self._scheduled_ids_lock:
-                            for it in batch:
-                                raw_id = it.get("id")
-                                if isinstance(raw_id, int):
-                                    self._scheduled_msg_ids.discard(raw_id)
-                        if not self._closed and fail_reason != "host_shutting_down":
-                            self._schedule_pending_retry()
-                    else:
-                        if fail_reason == "agent_dismissed":
-                            logger.info(
-                                "[Messenger] skipped dispatch for %s: messenger session dismissed",
-                                channel_slug,
+                            continue
+                        keep_pending = self._closed or (
+                            outcome is not None
+                            and not outcome.ok
+                            and (
+                                fail_reason == "host_shutting_down"
+                                or (not outcome.tool_used and _is_retriable_pre_execution_reason(fail_reason))
                             )
-                        self._pending_retry_streak = 0
-                        await self._mark_batch_dispatched(batch)
+                        )
+                        if keep_pending:
+                            with self._scheduled_ids_lock:
+                                for it in batch:
+                                    raw_id = it.get("id")
+                                    if isinstance(raw_id, int):
+                                        self._scheduled_msg_ids.discard(raw_id)
+                            if not self._closed and fail_reason != "host_shutting_down":
+                                self._schedule_pending_retry()
+                        else:
+                            if fail_reason == "agent_dismissed":
+                                logger.info(
+                                    "[Messenger] skipped dispatch for %s: messenger session dismissed",
+                                    channel_slug,
+                                )
+                            self._pending_retry_streak = 0
+                            await self._mark_batch_dispatched(batch)
+                finally:
+                    if inflight_ids:
+                        with self._scheduled_ids_lock:
+                            self._inflight_msg_ids.difference_update(inflight_ids)
+                        for mid in inflight_ids:
+                            self._deferred_approved_replays.pop(mid, None)
+                    for deferred_item in requeue_after_finally:
+                        if not self._closed:
+                            self._schedule_batch_dispatch(channel_slug, deferred_item)
         finally:
             if self._channel_runners.get(channel_slug) is asyncio.current_task():
                 self._channel_runners.pop(channel_slug, None)
@@ -3308,29 +3389,30 @@ class ExternalChannelAdapter:
 
         if not batch or self._closed:
             return None
-        # Filter out any system wake rows already claimed and cleared by an earlier turn.
-        wake_ids = [
+        # Filter out any system wake or approved-replay rows already claimed and cleared by an earlier turn.
+        pending_check_ids = [
             int(it["id"])
             for it in batch
-            if it.get("is_system_wake") and isinstance(it.get("id"), int)
+            if isinstance(it.get("id"), int)
+            and (it.get("is_system_wake") or it.get("approved_dialogue_card_id"))
         ]
-        if wake_ids:
-            def _still_pending_wakes(conn: sqlite3.Connection) -> set[int]:
-                placeholders = ",".join("?" for _ in wake_ids)
+        if pending_check_ids:
+            def _still_pending_rows(conn: sqlite3.Connection) -> set[int]:
+                placeholders = ",".join("?" for _ in pending_check_ids)
                 rows = conn.execute(
                     f"SELECT id FROM channel_messages WHERE id IN ({placeholders}) AND dispatch_pending = 1",
-                    tuple(wake_ids),
+                    tuple(pending_check_ids),
                 ).fetchall()
                 return {int(r["id"]) for r in rows}
 
-            pending_wake_ids = await self._ledger.run(_still_pending_wakes)
+            still_pending_ids = await self._ledger.run(_still_pending_rows)
             filtered_batch = [
                 it
                 for it in batch
                 if not (
-                    it.get("is_system_wake")
-                    and isinstance(it.get("id"), int)
-                    and int(it["id"]) not in pending_wake_ids
+                    isinstance(it.get("id"), int)
+                    and (it.get("is_system_wake") or it.get("approved_dialogue_card_id"))
+                    and int(it["id"]) not in still_pending_ids
                 )
             ]
             if not filtered_batch:
@@ -3688,10 +3770,16 @@ class ExternalChannelAdapter:
                         pf_accounted = False
 
                         def _launch_pf_accounting(
-                            invoked_flag: bool, *, mark_passed: bool = False
+                            invoked_flag: bool,
+                            *,
+                            mark_passed: bool = False,
+                            mark_silent_dispatched: bool = False,
                         ) -> asyncio.Task[Any] | None:
                             nonlocal pf_accounted, pf_reserved_ids, pf_eff_id
-                            if pf_accounted or (self._governance is None and not (mark_passed and batch_in_ids)):
+                            if pf_accounted or (
+                                self._governance is None
+                                and not ((mark_passed or mark_silent_dispatched) and batch_in_ids)
+                            ):
                                 return None
                             pf_accounted = True
                             gov_pf = self._governance
@@ -3711,6 +3799,10 @@ class ExternalChannelAdapter:
                                 if pf_dur > 0.0:
                                     actual_usage["duration"] = pf_dur
                             pass_ids = list(batch_in_ids) if mark_passed else []
+                            silent_ids = list(batch_in_ids) if mark_silent_dispatched else []
+                            if silent_ids:
+                                with self._scheduled_ids_lock:
+                                    self._pending_mark_dispatched_ids.update(silent_ids)
 
                             async def _settle_pf() -> None:
                                 if gov_pf is not None and not invoked_flag and eff_id_saved > 0:
@@ -3762,6 +3854,36 @@ class ExternalChannelAdapter:
                                                 )
                                                 break
                                             await asyncio.sleep(0.05 * (2 ** attempt))
+                                if silent_ids:
+                                    def _mark_silent_dispatched(conn: sqlite3.Connection) -> None:
+                                        placeholders = ",".join("?" for _ in silent_ids)
+                                        conn.execute(
+                                            f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
+                                            tuple(silent_ids),
+                                        )
+
+                                    silent_marked = False
+                                    for attempt in range(5):
+                                        try:
+                                            await self._ledger.run(_mark_silent_dispatched)
+                                            silent_marked = True
+                                            break
+                                        except sqlite3.OperationalError:
+                                            if attempt >= 4:
+                                                logger.warning(
+                                                    "[Messenger] failed to persist silent prefilter dispatch_pending=0 "
+                                                    "for %s after retries",
+                                                    channel_slug,
+                                                )
+                                                break
+                                            await asyncio.sleep(0.05 * (2 ** attempt))
+                                    if silent_marked:
+                                        with self._scheduled_ids_lock:
+                                            for mid in silent_ids:
+                                                self._pending_mark_dispatched_ids.discard(mid)
+                                                self._scheduled_msg_ids.discard(mid)
+                                    elif not self._closed:
+                                        self._schedule_pending_retry()
 
                             track_pf = getattr(gov_pf, "_track_bg_task", None) if gov_pf is not None else None
                             if callable(track_pf):
@@ -3784,7 +3906,11 @@ class ExternalChannelAdapter:
                             # settlement and prefilter_passed persistence finish together on shutdown.
                             for it in non_wake_items:
                                 it["prefilter_passed"] = True
-                        pf_settle_task = _launch_pf_accounting(pf_invoked, mark_passed=bool(should_reply))
+                        pf_settle_task = _launch_pf_accounting(
+                            pf_invoked,
+                            mark_passed=bool(should_reply),
+                            mark_silent_dispatched=bool(pf_invoked and not should_reply),
+                        )
                         if pf_settle_task is not None:
                             await asyncio.shield(pf_settle_task)
                         if not should_reply:
@@ -4397,6 +4523,18 @@ class ExternalChannelAdapter:
                 final_usage["tokens"] = float(actual_tokens)
             if actual_duration > 0.0:
                 final_usage["duration"] = actual_duration
+            ok_notice_ids: list[int] = []
+            if result.ok:
+                # Register consumed piggybacked notices before awaiting shielded budget settlement
+                # so shutdown cancellation mid-settlement still flushes their dispatch_pending=0.
+                ok_notice_ids = [
+                    int(nid)
+                    for nid in (turn_state.get("system_notice_ids") or ())
+                    if isinstance(nid, int)
+                ]
+                if ok_notice_ids:
+                    with self._scheduled_ids_lock:
+                        self._pending_mark_dispatched_ids.update(ok_notice_ids)
             settle_task = _launch_turn_budget_settle(
                 actual_usage=final_usage,
                 reference_id=str(result.session_id or "dialogue_turn"),
@@ -4405,7 +4543,10 @@ class ExternalChannelAdapter:
                 try:
                     await asyncio.shield(settle_task)
                 except asyncio.CancelledError:
-                    if not result.ok:
+                    if result.ok:
+                        if ok_notice_ids and not self._closed:
+                            self._schedule_pending_retry()
+                    else:
                         _release_unconfirmed_notices(schedule_retry=True)
                         if (
                             consumed_effect_row_id > 0
@@ -5440,14 +5581,29 @@ class ExternalChannelAdapter:
 
                         replayed = await self._ledger.run(_load_waiting_batch)
                         if replayed and not self._closed:
-                            queued_ids = {
-                                int(it["id"])
+                            queued_by_id = {
+                                int(it["id"]): it
                                 for it in self._pending_batches.get(channel_slug, [])
                                 if isinstance(it.get("id"), int)
                             }
+                            with self._scheduled_ids_lock:
+                                inflight_ids = set(self._inflight_msg_ids)
+                                pending_mark_ids = set(self._pending_mark_dispatched_ids)
                             for item in replayed:
-                                if int(item["id"]) not in queued_ids:
-                                    self._schedule_batch_dispatch(channel_slug, item)
+                                mid = int(item["id"])
+                                if mid in pending_mark_ids:
+                                    continue
+                                existing_queued = queued_by_id.get(mid)
+                                if existing_queued is not None:
+                                    if not existing_queued.get("approved_dialogue_card_id"):
+                                        existing_queued["approved_dialogue_card_id"] = item.get(
+                                            "approved_dialogue_card_id", ""
+                                        )
+                                    continue
+                                if mid in inflight_ids:
+                                    self._deferred_approved_replays[mid] = item
+                                    continue
+                                self._schedule_batch_dispatch(channel_slug, item)
                     return
 
                 now = self._clock()

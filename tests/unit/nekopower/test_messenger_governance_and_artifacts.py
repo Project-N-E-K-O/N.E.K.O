@@ -3223,6 +3223,9 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
             text="hello admission cancel",
             created_at=now[0],
         )
+        await host.ledger.run(
+            lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 1 WHERE id = ?", (m_adm,))
+        )
         r_adm0 = await host.channel_adapter.process_batch(
             [
                 {
@@ -3323,6 +3326,9 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
             external_chat_id="g1",
             text="hello restore cancel shield",
             created_at=now[0],
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 1 WHERE id = ?", (m_res2,))
         )
         res2_batch = [
             {
@@ -6143,5 +6149,507 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                 host.ledger.run = orig_lr_race  # type: ignore[method-assign]
         finally:
             await host.governance.delete_budget_rule(race_rule["id"])
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cover round-27 CodeRabbit channel_adapter lifecycle and prefilter regressions."""
+    import types
+
+    from nekopower.host.channel import DialogueTurnResult
+    from nekopower.host.channel_adapter import default_group_prefilter
+
+    # (a) CR PRRT_kwDOPD8VW86_v0Rm: malformed non-numeric usage metadata degrades to fallback estimate
+    # instead of raising ValueError and forcing default_group_prefilter to return False.
+    class _FakeCM:
+        def get_model_api_config(self, tier: str) -> dict[str, Any]:
+            assert tier == "recognition"
+            return {"model": "test-recog", "api_key": "k-test", "base_url": "http://localhost"}
+
+    class _FakeLLM:
+        async def ainvoke(self, messages: Any) -> Any:
+            return types.SimpleNamespace(
+                content='{"reply": true}',
+                usage_metadata={
+                    "total_tokens": "not-a-number",
+                    "input_tokens": "unknown",
+                    "output_tokens": None,
+                },
+                response_metadata={},
+            )
+
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _FakeCM())
+    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda **kwargs: _FakeLLM())
+    pf_sink: dict[str, Any] = {}
+    pf_ok = await default_group_prefilter(
+        "Xiao8",
+        [{"id": 1, "sender_name": "Alice", "text": "anyone around?"}],
+        usage_sink=pf_sink,
+    )
+    assert pf_ok is True
+    assert pf_sink.get("invoked") is True and int(pf_sink.get("tokens_used") or 0) > 0
+    monkeypatch.undo()
+
+    now = [1_770_600_000.0]
+    bridge = _FakeMemoryBridge({"qq:10001"})
+    conv = RecentConversation(clock=lambda: now[0])
+    host = NekoPowerHost(root=tmp_path / "np_r27", memory_bridge=bridge, conversation=conv)
+    host.governance._clock = lambda: now[0]
+    host.channel_adapter._clock = lambda: now[0]
+    host.shared_artifacts._clock = lambda: now[0]
+    host.channel_adapter._debounce_seconds = 0.0
+    try:
+        await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq")
+        await host.channel_adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="g1",
+            chat_type="group",
+            authorized=True,
+            lanlan_name="Xiao8",
+            respond_mode="prefilter",
+        )
+        await host.channel_adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="g2",
+            chat_type="group",
+            authorized=True,
+            lanlan_name="Xiao8",
+            respond_mode="always",
+        )
+        grp_slug = _channel_storage_key("Xiao8", "ext_qq_group", "g1")
+        grp2_slug = _channel_storage_key("Xiao8", "ext_qq_group", "g2")
+
+        # (b) CR PRRT_kwDOPD8VW86_v0Rw: recover_pending_inbound protects messages referenced by live
+        # pending dialogue_turn approval cards from 24h TTL sweep while sweeping unprotected stale rows.
+        pol_dt = await host.governance.upsert_policy(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            action_pattern="dialogue_turn",
+            mode="require_approval",
+            created_by="desktop_ui",
+        )
+        m_protected = await _seed_channel_message(
+            host,
+            channel_slug=grp2_slug,
+            external_chat_id="g2",
+            sender_id="alice",
+            text="waiting on pending approval card",
+            created_at=now[0] - 108_000.0,  # 30h old (> 24h TTL)
+        )
+        m_unprotected = await _seed_channel_message(
+            host,
+            channel_slug=grp2_slug,
+            external_chat_id="g2",
+            sender_id="bob",
+            text="stale unrelated message",
+            created_at=now[0] - 108_000.0,  # 30h old (> 24h TTL)
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 1, "
+                "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id IN (?, ?)",
+                (m_protected, m_unprotected),
+            )
+        )
+        pend_card = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp2_slug,
+            action_kind="dialogue_turn",
+            target_scope=grp2_slug,
+            payload={"tool": "dialogue_turn", "args_hash": "h_ttl_prot", "waiting_msg_ids": [m_protected]},
+            reason="live pending card protects older message",
+            ttl_seconds=3600.0,
+        )
+        orig_sched = host.channel_adapter._schedule_batch_dispatch
+        recovered_ids: list[int] = []
+        host.channel_adapter._schedule_batch_dispatch = lambda _slug, item: recovered_ids.append(  # type: ignore[method-assign]
+            int(item["id"])
+        )
+        try:
+            await host.channel_adapter.recover_pending_inbound()
+        finally:
+            host.channel_adapter._schedule_batch_dispatch = orig_sched  # type: ignore[method-assign]
+        assert m_protected in recovered_ids
+        assert m_unprotected not in recovered_ids
+        dp_rows = await host.ledger.run(
+            lambda conn: {
+                int(r["id"]): int(r["dispatch_pending"])
+                for r in conn.execute(
+                    "SELECT id, dispatch_pending FROM channel_messages WHERE id IN (?, ?)",
+                    (m_protected, m_unprotected),
+                ).fetchall()
+            }
+        )
+        assert dp_rows[m_protected] == 1
+        assert dp_rows[m_unprotected] == 0
+        await host.governance.resolve_approval_desktop(pend_card["id"], "deny", decided_by="desktop_ui")
+        await host.ledger.run(
+            lambda conn: conn.execute("UPDATE channel_messages SET dispatch_pending = 0 WHERE id = ?", (m_protected,))
+        )
+
+        # (c) CR PRRT_kwDOPD8VW86_v0R7: approved group_prefilter returning False still clears
+        # dispatch_pending=0 in the shielded settlement task if caller cancels mid-settlement.
+        pol_pf = await host.governance.upsert_policy(
+            scope_kind="channel",
+            scope_value=grp_slug,
+            action_pattern="group_prefilter",
+            mode="require_approval",
+            created_by="desktop_ui",
+        )
+        m_pf_silent = await _seed_channel_message(
+            host,
+            channel_slug=grp_slug,
+            external_chat_id="g1",
+            sender_id="alice",
+            text="quiet chatter",
+            created_at=now[0],
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 0, "
+                "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                (m_pf_silent,),
+            )
+        )
+        pf_card = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp_slug,
+            action_kind="group_prefilter",
+            target_scope=grp_slug,
+            payload={"tool": "group_prefilter", "args_hash": "h_pf_sil", "waiting_msg_ids": [m_pf_silent]},
+            reason="prefilter silent cancel test",
+        )
+        orig_wake = host.governance._on_requester_wake
+        host.governance._on_requester_wake = None
+        try:
+            await host.governance.resolve_approval_desktop(pf_card["id"], "once", decided_by="desktop_ui")
+        finally:
+            host.governance._on_requester_wake = orig_wake
+
+        pf_settle_entered = asyncio.Event()
+        pf_settle_release = asyncio.Event()
+        orig_pf_fn = host.channel_adapter._prefilter_fn
+        orig_settle_bud = host.governance.settle_budget_reservation
+
+        async def _silent_pf(lanlan_name: str, batch: Any, **kwargs: Any) -> bool:
+            sink = kwargs.get("usage_sink")
+            if isinstance(sink, dict):
+                sink["invoked"] = True
+                sink["tokens_used"] = 18
+                sink["duration_seconds"] = 0.02
+            return False
+
+        async def _gated_settle(*args: Any, **kwargs: Any) -> Any:
+            pf_settle_entered.set()
+            await pf_settle_release.wait()
+            return await orig_settle_bud(*args, **kwargs)
+
+        host.channel_adapter._prefilter_fn = _silent_pf
+        host.governance.settle_budget_reservation = _gated_settle  # type: ignore[method-assign]
+        t_pf_cancel = asyncio.create_task(
+            host.channel_adapter.process_batch(
+                [
+                    {
+                        "id": m_pf_silent,
+                        "event_id": f"M{m_pf_silent}",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g1",
+                        "channel_slug": grp_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g1",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "quiet chatter",
+                        "mentioned": False,
+                        "prefilter_passed": False,
+                        "approved_dialogue_card_id": pf_card["id"],
+                    }
+                ]
+            )
+        )
+        try:
+            await asyncio.wait_for(pf_settle_entered.wait(), timeout=5.0)
+            assert m_pf_silent in host.channel_adapter._pending_mark_dispatched_ids
+            t_pf_cancel.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t_pf_cancel
+        finally:
+            pf_settle_release.set()
+            host.channel_adapter._prefilter_fn = orig_pf_fn
+            host.governance.settle_budget_reservation = orig_settle_bud  # type: ignore[method-assign]
+            await host.governance.delete_policy(pol_pf["id"])
+        while host.governance._bg_tasks:
+            await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+        pf_dp_after = await host.ledger.run(
+            lambda conn: int(
+                conn.execute(
+                    "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (m_pf_silent,)
+                ).fetchone()["dispatch_pending"]
+            )
+        )
+        assert pf_dp_after == 0
+        assert m_pf_silent not in host.channel_adapter._pending_mark_dispatched_ids
+
+        # (d) CR PRRT_kwDOPD8VW86_v0SG: successful turn registers consumed piggybacked system notices
+        # in _pending_mark_dispatched_ids BEFORE awaiting shielded settlement so shutdown flushes them.
+        await host.governance.delete_policy(pol_dt["id"])
+        sys_notice_id = await host.ledger.run(
+            lambda conn: int(
+                conn.execute(
+                    "INSERT INTO channel_messages "
+                    "(channel_slug, plugin_id, platform, external_chat_id, external_message_id, "
+                    "direction, sender_id, sender_name, text, trust_tier, is_owner, mentioned, "
+                    "chat_type, lanlan_name, dispatch_pending, created_at) "
+                    "VALUES (?, 'governance', 'governance', ?, 'sys_notice_ok_cancel', 'system', '', 'governance', "
+                    "'[notice] approved', 'T2', 0, 1, 'group', 'Xiao8', 1, ?)",
+                    (grp2_slug, grp2_slug, now[0] - 1.0),
+                ).lastrowid
+            )
+        )
+        m_ok_turn = await _seed_channel_message(
+            host,
+            channel_slug=grp2_slug,
+            external_chat_id="g2",
+            sender_id="alice",
+            text="hello with notice",
+            created_at=now[0],
+        )
+        turn_settle_entered = asyncio.Event()
+        turn_settle_release = asyncio.Event()
+        orig_run_turn = host.channels.run_dialogue_turn
+
+        async def _ok_turn_with_prompt(**kwargs: Any) -> DialogueTurnResult:
+            builder = kwargs.get("prompt_builder")
+            if callable(builder):
+                await builder("sess_notice_cancel", False)
+            return DialogueTurnResult(
+                ok=True, fallback=False, text="done", session_id="sess_notice_cancel", tokens_used=20, duration_seconds=0.05
+            )
+
+        async def _gated_turn_settle(*args: Any, **kwargs: Any) -> Any:
+            turn_settle_entered.set()
+            await turn_settle_release.wait()
+            return await orig_settle_bud(*args, **kwargs)
+
+        host.channels.run_dialogue_turn = _ok_turn_with_prompt  # type: ignore[method-assign]
+        host.governance.settle_budget_reservation = _gated_turn_settle  # type: ignore[method-assign]
+        t_ok_cancel = asyncio.create_task(
+            host.channel_adapter.process_batch(
+                [
+                    {
+                        "id": m_ok_turn,
+                        "event_id": f"M{m_ok_turn}",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g2",
+                        "channel_slug": grp2_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g2",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "hello with notice",
+                        "mentioned": True,
+                    }
+                ]
+            )
+        )
+        try:
+            await asyncio.wait_for(turn_settle_entered.wait(), timeout=5.0)
+            assert sys_notice_id in host.channel_adapter._pending_mark_dispatched_ids
+            t_ok_cancel.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t_ok_cancel
+        finally:
+            turn_settle_release.set()
+            host.channels.run_dialogue_turn = orig_run_turn  # type: ignore[method-assign]
+            host.governance.settle_budget_reservation = orig_settle_bud  # type: ignore[method-assign]
+        while host.governance._bg_tasks:
+            await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+        await host.channel_adapter._flush_pending_mark_dispatched()
+        notice_dp_after = await host.ledger.run(
+            lambda conn: int(
+                conn.execute(
+                    "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (sys_notice_id,)
+                ).fetchone()["dispatch_pending"]
+            )
+        )
+        assert notice_dp_after == 0
+
+        # (e) CR PRRT_kwDOPD8VW86_v0SQ: wake_after_approval does NOT double-enqueue an in-flight
+        # approved message, AND replays without stranding if an in-flight turn unwinds awaiting_approval,
+        # AND process_batch drops stale approved_dialogue_card_id items whose dispatch_pending is 0.
+        pol_dt2 = await host.governance.upsert_policy(
+            scope_kind="channel",
+            scope_value=grp2_slug,
+            action_pattern="dialogue_turn",
+            mode="require_approval",
+            created_by="desktop_ui",
+        )
+        m_inflight = await _seed_channel_message(
+            host,
+            channel_slug=grp2_slug,
+            external_chat_id="g2",
+            sender_id="alice",
+            text="inflight dedup test",
+            created_at=now[0] + 1.0,
+        )
+        await host.ledger.run(
+            lambda conn: conn.execute(
+                "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 1, "
+                "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                (m_inflight,),
+            )
+        )
+        inf_card = await host.governance.create_approval(
+            kind="action",
+            lanlan_name="Xiao8",
+            requester_channel_slug=grp2_slug,
+            action_kind="dialogue_turn",
+            target_scope=grp2_slug,
+            payload={"tool": "dialogue_turn", "args_hash": "h_inf_1", "waiting_msg_ids": [m_inflight]},
+            reason="inflight dedup approval",
+        )
+        host.governance._on_requester_wake = None
+        try:
+            inf_approved = await host.governance.resolve_approval_desktop(inf_card["id"], "once", decided_by="desktop_ui")
+        finally:
+            host.governance._on_requester_wake = orig_wake
+        assert inf_approved is not None
+
+        turn_entered_inf = asyncio.Event()
+        turn_release_inf = asyncio.Event()
+        inf_turn_calls = 0
+
+        async def _gated_inf_turn(**kwargs: Any) -> DialogueTurnResult:
+            nonlocal inf_turn_calls
+            inf_turn_calls += 1
+            turn_entered_inf.set()
+            await turn_release_inf.wait()
+            return DialogueTurnResult(ok=True, fallback=False, text="ran once", tokens_used=15, duration_seconds=0.02)
+
+        host.channels.run_dialogue_turn = _gated_inf_turn  # type: ignore[method-assign]
+        try:
+            await host.channel_adapter.recover_pending_inbound()
+            await asyncio.wait_for(turn_entered_inf.wait(), timeout=5.0)
+            assert m_inflight in host.channel_adapter._inflight_msg_ids
+            # Concurrent wake_after_approval while m_inflight is actively executing must NOT enqueue duplicate.
+            await host.channel_adapter.wake_after_approval(inf_approved)
+            assert host.channel_adapter._pending_batches.get(grp2_slug, []) == []
+            turn_release_inf.set()
+            await host.channel_adapter.drain_pending_dispatches()
+            assert inf_turn_calls == 1
+            # Stale duplicate approved replay after dispatch_pending=0 must be ignored at process_batch entry.
+            stale_res = await host.channel_adapter.process_batch(
+                [
+                    {
+                        "id": m_inflight,
+                        "event_id": f"M{m_inflight}",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g2",
+                        "channel_slug": grp2_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g2",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "inflight dedup test",
+                        "mentioned": True,
+                        "approved_dialogue_card_id": inf_card["id"],
+                    }
+                ]
+            )
+            assert stale_res is None
+            assert inf_turn_calls == 1
+
+            # Now test inverse race: wake_after_approval fires while an in-flight batch is unwinding
+            # with awaiting_approval -> deferred replay must run automatically without stranding.
+            m_unwind = await _seed_channel_message(
+                host,
+                channel_slug=grp2_slug,
+                external_chat_id="g2",
+                sender_id="alice",
+                text="unwind awaiting approval race",
+                created_at=now[0] + 2.0,
+            )
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "UPDATE channel_messages SET dispatch_pending = 1, mentioned = 1, "
+                    "plugin_id = 'qq-bridge', chat_type = 'group', lanlan_name = 'Xiao8' WHERE id = ?",
+                    (m_unwind,),
+                )
+            )
+            unwind_entered = asyncio.Event()
+            unwind_release = asyncio.Event()
+            orig_proc = host.channel_adapter.process_batch
+            unwind_runs = 0
+            unwind_card_box: list[dict[str, Any]] = []
+
+            async def _first_awaiting_then_real(batch: Any, **kwargs: Any) -> Any:
+                nonlocal unwind_runs
+                unwind_runs += 1
+                if unwind_runs == 1:
+                    c = await host.governance.create_approval(
+                        kind="action",
+                        lanlan_name="Xiao8",
+                        requester_channel_slug=grp2_slug,
+                        action_kind="dialogue_turn",
+                        target_scope=grp2_slug,
+                        payload={"tool": "dialogue_turn", "args_hash": "h_unw_1", "waiting_msg_ids": [m_unwind]},
+                        reason="unwind race approval",
+                    )
+                    unwind_card_box.append(c)
+                    unwind_entered.set()
+                    await unwind_release.wait()
+                    return DialogueTurnResult(ok=False, fallback=False, reason="awaiting_approval")
+                return await orig_proc(batch, **kwargs)
+
+            host.channel_adapter.process_batch = _first_awaiting_then_real  # type: ignore[method-assign]
+            try:
+                host.channel_adapter._schedule_batch_dispatch(
+                    grp2_slug,
+                    {
+                        "id": m_unwind,
+                        "event_id": f"M{m_unwind}",
+                        "plugin_id": "qq-bridge",
+                        "platform": "qq",
+                        "chat_type": "group",
+                        "external_chat_id": "g2",
+                        "channel_slug": grp2_slug,
+                        "channel_kind": "ext_qq_group",
+                        "session_key": "g2",
+                        "lanlan_name": "Xiao8",
+                        "sender_id": "alice",
+                        "sender_name": "Alice",
+                        "text": "unwind awaiting approval race",
+                        "mentioned": True,
+                    },
+                )
+                await asyncio.wait_for(unwind_entered.wait(), timeout=5.0)
+                assert m_unwind in host.channel_adapter._inflight_msg_ids
+                # Owner approves while the first process_batch is STILL unwinding!
+                await host.governance.resolve_approval_desktop(
+                    unwind_card_box[0]["id"], "once", decided_by="desktop_ui"
+                )
+                assert m_unwind in host.channel_adapter._deferred_approved_replays
+                unwind_release.set()
+                await host.channel_adapter.drain_pending_dispatches()
+                assert unwind_runs == 2
+                assert inf_turn_calls == 2
+            finally:
+                host.channel_adapter.process_batch = orig_proc  # type: ignore[method-assign]
+        finally:
+            host.channels.run_dialogue_turn = orig_run_turn  # type: ignore[method-assign]
+            await host.governance.delete_policy(pol_dt2["id"])
     finally:
         await host.shutdown()
