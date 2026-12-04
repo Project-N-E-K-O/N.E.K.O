@@ -409,10 +409,13 @@ class ChatOpenAI:
         # Router hosts that want a top-level reasoning_effort (Requesty, Opper;
         # see config.providers.ROUTER_REASONING). Applied at request time so
         # Focus overrides use the same wire dialect.
-        from config.providers import rewrite_router_reasoning
+        from config.providers import rewrite_local_thinking, rewrite_router_reasoning
         extra_body, router_effort = rewrite_router_reasoning(self.base_url, self.model, extra_body)
         if router_effort is not None:
             p['reasoning_effort'] = router_effort
+        # Loopback llama.cpp only reads enable_thinking under chat_template_kwargs
+        # (see config.providers.rewrite_local_thinking); a no-op for remote hosts.
+        extra_body = rewrite_local_thinking(self.base_url, extra_body)
         if extra_body:
             p["extra_body"] = extra_body
         # Tool calling: per-call overrides take priority over instance default

@@ -295,7 +295,9 @@ def get_extra_body(model: str, base_url: str | None = None) -> dict | None:
 
     ``base_url`` lets a router host map its own model id onto the registered
     upstream id (see ``ROUTER_REASONING``); without it the lookup is by model
-    name only.
+    name only. On a loopback endpoint (local llama.cpp / LM Studio) a Qwen
+    hybrid id that is not registered (a GGUF such as ``qwen3.5-4b``) still
+    defaults to thinking on, so it gets the Qwen thinking-off body.
 
     Returns:
         The matching extra_body dict; an empty dict when the model needs no
@@ -303,7 +305,10 @@ def get_extra_body(model: str, base_url: str | None = None) -> dict | None:
     """
     if not model:
         return None
-    return MODELS_EXTRA_BODY_MAP.get(resolve_router_model(model, base_url), {})
+    resolved = resolve_router_model(model, base_url)
+    if resolved not in MODELS_EXTRA_BODY_MAP and is_local_endpoint(base_url) and is_local_qwen_model(model):
+        return dict(EXTRA_BODY_OPENAI)
+    return MODELS_EXTRA_BODY_MAP.get(resolved, {})
 
 
 def get_agent_extra_body(model: str, base_url: str | None = None) -> dict | None:
@@ -311,6 +316,55 @@ def get_agent_extra_body(model: str, base_url: str | None = None) -> dict | None
     if not AGENT_USE_EXTRA_BODY:
         return None
     return get_extra_body(model, base_url)
+
+
+# Local llama.cpp (llama-server --jinja) reads thinking control ONLY from the Jinja
+# chat-template kwargs, not from the DashScope / vLLM top-level knobs:
+#   {"chat_template_kwargs": {"enable_thinking": false}}  → thinking off (works)
+#   {"enable_thinking": false}                            → ignored, 200 but no effect
+#   {"thinking": {"type": "disabled"}}                    → ignored, 200 but no effect
+# Observed (2026-12-04, llama.cpp / qwen3.5-4b GGUF Q4_K_M, n_ctx 16384): with no
+# control a hybrid Qwen spends the whole completion budget on ``reasoning_content``
+# and returns an empty ``content`` (finish_reason=length); a 1200-token actor turn
+# then either yields no answer or times out. With the template kwarg the same
+# request returns a clean answer in ~0.4 s.
+# Scope: loopback hosts only (127.0.0.1 / localhost / ::1), so no remote provider
+# request shape changes. Model ids served locally are free-form (GGUF file names
+# such as ``qwen3.5-4b``); ``is_local_qwen_model`` recognises the hybrid family.
+_LOCAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LOCAL_QWEN_PREFIXES = ("qwen", "qwq")
+
+
+def is_local_endpoint(base_url: str | None) -> bool:
+    """True when ``base_url`` points at a loopback host (local llama.cpp / LM Studio / Ollama)."""
+    return (urlsplit(str(base_url or "")).hostname or "").lower() in _LOCAL_LOOPBACK_HOSTS
+
+
+def is_local_qwen_model(model: str) -> bool:
+    """True for a Qwen hybrid family id as a local server names it (``qwen3.5-4b``, ``Qwen3-8B``)."""
+    name = (model or "").rsplit("/", 1)[-1].lower()
+    return name.startswith(_LOCAL_QWEN_PREFIXES) and "vl" not in name and "omni" not in name
+
+
+def rewrite_local_thinking(
+    base_url: str | None, extra_body: dict | None,
+) -> dict | None:
+    """Translate the ``enable_thinking`` knob into llama.cpp's ``chat_template_kwargs`` dialect.
+
+    Applies only to loopback endpoints (see ``is_local_endpoint``). The
+    ``enable_thinking`` knob (Qwen / Silicon family, regular and Focus forms
+    alike) is moved under ``chat_template_kwargs``, where llama-server's Jinja
+    template reads it; the top-level copy is dropped because llama.cpp ignores
+    it. Other keys pass through untouched, an explicit ``chat_template_kwargs``
+    already present wins, and the input dict is never mutated. Returns the
+    input unchanged when nothing applies."""
+    if not is_local_endpoint(base_url) or not extra_body or "enable_thinking" not in extra_body:
+        return extra_body
+    if "chat_template_kwargs" in extra_body:
+        return extra_body
+    body = {k: v for k, v in extra_body.items() if k != "enable_thinking"}
+    body["chat_template_kwargs"] = {"enable_thinking": extra_body["enable_thinking"]}
+    return body
 
 
 # Focused cognition (thinking on) converts each provider's thinking-off extra_body to its thinking-on form.
