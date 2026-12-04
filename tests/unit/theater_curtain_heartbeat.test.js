@@ -319,3 +319,28 @@ test('a selector opened in the pet window is reported with the relayed end', asy
     assert.equal(ends[0].selectorElsewhere, true, 'the theater window hands the receipt over instead of opening again');
     assert.equal(ends[0].selector, null);
 });
+
+test("another session's traffic does not keep an orphaned curtain up", () => {
+    const clock = { now: 1000 };
+    const bus = createBus();
+    const host = createWindow(bus, clock, { host: true });
+    const owner = createWindow(bus, clock, { host: false, active: true });
+    const runtimeChannel = new bus.Channel('neko-gal-curtain');
+    const other = new bus.Channel('neko-gal-curtain');
+    const snap = { kind: 'snapshot', storyId: 's1', sessionId: 'a', revision: 1, scene: {} };
+    owner.stage(snap); runtimeChannel.postMessage(snap);
+    let n = 0;
+    const tick = (ms) => {
+        const end = clock.now + ms;
+        while (clock.now < end) {
+            clock.now += 250; owner.tick(clock.now); host.tick(clock.now);
+            // Session b (another window's show) keeps talking.
+            other.postMessage({ kind: 'line', sessionId: 'b', revision: 1, index: n++, type: 'dialogue', text: 'hi' });
+        }
+    };
+    tick(3000);
+    assert.equal(host.curtain.state().active, true);
+    owner.kill(); runtimeChannel.close();
+    tick(12000);
+    assert.equal(host.curtain.state().active, false, "b's messages are not a heartbeat for show a");
+});

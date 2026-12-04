@@ -246,7 +246,7 @@
   function beat() {
     checkHost();
     if (!S.active) { clearInterval(S.beatTimer); S.beatTimer = 0; return; }
-    postStage({ kind: 'curtain-beat', showing: !!(S.active && curPicture()) });
+    postStage({ kind: 'curtain-beat', sessionId: S.sessionId || '', showing: !!(S.active && curPicture()) });
   }
   function curPicture() {
     if (cgEl && cgEl.classList.contains('show')) return cgEl.style.backgroundImage;
@@ -940,7 +940,10 @@
       // this window is hidden): answer right away.
       if (d.kind === 'curtain-ping') { if (!HOST && S.active) { hostSpoke(); beat(); } return; }
       // Stage events / heartbeat from another window: that window owns the show, so watch its heartbeat.
-      if (HOST && d.kind !== 'end' && !(global.nekoTheaterRuntime && global.nekoTheaterRuntime.isActive && global.nekoTheaterRuntime.isActive())) {
+      // Only this show's traffic counts: another session's (or another character's) messages
+      // must not keep an orphaned curtain up after its own theater window is gone.
+      var mine = !d.sessionId || !S.sessionId ? !(d.sessionId && otherSessions[d.sessionId]) : String(d.sessionId) === S.sessionId;
+      if (HOST && mine && d.kind !== 'end' && !(global.nekoTheaterRuntime && global.nekoTheaterRuntime.isActive && global.nekoTheaterRuntime.isActive())) {
         remoteShow = true; lastBeat = Math.max(lastBeat, Date.now());
       }
       if (d.kind === 'curtain-beat') {
