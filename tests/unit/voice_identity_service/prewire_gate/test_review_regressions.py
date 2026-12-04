@@ -54,7 +54,10 @@ def make_gate(*, window=8, step=4, guard=0, capacity=8, lengths=None, backend=No
         window_plan=ScoringWindowPlan(lengths or (window,)),
         max_outstanding_jobs=capacity,
         max_buffered_pcm_bytes=200_000,
-        deadline_seconds=1.0,
+        # No test that builds its gate here waits for a job to run out of
+        # time, so this only has to be longer than a busy runner can take to
+        # get a job into its worker thread.
+        deadline_seconds=10.0,
         close_timeout_seconds=0.02,
     )
     gate = PrewireGate(
@@ -330,7 +333,7 @@ async def test_abandon_respects_receipt_identity_and_existing_awaiter():
     gate, scheduler = make_gate(backend=backend)
     receipt = scheduler.submit(request("owned"))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 1)
+        assert await asyncio.to_thread(backend.started.wait, 5)
         assert not scheduler.abandon(replace(receipt, scheduler_id="foreign"))
         waiter = asyncio.create_task(scheduler.await_result(receipt))
         ready = asyncio.get_running_loop().create_future()
@@ -356,7 +359,7 @@ async def test_cancelled_gate_waiter_does_not_abandon_shared_resolution():
     )
     waiter = asyncio.create_task(gate.resolve(submission))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 1)
+        assert await asyncio.to_thread(backend.started.wait, 5)
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
