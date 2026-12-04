@@ -391,15 +391,20 @@ def register_messenger_console_routes(
         if len(note) > 300:
             raise refuse(400, "bad_text", field="note")
         host = await get_host()
+        from nekopower.host.governance import ApprovalValidationConflictError
+
         try:
             resolved = await host.governance.resolve_approval_desktop(
                 approval_id,
                 choice,
                 note=note,
                 decided_by="desktop_ui",
+                raise_on_validation_conflict=True,
             )
         except ValueError:
             raise refuse(400, "bad_text", field="choice") from None
+        except ApprovalValidationConflictError as exc:
+            raise refuse(409, "approval_conflict", reason=exc.reason) from None
         if resolved is None:
             raise refuse(409, "not_taken")
         return {"success": True, "approval": resolved}

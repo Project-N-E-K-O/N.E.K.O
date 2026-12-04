@@ -1334,7 +1334,11 @@ def build_console_router(
         ):
             raise _refuse(400, "bad_text", field="selected")
         host = await get_host()
-        from nekopower.host.governance import approval_id_from_task_id, is_approval_task_id
+        from nekopower.host.governance import (
+            ApprovalValidationConflictError,
+            approval_id_from_task_id,
+            is_approval_task_id,
+        )
 
         if is_approval_task_id(commission_id):
             if not text.strip() and not choice:
@@ -1353,9 +1357,12 @@ def build_console_router(
                     q_id,
                     choice or text,
                     note=effective_note,
+                    raise_on_validation_conflict=True,
                 )
             except ValueError:
                 raise _refuse(400, "bad_text", field="choice") from None
+            except ApprovalValidationConflictError as exc:
+                raise _refuse(409, "approval_conflict", reason=exc.reason) from None
             if resolved is None:
                 raise _refuse(409, "not_taken")
             response: dict[str, Any] = {"success": True, "approval": resolved}

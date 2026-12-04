@@ -104,6 +104,7 @@ let unmounted = false
 let writeEpoch = 0
 let lastOverdueExpiryMs: number | null = null
 let overdueBackoffCount = 0
+let loadRetryBackoffCount = 0
 
 const unlockedCount = computed(() => unlocks.value.filter(item => item.unlocked).length)
 
@@ -180,12 +181,25 @@ async function load() {
     if (unmounted) return
     if (epoch === writeEpoch) {
       unlocks.value = Array.isArray(res.unlocks) ? res.unlocks : []
+      loadRetryBackoffCount = 0
       scheduleNextExpiryRefresh()
     }
     error.value = ''
     loaded.value = true
   } catch (failure) {
-    if (!unmounted) error.value = describeConsoleError(failure, t, te)
+    if (!unmounted) {
+      error.value = describeConsoleError(failure, t, te)
+      // If an expiry refresh fails transiently while any unlock is still shown as active,
+      // reschedule a capped backoff retry so the UI clears once connectivity returns.
+      if (unlockedCount.value > 0 && expiryTimer === null) {
+        loadRetryBackoffCount += 1
+        const retryMs = Math.min(60_000, 1000 * (2 ** Math.min(loadRetryBackoffCount - 1, 6)))
+        expiryTimer = setTimeout(() => {
+          expiryTimer = null
+          if (!unmounted) void load()
+        }, retryMs)
+      }
+    }
   } finally {
     if (!unmounted) loading.value = false
   }

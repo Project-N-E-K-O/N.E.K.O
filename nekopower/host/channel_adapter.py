@@ -2492,7 +2492,7 @@ class ExternalChannelAdapter:
                             ensure_ascii=False,
                         )
                     if consumed_id is None:
-                        args_summary = self._summarize_governed_tool_args(tool_name, args or {})
+                        args_summary = self._summarize_governed_tool_args(tool_name, args or {}, args_hash=args_hash)
                         reason_summary = (
                             f"Policy {eval_res.policy_id or 'governance'} requires approval for "
                             f"{tool_name} ({args_summary})"
@@ -2581,19 +2581,27 @@ class ExternalChannelAdapter:
                 if not reason:
                     return "Limit raise rejected: reason must not be empty."
                 raw_scope = str(args.get("scope_key") or args.get("scope") or "").strip()
-                allowed_scopes = {
+                allowed_scopes: dict[str, str] = {
                     "": channel_slug,
                     "channel": channel_slug,
                     channel_slug: channel_slug,
                     "global": "global",
-                    f"platform:{platform}": f"platform:{platform}",
-                    f"chat_type:{chat_type}": f"chat_type:{chat_type}",
                 }
+                # Only budget-backed limit keys aggregate platform:/chat_type: bonuses; per-turn
+                # dialogue/session limits (e.g. dialogue_external_max_requests) only read channel/global.
+                if limit_key in (
+                    "channel_daily_tokens",
+                    "channel_daily_count",
+                    "channel_daily_duration_seconds",
+                    "channel_daily_money_usd",
+                ):
+                    allowed_scopes[f"platform:{platform}"] = f"platform:{platform}"
+                    allowed_scopes[f"chat_type:{chat_type}"] = f"chat_type:{chat_type}"
                 resolved_scope = allowed_scopes.get(raw_scope)
                 if resolved_scope is None:
                     resolved_scope = allowed_scopes.get(raw_scope.lower())
                 if resolved_scope is None:
-                    return "Limit raise rejected: scope_key is outside this channel's allowed scopes."
+                    return "Limit raise rejected: scope_key is not supported for this limit_key or channel."
                 try:
                     approval = await governance.request_limit_raise(
                         limit_key=limit_key,
@@ -2695,14 +2703,11 @@ class ExternalChannelAdapter:
                             req_scope_value = str(args.get("scope_value") or "").strip()
                             req_pattern = str(args.get("action_pattern") or "*").strip().lower()
                             req_mode = str(args.get("mode") or "allow_and_notify").strip().lower()
-                            # Global wildcard silent-allow is a root governance override (1A: governance_self_modify)
-                            # and requires an active Settings remote unlock; otherwise downgrade to a desktop Q<id> card.
-                            if (
-                                req_scope_kind == "all"
-                                and req_mode == "allow"
-                                and "*" in req_pattern
-                                and not await governance.is_remote_unlocked("governance_self_modify")
-                            ):
+                            # Global wildcard silent-allow is a root governance override (1A: governance_self_modify).
+                            # Confirmation 1A ALWAYS requires an explicit Q<id> approval card + notification;
+                            # Settings remote unlock only permits remote owner-DM approval (desktop_only=False)
+                            # instead of bypassing approval altogether.
+                            if req_scope_kind == "all" and req_mode == "allow" and "*" in req_pattern:
                                 appr = await governance.create_approval(
                                     kind="policy_upsert",
                                     lanlan_name=lanlan_name,
@@ -2718,17 +2723,22 @@ class ExternalChannelAdapter:
                                         "mode": req_mode,
                                         "policy_id": str(args.get("policy_id") or "").strip(),
                                     },
-                                    reason="Global wildcard silent-allow requires desktop approval (governance_self_modify).",
+                                    reason="Global wildcard silent-allow requires approval (governance_self_modify).",
                                     evidence_ref=ev.ref,
                                     evidence_excerpt=ev.excerpt,
-                                    desktop_only=True,
+                                    desktop_only=False,
                                     dedup_pending=True,
                                 )
                                 return json.dumps(
                                     {
                                         "ok": False,
                                         "requires_approval": True,
-                                        "reason": "ultra_high_risk_desktop_only",
+                                        "reason": (
+                                            "ultra_high_risk_desktop_only"
+                                            if appr.get("desktop_only")
+                                            else "ultra_high_risk_remote_unlocked"
+                                        ),
+                                        "desktop_only": bool(appr.get("desktop_only")),
                                         "category": "governance_self_modify",
                                         "approval_id": appr["id"],
                                     },
@@ -2902,39 +2912,46 @@ class ExternalChannelAdapter:
         )
 
     @staticmethod
-    def _summarize_governed_tool_args(tool_name: str, args: dict[str, Any]) -> str:
-        """Build a sanitized, length-capped summary of governed tool arguments for approval cards."""
+    def _summarize_governed_tool_args(tool_name: str, args: dict[str, Any], *, args_hash: str = "") -> str:
+        """Build a sanitized, PII-redacted, length-capped summary of governed tool args for approval cards."""
         if not isinstance(args, dict) or not args:
-            return ""
+            return f"#{args_hash[:6]}" if args_hash else ""
         secret_tokens = ("token", "secret", "password", "passwd", "api_key", "apikey", "cookie", "auth", "credential")
+        email_re = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+        long_secret_re = re.compile(r"\b(?:sk-|ghp_|gho_|xox[baprs]-)[A-Za-z0-9_-]{8,}\b", re.IGNORECASE)
+        phone_re = re.compile(r"(?<!\d)(?:\+?\d[\d\s-]{8,}\d)(?!\d)")
 
-        def _clip(value: Any, limit: int = 32) -> str:
+        def _sanitize_and_clip(value: Any, limit: int = 32) -> str:
             collapsed = " ".join(str(value or "").split())
+            collapsed = email_re.sub("[email]", collapsed)
+            collapsed = long_secret_re.sub("[secret]", collapsed)
+            collapsed = phone_re.sub("[phone]", collapsed)
             if len(collapsed) > limit:
                 return collapsed[: limit - 1] + "…"
             return collapsed
 
+        tag = f" [#{args_hash[:6]}]" if args_hash else ""
         if tool_name == "search_channel_messages":
             parts: list[str] = []
-            q = _clip(args.get("query"), 36)
+            q = _sanitize_and_clip(args.get("query"), 32)
             if q:
                 parts.append(f"query={q!r}")
             days = args.get("days")
             if isinstance(days, (int, float)) and not isinstance(days, bool):
                 parts.append(f"days={int(days)}")
-            sref = _clip(args.get("sender_ref"), 16)
+            sref = _sanitize_and_clip(args.get("sender_ref"), 16)
             if sref:
                 parts.append(f"sender={sref}")
-            return ", ".join(parts)[:80]
+            return (", ".join(parts) + tag)[:80]
 
         if tool_name == "note":
             content = str(args.get("content") or args.get("text") or "")
-            subj = _clip(args.get("subject") or args.get("topic") or "", 28)
+            subj = _sanitize_and_clip(args.get("subject") or args.get("topic") or "", 24)
             parts = []
             if subj:
                 parts.append(f"topic={subj!r}")
             parts.append(f"len={len(content)}")
-            return ", ".join(parts)[:80]
+            return (", ".join(parts) + tag)[:80]
 
         parts = []
         for k in sorted(args.keys()):
@@ -2946,10 +2963,10 @@ class ExternalChannelAdapter:
                 if isinstance(v, (int, float, bool)) or v is None:
                     parts.append(f"{k}={v}")
                 else:
-                    parts.append(f"{k}={_clip(v, 20)!r}")
-            if len(", ".join(parts)) >= 72:
+                    parts.append(f"{k}={_sanitize_and_clip(v, 20)!r}")
+            if len(", ".join(parts)) >= 64:
                 break
-        return ", ".join(parts)[:80]
+        return (", ".join(parts) + tag)[:80]
 
     async def process_batch(
         self, batch: Sequence[dict[str, Any]], *, _retried: bool = False
@@ -3165,8 +3182,9 @@ class ExternalChannelAdapter:
                     elif not notice_lines and remaining_budget > header_tokens + 8:
                         clipped = truncate_to_tokens(clean_line, remaining_budget - header_tokens)
                         if clipped:
+                            # Show a bounded preview, but do NOT mark this truncated notice consumed
+                            # so the full governance update remains pending for a follow-up turn.
                             notice_lines.append(clipped)
-                            included_notice_ids.append(nid)
                             used_notice_tokens = remaining_budget
                         break
                     else:
@@ -3175,6 +3193,9 @@ class ExternalChannelAdapter:
                     notice_section = f"{header}\n" + "\n".join(notice_lines)
                     prompt_parts.append(notice_section)
                     remaining_budget = max(0, remaining_budget - count_tokens(notice_section) - 4)
+            # Claim piggybacked notice IDs immediately so concurrent recovery/wake paths never replay them.
+            for nid in included_notice_ids:
+                self._scheduled_msg_ids.add(nid)
             turn_state["system_notice_ids"] = included_notice_ids
 
             if profile_block:
@@ -3209,20 +3230,45 @@ class ExternalChannelAdapter:
         )
 
         effective_max_requests = int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
+        turn_actor_key = _canonical_account_id(f"{platform}:{peer_sender_id}") if peer_sender_id else ""
         if self._governance is not None:
             try:
                 effective_max_requests = max(
                     1,
                     int(await self._governance.effective_limit("dialogue_external_max_requests", channel_slug)),
                 )
+                # Pre-turn admission gate enforcing tokens / duration / money budget rules in production.
+                turn_eval = await self._governance.evaluate_action(
+                    action_kind="dialogue_turn",
+                    channel_slug=channel_slug,
+                    platform=platform,
+                    chat_type=chat_type,
+                    actor_key=turn_actor_key,
+                    trust_tier=trust_tier,
+                    proposed_usage={
+                        "tokens": float(max(1, incoming_tokens)),
+                        "duration": 0.001,
+                        "money": 0.000001,
+                    },
+                    default_decision="allow",
+                )
             except Exception as exc:  # noqa: BLE001 - fail closed so transient errors never loosen governance caps
                 logger.warning(
-                    "[Messenger] governance effective_limit unavailable for %s (exc_type=%s); retaining batch",
+                    "[Messenger] governance pre-turn admission unavailable for %s (exc_type=%s); retaining batch",
                     channel_slug,
                     type(exc).__name__,
                 )
                 return DialogueTurnResult(ok=False, fallback=False, reason="governance_unavailable")
+            if turn_eval.decision in ("budget_exceeded", "deny"):
+                logger.info(
+                    "[Messenger] dialogue turn blocked for %s by governance (%s: %s)",
+                    channel_slug,
+                    turn_eval.decision,
+                    turn_eval.reason,
+                )
+                return DialogueTurnResult(ok=False, fallback=False, reason=turn_eval.decision)
 
+        turn_started_mono = time.monotonic()
         result = await self._channels.run_dialogue_turn(
             lanlan_name=lanlan_name,
             prompt_text="",
@@ -3239,7 +3285,49 @@ class ExternalChannelAdapter:
             max_requests_ceiling=effective_max_requests,
             extra_tools=extra_tools,
         )
+        # Record actual turn resource consumption (tokens / duration / money) into budget_usage_ledger
+        # so non-count budget dimensions accumulate across turns even on partial/failed runs.
+        if self._governance is not None:
+            actual_duration = (
+                float(result.duration_seconds)
+                if getattr(result, "duration_seconds", 0.0) > 0.0
+                else max(0.0, time.monotonic() - turn_started_mono)
+            )
+            raw_tokens = int(getattr(result, "tokens_used", 0) or 0)
+            actual_tokens = (
+                raw_tokens
+                if raw_tokens > 0
+                else (incoming_tokens + count_tokens(result.text) if result.ok else 0)
+            )
+            actual_cost = float(getattr(result, "cost_usd", 0.0) or 0.0)
+            usage_entries: list[tuple[str, float]] = []
+            if actual_tokens > 0:
+                usage_entries.append(("tokens", float(actual_tokens)))
+            if actual_duration > 0.0:
+                usage_entries.append(("duration", actual_duration))
+            if actual_cost > 0.0:
+                usage_entries.append(("money", actual_cost))
+            for dim_name, dim_val in usage_entries:
+                try:
+                    await self._governance.record_budget_usage(
+                        scope_key=channel_slug,
+                        platform=platform,
+                        chat_type=chat_type,
+                        dimension=dim_name,
+                        amount=dim_val,
+                        actor_key=turn_actor_key,
+                        reference_id=str(result.session_id or "dialogue_turn"),
+                    )
+                except Exception as exc:  # noqa: BLE001 - accounting failure must never drop completed reply
+                    logger.warning(
+                        "[Messenger] failed to record %s budget usage for %s (exc_type=%s)",
+                        dim_name,
+                        channel_slug,
+                        type(exc).__name__,
+                    )
         if not result.ok:
+            for nid in turn_state.get("system_notice_ids") or ():
+                self._scheduled_msg_ids.discard(nid)
             logger.warning(
                 "[Messenger] dialogue turn did not succeed for %s (reason=%s, retried=%s)",
                 channel_slug,
@@ -3253,17 +3341,9 @@ class ExternalChannelAdapter:
 
         consumed_notice_ids = list(turn_state.get("system_notice_ids") or ())
         if consumed_notice_ids:
-            def _mark_notices_consumed(conn: sqlite3.Connection) -> None:
-                placeholders = ",".join("?" for _ in consumed_notice_ids)
-                conn.execute(
-                    f"UPDATE channel_messages SET dispatch_pending = 0 WHERE id IN ({placeholders})",
-                    tuple(consumed_notice_ids),
-                )
-
-            try:
-                await self._ledger.run(_mark_notices_consumed)
-            except Exception as exc:  # noqa: BLE001 - best-effort consumption ack
-                logger.warning("[Messenger] failed to ack system notices (exc_type=%s)", type(exc).__name__)
+            # Reuse _mark_batch_dispatched so failed completion writes retain _scheduled_msg_ids
+            # and schedule deferred completion retries without re-running the notice.
+            await self._mark_batch_dispatched([{"id": nid} for nid in consumed_notice_ids])
 
         if (
             turn_state["profile_complete"]
@@ -3533,15 +3613,20 @@ class ExternalChannelAdapter:
         pushed = False
         if not deduped and allow_push and self._downlink_pusher is not None:
             push_result: bool | None
-            try:
-                push_result = await self._downlink_pusher(plugin_id, wire_item)
-            except Exception as exc:  # noqa: BLE001 - uncertain transport error keeps lease held
-                logger.warning(
-                    "[Messenger] downlink push uncertain after outbox persist for %s (exc_type=%s)",
-                    plugin_id,
-                    type(exc).__name__,
-                )
-                push_result = None
+            if self._closed:
+                # Adapter closed while awaiting outbox persistence: do not invoke pusher;
+                # fall through to CAS-release the initial lease so Pull can deliver cleanly.
+                push_result = False
+            else:
+                try:
+                    push_result = await self._downlink_pusher(plugin_id, wire_item)
+                except Exception as exc:  # noqa: BLE001 - uncertain transport error keeps lease held
+                    logger.warning(
+                        "[Messenger] downlink push uncertain after outbox persist for %s (exc_type=%s)",
+                        plugin_id,
+                        type(exc).__name__,
+                    )
+                    push_result = None
             pushed = push_result is True
             if push_result is False:
                 # Pusher explicitly confirmed the frame was NOT dispatched (e.g. plugin offline /
@@ -4153,6 +4238,10 @@ class ExternalChannelAdapter:
                     ).fetchone()
                     if bound is None:
                         return None
+                    # Reserve msg_id in _scheduled_msg_ids BEFORE returning from the write transaction
+                    # so no concurrent regular batch can piggyback this wake before _schedule_batch_dispatch.
+                    if not self._closed:
+                        self._scheduled_msg_ids.add(msg_id)
                     return {
                         "id": msg_id,
                         "event_id": f"SYS{msg_id}",

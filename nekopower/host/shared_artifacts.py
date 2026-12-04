@@ -147,10 +147,18 @@ def sniff_artifact_mime(data: bytes, filename: str = "") -> str:
     sample = data[:65_536]
     if b"\x00" not in sample:
         try:
-            # Use incremental UTF-8 decoding with final=False when data exceeds the sample
-            # window so a valid multibyte character split across byte 65,536 is accepted,
-            # while malformed UTF-8 sequences anywhere in the sample still raise immediately.
-            codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(data) <= 65_536)
+            # Use incremental UTF-8 decoding across the 65,536-byte boundary, then feed up to
+            # 3 continuation bytes past byte 65,536 to confirm any straddling character completes
+            # validly (rejecting invalid continuation bytes or truncated EOF sequences).
+            dec = codecs.getincrementaldecoder("utf-8")()
+            dec.decode(sample, final=len(data) <= 65_536)
+            if len(data) > 65_536:
+                pos = 65_536
+                while dec.getstate()[0] and pos < len(data) and pos < 65_539:
+                    dec.decode(data[pos : pos + 1], final=False)
+                    pos += 1
+                if dec.getstate()[0]:
+                    dec.decode(b"", final=True)
         except UnicodeDecodeError:
             pass
         else:
@@ -1085,6 +1093,7 @@ class SharedArtifactStore:
                             except OSError:
                                 logger.warning("failed to unlink orphan shared artifact blob %s", name)
                 except OSError:
+                    # Best-effort orphan sweep: ignore directory scan errors if storage dir was removed or unreadable.
                     pass
                 return reaped_ids, freed, orphans_removed
 

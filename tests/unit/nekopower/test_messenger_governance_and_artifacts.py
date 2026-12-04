@@ -740,7 +740,8 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
         )
         assert r_pol.status_code == 200
         pid = r_pol.json()["policy"]["id"]
-        assert client.delete(f"/console/messenger/governance/policies/{pid}", headers=headers).json()["removed"] is True
+        r_del_pol = client.delete(f"/console/messenger/governance/policies/{pid}", headers=headers)
+        assert r_del_pol.json()["removed"] is True
 
         r_bud = client.post(
             "/console/messenger/governance/budgets",
@@ -749,7 +750,8 @@ def test_console_governance_and_approval_routes_end_to_end(tmp_path: Path) -> No
         )
         assert r_bud.status_code == 200
         bid = r_bud.json()["budget"]["id"]
-        assert client.delete(f"/console/messenger/governance/budgets/{bid}", headers=headers).json()["removed"] is True
+        r_del_bud = client.delete(f"/console/messenger/governance/budgets/{bid}", headers=headers)
+        assert r_del_bud.json()["removed"] is True
 
         r_lim = client.post(
             "/console/messenger/limits/bonus",
@@ -1744,18 +1746,42 @@ async def test_codex_round3_and_coderabbit_followup_regressions(
 
     host.ledger.run = _gated_run  # type: ignore[method-assign]
     resolve_task = asyncio.create_task(host.governance.resolve_approval_desktop(q_shut, "once"))
-    await entered_commit.wait()
-    resolve_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await resolve_task
-    host.ledger.run = orig_run  # type: ignore[method-assign]
+    shutdown_task: asyncio.Task[Any] | None = None
+    try:
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while not entered_commit.is_set():
+            if resolve_task.done():
+                resolve_task.result()
+                raise AssertionError("resolve_task exited before entering cas_work")
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError("timed out waiting for cas_work")
+            await asyncio.sleep(0.01)
+        resolve_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await resolve_task
+        host.ledger.run = orig_run  # type: ignore[method-assign]
 
-    # Trigger host.shutdown() concurrently while the shielded CAS task is waiting on release_commit.
-    shutdown_task = asyncio.create_task(host.shutdown())
-    await asyncio.sleep(0.02)
-    assert host.channel_adapter._closed is True
-    release_commit.set()
-    await shutdown_task
+        # Trigger host.shutdown() concurrently while the shielded CAS task is waiting on release_commit.
+        shutdown_task = asyncio.create_task(host.shutdown())
+        close_deadline = asyncio.get_running_loop().time() + 5.0
+        while not host.channel_adapter._closed:
+            if shutdown_task.done():
+                shutdown_task.result()
+                break
+            if asyncio.get_running_loop().time() >= close_deadline:
+                raise TimeoutError("timed out waiting for channel_adapter._closed")
+            await asyncio.sleep(0.01)
+        assert host.channel_adapter._closed is True
+        release_commit.set()
+        await asyncio.wait_for(shutdown_task, timeout=5.0)
+    finally:
+        host.ledger.run = orig_run  # type: ignore[method-assign]
+        release_commit.set()
+        for pending_t in (resolve_task, shutdown_task):
+            if pending_t is not None and not pending_t.done():
+                pending_t.cancel()
+                with pytest.raises(BaseException):
+                    await pending_t
 
     assert push_calls_after_close == []
     assert len(host.channel_adapter._channel_runners) == 0
@@ -1779,3 +1805,285 @@ async def test_codex_round3_and_coderabbit_followup_regressions(
         assert wake_row is not None
         assert wake_row["direction"] == "system"
         assert int(wake_row["dispatch_pending"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_codex_round4_and_coderabbit_round3_regressions(tmp_path: Path) -> None:
+    """Cover Codex round-4 P2s (non-count budgets, cancel-safe reservation refund, unlocked 1A approval)
+    and CodeRabbit round-3 Majors/Minors (long platform slug budgets, scope validation per limit_key,
+    snapshot normalization, conflict distinction, UTF-8 straddling continuation validation).
+    """
+    import asyncio
+    import json
+
+    from nekopower.host.channel import DialogueTurnResult
+    from nekopower.host.governance import ApprovalValidationConflictError
+    from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
+    from nekopower.host.shared_artifacts import sniff_artifact_mime
+
+    now = [1_765_500_000.0]
+    bridge = _FakeMemoryBridge({"qq:10001"})
+    conv = RecentConversation(clock=lambda: now[0])
+    host = NekoPowerHost(root=tmp_path / "np_r4", memory_bridge=bridge, conversation=conv)
+    host.governance._clock = lambda: now[0]
+    host.channel_adapter._clock = lambda: now[0]
+    host.shared_artifacts._clock = lambda: now[0]
+
+    await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq")
+    await host.channel_adapter.set_channel_policy(
+        platform="qq", external_chat_id="g1", chat_type="group", authorized=True, lanlan_name="Xiao8"
+    )
+    mem_policy = MemoryAccessPolicy(scope=SCOPE_SCOPED, context_tier=CONTEXT_TIER_PRIVATE)
+    dm_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
+    grp_slug = _channel_storage_key("Xiao8", "ext_qq_group", "g1")
+
+    # 1. Codex P2 (PRRT_kwDOPD8VW86_kdVf): Unlocking governance_self_modify STILL requires a Q<id> approval card
+    await host.governance.set_remote_unlock("governance_self_modify", enabled=True, duration_hours=4.0)
+    mid_wild = await _seed_channel_message(
+        host,
+        channel_slug=dm_slug,
+        external_chat_id="10001",
+        text="Allow all wildcard actions silently everywhere",
+        created_at=now[0] - 2.0,
+    )
+    dm_tools = host.channel_adapter._build_external_tools(
+        channel_slug=dm_slug,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="dm",
+        external_chat_id="10001",
+        peer_sender_id="10001",
+        batch_speakers=["10001"],
+        trust_tier="T1",
+        policy=mem_policy,
+    )
+    wild_res = json.loads(
+        await dm_tools["manage_governance"][1](
+            {
+                "action": "upsert_policy",
+                "evidence_ref": f"M{mid_wild}",
+                "scope_kind": "all",
+                "action_pattern": "*",
+                "mode": "allow",
+            }
+        )
+    )
+    assert wild_res["ok"] is False
+    assert wild_res["requires_approval"] is True
+    assert wild_res["desktop_only"] is False
+    assert wild_res["reason"] == "ultra_high_risk_remote_unlocked"
+    assert wild_res["approval_id"].startswith("Q")
+    assert await host.governance.list_policies() == []
+
+    # 2. Codex P2 (PRRT_kwDOPD8VW86_kdVZ) + CR Major #9: Cancelling evaluate_action during on_owner_notify refunds reservation
+    pol_an = await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        action_pattern="search_channel_messages",
+        mode="allow_and_notify",
+        created_by="desktop_ui",
+    )
+    bud_c1 = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        dimension="count",
+        period="daily",
+        limit_value=1.0,
+        created_by="desktop_ui",
+    )
+    entered_notify = asyncio.Event()
+    orig_notify = host.governance._on_owner_notify
+
+    async def _blocking_notify(_ev: dict[str, Any]) -> None:
+        entered_notify.set()
+        await asyncio.sleep(30.0)
+
+    host.governance._on_owner_notify = _blocking_notify
+    eval_task = asyncio.create_task(
+        host.governance.evaluate_action(
+            action_kind="search_channel_messages",
+            channel_slug=grp_slug,
+            platform="qq",
+            chat_type="group",
+            proposed_usage={"count": 1.0},
+            reserve_budget=True,
+        )
+    )
+    await asyncio.wait_for(entered_notify.wait(), timeout=5.0)
+    eval_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await eval_task
+    host.governance._on_owner_notify = orig_notify
+    # Next evaluation MUST succeed because the cancelled reservation was refunded
+    next_eval = await host.governance.evaluate_action(
+        action_kind="search_channel_messages",
+        channel_slug=grp_slug,
+        platform="qq",
+        chat_type="group",
+        proposed_usage={"count": 1.0},
+        reserve_budget=True,
+    )
+    assert next_eval.decision == "allow_and_notify" and next_eval.policy_id == pol_an["id"]
+    await host.governance.delete_budget_rule(bud_c1["id"])
+    await host.governance.delete_policy(pol_an["id"])
+
+    # 3. Codex P2 (PRRT_kwDOPD8VW86_kdVT): Non-count budgets (tokens / duration / money) enforced in process_batch
+    tok_rule = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        dimension="tokens",
+        period="daily",
+        limit_value=500.0,
+        created_by="desktop_ui",
+    )
+    calls: list[int] = []
+
+    async def _fake_turn(**_kwargs: Any) -> DialogueTurnResult:
+        calls.append(1)
+        return DialogueTurnResult(
+            ok=True,
+            fallback=False,
+            text="hello!",
+            session_id="sess_1",
+            tokens_used=500,
+            duration_seconds=1.5,
+            cost_usd=0.05,
+        )
+
+    orig_turn = host.channels.run_dialogue_turn
+    host.channels.run_dialogue_turn = _fake_turn  # type: ignore[method-assign]
+    sample_batch = [
+        {
+            "id": 9991,
+            "event_id": "M9991",
+            "channel_slug": grp_slug,
+            "channel_kind": "ext_qq_group",
+            "session_key": "g1",
+            "plugin_id": "qq-bridge",
+            "platform": "qq",
+            "chat_type": "group",
+            "external_chat_id": "g1",
+            "external_message_id": "em1",
+            "sender_id": "u1",
+            "sender_name": "u1",
+            "text": "hello",
+            "trust_tier": "T2",
+            "is_owner": False,
+            "mentioned": True,
+            "lanlan_name": "Xiao8",
+            "respond_mode": "always",
+        }
+    ]
+    try:
+        r1 = await host.channel_adapter.process_batch(sample_batch)
+        assert r1 is not None and r1.ok is True
+        assert len(calls) == 1
+        # Second turn hits the 500-token cap BEFORE calling run_dialogue_turn
+        r2 = await host.channel_adapter.process_batch(sample_batch)
+        assert r2 is not None and r2.ok is False and r2.reason == "budget_exceeded"
+        assert len(calls) == 1
+    finally:
+        host.channels.run_dialogue_turn = orig_turn  # type: ignore[method-assign]
+        await host.governance.delete_budget_rule(tok_rule["id"])
+
+    # 4. CR Major #10: Long platform name (>24 chars truncated in channel_slug) still shares platform count=1 budget
+    long_plat = "very_long_enterprise_chat_28"
+    lp_slug_1 = _channel_storage_key("Xiao8", f"ext_{long_plat}_group", "room_1")
+    lp_slug_2 = _channel_storage_key("Xiao8", f"ext_{long_plat}_group", "room_2")
+    lp_rule = await host.governance.upsert_budget_rule(
+        scope_kind="platform",
+        scope_value=long_plat,
+        dimension="count",
+        period="daily",
+        limit_value=1.0,
+        created_by="desktop_ui",
+    )
+    e1 = await host.governance.evaluate_action(
+        action_kind="note",
+        channel_slug=lp_slug_1,
+        platform=long_plat,
+        chat_type="group",
+        proposed_usage={"count": 1.0},
+        default_decision="allow",
+        reserve_budget=True,
+    )
+    e2 = await host.governance.evaluate_action(
+        action_kind="note",
+        channel_slug=lp_slug_2,
+        platform=long_plat,
+        chat_type="group",
+        proposed_usage={"count": 1.0},
+        default_decision="allow",
+        reserve_budget=True,
+    )
+    assert e1.decision == "allow" and e2.decision == "budget_exceeded"
+    await host.governance.delete_budget_rule(lp_rule["id"])
+
+    # 5. CR Major #5 + Minor #7: scope_key restricted by limit_key; get_limit_snapshot matches mixed-case platform
+    grp_tools = host.channel_adapter._build_external_tools(
+        channel_slug=grp_slug,
+        lanlan_name="Xiao8",
+        platform="qq",
+        chat_type="group",
+        external_chat_id="g1",
+        peer_sender_id="u1",
+        batch_speakers=["u1"],
+        trust_tier="T2",
+        policy=mem_policy,
+    )
+    bad_dlg_scope = await grp_tools["request_limit_raise"][1](
+        {
+            "limit_key": "dialogue_external_max_requests",
+            "delta": 2,
+            "scope_key": "platform:qq",
+            "reason": "unsupported scope for dialogue cap",
+        }
+    )
+    assert "rejected" in bad_dlg_scope.lower()
+
+    await host.governance.apply_limit_bonus(
+        limit_key="channel_daily_count",
+        delta=7.0,
+        scope_key="platform:QQ",
+        reason="mixed case snapshot check",
+        granted_by="desktop_ui",
+    )
+    snap = await host.governance.get_limit_snapshot("platform:QQ")
+    count_entry = next(it for it in snap["limits"] if it["key"] == "channel_daily_count")
+    assert float(count_entry["bonus"]) == 7.0
+
+    # 6. CR Minor #11: ApprovalValidationConflictError distinguishes validation conflicts from already-closed cards
+    lr_full = await host.governance.request_limit_raise(
+        limit_key="dialogue_external_max_requests",
+        delta=5.0,
+        scope_key=grp_slug,
+        reason="exceeds after fill",
+        requester_channel_slug=grp_slug,
+    )
+    await host.governance.apply_limit_bonus(
+        limit_key="dialogue_external_max_requests",
+        delta=15.0,
+        scope_key=grp_slug,
+        reason="fill cap",
+        granted_by="desktop_ui",
+    )
+    with pytest.raises(ApprovalValidationConflictError, match="limit_bonus_exceeds_max_bonus"):
+        await host.governance.resolve_approval_desktop(
+            lr_full["id"], "once", raise_on_validation_conflict=True
+        )
+
+    # 7. CR Minor #12 + PII summary redaction: Straddling UTF-8 + email/secret redaction in args_summary
+    bad_straddle = (b"a" * 65_535) + b"\xe4" + b"AA" + (b"b" * 100)
+    assert sniff_artifact_mime(bad_straddle, "bad_boundary.txt") == "application/octet-stream"
+    good_straddle = (b"a" * 65_535) + "中".encode("utf-8") + (b"b" * 100)
+    assert sniff_artifact_mime(good_straddle, "good_boundary.txt") == "text/plain"
+
+    pii_sum = host.channel_adapter._summarize_governed_tool_args(
+        "search_channel_messages",
+        {"query": "contact alice@example.com"},
+        args_hash="abcdef123456",
+    )
+    assert "alice@example.com" not in pii_sum
+    assert "[email]" in pii_sum and "#abcdef" in pii_sum
+
+    await host.shutdown()

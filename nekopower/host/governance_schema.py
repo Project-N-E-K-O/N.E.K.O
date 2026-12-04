@@ -257,6 +257,8 @@ CREATE TABLE IF NOT EXISTS budget_usage_ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     rule_id TEXT NOT NULL DEFAULT '',
     scope_key TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT '',
+    chat_type TEXT NOT NULL DEFAULT '',
     actor_key TEXT NOT NULL DEFAULT '',
     dimension TEXT NOT NULL,
     amount REAL NOT NULL,
