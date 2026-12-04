@@ -3685,10 +3685,17 @@ async def test_round11_codex_and_coderabbit_fixes(
         assert raced["queued"] is False and raced["reason"] == "channel_revoked"
         assert len(pushed_frames) == pushed_before
 
-        # 8. _mark_batch_dispatched failure retains _scheduled_msg_ids and retries ONLY the completion write without re-running dialogue.
-        calls_before_mark_fail = len(channels.calls)
+        # 8. _mark_batch_dispatched failure on a finished tool_used=True turn retains _scheduled_msg_ids
+        #    and retries ONLY the completion write without re-running dialogue.
         orig_ledger_run = host.ledger.run
         mark_fail_attempts = 0
+        tool_quota_runs = 0
+        orig_run_mark = channels.run_dialogue_turn
+
+        async def _tool_quota_once(**_kwargs: Any) -> DialogueTurnResult:
+            nonlocal tool_quota_runs
+            tool_quota_runs += 1
+            return DialogueTurnResult(ok=False, fallback=True, tool_used=True, reason="quota_exhausted")
 
         async def _fail_mark_write(fn: Any) -> Any:
             nonlocal mark_fail_attempts
@@ -3698,11 +3705,11 @@ async def test_round11_codex_and_coderabbit_fixes(
                     raise RuntimeError("sqlite_locked_on_mark")
             return await orig_ledger_run(fn)
 
-        # Configure silent group (mention_only) so process_batch returns None and runner calls _mark_batch_dispatched.
         await adapter.set_channel_policy(
             platform="qq", external_chat_id="grp_mark_retry", chat_type="group",
-            lanlan_name="CharB", authorized=True, respond_mode="mention_only",
+            lanlan_name="CharB", authorized=True, respond_mode="always",
         )
+        channels.run_dialogue_turn = _tool_quota_once  # type: ignore[method-assign]
         monkeypatch.setattr(host.ledger, "run", _fail_mark_write)
         try:
             acc_silent = await adapter.handle_inbound(
@@ -3713,17 +3720,18 @@ async def test_round11_codex_and_coderabbit_fixes(
                     "external_chat_id": "grp_mark_retry",
                     "sender_id": "u_g11",
                     "external_message_id": "m_r11_mark_retry",
-                    "text": "silent message",
-                    "mentioned": False,
+                    "text": "tool then quota with mark write failure",
+                    "mentioned": True,
                 },
             )
             assert acc_silent["accepted"] is True
             await adapter.drain_pending_dispatches()
             # After 3 immediate mark failures, ID remains protected in _scheduled_msg_ids & _pending_mark_dispatched_ids!
+            assert tool_quota_runs == 1
             assert mark_fail_attempts == 3
             assert len(adapter._pending_mark_dispatched_ids) == 1
             assert adapter._pending_mark_dispatched_ids.issubset(adapter._scheduled_msg_ids)
-            # Recovery while mark is pending MUST skip it (never re-run batch).
+            # Recovery while mark is pending MUST skip it (never re-run finished tool turn).
             assert await adapter.recover_pending_inbound() == 0
         finally:
             monkeypatch.setattr(host.ledger, "run", orig_ledger_run)
@@ -3731,56 +3739,80 @@ async def test_round11_codex_and_coderabbit_fixes(
         deadline = time.monotonic() + 2.0
         while adapter._pending_mark_dispatched_ids and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
+        channels.run_dialogue_turn = orig_run_mark  # type: ignore[method-assign]
         assert not adapter._pending_mark_dispatched_ids
-        assert len(channels.calls) == calls_before_mark_fail
+        assert tool_quota_runs == 1
         assert await adapter.recover_pending_inbound() == 0
 
-        # 9. Post-turn trust_store_unavailable preserves tool_used=True so completed tool turns are never replayed.
-        async def _tool_reply_turn(**_kwargs: Any) -> DialogueTurnResult:
+        # 9. Driven through handle_inbound -> _run_channel_queue -> process_batch:
+        #    post-turn trust_store_unavailable after tool_used=True executes once, enqueues no reply,
+        #    clears dispatch_pending, and never replays the tool turn after trust store recovers.
+        post_turn_runs = 0
+        outage_triggered = False
+        orig_run2 = channels.run_dialogue_turn
+
+        async def _tool_reply_then_outage(**_kwargs: Any) -> DialogueTurnResult:
+            nonlocal post_turn_runs, outage_triggered
+            post_turn_runs += 1
+            outage_triggered = True
             return DialogueTurnResult(ok=True, fallback=False, text="done with tool", tool_used=True, tools_called=("note",))
 
-        orig_run2 = channels.run_dialogue_turn
-        channels.run_dialogue_turn = _tool_reply_turn  # type: ignore[method-assign]
-        live_calls = 0
+        async def _healthy_until_turn_finishes(plat: str, sender: str) -> tuple[bool, bool]:
+            if outage_triggered:
+                return False, False
+            return await orig_live(plat, sender)
 
-        async def _healthy_pre_outage_post(plat: str, sender: str) -> tuple[bool, bool]:
-            nonlocal live_calls
-            live_calls += 1
-            if live_calls == 1:
-                return True, True
-            return False, False
-
-        adapter._live_owner_status = _healthy_pre_outage_post  # type: ignore[method-assign]
+        adapter._downlink_pusher = None
+        channels.run_dialogue_turn = _tool_reply_then_outage  # type: ignore[method-assign]
+        adapter._live_owner_status = _healthy_until_turn_finishes  # type: ignore[method-assign]
         try:
-            post_res = await adapter.process_batch([
+            acc_post = await adapter.handle_inbound(
+                "qq-bridge",
                 {
-                    "id": 9111,
-                    "event_id": "M9111",
-                    "external_message_id": "m_post_tool_outage",
-                    "channel_slug": "ext_qq_dm-post",
-                    "channel_kind": "ext_qq_dm",
-                    "session_key": "dm_post_outage",
                     "platform": "qq",
                     "chat_type": "dm",
                     "external_chat_id": "dm_post_outage",
-                    "plugin_id": "qq-bridge",
                     "sender_id": "u_r11_owner",
-                    "sender_name": "Owner",
+                    "external_message_id": "m_post_tool_outage",
                     "text": "run note",
-                    "lanlan_name": "Xiao8",
-                    "mentioned": False,
-                }
-            ])
+                },
+            )
+            assert acc_post["accepted"] is True
+            await adapter.drain_pending_dispatches()
         finally:
             channels.run_dialogue_turn = orig_run2  # type: ignore[method-assign]
             adapter._live_owner_status = orig_live  # type: ignore[method-assign]
-        assert post_res is not None
-        assert post_res.ok is False and post_res.tool_used is True and post_res.reason == "trust_store_unavailable"
+        assert post_turn_runs == 1
+        assert (await adapter.pull_outbound("qq-bridge", {"limit": 10}))["items"] == []
+        assert await adapter.recover_pending_inbound() == 0
 
-        # 10. Establishing first explicit DM policy over a default-character owner DM expires old pending replies.
-        adapter._downlink_pusher = None
+        # 10. Establishing first explicit DM policy over a default-character owner DM keeps replies
+        #     matching the same character and expires replies belonging to a different character.
+        from nekopower.host.channel_adapter import _channel_storage_key
+
+        same_char_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "dm_first_same")
+        enq_same = await adapter.enqueue_outbound(
+            channel_slug=same_char_slug,
+            plugin_id="qq-bridge",
+            platform="qq",
+            external_chat_id="dm_first_same",
+            chat_type="dm",
+            peer_sender_id="u_r11_owner",
+            text="same default char reply",
+            semantic_key="sem:r11-first-dm-same",
+        )
+        assert enq_same["queued"] is True
+        await adapter.set_channel_policy(
+            platform="qq", external_chat_id="dm_first_same", chat_type="dm",
+            lanlan_name="Xiao8", authorized=True, respond_mode="always",
+        )
+        pulled_same = await adapter.pull_outbound("qq-bridge", {"limit": 10})
+        assert [it["semantic_key"] for it in pulled_same["items"]] == ["sem:r11-first-dm-same"]
+        await adapter.ack_outbound("qq-bridge", {"outbox_id": pulled_same["items"][0]["outbox_id"], "status": "delivered"})
+
+        diff_char_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "dm_first_pol")
         enq_default_dm = await adapter.enqueue_outbound(
-            channel_slug="ext_qq_dm-first-pol",
+            channel_slug=diff_char_slug,
             plugin_id="qq-bridge",
             platform="qq",
             external_chat_id="dm_first_pol",
@@ -3795,6 +3827,89 @@ async def test_round11_codex_and_coderabbit_fixes(
             lanlan_name="CharB", authorized=True, respond_mode="always",
         )
         assert (await adapter.pull_outbound("qq-bridge", {"limit": 10}))["items"] == []
+
+        # 11. Codex P2: per_conversation platform NEVER authorizes or writes global participant:<p>:<id>.
+        await trust_store.adeclare_platform_identity_scope(
+            "localchat",
+            channel="bridge",
+            actor_scope="per_conversation",
+            conversation_scope="per_conversation",
+            asserted_by="test",
+        )
+        dm_local_policy = await adapter._build_channel_policy(
+            channel_slug="ext_localchat_dm-1",
+            platform="localchat",
+            chat_type="dm",
+            external_chat_id="dm_conv_A",
+            batch_speakers=["1"],
+        )
+        assert all(
+            not (s.subject_kind == "participant" and s.scope is None)
+            for s in dm_local_policy.subjects
+        )
+        grp_local_policy = await adapter._build_channel_policy(
+            channel_slug="ext_localchat_group-2",
+            platform="localchat",
+            chat_type="group",
+            external_chat_id="grp_conv_B",
+            batch_speakers=["1"],
+        )
+        assert all(s.subject_kind != "participant" for s in grp_local_policy.subjects)
+        assert all(s.subject_kind != "participant" for s in grp_local_policy.boundary_subjects)
+        # Note tool on per_conversation DM writes strictly to conversation-scoped dm:<chat_id>, not global participant.
+        tools_local = adapter._build_external_tools(
+            channel_slug="ext_localchat_dm-1",
+            lanlan_name="Xiao8",
+            platform="localchat",
+            chat_type="dm",
+            external_chat_id="dm_conv_A",
+            peer_sender_id="1",
+            batch_speakers=["1"],
+            trust_tier="T2",
+            policy=dm_local_policy,
+            actor_scope_global=False,
+        )
+        _, note_handler_local = tools_local["note"]
+        note_res = await note_handler_local({"text": "local dm preference", "about": "channel", "keep_private": False})
+        assert "saved" in note_res.lower()
+        assert bridge.facts[-1]["subject_kind"] == "participant"
+        assert bridge.facts[-1]["scope"] == "dm:dm_conv_A"
+
+        # 12. Codex P2: exhausted enqueue_outbound after tool_used=True does NOT replay tools.
+        enq_tool_runs = 0
+
+        async def _tool_reply_for_enq(**_kwargs: Any) -> DialogueTurnResult:
+            nonlocal enq_tool_runs
+            enq_tool_runs += 1
+            return DialogueTurnResult(ok=True, fallback=False, text="reply after tool", tool_used=True, tools_called=("note",))
+
+        orig_enq2 = adapter.enqueue_outbound
+
+        async def _always_boom_enq(**_kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("persistent_db_error")
+
+        channels.run_dialogue_turn = _tool_reply_for_enq  # type: ignore[method-assign]
+        adapter.enqueue_outbound = _always_boom_enq  # type: ignore[method-assign]
+        try:
+            acc_enq = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_r11",
+                    "sender_id": "u_g11",
+                    "external_message_id": "m_r11_tool_enq_boom",
+                    "text": "tool then enqueue error",
+                    "mentioned": True,
+                },
+            )
+            assert acc_enq["accepted"] is True
+            await adapter.drain_pending_dispatches()
+        finally:
+            channels.run_dialogue_turn = orig_run2  # type: ignore[method-assign]
+            adapter.enqueue_outbound = orig_enq2  # type: ignore[method-assign]
+        assert enq_tool_runs == 1
+        assert await adapter.recover_pending_inbound() == 0
     finally:
         await adapter.shutdown()
         await host.shutdown()

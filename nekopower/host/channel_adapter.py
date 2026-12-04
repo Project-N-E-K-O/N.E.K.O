@@ -656,15 +656,17 @@ class ExternalChannelAdapter:
         finally:
             if self._retry_timer_task is asyncio.current_task():
                 self._retry_timer_task = None
-        if failed and not self._closed:
+        if (failed or self._pending_mark_dispatched_ids) and not self._closed:
             self._schedule_pending_retry()
 
     async def shutdown(self) -> None:
-        """Stop accepting inbound writes and cancel pending debounce/dispatch tasks cleanly.
+        """Stop accepting inbound writes, cancel pending tasks, and flush finished batch markers.
 
         Any accepted inbound messages whose batch did not finish before shutdown retain
         ``dispatch_pending = 1`` in SQLite so ``recover_pending_inbound()`` replays them
-        automatically when the host starts again.
+        automatically when the host starts again. Finished batches whose completion write
+        was deferred are flushed with bounded retries before returning so completed tool
+        turns are not needlessly replayed after restart.
         """
         self._closed = True
         await self._inbound_idle.wait()
@@ -673,8 +675,6 @@ class ExternalChannelAdapter:
             tasks.append(self._retry_timer_task)
         self._channel_runners.clear()
         self._pending_batches.clear()
-        self._scheduled_msg_ids.clear()
-        self._pending_mark_dispatched_ids.clear()
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -683,6 +683,22 @@ class ExternalChannelAdapter:
         self._dispatch_tasks.clear()
         self._recovery_task = None
         self._retry_timer_task = None
+        # Best-effort bounded flush of already-finished batches whose dispatch_pending=0 write
+        # previously failed; keep any IDs that still fail to flush in _pending_mark_dispatched_ids.
+        if self._pending_mark_dispatched_ids:
+            for attempt in range(2):
+                try:
+                    await self._flush_pending_mark_dispatched()
+                    break
+                except Exception as exc:  # noqa: BLE001 - best-effort shutdown flush
+                    logger.warning(
+                        "[Messenger] shutdown completion flush attempt %d failed (exc_type=%s)",
+                        attempt + 1,
+                        type(exc).__name__,
+                    )
+                    if attempt == 0 and self._retry_base_delay > 0:
+                        await asyncio.sleep(min(0.25, self._retry_base_delay))
+        self._scheduled_msg_ids.intersection_update(self._pending_mark_dispatched_ids)
 
     # ------------------------------------------------------------------
     # Plugin <-> Platform 1:1 bindings
@@ -841,14 +857,25 @@ class ExternalChannelAdapter:
                     "WHERE platform = ? AND external_chat_id = ? AND status = 'pending' AND chat_type != ?",
                     (clean_platform, clean_chat, clean_type),
                 )
-                # Reassigning a channel to another character (or establishing the first explicit
-                # character binding over a previously default-character DM) invalidates pending
-                # outbox replies queued under the prior character.
-                if clean_lanlan and prev_lanlan != clean_lanlan:
+                # Reassigning a channel to another character invalidates pending outbox replies
+                # from the prior character. On the first explicit policy for a previously
+                # default-character DM (prev_lanlan == ""), expire only replies whose stored
+                # channel_slug does not belong to the newly bound character.
+                if clean_lanlan and prev_lanlan and prev_lanlan != clean_lanlan:
                     conn.execute(
                         "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_character_changed' "
                         "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
                         (clean_platform, clean_chat),
+                    )
+                elif clean_lanlan and not prev_lanlan:
+                    expected_slug = _channel_storage_key(
+                        clean_lanlan, f"ext_{clean_platform}_{clean_type}", clean_chat
+                    )
+                    conn.execute(
+                        "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_character_changed' "
+                        "WHERE platform = ? AND external_chat_id = ? AND status = 'pending' "
+                        "AND channel_slug != ?",
+                        (clean_platform, clean_chat, expected_slug),
                     )
             return {
                 "platform": clean_platform,
@@ -1889,6 +1916,20 @@ class ExternalChannelAdapter:
         cache[account_id] = matched
         return matched
 
+    async def _platform_has_global_actor_scope(
+        self, platform: str, sample_sender_id: str = "0"
+    ) -> bool:
+        """Return True only if ``platform`` is explicitly declared with ``actor_scope == 'global'``."""
+        account_id = _canonical_account_id(f"{platform}:{sample_sender_id or '0'}")
+        try:
+            profile = await self._memory_bridge.get_trust_profile(account_id)
+        except Exception:  # noqa: BLE001 - fail-closed when platform identity scope cannot be verified
+            return False
+        if not isinstance(profile, dict) or profile.get("loaded", True) is False:
+            return False
+        scope_info = profile.get("platform_identity_scope")
+        return bool(isinstance(scope_info, dict) and scope_info.get("actor_scope") == "global")
+
     async def _build_channel_policy(
         self,
         *,
@@ -1899,16 +1940,31 @@ class ExternalChannelAdapter:
         batch_speakers: Sequence[str],
         share_no: set[str] | None = None,
         expand_cross_group: bool = False,
+        actor_scope_global: bool | None = None,
     ) -> MemoryAccessPolicy:
         blocked = await self._share_no_set() if share_no is None else share_no
         team_subj = reserved_team_subject()
+        sample_sender = (
+            batch_speakers[0] if batch_speakers else (external_chat_id if chat_type == "dm" else "0")
+        )
+        if actor_scope_global is None:
+            actor_scope_global = await self._platform_has_global_actor_scope(platform, sample_sender)
         if chat_type == "dm":
             peer_id = batch_speakers[0] if batch_speakers else external_chat_id
-            dm_subjects = (
-                _subject_participant(platform, peer_id),
-                _subject_participant(platform, peer_id, scope="dm"),
-                team_subj,
-            )
+            if actor_scope_global:
+                dm_subjects: tuple[MemorySubjectSpec, ...] = (
+                    _subject_participant(platform, peer_id),
+                    _subject_participant(platform, peer_id, scope="dm"),
+                    team_subj,
+                )
+            else:
+                # Conversation-local or undeclared platform: never share global participant:<p>:<id>
+                # across conversations because the same numeric/local sender ID can be different people.
+                dm_scope = f"dm:{_encode_subject_component(external_chat_id)}"
+                dm_subjects = (
+                    _subject_participant(platform, peer_id, scope=dm_scope),
+                    team_subj,
+                )
             return MemoryAccessPolicy(
                 scope=SCOPE_SCOPED,
                 subjects=dm_subjects,
@@ -1924,7 +1980,7 @@ class ExternalChannelAdapter:
         all_speakers = list(dict.fromkeys([*known_speakers, *batch_speakers]))
         blocked_cache: dict[str, bool] = {}
 
-        if blocked and len(all_speakers) > 1:
+        if actor_scope_global and blocked and len(all_speakers) > 1:
             sem = asyncio.Semaphore(8)
 
             async def _probe_speaker(sid: str) -> None:
@@ -1936,7 +1992,7 @@ class ExternalChannelAdapter:
         boundary: list[MemorySubjectSpec] = [group_subj, team_subj]
         for sid in all_speakers:
             boundary.append(_subject_group_participant(platform, external_chat_id, sid))
-            if not await self._speaker_is_share_no(platform, sid, blocked, blocked_cache):
+            if actor_scope_global and not await self._speaker_is_share_no(platform, sid, blocked, blocked_cache):
                 boundary.append(_subject_participant(platform, sid))
 
         # Per-turn <= 8 subjects: group first, team second, then active batch speakers.
@@ -1945,7 +2001,11 @@ class ExternalChannelAdapter:
             if len(turn_subjects) >= 8:
                 break
             turn_subjects.append(_subject_group_participant(platform, external_chat_id, sid))
-            if len(turn_subjects) < 8 and not await self._speaker_is_share_no(platform, sid, blocked, blocked_cache):
+            if (
+                actor_scope_global
+                and len(turn_subjects) < 8
+                and not await self._speaker_is_share_no(platform, sid, blocked, blocked_cache)
+            ):
                 turn_subjects.append(_subject_participant(platform, sid))
 
         return MemoryAccessPolicy(
@@ -1955,7 +2015,7 @@ class ExternalChannelAdapter:
             max_tokens=settings.DIALOGUE_MEMORY_RECALL_MAX_TOKENS,
             allow_propose=False,
             context_tier=CONTEXT_TIER_PRIVATE,
-            expand_cross_group=bool(expand_cross_group),
+            expand_cross_group=bool(expand_cross_group) and actor_scope_global,
         ).normalized()
 
     def _build_external_tools(
@@ -1970,8 +2030,10 @@ class ExternalChannelAdapter:
         batch_speakers: Sequence[str],
         trust_tier: str,
         policy: MemoryAccessPolicy,
+        actor_scope_global: bool = False,
     ) -> dict[str, tuple[dict[str, Any], CustomToolHandler]]:
         team_check_senders = tuple(batch_speakers) if batch_speakers else ((peer_sender_id,) if peer_sender_id else ())
+        local_dm_scope = f"dm:{_encode_subject_component(external_chat_id)}"
 
         async def _note(args: dict[str, Any]) -> str:
             raw_text = str(args.get("text") or "").strip()
@@ -1999,10 +2061,12 @@ class ExternalChannelAdapter:
             elif about_lower == "channel":
                 if chat_type == "group":
                     target_subject = _subject_group_chat(platform, external_chat_id)
-                else:
+                elif actor_scope_global:
                     target_subject = _subject_participant(
                         platform, peer_sender_id, scope="dm" if keep_private else None
                     )
+                else:
+                    target_subject = _subject_participant(platform, peer_sender_id, scope=local_dm_scope)
             else:
                 match = _MSG_REF_RE.fullmatch(about)
                 if match is None:
@@ -2026,10 +2090,12 @@ class ExternalChannelAdapter:
                 display_name = target_sender_name or None
                 if chat_type == "group":
                     target_subject = _subject_group_participant(platform, external_chat_id, target_sender_id)
-                else:
+                elif actor_scope_global:
                     target_subject = _subject_participant(
                         platform, target_sender_id, scope="dm" if keep_private else None
                     )
+                else:
+                    target_subject = _subject_participant(platform, target_sender_id, scope=local_dm_scope)
 
             assert target_subject is not None
             if is_reserved_team_subject(target_subject):
@@ -2246,6 +2312,7 @@ class ExternalChannelAdapter:
             platform=platform, chat_type=chat_type, sender_ids=batch_speakers
         )
         share_no = await self._share_no_set()
+        actor_scope_global = await self._platform_has_global_actor_scope(platform, peer_sender_id)
         policy = await self._build_channel_policy(
             channel_slug=channel_slug,
             platform=platform,
@@ -2254,6 +2321,7 @@ class ExternalChannelAdapter:
             batch_speakers=batch_speakers,
             share_no=share_no,
             expand_cross_group=live_expand_cross_group,
+            actor_scope_global=actor_scope_global,
         )
 
         msg_lines = [
@@ -2331,6 +2399,7 @@ class ExternalChannelAdapter:
             batch_speakers=batch_speakers,
             trust_tier=trust_tier,
             policy=policy,
+            actor_scope_global=actor_scope_global,
         )
 
         result = await self._channels.run_dialogue_turn(
@@ -2430,6 +2499,20 @@ class ExternalChannelAdapter:
                     raise
                 except Exception as exc:  # noqa: BLE001 - retry transient ledger persist without re-running model
                     if self._closed or attempt + 1 >= max_enqueue_attempts:
+                        if result.tool_used:
+                            logger.warning(
+                                "[Messenger] enqueue_outbound exhausted after tool-using turn for %s (exc_type=%s); skipping replay",
+                                channel_slug,
+                                type(exc).__name__,
+                            )
+                            return DialogueTurnResult(
+                                ok=False,
+                                fallback=False,
+                                tool_used=True,
+                                tools_called=result.tools_called,
+                                session_id=result.session_id,
+                                reason="enqueue_failed",
+                            )
                         raise
                     logger.warning(
                         "[Messenger] enqueue_outbound attempt %d failed for %s (exc_type=%s); retrying",
