@@ -558,8 +558,16 @@ async def test_side_answer_privacy_fail_closed_and_recall_stripping(monkeypatch)
         aget_character_data=AsyncMock(return_value=("Alice", "小满", {}, {}, {}, {"小满": "persona"}, {}, {}, {})),
         get_model_api_config=lambda tier: {"model": "test-conv", "api_key": "k", "base_url": "http://x"},
     )
+    from utils.llm_client import AIMessage, HumanMessage, SystemMessage
+
     mgr = SimpleNamespace(
-        session=SimpleNamespace(chat_history=[{"role": "user", "content": "Live tail non-dict mapping turn"}]),
+        session=SimpleNamespace(
+            _conversation_history=[
+                SystemMessage(content="HIDDEN_SYSTEM_PROMPT"),
+                HumanMessage(content="Live tail non-dict mapping turn"),
+                AIMessage(content="Got it, flying to Tokyo tomorrow!"),
+            ]
+        ),
     )
     res = await run_main_side_answer(
         lanlan_name="小满",
@@ -570,5 +578,7 @@ async def test_side_answer_privacy_fail_closed_and_recall_stripping(monkeypatch)
     assert res["ok"] is True
     assert seen_fail_closed == [True]
     assert "SECRET_SCREEN_PASSWORD" not in captured_messages[0].content
+    assert "HIDDEN_SYSTEM_PROMPT" not in captured_messages[0].content
     assert "Safe calendar note" in captured_messages[0].content
     assert "Live tail non-dict mapping turn" in captured_messages[0].content
+    assert "flying to Tokyo tomorrow" in captured_messages[0].content

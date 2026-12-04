@@ -237,6 +237,7 @@ def collect_unflushed_live_tail(
     candidates: list[Any] = []
     session = getattr(mgr, "session", None)
     for source in (
+        getattr(session, "_conversation_history", None) if session is not None else None,
         getattr(session, "chat_history", None) if session is not None else None,
         getattr(session, "messages", None) if session is not None else None,
         getattr(mgr, "pending_input_data", None),

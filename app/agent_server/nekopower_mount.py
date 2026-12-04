@@ -1434,7 +1434,12 @@ class HttpMemoryBridge:
                 timeout=max(self._timeout_seconds, 5.0),
             )
             if resp.status_code != 200:
-                return {"ok": False, "status": f"http_{resp.status_code}"}
+                already_exists = resp.status_code == 422 and "idempotency" in (resp.text or "").lower()
+                return {
+                    "ok": False,
+                    "status": f"http_{resp.status_code}",
+                    "already_exists": already_exists,
+                }
             data = resp.json()
             if isinstance(data, dict) and data.get("status") == "cached":
                 return {"ok": True, **data}

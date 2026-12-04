@@ -648,7 +648,10 @@ class ChannelConsolidator:
                     idempotency_key=idem_key,
                     memo_text=bounded_memo,
                 )
-                if not isinstance(memo_res, dict) or not memo_res.get("ok"):
+                memo_ok = isinstance(memo_res, dict) and (
+                    bool(memo_res.get("ok")) or memo_res.get("already_exists") is True
+                )
+                if not memo_ok:
                     logger.warning("[ChannelConsolidation] owner_dm_memo write failed for %s: %r", channel_slug, memo_res)
                     await self._save_cursor(
                         channel_slug=channel_slug,

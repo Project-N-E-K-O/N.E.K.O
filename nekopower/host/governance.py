@@ -120,6 +120,33 @@ _NEGATION_CJK_SUBSTRINGS: tuple[str, ...] = (
     "안돼", "안 돼", "거절", "거부", "취소", "금지", "하지마", "하지 마", "아니요", "아니오",
 )
 
+# 8-language affirmative DM-consent guard for group -> same-participant DM fork queries.
+# Requires BOTH a private-chat/DM reference AND an affirmative/permission cue (and zero negation)
+# so casual messages like "hello" can never authorize reading a participant's private DM transcript.
+_DM_REF_LATIN_RE = re.compile(
+    r"\b(?:dm|dms|pm|pms|direct\s+message|private\s+(?:chat|message|dm)|mensaje\s+privado|mensagem\s+privada)\b",
+    re.IGNORECASE,
+)
+_DM_REF_CYRILLIC_RE = re.compile(r"(?i)(?:личк[аеуи]|личн(?:ых|ом|ые)\s+сообщ)")
+_DM_REF_CJK_SUBSTRINGS: tuple[str, ...] = (
+    "私聊", "私信", "私訊", "小窗", "ダイレクトメッセージ", "個人チャット", "개인 메시지", "디엠",
+)
+_CONSENT_AFFIRM_LATIN_RE = re.compile(
+    r"\b(?:yes|ok|okay|sure|allow|allowed|go\s+ahead|feel\s+free|you\s+can|can\s+(?:check|look|read|ask|see)|check|look\s+at|read|consult|puedes|puede|pode|permito|autorizo)\b",
+    re.IGNORECASE,
+)
+_CONSENT_AFFIRM_CYRILLIC_RE = re.compile(
+    r"(?i)(?:^|[^\w])(?:да|можно|можешь|разрешаю|посмотри|проверь|глянь)(?=$|[^\w])"
+)
+_CONSENT_AFFIRM_CJK_SUBSTRINGS: tuple[str, ...] = (
+    # Simplified & Traditional Chinese
+    "可以", "允许", "允許", "同意", "没问题", "沒問題", "去看看", "去看", "去查", "去问", "去問", "看一下", "查一下", "看看", "查查", "翻一下",
+    # Japanese
+    "いいよ", "いいです", "見ていい", "確認して", "見てもいい", "許可",
+    # Korean
+    "괜찮아", "봐도 돼", "봐도돼", "확인해", "허락", "동의",
+)
+
 _MODE_PRIORITY: dict[str, int] = {
     "allow": 1,
     "allow_and_notify": 2,
@@ -434,6 +461,26 @@ def contains_negation(text: str) -> bool:
         return True
     lowered = clean.lower()
     return any(tok in lowered or tok in clean for tok in _NEGATION_CJK_SUBSTRINGS)
+
+
+def contains_dm_consent(text: str) -> bool:
+    """Return True only when ``text`` grants explicit affirmative permission to consult a private DM."""
+    clean = str(text or "").strip()
+    if not clean or contains_negation(clean):
+        return False
+    lowered = clean.lower()
+    has_dm_ref = (
+        _DM_REF_LATIN_RE.search(clean) is not None
+        or _DM_REF_CYRILLIC_RE.search(clean) is not None
+        or any(tok in lowered or tok in clean for tok in _DM_REF_CJK_SUBSTRINGS)
+    )
+    if not has_dm_ref:
+        return False
+    return (
+        _CONSENT_AFFIRM_LATIN_RE.search(clean) is not None
+        or _CONSENT_AFFIRM_CYRILLIC_RE.search(clean) is not None
+        or any(tok in lowered or tok in clean for tok in _CONSENT_AFFIRM_CJK_SUBSTRINGS)
+    )
 
 
 def is_cross_session_framed(text: str) -> bool:

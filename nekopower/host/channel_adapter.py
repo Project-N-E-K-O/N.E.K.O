@@ -3535,7 +3535,7 @@ class ExternalChannelAdapter:
 
         if chat_type == "group":
             async def _ask_participant_dm(args: dict[str, Any]) -> str:
-                from nekopower.host.governance import contains_negation, normalize_msg_ref
+                from nekopower.host.governance import contains_dm_consent, contains_negation, normalize_msg_ref
 
                 pid = _normalize_safe_id(str(args.get("participant_id") or ""))
                 q = str(args.get("question") or "").strip()
@@ -3564,6 +3564,8 @@ class ExternalChannelAdapter:
                     text = str(row["text"] or "").strip()
                     if not text or contains_negation(text):
                         return False, "consent_negated_or_empty"
+                    if not contains_dm_consent(text):
+                        return False, "consent_missing_affirmative"
                     return True, ""
 
                 consent_ok, consent_reason = await self._ledger.run(_check_consent)

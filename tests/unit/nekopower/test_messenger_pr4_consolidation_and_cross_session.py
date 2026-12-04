@@ -711,6 +711,18 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
             text="可以查一下alice的私聊",
             created_at=clock.now - 5,
         )
+        m_casual = await _seed_msg(
+            ledger,
+            slug=group_slug,
+            platform="qq",
+            chat_id="g1",
+            chat_type="group",
+            lanlan_name="小满",
+            direction="in",
+            sender_id="alice",
+            text="hello everyone!",
+            created_at=clock.now - 3,
+        )
         m_ok = await _seed_msg(
             ledger,
             slug=group_slug,
@@ -730,6 +742,9 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
 
         r_other = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_other}"})
         assert "consent_sender_mismatch" in r_other and len(fork_calls) == 0
+
+        r_casual = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_casual}"})
+        assert "consent_missing_affirmative" in r_casual and len(fork_calls) == 0
 
         r_ok = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_ok}"})
         assert "Alice prefers oat milk." in r_ok
