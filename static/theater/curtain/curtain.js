@@ -187,6 +187,9 @@
     // Addressed to the show on stage, so a second theater window ignores it.
     m = Object.assign({ sessionId: S.sessionId || '' }, m);
     if (rt && rt.isActive && rt.isActive()) { try { global.dispatchEvent(new CustomEvent('neko:gal-stage-input', { detail: m })); } catch (e) { } return; }
+    // Over the channel every theater window hears it and an unnamed input would act on all of
+    // them: without a known show, send nothing.
+    if (!m.sessionId) return;
     postStage(m);
   }
   function showChoices(list) {
@@ -1032,6 +1035,13 @@
         if (d.scene && d.scene.summary) applyScene(d.scene.summary, d.scene.chapter);
         if (d.scene && d.scene.terminal) hideCg();
       } else if (d.kind === 'performance') {
+        // A page that missed the snapshot (opened or reloaded mid-show) learns the show from its
+        // first performance, which passed the character and session checks above.
+        if (!S.active) {
+          if (d.sessionId) S.sessionId = String(d.sessionId);
+          if (d.storyId) S.storyId = d.storyId;
+          if (d.catgirlName) S.heroine = String(d.catgirlName);
+        }
         start();
         if (!S.active) return;
         // Scene change: this part's narration (or the node summary) picks the backdrop.

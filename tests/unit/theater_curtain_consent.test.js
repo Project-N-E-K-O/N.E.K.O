@@ -645,6 +645,30 @@ test("a pinned page does not keep another show's waiting marker for its own next
     h.stage({ kind: 'end', reason: 't', sessionId: 'alice-1' });
 });
 
+test('a page that missed the snapshot learns the show from its performance, and never sends an unnamed click', async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    // Opened mid-show: the first message is a performance.
+    h.stage({ kind: 'performance', storyId: 's1', sessionId: 'bob-1', catgirlName: 'Bob', revision: 3,
+              groups: [{ type: 'narration', text: '车站' }] });
+    await settle();
+    assert.equal(h.curtain.state().active, true);
+    assert.equal(h.curtain.state().sessionId, 'bob-1');
+    h.clickBox();
+    assert.deepEqual(h.channelPosts.filter((m) => m.kind === 'advance').map((m) => m.sessionId), ['bob-1']);
+    // Another session's end leaves it up; its own closes it.
+    h.stage({ kind: 'end', reason: 't', sessionId: 'alice-1' });
+    assert.equal(h.curtain.state().active, true);
+    h.stage({ kind: 'end', reason: 't', sessionId: 'bob-1' });
+    assert.equal(h.curtain.state().active, false);
+    // A show whose messages name no session: a click would reach every theater window, so none is sent.
+    h.stage({ kind: 'performance', revision: 1, groups: [{ type: 'narration', text: '教室' }] });
+    await settle();
+    assert.equal(h.curtain.state().active, true);
+    h.clickBox();
+    assert.equal(h.channelPosts.filter((m) => m.kind === 'advance').length, 1, 'no unnamed advance');
+    h.stage({ kind: 'end', reason: 't' });
+});
+
 test('a click on the box in the pet window goes to the theater also while the line is still typing', async () => {
     // Desktop: the theater runs in the chat window, so the click has to travel. Before 'waiting'
     // (the line still typing or playing) the runtime speeds the text up, as in its own page.
