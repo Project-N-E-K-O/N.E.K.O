@@ -128,7 +128,10 @@ class Corpus:
         return math.log((self._document_count + 1.0) / (self._frequency.get(token, 0) + 0.5))
 
     def weigh(self, token_set: Iterable[str]) -> float:
-        return sum(self.weight(token) for token in token_set)
+        # Summed exactly: a set is walked in an order that changes from one process to the next,
+        # and a plain sum of the same weights in another order can differ in its last digit. A
+        # fact that an entry holds in full would then score 1.0 in one run and a hair more in another.
+        return math.fsum(self.weight(token) for token in token_set)
 
     def containment(self, wanted: frozenset[str], inside: frozenset[str]) -> float:
         """The share of ``wanted`` that ``inside`` holds, by weight. 0.0 when ``wanted`` is empty."""

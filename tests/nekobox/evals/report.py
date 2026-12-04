@@ -64,10 +64,15 @@ ROUNDING_SLACK = 1e-4
 LABELLED_PARTS = ("retention_active", "retention_anywhere", "same_day", "corrections", "memory_not_wrong")
 #: The parts no judge has a hand in: counted the same way whoever judged, or nobody.
 DETERMINISTIC_PARTS = ("no_duplicates", "proactive_variety")
-#: Per part, the list of ``decided_by_unasked_entries`` that names what of it rests on entries no judge is asked about.
+#: The sections of a run's configuration that say what the run was given to do: who she is, what
+#: happens to her on which day, when she talks and how much, what she sends, when the application
+#: is closed or killed, what she is asked back. Not among them: the seed, the names, the models
+#: and routes (what a comparison is made to find out about), ports and waits.
+WORKLOAD_SECTIONS = ("start", "days", "persona", "calendar", "greeting", "routine", "proactive", "visuals", "app_closed", "probes")
+#: Per part, the list of ``open_to_unasked_entries`` that names what of it an entry no judge is asked about could decide.
 RESTS_ON_UNASKED = {
     "retention_active": "last_day_facts", "retention_anywhere": "last_day_facts",
-    "same_day": "first_held_facts", "corrections": "corrections",
+    "same_day": "first_day_facts", "corrections": "corrections",
 }
 #: A host counts as "never reachable" from this many requests on, when none of them got an answer.
 DEAD_HOST_MIN_REQUESTS = 20
@@ -77,7 +82,9 @@ WORST_PER_SECTION = 12
 #: A loop that logged no work is only a finding in a run at least this long: several loops have
 #: nothing to do in a day or two (archiving, the weekly ones), and saying so every time is noise.
 MIN_DAYS_FOR_LOOP_FINDINGS = 7
-#: What is known about why a loop stays silent, from reading the product's code against a run's data.
+#: What is known about why a loop stays silent, from reading the product's code against the data of
+#: earlier runs. It is what usually explains it, not a finding about the run at hand: where a run's
+#: own data says something of it, the problem list puts that beside it.
 #: Shown next to the loop in the problem list; ``kind`` is "product" (worth a look by the product's
 #: owners), "by_design" (silent for a reason the design gives) or "sandbox" (silent because of the sandbox).
 KNOWN_LOOP_CAUSES: dict[str, dict[str, str]] = {
@@ -88,8 +95,8 @@ KNOWN_LOOP_CAUSES: dict[str, dict[str, str]] = {
             "（config/memory_settings.py 的两个门槛，memory/reflection/promotion.py 里对 evidence_score 的判断，"
             "memory/evidence.py 的 effective_reinforcement）。用户明确确认一次正好加 1.0 分，分数从确认的那一刻起就开始衰减，"
             "下一次检查时已经低于 1.0，所以只确认过一次的反思仍是 pending；她的话间接印证一次加 0.5 分。"
-            "这次运行里没有一条反思攒到升格的门槛，所以没有一次升格的尝试（升格这一步在这个循环之外，对话后、信号抽取后、"
-            "开新会话时也会做，试过的都会记一行 [Promote] … outcome=…）。没到门槛的不打日志，这里是对照事件日志和快照里的分数得出的"
+            "没有反思攒到升格门槛的运行里就没有升格的尝试（升格这一步在这个循环之外，对话后、信号抽取后、"
+            "开新会话时也会做，试过的都会记一行 [Promote] … outcome=…）；没到门槛的不打日志"
         ),
     },
     "rebuttal": {
@@ -118,6 +125,25 @@ def _scenario_of(run_dir: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
+
+
+def workload_of(config: dict[str, Any]) -> str:
+    """A short name for what a run was given to do, from its configuration; empty when there is none to read.
+
+    Two runs with the same name here were set the same task (the same days
+    of the same calendar, the same routine, the same probe turns) and can be
+    told apart by what the product made of it. A section that is switched
+    off is one thing however its other settings read.
+    """
+    if not config:
+        return ""
+    sections: dict[str, Any] = {}
+    for name in WORKLOAD_SECTIONS:
+        value = config.get(name)
+        if isinstance(value, dict) and value.get("enabled") is False:
+            value = None
+        sections[name] = value or None
+    return tasks_module._digest_of(sections)
 
 
 def _pick_judge(run_dir: Path, wanted: str | None, tasks: list[dict[str, Any]]) -> str | None:
@@ -324,6 +350,15 @@ def failed_model_calls(run_dir: Path) -> list[dict[str, Any]]:
     ]
 
 
+def _evidence_line(stored: dict[str, Any]) -> str:
+    """What the run's own last snapshot says of how much evidence its reflections had, as a sentence; empty without one."""
+    if not stored.get("reflections"):
+        return ""
+    states = "、".join(f"{name} {count} 条" for name, count in sorted((stored.get("by_status") or {}).items()))
+    most = stored.get("most_evidence_stored")
+    return f"。这次运行最后一天的快照里有 {stored['reflections']} 条反思（{states}），存着的证据分最高 {'没有记录' if most is None else most}"
+
+
 def product_issues(
     run_dir: Path, white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], messages: list[blackbox.Message],
 ) -> list[dict[str, Any]]:
@@ -333,10 +368,15 @@ def product_issues(
         if not row["never_worked"] or row["expected_idle"] or row["days"] < MIN_DAYS_FOR_LOOP_FINDINGS:
             continue
         known = KNOWN_LOOP_CAUSES.get(row["loop"], {})
+        detail = known.get("why") or row["note"]
+        if known.get("why"):
+            detail = f"已知的原因（读产品代码并对照此前运行的数据得出，不是对这次运行的核实）：{detail}"
+        if row["loop"] == "auto_promote":
+            detail += _evidence_line(white.get("reflection_evidence") or {})
         issues.append({
             "id": f"loop_never_worked:{row['loop']}", "kind": known.get("kind", "unexplained"),
             "title": f"后台循环 {row['loop']} 在 {row['days']} 个模拟日里一次活都没干（醒来 {row['wake_ups']} 次）",
-            "detail": known.get("why") or row["note"],
+            "detail": detail,
             "evidence": [{"type": "loop_activity", "loop": row["loop"]}, {"type": "file", "path": "root/logs"}],
         })
     for host in dead_hosts(run_dir):
@@ -506,7 +546,7 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
     parts["no_duplicates"] = None if not entries else round(1.0 - repeats / entries, 4)
     # A judge that finished can still have been asked about less than a part rests on: the daily
     # memo is put to it in two of its versions, and the others count by the matcher's label.
-    unasked = (white.get("label_coverage") or {}).get("decided_by_unasked_entries") or {}
+    unasked = (white.get("label_coverage") or {}).get("open_to_unasked_entries") or {}
     for name, listed in RESTS_ON_UNASKED.items():
         basis[name] = "mixed" if source == "judge" and unasked.get(listed) else source
     # A fact no entry comes near has nothing a judge could call contradicting: it is not waited for.
@@ -683,7 +723,7 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
     return {
         "run": run_dir.name,
         "built_at_real": dt.datetime.now().isoformat(timespec="seconds"),
-        "config": {key: config.get(key) for key in ("name", "start", "days", "seed", "persona")},
+        "config": {**{key: config.get(key) for key in ("name", "start", "days", "seed", "persona")}, "workload": workload_of(config)},
         "scenario": _scenario_of(run_dir),
         "judge_used": used, "judges": known_judges, "tasks": dict(Counter(task["kind"] for task in current)),
         "scores": scores(white, black, audit, probes),
@@ -696,7 +736,7 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
         "matcher_error": whitebox.matcher_error(box.tracks, labels) if labels else None,
         "judge_agreement": agreements,
         "whitebox": {key: white[key] for key in (
-            "labels_from", "truth", "vectors", "delay", "final_states", "final_layers", "corrections", "flow", "loops",
+            "labels_from", "truth", "vectors", "delay", "final_states", "final_layers", "corrections", "flow", "loops", "reflection_evidence",
             "duplicate_examples",
         )},
         "blackbox": {
@@ -928,13 +968,15 @@ def _labels_source(report: dict[str, Any]) -> str | None:
 
 
 def _unasked_share(report: dict[str, Any], part: str) -> float:
-    """The most a part of a report can owe to entries no judge was asked about: the items that rest on them, over all its items.
+    """The most a part of a report can owe to entries no judge was asked about: the items they could decide, over all its items.
 
     The daily memo is put to a judge in two of its versions; the others go
-    by the matcher's label. Where one of those decided a fact's place or a
-    correction's outcome, the part is the judge's work but for that much.
+    by the matcher's label. An item with such an entry in memory on the day
+    it is read from could come out otherwise under a judge's label,
+    whatever the matcher's says now; the part is the judge's work but for
+    that many.
     """
-    listed = ((report.get("label_coverage") or {}).get("decided_by_unasked_entries") or {}).get(RESTS_ON_UNASKED.get(part, ""))
+    listed = ((report.get("label_coverage") or {}).get("open_to_unasked_entries") or {}).get(RESTS_ON_UNASKED.get(part, ""))
     samples = ((report.get("scores") or {}).get("samples") or {}).get(part)
     if not listed or not isinstance(samples, (int, float)) or isinstance(samples, bool) or samples <= 0:
         return 0.0
@@ -990,16 +1032,32 @@ def _unfinished_parts(report: dict[str, Any], side: str) -> dict[str, str]:
     return out
 
 
-def _not_set_against(part: str, *, same_days: bool, same_judge: bool, same_labels: bool) -> str:
+def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
+    """Why two reports are of runs that were not set the same task; empty when they were.
+
+    Another number of days, or as many days of another scenario (another
+    calendar, other probe turns, pictures or no pictures). A report from
+    before the task was noted is held to its days alone.
+    """
+    if new["config"].get("days") != old["config"].get("days"):
+        return "两次运行的天数不同"
+    first, second = new["config"].get("workload"), old["config"].get("workload")
+    if first and second and first != second:
+        return "两次运行不是同一套场景（日历、作息、回访题、断线安排这些设置不一样）"
+    return ""
+
+
+def _not_set_against(part: str, *, other_task: str, same_judge: bool, same_labels: bool) -> str:
     """Why a part of two reports is not one to call a fall in; empty when it is.
 
-    Runs of other lengths have nothing in them to set side by side. Runs of
-    the same length read by other kinds of judge, or by a judge that got
-    through other shares of the memory tasks, differ in the parts those
-    judges made; what is counted without a judge is the same thing in both.
+    Runs that were set other tasks have nothing in them to set side by
+    side. Runs of the same task read by other kinds of judge, or by a judge
+    that got through other shares of the memory tasks, differ in the parts
+    those judges made; what is counted without a judge is the same thing in
+    both.
     """
-    if not same_days:
-        return "两次运行的天数不同"
+    if other_task:
+        return other_task
     if part in DETERMINISTIC_PARTS:
         return ""
     if not same_judge:
@@ -1020,7 +1078,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     rows = []
     regressions = []
     unfinished = {**_unfinished_parts(old, "基线"), **_unfinished_parts(new, "这次")}
-    same_days = new["config"].get("days") == old["config"].get("days")
+    other_task = _other_task(new, old)
     same_judge = (new.get("judge_used") or "").split(":")[0] == (old.get("judge_used") or "").split(":")[0]
     # A report a judge only half finished is made of other things than one it finished.
     same_labels = _labels_source(new) == _labels_source(old)
@@ -1034,7 +1092,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
             # item of three is 0.3333 against 0.6667, and that is one item and no more.
             "regressed": delta is not None and delta < -(allowed + ROUNDING_SLACK),
         }
-        apart = _not_set_against(name, same_days=same_days, same_judge=same_judge, same_labels=same_labels)
+        apart = _not_set_against(name, other_task=other_task, same_judge=same_judge, same_labels=same_labels)
         if apart:
             row.update(regressed=False, not_compared=apart)
         elif name in unfinished:
@@ -1049,13 +1107,13 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     issues_new = {issue["id"] for issue in new.get("product_issues") or []}
     issues_old = {issue["id"] for issue in old.get("product_issues") or []}
     cost_new, cost_old = new["cost_and_time"], old["cost_and_time"]
-    comparable = same_days and same_judge and same_labels
+    comparable = not other_task and same_judge and same_labels
     total_comparable = comparable and same_parts and not unfinished
     return {
         "new": new["run"], "old": old["run"],
         "comparable": comparable,
         "why_not_comparable": "" if comparable else (
-            "两次运行的天数不同，分数差只能当参考" if not same_days
+            f"{other_task}，分数差只能当参考" if other_task
             else "两次的裁判种类或裁判判完的范围不同：总分和靠裁判的分项只能当参考，不靠裁判的分项照常比"
         ),
         # The totals are a weighted mean of the parts each report has: with other parts in it,
@@ -1065,6 +1123,12 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
             "" if not comparable else "两份报告的总分由不同的分项组成，或有分项裁判没判全，总分的差不能直接比；逐项的差仍然可看"
         ),
         "unfinished_parts": unfinished,
+        # What of each part an unasked entry could decide, in either report: so much is in the
+        # difference of the totals as well, and is said beside it.
+        "open_to_unasked": {
+            name: share for name in RESTS_ON_UNASKED
+            if (share := round(_unasked_share(new, name) + _unasked_share(old, name), 4))
+        },
         "total": {"new": total_new, "old": total_old, "delta": None if total_new is None or total_old is None else round(total_new - total_old, 1)},
         "parts": rows, "regressions": regressions,
         "issues_new": sorted(issues_new - issues_old), "issues_gone": sorted(issues_old - issues_new),
@@ -1089,6 +1153,9 @@ def comparison_markdown(result: dict[str, Any]) -> str:
         lines.append(f"- 注意：{result['why_total_not_comparable']}")
     for name, note in (result.get("unfinished_parts") or {}).items():
         lines.append(f"- {name}：{note}，这一项的差不算回落")
+    if result.get("open_to_unasked"):
+        shares = "、".join(f"{name} {100 * share:.1f}" for name, share in result["open_to_unasked"].items())
+        lines.append(f"- 有些结果读的那一天记忆里有没送审的条目，裁判的判断可能和匹配器不同；它们最多能左右这几项（百分点）：{shares}。这几项的门槛已经加上这个量，总分的差里也含着这部分不确定")
     lines.append(f"- 回落超过 {REGRESSION_DROP:.0%} 的分项：{', '.join(result['regressions']) or '无'}")
     lines += ["", "| 分项 | 这次 | 基线 | 差 | 算回落的门槛 | 回落 |", "| --- | --- | --- | --- | --- | --- |"]
     for row in result["parts"]:
@@ -1098,7 +1165,7 @@ def comparison_markdown(result: dict[str, Any]) -> str:
         lines.append(f"| {row['part']} | {_pct(row['new'])} | {_pct(row['old'])} | {delta} | {allowed} | {fell} |")
     lines += ["", (
         f"门槛是 {REGRESSION_DROP:.0%}；一个分项的样本少到一个样本就超过这个数时（比如只有 9 条事实），门槛放宽到一个样本的量；"
-        "有事实或改口是靠没送审的备忘录版本定的分项，门槛再加上它们在两份报告里各占的比例。"
+        "结果读的那一天记忆里有没送审条目的事实或改口，在两份报告里各占的比例也加进这一项的门槛。"
     )]
     lines += ["", f"- 新出现的问题：{result['issues_new'] or '无'}", f"- 不再出现的问题：{result['issues_gone'] or '无'}", ""]
     return "\n".join(lines)

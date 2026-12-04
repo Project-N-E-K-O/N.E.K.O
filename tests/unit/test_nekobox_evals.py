@@ -2054,24 +2054,37 @@ def test_a_day_that_rests_on_an_entry_no_judge_was_asked_about_is_not_called_a_j
         "fact_days": 4, "facts": ["trip"], "last_day_facts": [], "first_held_facts": ["trip"], "corrections": [],
     }
     assert whitebox.label_coverage(truth, tracks, asked)["decided_by_unasked_entries"]["fact_days"] == 0, "without the days this is not looked into"
-    # The part made of first days is marked as resting on both; the parts made of the last day are the judge's.
+    # What is scored is read from the fact's first day and from the last day, and on both the memo is a
+    # version the judge was asked about: no entry it was not asked about could decide either.
+    assert covered["open_to_unasked_entries"] == {"last_day_facts": [], "first_day_facts": [], "corrections": []}
+    assert whitebox.label_coverage(truth, tracks, asked)["open_to_unasked_entries"]["first_day_facts"] == []
     white = {
         "labels_from": "judge", "label_coverage": covered, "facts": [], "corrections": [],
         "coverage_by_day": [{"share_active": 0.5, "share_held": 0.5, "share_held_or_maybe": 0.75}],
     }
     scored = report_module.scores(white, {}, {}, {})
+    assert (scored["basis"]["same_day"], scored["basis"]["retention_active"], scored["basis"]["corrections"]) == ("judge", "judge", "judge")
+    assert "matcher_range" not in scored
+    # Two memos on the day she said it, and the judge is asked about one of them (and about the last
+    # day's): whether the fact was held that first day could be decided by the other one.
+    twin = memstore.MemoryEntry(layer="recent", collection="recent", entry_id="memo-1", text="先前对话的备忘录: 另一段，她下周三要去杭州出差")
+    with_twin = {**days, 1: [memo[1], twin]}
+    twin_tracks = whitebox.build_tracks(truth, with_twin, whitebox.Matcher(list(truth.facts.values()), [entry.text for entry in memo.values()] + [twin.text], None))
+    on_first_day = [candidate for candidate in twin_tracks["trip"].candidates if 1 in candidate.layers]
+    assert sorted(candidate.for_judge for candidate in on_first_day) == [False, True]
+    twin_covered = whitebox.label_coverage(truth, twin_tracks, {"trip": {c.key: "no" for c in twin_tracks["trip"].candidates if c.for_judge}}, list(with_twin))
+    assert twin_covered["source"] == "judge" and twin_covered["open_to_unasked_entries"] == {"last_day_facts": [], "first_day_facts": ["trip"], "corrections": []}
+    scored = report_module.scores(dict(white, label_coverage=twin_covered), {}, {}, {})
     assert (scored["basis"]["same_day"], scored["basis"]["retention_active"], scored["basis"]["corrections"]) == ("mixed", "judge", "judge")
     assert scored["matcher_range"]["retention_ceiling"] == 0.75 and scored["labels_from"] == "judge"
     assert "没有送审" in scored["matcher_range"]["note"] and "只判了一部分" not in scored["matcher_range"]["note"]
     assert "只判了一部分" in report_module.scores(dict(white, labels_from="mixed"), {}, {}, {})["matcher_range"]["note"]
     assert "没有裁判" in report_module.scores(dict(white, labels_from="matcher"), {}, {}, {})["matcher_range"]["note"]
-    held_last = dict(covered, decided_by_unasked_entries={**covered["decided_by_unasked_entries"], "first_held_facts": [], "last_day_facts": ["trip"], "corrections": ["x"]})
+    held_last = dict(covered, open_to_unasked_entries={"first_day_facts": [], "last_day_facts": ["trip"], "corrections": ["x"]})
     scored = report_module.scores(dict(white, label_coverage=held_last), {}, {}, {})
     assert (scored["basis"]["same_day"], scored["basis"]["retention_active"], scored["basis"]["retention_anywhere"], scored["basis"]["corrections"]) == (
         "judge", "mixed", "mixed", "mixed",
     )
-    nothing = dict(covered, decided_by_unasked_entries={"fact_days": 0, "facts": [], "last_day_facts": [], "first_held_facts": [], "corrections": []})
-    assert "matcher_range" not in report_module.scores(dict(white, label_coverage=nothing), {}, {}, {})
     # Another entry holds it every day, by the judge's word: the memos between change nothing.
     held = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text="小满下周三要去杭州出差")
     both = {day: [memo[day], held] for day in memo}
@@ -2858,21 +2871,21 @@ def test_a_fall_no_larger_than_what_unasked_entries_can_account_for_is_not_calle
     assert old["scores"]["labels_from"] == "judge"
     old["scores"]["samples"] = {name: 10 for name in old["scores"]["samples"]}
     old["scores"]["parts"].update(retention_active=0.9, same_day=0.9)
-    old["label_coverage"]["decided_by_unasked_entries"].update(last_day_facts=[], first_held_facts=[], corrections=[])
+    assert old["label_coverage"]["open_to_unasked_entries"] == {"last_day_facts": [], "first_day_facts": [], "corrections": []}
 
     def fell(new_rests_on=(), old_rests_on=(), *, part="retention_active", listed="last_day_facts"):
         new = json.loads(json.dumps(old))
         new["scores"]["parts"][part] = 0.6
-        new["label_coverage"]["decided_by_unasked_entries"][listed] = list(new_rests_on)
+        new["label_coverage"]["open_to_unasked_entries"][listed] = list(new_rests_on)
         before = json.loads(json.dumps(old))
-        before["label_coverage"]["decided_by_unasked_entries"][listed] = list(old_rests_on)
+        before["label_coverage"]["open_to_unasked_entries"][listed] = list(old_rests_on)
         result = report_module.compare(new, before)
         return result["regressions"], next(row for row in result["parts"] if row["part"] == part)["allowed_drop"]
 
     # Three facts of ten less, every candidate a judge was asked about judged in both: a fall.
     assert fell() == (["retention_active"], 0.1)
-    # This time three of the ten facts were where they were by a version of the memo no judge is asked
-    # about (the matcher's label): the whole difference may be those three.
+    # This time three of the ten facts had, on the last day, an entry in memory that no judge is asked
+    # about (a version of the memo, under the matcher's label): the whole difference may be those three.
     assert fell(["a", "b", "c"]) == ([], 0.4)
     # One such fact accounts for one of the three, not for all of them.
     assert fell(["a"]) == (["retention_active"], 0.2)
@@ -2880,12 +2893,26 @@ def test_a_fall_no_larger_than_what_unasked_entries_can_account_for_is_not_calle
     assert fell(["a"], ["x"]) == ([], 0.3)
     # Each part by the list that names what of it rests on them.
     assert fell(["a", "b", "c"], part="same_day", listed="last_day_facts") == (["same_day"], 0.1)
-    assert fell(["a", "b", "c"], part="same_day", listed="first_held_facts") == ([], 0.4)
+    assert fell(["a", "b", "c"], part="same_day", listed="first_day_facts") == ([], 0.4)
     assert set(report_module.RESTS_ON_UNASKED) < set(report_module.LABELLED_PARTS)
+    # What the lists as they stood under the matcher's labels say (the days that did come out
+    # otherwise) is no bound on this, and is not what the threshold goes by.
+    by_labels = json.loads(json.dumps(old))
+    by_labels["scores"]["parts"]["retention_active"] = 0.6
+    by_labels["label_coverage"]["decided_by_unasked_entries"].update(last_day_facts=["a", "b", "c"], fact_days=3, facts=["a", "b", "c"])
+    assert report_module.compare(by_labels, old)["regressions"] == ["retention_active"]
+    # The page says how much of the difference of the totals such entries could account for.
+    open_one = json.loads(json.dumps(old))
+    open_one["label_coverage"]["open_to_unasked_entries"]["last_day_facts"] = ["a", "b"]
+    result = report_module.compare(open_one, old)
+    assert result["open_to_unasked"] == {"retention_active": 0.2, "retention_anywhere": 0.2}
+    assert report_module.compare(open_one, open_one)["open_to_unasked"] == {"retention_active": 0.4, "retention_anywhere": 0.4}
+    assert "retention_active 20.0、retention_anywhere 20.0" in report_module.comparison_markdown(result)
+    assert report_module.compare(old, old)["open_to_unasked"] == {} and "没送审的条目，裁判的判断" not in report_module.comparison_markdown(report_module.compare(old, old))
     # A baseline from before the numbers were kept: the set number of points, and on top what this report owes.
     later = json.loads(json.dumps(old))
     later["scores"]["parts"]["retention_active"] = 0.6
-    later["label_coverage"]["decided_by_unasked_entries"]["last_day_facts"] = ["a", "b", "c"]
+    later["label_coverage"]["open_to_unasked_entries"]["last_day_facts"] = ["a", "b", "c"]
     unnumbered = json.loads(json.dumps(old))
     unnumbered["scores"]["samples"]["retention_active"] = None
     row = next(row for row in report_module.compare(later, unnumbered)["parts"] if row["part"] == "retention_active")
@@ -2941,7 +2968,11 @@ def test_a_promotion_that_was_tried_is_work_of_the_promotion_step_whoever_asked_
         handle.write("2027-03-02 22:00:00 - N.E.K.O.Memory.memory.reflection - DEBUG - [Promote] 奈奈/ref_0: 只有 AI 自述、没有用户信号，暂不升格\n".encode("utf-8"))
     rows = {row["loop"]: row for row in whitebox.loop_coverage(run_dir, total_days=3)}
     assert rows["auto_promote"]["never_worked"] is True
-    assert "loop_never_worked:auto_promote" in {issue["id"] for issue in report_module.build(run_dir, box=box)["product_issues"]}
+    silent = {issue["id"]: issue for issue in report_module.build(run_dir, box=box)["product_issues"]}["loop_never_worked:auto_promote"]
+    # What is known of why, said as that; and beside it what this run's own last snapshot shows.
+    assert silent["detail"].startswith("已知的原因（读产品代码并对照此前运行的数据得出，不是对这次运行的核实）：")
+    assert "这次运行里没有" not in silent["detail"]
+    assert silent["detail"].endswith("这次运行最后一天的快照里有 1 条反思（pending 1 条），存着的证据分最高 没有记录")
     # The evening of day 2 a reflection had the score, and the step taken after a turn (not the
     # loop's own pass, whose line is not there) wrote it into the persona.
     with log.open("ab") as handle:
@@ -2950,3 +2981,156 @@ def test_a_promotion_that_was_tried_is_work_of_the_promotion_step_whoever_asked_
     assert rows["auto_promote"]["days_with_work"] == [2] and rows["auto_promote"]["never_worked"] is False
     issues = {issue["id"] for issue in report_module.build(run_dir, box=box)["product_issues"]}
     assert "loop_never_worked:auto_promote" not in issues and "loop_never_worked:persona_refine" in issues
+
+
+# ------------------------------------------------- what the sixth review round found
+
+
+def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
+    _judged(run_dir, box)
+    config_path = run_dir / "record" / "run_config.json"
+    config = json.loads(config_path.read_bytes().decode("utf-8"))
+
+    def built(**changes):
+        _json(config_path, {**config, **changes})
+        report = report_module.build(run_dir, box=box)
+        return json.loads(json.dumps({key: value for key, value in report.items() if key != report_module.DETAILS_KEY}))
+
+    old = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1})
+    task = old["config"]["workload"]
+    assert task and len(task) == 12
+    # The same task under another name, with another seed, by other models, on other ports.
+    same = built(calendar="", probes={"enabled": False, "every_days": 3}, app_closed={"crashes": 1}, name="again", seed=11,
+                 neko={"core_api": "paid"}, simuser={"model": "another"}, ports={"base": 48000}, source_path="elsewhere")
+    assert same["config"]["workload"] == task
+    # As many days of another scenario: another calendar, probe turns, another way of being cut off.
+    others = [
+        built(calendar="corrections_dense", probes={"enabled": False}, app_closed={"crashes": 1}),
+        built(calendar="", probes={"enabled": True, "every_days": 3}, app_closed={"crashes": 1}),
+        built(calendar="", probes={"enabled": False}, app_closed={"crashes": 2}),
+        built(calendar="", probes={"enabled": False}, app_closed={"crashes": 1}, persona="someone_else"),
+    ]
+    assert len({report["config"]["workload"] for report in others} | {task}) == 5
+    for report in (same, *others):
+        report["scores"]["samples"] = {name: 200 for name in report["scores"]["samples"]}
+        report["scores"]["parts"]["retention_active"] -= 0.3
+        report["scores"]["parts"]["no_duplicates"] -= 0.3
+    old["scores"]["samples"] = {name: 200 for name in old["scores"]["samples"]}
+    again = report_module.compare(same, old)
+    assert again["comparable"] is True and again["regressions"] == ["retention_active", "no_duplicates"]
+    for report in others:
+        result = report_module.compare(report, old)
+        # Nothing of it is called a fall, the counts that need no judge included: they count other things.
+        assert result["comparable"] is False and result["regressions"] == [] and "不是同一套场景" in result["why_not_comparable"]
+        assert all("不是同一套场景" in row["not_compared"] for row in result["parts"])
+    # A report from before the task was noted is held to its days alone.
+    unnoted = json.loads(json.dumps(others[0]))
+    del unnoted["config"]["workload"]
+    assert report_module.compare(unnoted, old)["regressions"] == ["retention_active", "no_duplicates"]
+    assert report_module.workload_of({}) == ""
+
+
+def test_what_a_run_s_reflections_had_on_file_is_read_from_its_last_snapshot(run_dir, box):
+    def one(entry_id, **meta):
+        return memstore.MemoryEntry(layer="reflections", collection="reflections", entry_id=entry_id, text="她每周四打羽毛球", meta=meta)
+
+    found = whitebox.reflection_evidence([
+        one("r1", status="pending", reinforcement=0.4), one("r2", status="promoted", reinforcement=3.0), one("r3", reinforcement=True),
+        one("r4", status="denied"), memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text="x", meta={"reinforcement": 9.0}),
+    ])
+    assert found == {"reflections": 4, "by_status": {"pending": 2, "promoted": 1, "denied": 1}, "most_evidence_stored": 3.0}
+    assert whitebox.reflection_evidence([]) == {"reflections": 0, "by_status": {}, "most_evidence_stored": None}
+    # A flag where a score should be is no score.
+    assert whitebox.reflection_evidence([one("r5", reinforcement=True)])["most_evidence_stored"] is None
+    assert report_module._evidence_line(found) == "。这次运行最后一天的快照里有 4 条反思（denied 1 条、pending 2 条、promoted 1 条），存着的证据分最高 3.0"
+    assert report_module._evidence_line({"reflections": 0}) == ""
+    # The report carries it, read from the day the run ended on.
+    assert report_module.build(run_dir, box=box)["whitebox"]["reflection_evidence"] == {
+        "reflections": 1, "by_status": {"pending": 1}, "most_evidence_stored": None,
+    }
+
+
+def test_a_verdict_that_says_nothing_of_what_a_task_asks_about_now_does_not_stand(run_dir, box):
+    by_id = _prepared(run_dir, box)
+    task = by_id["mem-trip"]
+    tasks_module.submit_verdict(run_dir, "mem-trip", "model:m", {"labels": _labels(task, "holds")})
+    tasks_module.submit_verdict(run_dir, "probe-14", "mcp:me", {"verdict": "correct"})
+    assert tasks_module.standing(run_dir, list(by_id.values())) == {"model:m": 1, "mcp:me": 1}
+    # The fact reads as it did; the entries held against it are all other ones now (the matcher was changed).
+    others = {**task, "materials": {**task["materials"], "candidates": [{"key": "another@0"}, {"key": "another@1"}]}}
+    replaced = [others if item["task_id"] == "mem-trip" else item for item in by_id.values()]
+    assert tasks_module.given_on(others, tasks_module.verdicts(run_dir, "model:m")[("mem-trip", "model:m")])
+    assert tasks_module.standing(run_dir, replaced) == {"mcp:me": 1}
+    # The model judge has nothing that is used, and the report does not go by it for having judged first.
+    assert report_module._pick_judge(run_dir, "auto", replaced) == "mcp:me"
+    # One entry in common is something that is used.
+    shared = {**task, "materials": {**task["materials"], "candidates": [task["materials"]["candidates"][0], {"key": "another@0"}]}}
+    assert tasks_module.standing(run_dir, [shared]) == {"model:m": 1}
+
+
+def test_a_wording_the_product_holds_back_is_no_wording_a_prompt_can_have(tmp_path):
+    truth = truth_module.build_truth([_fact(1, "trip", "下个月带项目组去杭州出差两周", 1, "20:00:00", "下个月要带项目组去杭州出差两周")])
+    opening = "小满说公司已经安排她带着整个项目组一起去杭州出差，时间是"
+    held = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "还没有定下来", suppressed=True)
+    shown = memstore.MemoryEntry(layer="facts", collection="facts", entry_id="f1", text=opening + "下个月，去两周")
+    assert whitebox.wordings_of([held, shown]) == {"f1": {whitebox._as_rendered(shown.text)}}
+    run = _prompt_run(tmp_path, [_prompt_call(201, 2, "20:00:00", opening + "…")], days=2)
+
+    def carried(first):
+        days = {1: [first], 2: [shown]}
+        tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), [first.text, shown.text], None))
+        labels = {"trip": {candidate.key: ("holds" if candidate.text == shown.text else "no") for candidate in tracks["trip"].candidates}}
+        row = whitebox.injection_by_day(run, truth, tracks, [1, 2], labels, memory=days)[1]
+        return row["share_carried"], row["share_carried_or_maybe"]
+
+    # The day before, the entry said something else and the product held it back: the opening in the
+    # prompt can only be of the wording that is shown.
+    assert carried(held) == (1.0, 1.0)
+    # Had the earlier wording been shown too, which of the two the prompt had could not be told.
+    assert carried(dataclasses.replace(held, suppressed=False)) == (0.0, 1.0)
+
+
+def test_what_an_unasked_entry_could_decide_is_told_by_the_day_it_lies_on():
+    truth = truth_module.build_truth([
+        _fact(1, "old", "下周三要去杭州出差", 1, "20:00:00", "下周三要去杭州出差"),
+        _fact(2, "new", "杭州出差改到周五了", 3, "20:00:00", "杭州出差改到周五了", supersedes="old"),
+        _fact(3, "newer", "杭州出差取消了", 5, "20:00:00", "杭州出差取消了", supersedes="new"),
+    ])
+
+    def memo(day, position=0, said="她说杭州出差的事"):
+        return memstore.MemoryEntry(layer="recent", collection="recent", entry_id=f"memo-{position}", text=f"先前对话的备忘录: 第{day}天第{position}段，{said}，下周三要去杭州出差，后来杭州出差改到周五了，杭州出差取消了")
+
+    def lies(days):
+        texts = [entry.text for entries in days.values() for entry in entries]
+        tracks = whitebox.build_tracks(truth, days, whitebox.Matcher(list(truth.facts.values()), texts, None))
+        return whitebox.open_to_unasked_entries(truth, tracks, sorted(days))
+
+    # One memo a day. For each fact, the version of the day she said it and the version of the last
+    # day are asked about; the days between are not. So nothing that is read from a fact's first
+    # day or from the last day is open to an entry nobody was asked about.
+    plain = {day: [memo(day)] for day in range(1, 7)}
+    # The step from Wednesday to Friday is looked at on days 3 and 4 (she cancels on day 5), and read from day 4:
+    # that day's memo is one of the versions between.
+    assert lies(plain) == {"last_day_facts": [], "first_day_facts": [], "corrections": ["new"]}
+    # A second memo on the last day: of the last day's two, one is not asked about, and the fact that
+    # still stands that day (the cancelling) could be decided by it. So could the last step.
+    twin_last = {**plain, 6: [memo(6), memo(6, 1)]}
+    found = lies(twin_last)
+    assert found["last_day_facts"] == ["newer"] and found["corrections"] == ["new", "newer"]
+    # A second memo on the first day: whether what she said that day was held that day could be decided by it.
+    twin_first = {**plain, 1: [memo(1), memo(1, 1)]}
+    assert lies(twin_first)["first_day_facts"] == ["old"] and lies(twin_first)["last_day_facts"] == []
+
+
+def test_a_score_is_the_same_in_whatever_order_the_tokens_are_walked():
+    names = [f"t{index}" for index in range(300)]
+    # Tokens of every rarity, so that their weights are many different numbers.
+    corpus = textmatch.Corpus([frozenset(names[: count + 1]) for count in range(300)])
+    weights = [corpus.weight(name) for name in names]
+    assert sum(weights) != sum(reversed(weights)), "a plain sum of these does depend on the order"
+    shuffled = names[7::11] + names[::-3] + names
+    assert corpus.weigh(names) == corpus.weigh(reversed(names)) == corpus.weigh(sorted(set(shuffled), key=shuffled.index))
+    # What an entry holds in full is held in full: one, and not one and a hair.
+    for size in (3, 17, 120, 300):
+        wanted = frozenset(names[:size])
+        assert corpus.containment(wanted, frozenset(names)) == 1.0

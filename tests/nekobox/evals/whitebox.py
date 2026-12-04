@@ -881,11 +881,34 @@ def _carried_as(
 
 
 def wordings_of(entries: Iterable[MemoryEntry]) -> dict[str, set[str]]:
-    """Per entry id, the wordings it has among ``entries``, as a prompt would render them."""
+    """Per entry id, the wordings it has among ``entries``, as a prompt would render them.
+
+    Not the ones the product itself holds back: no prompt has those.
+    """
     found: dict[str, set[str]] = {}
     for entry in entries:
+        if entry.suppressed:
+            continue
         found.setdefault(entry.entry_id, set()).add(_as_rendered(entry.text))
     return found
+
+
+def reflection_evidence(entries: Iterable[MemoryEntry]) -> dict[str, Any]:
+    """The reflections of one snapshot: how many in which state, and the most evidence the product has on file for one.
+
+    The score is the one stored with the entry; the product lets it decay
+    when it reads it. None when no reflection carries a score.
+    """
+    rows = [entry for entry in entries if entry.layer == "reflections"]
+    scores = [
+        float(entry.meta["reinforcement"]) for entry in rows
+        if isinstance(entry.meta.get("reinforcement"), (int, float)) and not isinstance(entry.meta.get("reinforcement"), bool)
+    ]
+    return {
+        "reflections": len(rows),
+        "by_status": dict(Counter(str(entry.meta.get("status") or "pending") for entry in rows)),
+        "most_evidence_stored": round(max(scores), 2) if scores else None,
+    }
 
 
 def injection_by_day(
@@ -1050,6 +1073,40 @@ def decided_without_a_judge(
     }
 
 
+def open_to_unasked_entries(truth: Truth, tracks: dict[str, FactTrack], days: list[int]) -> dict[str, list[str]]:
+    """The results an entry no judge is asked about could decide, by where such entries lie.
+
+    Where a fact is, is read from the last day; whether it was held the day
+    it was told, from its first day; a correction's outcome, from the last
+    day the correction is looked at. A result with an unasked entry in
+    memory on the day it is read from stands, for that entry, on the
+    matcher's label, and a judge might have said otherwise: whichever way
+    the matcher's label reads now. A result with no such entry there is the
+    judge's work whatever the days between look like.
+    """
+    last = days[-1]
+
+    def unasked_on(candidates: Iterable[Candidate], day: int) -> bool:
+        # Versions of the memo, all of them: there is one layer they can be in, and prompts are made from it.
+        return any(not candidate.for_judge and day in candidate.layers for candidate in candidates)
+
+    corrections = []
+    for correction in truth.corrections:
+        looked_at = correction_days(correction, days)
+        if looked_at and unasked_on((item for item, _auto in correction_candidates(tracks, correction)), looked_at[-1]):
+            corrections.append(correction.new.fact_id)
+    return {
+        "last_day_facts": sorted(
+            fact.fact_id for fact in truth.current_on(last) if unasked_on(tracks[fact.fact_id].candidates, last)
+        ),
+        "first_day_facts": sorted(
+            fact.fact_id for fact in truth.facts.values()
+            if fact.first_day <= last and unasked_on(tracks[fact.fact_id].candidates, fact.first_day)
+        ),
+        "corrections": corrections,
+    }
+
+
 def label_coverage(
     truth: Truth, tracks: dict[str, FactTrack], labels: Labels | None, days: list[int] | None = None,
 ) -> dict[str, Any]:
@@ -1061,12 +1118,14 @@ def label_coverage(
     between. Where a label is missing, the matcher's own stands in, and a
     score made of both must not be called a judge's.
 
-    That is not all a score can rest on: ``days`` given,
-    ``decided_by_unasked_entries`` says which results come out as they do
-    because of entries a judge is never asked about (see
-    :func:`decided_without_a_judge`). A judge that finished its work has
-    ``source`` ``judge`` all the same; the parts of the score those results
-    go into are marked by who reads them.
+    That is not all a score can rest on. ``days`` given,
+    ``open_to_unasked_entries`` names the results that an entry a judge is
+    never asked about could decide (see :func:`open_to_unasked_entries`); a
+    judge that finished its work has ``source`` ``judge`` all the same, and
+    the parts of the score those results go into are marked by who reads
+    them. ``decided_by_unasked_entries`` says, beside that, which days of
+    which facts do come out as they do because of such entries under the
+    labels as they are (see :func:`decided_without_a_judge`).
     """
     labels = labels or {}
     facts = fully = candidates = judged = 0
@@ -1107,7 +1166,11 @@ def label_coverage(
     else:
         source = "mixed"
     return {
-        "source": source, "decided_by_unasked_entries": unasked, "facts_asked_about": facts, "facts_judged": fully, "candidates_asked_about": candidates,
+        "source": source, "decided_by_unasked_entries": unasked,
+        "open_to_unasked_entries": open_to_unasked_entries(truth, tracks, days) if days else {
+            "last_day_facts": [], "first_day_facts": [], "corrections": [],
+        },
+        "facts_asked_about": facts, "facts_judged": fully, "candidates_asked_about": candidates,
         "candidates_judged": judged, "corrections_asked_about": corrections, "corrections_judged": corrections_done,
         "facts_not_judged": open_facts[:50], "corrections_not_judged": open_corrections,
     }
@@ -1237,6 +1300,7 @@ class WhiteBox:
             ],
             "flow": flow(self.memory, self.day_times),
             "loops": loop_coverage(self.run_dir, total_days=len(self.days)),
+            "reflection_evidence": reflection_evidence(self.memory.get(last, [])),
             "injection_by_day": (
                 injection_by_day(self.run_dir, self.truth, self.tracks, self.days, labels, memory=self.memory)
                 if with_prompts else []
@@ -1308,6 +1372,6 @@ def write(run_dir: Path, box: WhiteBox, results: dict[str, Any], *, eval_dir: Pa
 __all__ = [
     "CORRECTION_LABELS", "Candidate", "EXPECTED_IDLE_LOOPS", "FactTrack", "HOLDING", "LABELS", "Labels", "Matcher",
     "WhiteBox", "auto_label", "build_tracks", "correction_candidates", "correction_days", "correction_key", "correction_rows", "coverage_by_day",
-    "delay_summary", "duplicate_clusters", "duplication_by_day", "evaluate", "fact_rows", "flow", "injection_by_day", "label_coverage", "label_of", "loop_coverage", "matcher_error",
+    "delay_summary", "duplicate_clusters", "duplication_by_day", "evaluate", "fact_rows", "flow", "injection_by_day", "label_coverage", "label_of", "loop_coverage", "matcher_error", "open_to_unasked_entries", "reflection_evidence",
     "memory_block", "presence", "shared_heads", "vector_stability", "wordings_of", "write",
 ]

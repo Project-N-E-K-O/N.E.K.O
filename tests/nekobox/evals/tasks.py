@@ -521,13 +521,18 @@ def standing(run_dir: Path, tasks: list[dict[str, Any]]) -> dict[str, int]:
     """Per judge, how many of its verdicts are on tasks as they are now.
 
     A verdict on a task that is gone, or on content its task no longer
-    shows, stays on file and stands for nothing.
+    shows, stays on file and stands for nothing. Neither does one whose
+    labels are all for entries the task has let go of: the fact reads as it
+    did, and nothing of the verdict is used.
     """
     by_id = {task["task_id"]: task for task in tasks}
     counts: Counter[str] = Counter()
     for (task_id, judge), row in verdicts(run_dir).items():
         task = by_id.get(task_id)
-        if task is not None and given_on(task, row):
+        if task is None or not given_on(task, row):
+            continue
+        asked = (task.get("materials") or {}).get("candidates")
+        if asked is None or {candidate["key"] for candidate in asked} & set(row.get("labels") or {}):
             counts[judge] += 1
     return dict(counts)
 
