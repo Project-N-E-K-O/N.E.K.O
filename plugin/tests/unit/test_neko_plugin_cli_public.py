@@ -1388,7 +1388,8 @@ def _lock_only_package(tmp_path: Path, *, with_lock: bool) -> Path:
     if with_lock:
         (plugin_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     package_path = tmp_path / "demo_plugin.neko-plugin"
-    build_plugin(plugin_dir, package_path)
+    # With vendor/, then without it: this lock is not one `pack` accepts on its own.
+    build_plugin(plugin_dir, package_path, include_vendor=True)
     _rewrite_package_without_prefixes(package_path, ["payload/plugins/demo_plugin/vendor/"])
     _rehash_package(package_path)
     return package_path
@@ -1435,7 +1436,7 @@ def test_locked_package_with_vendor_still_checks_the_vendor(tmp_path: Path) -> N
     plugin_dir = _make_plugin_dir(tmp_path)
     (plugin_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     package_path = tmp_path / "demo_plugin.neko-plugin"
-    build_plugin(plugin_dir, package_path)
+    build_plugin(plugin_dir, package_path, include_vendor=True)
     _rewrite_package_without_prefixes(
         package_path, ["payload/plugins/demo_plugin/vendor/pydantic-2.0.0.dist-info/"],
     )

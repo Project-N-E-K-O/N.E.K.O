@@ -86,13 +86,21 @@ _DETAIL_LIMIT = 600
 _CREDENTIALS_RE = re.compile(r"(://)[^/\s:@]+:[^/\s@]+@")
 
 
-def plugin_dependency_index_url() -> str:
-    """The package index locked dependencies are downloaded from.
+async def plugin_dependency_index_url() -> str:
+    """The package index locked dependencies are downloaded from: the user's PyPI choice.
 
-    The single place to plug in the user's PyPI mirror choice (requirement
-    #410); until then the official index.
+    Direct mode, a specified mirror, or (auto mode, and the default PyPI
+    choice of specified mode) the route measured fastest. Run on the server
+    loop, which owns the route statistics. Choosing never fails an install:
+    anything unexpected falls back to the official index.
     """
-    return DEFAULT_PYPI_INDEX_URL
+    from plugin.server.infrastructure.package_sources import select_pypi_index_url
+
+    try:
+        return await select_pypi_index_url()
+    except Exception as exc:  # CancelledError is not an Exception and still propagates.
+        logger.warning("PyPI index choice failed, using the official index: {!r}", exc)
+        return DEFAULT_PYPI_INDEX_URL
 
 
 @dataclass
@@ -115,6 +123,8 @@ class _Task:
     # Written into this task's staging directory; a staging directory at the
     # same path without it belongs to a plugin directory that replaced ours.
     staging_token: str | None = None
+    # Chosen on the server loop before each uv phase; uv runs on a thread.
+    index_url: str = DEFAULT_PYPI_INDEX_URL
 
     @property
     def lock_sha256(self) -> str | None:
@@ -262,7 +272,7 @@ def _classify(output: str) -> ErrorCode:
 
 
 def _run(task: _Task, runtime: ToolRuntime, command: list[str], label: str, deadline: float):
-    env = lock_install_env(runtime.env, plugin_dependency_index_url())
+    env = lock_install_env(runtime.env, task.index_url)
     try:
         return run_tool_command(command, label=label, env=env, cancel=task.cancel, deadline=deadline)
     except ToolRuntimeError as exc:
@@ -555,6 +565,7 @@ async def _execute(task: _Task, *, install: bool) -> None:
             task.state = "planning"
             await asyncio.to_thread(_precheck, task)
             runtime = await _prepare_runtime(task, _PLAN_TIMEOUT_SECONDS)
+            task.index_url = await plugin_dependency_index_url()
             await asyncio.to_thread(_plan_sync, task, runtime, time.monotonic() + _PLAN_TIMEOUT_SECONDS)
             if task.confirmed_lock_sha256 != task.lock_sha256:
                 task.state, task.phase = "awaiting_confirmation", None
@@ -563,6 +574,7 @@ async def _execute(task: _Task, *, install: bool) -> None:
         task.confirmed_lock_sha256 = task.lock_sha256
         await asyncio.to_thread(_precheck, task)
         runtime = await _prepare_runtime(task, _INSTALL_TIMEOUT_SECONDS)
+        task.index_url = await plugin_dependency_index_url()
         staging = await asyncio.to_thread(_install_sync, task, runtime, time.monotonic() + _INSTALL_TIMEOUT_SECONDS)
         task.phase = "committing"
         await _commit(task, staging)

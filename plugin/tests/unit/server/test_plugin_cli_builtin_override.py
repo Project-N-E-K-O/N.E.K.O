@@ -1116,7 +1116,7 @@ async def test_market_builtin_override_with_locked_dependencies_stays_installed_
     (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: demo-lib\nVersion: 1\n", encoding="utf-8")
     (source / "vendor" / "demo_lib.py").write_text("", encoding="utf-8")
     package = packages_root / f"{plugin_id}.neko-plugin"
-    build_plugin(source, package)
+    build_plugin(source, package, include_vendor=True)
     # Ship the lock without vendor/ (metadata.toml goes too, as its payload hash covered vendor/).
     with zipfile.ZipFile(package) as archive:
         vendored = [name for name in archive.namelist() if f"/{plugin_id}/vendor/" in name]
