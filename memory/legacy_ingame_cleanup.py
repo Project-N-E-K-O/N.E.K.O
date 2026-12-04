@@ -206,42 +206,11 @@ _CJK_GENERIC_GAME_PHRASE_RE = re.compile(
     r"模拟|模擬|经营|經營|养成|養成|角色扮演|开放世界|開放世界|肉鸽|肉鴿|棋牌|卡牌|"
     r"益智|冒险|冒險|竞速|競速|格斗|格鬥|体育|體育|生存|建造)(?:小)?(?:游戏|遊戲)$"
 )
-_EN_UNQUOTED_NON_GAME_STOP = frozenset({
-    "steam",
-    "switch",
-    "ps4",
-    "ps5",
-    "xbox",
-    "pc",
-    "playstation",
-    "epic",
-    "gog",
-    "january",
-    "february",
-    "march",
-    "april",
-    "may",
-    "june",
-    "july",
-    "august",
-    "september",
-    "october",
-    "november",
-    "december",
-    "monday",
-    "tuesday",
-    "wednesday",
-    "thursday",
-    "friday",
-    "saturday",
-    "sunday",
-    "i",
-    "we",
-    "you",
-    "he",
-    "she",
-    "they",
-    "it",
+_EN_TRAILING_CONNECTORS = frozenset({
+    "a",
+    "an",
+    "the",
+    "of",
     "to",
     "in",
     "on",
@@ -260,12 +229,59 @@ _EN_UNQUOTED_NON_GAME_STOP = frozenset({
     "while",
     "when",
     "then",
+    "because",
+    "since",
+    "until",
+    "so",
+    "via",
+})
+_EN_TRAILING_SUFFIX_STOP = frozenset({
+    "steam",
+    "switch",
+    "ps4",
+    "ps5",
+    "xbox",
+    "pc",
+    "playstation",
+    "epic",
+    "gog",
+    "january",
+    "february",
+    "april",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
     "today",
     "yesterday",
     "tonight",
     "tomorrow",
 })
-_EN_TITLE_CONTINUATION_STOP = _EN_UNQUOTED_NON_GAME_STOP - {"may"}
+_EN_TRAILING_AFTER_CONNECTOR_STOP = frozenset({
+    "i",
+    "we",
+    "he",
+    "she",
+    "they",
+    "march",
+    "may",
+})
+_EN_UNQUOTED_NON_GAME_STOP = (
+    _EN_TRAILING_CONNECTORS
+    | _EN_TRAILING_SUFFIX_STOP
+    | _EN_TRAILING_AFTER_CONNECTOR_STOP
+    | frozenset({"you", "it"})
+)
 
 # Generic placeholders or vague labels that must never become a card title.
 _GENERIC_NORMALIZED_TITLES = frozenset({
@@ -679,18 +695,20 @@ def _split_clauses_outside_quotes(text: str) -> list[str]:
 
 
 def _trim_unquoted_en_title(candidate: str) -> str:
-    """Trim trailing non-title stop words/connectors from an unquoted Latin candidate."""
+    """Trim trailing non-title suffixes and dangling connectors from an unquoted Latin candidate."""
     cleaned = clean_game_title(candidate)
     if not cleaned:
         return ""
-    tokens = cleaned.split()
-    kept = [tokens[0]]
-    for tok in tokens[1:]:
-        if tok.casefold() in _EN_TITLE_CONTINUATION_STOP:
-            break
-        kept.append(tok)
-    while len(kept) > 1 and kept[-1].casefold() in ("of", "the"):
-        kept.pop()
+    kept = cleaned.split()
+    while len(kept) > 1:
+        tail = kept[-1].casefold()
+        if tail in _EN_TRAILING_CONNECTORS or tail in _EN_TRAILING_SUFFIX_STOP:
+            kept.pop()
+            continue
+        if tail in _EN_TRAILING_AFTER_CONNECTOR_STOP and kept[-2].casefold() in _EN_TRAILING_CONNECTORS:
+            kept.pop()
+            continue
+        break
     trimmed = " ".join(kept)
     if not trimmed or trimmed.casefold() in _EN_UNQUOTED_NON_GAME_STOP:
         return ""
