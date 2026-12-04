@@ -35,9 +35,9 @@ def test_a_lock_with_nothing_to_install_prepares_no_tools(tmp_path, monkeypatch)
 
 def test_the_prepared_tools_check_the_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(tool_runtime, "prepare_tool_runtime", lambda **_kwargs: tool_runtime.ToolRuntime(
-        "/tools/python", "/tools/uv", {}, None, True))
+        "/tools/python", "/tools/uv", {"PATH": "/tools"}, None, True))
     assert service._lock_check_tools([_plugin(tmp_path, '["orjson"]')], threading.Event()) == {
-        "uv_executable": "/tools/uv", "python": "/tools/python"}
+        "uv_executable": "/tools/uv", "python": "/tools/python", "lock_env": {"PATH": "/tools"}}
 
 
 @pytest.mark.parametrize("packaged", [True, False])

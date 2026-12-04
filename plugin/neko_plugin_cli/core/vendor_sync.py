@@ -31,7 +31,6 @@ from .fs_links import is_link
 from .uv_lock_install import (
     DEFAULT_PYPI_INDEX_URL,
     LOCK_FILE_NAME,
-    has_lock,
     lock_install_env,
     read_lock,
     unpinned_lock_sources,
@@ -42,7 +41,12 @@ from .uv_lock_install import (
 )
 from plugin.core.python_dependencies import load_pyproject_toml
 
-from .lock_pack_checks import interpreter_version, python_excluded, uv_lock_check_command
+from .lock_pack_checks import (
+    interpreter_version,
+    lock_installs_dependencies,
+    python_excluded,
+    uv_lock_check_command,
+)
 
 try:
     import tomllib
@@ -194,9 +198,16 @@ def sync_vendor(
                 emit("[FAIL] pyproject.toml changed; refresh before synchronizing dependencies", file=sys.stderr)
                 return 1
             args = replace(args, expected_revision=initial_revision)
-            declared_deps = _dependencies_from_project(tomllib.loads(raw.decode("utf-8"))) if raw is not None else None
+            project_toml = tomllib.loads(raw.decode("utf-8")) if raw is not None else None
+            declared_deps = _dependencies_from_project(project_toml) if project_toml is not None else None
             external_deps = _filter_external(declared_deps or [])
-            if use_lock and has_lock(plugin_dir) and not (plugin_dir / "requirements.txt").exists():
+            # Only a lock the host installs from (one pinning dependencies it
+            # does not provide), as `neko-plugin pack` decides.
+            if (
+                use_lock
+                and not (plugin_dir / "requirements.txt").exists()
+                and lock_installs_dependencies(plugin_dir, project_toml or {})
+            ):
                 # What the lock pins replaces vendor/ entirely: never on top of it.
                 args = replace(args, clean=True, lock_project=plugin_dir, index_url=index_url)
                 emit(f"  {plugin_dir.name}: installing from {LOCK_FILE_NAME}")
@@ -236,10 +247,6 @@ def sync_vendor(
             if not external_deps and (
                 not args.clean or not args.clear_empty_vendor or declared_deps is None
             ):
-                if args.lock_project is not None and _verify_lock(plugin_dir, args) is None:
-                    # Nothing to install, but a lock that is stale or that the
-                    # host would refuse is still reported, not passed over.
-                    return 1
                 # Missing declarations do not authorize replacing a manually
                 # maintained vendor/; an explicitly empty list does, but only
                 # for a sync the user asked to clean (not publish's default).

@@ -115,11 +115,13 @@ def check_lock_for_pack(
     python: str = sys.executable,
     python_version: tuple[int, int, int] | None = None,
     run: Runner = subprocess.run,
+    env: Mapping[str, str] | None = None,
 ) -> LockPackReport:
     """Errors that block packing ``plugin_dir`` without vendor/, and warnings.
 
     ``python_version`` defaults to that of ``python`` (asked when it is not
-    this interpreter).
+    this interpreter). ``env`` is the environment uv runs in (default: this
+    process's), without its package index settings either way.
     """
     report = LockPackReport()
     if python_version is None:
@@ -139,7 +141,7 @@ def check_lock_for_pack(
         # uv lock --check would fail on the interpreter, not on the lock.
         report.errors.append(excluded)
     else:
-        _check_current(plugin_dir, uv, python, run, report)
+        _check_current(plugin_dir, uv, python, run, report, os.environ if env is None else env)
     _check_packages(lock, version, report)
     return report
 
@@ -170,7 +172,7 @@ def python_excluded(
     project = pyproject_toml.get("project") if isinstance(pyproject_toml, Mapping) else None
     candidates = [project.get("requires-python") if isinstance(project, Mapping) else None, lock.get("requires-python")]
     text = ".".join(str(part) for part in version)
-    for requires_python in candidates:
+    for where, requires_python in zip(("pyproject.toml", LOCK_FILE_NAME), candidates):
         if not isinstance(requires_python, str):
             continue
         try:
@@ -178,15 +180,21 @@ def python_excluded(
         except InvalidSpecifier:
             continue
         if not covered:
+            fix = (
+                "Widen requires-python in pyproject.toml to include that version, run `uv lock`, and try again."
+                if where == "pyproject.toml" else
+                f"pyproject.toml does not exclude it, so {LOCK_FILE_NAME} is out of date: run `uv lock` and try again."
+            )
             return (
-                f"The plugin requires Python {requires_python} (requires-python), but N.E.K.O runs "
-                f"Python {text}, so its dependencies can not be installed for it. "
-                "Widen requires-python to include that version, run `uv lock`, and try again."
+                f"The plugin requires Python {requires_python} (requires-python in {where}), but N.E.K.O runs "
+                f"Python {text}, so its dependencies can not be installed for it. {fix}"
             )
     return None
 
 
-def _check_current(plugin_dir: Path, uv: str | None, python: str, run: Runner, report: LockPackReport) -> None:
+def _check_current(
+    plugin_dir: Path, uv: str | None, python: str, run: Runner, report: LockPackReport, env: Mapping[str, str],
+) -> None:
     if uv is None:
         report.errors.append(
             f"uv is needed to check that {LOCK_FILE_NAME} matches pyproject.toml; "
@@ -198,7 +206,7 @@ def _check_current(plugin_dir: Path, uv: str | None, python: str, run: Runner, r
             uv_lock_check_command(uv, plugin_dir, python),
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             # Checked the same whatever index the developer's environment names.
-            env=without_index_env(os.environ),
+            env=without_index_env(env),
         )
     except OSError as exc:
         report.errors.append(f"Could not run uv to check {LOCK_FILE_NAME}: {exc}")
@@ -399,5 +407,6 @@ def _platform_fits(platform: str, target: tuple[str, str]) -> bool:
     if platform == "any":
         return True
     family = target[0]
-    prefixes = {"Windows": ("win",), "macOS": ("macosx",), "Linux": ("manylinux", "musllinux", "linux")}[family]
+    # N.E.K.O runs on glibc: a musllinux wheel does not install there.
+    prefixes = {"Windows": ("win",), "macOS": ("macosx",), "Linux": ("manylinux", "linux")}[family]
     return platform.startswith(prefixes) and platform.endswith(_MACHINE_TAGS[target])

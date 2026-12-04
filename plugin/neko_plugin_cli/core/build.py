@@ -7,7 +7,7 @@ import stat
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from pathlib import Path
@@ -143,6 +143,7 @@ class PluginBuilder:
         uv_executable: str | None = None,
         python: str | None = None,
         lock_tools_error: str | None = None,
+        lock_env: Mapping[str, str] | None = None,
     ) -> None:
         self.source_only = source_only
         self.source_only_roots = frozenset(path.resolve() for path in source_only_roots)
@@ -154,6 +155,8 @@ class PluginBuilder:
         # Python the plugin runs on (default: this one).
         self.uv_executable = uv_executable
         self.python = python or sys.executable
+        # The environment that uv runs in (default: this process's).
+        self.lock_env = lock_env
         # Set when the caller could not provide those tools: a lock to check
         # is refused with this reason instead of checked with other ones.
         self.lock_tools_error = lock_tools_error
@@ -196,7 +199,7 @@ class PluginBuilder:
         from .vendor_sync import _find_uv
 
         report = check_lock_for_pack(
-            source.plugin_dir, uv=self.uv_executable or _find_uv(), python=self.python,
+            source.plugin_dir, uv=self.uv_executable or _find_uv(), python=self.python, env=self.lock_env,
         )
         self.warnings.extend(f"{source.plugin_id}: {warning}" for warning in report.warnings)
         if report.errors:
