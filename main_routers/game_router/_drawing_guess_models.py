@@ -533,7 +533,9 @@ async def _generate_persona_chat_line(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
-            max_completion_tokens=220,
+            # Room for models that always think (the cap covers reasoning + answer);
+            # the line's length is bounded by _sanitize_persona_line.
+            max_completion_tokens=400,
             timeout=_dg.GAME_CHAT_TIMEOUT_SECONDS,
         )
         async with llm:
@@ -725,7 +727,9 @@ async def _generate_persona_game_line(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
-            max_completion_tokens=180,
+            # Room for models that always think (the cap covers reasoning + answer);
+            # the line's length is bounded by _sanitize_persona_line.
+            max_completion_tokens=400,
             timeout=_dg.GAME_EVENT_LINE_TIMEOUT_SECONDS,
         )
         async with llm:
