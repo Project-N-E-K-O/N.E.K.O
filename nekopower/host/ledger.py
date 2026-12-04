@@ -553,6 +553,8 @@ CREATE TABLE IF NOT EXISTS channel_consolidation_cursors (
     last_message_id INTEGER NOT NULL DEFAULT 0,
     memo_message_id INTEGER NOT NULL DEFAULT 0,
     extracted_message_id INTEGER NOT NULL DEFAULT 0,
+    pending_memo_key TEXT NOT NULL DEFAULT '',
+    pending_memo_text TEXT NOT NULL DEFAULT '',
     last_consolidated_at REAL NOT NULL DEFAULT 0.0,
     last_attempt_at REAL NOT NULL DEFAULT 0.0,
     consecutive_failures INTEGER NOT NULL DEFAULT 0,

@@ -313,10 +313,43 @@ async def test_channel_consolidation_owner_dm_decision_1c_three_writes_and_fail_
             created_at=t0 + 10,
         )
 
-        # Fail-closed check: if extract_owner_dm_facts fails, cursor MUST NOT advance.
+        # Fail-closed check: if write_owner_dm_memo fails (503), pending_memo_text is persisted and
+        # replayed verbatim on retry even if the LLM regenerates different memo text!
+        memo_versions = iter(
+            [
+                "Owner said they bought a new pour-over kettle.",
+                "Regenerated completely different memo text on retry!",
+            ]
+        )
+
+        async def varying_llm(sys_p: str, usr_p: str) -> str:
+            assert "is_owner_dm=true" in usr_p
+            return json.dumps(
+                {
+                    "title": "Owner Coffee Chat",
+                    "summary": "Talked about trying pour-over coffee.",
+                    "outcome": "",
+                    "owner_dm_memo": next(memo_versions, "Fallback memo"),
+                    "for_owner": [],
+                }
+            )
+
+        consolidator._llm_fn = varying_llm
+        bridge.memo_ok = False
+        r_memo_fail = await consolidator.consolidate_channel(slug, now=t0 + 9 * 3600 - 60)
+        assert r_memo_fail["status"] == "memo_write_failed"
+        assert len(bridge.memo_calls) == 1
+        first_memo_text = bridge.memo_calls[0]["memo_text"]
+        assert "pour-over kettle" in first_memo_text
+
+        # Retry with memo_ok=True and extract_ok=False -> MUST replay first_memo_text verbatim!
+        bridge.memo_ok = True
         bridge.extract_ok = False
+        bridge.memo_calls.clear()
         r_fail = await consolidator.consolidate_channel(slug, now=t0 + 9 * 3600)
         assert r_fail["status"] == "owner_extract_failed"
+        assert len(bridge.memo_calls) == 1
+        assert bridge.memo_calls[0]["memo_text"] == first_memo_text
         cur_row = await ledger.run(
             lambda conn: conn.execute(
                 "SELECT last_message_id FROM channel_consolidation_cursors WHERE channel_slug = ?",
@@ -584,6 +617,11 @@ async def test_cross_session_direction_matrix_and_dialogue_note_delivery(tmp_pat
         ta._held_by[s_t1_dm_check.id] = c_t1_dm.id
         with pytest.raises(RuntimeError, match="cannot target external DM sessions directly"):
             await ta._cb_session_ask(s_t1_dm_check.id, {"session": s_ext_dm.name, "question": "Bypass consent?"})
+        # read_session MUST ALSO refuse private dialogue sessions by BOTH name AND ID!
+        with pytest.raises(RuntimeError, match="cannot read private dialogue sessions"):
+            await ta._cb_session_read(s_t1_dm_check.id, {"session": s_ext_dm.name, "what": "results"})
+        with pytest.raises(RuntimeError, match="cannot read private dialogue sessions"):
+            await ta._cb_session_read(s_t1_dm_check.id, {"session": s_ext_dm.id, "what": "results"})
 
         # 6c. Becoming tainted during the main side-answer await MUST block delivery!
         async def tainting_side_answer(lanlan_name: str, **kwargs):
@@ -692,8 +730,15 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
         assert "ask_main_session" not in group_tools
         assert "ask_participant_dm" in group_tools
 
-        # Bind Alice's DM session.
+        # Bind and authorize Alice's DM session.
         _b, alice_dm_sess, _ = await ledger.bind_channel_session("小满", "ext_qq_dm", "alice", runtime_set="builtin")
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="alice",
+            chat_type="dm",
+            authorized=True,
+            lanlan_name="小满",
+        )
 
         # Seed a negated message, a wrong-sender message, and a valid consent message from Alice.
         m_neg = await _seed_msg(
@@ -755,12 +800,18 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
         r_casual = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_casual}"})
         assert "consent_missing_affirmative" in r_casual and len(fork_calls) == 0
 
-        # Explicit CJK/Latin refusals containing affirmative substrings (e.g. "不允许") MUST be refused!
+        # Explicit CJK/Latin refusals containing affirmative substrings (e.g. "不允许", "我没有同意") MUST be refused!
         from nekopower.host.governance import contains_dm_consent
 
         assert contains_dm_consent("我不允许查看私聊") is False
         assert contains_dm_consent("没允许你看私聊") is False
+        assert contains_dm_consent("我没有同意你查看我的私聊") is False
+        assert contains_dm_consent("我没同意你查看私聊") is False
+        assert contains_dm_consent("我并没有允许你看我的私聊") is False
+        assert contains_dm_consent("我不同意你查看私聊") is False
         assert contains_dm_consent("don't check my DM") is False
+        assert contains_dm_consent("我同意你查看我的私聊") is True
+        assert contains_dm_consent("没问题，可以查看私聊") is True
         assert contains_dm_consent("没问题，去看看私聊吧") is True
 
         r_ok = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_ok}"})
@@ -772,6 +823,13 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
         # U01: When a participant's DM uses external_chat_id != participant_id (e.g. Discord room ID),
         # _ask_participant_dm resolves the real external_chat_id from inbound DM history!
         _b_room, bob_room_sess, _ = await ledger.bind_channel_session("小满", "ext_qq_dm", "dm_room_99", runtime_set="builtin")
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="dm_room_99",
+            chat_type="dm",
+            authorized=True,
+            lanlan_name="小满",
+        )
         await _seed_msg(
             ledger,
             slug="xiaoman__ext_qq_dm__dm_room_99",
@@ -800,6 +858,25 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
         assert "Alice prefers oat milk." in r_bob
         assert len(fork_calls) == 2
         assert fork_calls[1]["target_session_id"] == bob_room_sess.id
+
+        # Admin-disabled DM channel MUST be refused even with valid group consent!
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="dm_room_99",
+            chat_type="dm",
+            authorized=False,
+            lanlan_name="小满",
+        )
+        r_disabled = await ask_dm({"participant_id": "bob", "question": "tea?", "consent_msg_ref": f"M{m_bob_ok}"})
+        assert "dm_channel_unauthorized" in r_disabled
+        assert len(fork_calls) == 2
+        await adapter.set_channel_policy(
+            platform="qq",
+            external_chat_id="dm_room_99",
+            chat_type="dm",
+            authorized=True,
+            lanlan_name="小满",
+        )
 
         # U02: Non-global actor_scope platforms MUST refuse cross-session sender_id DM linking!
         bridge.actor_scope = "conversation"

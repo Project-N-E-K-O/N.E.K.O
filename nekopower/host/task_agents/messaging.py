@@ -1171,6 +1171,8 @@ class MessagingMixin:
             # reading there has forbidden this too.
             raise RuntimeError(DENIED_BY_SETTINGS)
         target = await self._session_named(str(payload.get("session") or ""))
+        if target.kind == "dialogue":
+            raise RuntimeError("read_session cannot read private dialogue sessions")
         if action is not None:
             action.require()
             action.record.scope_ref = target.id

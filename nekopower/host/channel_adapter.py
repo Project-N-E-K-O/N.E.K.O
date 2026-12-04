@@ -3505,6 +3505,12 @@ class ExternalChannelAdapter:
                     caller_label=f"owner_dm:{platform}:{external_chat_id}",
                     language=None,
                 )
+                # Re-verify live owner binding right before returning main session private data.
+                live_tier_after = await self._resolve_live_trust_tier(
+                    platform=platform, chat_type=chat_type, sender_ids=team_check_senders
+                )
+                if live_tier_after != "T1":
+                    return "ask_main_session refused: bound owner DM verification revoked."
                 if not isinstance(res, dict) or not res.get("ok") or not str(res.get("answer") or "").strip():
                     reason = str((res or {}).get("reason") or "unavailable") if isinstance(res, dict) else "unavailable"
                     return f"Main session side-answer unavailable ({reason})."
@@ -3598,6 +3604,16 @@ class ExternalChannelAdapter:
                     dm_binding = await self._ledger.get_channel_binding(lanlan_name, dm_channel_kind, pid)
                 if dm_binding is None:
                     return "ask_participant_dm refused: no DM session found for that participant."
+
+                # Confirm the target DM channel is STILL authorized (admin-disabled DMs cannot be read).
+                dm_policy = await self.get_channel_policy(platform, dm_binding.session_key)
+                if dm_policy is not None:
+                    if dm_policy.get("chat_type") != "dm" or not bool(dm_policy.get("authorized")):
+                        return "ask_participant_dm refused (dm_channel_unauthorized)."
+                else:
+                    dm_is_owner, dm_loaded = await self._live_owner_status(platform, pid)
+                    if not dm_loaded or not dm_is_owner:
+                        return "ask_participant_dm refused (dm_channel_unauthorized)."
 
                 req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
                 if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
@@ -5158,6 +5174,7 @@ class ExternalChannelAdapter:
             semantic_key = f"reply:{channel_slug}:{last['event_id']}"
             batch_msg_ids = [int(item["id"]) for item in batch if isinstance(item.get("id"), int)]
             max_enqueue_attempts = 3
+            used_owner_private_context = "ask_main_session" in (result.tools_called or ())
             for attempt in range(max_enqueue_attempts):
                 try:
                     enq_res = await self.enqueue_outbound(
@@ -5172,6 +5189,7 @@ class ExternalChannelAdapter:
                         semantic_key=semantic_key,
                         mark_dispatched_ids=batch_msg_ids,
                         expected_lanlan_name=lanlan_name,
+                        owner_only=used_owner_private_context,
                     )
                 except asyncio.CancelledError:
                     raise

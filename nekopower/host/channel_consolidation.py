@@ -388,15 +388,18 @@ class ChannelConsolidator:
         from utils.prompt_fence import fence_safe
         from utils.tokenize import count_tokens, truncate_to_tokens
 
-        def load_batch(conn: sqlite3.Connection) -> tuple[int, int, int, list[dict[str, Any]], str, str]:
+        def load_batch(conn: sqlite3.Connection) -> tuple[int, int, int, str, str, list[dict[str, Any]], str, str]:
             cur_row = conn.execute(
-                "SELECT last_message_id, memo_message_id, extracted_message_id "
+                "SELECT last_message_id, memo_message_id, extracted_message_id, "
+                "pending_memo_key, pending_memo_text "
                 "FROM channel_consolidation_cursors WHERE channel_slug = ?",
                 (channel_slug,),
             ).fetchone()
             cursor_id = int(cur_row["last_message_id"]) if cur_row is not None else 0
             memo_done_id = int(cur_row["memo_message_id"]) if cur_row is not None else 0
             extracted_done_id = int(cur_row["extracted_message_id"]) if cur_row is not None else 0
+            pending_memo_key = str(cur_row["pending_memo_key"] or "") if cur_row is not None else ""
+            pending_memo_text = str(cur_row["pending_memo_text"] or "") if cur_row is not None else ""
             rows = conn.execute(
                 "SELECT id, platform, external_chat_id, chat_type, lanlan_name, direction, "
                 "sender_id, sender_name, text, created_at "
@@ -433,9 +436,27 @@ class ChannelConsolidator:
                         ).fetchone()
                         if prev_in is not None:
                             peer_sender_id = str(prev_in["sender_id"] or "").strip()
-            return cursor_id, memo_done_id, extracted_done_id, items, display_name, peer_sender_id
+            return (
+                cursor_id,
+                memo_done_id,
+                extracted_done_id,
+                pending_memo_key,
+                pending_memo_text,
+                items,
+                display_name,
+                peer_sender_id,
+            )
 
-        cursor_id, memo_done_id, extracted_done_id, raw_rows, display_name, peer_sender_id = await self._ledger.run(load_batch)
+        (
+            cursor_id,
+            memo_done_id,
+            extracted_done_id,
+            pending_memo_key,
+            pending_memo_text,
+            raw_rows,
+            display_name,
+            peer_sender_id,
+        ) = await self._ledger.run(load_batch)
         if not raw_rows:
             return {"channel_slug": channel_slug, "status": "empty"}
 
@@ -670,23 +691,36 @@ class ChannelConsolidator:
                 # idempotency-key content mismatch on retry.
                 memo_written = True
             else:
-                raw_memo = _sanitize_for_memory(str(parsed.get("owner_dm_memo") or "")) or summary
-                bounded_memo = await asyncio.to_thread(
-                    truncate_to_tokens,
-                    raw_memo,
-                    int(settings.MESSENGER_OWNER_DM_MEMO_MAX_TOKENS),
-                )
                 slug_hash = hashlib.sha256(channel_slug.encode("utf-8")).hexdigest()[:12]
                 idem_key = f"owner-dm-memo:{slug_hash}-{batch_last_msg_id}"
+                if pending_memo_key == idem_key and pending_memo_text:
+                    # Replay the exact payload persisted before an earlier 503 / lost-response
+                    # attempt so /cache receives the identical content hash instead of HTTP 422.
+                    bounded_memo = pending_memo_text
+                else:
+                    raw_memo = _sanitize_for_memory(str(parsed.get("owner_dm_memo") or "")) or summary
+                    bounded_memo = await asyncio.to_thread(
+                        truncate_to_tokens,
+                        raw_memo,
+                        int(settings.MESSENGER_OWNER_DM_MEMO_MAX_TOKENS),
+                    )
+                    await self._record_pending_memo(
+                        channel_slug=channel_slug,
+                        lanlan_name=lanlan_name,
+                        platform=platform,
+                        external_chat_id=external_chat_id,
+                        chat_type=chat_type,
+                        last_message_id=cursor_id,
+                        now=now,
+                        memo_key=idem_key,
+                        memo_text=bounded_memo,
+                    )
                 memo_res = await self._memory_bridge.write_owner_dm_memo(
                     lanlan_name,
                     idempotency_key=idem_key,
                     memo_text=bounded_memo,
                 )
-                memo_ok = isinstance(memo_res, dict) and (
-                    bool(memo_res.get("ok")) or memo_res.get("already_exists") is True
-                )
-                if not memo_ok:
+                if not isinstance(memo_res, dict) or not memo_res.get("ok"):
                     logger.warning("[ChannelConsolidation] owner_dm_memo write failed for %s: %r", channel_slug, memo_res)
                     await self._save_cursor(
                         channel_slug=channel_slug,
@@ -709,6 +743,7 @@ class ChannelConsolidator:
                     last_message_id=cursor_id,
                     now=now,
                     memo_message_id=batch_last_msg_id,
+                    clear_pending_memo=True,
                 )
 
             # Stage-1 owner-only HumanMessage extraction in <=40 batches, resuming after
@@ -857,6 +892,50 @@ class ChannelConsolidator:
             "for_owner_enqueued": for_owner_enqueued,
         }
 
+    async def _record_pending_memo(
+        self,
+        *,
+        channel_slug: str,
+        lanlan_name: str,
+        platform: str,
+        external_chat_id: str,
+        chat_type: str,
+        last_message_id: int,
+        now: float,
+        memo_key: str,
+        memo_text: str,
+    ) -> None:
+        """Persist the exact memo payload before sending an idempotent write so retries replay verbatim."""
+
+        def work(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """
+                INSERT INTO channel_consolidation_cursors
+                    (channel_slug, lanlan_name, platform, external_chat_id, chat_type,
+                     last_message_id, pending_memo_key, pending_memo_text,
+                     last_consolidated_at, last_attempt_at, consecutive_failures, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, 0, ?)
+                ON CONFLICT(channel_slug) DO UPDATE SET
+                    pending_memo_key = excluded.pending_memo_key,
+                    pending_memo_text = excluded.pending_memo_text,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    channel_slug,
+                    lanlan_name,
+                    platform,
+                    external_chat_id,
+                    chat_type,
+                    last_message_id,
+                    memo_key,
+                    memo_text,
+                    now,
+                    now,
+                ),
+            )
+
+        await self._ledger.run(work)
+
     async def _record_stage_checkpoint(
         self,
         *,
@@ -869,14 +948,18 @@ class ChannelConsolidator:
         now: float,
         memo_message_id: int | None = None,
         extracted_message_id: int | None = None,
+        clear_pending_memo: bool = False,
     ) -> None:
         """Persist sub-stage progress so retries skip already-committed memo/extraction batches."""
         memo_val = int(memo_message_id or 0)
         ext_val = int(extracted_message_id or 0)
 
         def work(conn: sqlite3.Connection) -> None:
+            clear_sql = (
+                ", pending_memo_key = '', pending_memo_text = ''" if clear_pending_memo else ""
+            )
             conn.execute(
-                """
+                f"""
                 INSERT INTO channel_consolidation_cursors
                     (channel_slug, lanlan_name, platform, external_chat_id, chat_type,
                      last_message_id, memo_message_id, extracted_message_id,
@@ -885,7 +968,7 @@ class ChannelConsolidator:
                 ON CONFLICT(channel_slug) DO UPDATE SET
                     memo_message_id = MAX(channel_consolidation_cursors.memo_message_id, excluded.memo_message_id),
                     extracted_message_id = MAX(channel_consolidation_cursors.extracted_message_id, excluded.extracted_message_id),
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at{clear_sql}
                 """,
                 (
                     channel_slug,

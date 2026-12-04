@@ -122,7 +122,7 @@ _NEGATION_CJK_SUBSTRINGS: tuple[str, ...] = (
     "안돼", "안 돼", "거절", "거부", "취소", "금지", "하지마", "하지 마", "보지마", "보지 마", "아니요", "아니오",
 )
 _CJK_NEGATED_CONSENT_RE = re.compile(
-    r"[不别別没沒勿未非无無]\s*(?:允许|允許|可以|同意|准|让|讓|给|給|看|查|问(?!题)|問(?!題)|翻)"
+    r"[不别別没沒勿未非无無](?!问题|問題)[^，。！？!?,.\n]{0,3}?(?:允许|允許|可以|同意|准|让|讓|给|給|看|查|问(?!题)|問(?!題)|翻)"
 )
 
 # 8-language affirmative DM-consent guard for group -> same-participant DM fork queries.
