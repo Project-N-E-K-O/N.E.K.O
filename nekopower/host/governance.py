@@ -1645,32 +1645,48 @@ class GovernanceEngine:
                 if attempt + 1 >= attempts:
                     break
                 await asyncio.sleep(base_delay * (2 ** attempt))
-        if _enqueue_on_failure and len(self._pending_budget_settlements) < 256:
-            self._pending_budget_settlements.append(
-                {
-                    "reserved_usage_ids": list(ids),
-                    "scope_key": str(scope_key or "global"),
-                    "platform": platform,
-                    "chat_type": chat_type,
-                    "actor_key": actor_key,
-                    "extra_actor_keys": list(extra_actors),
-                    "actual_usage": dict(clean_actual),
-                    "reference_id": reference_id,
-                    "recorded_at": recorded_at,
-                }
+        if _enqueue_on_failure:
+            if len(self._pending_budget_settlements) < 256:
+                self._pending_budget_settlements.append(
+                    {
+                        "reserved_usage_ids": list(ids),
+                        "scope_key": str(scope_key or "global"),
+                        "platform": platform,
+                        "chat_type": chat_type,
+                        "actor_key": actor_key,
+                        "extra_actor_keys": list(extra_actors),
+                        "actual_usage": dict(clean_actual),
+                        "reference_id": reference_id,
+                        "recorded_at": recorded_at,
+                    }
+                )
+                logger.warning(
+                    "[Governance] failed to settle budget reservation %s after %d attempts; queued for deferred flush",
+                    ids,
+                    attempts,
+                )
+            else:
+                logger.warning(
+                    "[Governance] failed to settle budget reservation %s after %d attempts; "
+                    "deferred settlement queue full (%d), settlement dropped",
+                    ids,
+                    attempts,
+                    len(self._pending_budget_settlements),
+                )
+        else:
+            logger.warning(
+                "[Governance] failed to settle budget reservation %s after %d attempts",
+                ids,
+                attempts,
             )
-        logger.warning(
-            "[Governance] failed to settle budget reservation %s after %d attempts; queued for deferred flush",
-            ids,
-            attempts,
-        )
         assert last_exc is not None
         raise last_exc
 
     async def flush_pending_budget_settlements(self, *, raise_on_error: bool = False) -> int:
         """Atomically commit all queued deferred budget settlements inside one shielded tracked task."""
         total_committed = 0
-        while True:
+        max_rounds = 8
+        for _ in range(max_rounds):
             inflight = self._flush_settlements_task
             if inflight is not None and not inflight.done():
                 committed_in, err_in = await asyncio.shield(inflight)
@@ -1739,6 +1755,9 @@ class GovernanceEngine:
                 return total_committed
             if not self._pending_budget_settlements:
                 return total_committed
+        if self._pending_budget_settlements and raise_on_error:
+            raise sqlite3.OperationalError("pending_budget_settlements_unflushed")
+        return total_committed
 
     # ------------------------------------------------------------------
     # Unified numeric limit registry + limit_bonuses
@@ -3448,10 +3467,14 @@ class GovernanceEngine:
 
     @staticmethod
     def _row_to_approval(r: sqlite3.Row, *, now: float) -> dict[str, Any]:
-        try:
-            payload = json.loads(r["payload_json"] or "{}")
-        except Exception:  # noqa: BLE001
-            payload = {}
+        raw_payload = r["payload_json"]
+        if isinstance(raw_payload, str) and raw_payload.strip():
+            try:
+                payload: Any = json.loads(raw_payload)
+            except Exception:  # noqa: BLE001
+                payload = None
+        else:
+            payload = None
         status = str(r["status"])
         expires_at = float(r["expires_at"])
         if status == "pending" and expires_at <= now:
@@ -3498,7 +3521,12 @@ class GovernanceEngine:
                 f"WHERE id IN ({placeholders}) AND status = 'pending'",
                 (now, *ids),
             )
-            expired_items = [self._row_to_approval(r, now=now) for r in rows]
+            expired_items = []
+            for r in rows:
+                item = self._row_to_approval(r, now=now)
+                if not isinstance(item.get("payload"), dict):
+                    item["payload"] = {}
+                expired_items.append(item)
             for item in expired_items:
                 conn.execute(
                     "INSERT INTO governance_audit "
@@ -3788,8 +3816,11 @@ class GovernanceEngine:
             ).fetchone()
             if pre is None:
                 return None, "approval_not_pending"
+            raw_pre_payload = pre["payload_json"]
+            if not isinstance(raw_pre_payload, str) or not raw_pre_payload.strip():
+                return None, "invalid_approval_payload"
             try:
-                pre_payload = json.loads(pre["payload_json"] or "{}")
+                pre_payload = json.loads(raw_pre_payload)
             except Exception:  # noqa: BLE001
                 return None, "invalid_approval_payload"
             if not isinstance(pre_payload, dict):

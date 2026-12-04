@@ -5085,6 +5085,7 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         async def _always_locked(fn: Any) -> Any:
             raise sqlite3.OperationalError("database is locked")
 
+        expected_settle_ts = now[0]
         host.ledger.run = _always_locked  # type: ignore[method-assign]
         try:
             with pytest.raises(sqlite3.OperationalError):
@@ -5102,7 +5103,7 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
         finally:
             host.ledger.run = orig_ledger_run_s  # type: ignore[method-assign]
         assert len(host.governance._pending_budget_settlements) == 1
-        orig_settle_ts = float(host.governance._pending_budget_settlements[0]["recorded_at"])
+        assert abs(float(host.governance._pending_budget_settlements[0]["recorded_at"]) - expected_settle_ts) < 0.01
         # Codex P2 PRRT_kwDOPD8VW86_r40F: Admission MUST refuse (propagate OperationalError) if
         # pending settlements fail to flush, rather than evaluating budgets against incomplete usage.
         cap_100 = await host.governance.upsert_budget_rule(
@@ -5154,8 +5155,9 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             ).fetchone()
         )
         assert def_row is not None and abs(float(def_row["amount"]) - 140.0) < 0.01
-        assert abs(float(def_row["recorded_at"]) - orig_settle_ts) < 0.01
+        assert abs(float(def_row["recorded_at"]) - expected_settle_ts) < 0.01
         # Verify cross-midnight deferred settlement preserves original pre-midnight recorded_at.
+        expected_mid_ts = now[0]
         host.ledger.run = _always_locked  # type: ignore[method-assign]
         try:
             with pytest.raises(sqlite3.OperationalError):
@@ -5172,7 +5174,7 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                 )
         finally:
             host.ledger.run = orig_ledger_run_s  # type: ignore[method-assign]
-        pre_mid_ts = float(host.governance._pending_budget_settlements[0]["recorded_at"])
+        assert abs(float(host.governance._pending_budget_settlements[0]["recorded_at"]) - expected_mid_ts) < 0.01
         now[0] += 86400.0
         flushed_cnt = await host.governance.flush_pending_budget_settlements()
         assert flushed_cnt == 1 and len(host.governance._pending_budget_settlements) == 0
@@ -5182,11 +5184,49 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             ).fetchone()
         )
         assert mid_row is not None and abs(float(mid_row["amount"]) - 55.0) < 0.01
-        assert abs(float(mid_row["recorded_at"]) - pre_mid_ts) < 0.01
+        assert abs(float(mid_row["recorded_at"]) - expected_mid_ts) < 0.01
+        # Verify zero-usage reservation release failure queues deferred cleanup and clears reserved rows on flush.
+        zero_res_ev = await host.governance.evaluate_action(
+            action_kind="dialogue_turn",
+            channel_slug=grp2_slug,
+            platform="qq",
+            chat_type="group",
+            proposed_usage={"tokens": 30.0},
+            default_decision="allow",
+            reserve_budget=True,
+        )
+        assert zero_res_ev.reserved_usage_ids
+        host.ledger.run = _always_locked  # type: ignore[method-assign]
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                await host.governance.settle_budget_reservation(
+                    zero_res_ev.reserved_usage_ids,
+                    scope_key=grp2_slug,
+                    platform="qq",
+                    chat_type="group",
+                    actual_usage={},
+                    reference_id="deferred_zero_release",
+                    max_attempts=1,
+                    base_delay=0.0,
+                )
+        finally:
+            host.ledger.run = orig_ledger_run_s  # type: ignore[method-assign]
+        assert len(host.governance._pending_budget_settlements) == 1
+        flushed_zero = await host.governance.flush_pending_budget_settlements()
+        assert flushed_zero == 1 and len(host.governance._pending_budget_settlements) == 0
+        rem_res = await host.ledger.run(
+            lambda conn: conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM budget_usage_ledger WHERE id IN ({','.join('?' for _ in zero_res_ev.reserved_usage_ids)})",
+                tuple(zero_res_ev.reserved_usage_ids),
+            ).fetchone()
+        )
+        assert rem_res is not None and int(rem_res["cnt"]) == 0
 
-        # (p) CR PRRT_kwDOPD8VW86_rDZV:
-        # Non-object payload_json ('[]') is skipped safely in list_approvals / list_pending_question_rows.
+        # (p) CR PRRT_kwDOPD8VW86_rDZV + PRRT_kwDOPD8VW86_sA6S + follow-up 4799747293:
+        # Non-object ('[]'), empty (''), and truncated ('{') payload_json rows are skipped safely
+        # in listings, forced desktop_only in get_approval, and rejected by both desktop and owner-DM CAS.
         now[0] += 3700.0
+        dm_owner_slug = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
         good_q2 = await host.governance.create_approval(
             kind="action",
             lanlan_name="Xiao8",
@@ -5194,40 +5234,79 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
             action_kind="note",
             target_scope=grp2_slug,
             payload={"tool": "note", "args_hash": "h2"},
-            reason="good card beside list payload",
+            reason="good card beside corrupt payloads",
         )
-        await host.ledger.run(
-            lambda conn: conn.execute(
-                "INSERT INTO approval_requests "
-                "(id, kind, lanlan_name, requester_channel_slug, requester_session_id, action_kind, "
-                "target_scope, ultra_high_risk_category, payload_json, reason, evidence_ref, "
-                "evidence_excerpt, status, created_at, expires_at) "
-                "VALUES ('Qbad0001', 'policy_upsert', 'Xiao8', ?, '', 'upsert_policy', ?, '', '[]', 'corrupt', '', '', 'pending', ?, ?)",
-                (grp2_slug, grp2_slug, now[0] - 10.0, now[0] + 3600.0),
+        corrupt_cases = (
+            ("Qbad0001", "[]"),
+            ("Qbad0002", ""),
+            ("Qbad0003", "{"),
+        )
+        for bad_qid, bad_raw in corrupt_cases:
+            await host.ledger.run(
+                lambda conn, _qid=bad_qid, _raw=bad_raw: conn.execute(
+                    "INSERT INTO approval_requests "
+                    "(id, kind, lanlan_name, requester_channel_slug, requester_session_id, action_kind, "
+                    "target_scope, ultra_high_risk_category, payload_json, reason, evidence_ref, "
+                    "evidence_excerpt, status, created_at, expires_at) "
+                    "VALUES (?, 'policy_upsert', 'Xiao8', ?, '', 'upsert_policy', ?, '', ?, 'corrupt', '', '', 'pending', ?, ?)",
+                    (_qid, grp2_slug, grp2_slug, _raw, now[0] - 10.0, now[0] + 3600.0),
+                )
             )
-        )
+        pol_count_before = len(await host.governance.list_policies())
         try:
             from nekopower.host.governance import ApprovalValidationConflictError
 
             q_rows2 = await host.governance.list_pending_question_rows()
             q_ids2 = {r["question"]["id"] for r in q_rows2}
-            assert good_q2["id"] in q_ids2 and "Qbad0001" not in q_ids2
+            assert good_q2["id"] in q_ids2
+            for bad_qid, _ in corrupt_cases:
+                assert bad_qid not in q_ids2
             # Page limit applies to valid rows, not skipped corrupt rows.
             paged_valid = await host.governance.list_approvals(status="pending", limit=1)
             assert len(paged_valid) == 1 and paged_valid[0]["id"] == good_q2["id"]
-            bad_single = await host.governance.get_approval("Qbad0001")
-            assert bad_single is not None and bad_single["desktop_only"] is True
-            # CAS rejects non-object payloads instead of coercing them into fallback policy defaults.
-            with pytest.raises(ApprovalValidationConflictError, match="invalid_approval_payload"):
-                await host.governance.resolve_approval_desktop(
-                    "Qbad0001", "once", decided_by="desktop_ui", raise_on_validation_conflict=True
+            for bad_qid, _ in corrupt_cases:
+                bad_single = await host.governance.get_approval(bad_qid)
+                assert bad_single is not None and bad_single["desktop_only"] is True
+                # Desktop CAS rejects corrupt payloads instead of coercing them into fallback policy defaults.
+                with pytest.raises(ApprovalValidationConflictError, match="invalid_approval_payload"):
+                    await host.governance.resolve_approval_desktop(
+                        bad_qid, "once", decided_by="desktop_ui", raise_on_validation_conflict=True
+                    )
+                # Owner-DM remote CAS also rejects corrupt payloads cleanly, leaving row pending & zero policies added.
+                dm_mid = await _seed_channel_message(
+                    host,
+                    channel_slug=dm_owner_slug,
+                    external_chat_id="10001",
+                    sender_id="10001",
+                    text=f"approve {bad_qid}",
+                    is_owner=True,
+                    created_at=now[0],
                 )
+                rem_res_dm = await host.governance.resolve_approval_from_owner_dm(
+                    bad_qid,
+                    evidence_ref=f"M{dm_mid}",
+                    channel_slug=dm_owner_slug,
+                    decision="approved",
+                )
+                assert rem_res_dm.get("ok") is False and rem_res_dm.get("reason") == "invalid_approval_payload"
+                st_row = await host.ledger.run(
+                    lambda conn, _qid=bad_qid: conn.execute(
+                        "SELECT status FROM approval_requests WHERE id = ?", (_qid,)
+                    ).fetchone()
+                )
+                assert st_row is not None and str(st_row["status"]) == "pending"
+            assert len(await host.governance.list_policies()) == pol_count_before
         finally:
-            await host.ledger.run(lambda conn: conn.execute("DELETE FROM approval_requests WHERE id = 'Qbad0001'"))
+            await host.ledger.run(
+                lambda conn: conn.execute(
+                    "DELETE FROM approval_requests WHERE id IN ('Qbad0001', 'Qbad0002', 'Qbad0003')"
+                )
+            )
             await host.governance.resolve_approval_desktop(good_q2["id"], "deny", decided_by="desktop_ui")
 
-        # (q) CR PRRT_kwDOPD8VW86_rDY_ + PRRT_kwDOPD8VW86_rgaF:
-        # Re-enabling plugin binding schedules recovery while leaving other disabled plugins' wakes pending.
+        # (q) CR PRRT_kwDOPD8VW86_rDY_ + PRRT_kwDOPD8VW86_rgaF + PRRT_kwDOPD8VW86_sA6B:
+        # Re-enabling plugin binding schedules recovery while leaving other disabled plugins' wakes pending,
+        # AND an already-queued system wake whose binding is disabled before process_batch keeps dispatch_pending=1.
         await host.channel_adapter.bind_plugin_platform("wx-bridge", "wechat", enabled=False)
         wx_slug = _channel_storage_key("Xiao8", "ext_wechat_group", "wg1")
         wx_wake_id = await host.ledger.run(
@@ -5258,6 +5337,38 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
                 ).fetchone()
             )
             assert wx_row is not None and int(wx_row["dispatch_pending"]) == 1
+            # Simulate wake already queued before binding was disabled during debounce:
+            retry_before_queue = len(retry_rebind)
+            host.channel_adapter._scheduled_msg_ids.add(wx_wake_id)
+            host.channel_adapter._pending_batches.setdefault(wx_slug, []).append(
+                {
+                    "id": wx_wake_id,
+                    "event_id": f"M{wx_wake_id}",
+                    "plugin_id": "wx-bridge",
+                    "platform": "wechat",
+                    "chat_type": "group",
+                    "external_chat_id": "wg1",
+                    "channel_slug": wx_slug,
+                    "channel_kind": "ext_wechat_group",
+                    "session_key": "wg1",
+                    "lanlan_name": "Xiao8",
+                    "sender_id": "",
+                    "sender_name": "governance",
+                    "text": "Approval Qwx00001 resolved: approved.",
+                    "mentioned": True,
+                    "is_system_wake": True,
+                }
+            )
+            host.channel_adapter._ensure_channel_runner(wx_slug)
+            await host.channel_adapter.drain_pending_dispatches()
+            wx_row2 = await host.ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT dispatch_pending FROM channel_messages WHERE id = ?", (wx_wake_id,)
+                ).fetchone()
+            )
+            assert wx_row2 is not None and int(wx_row2["dispatch_pending"]) == 1
+            assert wx_wake_id not in host.channel_adapter._scheduled_msg_ids
+            assert len(retry_rebind) == retry_before_queue
         finally:
             host.channel_adapter._schedule_pending_retry = orig_sr2  # type: ignore[method-assign]
             await host.ledger.run(

@@ -2226,6 +2226,14 @@ class ExternalChannelAdapter:
                                 if isinstance(raw_id, int):
                                     self._scheduled_msg_ids.discard(raw_id)
                         continue
+                    if fail_reason == "plugin_binding_disabled":
+                        # Keep system-wake rows dispatch_pending=1 for recovery when the plugin
+                        # binding is re-enabled; release in-memory markers without spinning retries.
+                        for it in batch:
+                            raw_id = it.get("id")
+                            if isinstance(raw_id, int):
+                                self._scheduled_msg_ids.discard(raw_id)
+                        continue
                     keep_pending = self._closed or (
                         outcome is not None
                         and not outcome.ok
@@ -3327,6 +3335,19 @@ class ExternalChannelAdapter:
                 await _restore_dialogue_grant("trust_store_unavailable")
                 return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
             if not authorized_now:
+                if any(bool(it.get("is_system_wake")) for it in batch):
+                    try:
+                        bound_platform = await self.bound_platform_for_plugin(plugin_id)
+                    except sqlite3.OperationalError:
+                        self._warn_trust_store_unavailable(channel_slug, "pre_auth")
+                        await _restore_dialogue_grant("trust_store_unavailable")
+                        return DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable")
+                    if bound_platform != platform:
+                        await _restore_dialogue_grant("plugin_binding_disabled")
+                        non_wake = [it for it in batch if not it.get("is_system_wake")]
+                        if non_wake:
+                            await self._mark_batch_dispatched(non_wake)
+                        return DialogueTurnResult(ok=False, fallback=False, reason="plugin_binding_disabled")
                 return None
             if live_policy_row is not None and live_policy_row.get("lanlan_name"):
                 live_lanlan = str(live_policy_row["lanlan_name"])
