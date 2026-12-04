@@ -21,6 +21,7 @@ _ASSIST_API_KEY_FIELDS = (
     'assistApiKeyOpper',
     'assistApiKeyAtlascloud',
     'assistApiKeyStandardcompute',
+    'assistApiKeyCheaperinference',
 )
 
 _MODEL_TYPES = (
@@ -276,6 +277,7 @@ def test_opper_readback_uses_only_its_dedicated_key(
 @pytest.mark.parametrize(('assist_provider', 'key_field'), [
     ('atlascloud', 'assistApiKeyAtlascloud'),
     ('standardcompute', 'assistApiKeyStandardcompute'),
+    ('cheaperinference', 'assistApiKeyCheaperinference'),
 ])
 @pytest.mark.parametrize('use_dedicated_key', [False, True])
 def test_assist_only_gateway_readback_uses_only_its_dedicated_key(
@@ -511,11 +513,20 @@ def test_placeholder_promotes_same_provider_key_when_core_key_is_empty(
 
 
 @pytest.mark.unit
-def test_standardcompute_key_survives_save_and_placeholder_resave(
+@pytest.mark.parametrize(('assist_provider', 'key_field', 'endpoint', 'model'), [
+    ('standardcompute', 'assistApiKeyStandardcompute', 'https://api.stdcmpt.com/v1', 'StandardCompute'),
+    ('cheaperinference', 'assistApiKeyCheaperinference', 'https://api.cheaperinference.com/v1', 'gpt-5.6-luna'),
+])
+def test_assist_only_gateway_key_survives_save_and_placeholder_resave(
     config_manager,
     core_config_router,
+    assist_provider,
+    key_field,
+    endpoint,
+    model,
 ):
-    """Saving through the settings route keeps the Standard Compute key and uses it for assist tasks."""
+    """Saving through the settings route keeps an assist-only gateway key and uses it for assist tasks."""
+    saved_key = f'sk-{assist_provider}-saved'
     _write_core_config(config_manager, {
         'coreApiKey': 'sk-qwen-core',
         'coreApi': 'qwen',
@@ -526,32 +537,32 @@ def test_standardcompute_key_survives_save_and_placeholder_resave(
     response = asyncio.run(core_config_router.update_core_config(_FakeRequest({
         'coreApiKey': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
         'coreApi': 'qwen',
-        'assistApi': 'standardcompute',
-        'assistApiKeyStandardcompute': 'sk-sc-saved',
+        'assistApi': assist_provider,
+        key_field: saved_key,
         'enableCustomApi': False,
     })))
     assert response['success'] is True
     saved = config_manager.load_json_config('core_config.json', {})
-    assert saved['assistApi'] == 'standardcompute'
-    assert saved['assistApiKeyStandardcompute'] == 'sk-sc-saved'
+    assert saved['assistApi'] == assist_provider
+    assert saved[key_field] == saved_key
     assert saved['coreApiKey'] == 'sk-qwen-core'
 
     # A page reload posts the placeholder back; the stored key must stay.
     response = asyncio.run(core_config_router.update_core_config(_FakeRequest({
         'coreApiKey': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
         'coreApi': 'qwen',
-        'assistApi': 'standardcompute',
-        'assistApiKeyStandardcompute': core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        'assistApi': assist_provider,
+        key_field: core_config_router.CORE_CONFIG_SECRET_SENTINEL,
         'enableCustomApi': False,
     })))
     assert response['success'] is True
     saved = config_manager.load_json_config('core_config.json', {})
-    assert saved['assistApiKeyStandardcompute'] == 'sk-sc-saved'
+    assert saved[key_field] == saved_key
 
     resolved = config_manager.get_model_api_config('conversation')
-    assert resolved['api_key'] == 'sk-sc-saved'
-    assert resolved['base_url'] == 'https://api.stdcmpt.com/v1'
-    assert resolved['model'] == 'StandardCompute'
+    assert resolved['api_key'] == saved_key
+    assert resolved['base_url'] == endpoint
+    assert resolved['model'] == model
 
 
 @pytest.mark.unit
