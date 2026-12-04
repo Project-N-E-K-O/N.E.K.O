@@ -273,9 +273,19 @@ it is due, so having mentioned a promise never keeps it from being kept."""
 # can be marked ``needs_confirm`` instead of silently overwritten. They ride
 # along naturally as an optional cue in proactive chat under strict pacing so
 # the character never feels interrogative.
-PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS = 24
-"""Minimum hours between any two clarification cues offered to proactive chat
-for the same character (character-wide pacing cap, at most once per 24h)."""
+PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS = 6
+"""Minimum hours between two actual delivered clarification asks
+(``count_ask=True``) for the same character (character-wide pacing cap)."""
+
+PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS = 24
+"""Minimum hours before the same ``needs_confirm`` conflict may be asked again
+(prevents exhausting ``PERSONA_CLARIFICATION_MAX_ASKS`` in a single day)."""
+
+PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS = 2
+"""Short character-wide cooldown in hours after proactive chat was offered a
+clarification cue and replied ``[PASS]`` (``count_ask=False``), avoiding
+immediate retry churn without locking the character out for the full ask
+cooldown."""
 
 PERSONA_CLARIFICATION_MAX_ASKS = 2
 """Maximum number of times a single ``needs_confirm`` conflict may be offered
