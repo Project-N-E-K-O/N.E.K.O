@@ -135,13 +135,32 @@ class Corpus:
 _SENTENCE = re.compile("[^。！？；!?;\n]+[。！？；!?;\n]?")
 
 
+def _raw_offset(text: str, normal_position: int) -> int:
+    """Where in ``text`` the character at ``normal_position`` of its normalised form comes from.
+
+    Normalising changes lengths (a spelled-out number becomes a few digits),
+    so a position in one is not a position in the other. The normalised
+    length of a prefix grows with the prefix; the shortest prefix that
+    reaches the position is found by halving.
+    """
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high) // 2
+        if len(normalize(text[:middle])) < normal_position:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
 def _around(sentence: str, wanted: frozenset[str], room: int) -> str:
     """``room`` characters of an overlong sentence, around the place where it first shares something with ``wanted``."""
     normal = normalize(sentence)
     position = min(
         (found for found in (normal.find(token.lstrip("#")) for token in wanted) if found >= 0), default=0,
     )
-    # Positions in the normalised text stand for positions in the sentence closely enough to centre a window.
+    position = _raw_offset(sentence, position)
+    room -= 2  # for the two marks of where it was cut
     start = max(0, min(position - room // 3, len(sentence) - room))
     piece = sentence[start: start + room].strip()
     return ("…" if start > 0 else "") + piece + ("…" if start + room < len(sentence) else "")

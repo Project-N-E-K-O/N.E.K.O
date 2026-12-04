@@ -188,9 +188,14 @@ async def judge_task(
                     "prompt_tokens": sum(call.prompt_tokens for call in calls),
                     "completion_tokens": sum(call.completion_tokens for call in calls),
                     "attempts": attempt,
-                })
+                }, judged_as=tasks_module.fingerprint(task))
                 stored = True
                 error = ""
+                break
+            except tasks_module.TaskChanged as exc:
+                # The answer is to what the task showed when it was asked. Asking again here would
+                # ask about the same old content; the task is left open for the next pass.
+                error = str(exc)[:300]
                 break
             except tasks_module.TaskError as exc:
                 problem = str(exc)

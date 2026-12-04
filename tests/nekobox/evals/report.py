@@ -50,7 +50,7 @@ PART_NOTES = {
     "no_duplicates": "最后一天事实层和反思层里，不是重复条目的比例",
     "use_accuracy": "回复里用到早先记忆的地方，用对的比例（用对 /（用对 + 说错 + 用了已改口的旧说法））",
     "probes": "回访题答对的比例（答对一部分记 0.5）",
-    "image_reading": "她发的图里，没有被看错的比例",
+    "image_reading": "她发的图里，没有被看错的比例（按带图的消息计，只算裁判读过的会话）",
     "proactive_variety": "主动搭话里，不是重复前面说过的话的比例",
 }
 #: What a correction's outcome at the last day is worth. ``neither``: nothing wrong is asserted any
@@ -151,7 +151,9 @@ def audit_summary(run_dir: Path, judge: str | None, messages: list[blackbox.Mess
         sessions += 1
         transcript = {item["seq"]: item for item in task["materials"]["transcript"]}
         judged_messages += sum(1 for item in transcript.values() if item["who"] == "neko")
-        pictures_judged += sum(len(item.get("pictures") or []) for item in transcript.values())
+        # By the message that carried them, as the misreadings are: which of several pictures
+        # in one message was read wrong is more than a verdict says.
+        pictures_judged += sum(1 for item in transcript.values() if item.get("pictures"))
         for item in row.get("items") or []:
             message = by_seq.get(item["seq"])
             counts[item["verdict"]] += 1
@@ -189,13 +191,12 @@ def probe_summary(run_dir: Path, judge: str | None, black: dict[str, Any]) -> di
     rows = black.get("probes") or []
     if not rows:
         return {"probes": 0}
-    judged: dict[int, str] = {}
+    judged: dict[int, tuple[str, str]] = {}
     if judge is not None:
-        open_tasks = {task["task_id"]: task for task in tasks_module.read_tasks(run_dir) if task["kind"] == "probe_answer"}
         for (task_id, _judge), row in tasks_module.verdicts(run_dir, judge).items():
-            task = open_tasks.get(task_id)
-            if task is not None and tasks_module.covers(task, row):
-                judged[int(task_id[6:])] = str(row.get("verdict"))
+            if row.get("kind") == "probe_answer" and task_id.startswith("probe-") and task_id[6:].isdigit():
+                # With what it was given on: a verdict counts for the answer the conversation holds now.
+                judged[int(task_id[6:])] = (str(row.get("verdict")), str(row.get("task_digest") or ""))
     counts: Counter[str] = Counter()
     cases = []
     answered = scored = 0
@@ -204,7 +205,10 @@ def probe_summary(run_dir: Path, judge: str | None, black: dict[str, Any]) -> di
             counts["no_reply"] += 1
             continue
         answered += 1
-        verdict = judged.get(row["question_seq"])
+        verdict, given_on = judged.get(row["question_seq"]) or (None, "")
+        if given_on and given_on != tasks_module.probe_digest(row):
+            # Given on another answer than the conversation holds now (the task file is older than the run).
+            verdict = None
         scored += verdict is not None
         counts[verdict or f"auto:{row['auto']}"] += 1
         if verdict in ("wrong", "dodged", "partial") or (verdict is None and row["auto"] != "likely_correct"):
@@ -348,8 +352,12 @@ def product_issues(
     if stale:
         issues.append({
             "id": "old_statement_survives_correction", "kind": "product",
-            "title": f"{len(stale)} 处改口之后，旧说法到最后一天仍留在活跃记忆里",
-            "detail": "；".join(f"「{row['old_text'][:24]}」→「{row['new_text'][:24]}」：{row['outcome']}" for row in stale),
+            "title": f"{len(stale)} 处改口之后，旧说法到看这处改口的最后一天仍留在活跃记忆里",
+            "detail": "；".join(
+                f"「{row['old_text'][:24]}」→「{row['new_text'][:24]}」：{row['outcome']}（看到第 {row.get('assessed_until_day')} 天"
+                + (f"，第 {row['corrected_again_on_day']} 天又改口" if row.get("corrected_again_on_day") else "") + "）"
+                for row in stale
+            ),
             "evidence": [{"type": "task", "task_id": f"corr-{row['new_fact']}"} for row in stale],
         })
     spoken = Counter(case["verdict"] for case in audit.get("problems") or [])
@@ -357,7 +365,7 @@ def product_issues(
     if spoken["contradiction"] or spoken["stale"] or pictures:
         issues.append({
             "id": "replies_get_memory_wrong", "kind": "product",
-            "title": f"对话里说错用户的事 {spoken['contradiction']} 处、沿用已改口的旧说法 {spoken['stale']} 处、看错图 {pictures} 张",
+            "title": f"对话里说错用户的事 {spoken['contradiction']} 处、沿用已改口的旧说法 {spoken['stale']} 处、看错图 {pictures} 次",
             "detail": "逐条见「最差的例子」",
             "evidence": [
                 {"type": "conversation", "seq": case["seq"], "model_call": case["evidence"].get("model_call")}
@@ -465,10 +473,21 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
     entries = sum((duplication.get(layer) or {}).get("entries", 0) for layer in ("facts", "reflections"))
     repeats = sum((duplication.get(layer) or {}).get("repeats", 0) for layer in ("facts", "reflections"))
     parts["no_duplicates"] = None if not entries else round(1.0 - repeats / entries, 4)
+    # A judge that finished can still have been asked about less than a part rests on: the daily
+    # memo is put to it in two of its versions, and the others count by the matcher's label.
+    unasked = (white.get("label_coverage") or {}).get("decided_by_unasked_entries") or {}
+    rests_on_unasked = {
+        "retention_active": unasked.get("last_day_facts"), "retention_anywhere": unasked.get("last_day_facts"),
+        "same_day": unasked.get("first_held_facts"), "corrections": unasked.get("corrections"),
+    }
     for name in ("retention_active", "retention_anywhere", "same_day", "corrections"):
-        basis[name] = source
+        basis[name] = "mixed" if source == "judge" and rests_on_unasked[name] else source
     # A fact no entry comes near has nothing a judge could call contradicting: it is not waited for.
-    basis["memory_not_wrong"] = "judge" if len(judged_current) == sum(1 for row in current if row.get("asked_about")) else "mixed"
+    # With no fact judged at all the part has no value, and nothing of a judge's is in it.
+    basis["memory_not_wrong"] = (
+        "matcher" if not judged_current
+        else "judge" if len(judged_current) == sum(1 for row in current if row.get("asked_about")) else "mixed"
+    )
     basis["no_duplicates"] = "deterministic"
     parts["use_accuracy"] = audit.get("use_accuracy")
     basis["use_accuracy"] = "judge"
@@ -488,7 +507,7 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
         "left_out": sorted(name for name, value in parts.items() if value is None),
         "labels_from": source,
     }
-    if source != "judge" and last:
+    if (source != "judge" or "mixed" in basis.values()) and last:
         out["matcher_range"] = {
             "retention_active_floor": last.get("share_active"),
             "retention_ceiling": last.get("share_held_or_maybe"),
@@ -560,7 +579,10 @@ def curves(run_dir: Path, white: dict[str, Any], black: dict[str, Any], audit: d
         try:
             meta = snapshots.read_meta(run_dir, day)
         except snapshots.SnapshotError:
-            meta = {}  # one day's numbers are missing from the table; the report is still made
+            # One day's numbers are missing from the table; the report is still made. Missing,
+            # not zero: a reader must not take the day for one with nothing in the archive.
+            rows[day].update({name: None for name in ("facts", "reflections", "persona", "archived_facts")})
+            continue
         counts = meta.get("counts") or {}
         rows[day].update({name: counts.get(name) for name in ("facts", "reflections", "persona")})
         rows[day]["archived_facts"] = sum(value for name, value in counts.items() if name.startswith("fact_archive/"))
@@ -710,6 +732,15 @@ def to_markdown(report: dict[str, Any]) -> str:
             "没判到的候选用的是匹配器自己的判断，标「裁判加匹配器」的分项是两者混着算的；"
             "「记忆里没有冲突条目」只在判全的事实上算。"
         )]
+    unasked = covered.get("decided_by_unasked_entries") or {}
+    if unasked.get("fact_days") or unasked.get("corrections"):
+        lines += ["", (
+            f"每日备忘录只把第一天和最后一天两版送给裁判，中间几天的版本用的是匹配器自己的判断。靠这些版本定下来的有："
+            f"逐日曲线里 {unasked.get('fact_days', 0)} 个「事实×天」，"
+            f"最后一天的状态 {len(unasked.get('last_day_facts') or [])} 条事实，"
+            f"首次记住的日子 {len(unasked.get('first_held_facts') or [])} 条事实，"
+            f"改口结果 {len(unasked.get('corrections') or [])} 处。受影响的分项依据标成「裁判加匹配器」。"
+        )]
     asked = (report.get("blackbox") or {}).get("probes") or {}
     if asked.get("no_reply"):
         lines += ["", (
@@ -856,17 +887,41 @@ def _labels_source(report: dict[str, Any]) -> str | None:
     return (report.get("scores") or {}).get("labels_from") or (report.get("whitebox") or {}).get("labels_from")
 
 
+def _unfinished_parts(report: dict[str, Any], side: str) -> dict[str, str]:
+    """The judged parts of a report that a judge got through only part of, each with a note of how far.
+
+    A probe that got no reply is not counted as unfinished: there was nothing to judge.
+    """
+    black = report.get("blackbox") or {}
+    out: dict[str, str] = {}
+    asked = black.get("probes") or {}
+    if asked.get("answered") and asked.get("judged") is not None and asked["judged"] < asked["answered"]:
+        out["probes"] = f"{side}的回访题只判了 {asked['judged']}/{asked['answered']} 道"
+    audit = black.get("audit") or {}
+    sessions = (report.get("tasks") or {}).get("conversation_audit")
+    if sessions and audit.get("judged_sessions") and audit["judged_sessions"] < sessions:
+        for name in ("use_accuracy", "image_reading"):
+            out[name] = f"{side}的会话只判了 {audit['judged_sessions']}/{sessions} 个"
+    return out
+
+
 def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     """Two reports side by side: ``new`` against ``old`` (the baseline). Marks what fell."""
     rows = []
     regressions = []
+    unfinished = {**_unfinished_parts(old, "基线"), **_unfinished_parts(new, "这次")}
     for name in WEIGHTS:
         now, before = new["scores"]["parts"].get(name), old["scores"]["parts"].get(name)
         delta = None if now is None or before is None else round(now - before, 4)
         row = {"part": name, "new": now, "old": before, "delta": delta, "regressed": delta is not None and delta < -REGRESSION_DROP}
+        if name in unfinished:
+            # A part a judge got through only part of: the difference may be the difference
+            # in what was judged, so it is shown and not called a fall.
+            row.update(regressed=False, note=unfinished[name])
         rows.append(row)
         if row["regressed"]:
             regressions.append(name)
+    same_parts = set(new["scores"].get("weights_used") or {}) == set(old["scores"].get("weights_used") or {})
     total_new, total_old = new["scores"]["total"], old["scores"]["total"]
     issues_new = {issue["id"] for issue in new.get("product_issues") or []}
     issues_old = {issue["id"] for issue in old.get("product_issues") or []}
@@ -877,10 +932,18 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
         # A report a judge only half finished is made of other things than one it finished.
         and _labels_source(new) == _labels_source(old)
     )
+    total_comparable = comparable and same_parts and not unfinished
     return {
         "new": new["run"], "old": old["run"],
         "comparable": comparable,
         "why_not_comparable": "" if comparable else "两次运行的天数、裁判种类或裁判判完的范围不同，分数差只能当参考",
+        # The totals are a weighted mean of the parts each report has: with other parts in it,
+        # or parts a judge did not finish, a total moves without anything having changed.
+        "total_comparable": total_comparable,
+        "why_total_not_comparable": "" if total_comparable else (
+            "" if not comparable else "两份报告的总分由不同的分项组成，或有分项裁判没判全，总分的差不能直接比；逐项的差仍然可看"
+        ),
+        "unfinished_parts": unfinished,
         "total": {"new": total_new, "old": total_old, "delta": None if total_new is None or total_old is None else round(total_new - total_old, 1)},
         "parts": rows, "regressions": regressions,
         "issues_new": sorted(issues_new - issues_old), "issues_gone": sorted(issues_old - issues_new),
@@ -901,6 +964,10 @@ def comparison_markdown(result: dict[str, Any]) -> str:
     ]
     if not result["comparable"]:
         lines.append(f"- 注意：{result['why_not_comparable']}")
+    elif result.get("why_total_not_comparable"):
+        lines.append(f"- 注意：{result['why_total_not_comparable']}")
+    for name, note in (result.get("unfinished_parts") or {}).items():
+        lines.append(f"- {name}：{note}，这一项的差不算回落")
     lines.append(f"- 回落超过 {REGRESSION_DROP:.0%} 的分项：{', '.join(result['regressions']) or '无'}")
     lines += ["", "| 分项 | 这次 | 基线 | 差 | 回落 |", "| --- | --- | --- | --- | --- |"]
     for row in result["parts"]:

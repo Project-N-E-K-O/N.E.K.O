@@ -521,7 +521,11 @@ def read_report_impl(run: str, rebuild: bool, judge: str | None, form: str, max_
     if form not in ("json", "markdown"):
         raise NekoboxToolError("form must be 'json' or 'markdown'")
     if rebuild:
-        pipeline.rebuild_report(run_dir, judge=judge or "auto")
+        # An agent gives the name it judged under; verdicts are filed as mcp:<name>.
+        wanted = judge or "auto"
+        if wanted != "auto" and ":" not in wanted:
+            wanted = judge_tasks.judge_name("mcp", wanted)
+        pipeline.rebuild_report(run_dir, judge=wanted)
     if form == "markdown":
         path = judge_tasks.eval_dir(run_dir) / report_module.REPORT_MD
         if not path.is_file():

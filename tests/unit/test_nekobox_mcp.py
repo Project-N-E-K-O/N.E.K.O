@@ -504,6 +504,10 @@ def test_redaction_reaches_every_depth_and_every_key_shaped_string():
     # Chinese is written without spaces: a key that follows a character directly is a key all the same.
     assert mcp_server.redact("密钥是sk-abcdefghijklmnopqrstuvwxyz012345，别外传") == "密钥是<redacted>，别外传"
     assert mcp_server.redact("（pk-0123456789abcdefghij）") == "（<redacted>）"
+    # A dash before it joins it to nothing.
+    assert mcp_server.redact("密钥-sk-abcdefghijklmnopqrstuvwxyz012345") == "密钥-<redacted>"
+    assert mcp_server.redact("key=sk-abcdefghijklmnopqrstuvwxyz012345&x=1") == "key=<redacted>&x=1"
+    assert mcp_server.redact("my_sk-abcdefghijklmnopqrstuvwxyz012345") == "my_sk-abcdefghijklmnopqrstuvwxyz012345"
     # Part of a longer word of letters, digits or dashes, it is not one.
     assert mcp_server.redact("my-task-abcdefghijklmnopqrstuvwxyz") == "my-task-abcdefghijklmnopqrstuvwxyz"
     assert mcp_server.redact("disk-0123456789abcdefghij") == "disk-0123456789abcdefghij"
@@ -569,6 +573,10 @@ async def test_an_outside_judge_takes_the_tasks_and_hands_in_verdicts_over_the_s
     # The verdicts are in the report once it is built again, and a second judge can be compared with the first.
     report = await _ok("read_report", {"run": RUN, "rebuild": True})
     assert report["report"]["judge_used"] == "mcp:claude" and report["report"]["blackbox"]["audit"]["pictures_misread"] == 1
+    # An agent asks for the report by the name it judged under, with or without the prefix its verdicts are filed by.
+    for name in ("claude", "mcp:claude"):
+        assert (await _ok("read_report", {"run": RUN, "rebuild": True, "judge": name}))["report"]["judge_used"] == "mcp:claude"
+    await _refused("read_report", {"run": RUN, "rebuild": True, "judge": "nobody"}, "no verdicts by 'mcp:nobody'")
     page = await _ok("read_report", {"run": RUN, "form": "markdown", "max_chars": 400})
     assert page["text"].startswith("# nekobox 评测报告") and page["more"] is True
     await _refused("read_report", {"run": RUN, "form": "pdf"}, "form must be")

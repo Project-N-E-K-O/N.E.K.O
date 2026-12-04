@@ -18,6 +18,18 @@ from typing import Any
 from tests.nekobox import keys
 
 
+def remember_keys() -> int:
+    """Make every key of this machine's key file known to :func:`scrub_text`. Returns how many the file holds.
+
+    A key is recognised by its shape only when it looks like the common ones.
+    One of another shape is replaced only when it is known, and nothing but
+    resolving a model or this call makes it known. Called wherever an
+    evaluation starts, so that it holds for the command line as it does for
+    the MCP server.
+    """
+    return keys.remember_file_secrets()
+
+
 def scrub_text(text: str) -> str:
     return keys.scrub_shapes(keys.scrub(text))
 
@@ -33,4 +45,4 @@ def scrub_deep(value: Any) -> Any:
     return value
 
 
-__all__ = ["scrub_deep", "scrub_text"]
+__all__ = ["remember_keys", "scrub_deep", "scrub_text"]

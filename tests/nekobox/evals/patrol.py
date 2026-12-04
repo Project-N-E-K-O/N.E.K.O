@@ -297,7 +297,13 @@ def patrol(
             )
     else:
         result["comparison"] = None
-    if set_baseline or (not read_baseline(scenario.name) and not exit_code and not baseline):
+    unfit = exit_code in (EXIT_RUN_FAILED, EXIT_REAL_DATA_TOUCHED)
+    if set_baseline and unfit:
+        # Asked for or not: a run that failed, was stopped or touched the real data directories is
+        # nothing to measure later runs against.
+        result["baseline_not_set"] = "the run did not end well; the baseline stays where it was"
+        log(f"[nekobox patrol] not made the baseline: {result['baseline_not_set']}")
+    elif set_baseline or (not read_baseline(scenario.name) and not exit_code and not baseline):
         write_baseline(scenario.name, run_dir.name, why="asked for" if set_baseline else "first patrol of this scenario that ended well")
         result["baseline_set"] = run_dir.name
     result["exit_code"] = exit_code

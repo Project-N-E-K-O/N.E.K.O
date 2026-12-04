@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -382,6 +384,28 @@ def test_an_existing_run_is_judged_by_its_own_summary_like_one_just_run(patrolle
     assert good["exit_code"] == 0 and good["baseline_set"] == "good" and patrol.read_baseline("smoke") == "good"
 
 
+def test_a_run_that_did_not_end_well_is_no_baseline_even_when_one_is_asked_for(patrolled):
+    _go(patrolled, 80.0, {"retention_active": 0.8})
+    patrolled["next"]["failure"] = "stopped on request"
+    asked = _go(patrolled, 90.0, {"retention_active": 0.9}, set_baseline=True)
+    assert asked["exit_code"] == patrol.EXIT_RUN_FAILED and "baseline_set" not in asked and "did not end well" in asked["baseline_not_set"]
+    assert patrol.read_baseline("smoke") == "smoke-run1"
+    patrolled["next"].update(failure="", real_data_clean=False)
+    touched = _go(patrolled, 90.0, {"retention_active": 0.9}, set_baseline=True)
+    assert touched["exit_code"] == patrol.EXIT_REAL_DATA_TOUCHED and "baseline_set" not in touched
+    assert patrol.read_baseline("smoke") == "smoke-run1"
+    # A whole, clean run that scored lower can still be made the baseline by whoever decides so.
+    patrolled["next"].update(real_data_clean=True)
+    lower = _go(patrolled, 60.0, {"retention_active": 0.5}, set_baseline=True)
+    assert lower["exit_code"] == patrol.EXIT_REGRESSION and lower["baseline_set"] == "smoke-run4"
+
+
+def test_the_stand_in_for_ending_a_process_leaves_the_system_s_own_alone():
+    # What the two tests further down replace is the patrol's reference, not ``os.kill``:
+    # elsewhere that very call (with signal 0) is how a process is asked whether it is alive.
+    assert patrol.os is os
+
+
 def test_two_patrols_started_in_one_second_keep_a_directory_each(patrolled, monkeypatch):
     class Frozen(dt.datetime):
         @classmethod
@@ -467,7 +491,8 @@ def test_a_scenario_with_an_interrupt_is_killed_after_its_day_and_resumed(tmp_pa
     # A note left in the lock file by a stack that is gone says nothing either way.
     monkeypatch.setattr(runctl, "stack_holder", lambda run_dir: {"pid": 1})
     monkeypatch.setattr(patrol.snapshots, "latest_resumable", lambda run_dir: (1, {}) if (run_dir / "snapshots" / "day-01").is_dir() else None)
-    monkeypatch.setattr(patrol.os, "kill", lambda pid, _signal: (runs.killed.append(pid), runs.alive.update({pid - 4000: False}))[0])
+    # The patrol's own way to the system only: ``os.kill`` itself is what other code asks whether a process is alive.
+    monkeypatch.setattr(patrol, "os", SimpleNamespace(kill=lambda pid, _signal: (runs.killed.append(pid), runs.alive.update({pid - 4000: False}))[0]))
     ticks = []
 
     def sleep(_seconds):
@@ -510,7 +535,7 @@ def test_a_killed_run_whose_stack_never_goes_is_not_resumed(tmp_path, monkeypatc
     (run_dir / "record").mkdir(parents=True)
     (run_dir / "record" / "progress.json").write_bytes(json.dumps({"pid": 4242, "state": "running"}).encode("utf-8"))
     killed = []
-    monkeypatch.setattr(patrol.os, "kill", lambda pid, _signal: killed.append(pid))
+    monkeypatch.setattr(patrol, "os", SimpleNamespace(kill=lambda pid, _signal: killed.append(pid)))
     monkeypatch.setattr(runctl, "orchestrator_at_work", lambda run_dir: False)
     monkeypatch.setattr(runctl, "hold_stack", lambda run_dir: None)
     monkeypatch.setattr(patrol, "STACK_GONE_WAIT_SECONDS", 0.0)

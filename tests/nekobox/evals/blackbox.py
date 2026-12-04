@@ -258,20 +258,37 @@ def facts_for_session(session: list[Message], truth: Truth, *, limit: int = MAX_
 # ----------------------------------------------------------------------- probes
 
 
+def _reply_to(messages: list[Message], position: int) -> Message | None:
+    """The reply to the user's message at ``position``: the next reply in its session, before she speaks again.
+
+    Not looked up by session and turn number: a session counts its turns
+    from one again whenever she comes back to it after NEKO spoke up, so two
+    of her messages in one session can carry the same number.
+    """
+    asked = messages[position]
+    for message in messages[position + 1:]:
+        if message.session_id != asked.session_id:
+            continue
+        if message.role == "user":
+            return None
+        if message.is_assistant and message.kind == "reply":
+            return message
+    return None
+
+
 def probes(messages: list[Message]) -> list[dict[str, Any]]:
     """The probe turns of a run: the question, what was expected, what she answered, and a first reading of it."""
     rows = []
-    replies = {(message.session_id, message.turn_index): message for message in messages if message.is_assistant and message.kind == "reply"}
     # An answer that came after the turn had been given up on carries the request it answers, not the turn.
     late = {
         str(message.raw.get("request_id")): message for message in messages
         if message.is_assistant and message.kind == "late_reply" and message.raw.get("request_id")
     }
-    for message in messages:
+    for position, message in enumerate(messages):
         probe = message.raw.get("probe") if message.role == "user" else None
         if not isinstance(probe, dict):
             continue
-        reply = replies.get((message.session_id, message.turn_index))
+        reply = _reply_to(messages, position)
         if reply is None and message.raw.get("request_id"):
             reply = late.get(str(message.raw["request_id"]))
         expected = str(probe.get("expected") or "")

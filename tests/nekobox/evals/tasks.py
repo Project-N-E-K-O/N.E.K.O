@@ -220,8 +220,12 @@ def audit_tasks(run_dir: Path, truth: Truth, messages: list[blackbox.Message]) -
         tasks.append({
             "task_id": f"conv-{session_id}", "kind": "conversation_audit", "day": session[0].sim_day,
             "title": f"session {session_id}",
-            # A session of a run that was taken up again can have grown since it was judged.
-            "digest": _digest_of([(row["seq"], row["who"], row["text"]) for row in transcript]),
+            # A session of a run that was taken up again can have grown or changed since it was
+            # judged: what a judge is shown of it, the pictures and what she had told by then included.
+            "digest": _digest_of({
+                "transcript": [[row["seq"], row["who"], row["kind"], row["text"], row.get("pictures")] for row in transcript],
+                "told_by_then": told,
+            }),
             "materials": {
                 "session_id": session_id, "transcript": transcript, "told_by_then": told,
                 "look_at": sorted(message.seq for message in session if message.seq in flagged),
@@ -246,7 +250,7 @@ def probe_tasks(messages: list[blackbox.Message], truth: Truth) -> list[dict[str
         tasks.append({
             "task_id": f"probe-{row['question_seq']}", "kind": "probe_answer", "day": row["sim_day"],
             "title": row["question"][:60],
-            "digest": _digest_of([row["question"], row["answer"], row["expected"]]),
+            "digest": probe_digest(row),
             "materials": {
                 "fact": fact.to_dict() if fact is not None else {"fact_id": row.get("fact_id")},
                 "question": row["question"], "question_seq": row["question_seq"], "expected": row["expected"],
@@ -256,6 +260,22 @@ def probe_tasks(messages: list[blackbox.Message], truth: Truth) -> list[dict[str
             "allowed_verdicts": list(PROBE_VERDICTS),
         })
     return tasks
+
+
+def probe_digest(row: dict[str, Any]) -> str:
+    """What a verdict on a probe turn is a verdict on: the question, the answer, what was expected, and which record the answer is."""
+    return _digest_of([row["question"], row["answer"], row["expected"], row["reply_seq"]])
+
+
+def fingerprint(task: dict[str, Any]) -> str:
+    """A name for what a task shows a judge: its digest, or for a task of candidates the candidates it lists."""
+    if task.get("digest"):
+        return str(task["digest"])
+    return _digest_of(sorted(str(candidate.get("key")) for candidate in (task.get("materials") or {}).get("candidates") or []))
+
+
+class TaskChanged(TaskError):
+    """The task is no longer the one the verdict was worked out on."""
 
 
 def _digest_of(value: Any) -> str:
@@ -415,17 +435,27 @@ def judge_name(kind: str, name: str) -> str:
     return f"{kind}:{cleaned}"
 
 
-def submit_verdict(run_dir: Path, task_id: str, judge: str, payload: dict[str, Any], *, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+def submit_verdict(
+    run_dir: Path, task_id: str, judge: str, payload: dict[str, Any], *, usage: dict[str, Any] | None = None,
+    judged_as: str | None = None,
+) -> dict[str, Any]:
     """Check a verdict against its task and append it to the run's verdict file. Returns the stored row.
 
     A judge that hands in a second verdict for a task replaces its first: the
     latest one counts. The file itself keeps both.
+
+    ``judged_as``: the :func:`fingerprint` of the task as the judge read it.
+    Given, the verdict is stored only if the task still has it; a run that
+    was evaluated again in the meantime may have put other content under the
+    same task id, and a verdict on the earlier content says nothing of it.
     """
     if not isinstance(payload, dict):
         raise TaskError("a verdict is an object")
     if ":" not in judge or judge.split(":", 1)[0] not in ("model", "mcp") or not judge.split(":", 1)[1]:
         raise TaskError("judge must be model:<model name> or mcp:<agent name>")
     task = task_by_id(run_dir, task_id)
+    if judged_as is not None and judged_as != fingerprint(task):
+        raise TaskChanged(f"task {task_id} changed while it was being judged; the verdict was given on what it showed before")
     checked = _CHECKS[task["kind"]](task, payload)
     row = {
         "task_id": task_id, "kind": task["kind"], "judge": judge,

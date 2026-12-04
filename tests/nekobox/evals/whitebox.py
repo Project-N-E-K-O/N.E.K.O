@@ -58,7 +58,7 @@ from typing import Any, Iterable
 
 from tests.nekobox import loops, records, snapshots
 from tests.nekobox.evals import memstore, textmatch, vectors
-from tests.nekobox.evals.cleaning import scrub_text
+from tests.nekobox.evals.cleaning import remember_keys, scrub_text
 from tests.nekobox.evals.memstore import ACTIVE_LAYERS, ARCHIVE_LAYERS, COLD_LAYERS, MemoryEntry
 from tests.nekobox.evals.truth import Correction, Truth, TruthFact, load_truth
 
@@ -281,14 +281,17 @@ def build_tracks(truth: Truth, days: dict[int, list[MemoryEntry]], matcher: Matc
             asked = {min(memos, key=lambda item: min(item.layers)).key, max(memos, key=lambda item: max(item.layers)).key}
             for item in memos:
                 item.for_judge = item.key in asked
+        # The memos a judge is asked about have their places first: on a day only the memo held
+        # the fact, a memo cut from the list would turn that day into one on which nothing did.
+        asked_memos = {item.key for item in memos if item.for_judge}
+        room = MAX_CANDIDATES - len(asked_memos)
         kept: list[Candidate] = []
-        sent = 0
         for item in track.candidates:
-            if not item.for_judge:
+            if not item.for_judge or item.key in asked_memos:
                 kept.append(item)
-            elif sent < MAX_CANDIDATES:
+            elif room > 0:
                 kept.append(item)
-                sent += 1
+                room -= 1
         track.candidates = kept
     return tracks
 
@@ -634,6 +637,10 @@ def flow(days: dict[int, list[MemoryEntry]], day_times: dict[int, str] | None = 
                 if entry_id not in previous and entry.layer != layers[0]:
                     # Made and filed away within one day: it never showed in the active file at a day's end.
                     transitions[f"new->{entry.layer}"] += 1
+                    if entry.layer.endswith("_archive"):
+                        age = _age_in_days(entry.created_at, (day_times or {}).get(day, ""))
+                        if age is not None:
+                            archive_age_days.append(age)
             previous = now
     last = days[ordered[-1]] if ordered else []
     for entry in last:
@@ -752,31 +759,93 @@ def shared_heads(entries: Iterable[MemoryEntry]) -> frozenset[str]:
 
     A prompt cuts long entries short, so a long entry is recognised in it by
     how it opens. Where two entries open alike, the opening says nothing
-    about which of them the prompt carried.
+    about which of them the prompt carried. Two wordings of one entry (the
+    product added a sentence to it overnight) are not two entries: whichever
+    of them the prompt has, that entry was carried. Entries of layers no
+    prompt is made from are not looked at.
     """
-    seen: dict[str, str] = {}
-    shared: set[str] = set()
+    by_head: dict[str, dict[str, set[str]]] = {}
     for entry in entries:
+        if entry.layer not in ACTIVE_LAYERS:
+            continue
         rendered = _as_rendered(entry.text)
-        head = rendered[:PROMPT_HEAD_CHARS]
-        if seen.setdefault(head, rendered) != rendered:
-            shared.add(head)
-    return frozenset(shared)
+        by_head.setdefault(rendered[:PROMPT_HEAD_CHARS], {}).setdefault(entry.entry_id, set()).add(rendered)
+    return frozenset(
+        head for head, by_id in by_head.items()
+        if len(by_id) > 1 and len(set().union(*by_id.values())) > 1
+    )
 
 
-def _in_block(candidate: Candidate, block_norm: str, ambiguous: frozenset[str] = frozenset()) -> bool:
+def _places(text: str, wanted: str) -> Iterable[int]:
+    position = text.find(wanted)
+    while position >= 0:
+        yield position
+        position = text.find(wanted, position + 1)
+
+
+def _breaks(char: str) -> bool:
+    """Whether a character ends what stood before it: punctuation, a bracket, white space. A letter, a digit or a Chinese character carries on."""
+    return not char.isalnum()
+
+
+def _starts_an_entry(block_norm: str, position: int) -> bool:
+    return position == 0 or _breaks(block_norm[position - 1])
+
+
+def _whole_in_block(rendered: str, block_norm: str) -> bool:
+    """Whether a text stands in a prompt with a break before it and after it."""
+    for position in _places(block_norm, rendered):
+        end = position + len(rendered)
+        if _starts_an_entry(block_norm, position) and (end >= len(block_norm) or _breaks(block_norm[end])):
+            return True
+    return False
+
+
+def _in_block(
+    candidate: Candidate, block_norm: str, ambiguous: frozenset[str] = frozenset(),
+    wordings: dict[str, set[str]] | None = None,
+) -> bool:
     """Whether an entry's text was rendered into a prompt.
 
-    Whole, it is there. Otherwise a long entry counts by its opening words,
-    unless another entry of that day opens with the same ones.
+    Its words, with a break before them and after them: at a line's end, or
+    before a comma and another clause (a reflection that says the fact and
+    goes on carries what the fact says). The same characters running on into
+    more of a word ("she is one" inside "she is one and a half") are another
+    statement.
+
+    Otherwise a long entry counts by its opening words where an entry
+    starts: the product rewrites the memo of the earlier conversation
+    between two snapshots, and what a prompt of the day carries is a wording
+    in between. Not when another entry of that day opens the same way
+    (``ambiguous``), and not when the prompt has another wording of this
+    very entry in full (``wordings``: entry id -> its wordings around that
+    day): then that wording is what it carried, and not this one.
     """
     rendered = _as_rendered(candidate.text)
     if len(rendered) < 6:
         return False
-    if rendered in block_norm:
+    if _whole_in_block(rendered, block_norm):
         return True
     head = rendered[:PROMPT_HEAD_CHARS]
-    return len(rendered) > PROMPT_HEAD_CHARS and head in block_norm and head not in ambiguous
+    if len(rendered) <= PROMPT_HEAD_CHARS or head in ambiguous:
+        return False
+    if not any(_starts_an_entry(block_norm, position) for position in _places(block_norm, head)):
+        return False
+    others = (wordings or {}).get(candidate.entry_id, set()) - {rendered}
+    return not any(_whole_in_block(other, block_norm) for other in others)
+
+
+def _around_day(candidate: Candidate, day: int) -> bool:
+    """Whether an entry was in memory when the prompts of ``day`` were made: at the snapshot before it or at its own."""
+    return day in candidate.layers or (day - 1) in candidate.layers
+
+
+def wordings_of(entries: Iterable[MemoryEntry]) -> dict[str, set[str]]:
+    """Per entry id, the wordings it has among ``entries``, as a prompt would render them."""
+    found: dict[str, set[str]] = {}
+    for entry in entries:
+        found.setdefault(entry.entry_id, set()).add(_as_rendered(entry.text))
+    return found
 
 
 def injection_by_day(
@@ -816,7 +885,9 @@ def injection_by_day(
         stale_hits: Counter[str] = Counter()
         examples: list[dict[str, Any]] = []
         # What the prompts of a day were rendered from lies between the snapshot before it and its own.
-        ambiguous = shared_heads([*(memory or {}).get(day - 1, []), *(memory or {}).get(day, [])])
+        around = [*(memory or {}).get(day - 1, []), *(memory or {}).get(day, [])]
+        ambiguous = shared_heads(around)
+        wordings = wordings_of(around)
         read_seqs: list[Any] = []
         for row in picked:
             try:
@@ -834,7 +905,8 @@ def injection_by_day(
                 track = tracks[fact.fact_id]
                 found = unsure = False
                 for candidate in track.candidates:
-                    if not _in_block(candidate, block_norm, ambiguous):
+                    # A wording the entry only got days later says nothing of what this prompt had.
+                    if not _around_day(candidate, day) or not _in_block(candidate, block_norm, ambiguous, wordings):
                         continue
                     label = label_of(candidate, fact.fact_id, labels)
                     found = found or label in HOLDING
@@ -844,7 +916,7 @@ def injection_by_day(
             for correction in stale_wanted:
                 judged = (labels or {}).get(correction_key(correction)) or {}
                 for candidate, auto in correction_candidates(tracks, correction):
-                    if judged.get(candidate.key, auto) == "old" and _in_block(candidate, block_norm, ambiguous):
+                    if judged.get(candidate.key, auto) == "old" and _around_day(candidate, day) and _in_block(candidate, block_norm, ambiguous, wordings):
                         stale_hits[correction.old.fact_id] += 1
                         if len(examples) < 3:
                             examples.append({
@@ -870,13 +942,64 @@ def injection_by_day(
 # -------------------------------------------------------------------------- whole
 
 
-def label_coverage(truth: Truth, tracks: dict[str, FactTrack], labels: Labels | None) -> dict[str, Any]:
-    """How much of what a judge is asked about a judge has labelled.
+def _asked_only(tracks: dict[str, FactTrack]) -> dict[str, FactTrack]:
+    """The tracks with nothing in them but what a judge is asked about."""
+    return {
+        fact_id: FactTrack(track.fact, [candidate for candidate in track.candidates if candidate.for_judge])
+        for fact_id, track in tracks.items()
+    }
 
-    ``source``: ``judge`` when every candidate of every fact and of every
-    correction that a judge is asked about has its label, ``matcher`` when
-    none has, ``mixed`` in between. Where a label is missing, the matcher's
-    own stands in, and a score made of both must not be called a judge's.
+
+def decided_without_a_judge(
+    truth: Truth, tracks: dict[str, FactTrack], labels: Labels | None, days: list[int],
+) -> dict[str, Any]:
+    """Where an entry a judge was never asked about made the difference.
+
+    The memo of the earlier conversation is asked about in two of its daily
+    versions; the others count by the matcher's label. Mostly that changes
+    nothing, because another entry holds the fact that day as well. Counted
+    here is where it does: the days of a fact, and the corrections, that come
+    out otherwise once the unasked entries are left out.
+    """
+    asked = _asked_only(tracks)
+    with_all = {row["fact_id"]: row for row in fact_rows(truth, tracks, days, labels)}
+    without = {row["fact_id"]: row for row in fact_rows(truth, asked, days, labels)}
+    fact_days = {
+        fact_id: sum(1 for left, right in zip(row["history"], without[fact_id]["history"]) if left != right)
+        for fact_id, row in with_all.items()
+    }
+    outcomes = {row["new_fact"]: row["outcome"] for row in correction_rows(truth, asked, days, labels)}
+    corrections = [
+        row["new_fact"] for row in correction_rows(truth, tracks, days, labels) if outcomes.get(row["new_fact"]) != row["outcome"]
+    ]
+    return {
+        "fact_days": sum(fact_days.values()), "facts": sorted(fact_id for fact_id, count in fact_days.items() if count)[:50],
+        # What the scores are made of: where a fact is on the last day, and the day it first was anywhere.
+        "last_day_facts": sorted(fact_id for fact_id, row in with_all.items() if row["final_state"] != without[fact_id]["final_state"]),
+        "first_held_facts": sorted(
+            fact_id for fact_id, row in with_all.items() if row["days_to_memory"] != without[fact_id]["days_to_memory"]
+        ),
+        "corrections": corrections,
+    }
+
+
+def label_coverage(
+    truth: Truth, tracks: dict[str, FactTrack], labels: Labels | None, days: list[int] | None = None,
+) -> dict[str, Any]:
+    """How much of what a judge is asked about a judge has labelled, and what rests on entries it is not asked about.
+
+    ``source`` says how far the judge got: ``judge`` when every candidate of
+    every fact and of every correction that a judge is asked about has its
+    label, ``matcher`` when it gave no label that is used, ``mixed`` in
+    between. Where a label is missing, the matcher's own stands in, and a
+    score made of both must not be called a judge's.
+
+    That is not all a score can rest on: ``days`` given,
+    ``decided_by_unasked_entries`` says which results come out as they do
+    because of entries a judge is never asked about (see
+    :func:`decided_without_a_judge`). A judge that finished its work has
+    ``source`` ``judge`` all the same; the parts of the score those results
+    go into are marked by who reads them.
     """
     labels = labels or {}
     facts = fully = candidates = judged = 0
@@ -894,7 +1017,7 @@ def label_coverage(truth: Truth, tracks: dict[str, FactTrack], labels: Labels | 
             fully += 1
         else:
             open_facts.append(fact_id)
-    corrections = corrections_done = 0
+    corrections = corrections_done = judged_of_corrections = 0
     open_corrections: list[str] = []
     for correction in truth.corrections:
         asked = [candidate.key for candidate, _auto in correction_candidates(tracks, correction, for_judge_only=True)]
@@ -902,18 +1025,22 @@ def label_coverage(truth: Truth, tracks: dict[str, FactTrack], labels: Labels | 
             continue
         given = labels.get(correction_key(correction)) or {}
         corrections += 1
+        judged_of_corrections += sum(1 for key in asked if key in given)
         if all(key in given for key in asked):
             corrections_done += 1
         else:
             open_corrections.append(correction.new.fact_id)
-    if judged == 0 and corrections_done == 0:
+    unasked = decided_without_a_judge(truth, tracks, labels, days) if days and labels else {
+        "fact_days": 0, "facts": [], "last_day_facts": [], "first_held_facts": [], "corrections": [],
+    }
+    if judged == 0 and judged_of_corrections == 0:
         source = "matcher"
     elif fully == facts and corrections_done == corrections:
         source = "judge"
     else:
         source = "mixed"
     return {
-        "source": source, "facts_asked_about": facts, "facts_judged": fully, "candidates_asked_about": candidates,
+        "source": source, "decided_by_unasked_entries": unasked, "facts_asked_about": facts, "facts_judged": fully, "candidates_asked_about": candidates,
         "candidates_judged": judged, "corrections_asked_about": corrections, "corrections_judged": corrections_done,
         "facts_not_judged": open_facts[:50], "corrections_not_judged": open_corrections,
     }
@@ -1019,7 +1146,7 @@ class WhiteBox:
             for layer in row["final_layers"]:
                 layer_count[layer] += 1
         last = self.days[-1] if self.days else 0
-        covered = label_coverage(self.truth, self.tracks, labels)
+        covered = label_coverage(self.truth, self.tracks, labels, self.days)
         return {
             "labels_from": covered["source"],
             "label_coverage": covered,
@@ -1058,6 +1185,7 @@ class WhiteBox:
 
 def evaluate(run_dir: Path, *, use_vectors: bool = True, cache_dir: Path | None = None) -> WhiteBox:
     """Read a run's ledger and snapshots and work the tracks out. Reads only; writes the vector cache if told where."""
+    remember_keys()  # whoever calls this: what is read out of the run is cleaned of this machine's keys
     truth = load_truth(run_dir)
     character = str((records.run_config(run_dir).get("neko") or {}).get("character_name") or "")
     days = snapshots.list_days(run_dir)
@@ -1114,5 +1242,5 @@ __all__ = [
     "CORRECTION_LABELS", "Candidate", "EXPECTED_IDLE_LOOPS", "FactTrack", "HOLDING", "LABELS", "Labels", "Matcher",
     "WhiteBox", "auto_label", "build_tracks", "correction_candidates", "correction_days", "correction_key", "correction_rows", "coverage_by_day",
     "delay_summary", "duplicate_clusters", "duplication_by_day", "evaluate", "fact_rows", "flow", "injection_by_day", "label_coverage", "label_of", "loop_coverage", "matcher_error",
-    "memory_block", "presence", "shared_heads", "vector_stability", "write",
+    "memory_block", "presence", "shared_heads", "vector_stability", "wordings_of", "write",
 ]

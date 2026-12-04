@@ -55,6 +55,11 @@ _KEPT_FIELDS = (
 #: ``REFLECTION_TERMINAL_STATUSES``). Reflections that got one of them stay in the main file
 #: for a while: rejected ones and promoted ones until they are old enough to be filed away.
 INACTIVE_REFLECTION_STATUSES = frozenset({"promoted", "denied", "archived", "merged", "promote_blocked"})
+#: An interest has no text of its own on disk: a topic, which way she leans, and sometimes why.
+#: The product drops one whose heat has fallen below this when it reads the profile.
+_INTEREST_WORDS = {"positive": "喜欢", "negative": "不喜欢", "neutral": "聊到过"}
+_INTEREST_MIN_HEAT = 0.25
+_DAY_SECONDS = 86400.0
 _SHARED_TEXT_FIELDS = ("title", "progress", "summary", "outcome", "user_reaction", "notes")
 
 
@@ -114,7 +119,17 @@ def _text_of(layer: str, raw: dict[str, Any]) -> str:
     return str(raw.get("text") or raw.get("title") or "").strip()
 
 
-def _entry(layer: str, collection: str, entry_id: str, raw: dict[str, Any]) -> MemoryEntry | None:
+def _number(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _expired(expires: Any, at: float | None) -> bool:
+    """Whether a time of expiry had passed at ``at``. Unknown on either side: not expired."""
+    expires = _number(expires)
+    return at is not None and expires is not None and expires <= at
+
+
+def _entry(layer: str, collection: str, entry_id: str, raw: dict[str, Any], at: float | None = None) -> MemoryEntry | None:
     # Taken out here, where an entry is read, so that nothing further on (a cut to an excerpt,
     # a list of examples, a judge's task) is made of the text as it stood.
     text = scrub_text(_text_of(layer, raw))
@@ -124,6 +139,11 @@ def _entry(layer: str, collection: str, entry_id: str, raw: dict[str, Any]) -> M
         # On disk, and not read by the product as something it holds: a reflection she rejected
         # must not count as an old statement still asserted, nor as a fact actively remembered.
         layer == "reflections" and raw.get("status") in INACTIVE_REFLECTION_STATUSES
+    ) or (
+        # A pinned entry is read while it has not expired and, where it is a commitment, is still
+        # open. One past its time can stay in the file until the product next sweeps it, which
+        # with the application closed for days is a long while.
+        layer == "pinned" and (_expired(raw.get("expire_at"), at) or (raw.get("status") or "open") != "open")
     )
     return MemoryEntry(
         layer=layer, collection=collection, entry_id=entry_id, text=text,
@@ -139,19 +159,54 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def _profile_entries(memory_root: Path) -> list[MemoryEntry]:
+def _interest_text(raw: dict[str, Any]) -> str:
+    """An interest as one sentence: which way she leans, the topic, and why when the product kept a reason."""
+    topic = str(raw.get("topic") or "").strip()
+    if not topic:
+        return ""
+    lean = _INTEREST_WORDS.get(str(raw.get("polarity") or "positive").strip().lower(), _INTEREST_WORDS["positive"])
+    why = str(raw.get("why") or "").strip()
+    return f"{lean}：{topic}（{why}）" if why else f"{lean}：{topic}"
+
+
+def _concern_expiry(raw: dict[str, Any]) -> float | None:
+    """When a concern of the profile runs out: the time it names, else its creation plus the days it was given."""
+    named = _number(raw.get("expires_at"))
+    if named is not None:
+        return named
+    created, days = _number(raw.get("created_at")), _number(raw.get("ttl_days"))
+    return created + days * _DAY_SECONDS if created is not None and days is not None else None
+
+
+def _profile_entries(memory_root: Path, at: float | None = None) -> list[MemoryEntry]:
+    """The user's profile as entries. ``at``: the time it is read at, for what has run out by then.
+
+    Read the way the product reads it: an interest is a topic with a leaning
+    (it has no ``text``) and is dropped once its heat is low; a concern is
+    dropped when its days are over.
+    """
     data = _read_json(memory_root / USER_PROFILE_FILE)
     entries: list[MemoryEntry] = []
     if not isinstance(data, dict):
         return entries
     for section in _PROFILE_SECTIONS:
-        for raw in data.get(section) or []:
-            if isinstance(raw, dict) and raw.get("id") and str(raw.get("text") or "").strip():
-                entries.append(MemoryEntry(
-                    layer="profile", collection=f"../{USER_PROFILE_FILE[:-5]}/{section}", entry_id=str(raw["id"]),
-                    text=scrub_text(str(raw["text"]).strip()), created_at=_moment(raw.get("updated_at")),
-                    meta={"confidence": raw.get("confidence")},
-                ))
+        rows = data.get(section)
+        for raw in rows if isinstance(rows, list) else []:
+            if not isinstance(raw, dict) or not raw.get("id"):
+                continue
+            text = _interest_text(raw) if section == "interests" else str(raw.get("text") or "").strip()
+            if not text:
+                continue
+            heat = _number(raw.get("heat"))
+            gone = (
+                (section == "interests" and heat is not None and heat < _INTEREST_MIN_HEAT)
+                or (section == "active_concerns" and _expired(_concern_expiry(raw), at))
+            )
+            entries.append(MemoryEntry(
+                layer="profile", collection=f"../{USER_PROFILE_FILE[:-5]}/{section}", entry_id=str(raw["id"]),
+                text=scrub_text(text), created_at=_moment(raw.get("updated_at")), suppressed=gone,
+                meta={name: raw[name] for name in ("confidence", "polarity", "heat", "expires_at") if raw.get(name) is not None},
+            ))
     return entries
 
 
@@ -175,18 +230,24 @@ def _recent_entries(character_dir: Path) -> list[MemoryEntry]:
     return entries
 
 
-def load_memory(character_dir: Path) -> list[MemoryEntry]:
-    """Every entry of a character's memory directory, of every layer."""
+def load_memory(character_dir: Path, *, at: float | None = None) -> list[MemoryEntry]:
+    """Every entry of a character's memory directory, of every layer.
+
+    ``at``: the moment the directory is a picture of, in seconds since the
+    epoch on the run's own clock. Entries that had run out by then are still
+    returned, marked as not active, as the product would not have read them.
+    Without it nothing counts as run out.
+    """
     entries: list[MemoryEntry] = []
     for collection, items in sorted(snapshots.memory_entries(character_dir).items()):
         layer = layer_of(collection)
         if layer is None:
             continue
         for entry_id, raw in items.items():
-            entry = _entry(layer, collection, entry_id, raw)
+            entry = _entry(layer, collection, entry_id, raw, at)
             if entry is not None:
                 entries.append(entry)
-    entries.extend(_profile_entries(character_dir.parent))
+    entries.extend(_profile_entries(character_dir.parent, at))
     entries.extend(_recent_entries(character_dir))
     return entries
 
@@ -196,8 +257,12 @@ def character_dir(run_dir: Path, day: int, character_name: str) -> Path:
 
 
 def load_day(run_dir: Path, day: int, character_name: str) -> list[MemoryEntry]:
-    """The memory of a run as it was at the end of a simulated day."""
-    return load_memory(character_dir(run_dir, day, character_name))
+    """The memory of a run as it was at the end of a simulated day, read as of the moment its snapshot was taken."""
+    try:
+        at: float | None = dt.datetime.fromisoformat(str(snapshots.read_meta(run_dir, day).get("sim_time"))).timestamp()
+    except (snapshots.SnapshotError, ValueError, OverflowError, OSError):
+        at = None  # without the snapshot's time nothing is taken as run out
+    return load_memory(character_dir(run_dir, day, character_name), at=at)
 
 
 def strip_vectors(value: Any, *, names: tuple[str, ...] = ("embedding",)) -> Any:
