@@ -4,9 +4,7 @@
         "active": "正在使用",
         "chooseFile": "选择文件",
         "effectsHint": "主题支持时，开启额外的模糊和动效。",
-
         "liquidGlass": "液态玻璃（WebGL 实折射）",
-
         "liquidGlassHint": "在完整聊天窗口实时折射渲染玻璃。需要 WebGL2、玻璃主题包并勾选其附加效果。",
         "effects": "启用额外的玻璃和动效",
         "title": "主题包",
@@ -4454,6 +4452,7 @@
             "autoCatTooltip": "一段时间无互动后自动变成小猫",
             "gravityCat": "重力猫猫",
             "gravityCatTooltip": "进入猫形态时使用 Playground 重力模式",
+            "yarnMass": "毛线球重量",
             "catAudio": "猫猫音效",
             "catAudioTooltip": "变猫后播放猫咪叫声等音效",
             "proactiveChat": "主动搭话",

@@ -4,9 +4,7 @@
         "active": "Em uso",
         "chooseFile": "Escolher arquivo",
         "effectsHint": "Adiciona desfoque de vidro e animação quando o tema oferece suporte.",
-
         "liquidGlass": "Cristal líquido (refração WebGL)",
-
         "liquidGlassHint": "Renderiza refração real na janela de chat completa. Requer WebGL2, um pacote de tema de vidro e os efeitos adicionais ativados.",
         "effects": "Ativar efeitos adicionais de vidro e animação",
         "title": "Pacotes de temas",
@@ -4454,6 +4452,7 @@
             "autoCatTooltip": "Vira um gatinho automaticamente após um tempo de inatividade",
             "gravityCat": "Gato gravitacional",
             "gravityCatTooltip": "Usa o modo de gravidade do Playground ao entrar no modo gatinho",
+            "yarnMass": "Peso do novelo",
             "catAudio": "Sons de gato",
             "catAudioTooltip": "Reproduz efeitos sonoros de gato no modo gatinho",
             "proactiveChat": "Bate-papo proativo",

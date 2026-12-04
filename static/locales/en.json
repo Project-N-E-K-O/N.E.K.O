@@ -4,9 +4,7 @@
         "active": "In use",
         "chooseFile": "Choose file",
         "effectsHint": "Adds glass blur and motion when the theme supports them.",
-
         "liquidGlass": "Liquid glass (WebGL refraction)",
-
         "liquidGlassHint": "Renders real refraction in the full chat window. Needs WebGL2, a glass theme package, and its additional effects enabled.",
         "effects": "Enable additional glass and animation effects",
         "title": "Theme packages",
@@ -4454,6 +4452,7 @@
             "autoCatTooltip": "Turn into a kitten automatically after a while of inactivity",
             "gravityCat": "Gravity Cat",
             "gravityCatTooltip": "Use Playground gravity mode when entering cat form",
+            "yarnMass": "Yarn ball weight",
             "catAudio": "Cat Audio",
             "catAudioTooltip": "Play cat sound effects while in kitten mode",
             "proactiveChat": "Proactive Chat",
