@@ -24,7 +24,9 @@ from pathlib import Path
 
 from utils.logger_config import get_module_logger
 
-from .library import JOB_ID, application_library
+from filelock import Timeout
+
+from .library import JOB_ID, MAINTENANCE_WAIT_SECONDS, application_library
 
 logger = get_module_logger(__name__, "Main")
 
@@ -80,8 +82,13 @@ def _newest_change(folder: Path) -> float:
     return newest
 
 
-def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None) -> dict:
-    """Delete staging copies the library holds; see the module docstring."""
+def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None,
+                  wait: float = MAINTENANCE_WAIT_SECONDS) -> dict:
+    """Delete staging copies the library holds; see the module docstring.
+
+    Gives up the whole run (``skipped``) when an import holds the library for
+    ``wait`` seconds or ``stop`` is set while waiting; folders stay for the next run.
+    """
     report = {"removed": 0, "imported": 0, "kept": 0}
     repairs = library.root / "audio-repairs"
     sources = [library.root / "preparations"]
@@ -105,11 +112,16 @@ def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None) -> d
                 if age < SETTLE.total_seconds():
                     continue
                 if (folder / "timeline.json").is_file():
-                    if not library.holds_staged_copy(folder.name, folder):
-                        library.import_sources([source], only_job=folder.name, write_report=False)
+                    if not library.holds_staged_copy(folder.name, folder, wait=wait, stop=stop):
+                        library.import_sources([source], only_job=folder.name, write_report=False,
+                                               wait=wait, stop=stop)
                         report["imported"] += 1
                 elif age < STALE_STAGING.total_seconds():
                     continue
+            except Timeout:
+                # Another process (the migration script) holds the library: try tomorrow.
+                report["skipped"] = "busy"
+                return report
             except Exception as error:
                 # Kept for the next run or a manual import; the type alone names the cause.
                 report["kept"] += 1
@@ -130,10 +142,13 @@ def sweep_staging(library, *, now: datetime, active=frozenset(), stop=None) -> d
 def run_once(library=None, *, now=None, active=frozenset(), stop=None) -> dict:
     library = library or application_library()
     now = now or datetime.now(timezone.utc)
-    report = {"staging": sweep_staging(library, now=now, active=active, stop=stop)}
-    if stop is None or not stop.is_set():
+    report = {"staging": sweep_staging(library, now=now, active=active, stop=stop, wait=MAINTENANCE_WAIT_SECONDS)}
+    if report["staging"].get("skipped"):
+        report["library"] = {"skipped": "busy"}
+    elif stop is None or not stop.is_set():
         report["library"] = library.maintain(now, retention=RETENTION, capacity=CAPACITY_BYTES,
-                                             recent=RECENT, opened_within=OPENED_PROTECTION, stop=stop)
+                                             recent=RECENT, opened_within=OPENED_PROTECTION, stop=stop,
+                                             wait=MAINTENANCE_WAIT_SECONDS)
     return report
 
 

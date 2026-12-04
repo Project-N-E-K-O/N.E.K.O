@@ -432,3 +432,43 @@ def test_run_once_applies_the_six_hour_opened_window(tmp_path):
     later = datetime.now(timezone.utc) + timedelta(hours=5)
     assert maintenance.run_once(library, now=later)["library"]["evicted"] == 0
     assert [row["job"] for row in library.history()] == [JOB_A]
+
+
+def test_a_run_gives_up_while_another_process_holds_the_library(tmp_path, monkeypatch):
+    from filelock import FileLock
+    library = Library(tmp_path / "data")
+    first = staged(library.root / "preparations", JOB_A, "a")
+    second = staged(library.root / "preparations", JOB_B, "b")
+    age(first, 2 * HOUR)
+    age(second, 2 * HOUR)
+    checks = []
+    real = library.holds_staged_copy
+    monkeypatch.setattr(library, "holds_staged_copy", lambda *args, **kwargs: checks.append(args) or real(*args, **kwargs))
+    monkeypatch.setattr(maintenance, "MAINTENANCE_WAIT_SECONDS", 0.2)
+    reports = []
+    with FileLock(library.root / "library.lock", thread_local=False):
+        # In a thread: a run that waits for good fails here instead of hanging the suite.
+        worker = threading.Thread(target=lambda: reports.append(maintenance.run_once(library)))
+        worker.start()
+        worker.join(10)
+        assert not worker.is_alive()
+    [report] = reports
+    assert report["staging"]["skipped"] == "busy" and report["library"] == {"skipped": "busy"}
+    # One wait, then the run stops instead of waiting again for every folder.
+    assert len(checks) == 1
+    assert first.exists() and second.exists() and versions(library) == {}
+
+
+def test_stop_ends_a_wait_for_the_library(tmp_path):
+    from filelock import FileLock
+    library = Library(tmp_path / "data")
+    stop, result = threading.Event(), []
+    with FileLock(library.root / "library.lock", thread_local=False):
+        worker = threading.Thread(target=lambda: result.append(library.maintain(
+            NOW, retention=timedelta(days=7), capacity=10 ** 9, recent=timedelta(hours=1), wait=60, stop=stop)))
+        worker.start()
+        time.sleep(0.3)
+        stop.set()
+        worker.join(5)
+        assert not worker.is_alive()
+    assert result == [{"skipped": "busy"}]

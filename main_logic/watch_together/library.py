@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -76,20 +77,37 @@ MAINTENANCE_WAIT_SECONDS = 60.0
 
 
 @contextmanager
-def _exclusive(root: Path, timeout: float = -1):
+def _exclusive(root: Path, timeout: float = -1, stop=None):
     """Hold while storing objects and committing the version naming them, or while
     maintenance decides which objects nothing needs and deletes them.
 
     Covers other processes too (scripts/migrate_watch_together.py importing
-    while the server runs). Raises ``filelock.Timeout`` when not acquired in time.
+    while the server runs). ``timeout`` < 0 waits for good. Raises
+    ``filelock.Timeout`` when not acquired in time or once ``stop`` is set.
     """
-    with FileLock(root / "library.lock", timeout=timeout, thread_local=False):
-        if not _store_lock.acquire(timeout=timeout):
+    lock = FileLock(root / "library.lock", thread_local=False)
+    deadline = None if timeout < 0 else time.monotonic() + timeout
+    while True:
+        # Short attempts, so a stop request ends the wait within a second.
+        step = 1.0 if deadline is None else max(0.0, min(1.0, deadline - time.monotonic()))
+        try:
+            lock.acquire(timeout=step)
+            break
+        except Timeout:
+            if (stop is not None and stop.is_set()) or (deadline is not None and time.monotonic() >= deadline):
+                raise
+    try:
+        remaining = -1 if deadline is None else max(0.0, deadline - time.monotonic())
+        if not _store_lock.acquire(timeout=remaining):
             raise Timeout(str(root / "library.lock"))
         try:
             yield
         finally:
             _store_lock.release()
+    finally:
+        lock.release()
+
+
 # Probe results keyed by (path, size, mtime_ns, role): objects are immutable, stat
 # changes invalidate damaged files, and failures to run a probe are never stored.
 _probe_cache: OrderedDict = OrderedDict()
@@ -246,9 +264,11 @@ class Library:
                 Path(temporary).unlink(missing_ok=True)
         return {"sha256": before, "bytes": target.stat().st_size}
 
-    def import_sources(self, sources: list[Path], *, only_job=None, write_report=True) -> dict:
+    def import_sources(self, sources: list[Path], *, only_job=None, write_report=True,
+                       wait: float = -1, stop=None) -> dict:
         # Maintenance must not delete an object between its store and the commit naming it.
-        with _exclusive(self.root):
+        # ``wait``/``stop`` bound the wait for the library (see _exclusive); imports wait for good.
+        with _exclusive(self.root, timeout=wait, stop=stop):
             return self._import_sources(sources, only_job=only_job, write_report=write_report)
 
     def _import_sources(self, sources: list[Path], *, only_job, write_report) -> dict:
@@ -703,11 +723,12 @@ class Library:
                 'files':file_count, 'logical_bytes':logical_bytes, 'audio_assets':len(assets),
                 'unique_objects':len(checked), 'failures':failures, 'verified':not failures}
 
-    def holds_staged_copy(self, job: str, folder: Path) -> bool:
+    def holds_staged_copy(self, job: str, folder: Path, *, wait: float = -1, stop=None) -> bool:
         """Whether a version of ``job`` names exactly ``folder``'s files, so the folder can go.
 
         Objects the matching version still needs are compared with the folder by
-        content and restored from it when missing or damaged.
+        content and restored from it when missing or damaged. ``wait``/``stop``
+        bound the wait for the library (see _exclusive).
         """
         manifest = {}
         for file in sorted(folder.rglob("*")):
@@ -716,7 +737,7 @@ class Library:
             if file.is_file():
                 manifest[file.relative_to(folder).as_posix()] = {"sha256": digest(file), "bytes": file.stat().st_size}
         version = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        with _exclusive(self.root):
+        with _exclusive(self.root, timeout=wait, stop=stop):
             with self.connect() as db:
                 if db.execute("SELECT 1 FROM versions WHERE job=? AND version=?", (job, version)).fetchone() is None:
                     return False
@@ -778,7 +799,7 @@ class Library:
         Skipped (``{"skipped": "busy"}``) when an import holds the library for ``wait`` seconds.
         """
         try:
-            with _exclusive(self.root, timeout=wait):
+            with _exclusive(self.root, timeout=wait, stop=stop):
                 return self._maintain(now, retention=retention, capacity=capacity, recent=recent,
                                       opened_within=opened_within, stop=stop)
         except Timeout:
