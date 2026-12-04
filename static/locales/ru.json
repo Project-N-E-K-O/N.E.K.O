@@ -4928,6 +4928,7 @@
                 "desktopOnly": "Только на рабочем столе",
                 "ultraHighRisk": "Высокий риск",
                 "limitAdjustment": "Временное изменение лимита",
+                "atRequestTime": "на момент запроса",
                 "evidenceLabel": "Основание"
             },
             "settings": {

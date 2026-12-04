@@ -1136,7 +1136,10 @@ describe('the question above the composer of the compact chat', () => {
       />,
     );
     expect(full.container.querySelector('[data-ask-governance="true"]')).toBeTruthy();
-    expect(full.container.querySelector('[data-governance-limit="true"]')?.textContent).toContain('+3');
+    const limitText = full.container.querySelector('[data-governance-limit="true"]')?.textContent ?? '';
+    expect(limitText).toContain('+3');
+    expect(limitText).toContain('9 requests');
+    expect(limitText).toContain('at request time');
     expect(full.container.querySelector('[data-ask-open-detail]')).toBeNull();
     full.unmount();
 

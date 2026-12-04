@@ -4928,6 +4928,7 @@
                 "desktopOnly": "仅限本机桌面确认",
                 "ultraHighRisk": "高风险",
                 "limitAdjustment": "临时限额调整",
+                "atRequestTime": "申请时预估",
                 "evidenceLabel": "依据"
             },
             "settings": {

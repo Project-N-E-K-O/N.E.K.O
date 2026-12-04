@@ -4928,6 +4928,7 @@
                 "desktopOnly": "Desktop only",
                 "ultraHighRisk": "High risk",
                 "limitAdjustment": "Temporary limit adjustment",
+                "atRequestTime": "at request time",
                 "evidenceLabel": "Evidence"
             },
             "settings": {

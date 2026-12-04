@@ -1006,6 +1006,9 @@ class ChannelService:
         quota_exhausted = False
         ended_reason = ""
         error_reason = ""
+        early_result_reason: str | None = None
+        turn_prefix_sig = ""
+        first_counted_usage_seen = False
 
         def _sync_usage_sink() -> None:
             if usage_sink is not None:
@@ -1024,6 +1027,62 @@ class ChannelService:
             _sync_usage_sink()
             return in_tok, out_tok, cache_r, cache_w
 
+        async def _persist_usage_event(
+            ev: dict[str, Any],
+            in_tok: int,
+            out_tok: int,
+            cache_r: int,
+            cache_w: int,
+        ) -> bool:
+            nonlocal first_counted_usage_seen
+            ctx_tok = ev.get("context_tokens")
+            is_summary = bool(ev.get("summary"))
+            cache_w_1h = ev.get("cache_write_1h")
+            raw_req_started = ev.get("request_started_at")
+            req_started_val = (
+                float(raw_req_started)
+                if isinstance(raw_req_started, (int, float))
+                and not isinstance(raw_req_started, bool)
+                else None
+            )
+            prefix_changed_val = bool(ev.get("prefix_changed"))
+            is_fallback = bool(ev.get("fallback"))
+            is_first_counted_usage = (
+                not is_summary and not is_fallback and not first_counted_usage_seen
+            )
+            if is_first_counted_usage and turn_prefix_sig:
+                prev_sig = self._last_dialogue_prefix_sig.get(session.id)
+                if prev_sig is not None and prev_sig != turn_prefix_sig:
+                    prefix_changed_val = True
+            still_ok = await self._task_agents.record_dialogue_usage(
+                session.id,
+                free=is_free,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cache_read=cache_r,
+                cache_write=cache_w,
+                cache_write_1h=int(cache_w_1h) if isinstance(cache_w_1h, int) else None,
+                context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
+                count_request=not is_summary,
+                base_url=getattr(model_cfg, "base_url", None),
+                model=str(getattr(model_cfg, "model", "") or ""),
+                request_started_at=req_started_val,
+                prefix_changed=prefix_changed_val,
+                summary=is_summary,
+                fallback=is_fallback,
+                fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
+            )
+            if is_first_counted_usage and turn_prefix_sig:
+                first_counted_usage_seen = True
+                self._last_dialogue_prefix_sig.pop(session.id, None)
+                self._last_dialogue_prefix_sig[session.id] = turn_prefix_sig
+                while len(self._last_dialogue_prefix_sig) > 64:
+                    oldest_sid = next(iter(self._last_dialogue_prefix_sig))
+                    if oldest_sid == session.id:
+                        break
+                    self._last_dialogue_prefix_sig.pop(oldest_sid, None)
+            return bool(still_ok)
+
         async def _record_model_cap(ev: dict[str, Any]) -> None:
             await self._task_agents.record_dialogue_model_capability(
                 base_url=getattr(model_cfg, "base_url", None),
@@ -1031,8 +1090,12 @@ class ChannelService:
                 event=ev,
             )
 
-        def _drain_queued_usage_sync() -> list[dict[str, Any]]:
-            """Synchronously fold queued usage events into ``turn_tokens_used`` and return model-cap events."""
+        def _drain_queued_usage_sync() -> tuple[
+            list[tuple[dict[str, Any], int, int, int, int]],
+            list[dict[str, Any]],
+        ]:
+            """Synchronously fold queued usage events into ``turn_tokens_used`` and return usage/cap events."""
+            usages: list[tuple[dict[str, Any], int, int, int, int]] = []
             caps: list[dict[str, Any]] = []
             while not event_queue.empty():
                 try:
@@ -1041,15 +1104,27 @@ class ChannelService:
                     break
                 qtype = queued.get("type")
                 if qtype == "usage":
-                    _accumulate_usage_event(queued)
+                    in_tok, out_tok, cache_r, cache_w = _accumulate_usage_event(queued)
+                    usages.append((queued, in_tok, out_tok, cache_r, cache_w))
                 elif qtype == "model_capability":
                     caps.append(queued)
             _sync_usage_sink()
-            return caps
+            return usages, caps
 
-        async def _drain_queued_model_caps() -> None:
-            for cap_ev in _drain_queued_usage_sync():
-                await _record_model_cap(cap_ev)
+        async def _flush_drained_events(
+            usages: list[tuple[dict[str, Any], int, int, int, int]],
+            caps: list[dict[str, Any]],
+        ) -> None:
+            for usage_ev, in_tok, out_tok, cache_r, cache_w in usages:
+                try:
+                    await _persist_usage_event(usage_ev, in_tok, out_tok, cache_r, cache_w)
+                except Exception:  # noqa: BLE001 - best-effort per-event usage flush during cleanup
+                    pass
+            for cap_ev in caps:
+                try:
+                    await _record_model_cap(cap_ev)
+                except Exception:  # noqa: BLE001 - best-effort per-event capability flush during cleanup
+                    pass
 
         try:
             # Synchronously claim the session before stopping compaction so an
@@ -1228,52 +1303,7 @@ class ChannelService:
                             record_err(model=err_model, summary=bool(ev.get("summary")))
                     elif ev_type == "usage":
                         in_tok, out_tok, cache_r, cache_w = _accumulate_usage_event(ev)
-                        ctx_tok = ev.get("context_tokens")
-                        is_summary = bool(ev.get("summary"))
-                        cache_w_1h = ev.get("cache_write_1h")
-                        raw_req_started = ev.get("request_started_at")
-                        req_started_val = (
-                            float(raw_req_started)
-                            if isinstance(raw_req_started, (int, float))
-                            and not isinstance(raw_req_started, bool)
-                            else None
-                        )
-                        prefix_changed_val = bool(ev.get("prefix_changed"))
-                        is_fallback = bool(ev.get("fallback"))
-                        is_first_counted_usage = (
-                            not is_summary and not is_fallback and not first_counted_usage_seen
-                        )
-                        if is_first_counted_usage:
-                            prev_sig = self._last_dialogue_prefix_sig.get(session.id)
-                            if prev_sig is not None and prev_sig != turn_prefix_sig:
-                                prefix_changed_val = True
-                        still_ok = await self._task_agents.record_dialogue_usage(
-                            session.id,
-                            free=is_free,
-                            input_tokens=in_tok,
-                            output_tokens=out_tok,
-                            cache_read=cache_r,
-                            cache_write=cache_w,
-                            cache_write_1h=int(cache_w_1h) if isinstance(cache_w_1h, int) else None,
-                            context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
-                            count_request=not is_summary,
-                            base_url=getattr(model_cfg, "base_url", None),
-                            model=str(getattr(model_cfg, "model", "") or ""),
-                            request_started_at=req_started_val,
-                            prefix_changed=prefix_changed_val,
-                            summary=is_summary,
-                            fallback=is_fallback,
-                            fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
-                        )
-                        if is_first_counted_usage:
-                            first_counted_usage_seen = True
-                            self._last_dialogue_prefix_sig.pop(session.id, None)
-                            self._last_dialogue_prefix_sig[session.id] = turn_prefix_sig
-                            while len(self._last_dialogue_prefix_sig) > 64:
-                                oldest_sid = next(iter(self._last_dialogue_prefix_sig))
-                                if oldest_sid == session.id:
-                                    break
-                                self._last_dialogue_prefix_sig.pop(oldest_sid, None)
+                        still_ok = await _persist_usage_event(ev, in_tok, out_tok, cache_r, cache_w)
                         if not still_ok:
                             quota_exhausted = True
                             budget_state["quota_exhausted"] = True
@@ -1313,61 +1343,46 @@ class ChannelService:
                 raise asyncio.TimeoutError
             await asyncio.wait_for(_drive_turn(), timeout=remaining)
         except asyncio.TimeoutError:
-            _queued_caps = _drain_queued_usage_sync()
+            _queued_usages, _queued_caps = _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on timeout
                 pass
-            try:
-                async def _flush_caps() -> None:
-                    for cap_ev in _queued_caps:
-                        await _record_model_cap(cap_ev)
-                    await _drain_queued_model_caps()
-
-                await asyncio.wait_for(_flush_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
-            except Exception:  # noqa: BLE001 - best-effort bounded capability drain on timeout
-                pass
-            return DialogueTurnResult(
-                ok=False,
-                fallback=True,
-                tool_used=bool(tools_called),
-                tools_called=tuple(tools_called),
-                session_id=session.id,
-                reason="timeout",
-                tokens_used=turn_tokens_used,
-                duration_seconds=max(0.0, time.monotonic() - turn_started_mono),
-            )
+            _more_usages, _more_caps = _drain_queued_usage_sync()
+            _queued_usages.extend(_more_usages)
+            _queued_caps.extend(_more_caps)
+            if _queued_usages or _queued_caps:
+                try:
+                    await asyncio.wait_for(
+                        _flush_drained_events(_queued_usages, _queued_caps),
+                        timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                    )
+                except Exception:  # noqa: BLE001 - best-effort bounded drain on timeout
+                    pass
+            early_result_reason = "timeout"
         except asyncio.CancelledError:
-            _cancel_caps = _drain_queued_usage_sync()
+            _cancel_usages, _cancel_caps = _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on cancellation
                 pass
-            _cancel_caps.extend(_drain_queued_usage_sync())
-            if _cancel_caps:
+            _more_usages, _more_caps = _drain_queued_usage_sync()
+            _cancel_usages.extend(_more_usages)
+            _cancel_caps.extend(_more_caps)
+            if _cancel_usages or _cancel_caps:
                 try:
-                    async def _flush_cancel_caps() -> None:
-                        for cap_ev in _cancel_caps:
-                            await _record_model_cap(cap_ev)
-
-                    await asyncio.wait_for(_flush_cancel_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
-                except Exception:  # noqa: BLE001 - best-effort bounded capability flush on cancel
+                    await asyncio.wait_for(
+                        _flush_drained_events(_cancel_usages, _cancel_caps),
+                        timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                    )
+                except Exception:  # noqa: BLE001 - best-effort bounded drain on cancel
                     pass
             raise
         except Exception as exc:  # noqa: BLE001 - degrade cleanly to legacy proactive fallback
             logger.warning("[Dialogue] silent turn failed for session=%s (exc_type=%s)", session.id, type(exc).__name__)
-            return DialogueTurnResult(
-                ok=False,
-                fallback=True,
-                tool_used=bool(tools_called),
-                tools_called=tuple(tools_called),
-                session_id=session.id,
-                reason="runtime_error",
-                tokens_used=turn_tokens_used,
-                duration_seconds=max(0.0, time.monotonic() - turn_started_mono),
-            )
+            early_result_reason = "runtime_error"
         finally:
             try:
                 if start_requested and runtime is not None:
@@ -1375,17 +1390,17 @@ class ChannelService:
             except Exception:  # noqa: BLE001 - best-effort runtime session cleanup
                 pass
             finally:
-                # Fold any final usage/model_capability events emitted during runtime.close()
-                # before detaching the listener so usage_sink and capability caches stay complete.
-                _close_caps = _drain_queued_usage_sync()
-                if _close_caps:
+                # Fold and persist any final usage/model_capability events emitted during runtime.close()
+                # before detaching the listener so DialogueTurnResult, usage_sink, TokenTracker, and
+                # capability caches all see every event exactly once.
+                _close_usages, _close_caps = _drain_queued_usage_sync()
+                if _close_usages or _close_caps:
                     try:
-                        async def _flush_close_caps() -> None:
-                            for cap_ev in _close_caps:
-                                await _record_model_cap(cap_ev)
-
-                        await asyncio.wait_for(_flush_close_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
-                    except Exception:  # noqa: BLE001 - best-effort bounded capability flush on close
+                        await asyncio.wait_for(
+                            _flush_drained_events(_close_usages, _close_caps),
+                            timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                        )
+                    except Exception:  # noqa: BLE001 - best-effort bounded flush on close
                         pass
                 if listener_registered:
                     self._task_agents.unregister_dialogue_listener(session.id)
@@ -1452,6 +1467,17 @@ class ChannelService:
                             pass
 
         elapsed_sec = max(0.0, time.monotonic() - turn_started_mono)
+        if early_result_reason is not None:
+            return DialogueTurnResult(
+                ok=False,
+                fallback=True,
+                tool_used=bool(tools_called),
+                tools_called=tuple(tools_called),
+                session_id=session.id,
+                reason=early_result_reason,
+                tokens_used=turn_tokens_used,
+                duration_seconds=elapsed_sec,
+            )
         if quota_exhausted or bool(budget_state.get("quota_exhausted")):
             return DialogueTurnResult(
                 ok=False,

@@ -3047,4 +3047,253 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     assert len(opened_cards) == 1
     assert any(ev.get("kind") == "approval_requested" for ev in notified_events)
 
+    # (f) CodeRabbit follow-up #4797653416: apply_limit_bonus marks reference-only when no budget rule applies
+    # and reports configured_cap explicitly when an enabled rule exists.
+    ref_bonus = await host.governance.apply_limit_bonus(
+        limit_key="channel_daily_count",
+        delta=2.0,
+        scope_key=grp_slug,
+        reason="no rule configured reference bonus",
+        granted_by="desktop_ui",
+    )
+    assert ref_bonus["configured_cap"] is None
+    assert ref_bonus["is_reference_only"] is True
+    ref_aud = await host.ledger.run(
+        lambda conn: conn.execute(
+            "SELECT detail_json FROM governance_audit WHERE action_kind = 'limit_bonus_applied' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    )
+    assert ref_aud is not None
+    ref_detail = json.loads(ref_aud["detail_json"])
+    assert ref_detail["configured_cap"] is None
+    assert ref_detail["is_reference_only"] is True
+
+    live_rule = await host.governance.upsert_budget_rule(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        dimension="count",
+        period="daily",
+        limit_value=12.0,
+        created_by="desktop_ui",
+    )
+    try:
+        live_bonus = await host.governance.apply_limit_bonus(
+            limit_key="channel_daily_count",
+            delta=3.0,
+            scope_key=grp_slug,
+            reason="configured rule bonus",
+            granted_by="desktop_ui",
+        )
+        assert float(live_bonus["configured_cap"]) == 12.0
+        assert live_bonus["is_reference_only"] is False
+    finally:
+        await host.governance.delete_budget_rule(live_rule["id"])
+
+    # (g) CodeRabbit follow-up #4797654106: ChannelService.run_dialogue_turn folds runtime.close()
+    # usage into DialogueTurnResult, usage_sink, and record_dialogue_usage (exactly once) on both
+    # timeout and runtime_error paths.
+    from nekopower.host import channel as _channel_mod
+    from nekopower.runtime.protocol import ModelConfig as _ModelConfig
+
+    close_usage_calls: list[tuple[int, int]] = []
+    orig_record_usage = host.task_agents.record_dialogue_usage
+    orig_get_runtime = host.task_agents.dialogue_runtime
+    orig_resolve_model = host.task_agents.resolve_dialogue_model
+    orig_check_quota = host.task_agents.check_dialogue_quota
+    orig_min_timeout = _channel_mod.settings.DIALOGUE_TURN_MIN_TIMEOUT_SECONDS
+
+    async def _fake_resolve_model(*args: Any, **kwargs: Any) -> tuple[Any, bool, dict[str, Any]]:
+        return (
+            _ModelConfig(model="fake-m", base_url="http://127.0.0.1:1/v1", api_key="k"),
+            False,
+            {},
+        )
+
+    async def _fake_check_quota(*args: Any, **kwargs: Any) -> tuple[bool, str]:
+        return True, ""
+
+    async def _spy_record_usage(
+        session_id: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        **kwargs: Any,
+    ) -> bool:
+        close_usage_calls.append((int(input_tokens), int(output_tokens)))
+        return await orig_record_usage(
+            session_id,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            **kwargs,
+        )
+
+    class _CloseUsageRuntime:
+        def __init__(self, mode: str) -> None:
+            self._mode = mode
+            self._sid = ""
+
+        async def start(self, spec: Any) -> None:
+            self._sid = spec.session_id
+            cb = host.task_agents._dialogue_listeners.get(spec.session_id)
+            assert cb is not None
+            cb({"type": "started"})
+
+        async def prompt(self, session_id: str, text: str, **kwargs: Any) -> None:
+            if self._mode == "error":
+                raise RuntimeError("injected prompt crash")
+            # timeout mode: never emit ended so wait_for times out
+
+        async def abort(self, session_id: str) -> None:
+            pass
+
+        async def close(self, session_id: str) -> None:
+            cb = host.task_agents._dialogue_listeners.get(session_id)
+            if cb is not None:
+                cb({"type": "usage", "input": 111, "output": 222})
+
+    host.task_agents.record_dialogue_usage = _spy_record_usage  # type: ignore[method-assign]
+    host.task_agents.resolve_dialogue_model = _fake_resolve_model  # type: ignore[method-assign]
+    host.task_agents.check_dialogue_quota = _fake_check_quota  # type: ignore[method-assign]
+    monkeypatch.setattr(_channel_mod.settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", 0.05)
+    try:
+        for mode, expected_reason, t_out in (("timeout", "timeout", 0.08), ("error", "runtime_error", 5.0)):
+            close_usage_calls.clear()
+            rt = _CloseUsageRuntime(mode)
+            host.task_agents.dialogue_runtime = lambda _rt=rt: _rt  # type: ignore[method-assign]
+            sink_g: dict[str, Any] = {}
+            res_g = await host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                channel_kind="ext_qq_group",
+                session_key="g1",
+                prompt_text=f"close usage {mode}",
+                timeout_seconds=t_out,
+                usage_sink=sink_g,
+            )
+            assert res_g.ok is False and res_g.reason == expected_reason
+            assert res_g.tokens_used == 333
+            assert sink_g.get("tokens_used") == 333
+            assert close_usage_calls == [(111, 222)]
+    finally:
+        monkeypatch.setattr(_channel_mod.settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", orig_min_timeout)
+        host.task_agents.record_dialogue_usage = orig_record_usage  # type: ignore[method-assign]
+        host.task_agents.dialogue_runtime = orig_get_runtime  # type: ignore[method-assign]
+        host.task_agents.resolve_dialogue_model = orig_resolve_model  # type: ignore[method-assign]
+        host.task_agents.check_dialogue_quota = orig_check_quota  # type: ignore[method-assign]
+
+    # (h) CodeRabbit follow-up #4797683640: Cancelling during evaluate_action on a recursive
+    # session_busy retry restores the consumed dialogue_turn approval so replay succeeds without re-prompting.
+    now[0] += 3700.0
+    pol_adm = await host.governance.upsert_policy(
+        scope_kind="channel",
+        scope_value=grp_slug,
+        action_pattern="dialogue_turn",
+        mode="require_approval",
+        created_by="desktop_ui",
+    )
+    orig_eval_h = host.governance.evaluate_action
+    orig_turn_h = host.channels.run_dialogue_turn
+    orig_sleep_h = asyncio.sleep
+    try:
+        m_adm = await _seed_channel_message(
+            host,
+            channel_slug=grp_slug,
+            external_chat_id="g1",
+            text="hello admission cancel",
+            created_at=now[0],
+        )
+        r_adm0 = await host.channel_adapter.process_batch(
+            [
+                {
+                    "id": m_adm,
+                    "event_id": "evt_adm_cancel",
+                    "plugin_id": "qq-bridge",
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "g1",
+                    "channel_slug": grp_slug,
+                    "channel_kind": "ext_qq_group",
+                    "session_key": "g1",
+                    "lanlan_name": "Xiao8",
+                    "sender_id": "admission_cancel_user",
+                    "sender_name": "AdmUser",
+                    "text": "hello admission cancel",
+                    "mentioned": True,
+                }
+            ]
+        )
+        assert r_adm0 is not None and r_adm0.reason == "awaiting_approval"
+        pend_adm = await host.governance.list_approvals(status="pending")
+        adm_card = next(
+            c
+            for c in pend_adm
+            if c["action_kind"] == "dialogue_turn"
+            and c.get("requester_channel_slug") == grp_slug
+            and m_adm in list((c.get("payload") or {}).get("waiting_msg_ids") or [])
+        )
+        orig_wake_h = host.governance._on_requester_wake
+        host.governance._on_requester_wake = None
+        try:
+            res_adm_ok = await host.governance.resolve_approval_desktop(
+                adm_card["id"], "once", decided_by="desktop_ui"
+            )
+        finally:
+            host.governance._on_requester_wake = orig_wake_h
+        assert res_adm_ok is not None and res_adm_ok["status"] == "approved"
+
+        busy_once = {"done": False}
+        cancel_eval_gate = asyncio.Event()
+        replayed_turns: list[str] = []
+
+        async def _busy_then_ok_turn(**kwargs: Any) -> DialogueTurnResult:
+            if not busy_once["done"]:
+                busy_once["done"] = True
+                return DialogueTurnResult(ok=False, fallback=True, reason="session_busy")
+            replayed_turns.append(str(kwargs.get("session_key") or ""))
+            return DialogueTurnResult(ok=True, fallback=False, text="replayed ok", session_id="sess_adm_ok")
+
+        async def _cancel_on_retry_eval(*args: Any, **kwargs: Any) -> Any:
+            if busy_once["done"] and not cancel_eval_gate.is_set():
+                cancel_eval_gate.set()
+                await orig_sleep_h(30.0)
+            return await orig_eval_h(*args, **kwargs)
+
+        host.channels.run_dialogue_turn = _busy_then_ok_turn  # type: ignore[method-assign]
+        host.governance.evaluate_action = _cancel_on_retry_eval  # type: ignore[method-assign]
+        adm_batch = [
+            {
+                "id": m_adm,
+                "event_id": "evt_adm_cancel",
+                "plugin_id": "qq-bridge",
+                "platform": "qq",
+                "chat_type": "group",
+                "external_chat_id": "g1",
+                "channel_slug": grp_slug,
+                "channel_kind": "ext_qq_group",
+                "session_key": "g1",
+                "lanlan_name": "Xiao8",
+                "sender_id": "admission_cancel_user",
+                "sender_name": "AdmUser",
+                "text": "hello admission cancel",
+                "mentioned": True,
+                "approved_dialogue_card_id": adm_card["id"],
+            }
+        ]
+        t_adm = asyncio.create_task(host.channel_adapter.process_batch(adm_batch))
+        await asyncio.wait_for(cancel_eval_gate.wait(), timeout=5.0)
+        t_adm.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_adm
+        while host.governance._bg_tasks:
+            await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+
+        # Replay with restored approval must succeed without creating a new approval card.
+        host.governance.evaluate_action = orig_eval_h  # type: ignore[method-assign]
+        r_adm_replay = await host.channel_adapter.process_batch(adm_batch)
+        assert r_adm_replay is not None and r_adm_replay.ok is True
+        assert replayed_turns == ["g1"]
+    finally:
+        host.channels.run_dialogue_turn = orig_turn_h  # type: ignore[method-assign]
+        host.governance.evaluate_action = orig_eval_h  # type: ignore[method-assign]
+        await host.governance.delete_policy(pol_adm["id"])
+
     await host.shutdown()

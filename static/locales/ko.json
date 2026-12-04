@@ -4928,6 +4928,7 @@
                 "desktopOnly": "데스크톱 전용",
                 "ultraHighRisk": "고위험",
                 "limitAdjustment": "임시 한도 조정",
+                "atRequestTime": "요청 시점 기준",
                 "evidenceLabel": "근거"
             },
             "settings": {

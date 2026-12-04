@@ -791,7 +791,9 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
             {gov.approvalKind === 'limit_raise' && gov.limitKey && signedDelta ? (
               <p className="nekopower-ask-cwd" data-governance-limit="true">
                 {i18n('agent.ask.governance.limitAdjustment', 'Temporary limit adjustment')}: <code>{gov.limitKey}</code> ({signedDelta}
-                {gov.proposedEffective != null ? ` → ${gov.proposedEffective}${gov.unit ? ` ${gov.unit}` : ''}` : ''})
+                {gov.proposedEffective != null
+                  ? ` → ${gov.proposedEffective}${gov.unit ? ` ${gov.unit}` : ''} (${i18n('agent.ask.governance.atRequestTime', 'at request time')})`
+                  : ''})
               </p>
             ) : null}
             {gov.evidenceExcerpt ? (

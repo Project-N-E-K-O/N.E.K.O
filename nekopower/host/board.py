@@ -123,6 +123,11 @@ _OBJECT_KEYS: tuple[str, ...] = (
     "subject", "task_id",
 )
 _PATH_KEYS: frozenset[str] = frozenset({"file_path", "path"})
+# What a tool was called on that is not told to a model when what a session is doing is told
+# to one (her query, ``TaskBrain.query``): a command, an address, words searched for or a
+# pattern looked for may carry a password, a token or a signed address. The tool is named
+# alone then. The HUD and the board, which stay on this machine, show them.
+_NOT_FOR_A_MODEL: frozenset[str] = frozenset({"command", "url", "query", "pattern"})
 _USAGE: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
 
 
@@ -286,14 +291,26 @@ def _unwrap_call(call: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return name, args
 
 
-def _step(call: dict[str, Any]) -> str:
-    """Return a tool call in a few words: the tool, and what it was called on when its arguments say."""
+def _step(call: dict[str, Any], *, for_a_model: bool = False) -> str:
+    """Return a tool call in a few words: the tool, and what it was called on when its arguments say.
+
+    ``for_a_model``: what it was called on is left out where that may carry
+    a secret (``_NOT_FOR_A_MODEL``).
+    """
     name, args = _unwrap_call(call)
     if name == "more_tools" and isinstance(args.get("group"), str) and args["group"].strip():
         return f"{name}: {args['group'].strip()}"
     for key in _OBJECT_KEYS:
         value = args.get(key)
         if isinstance(value, str) and value.strip():
+            if for_a_model and key in _NOT_FOR_A_MODEL:
+                return name
+            if for_a_model:
+                # An address may stand where a path does: what follows its "?" (a signature,
+                # a token) is not told to a model.
+                value = value.split("?", 1)[0]
+                if not value.strip():
+                    return name
             if key in _PATH_KEYS:
                 # The end of a path says which file; its beginning is the same for all.
                 value = "/".join(PurePath(value.replace("\\", "/")).parts[-2:])
@@ -377,11 +394,12 @@ def _active_progress(calls: tuple[dict[str, Any], ...]) -> str | None:
     return None
 
 
-def doing_of(commission: Commission | None, calls: tuple[dict[str, Any], ...]) -> str:
+def doing_of(commission: Commission | None, calls: tuple[dict[str, Any], ...], *, for_a_model: bool = False) -> str:
     """Return what a session is doing right now, in one line; empty without a commission in hand.
 
     ``calls`` are the latest tool calls of the commission, the newest
-    first, as the ledger has them.
+    first, as the ledger has them. ``for_a_model``: to be told to a model,
+    so the last call is told without what may carry a secret (``_step``).
     """
     from config.nekopower_settings import BOARD_DOING_MAX_TOKENS, BOARD_DOING_PART_MAX_TOKENS
 
@@ -396,7 +414,7 @@ def doing_of(commission: Commission | None, calls: tuple[dict[str, Any], ...]) -
         (call for call in calls if (name := _unwrap_call(call)[0]) and name not in _NOT_A_STEP), None
     )
     if last is not None:
-        parts.append(_cut(_step(last), BOARD_DOING_PART_MAX_TOKENS))
+        parts.append(_cut(_step(last, for_a_model=for_a_model), BOARD_DOING_PART_MAX_TOKENS))
     return _cut(" · ".join(part for part in parts if part), BOARD_DOING_MAX_TOKENS)
 
 

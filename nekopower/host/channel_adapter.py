@@ -3359,6 +3359,9 @@ class ExternalChannelAdapter:
                     },
                     default_decision="allow",
                 )
+            except asyncio.CancelledError:
+                _schedule_dialogue_grant_restore("cancelled_during_admission")
+                raise
             except Exception as exc:  # noqa: BLE001 - fail closed so transient errors never loosen governance caps
                 logger.warning(
                     "[Messenger] governance pre-turn admission unavailable for %s (exc_type=%s); retaining batch",

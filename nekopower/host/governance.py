@@ -1642,6 +1642,7 @@ class GovernanceEngine:
             configured_cap = self._configured_budget_cap_conn(
                 conn, limit_key=clean_key, clean_scope=clean_scope
             )
+            is_reference_only = bool(spec.enforced_by == "budget_rule" and configured_cap is None)
             base_val = configured_cap if configured_cap is not None else float(spec.default)
             effective = self._clamp_limit_value(spec, base_val + active_bonus + num_delta, base_value=base_val)
             conn.execute(
@@ -1659,7 +1660,9 @@ class GovernanceEngine:
                     json.dumps(
                         {
                             "delta": num_delta,
+                            "configured_cap": configured_cap,
                             "effective": effective,
+                            "is_reference_only": is_reference_only,
                             "expires_at": expires_at,
                             "approval_id": approval_id,
                         },
@@ -1678,7 +1681,9 @@ class GovernanceEngine:
                 "granted_by": actor_slug,
                 "created_at": now,
                 "expires_at": expires_at,
+                "configured_cap": configured_cap,
                 "effective": effective,
+                "is_reference_only": is_reference_only,
             }
 
         return await self._ledger.run(work)

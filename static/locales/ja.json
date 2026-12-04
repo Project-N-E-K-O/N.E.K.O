@@ -4928,6 +4928,7 @@
                 "desktopOnly": "デスクトップ限定",
                 "ultraHighRisk": "高リスク",
                 "limitAdjustment": "一時的な上限調整",
+                "atRequestTime": "申請時見込み",
                 "evidenceLabel": "根拠"
             },
             "settings": {
