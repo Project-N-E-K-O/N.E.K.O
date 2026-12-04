@@ -329,16 +329,11 @@ def _select_static_system_breakpoints(
     if explicit_static:
         dynamic_after_split = {i + 1 for i in split_sys if i + 1 <= system_end}
         targets: list[int] = []
-        seen_explicit = False
         for i in range(system_end + 1):
-            if i in ephemeral or i in dynamic_after_split:
+            if i in ephemeral or i in dynamic_after_split or i not in explicit_static:
                 break
-            if i in explicit_static:
-                targets.append(i)
-                seen_explicit = True
-                if i in split_sys:
-                    break
-            elif seen_explicit:
+            targets.append(i)
+            if i in split_sys:
                 break
         if len(targets) > _MAX_STATIC_SYSTEM_BREAKPOINTS:
             return [targets[0], targets[-1]]

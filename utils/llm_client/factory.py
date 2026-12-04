@@ -209,7 +209,9 @@ def create_chat_llm(
         tool_choice=tool_choice,
         **merged_openai_kw,
     )
-    client._provider_supports_cache_control = provider_body_flag
+    client._provider_supports_cache_control = bool(
+        provider_body_flag or resolved_enable_cache_control
+    )
     return client
 
 

@@ -633,3 +633,324 @@ def test_tool_registry_deterministic_sorted_order_across_reregistration() -> Non
     assert reg.specs_for(dialect="openai_chat") == chat_before
     assert reg.specs_for(dialect="openai_realtime") == rt_before
     assert reg.specs_for(dialect="gemini") == gem_before
+
+
+# ---------------------------------------------------------------------------
+# 7. CodeRabbit round-1 regression coverage
+# ---------------------------------------------------------------------------
+
+
+def test_leading_unmarked_system_stops_static_prefix_scan() -> None:
+    """An unmarked leading system message before an explicit static message must not be cached."""
+    msgs = [
+        {"role": "system", "content": "per-turn dynamic"},
+        {"role": "system", "content": "static rules"},
+        {"role": "user", "content": "u1"},
+    ]
+    out = _inject_cache_control(
+        msgs,
+        cache_conversation=False,
+        static_system_indices={1},
+    )
+    assert out is msgs
+
+
+def test_anthropic_instance_extra_body_system_override_resets_bp_indices() -> None:
+    """Instance-level extra_body={'system': ...} clears stale static block indices."""
+    llm = create_chat_llm(
+        "claude-sonnet-4-6",
+        ANTHROPIC_URL,
+        "k",
+        provider_type="anthropic",
+        extra_body={"system": "instance override"},
+        explicit_cache=True,
+        cache_conversation=False,
+    )
+    try:
+        msgs = [
+            SystemMessage(content="tier0", metadata={CACHE_STATIC_SYSTEM_KEY: True}),
+            SystemMessage(content="tier1", metadata={CACHE_STATIC_SYSTEM_KEY: True}),
+            HumanMessage(content="hi"),
+        ]
+        payload = llm._build_payload_for_call(msgs, {})
+        assert payload["system"] == [
+            {"type": "text", "text": "instance override", "cache_control": EPH}
+        ]
+    finally:
+        llm.close()
+
+
+@pytest.mark.asyncio
+async def test_anthropic_cache_downgrade_preserves_thinking_replay_key_across_tool_turns() -> None:
+    """Split system block representation stays identical across 400 downgrade so thinking replay hits."""
+    from utils.llm_client.anthropic_client import _remember_tool_turn_from_response, _replay_context_key
+
+    llm = create_chat_llm(
+        "claude-sonnet-4-6",
+        "https://custom-anthropic.example",
+        "k",
+        provider_type="anthropic",
+        explicit_cache=True,
+        cache_conversation=True,
+    )
+    seen_payloads: list[dict] = []
+    tool_resp = SimpleNamespace(
+        stop_reason="tool_use",
+        content=[
+            SimpleNamespace(type="thinking", thinking="plan", signature="sig_123"),
+            SimpleNamespace(type="tool_use", id="toolu_downgrade_1", name="ping", input={"x": 1}),
+        ],
+        usage=None,
+    )
+
+    async def _fake_create(**payload):
+        seen_payloads.append(payload)
+        if len(seen_payloads) == 1:
+            raise _FakeAPIError("cache_control unsupported", status_code=400)
+        return tool_resp
+
+    try:
+        llm._aclient.messages.create = _fake_create
+        turn1_msgs = [
+            SystemMessage(
+                content="static||dynamic",
+                metadata={CACHE_STATIC_PREFIX_LEN_KEY: len("static")},
+            ),
+            HumanMessage(content="run tool"),
+        ]
+        # Turn 1 fails with cache_control, retries stripped with 2 system blocks, and latches downgrade.
+        p1 = llm._build_payload_for_call(turn1_msgs, {})
+        resp1, sent1 = await llm._acreate_with_cache_fallback(p1)
+        assert llm._cache_control_rejected is True
+        assert sent1["system"] == [
+            {"type": "text", "text": "static"},
+            {"type": "text", "text": "||dynamic"},
+        ]
+        _remember_tool_turn_from_response(resp1, _replay_context_key(sent1, sent1["messages"]))
+
+        # Turn 2 submits tool_result under downgraded client: system representation stays identical
+        # and thinking replay restores the signed thinking block.
+        turn2_msgs = turn1_msgs + [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "toolu_downgrade_1",
+                        "type": "function",
+                        "function": {"name": "ping", "arguments": '{"x": 1}'},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "toolu_downgrade_1", "name": "ping", "content": "ok"},
+        ]
+        p2 = llm._build_payload_for_call(turn2_msgs, {})
+        assert p2["system"] == sent1["system"]
+        replayed_asst = p2["messages"][1]["content"]
+        assert replayed_asst[0] == {"type": "thinking", "thinking": "plan", "signature": "sig_123"}
+    finally:
+        llm.close()
+
+
+def test_anthropic_tool_replay_shifts_ephemeral_boundary_to_message_start() -> None:
+    """When replay replaces a merged assistant turn, BP2 must not stamp inside replayed blocks."""
+    from utils.llm_client.anthropic_client import _remember_tool_turn, _replay_context_key
+
+    llm = create_chat_llm(
+        "claude-sonnet-4-6",
+        ANTHROPIC_URL,
+        "k",
+        provider_type="anthropic",
+        explicit_cache=True,
+        cache_conversation=True,
+    )
+    try:
+        msgs = [
+            SystemMessage(content="sys"),
+            HumanMessage(content="u1"),
+            AIMessage(content="normal text 1"),
+            AIMessage(content="normal text 2"),
+            {
+                "role": "assistant",
+                "content": "ephemeral tool intro",
+                "metadata": {CACHE_EPHEMERAL_KEY: True},
+                "tool_calls": [
+                    {
+                        "id": "toolu_ephem_replay_1",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "toolu_ephem_replay_1", "name": "lookup", "content": "res"},
+        ]
+        # Register a replayed block sequence [thinking, ephemeral text T, tool_use] matching prior context.
+        base_payload = llm._build_payload(msgs)
+        ctx_key = _replay_context_key(base_payload, base_payload["messages"][:1])
+        _remember_tool_turn(
+            [
+                {"type": "thinking", "thinking": "hmm", "signature": "sig_e"},
+                {"type": "text", "text": "ephemeral text T"},
+                {"type": "tool_use", "id": "toolu_ephem_replay_1", "name": "lookup", "input": {}},
+            ],
+            ctx_key,
+        )
+
+        payload = llm._build_payload_for_call(msgs, {})
+        # Assistant message 1 was replaced by replay -> BP2 must move back to message 0 (u1),
+        # never stamping replayed "ephemeral text T".
+        assert payload["messages"][0]["content"][0]["cache_control"] == EPH
+        assert all("cache_control" not in blk for blk in payload["messages"][1]["content"])
+    finally:
+        llm.close()
+
+
+def test_openai_custom_gateway_explicit_enable_and_rolling_tail_and_strip_on_override() -> None:
+    """Verify custom gateway capability, BP1-only rolling_tail isolation, and explicit_cache=False strip."""
+    # 1) Custom gateway with low-level enable_cache_control=True retains BP1 on cache_conversation=False.
+    custom = create_chat_llm(
+        "custom-model",
+        "https://my-custom-gateway.example/v1",
+        "k",
+        enable_cache_control=True,
+        cache_conversation=True,
+    )
+    # 2) Instance with rolling_tail=True: per-call explicit_cache=True alone stays BP1-only.
+    rt_client = create_chat_llm(
+        "qwen3.8-flash",
+        DASHSCOPE_URL,
+        "k",
+        explicit_cache=True,
+        cache_conversation=False,
+        rolling_tail=True,
+    )
+    try:
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="u1")]
+        p_custom = custom._params(msgs, cache_conversation=False)
+        assert p_custom["messages"][0]["content"] == [
+            {"type": "text", "text": "sys", "cache_control": EPH}
+        ]
+        assert p_custom["messages"][1]["content"] == "u1"
+
+        # Default inherits rolling_tail=True (marks trailing user).
+        p_rt_default = rt_client._params(msgs)
+        assert p_rt_default["messages"][1]["content"] == [
+            {"type": "text", "text": "u1", "cache_control": EPH}
+        ]
+        # Per-call explicit_cache=True alone is strictly BP1-only (does not inherit rolling_tail).
+        p_rt_bp1 = rt_client._params(msgs, explicit_cache=True)
+        assert p_rt_bp1["messages"][0]["content"] == [
+            {"type": "text", "text": "sys", "cache_control": EPH}
+        ]
+        assert p_rt_bp1["messages"][1]["content"] == "u1"
+        # Explicit rolling_tail=True on the same call re-enables rolling tail.
+        p_rt_explicit = rt_client._params(msgs, explicit_cache=True, rolling_tail=True)
+        assert p_rt_explicit["messages"][1]["content"] == [
+            {"type": "text", "text": "u1", "cache_control": EPH}
+        ]
+
+        # 3) Explicit per-call explicit_cache=False strips pre-existing cache_control markers.
+        premarked = [
+            {"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": EPH}]},
+            {"role": "user", "content": "u1"},
+        ]
+        p_off = rt_client._params(premarked, explicit_cache=False)
+        assert p_off["messages"][0]["content"] == "sys"
+    finally:
+        custom.close()
+        rt_client.close()
+
+
+@pytest.mark.asyncio
+async def test_openai_probe_failure_and_cancellation_do_not_block_later_fallback() -> None:
+    """A failed unrelated generic 400 or CancelledError releases probe state for later requests."""
+    import asyncio
+
+    fake_ok = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok"), finish_reason="stop")],
+        usage=None,
+    )
+    llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+    calls: list[dict] = []
+
+    async def _scenario(**kwargs):
+        calls.append(kwargs)
+        n = len(calls)
+        if n in (1, 2):
+            # Request A: unrelated bad param fails both before and after stripping cache_control.
+            raise _FakeAPIError("bad parameter foo", status_code=400)
+        if n == 3:
+            # Request B: generic 400 starts probe, then retry gets cancelled.
+            raise _FakeAPIError("transient bad shape", status_code=400)
+        if n == 4:
+            raise asyncio.CancelledError()
+        if n == 5:
+            # Request C: genuine cache_control array rejection still gets probed and recovers.
+            raise _FakeAPIError("Input should be a valid string", status_code=400)
+        return fake_ok
+
+    try:
+        llm._aclient.chat.completions.create = _scenario
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="hi")]
+
+        with pytest.raises(_FakeAPIError, match="bad parameter foo"):
+            await llm.ainvoke(msgs)
+        assert llm._cache_control_rejected is False
+        assert llm._cache_control_probing is False
+
+        with pytest.raises(asyncio.CancelledError):
+            await llm.ainvoke(msgs)
+        assert llm._cache_control_rejected is False
+        assert llm._cache_control_probing is False
+
+        resp = await llm.ainvoke(msgs)
+        assert resp.content == "ok"
+        assert llm._cache_control_rejected is True
+        assert llm._cache_control_probing is False
+        assert calls[5]["messages"][0]["content"] == "sys"
+    finally:
+        llm.close()
+
+
+@pytest.mark.asyncio
+async def test_openai_astream_empty_chunk_before_error_does_not_latch_downgrade() -> None:
+    """An empty SDK chunk followed by an error on the stripped retry must not latch rejection."""
+    llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+    call_count = 0
+
+    class _EmptyThenFailStream:
+        def __init__(self):
+            self._step = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            self._step += 1
+            if self._step == 1:
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content=""), finish_reason=None)],
+                    usage=None,
+                )
+            raise RuntimeError("mid-stream disconnect")
+
+        async def aclose(self):
+            return None
+
+    async def _fake_stream_create(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise _FakeAPIError("Input should be a valid string", status_code=400)
+        return _EmptyThenFailStream()
+
+    try:
+        llm._aclient.chat.completions.create = _fake_stream_create
+        with pytest.raises(RuntimeError, match="mid-stream disconnect"):
+            _ = [c async for c in llm.astream([SystemMessage(content="sys"), HumanMessage(content="hi")])]
+        assert call_count == 2
+        assert llm._cache_control_rejected is False
+        assert llm._cache_control_probing is False
+    finally:
+        llm.close()
+

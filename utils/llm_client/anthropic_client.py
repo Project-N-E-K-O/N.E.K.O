@@ -1228,7 +1228,11 @@ class ChatAnthropic:
             payload["system"] = system
         payload["max_tokens"] = int(self.max_tokens)
         if include_default_extra_body and self.extra_body:
+            pre_extra_system = payload.get("system")
             _apply_anthropic_body_fields(payload, self.extra_body)
+            if payload.get("system") is not pre_extra_system:
+                system_bp_indices = None
+                mark_system_tail = True
         anthropic_tools = _convert_openai_tools_to_anthropic(self.tools)
         if anthropic_tools:
             payload["tools"] = anthropic_tools
@@ -1314,10 +1318,8 @@ class ChatAnthropic:
                 _apply_anthropic_body_fields(payload, {key: value})
         return payload
 
-    def _resolve_call_cache_flags(self, overrides: dict[str, Any]) -> tuple[bool, bool]:
-        """Resolve per-call ``(enable_cache_control, cache_conversation)`` without mutating self."""
-        if getattr(self, "_cache_control_rejected", False):
-            return False, False
+    def _resolve_wanted_cache_flags(self, overrides: dict[str, Any]) -> tuple[bool, bool]:
+        """Resolve caller-intended ``(enable_cache_control, cache_conversation)`` before downgrade state."""
         explicit_override = overrides.get("explicit_cache", _SENTINEL)
         conv_override = overrides.get("cache_conversation", _SENTINEL)
         instance_enable = bool(getattr(self, "enable_cache_control", False))
@@ -1338,10 +1340,19 @@ class ChatAnthropic:
         eff_enable = bool(req_explicit or req_conv)
         return eff_enable, bool(req_conv and eff_enable)
 
+    def _resolve_call_cache_flags(self, overrides: dict[str, Any]) -> tuple[bool, bool]:
+        """Resolve effective per-call ``(enable_cache_control, cache_conversation)`` without mutating self."""
+        if getattr(self, "_cache_control_rejected", False):
+            return False, False
+        return self._resolve_wanted_cache_flags(overrides)
+
     def _build_payload_for_call(self, messages: Any, overrides: dict[str, Any]) -> dict[str, Any]:
         include_default_extra_body = "extra_body" not in overrides
         skip_cache_write = bool(overrides.get("skip_cache_write", False))
-        effective_enable_cache, effective_cache_conv = self._resolve_call_cache_flags(overrides)
+        wanted_enable_cache, wanted_cache_conv = self._resolve_wanted_cache_flags(overrides)
+        cache_rejected = bool(getattr(self, "_cache_control_rejected", False))
+        effective_enable_cache = wanted_enable_cache and not cache_rejected
+        effective_cache_conv = wanted_cache_conv and effective_enable_cache
         (
             payload,
             tail_block_count,
@@ -1351,14 +1362,54 @@ class ChatAnthropic:
         ) = self._build_payload_with_cache_hints(
             messages,
             include_default_extra_body=include_default_extra_body,
-            extract_cache_hints=effective_enable_cache,
+            # Keep system block representation stable across cache-control 400
+            # downgrade so preserved thinking-block replay keys remain identical
+            # between the stripped retry and subsequent tool-result turns.
+            extract_cache_hints=wanted_enable_cache,
         )
         orig_system = payload.get("system")
         payload = self._apply_overrides(payload, overrides)
         if payload.get("system") is not orig_system:
             system_bp_indices = None
             mark_system_tail = True
+        payload_messages = payload.get("messages")
+        ephem_msg_before = (
+            payload_messages[first_ephemeral_boundary[0]]
+            if (
+                first_ephemeral_boundary is not None
+                and first_ephemeral_boundary[1] > 0
+                and isinstance(payload_messages, list)
+                and 0 <= first_ephemeral_boundary[0] < len(payload_messages)
+            )
+            else None
+        )
+        tail_msg_before = (
+            payload_messages[-1]
+            if (
+                skip_cache_write
+                and tail_block_count > 0
+                and isinstance(payload_messages, list)
+                and payload_messages
+            )
+            else None
+        )
         _apply_tool_turn_replay(payload)
+        if (
+            ephem_msg_before is not None
+            and first_ephemeral_boundary is not None
+            and isinstance(payload_messages, list)
+            and payload_messages[first_ephemeral_boundary[0]] is not ephem_msg_before
+        ):
+            # Replay replaced this assistant message's block list; shift the
+            # ephemeral boundary to the message start so BP2 never lands inside
+            # replayed blocks.
+            first_ephemeral_boundary = (first_ephemeral_boundary[0], 0)
+        if (
+            tail_msg_before is not None
+            and isinstance(payload_messages, list)
+            and payload_messages[-1] is not tail_msg_before
+        ):
+            tail_block_count = 0
         if effective_enable_cache:
             if getattr(self, "_cache_scope_rejected", False) and _has_anthropic_cache_scope(payload):
                 payload = _strip_anthropic_cache_scope(payload)
@@ -1371,7 +1422,11 @@ class ChatAnthropic:
                 mark_system_tail=mark_system_tail,
                 first_ephemeral_boundary=first_ephemeral_boundary,
             )
-        elif _has_anthropic_cache_control(payload):
+        elif _has_anthropic_cache_control(payload) or (
+            cache_rejected
+            and isinstance(payload.get("system"), list)
+            and len(payload["system"]) == 1
+        ):
             payload = _strip_anthropic_cache_control(payload)
 
         if payload.get("system"):
