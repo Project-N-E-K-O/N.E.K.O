@@ -7278,8 +7278,22 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                 def get_model_api_config(self, tier: str) -> dict[str, Any]:
                     return {"model": "", "api_key": "", "base_url": ""}
 
+            orig_restore_i2 = host.governance.restore_approved_dialogue_messages
+            pre_restore_kinds: list[str] = []
+
+            async def _spy_restore_i2(*args: Any, **kwargs: Any) -> Any:
+                cur_row = await host.ledger.run(
+                    lambda conn: conn.execute(
+                        "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (pf_unc_card["id"],)
+                    ).fetchone()
+                )
+                assert cur_row is not None
+                pre_restore_kinds.append(str(cur_row["effect_kind"]))
+                return await orig_restore_i2(*args, **kwargs)
+
             monkeypatch.setattr("utils.config_manager.get_config_manager", lambda migrate=False: _EmptyCM())
             host.channel_adapter._prefilter_fn = default_group_prefilter
+            host.governance.restore_approved_dialogue_messages = _spy_restore_i2  # type: ignore[method-assign]
             try:
                 unc_res = await host.channel_adapter.process_batch(
                     [
@@ -7307,9 +7321,11 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
             finally:
                 monkeypatch.undo()
                 host.channel_adapter._prefilter_fn = orig_pf_fn
+                host.governance.restore_approved_dialogue_messages = orig_restore_i2  # type: ignore[method-assign]
                 await host.governance.delete_policy(pol_pf_i2["id"])
             while host.governance._bg_tasks:
                 await asyncio.gather(*list(host.governance._bg_tasks), return_exceptions=True)
+            assert pre_restore_kinds == ["action_consumed"]
             eff_unc = await host.ledger.run(
                 lambda conn: conn.execute(
                     "SELECT effect_kind FROM owner_effects WHERE approval_id = ?", (pf_unc_card["id"],)
@@ -7502,6 +7518,53 @@ async def test_channel_adapter_round27_regressions(tmp_path: Path, monkeypatch: 
                 pulled_after_unbind = await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 10})
                 pulled_texts = [it["text"] for it in pulled_after_unbind["items"]]
                 assert pulled_texts == ["Normal authorized DM reply"]
+                # Verify owner_only governance notices were NOT written to channel_messages while normal DM reply WAS!
+                dm_hist_texts = await host.ledger.run(
+                    lambda conn: [
+                        str(r["text"])
+                        for r in conn.execute(
+                            "SELECT text FROM channel_messages WHERE channel_slug = ? AND direction = 'out'",
+                            (dm_owner_slug,),
+                        ).fetchall()
+                    ]
+                )
+                assert "Normal authorized DM reply" in dm_hist_texts
+                assert not any("owner unbind outbox guard" in t or "pull outbound live owner guard" in t for t in dm_hist_texts)
+
+                # Verify pull_outbound invalidates owner_cache when _owner_unbind_epoch advances mid-pull.
+                bridge.owners.add("qq:10001")
+                assert (
+                    await host.channel_adapter.deliver_governance_notice(
+                        {"kind": "allow_and_notify", "action_kind": "note", "channel_slug": grp2_slug, "reason": "pull cache row 1"}
+                    )
+                    == 1
+                )
+                assert (
+                    await host.channel_adapter.deliver_governance_notice(
+                        {"kind": "allow_and_notify", "action_kind": "note", "channel_slug": grp2_slug, "reason": "pull cache row 2"}
+                    )
+                    == 1
+                )
+                orig_live_owner = host.channel_adapter._live_owner_status
+                live_checks = [0]
+
+                async def _flip_owner_after_first(p: str, s: str) -> tuple[bool, bool]:
+                    live_checks[0] += 1
+                    if live_checks[0] == 1:
+                        # Return True for row 1, then immediately simulate unbind advancing epoch for row 2!
+                        res = (True, True)
+                        bridge.owners.discard("qq:10001")
+                        host.channel_adapter._owner_unbind_epoch[(p, s)] += 1
+                        return res
+                    return (False, True)
+
+                host.channel_adapter._live_owner_status = _flip_owner_after_first  # type: ignore[method-assign]
+                try:
+                    pulled_mid_unbind = await host.channel_adapter.pull_outbound("qq-bridge", {"limit": 10})
+                    assert pulled_mid_unbind["items"] == []
+                    assert live_checks[0] == 2
+                finally:
+                    host.channel_adapter._live_owner_status = orig_live_owner  # type: ignore[method-assign]
             finally:
                 bridge.owners.add("qq:10001")
         finally:

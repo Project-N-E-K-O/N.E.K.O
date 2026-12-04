@@ -4187,6 +4187,7 @@ class ExternalChannelAdapter:
                                     or any(it.get("approved_dialogue_card_id") for it in batch)
                                 )
                             ):
+                                await _restore_dialogue_grant("prefilter_unconfigured")
                                 return DialogueTurnResult(
                                     ok=False, fallback=False, reason="prefilter_unconfigured"
                                 )
@@ -5124,26 +5125,28 @@ class ExternalChannelAdapter:
                     now,
                 ),
             )
-            # Also record outbound turn in channel_messages for channel history continuity.
-            out_lanlan = expected_lanlan or (str(prow["lanlan_name"]) if prow is not None and prow["lanlan_name"] else "")
-            conn.execute(
-                "INSERT OR IGNORE INTO channel_messages "
-                "(channel_slug, plugin_id, platform, external_chat_id, chat_type, lanlan_name, "
-                "external_message_id, direction, sender_id, sender_name, text, trust_tier, "
-                "is_owner, mentioned, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'out', 'assistant', '', ?, 'T0', 0, 0, ?)",
-                (
-                    channel_slug,
-                    plugin_id,
-                    platform,
-                    external_chat_id,
-                    clean_type,
-                    out_lanlan,
-                    f"out:{semantic_key}",
-                    guard.text,
-                    now,
-                ),
-            )
+            # Also record normal outbound turns in channel_messages for channel history continuity;
+            # skip owner-only governance notices so unbound former owners cannot read them via history search.
+            if not owner_only:
+                out_lanlan = expected_lanlan or (str(prow["lanlan_name"]) if prow is not None and prow["lanlan_name"] else "")
+                conn.execute(
+                    "INSERT OR IGNORE INTO channel_messages "
+                    "(channel_slug, plugin_id, platform, external_chat_id, chat_type, lanlan_name, "
+                    "external_message_id, direction, sender_id, sender_name, text, trust_tier, "
+                    "is_owner, mentioned, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'out', 'assistant', '', ?, 'T0', 0, 0, ?)",
+                    (
+                        channel_slug,
+                        plugin_id,
+                        platform,
+                        external_chat_id,
+                        clean_type,
+                        out_lanlan,
+                        f"out:{semantic_key}",
+                        guard.text,
+                        now,
+                    ),
+                )
             # Atomically clear dispatch_pending in the same transaction as outbox persistence
             # so a crash/shutdown after enqueue can never replay an already-replied message.
             _clear_pending()
@@ -5187,6 +5190,8 @@ class ExternalChannelAdapter:
 
                     await self._ledger.run(_expire_revoked_owner_notice)
                     return {"queued": False, "reason": "channel_revoked"}
+                elif self._closed:
+                    push_result = False
                 else:
                     try:
                         push_result = await self._downlink_pusher(plugin_id, wire_item)
@@ -5316,7 +5321,7 @@ class ExternalChannelAdapter:
         after_id = 0
         approved_rows: list[dict[str, Any]] = []
         revoked_ids: list[int] = []
-        owner_cache: dict[tuple[str, str], tuple[bool, bool]] = {}
+        owner_cache: dict[tuple[str, str], tuple[bool, bool, int]] = {}
         owner_checked_epochs: dict[int, tuple[str, str, int]] = {}
 
         while len(approved_rows) < limit:
@@ -5374,9 +5379,16 @@ class ExternalChannelAdapter:
                         continue
                     key = (str(row["platform"]), peer_id)
                     ep_before = self._owner_unbind_epoch.get(key, 0)
-                    if key not in owner_cache:
-                        owner_cache[key] = await self._live_owner_status(key[0], key[1])
-                    is_owner, loaded = owner_cache[key]
+                    cached = owner_cache.get(key)
+                    if cached is None or cached[2] != ep_before:
+                        is_owner, loaded = await self._live_owner_status(key[0], key[1])
+                        if self._owner_unbind_epoch.get(key, 0) != ep_before:
+                            revoked_ids.append(row_id)
+                            owner_cache.pop(key, None)
+                            continue
+                        owner_cache[key] = (is_owner, loaded, ep_before)
+                    else:
+                        is_owner, loaded, _ = cached
                     if not loaded:
                         # Transient trust-store outage: keep pending, advance past to avoid HoL blocking.
                         continue
