@@ -9,8 +9,9 @@ This module scores by *containment*: how much of what the fact says is in
 the entry, counted in weighted tokens.
 
 - A text is cut into units: one CJK character, or one run of letters or
-  digits. Its tokens are the pairs of neighbouring units, plus every run of
-  digits or letters on its own (numbers and names carry a fact).
+  digits. Its tokens are the pairs of units that stand next to each other,
+  plus every run of digits or letters on its own (numbers and names carry a
+  fact).
 - Numbers written in Chinese are turned into digits first, on both sides, so
   a weight spelled out and the same weight in digits meet.
 - A token weighs by how rare it is in the corpus it is matched against
@@ -99,9 +100,11 @@ def _placed_tokens(normal: str) -> Iterable[tuple[str, int]]:
                 yield "#" + unit, start
         if len(units) == 1 and not units[0][0][0].isascii():
             yield units[0]
-        for (left, start), (right, _next) in zip(units, units[1:]):
+        for (left, start), (right, follows) in zip(units, units[1:]):
             if left in _FUNCTION_CHARS and right in _FUNCTION_CHARS:
                 continue
+            if start + len(left) != follows:
+                continue  # a full stop between them: they are not neighbours
             yield left + right, start
 
 

@@ -762,12 +762,13 @@ def shared_heads(entries: Iterable[MemoryEntry]) -> frozenset[str]:
     how it opens. Where two entries open alike, the opening says nothing
     about which of them the prompt carried. Two wordings of one entry (the
     product added a sentence to it overnight) are not two entries: whichever
-    of them the prompt has, that entry was carried. Entries of layers no
-    prompt is made from are not looked at.
+    of them the prompt has, that entry was carried. Entries no prompt is made
+    from are not looked at: those of the other layers, and those the product
+    itself holds back.
     """
     by_head: dict[str, dict[str, set[str]]] = {}
     for entry in entries:
-        if entry.layer not in ACTIVE_LAYERS:
+        if entry.layer not in ACTIVE_LAYERS or entry.suppressed:
             continue
         rendered = _as_rendered(entry.text)
         by_head.setdefault(rendered[:PROMPT_HEAD_CHARS], {}).setdefault(entry.entry_id, set()).add(rendered)
@@ -840,12 +841,17 @@ def _wordings_agree(candidate: Candidate, said_of: dict[str, dict[str, str]], wo
     """Whether every wording an entry had around a day is labelled the way this one is.
 
     An entry found by its opening alone may be there in any of its wordings
-    that open the same. ``said_of``: entry id -> wording -> label, for the
-    candidates of the fact in question; ``wanted``: the labels that count.
-    A wording that is no candidate of the fact at all does not say it.
+    that open the same; one that opens otherwise is not what was found.
+    ``said_of``: entry id -> wording -> label, for the candidates of the
+    fact in question; ``wanted``: the labels that count. A wording that is
+    no candidate of the fact at all does not say it.
     """
     known = said_of.get(candidate.entry_id, {})
-    return all(known.get(wording) in wanted for wording in wordings.get(candidate.entry_id, ()))
+    head = _as_rendered(candidate.text)[:PROMPT_HEAD_CHARS]
+    return all(
+        known.get(wording) in wanted
+        for wording in wordings.get(candidate.entry_id, ()) if wording[:PROMPT_HEAD_CHARS] == head
+    )
 
 
 def _around_day(candidate: Candidate, day: int) -> bool:

@@ -495,7 +495,8 @@ def read_judge_task_impl(run: str, task_id: str, max_chars: int) -> dict[str, An
         "probe_answer": 'submit_verdict(verdict="...", rationale=...)',
     }[task["kind"]] + "; always with judged_as as given here"
     return {
-        "run": run_dir.name, **_shorten(task, max(500, min(max_chars, 200_000))),
+        # Cleaned before it is cut: of a key cut short, a few characters would be left that nothing recognises.
+        "run": run_dir.name, **_shorten(redact(task), max(500, min(max_chars, 200_000))),
         # The same instructions the model judge is given, so that two judges answer the same question.
         "instructions": judge_model.PROMPTS[task["kind"]], "how_to_submit": how,
         # Handed back with the verdict: a task that was built again in between shows other things.
@@ -534,7 +535,7 @@ def read_report_impl(run: str, rebuild: bool, judge: str | None, form: str, max_
         if not path.is_file():
             raise NekoboxToolError(f"run {run_dir.name} has no report yet; call evaluate_run first")
         return {"run": run_dir.name, **_cut(redact(path.read_bytes().decode("utf-8")), max_chars, offset=offset)}
-    return {"run": run_dir.name, "report": _shorten(report_module.read(run_dir), 4000)}
+    return {"run": run_dir.name, "report": _shorten(redact(report_module.read(run_dir)), 4000)}
 
 
 def compare_runs_impl(run: str, baseline: str) -> dict[str, Any]:

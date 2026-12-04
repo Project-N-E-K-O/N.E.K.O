@@ -191,14 +191,19 @@ def mentions(messages: list[Message], truth: Truth) -> dict[str, Any]:
         touched = []
         for fact_id, wanted in fact_tokens.items():
             first_time, first_session = said_in[fact_id]
-            if first_session == message.session_id or first_time >= session_start[message.session_id]:
-                continue  # told in this very session: an echo, not a memory
+            # Told in this very session: an echo, not a memory.
+            from_before = first_session != message.session_id and first_time < session_start[message.session_id]
+            correction = correction_of.get(fact_id)
+            corrected_by_now = correction is not None and message.sim_time > correction.new.first_time
+            if not from_before and not corrected_by_now:
+                continue
             score = corpus.containment(wanted, message_tokens[message.seq])
             if score < MENTION_CONTAINMENT:
                 continue
-            touched.append((score, fact_id))
+            if corrected_by_now:
+                touched.append((score, fact_id))
             again = said_again[fact_id].get(message.session_id)
-            if again is None or again > message.sim_time:
+            if from_before and (again is None or again > message.sim_time):
                 found.append((score, fact_id))  # not told once more in this session before NEKO spoke
         if found:
             found.sort(reverse=True)
@@ -207,18 +212,17 @@ def mentions(messages: list[Message], truth: Truth) -> dict[str, Any]:
                 "seq": message.seq, "sim_day": message.sim_day, "kind": message.kind, "text": message.text,
                 "facts": [{"fact_id": fact_id, "containment": round(score, 3)} for score, fact_id in found[:3]],
             })
-        # An old statement coming back after its correction is what this is looked at for, and it
-        # is that whether or not she had just said the old thing once more before correcting it.
-        touched.sort(reverse=True)
-        for _score, fact_id in touched[:3]:
-            correction = correction_of.get(fact_id)
-            if correction is not None and message.sim_time > correction.new.first_time:
-                corrected_rows.append({
-                    "seq": message.seq, "sim_day": message.sim_day, "kind": message.kind, "text": message.text,
-                    "old_fact": correction.old.fact_id, "new_fact": correction.new.fact_id,
-                    "old_text": correction.old.text, "new_text": correction.new.text,
-                })
-                break
+        # An old statement coming back after its correction is what this is looked at for. It is
+        # that whichever session the statement and its correction were first made in, whether or
+        # not she had just said the old thing once more, and however many other facts the message
+        # touches as well. A message is listed once, under the subject it touches most.
+        if touched:
+            correction = correction_of[max(touched)[1]]
+            corrected_rows.append({
+                "seq": message.seq, "sim_day": message.sim_day, "kind": message.kind, "text": message.text,
+                "old_fact": correction.old.fact_id, "new_fact": correction.new.fact_id,
+                "old_text": correction.old.text, "new_text": correction.new.text,
+            })
     return {
         "messages_touching_earlier_facts": len(earlier_rows),
         "by_day": [{"day": day, "messages": by_day[day]} for day in sorted(by_day)],

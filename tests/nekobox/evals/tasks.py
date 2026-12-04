@@ -509,6 +509,29 @@ def verdicts(run_dir: Path, judge: str | None = None) -> dict[tuple[str, str], d
     return latest
 
 
+def given_on(task: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Whether a stored verdict was given on what its task shows now: this fact, this transcript, this question and answer.
+
+    A verdict that does not say what it was given on is not known to be on this.
+    """
+    return row.get("task_digest") == task.get("digest")
+
+
+def standing(run_dir: Path, tasks: list[dict[str, Any]]) -> dict[str, int]:
+    """Per judge, how many of its verdicts are on tasks as they are now.
+
+    A verdict on a task that is gone, or on content its task no longer
+    shows, stays on file and stands for nothing.
+    """
+    by_id = {task["task_id"]: task for task in tasks}
+    counts: Counter[str] = Counter()
+    for (task_id, judge), row in verdicts(run_dir).items():
+        task = by_id.get(task_id)
+        if task is not None and given_on(task, row):
+            counts[judge] += 1
+    return dict(counts)
+
+
 def covers(task: dict[str, Any], row: dict[str, Any]) -> bool:
     """Whether a stored verdict still answers its task as the task is now.
 
@@ -517,9 +540,7 @@ def covers(task: dict[str, Any], row: dict[str, Any]) -> bool:
     content stays on file (for candidates it keeps counting for the ones it
     shares with the task), but the task is open again for its judge.
     """
-    # A fact, a transcript or an answer that is no longer what was judged; a verdict that does
-    # not say what it was given on is not known to be on this.
-    if row.get("task_digest") != task.get("digest"):
+    if not given_on(task, row):
         return False
     if "candidates" in task.get("materials", {}):
         return {candidate["key"] for candidate in task["materials"]["candidates"]} <= set(row.get("labels") or {})
@@ -549,7 +570,7 @@ def presence_labels(run_dir: Path, judge: str, tasks: list[dict[str, Any]]) -> d
     labels: dict[str, dict[str, str]] = {}
     for (task_id, _judge), row in verdicts(run_dir, judge).items():
         task = asked_now.get(task_id)
-        if task is None or row.get("task_digest") != task.get("digest"):
+        if task is None or not given_on(task, row):
             continue
         asked = {candidate["key"] for candidate in (task.get("materials") or {}).get("candidates") or []}
         given = {key: label for key, label in (row.get("labels") or {}).items() if key in asked}
@@ -600,15 +621,15 @@ def kappa(pairs: list[tuple[str, str]]) -> float | None:
 def _units(task: dict[str, Any], row: dict[str, Any]) -> dict[str, tuple[str, str]]:
     """One judge's verdict on a task as comparable units: name -> (label, coarse label)."""
     kind = task["kind"]
-    if kind == "memory_presence":
+    if kind in ("memory_presence", "correction_state"):
+        # The entries the task asks about now: a label for one it has let go of is no part of it any more.
+        asked = {candidate["key"] for candidate in task["materials"]["candidates"]}
+        coarse = (lambda label: "holding" if label in ("holds", "partial") else "not_holding") if kind == "memory_presence" else (
+            lambda label: "old" if label == "old" else "not_old"
+        )
         return {
-            f"{task['task_id']}|{key}": (label, "holding" if label in ("holds", "partial") else "not_holding")
-            for key, label in (row.get("labels") or {}).items()
-        }
-    if kind == "correction_state":
-        return {
-            f"{task['task_id']}|{key}": (label, "old" if label == "old" else "not_old")
-            for key, label in (row.get("labels") or {}).items()
+            f"{task['task_id']}|{key}": (label, coarse(label))
+            for key, label in (row.get("labels") or {}).items() if key in asked
         }
     if kind == "conversation_audit":
         listed = {item["seq"]: item["verdict"] for item in row.get("items") or []}
@@ -669,7 +690,7 @@ def agreement(run_dir: Path, judge_a: str, judge_b: str, tasks: list[dict[str, A
 
 __all__ = [
     "AUDIT_PROBLEMS", "AUDIT_VERDICTS", "CORRECTION_LABELS", "EVAL_DIR_NAME", "KINDS", "NO_CLAIM", "PRESENCE_LABELS", "PROBE_VERDICTS",
-    "TASKS_FILE", "TaskError", "VERDICTS_FILE", "agreement", "audit_tasks", "build", "correction_tasks", "covers", "eval_dir", "judge_name",
+    "TASKS_FILE", "TaskError", "VERDICTS_FILE", "agreement", "audit_tasks", "build", "correction_tasks", "covers", "eval_dir", "given_on", "judge_name",
     "judges", "kappa", "presence_labels", "presence_tasks", "probe_tasks", "progress", "read_tasks",
-    "submit_verdict", "task_by_id", "verdicts", "write_tasks",
+    "standing", "submit_verdict", "task_by_id", "verdicts", "write_tasks",
 ]

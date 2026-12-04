@@ -64,6 +64,11 @@ ROUNDING_SLACK = 1e-4
 LABELLED_PARTS = ("retention_active", "retention_anywhere", "same_day", "corrections", "memory_not_wrong")
 #: The parts no judge has a hand in: counted the same way whoever judged, or nobody.
 DETERMINISTIC_PARTS = ("no_duplicates", "proactive_variety")
+#: Per part, the list of ``decided_by_unasked_entries`` that names what of it rests on entries no judge is asked about.
+RESTS_ON_UNASKED = {
+    "retention_active": "last_day_facts", "retention_anywhere": "last_day_facts",
+    "same_day": "first_held_facts", "corrections": "corrections",
+}
 #: A host counts as "never reachable" from this many requests on, when none of them got an answer.
 DEAD_HOST_MIN_REQUESTS = 20
 #: A proactive message counts as said to an empty room when the user's last message is this old (simulated minutes).
@@ -79,10 +84,12 @@ KNOWN_LOOP_CAUSES: dict[str, dict[str, str]] = {
     "auto_promote": {
         "kind": "product",
         "why": (
-            "把反思升成人设之前，反思先要从 pending 变成 confirmed，门槛是「按 30 天半衰期衰减之后的分数不低于 1.0」"
-            "（memory/reflection/promotion.py 里对 evidence_score 的判断，memory/evidence.py 的 effective_reinforcement）。"
-            "用户明确确认一次正好加 1.0 分，分数从确认的那一刻起就开始衰减，下一次检查时已经低于 1.0，所以确认过的反思仍是 pending；"
-            "没有 confirmed 的反思，这个循环就没有可升的东西。这条判断不打日志，是对照事件日志和快照里的分数得出的"
+            "反思要攒够证据分才升成人设：按 30 天半衰期衰减之后不低于 1.0 才算 confirmed，不低于 2.0 才升格"
+            "（config/memory_settings.py 的两个门槛，memory/reflection/promotion.py 里对 evidence_score 的判断，"
+            "memory/evidence.py 的 effective_reinforcement）。用户明确确认一次正好加 1.0 分，分数从确认的那一刻起就开始衰减，"
+            "下一次检查时已经低于 1.0，所以只确认过一次的反思仍是 pending；她的话间接印证一次加 0.5 分。"
+            "这次运行里没有一条反思攒到升格的门槛，所以没有一次升格的尝试（升格这一步在这个循环之外，对话后、信号抽取后、"
+            "开新会话时也会做，试过的都会记一行 [Promote] … outcome=…）。没到门槛的不打日志，这里是对照事件日志和快照里的分数得出的"
         ),
     },
     "rebuttal": {
@@ -91,7 +98,7 @@ KNOWN_LOOP_CAUSES: dict[str, dict[str, str]] = {
     },
     "persona_refine": {
         "kind": "by_design",
-        "why": "只整理不是角色卡带来的人设条目（带 protected 的跳过）；没有反思升成人设时，人设里只有角色卡条目，没有可整理的",
+        "why": "只整理不是角色卡带来的人设条目（带 protected 的跳过）；反思很少攒够分升成人设（见 auto_promote），人设里只有或几乎只有角色卡条目，没有可整理的",
     },
     "scoped_refine": {
         "kind": "by_design",
@@ -113,22 +120,28 @@ def _scenario_of(run_dir: Path) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
-def _pick_judge(run_dir: Path, wanted: str | None) -> str | None:
+def _pick_judge(run_dir: Path, wanted: str | None, tasks: list[dict[str, Any]]) -> str | None:
     """The judge whose verdicts the report uses: the one asked for, else the model judge, else whoever judged most.
 
     A judge that was asked for by name and has handed nothing in is an error:
     a report without any judged part, with no word of why, is not what was asked for.
+
+    Picked by itself, a judge is one whose verdicts stand for ``tasks``, the
+    tasks as the run makes them now: after a run was taken up again, a model
+    judge whose verdicts are all on what the tasks showed before is not put
+    before an agent that has judged them as they are.
     """
-    known = tasks_module.judges(run_dir)
     if wanted and wanted != "auto":
+        known = tasks_module.judges(run_dir)
         if wanted not in known:
             raise tasks_module.TaskError(f"no verdicts by {wanted!r} in run {run_dir.name}; judges with verdicts: {sorted(known)}")
         return wanted
-    if not known:
+    standing = tasks_module.standing(run_dir, tasks)
+    if not standing:
         return None
-    models = [name for name in known if name.startswith("model:")]
-    pool = models or list(known)
-    return max(pool, key=lambda name: sum(known[name].values()))
+    models = [name for name in standing if name.startswith("model:")]
+    pool = models or list(standing)
+    return max(pool, key=lambda name: standing[name])
 
 
 # ------------------------------------------------------------------------ pieces
@@ -494,12 +507,8 @@ def scores(white: dict[str, Any], black: dict[str, Any], audit: dict[str, Any], 
     # A judge that finished can still have been asked about less than a part rests on: the daily
     # memo is put to it in two of its versions, and the others count by the matcher's label.
     unasked = (white.get("label_coverage") or {}).get("decided_by_unasked_entries") or {}
-    rests_on_unasked = {
-        "retention_active": unasked.get("last_day_facts"), "retention_anywhere": unasked.get("last_day_facts"),
-        "same_day": unasked.get("first_held_facts"), "corrections": unasked.get("corrections"),
-    }
-    for name in ("retention_active", "retention_anywhere", "same_day", "corrections"):
-        basis[name] = "mixed" if source == "judge" and rests_on_unasked[name] else source
+    for name, listed in RESTS_ON_UNASKED.items():
+        basis[name] = "mixed" if source == "judge" and unasked.get(listed) else source
     # A fact no entry comes near has nothing a judge could call contradicting: it is not waited for.
     # With no fact judged at all the part has no value, and nothing of a judge's is in it.
     basis["memory_not_wrong"] = (
@@ -643,7 +652,6 @@ def curves(run_dir: Path, white: dict[str, Any], black: dict[str, Any], audit: d
 
 def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | None = "auto") -> dict[str, Any]:
     """The report of a run as a JSON-like value. Reads the run and its ``eval`` directory; writes nothing."""
-    used = _pick_judge(run_dir, judge)
     if box is None:
         # As the evaluation this report belongs to was made: with vectors or without.
         box = whitebox.evaluate(
@@ -653,6 +661,7 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
     # The tasks as the run makes them now. The task file can be older than the run (a report
     # built again after the run went on), and a verdict counts for what it was given on.
     current = tasks_module.build(run_dir, box)
+    used = _pick_judge(run_dir, judge, current)
     labels = tasks_module.presence_labels(run_dir, used, current) if used else None
     white = box.results(labels or None)
     if box.vectors_note.get("used"):
@@ -918,6 +927,20 @@ def _labels_source(report: dict[str, Any]) -> str | None:
     return (report.get("scores") or {}).get("labels_from") or (report.get("whitebox") or {}).get("labels_from")
 
 
+def _unasked_share(report: dict[str, Any], part: str) -> float:
+    """The most a part of a report can owe to entries no judge was asked about: the items that rest on them, over all its items.
+
+    The daily memo is put to a judge in two of its versions; the others go
+    by the matcher's label. Where one of those decided a fact's place or a
+    correction's outcome, the part is the judge's work but for that much.
+    """
+    listed = ((report.get("label_coverage") or {}).get("decided_by_unasked_entries") or {}).get(RESTS_ON_UNASKED.get(part, ""))
+    samples = ((report.get("scores") or {}).get("samples") or {}).get(part)
+    if not listed or not isinstance(samples, (int, float)) or isinstance(samples, bool) or samples <= 0:
+        return 0.0
+    return min(1.0, len(listed) / samples)
+
+
 def _allowed_drop(new: dict[str, Any], old: dict[str, Any], part: str) -> float:
     """How far a part may fall before it is called a fall: the set number of points, or one item's worth where that is more.
 
@@ -926,12 +949,17 @@ def _allowed_drop(new: dict[str, Any], old: dict[str, Any], part: str) -> float:
     difference between two runs is chance, and a patrol that called it a
     fall would cry out at every other run of a short scenario. Reports from
     before the numbers were kept are held to the set number of points.
+
+    On top of that comes what either report's part can owe to entries no
+    judge was asked about (:func:`_unasked_share`): a difference no larger
+    than that may be nothing but the matcher's labels of those entries.
     """
+    owed = _unasked_share(new, part) + _unasked_share(old, part)
     counts = [((report.get("scores") or {}).get("samples") or {}).get(part) for report in (new, old)]
     known = [int(value) for value in counts if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0]
     if len(known) < 2:
-        return REGRESSION_DROP
-    return max(REGRESSION_DROP, 1.0 / min(known))
+        return REGRESSION_DROP + owed
+    return max(REGRESSION_DROP, 1.0 / min(known)) + owed
 
 
 def _unfinished_parts(report: dict[str, Any], side: str) -> dict[str, str]:
@@ -1068,7 +1096,10 @@ def comparison_markdown(result: dict[str, Any]) -> str:
         allowed = f"{100 * row.get('allowed_drop', REGRESSION_DROP):.1f}"
         fell = "是" if row["regressed"] else f"不比（{row['not_compared']}）" if row.get("not_compared") else ""
         lines.append(f"| {row['part']} | {_pct(row['new'])} | {_pct(row['old'])} | {delta} | {allowed} | {fell} |")
-    lines += ["", f"门槛是 {REGRESSION_DROP:.0%}；一个分项的样本少到一个样本就超过这个数时（比如只有 9 条事实），门槛放宽到一个样本的量。"]
+    lines += ["", (
+        f"门槛是 {REGRESSION_DROP:.0%}；一个分项的样本少到一个样本就超过这个数时（比如只有 9 条事实），门槛放宽到一个样本的量；"
+        "有事实或改口是靠没送审的备忘录版本定的分项，门槛再加上它们在两份报告里各占的比例。"
+    )]
     lines += ["", f"- 新出现的问题：{result['issues_new'] or '无'}", f"- 不再出现的问题：{result['issues_gone'] or '无'}", ""]
     return "\n".join(lines)
 

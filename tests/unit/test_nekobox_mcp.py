@@ -598,6 +598,25 @@ async def test_an_outside_judge_takes_the_tasks_and_hands_in_verdicts_over_the_s
     await _refused("compare_runs", {"run": RUN, "baseline": "no-such-run"}, "no-such-run")
 
 
+async def test_what_a_judge_reads_is_cleaned_before_it_is_cut(run_dir, words_only):
+    await _ok("evaluate_run", {"run": RUN})
+    path = run_dir / "eval" / "tasks.json"
+    stored = json.loads(path.read_bytes().decode("utf-8"))
+    audit = next(task for task in stored["tasks"] if task["kind"] == "conversation_audit")
+    # Not through the door that cleans what it writes: a key the cut would leave four characters of.
+    audit["materials"]["transcript"][0]["text"] = "字" * 496 + SECRET
+    path.write_bytes(json.dumps(stored, ensure_ascii=False).encode("utf-8"))
+    task = await _ok("read_judge_task", {"run": RUN, "task_id": audit["task_id"], "max_chars": 500})
+    shown = task["materials"]["transcript"][0]["text"]
+    assert shown.startswith("字" * 496 + "<red") and SECRET[:4] not in shown
+    report_path = run_dir / "eval" / "report.json"
+    report = json.loads(report_path.read_bytes().decode("utf-8"))
+    report["config"]["name"] = "字" * 3996 + SECRET
+    report_path.write_bytes(json.dumps(report, ensure_ascii=False).encode("utf-8"))
+    read = await _ok("read_report", {"run": RUN})
+    assert read["report"]["config"]["name"].startswith("字" * 3996 + "<red") and SECRET[:4] not in read["report"]["config"]["name"]
+
+
 async def test_the_scenarios_are_listed_with_what_each_tests(run_dir):
     listed = await _ok("list_scenarios")
     names = [row["name"] for row in listed["scenarios"]]
