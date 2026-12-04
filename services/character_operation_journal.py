@@ -1157,8 +1157,10 @@ def _handover_state(directory: Path) -> str:
 
     ``_CLOSED`` also covers a missing marker and one that does not parse: the
     only writer that can leave it half-written is ``_close_journal_in_place``,
-    which runs after the copy for the new root is complete. ``_UNKNOWN`` is a
-    marker that could not be read at all; nothing is decided on it.
+    which runs after the copy for the new root is complete. A missing marker
+    lets nothing partial through either: a staged copy is published only when
+    it has its own marker, which it gets last. ``_UNKNOWN`` is a marker that
+    could not be read at all; nothing is decided on it.
     """
     try:
         payload = json.loads((directory / JOURNAL_FILENAME).read_text(encoding="utf-8"))
@@ -1193,14 +1195,46 @@ def _close_journal_in_place(directory: Path) -> None:
         os.fsync(marker.fileno())
 
 
+def _skip_marker_of(directory: Path):
+    """An ``ignore`` for ``shutil.copytree`` that leaves out the marker of ``directory`` itself."""
+    top = os.path.normcase(os.path.abspath(directory))
+
+    def ignore(folder, names):
+        if os.path.normcase(os.path.abspath(folder)) != top:
+            return []
+        return [name for name in names if name == JOURNAL_FILENAME]
+
+    return ignore
+
+
+def _stage_marker(directory: Path, staging: Path) -> None:
+    """Give a staged copy its marker, whole and flushed or not at all.
+
+    It goes in after everything else is copied and on disk. A staged copy
+    that has a marker is therefore whole, also when its source has since
+    been cleaned away and can no longer vouch for it.
+    """
+    partial = staging / (JOURNAL_FILENAME + ".partial")
+    shutil.copyfile(directory / JOURNAL_FILENAME, partial)
+    _flush_file(partial)
+    os.replace(partial, staging / JOURNAL_FILENAME)
+    _flush_tree(staging / JOURNAL_FILENAME)
+
+
 def _publish_staged_journals(source: Path, target: Path) -> int:
     """Give staged copies whose hand-over was cut short their journal name.
 
-    A copy is staged under a name no launch scans. Its source is closed only
-    after the copy is complete and on disk, and the copy gets its name only
-    after that. So a staged copy whose source is closed is whole, and it is
-    the only thing left to publish: the launcher died, or the rename failed,
-    between the two steps.
+    A copy is staged under a name no launch scans and gets its marker last,
+    so one that has a marker is whole. Its source is closed only after that,
+    and the copy gets its name only after the source is closed. So a staged
+    copy with a marker whose source is closed, or gone, is the only thing
+    left to publish: the launcher died, or the rename failed, between the
+    two steps.
+
+    A source that reads as closed is closed once more first. The call that
+    wrote it may have failed, or died, before the write reached the disk, and
+    reading the marker back cannot tell; published on that, a power loss could
+    bring the old journal back as pending next to its copy.
     """
     published = 0
     try:
@@ -1221,6 +1255,9 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
         ):
             continue
         try:
+            if os.path.lexists(source / name / JOURNAL_FILENAME):
+                # Written and flushed again; a failure keeps the copy staged.
+                _close_journal_in_place(source / name)
             # Launches may have gone by since the copy was made, so it is
             # recovered the careful way: nothing found at a target is deleted.
             _deferred_note(destination).touch()
@@ -1245,13 +1282,13 @@ def carry_pending_character_operations(source_root, target_root) -> int:
     describes the new root just as well. Never raises; returns how many
     journals became pending in the new root.
 
-    Per journal: copy it under a staging name and flush it, close the marker
-    in the old root (durably, its backups untouched), give the copy its name,
-    and only then remove the old directory. A journal is therefore never
-    pending in both roots, which is what would let its old backups be put back
-    twice; whatever step fails, a complete set of backups remains under one of
-    the two; and a hand-over cut short after the old marker was closed is
-    finished by the next call.
+    Per journal: copy it under a staging name and flush it (its marker last),
+    close the marker in the old root (durably, its backups untouched), give
+    the copy its name, and only then remove the old directory. A journal is
+    therefore never pending in both roots, which is what would let its old
+    backups be put back twice; whatever step fails, a complete set of backups
+    remains under one of the two; and a hand-over cut short after the old
+    marker was closed is finished by the next call.
     """
     carried = 0
     try:
@@ -1278,12 +1315,13 @@ def carry_pending_character_operations(source_root, target_root) -> int:
                 # An earlier copy that was cut short: its source is still pending.
                 _remove_path(staging)
                 target.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(directory, staging, symlinks=True)
+                shutil.copytree(directory, staging, symlinks=True, ignore=_skip_marker_of(directory))
                 if os.path.lexists(_deferred_note(directory)):
                     # Before the copy can become visible: a journal that could
                     # not record a launch must never be scanned without its note.
                     _deferred_note(destination).touch()
                 _flush_tree(staging, up_to=Path(target_root))
+                _stage_marker(directory, staging)
                 # Closed before the copy becomes visible: published while still
                 # pending in the old root, the journal could be recovered here
                 # and then carried over again. A failure leaves the old root

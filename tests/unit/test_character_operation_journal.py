@@ -1673,13 +1673,17 @@ def test_old_marker_is_closed_on_disk_before_the_copy_is_visible_and_cleaned_up_
     new_root, _moved_cm = _moved_root(tmp_path, old_root)
     destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
     old_backup = journal.path / "00" / "Old" / "facts.json"
+    marker = journal.path / JOURNAL_FILENAME
     events = []
     real_fsync, real_replace = os.fsync, os.replace
 
     def fsync(descriptor):
-        if not destination.exists() and _read_journal(journal).get("state") == "settled":
+        # The marker file itself, not its directory or any other file.
+        on_old_marker = marker.exists() and os.path.samestat(os.fstat(descriptor), os.stat(marker))
+        result = real_fsync(descriptor)
+        if on_old_marker and not destination.exists() and _read_journal(journal).get("state") == "settled":
             events.append("old marker flushed as settled")
-        return real_fsync(descriptor)
+        return result
 
     def replace(source, target, *args, **kwargs):
         if Path(target) == destination:
@@ -1753,6 +1757,93 @@ def test_hand_over_cut_short_before_the_copy_got_its_name_is_finished_later(tmp_
     kept = [entry for entry in (new_root / BACKUP_ROOT_DIRNAME).iterdir() if entry.name.startswith(SET_ASIDE_DIR_PREFIX)]
     assert (kept[0] / "memory" / "Old" / "recent.json").read_text(encoding="utf-8") == "written in between"
     assert carry_pending_character_operations(old_root, new_root) == 0
+
+
+@pytest.mark.unit
+def test_staged_copy_waits_until_the_closed_old_marker_is_flushed(tmp_path, monkeypatch):
+    """A marker that reads as closed may never have reached the disk: publishing on it lets a power loss revive the journal."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, moved_cm = _moved_root(tmp_path, old_root)
+    destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    marker = journal.path / JOURNAL_FILENAME
+    real_fsync, real_replace = os.fsync, os.replace
+    flush = {"fails": True}
+    events = []
+
+    def fsync(descriptor):
+        on_old_marker = marker.exists() and os.path.samestat(os.fstat(descriptor), os.stat(marker))
+        if on_old_marker and flush["fails"]:
+            raise OSError("the write did not reach the disk")
+        result = real_fsync(descriptor)
+        if on_old_marker:
+            events.append("old marker flushed")
+        return result
+
+    def replace(source, target, *args, **kwargs):
+        if Path(target) == destination:
+            events.append("copy gets its name")
+        return real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(journal_module.os, "fsync", fsync)
+    monkeypatch.setattr(journal_module.os, "replace", replace)
+
+    # Rewritten as closed, but the flush failed: nothing is published on that.
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    assert _read_journal(journal)["state"] == "settled"
+    # Nor by a later call that reads the marker back as closed and still cannot flush it.
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    assert events == [] and not destination.exists()
+    assert (journal.path / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert recover_pending_character_operations(moved_cm) == []
+
+    flush["fails"] = False
+    assert carry_pending_character_operations(old_root, new_root) == 1
+    assert events == ["old marker flushed", "copy gets its name"]
+    assert not journal.path.exists()
+    assert [report["outcome"] for report in recover_pending_character_operations(moved_cm)] == ["rolled_back"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("killed", ("before the copy is whole", "after the copy is whole"))
+def test_staged_copy_is_published_without_its_source_only_when_it_is_whole(tmp_path, monkeypatch, killed):
+    """The old root may be cleaned while a copy is staged: only the marker of the copy, written last, vouches for it."""
+    cm, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, moved_cm = _moved_root(tmp_path, old_root)
+    destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    staging = destination.with_name(
+        destination.name.replace(journal_module.JOURNALED_DIR_TAG, journal_module._CARRYING_DIR_PREFIX, 1)
+    )
+    real_flush_tree = journal_module._flush_tree
+
+    def flush_tree(path, **kwargs):
+        if Path(path) == staging:
+            raise _ProcessKilled()
+        return real_flush_tree(path, **kwargs)
+
+    def close(_directory):
+        raise _ProcessKilled()
+
+    if killed == "before the copy is whole":
+        monkeypatch.setattr(journal_module, "_flush_tree", flush_tree)
+    else:
+        monkeypatch.setattr(journal_module, "_close_journal_in_place", close)
+    with pytest.raises(_ProcessKilled):
+        carry_pending_character_operations(old_root, new_root)
+    monkeypatch.undo()
+    assert (staging / "00" / "Old" / "facts.json").exists()
+    assert (staging / JOURNAL_FILENAME).exists() == (killed == "after the copy is whole")
+
+    shutil.rmtree(old_root / BACKUP_ROOT_DIRNAME)
+
+    if killed == "before the copy is whole":
+        assert carry_pending_character_operations(old_root, new_root) == 0
+        assert not destination.exists()
+        assert recover_pending_character_operations(moved_cm) == []
+    else:
+        assert carry_pending_character_operations(old_root, new_root) == 1
+        assert not staging.exists()
+        assert [report["outcome"] for report in recover_pending_character_operations(moved_cm)] == ["rolled_back"]
+        assert (new_root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
 
 
 @pytest.mark.unit
