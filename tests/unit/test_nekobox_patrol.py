@@ -16,7 +16,7 @@ import pytest
 from tests.nekobox import probes, runctl
 from tests.nekobox.config import RunConfigError, load_run_config, parse_run_config
 from tests.nekobox.evals import patrol, report as report_module, scenarios, tasks as tasks_module
-from tests.nekobox.schedule import build_downtimes, build_schedule
+from tests.nekobox.schedule import build_plan, summarize
 from tests.nekobox.simuser.persona import PersonaError, load_persona
 from tests.nekobox.engine import preflight
 
@@ -47,11 +47,10 @@ def test_every_shipped_scenario_plans_a_run_on_the_free_tier_with_speech_off(nam
     assert (config.neko.core_api, config.neko.assist_api, config.neko.free_route) == ("free", "free", "mainland")
     persona = load_persona(config.persona, calendar=config.calendar)
     assert config.start.weekday() == persona.starts_on_weekday and config.days <= persona.length_in_days
-    sessions = build_schedule(
-        config.routine, run_start=config.start, days=config.days, seed=config.seed,
-        close_linger_seconds=config.proactive.linger_seconds, walk_away_linger_seconds=config.routine.walk_away_linger_seconds,
-    )
-    downtimes, kept = build_downtimes(config.app_closed, sessions, run_start=config.start, days=config.days, seed=config.seed)
+    plan = build_plan(config, persona)
+    downtimes, kept = plan.downtimes, plan.sessions
+    # She sleeps in at the weekend, whatever the scenario.
+    assert summarize(kept, days=config.days)["weekend_sessions_before_9"] == 0
     assert kept, "a scenario without a single session tests nothing"
     asked_on = probes.probe_days(
         enabled=config.probes.enabled, days=config.probes.days, every_days=config.probes.every_days,
@@ -80,7 +79,8 @@ def test_the_specials_each_stress_what_they_say():
     crash = scenarios.load("crash_resume")
     assert crash.run_config().app_closed.crashes >= 2 and crash.interrupt == {"kill_after_day": 1}
     pictures = scenarios.load("image_heavy").run_config()
-    assert pictures.visuals.enabled and pictures.visuals.send_images and pictures.routine.noon_probability == 1.0
+    assert pictures.visuals.enabled and pictures.visuals.send_images
+    assert all(dict((slot[0], slot[3]) for slot in pictures.routine.day_slots(weekday))["noon"] == 1.0 for weekday in range(6))
 
 
 def _scenario(**changes):
@@ -187,7 +187,7 @@ def test_memory_questions_are_hers_now_and_a_configuration_that_asks_for_them_is
 
 def _report(run, total, parts, *, days=1, judge="model:m", issues=()):
     return {
-        "run": run, "format": report_module.REPORT_FORMAT, "judge_used": judge, "config": {"days": days},
+        "run": run, "format": report_module.REPORT_FORMAT, "judge_used": judge, "config": {"days": days, "plan_fingerprint": "plan"},
         "scores": {"total": total, "parts": {name: parts.get(name) for name in report_module.WEIGHTS}},
         "product_issues": [{"id": issue} for issue in issues], "cost_and_time": {"run_real_seconds": 600.0, "total_usd": 0.5},
     }
@@ -695,3 +695,16 @@ def test_a_baseline_built_again_keeps_its_judge_and_falls_back_when_that_judge_h
     old_report(None)
     patrol._baseline_report(run_dir, {}, said.append)
     assert asked[-1] is None
+
+
+@pytest.mark.parametrize("name", ["weekly", "release"])
+def test_with_their_own_seed_the_days_kept_from_skipping_each_have_a_moment(name):
+    # Not drawing "a day without the app" does not by itself put a moment on a day: every slot of it could miss.
+    # With the scenario's own seed, every day it keeps has one, so the corrections of those days can be told.
+    config = scenarios.load(name).run_config()
+    plan = build_plan(config, load_persona(config.persona, calendar=config.calendar))
+    kept = set(config.routine.never_skip_days)
+    if all(value == 0 for value in config.routine.skip_day_probability):
+        kept |= set(range(1, config.days + 1))
+    days = {session.day for session in plan.sessions}
+    assert kept - set(config.app_closed.away_days) <= days

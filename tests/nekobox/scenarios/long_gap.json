@@ -26,25 +26,13 @@
     },
     "days": 12,
     "app_closed": {
-      "overnight_probability": 0.0,
-      "away_days": [
-        4,
-        5,
-        6,
-        7,
-        8,
-        9
-      ]
-    },
-    "proactive": {
-      "max_requests_per_linger": 12
+      "away_days": [4, 5, 6, 7, 8, 9],
+      "overnight": [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]],
+      "_overnight": "夜里不关机也不合盖，只看闪退和断线"
     },
     "probes": {
       "enabled": true,
-      "days": [
-        10,
-        11
-      ],
+      "days": [10, 11],
       "per_day": 2,
       "min_age_days": 7
     }
