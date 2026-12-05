@@ -74,9 +74,10 @@ from config.prompts.prompts_sys import (
     normalize_sys_prompt_locale,
 )
 from utils.language_utils import normalize_language_code, is_supported_language_code
+from utils.llm_client import StaticPrefixText
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.screen_comment_guard import screen_guard_enabled, screen_history_rewrites
-from ._shared import logger
+from ._shared import OpeningPromptParts, logger
 
 
 class NotifyMixin:
@@ -289,14 +290,52 @@ class NotifyMixin:
         return cleaned
 
     async def _build_initial_prompt(self) -> str:
-        """Build the system prompt and inject active task summary when agent is enabled."""
+        """The session prompt as it is without any memory text: ``head`` then ``volatile``."""
+        parts = await self._build_initial_prompt_parts()
+        return parts.head + parts.volatile
+
+    @staticmethod
+    def _compose_session_prompt(parts: OpeningPromptParts, memory_text: str, tail: str = "") -> StaticPrefixText:
+        """Put the session prompt together, saying where its cacheable head ends.
+
+        Order: ``parts.head`` (opening, character card, habitual phrases), the
+        memory text up to its inner-thoughts header (the long-term memory part
+        of ``/new_dialog``), ``parts.volatile`` (running tasks, the user's
+        bans, recent topics), the memory text from that header on, ``tail``.
+        The head ends where ``parts.volatile`` begins: what comes after it may
+        differ at every rebuild, and a provider caching the head of a request
+        reads none of what follows the first byte that differs.
+
+        Without that header in ``memory_text`` (no memory text, or none
+        before the header), the head is ``parts.head`` alone and the memory
+        text follows ``parts.volatile`` as a whole.
+        """
+        from config.prompts.prompts_memory import find_static_prefix_end
+
+        split = find_static_prefix_end(memory_text) or 0
+        head = parts.head + memory_text[:split]
+        return StaticPrefixText(
+            head + parts.volatile + memory_text[split:] + tail,
+            static_prefix_len=len(head),
+        )
+
+    async def _build_initial_prompt_parts(self) -> OpeningPromptParts:
+        """Build what the session prompt has besides memory, apart by how often it changes.
+
+        ``head``: the opening (which says whether the task agent is there),
+        the character card and the habitual-phrase list, alike from one
+        session to the next. ``volatile``: the tasks under way, the user's
+        topic bans and the recently discussed topics, any of which may differ
+        at the next rebuild. ``_compose_session_prompt`` places the long-term
+        memory between them.
+        """
         # prompts_sys keys: zh / zh-TW / en ... A short code would fold zh-TW into zh.
         _lang = normalize_sys_prompt_locale(self.user_language)
         if self._is_agent_enabled():
             # The opening names no capabilities and no plugins, on purpose: a
             # list here breaks character, and what can be done is answered by
             # the task tools' receipts.
-            prompt = (
+            head = (
                 _loc(SESSION_INIT_PROMPT_AGENT, _lang).format(name=self.lanlan_name)
                 + self.lanlan_prompt
             )
@@ -305,14 +344,18 @@ class NotifyMixin:
             # turn check: say so in the opening, or she promises what nothing will
             # do. Only the master switch is looked at (owner, 2026-11-26): the task
             # agent starts with it alone.
-            prompt = (
+            head = (
                 _loc(SESSION_INIT_PROMPT, _lang).format(name=self.lanlan_name)
                 + _loc(SESSION_INIT_NO_NEKOPOWER, _lang)
                 + self.lanlan_prompt
             )
+        # Running tasks, bans and recent topics: the tasks come back empty
+        # when the agent server does not answer in time, bans are listed by
+        # when they were last seen, topics cover only the last few minutes.
+        volatile = ""
         if self._is_agent_enabled():
             active_tasks_prompt = await self._fetch_active_agent_tasks_prompt()
-            prompt += active_tasks_prompt
+            volatile += active_tasks_prompt
 
         # Record/query key: empty lanlan_name uses default, matching sinks
         # that write directives to default buckets for empty/default lanlan;
@@ -334,7 +377,7 @@ class NotifyMixin:
         try:
             from memory.user_directives import get_user_directives_manager
 
-            prompt += await NotifyMixin._arender_directives_block(
+            volatile += await NotifyMixin._arender_directives_block(
                 get_user_directives_manager(),
                 _directives_key,
                 _directives_lang,
@@ -359,7 +402,7 @@ class NotifyMixin:
             await anti_repeat_corpus.apreload(_directives_key)
             topics = anti_repeat_corpus.top_recent_topics(_directives_key)
             topic_block = render_recent_topics_block(topics, _directives_lang)
-            prompt += topic_block
+            volatile += topic_block
             if topic_block:
                 from memory.anti_repeat_effects import (
                     record_anti_repeat_soft_hint,
@@ -391,7 +434,7 @@ class NotifyMixin:
                     _directives_key, _directives_lang,
                 )
                 phrase_block = render_habitual_phrases_block(phrases, _directives_lang)
-                prompt += phrase_block
+                head += phrase_block
                 if phrase_block:
                     from memory.anti_repeat_effects import (
                         record_anti_repeat_phrase_hint,
@@ -404,7 +447,7 @@ class NotifyMixin:
                 _exc,
             )
 
-        return prompt
+        return OpeningPromptParts(head=head, volatile=volatile)
 
     async def _inject_pending_user_directives(self) -> None:
         """Carry freshly recorded ban-topic directives into the NEXT session.

@@ -699,7 +699,20 @@ class TaskAgentSession(SessionInbox):
         self.session_id = spec.session_id
         self._host = host
         self._emit_sink = emit
-        self._model = model if model is not None else LLMClientProvider(spec.model)
+        # Explicit cache breakpoints pay a write surcharge that only a later
+        # request reading the same head within the provider's cache time pays
+        # back: a tool loop sends many such requests. A dialogue session (the
+        # messenger) mostly sends one per turn, and a session opened only to be
+        # summed up after its cache has gone cold sends one: both stay on the
+        # provider's implicit caching.
+        self._model = (
+            model
+            if model is not None
+            else LLMClientProvider(
+                spec.model,
+                explicit_cache=spec.prompt_profile != "dialogue" and not spec.idle_compaction,
+            )
+        )
         if isinstance(self._model, LLMClientProvider):
             # The provider may turn out to take no pictures; the host is told
             # so it can remember that for the sessions it starts later.
@@ -4210,6 +4223,19 @@ class TaskAgentSession(SessionInbox):
             complete_extra["use_fallback"] = True
         if isinstance(self._model, LLMClientProvider):
             complete_extra["used_fallback_out"] = fallback_flag
+        # Pictures stay in the request while the provider's cache is known to
+        # work for this session and is likely still warm: dropping them would
+        # change the request from the first picture on, so everything after it
+        # would be read at the full price. The size the request is cut to
+        # (``_shrink_for_summary``) already counts each picture. Without a cache
+        # seen, on the fallback model (whose cache this session never warmed),
+        # or in a session opened to be summed up after it went idle (later than
+        # the cache keeps), they are left out as before.
+        strip_images = (
+            not self._cache_observed
+            or self._summarize_with_fallback
+            or self.spec.idle_compaction
+        )
         fb_kind_token = _FALLBACK_KIND.set("summary")
         try:
             reply = await self._model.complete(
@@ -4223,7 +4249,7 @@ class TaskAgentSession(SessionInbox):
                 max_tokens=max_tokens,
                 signal=signal,
                 skip_cache_write=True,
-                strip_images=True,
+                strip_images=strip_images,
                 **complete_extra,
             )
         except (ModelRequestError, RequestRefusedError, ContextOverflowError) as exc:

@@ -1224,6 +1224,47 @@ async def test_dialogue_turn_honors_session_model_override_and_preserves_settled
 
 
 @pytest.mark.asyncio
+async def test_dialogue_turn_spec_says_whether_prompt_caching_works_for_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a task agent's spec does: compaction and pruning keep a warm head where caching works."""
+    runtimes: list[_FakeDialogueRuntime] = []
+
+    def _factory(on_event: Any, cb: Any) -> _FakeDialogueRuntime:
+        rt = _FakeDialogueRuntime(on_event, cb, reply_text="Hi there!")
+        runtimes.append(rt)
+        return rt
+
+    host = NekoPowerHost(
+        root=tmp_path / "cache_hint",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "default-agent-model", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-default"}
+        ),
+        runtime_factory=_factory,
+    )
+    looked_up: list[str] = []
+
+    async def _cache_known(model: Any) -> bool:
+        looked_up.append(model.model)
+        return True
+
+    try:
+        r1 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 1")
+        assert r1.ok is True
+        # Nothing observed for this model yet.
+        assert runtimes[-1].started_specs[-1].cache_supported is False
+
+        monkeypatch.setattr(host.task_agents, "model_cache_supported", _cache_known)
+        r2 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 2")
+        assert r2.ok is True and r2.session_id == r1.session_id
+        assert runtimes[-1].started_specs[-1].cache_supported is True
+        assert looked_up == ["default-agent-model"]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_dialogue_turn_skips_dismissed_messenger_and_hides_from_board(tmp_path: Path) -> None:
     """A dismissed Messenger agent must disappear from board.channels and fall back without starting runtime."""
     runtimes: list[_FakeDialogueRuntime] = []

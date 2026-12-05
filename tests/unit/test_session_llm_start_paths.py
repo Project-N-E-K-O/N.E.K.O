@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import main_logic.core as core_facade  # noqa: E402
 import main_logic.core.lifecycle as lifecycle  # noqa: E402
 from main_logic.core import LLMSessionManager  # noqa: E402
+from main_logic.core._shared import OpeningPromptParts  # noqa: E402
 
 
 class _StubClient:
@@ -120,7 +121,7 @@ def _make_manager(monkeypatch, *, input_mode):
     )
 
     mgr._get_text_guard_max_length = lambda: 4096
-    mgr._build_initial_prompt = _async_return("PROMPT ")
+    mgr._build_initial_prompt_parts = _async_return(OpeningPromptParts(head="PROMPT ", volatile=""))
     mgr._snapshot_next_session_context_messages = lambda: []
     mgr._mark_pending_context_appends_delivered_in_start_prompt = lambda *a, **k: None
     mgr._clear_pending_context_start_prompt_marks = lambda *a, **k: None
@@ -191,7 +192,7 @@ async def test_session_creation_does_not_emit_prompt_content(
 ):
     sentinel = "PRIVATE_PROMPT_SENTINEL_2635"
     mgr = _make_manager(monkeypatch, input_mode=input_mode)
-    mgr._build_initial_prompt = _async_return(sentinel)
+    mgr._build_initial_prompt_parts = _async_return(OpeningPromptParts(head=sentinel, volatile=""))
 
     logged = []
 

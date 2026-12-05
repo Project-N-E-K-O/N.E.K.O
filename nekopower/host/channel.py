@@ -1254,6 +1254,12 @@ class ChannelService:
                 if (template.source == SOURCE_BUILTIN and template.name == "messenger")
                 else min(max_requests, template.max_requests or max_requests)
             )
+            # As for a task agent (``TaskAgentManager._spec``): compaction and
+            # pruning keep the head of the request where caching is known to work.
+            cache_supported = False
+            cache_supported_of = getattr(self._task_agents, "model_cache_supported", None)
+            if callable(cache_supported_of):
+                cache_supported = bool(await _await_with_deadline(cache_supported_of(model_cfg), deadline))
             spec_kwargs: dict[str, Any] = {
                 "session_id": session.id,
                 "workdir": work_dir,
@@ -1266,6 +1272,7 @@ class ChannelService:
                 "disabled_tools": disabled_tools,
                 "gateway": GatewaySpec(url=gateway_url, token=token),
                 "limits": RuntimeLimits(max_turns=effective_max_turns),
+                "cache_supported": cache_supported,
             }
             if "prompt_profile" in getattr(TaskAgentSpec, "model_fields", {}):
                 if "dialogue" not in PROMPT_PROFILES:
