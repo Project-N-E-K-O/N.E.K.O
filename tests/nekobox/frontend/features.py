@@ -67,6 +67,9 @@ ICEBREAKER_BLOCKING_SECONDS = 2 * 60 * 60
 TOUR_ROUNDS = 7
 #: The page accepts a song card nobody pressed after this long, while the window is visible.
 MUSIC_COUNTDOWN_SECONDS = 10.0
+#: How long an accepted song would have kept the page's player busy: nothing is played here and its length is
+#: not known, so a song of usual length. Meanwhile the page counts the music as taken, as it would while playing.
+MUSIC_ASSUMED_PLAY_SECONDS = 210.0
 SETTINGS_TASK_PREFIX = "self-settings:"
 #: Recommendation categories delivered as they are: no accept or skip, only "shown".
 DIRECT_CATEGORIES = frozenset({"meme"})
@@ -396,6 +399,8 @@ class Features:
         self._settings_cards: dict[str, dict[str, Any]] = {}
         self._recommendations: dict[str, dict[str, Any]] = {}
         self._songs: dict[str, dict[str, Any]] = {}
+        #: Until when an accepted song would still be playing (simulated epoch); see ``MUSIC_ASSUMED_PLAY_SECONDS``.
+        self._song_taken_until = 0.0
         #: The page was told to reload (a persona change while a session was open).
         self.reload_requested = False
         #: The icebreaker just ended: the greeting the page held back is due now.
@@ -447,9 +452,14 @@ class Features:
         """A song card is up and nobody decided on it: the page counts the music as taken."""
         return bool(self._songs)
 
-    def proactive_request(self) -> dict[str, Any] | None:
+    def music_taken(self, now: float | None = None) -> bool:
+        """The music counts as taken: a song card waits, or (given the time) an accepted song would still be playing."""
+        return self.music_occupied or (now is not None and now < self._song_taken_until)
+
+    def proactive_request(self, now: float | None = None) -> dict[str, Any] | None:
         """The fields of the next proactive request as the page builds them; None when the page sends none."""
         settings = self.settings
+        taken = self.music_taken(now)
         if not self.proactive_on:
             return None
         modes = []
@@ -458,7 +468,7 @@ class Features:
                 continue
             if mode == "personal":
                 continue  # needs a signed-in social account
-            if mode == "music" and self.music_occupied:
+            if mode == "music" and taken:
                 continue
             modes.append(mode)
         mini_game = bool(settings.get("proactiveMiniGameInviteEnabled"))
@@ -467,7 +477,7 @@ class Features:
             return None
         return {
             "enabled_modes": modes, "base_interval_seconds": self.base_interval_seconds,
-            "is_music_occupied": self.music_occupied, "mini_game_invite_enabled": mini_game,
+            "is_music_occupied": taken, "mini_game_invite_enabled": mini_game,
             "theater_invite_enabled": theater,
         }
 
@@ -495,7 +505,7 @@ class Features:
         while proactive chat is off; for two hours after an icebreaker left
         unfinished, from its last step.
         """
-        if self._icebreaker is not None or self.proactive_request() is None:
+        if self._icebreaker is not None or self.proactive_request(now) is None:
             return float("inf")
         return self.storage.icebreaker_block_ends(now)
 
@@ -558,6 +568,7 @@ class Features:
         self._settings_cards.clear()
         self._recommendations.clear()
         self._songs.clear()
+        self._song_taken_until = 0.0
 
     # ------------------------------------------------------------ persona
 
@@ -1154,6 +1165,9 @@ class Features:
             return result, song
         self._songs.pop(recommendation_id, None)
         self.pressables.withdraw(f"music:{recommendation_id}")
+        if result == "saved" and decision == "accepted":
+            # The page would play it now; it is not played here, but the player counts as busy for a song's length.
+            self._song_taken_until = max(self._song_taken_until, now + MUSIC_ASSUMED_PLAY_SECONDS)
         return result, song
 
     async def _press_song(self, button: Button, now: float) -> list[Shown]:
@@ -1296,6 +1310,7 @@ __all__ = [
     "Features",
     "HER_LINE",
     "ICEBREAKER_BLOCKING_SECONDS",
+    "MUSIC_ASSUMED_PLAY_SECONDS",
     "MUSIC_COUNTDOWN_SECONDS",
     "NEKO_LINE",
     "PageStorage",

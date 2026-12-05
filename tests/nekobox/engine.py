@@ -1840,6 +1840,7 @@ class Engine:
                 self._event("greeting_held", session_id=session.session_id)
                 self._counts["greetings_held"] += 1
                 return
+        self._event("greeting_check", session_id=session.session_id)
         await self.front.greeting_check()
         await asyncio.sleep(0.5)
         await self.stack.wait_quiet(45.0)
@@ -2895,7 +2896,7 @@ class Engine:
                     assert self._timer is not None
                     timer = self._timer
                     continue
-                page_fields = self.features.proactive_request() or {}
+                page_fields = self.features.proactive_request(self.sim_epoch()) or {}
             request_started = time.monotonic()
             result = await self.front.proactive_chat(
                 enabled_modes=list(page_fields.get("enabled_modes", proactive.enabled_modes)),

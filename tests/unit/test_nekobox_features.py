@@ -967,3 +967,22 @@ def test_an_answer_whose_fate_cannot_even_be_looked_into_greys_the_card_until_it
     else:
         assert "不知道改没改成" in known[0].text and not features.pressables.groups()
     assert len([item for item in backend.requests if item["path"].endswith("/answer")]) == 1
+
+
+def test_an_accepted_song_keeps_the_music_taken_for_a_songs_length_though_nothing_plays():
+    backend = Backend()
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING)
+        await features.press(_labels(shown)["听听看"], DAY1_MORNING + 4)
+
+    _run(scenario())
+    during = features.proactive_request(DAY1_MORNING + 60)
+    after = features.proactive_request(DAY1_MORNING + 4 + ft.MUSIC_ASSUMED_PLAY_SECONDS + 1)
+    assert "music" not in during["enabled_modes"] and during["is_music_occupied"] is True
+    assert "music" in after["enabled_modes"] and after["is_music_occupied"] is False
+    # Without a time only a waiting card counts; closing the window stops the player.
+    assert features.proactive_request()["is_music_occupied"] is False
+    _run(features.on_page_closed(DAY1_MORNING + 70))
+    assert features.proactive_request(DAY1_MORNING + 71)["is_music_occupied"] is False
