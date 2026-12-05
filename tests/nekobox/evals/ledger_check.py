@@ -52,7 +52,7 @@ from typing import Any, Callable
 
 from tests.nekobox import llm, records
 from tests.nekobox.evals import blackbox, textmatch, tasks as tasks_module
-from tests.nekobox.evals.cleaning import scrub_deep, scrub_text
+from tests.nekobox.evals.cleaning import remember_keys, scrub_deep, scrub_text
 from tests.nekobox.llm import LlmCallRecord, LlmError
 from tests.nekobox.model_config import ModelGroupConfig
 
@@ -324,7 +324,13 @@ async def spot_check(
     chat: Callable[..., Any] = llm.chat_completion, log: Callable[[str], None] = print,
     messages: list[blackbox.Message] | None = None,
 ) -> dict[str, Any]:
-    """Ask the model about every sampled message not answered yet. Returns what was done and what it cost."""
+    """Ask the model about every sampled message not answered yet. Returns what was done and what it cost.
+
+    What is sent is read out of the run: every key of this machine's key
+    file is made known to the scrubber first, a key of any shape included,
+    whichever command called this.
+    """
+    remember_keys()
     settings = settings or SpotSettings()
     if model is None:
         from tests.nekobox.evals import judge_model

@@ -461,6 +461,20 @@ def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir, 
     monkeypatch.undo()
 
 
+def test_the_spot_check_sends_no_key_of_this_machine_whatever_its_shape(run_dir, tmp_path, monkeypatch):
+    # A key of no known shape, in another section of the key file than the one the model is resolved from.
+    plain = "correct horse battery staple 0451"
+    key_file = tmp_path / "keys.json"
+    _json(key_file, {"openai": {"base_url": "https://example.test/v1", "api_key": "k"}, "relay": {"api_key": plain}})
+    monkeypatch.setenv("NEKOBOX_KEYS_FILE", str(key_file))
+    record = run_dir / "record" / "conversation.jsonl"
+    record.write_bytes(record.read_bytes().decode("utf-8").replace("汤圆真能跑", "汤圆真能跑 " + plain).encode("utf-8"))
+    chat = StandIn()
+    asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=chat, log=lambda _line: None))
+    assert chat.before["顺手买的吧 不说了"].startswith("汤圆真能跑")
+    assert all(plain not in text for text in chat.before.values())
+
+
 def test_a_fact_told_in_part_is_neither_over_reported_nor_told(run_dir):
     # The coffee entry: the model says the message tells it in part.
     asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(partly=("coffee",)), log=lambda _line: None))
