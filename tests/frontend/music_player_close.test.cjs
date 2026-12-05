@@ -1781,3 +1781,27 @@ for (const transport of ['ipc', 'broadcast']) test(`a mirrored owner coming aliv
     assert.equal(s.w.isMusicAudible(), true);
     assert.equal(changes, before + 1);
 });
+
+test('a short replay that ends again still submits its listened interval', async t => {
+    const s = createSurface(t), events = [];
+    const offerContext = { owner_key: 'a'.repeat(64), offer_id: 'offer-replay', origin_context: { capture: { tick_ms: 1 } } };
+    s.w.nekoFeedbackCapture = { capture: () => ({ clear_generation: 1, capture: { tick_ms: Math.floor(s.w.performance.now()) } }) };
+    s.w.nekoMusicRecommendations = { recordPlayback(id, kind, fields) { events.push(JSON.parse(JSON.stringify({ id, kind, fields }))); } };
+    const playing = s.w.sendMusicMessageDetailed({name:'replay', url:'https://music.163.com/test.mp3'}, true,
+        {recommendationId:'offer-replay', offerContext});
+    await s.advance(100); await playing;
+    const player = s.players[0], audio = player.audio;
+    for (let i = 1; i <= 2; i++) { await s.advance(1000); audio.currentTime = i; player.emit('timeupdate'); }
+    audio.ended = true; player.emit('ended');
+    assert.equal(events.findLast(e => e.kind !== 'measurement').kind, 'ended');
+    const before = events.length;
+    await audio.play();
+    for (let i = 1; i <= 3; i++) { await s.advance(1000); audio.currentTime = i; player.emit('timeupdate'); }
+    // Below the 15-second checkpoint: only the second end can submit these seconds.
+    assert.equal(events.length, before);
+    audio.ended = true; player.emit('ended');
+    const replay = events.slice(before).find(e => e.fields && e.fields.measurement);
+    assert.ok(replay, 'ending a short replay again submits its interval');
+    assert.equal(replay.fields.measurement.range_end_ms - replay.fields.measurement.range_start_ms, 3000);
+    assert.equal(events.filter(e => e.kind === 'ended').length, 1, 'the business state is not recorded twice');
+});

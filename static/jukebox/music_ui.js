@@ -375,9 +375,6 @@
                 const audio = localPlayer && localPlayer.audio;
                 const kind = state === 'error' ? 'failed'
                     : state === 'ended' && audio && !audio.ended ? 'stopped' : state;
-                // Recovering from buffering or re-confirming after a reconnect repeats
-                // the same state; only real transitions are recommendation evidence.
-                if (kind === evidenceContext.recommendationLastState) return;
                 if (['ended', 'stopped', 'failed'].includes(evidenceContext.recommendationLastState)) {
                     // The original business state stays terminal. A real replay
                     // can still contribute its newly observed elapsed interval.
@@ -385,6 +382,9 @@
                         observeRecommendationPlayback(evidenceContext, audio, kind, false));
                     return;
                 }
+                // Recovering from buffering or re-confirming after a reconnect repeats
+                // the same state; only real transitions are recommendation evidence.
+                if (kind === evidenceContext.recommendationLastState) return;
                 let listened = 0;
                 const played = audio && audio.played;
                 if (played) {
