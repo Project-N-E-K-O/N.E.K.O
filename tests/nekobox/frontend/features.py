@@ -103,6 +103,7 @@ PAGE_DEFAULT_SETTINGS: dict[str, Any] = {
     "proactiveMiniGameInviteEnabled": True,
     "proactiveTheaterInviteEnabled": True,
     "proactiveChatInterval": 15.0,
+    "proactiveVisionInterval": 10.0,
 }
 #: The page's modes in the order it builds them, with the switch of each (``static/app/app-proactive.js``).
 MODE_SWITCHES = (
@@ -490,13 +491,22 @@ class Features:
     def proactive_on(self) -> bool:
         return self.settings.get("proactiveChatEnabled") is not False
 
+    def _seconds(self, key: str) -> float:
+        """An interval of the settings in seconds; the default when it is not one the settings allow (1 to 3600)."""
+        try:
+            value = float(self.settings.get(key))
+        except (TypeError, ValueError):
+            return float(self._defaults[key])
+        return value if 1.0 <= value <= 3600.0 else float(self._defaults[key])
+
     @property
     def base_interval_seconds(self) -> float:
-        try:
-            value = float(self.settings.get("proactiveChatInterval"))
-        except (TypeError, ValueError):
-            return float(self._defaults["proactiveChatInterval"])
-        return value if 1.0 <= value <= 3600.0 else float(self._defaults["proactiveChatInterval"])
+        return self._seconds("proactiveChatInterval")
+
+    @property
+    def vision_interval_seconds(self) -> float:
+        """How long the page lets pass at least between two looks at the screen for proactive chat."""
+        return self._seconds("proactiveVisionInterval")
 
     @property
     def music_occupied(self) -> bool:
@@ -548,6 +558,7 @@ class Features:
             "enabled_modes": modes, "base_interval_seconds": self.base_interval_seconds,
             "is_music_occupied": taken, "mini_game_invite_enabled": mini_game,
             "theater_invite_enabled": theater, "vision_chat_enabled": vision_chat,
+            "vision_interval_seconds": self.vision_interval_seconds,
         }
 
     # ------------------------------------------------------------ gates, state

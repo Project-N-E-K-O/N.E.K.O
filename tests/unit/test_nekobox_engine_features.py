@@ -9,6 +9,7 @@ conversation, when the greeting and proactive chat are held back.
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from tests.nekobox.frontend.features import Features
 from tests.nekobox.frontend.headless import Turn
@@ -214,6 +215,7 @@ async def test_a_song_card_from_a_proactive_answer_is_hers_to_press_and_holds_mu
     assert page.proactive_bodies[0]["enabled_modes"] == ["video", "music", "meme"]
     assert page.proactive_bodies[0]["is_music_occupied"] is False
     assert page.proactive_bodies[0]["vision_chat_enabled"] is True
+    assert page.proactive_bodies[0]["vision_interval_seconds"] == 10.0
     shown = results(engine)[1]
     assert "它推荐了一首歌：《晴天》— 周杰伦" in shown
     pressed = results(engine)[2]
@@ -418,6 +420,153 @@ async def test_a_changed_interval_keeps_the_stays_requests_and_its_cap(tmp_path,
     await engine._run_session(_session())
     assert _events(engine, "proactive_interval_changed")
     assert len(page.proactive_bodies) == 2 and page.proactive_bodies[1]["base"] == 20.0
+    # Both went on the window's timer, the one retimed to the new interval.
+    assert engine._timer.base == 20.0 and engine._timer.level == 2
+
+
+async def test_a_longer_interval_read_with_a_look_is_not_fired_on_the_old_one(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(10), leave("walk_away")], backend=backend, max_requests=2)
+    _done_with_the_icebreaker(engine)
+    original = page.proactive_chat
+
+    async def change_after_the_first(**kwargs):
+        answer = await original(**kwargs)
+        if len(page.proactive_bodies) == 1:
+            # Read with the page's next look, when the firing due on the old interval comes.
+            backend.settings = {"proactiveChatInterval": 1000}
+            page._ui_frames.append({"type": "conversation_settings_changed", "revision": 2,
+                                    "changed_keys": ["proactiveChatInterval"]})
+        return answer
+
+    page.proactive_chat = change_after_the_first
+    await engine._run_session(_session())
+    assert _events(engine, "proactive_interval_changed")
+    # Scheduled anew from it: ten minutes see no second request, neither at the old due time nor on the old interval.
+    assert len(page.proactive_bodies) == 1 and engine._timer.base == 1000.0
+
+
+# Thirty minutes: the next firing on ten minutes would still come in the stretch. Fifteen: it would come after it.
+@pytest.mark.parametrize("minutes", [30, 15])
+async def test_a_new_interval_read_at_a_song_cards_countdown_is_taken_up_then(tmp_path, minutes):
+    import datetime as dt
+
+    backend = Backend()
+    backend.onboarding = "completed"
+    backend.settings = {"proactiveChatInterval": 600}
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(minutes), leave("walk_away")], backend=backend,
+                                     max_requests=2)
+    _done_with_the_icebreaker(engine)
+    page.proactive_answer = {**ANSWER, "proactive_recommendations": []}
+    original = page.proactive_chat
+
+    async def change_after_the_first(**kwargs):
+        answer = await original(**kwargs)
+        if len(page.proactive_bodies) == 1:
+            # Read when the song card's ten seconds are up, long before the next firing on ten minutes.
+            backend.settings = {"proactiveChatInterval": 15}
+            page._ui_frames.append({"type": "conversation_settings_changed", "revision": 2,
+                                    "changed_keys": ["proactiveChatInterval"]})
+        return answer
+
+    page.proactive_chat = change_after_the_first
+    await engine._run_session(_session())
+    features = {event["what"]: event for event in _events(engine, "feature")}
+    assert features["song_decision"]["by"] == "countdown"
+    sent = [dt.datetime.fromisoformat(event["sim_time"]) for event in _events(engine, "proactive_request")]
+    assert len(sent) == 2 and (sent[1] - sent[0]).total_seconds() < 120
+
+
+async def test_a_reload_at_a_song_cards_countdown_goes_on_with_the_new_windows_timer(tmp_path, monkeypatch):
+    from tests.nekobox.frontend import proactive as proactive_module
+
+    # The old window's next firing is past its stop: on that window's timer the stretch would end there.
+    monkeypatch.setattr(proactive_module, "UNANSWERED_STOP_SECONDS", 1.0)
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(40), leave("walk_away")], backend=backend, max_requests=10)
+    _done_with_the_icebreaker(engine)
+    page.proactive_answer = {**ANSWER, "proactive_recommendations": []}
+    original = page.proactive_chat
+
+    async def reload_after_the_first(**kwargs):
+        answer = await original(**kwargs)
+        if len(page.proactive_bodies) == 1:
+            # The server tells the page to reload (a persona chosen meanwhile): read when the song card's ten
+            # seconds are up.
+            page._ui_frames.append({"type": "reload_page", "message": "{}"})
+        return answer
+
+    page.proactive_chat = reload_after_the_first
+    await engine._run_session(_session())
+    assert _events(engine, "page_reload")
+    # The new window's timer fired in the stretch; the one stop on record is its own, after its request.
+    assert len(page.proactive_bodies) == 2
+    stops = _events(engine, "proactive_stopped")
+    assert len(stops) <= 1 and all(stop["sim_time"] >= _events(engine, "proactive_request")[1]["sim_time"] for stop in stops)
+
+
+async def test_a_page_loaded_anew_has_not_looked_at_the_screen_yet(tmp_path):
+    from tests.unit.test_nekobox_engine import NOTHING
+
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, NOTHING, leave("walk_away")], backend=backend, max_requests=3)
+    _done_with_the_icebreaker(engine)
+    original_idle = engine._idle
+
+    async def look_then_reload(session, seconds, **kwargs):
+        # The window looked at the screen; then the server tells the page to reload.
+        page.last_screen_look = engine.sim_epoch()
+        page._ui_frames.append({"type": "reload_page", "message": "{}"})
+        return await original_idle(session, seconds, **kwargs)
+
+    engine._idle = look_then_reload
+    await engine._run_session(_session())
+    assert _events(engine, "page_reload") and page.last_screen_look is None
+
+
+async def test_a_reconnected_page_keeps_its_last_look_at_the_screen(tmp_path):
+    engine, page, backend = _with_features(tmp_path, [OPEN, OPEN, leave("walk_away")])
+    _drop_after_the_first_open(engine, page, backend)
+    dropping = engine._tool_open_app
+
+    async def open_app(call, moment):
+        result = await dropping(call, moment)
+        if page.dropped:
+            # The window looked at the screen before the server dropped its socket.
+            page.last_screen_look = 500.0
+        return result
+
+    engine._tool_open_app = open_app
+    await engine._run_session(_session())
+    assert any(event.get("reconnect") for event in _events(engine, "page_opened"))
+    assert page.last_screen_look == 500.0
+
+
+async def test_a_shorter_interval_read_with_a_reply_is_not_waited_for_on_the_old_one(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    backend.settings = {"proactiveChatInterval": 600}
+    engine, page, _ = _with_features(tmp_path, [OPEN, say("多找我聊聊"), wait(2), leave("walk_away")],
+                                     backend=backend, max_requests=1)
+    _done_with_the_icebreaker(engine)
+    original = page.reply_to
+
+    async def change_with_the_reply(text, *, timeout=0.0):
+        # NEKO changed the interval while it answered: the reply brings the notice along.
+        backend.settings = {"proactiveChatInterval": 15}
+        page.frames_with_reply = [{"type": "conversation_settings_changed", "revision": 2,
+                                   "changed_keys": ["proactiveChatInterval"]}]
+        return await original(text, timeout=timeout)
+
+    page.reply_to = change_with_the_reply
+    await engine._run_session(_session())
+    # Two minutes of waiting: on ten minutes nothing would have come.
+    assert _events(engine, "proactive_interval_changed")
+    assert len(page.proactive_bodies) == 1 and page.proactive_bodies[0]["base"] == 15.0
+    assert engine._timer.base == 15.0
 
 
 async def test_a_song_cards_countdown_is_carried_out_at_its_time_in_a_long_stretch(tmp_path):

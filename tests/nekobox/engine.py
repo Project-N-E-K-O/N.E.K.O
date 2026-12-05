@@ -1872,6 +1872,9 @@ class Engine:
         if self.front.connected:
             return
         self.front.vision_enabled = bool(self.config.proactive.vision and self.library is not None)
+        if not reconnect:
+            # A page loaded anew has not looked at the screen yet; a reconnected one keeps its last look.
+            self.front.last_screen_look = None
         await self.front.open()
         if not reconnect:
             # Songs named in what an earlier window received were that window's to search for: it is gone.
@@ -2441,6 +2444,29 @@ class Engine:
         # The page's own interval: the run's configuration, or what the conversation settings say now.
         base = self.features.base_interval_seconds if self.features is not None else proactive.base_interval_seconds
         self._timer = ProactiveTimer(base, self.rng, stop_when_unanswered=proactive.stop_when_unanswered)
+
+    def _retime_for_a_changed_interval(self, session: PlannedSession) -> bool:
+        """The interval in the settings is not the timer's: scheduled anew from it.
+
+        The page reschedules as soon as it reads changed settings, any of
+        them (``scheduleProactiveChat``); here only a changed interval
+        does: a change of any other setting leaves the next firing where it
+        was, where the page would start it anew from that moment. The
+        firing due on the old interval is dropped; the stay's requests and
+        who answered are as they were. Returns whether the interval had
+        changed.
+        """
+        if self.features is None or self._timer is None:
+            return False
+        interval = self.features.base_interval_seconds
+        if abs(self._timer.base - interval) <= 1e-9:
+            return False
+        self._event("proactive_interval_changed", session_id=session.session_id, seconds=interval)
+        retimed = ProactiveTimer(interval, self.rng, stop_when_unanswered=self.config.proactive.stop_when_unanswered)
+        retimed.restore(self._timer.state())
+        self._timer = retimed
+        self._timer_due = None
+        return True
 
     def _found(self) -> str:
         """How things stand as she sits down: the window open, dropped by the server, closed; the application off."""
@@ -3033,20 +3059,31 @@ class Engine:
             return True
 
         while True:
+            # Settings read since the next firing was worked out (with a reply, at the end of the last stretch)
+            # may have changed the interval: that firing is not waited for. From here on it is the window's
+            # timer as it is now, retimed here or with the last look.
+            self._retime_for_a_changed_interval(session)
+            assert self._timer is not None
+            timer = self._timer
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
             if self._timer_due is None:
                 self._timer_due = self.sim_epoch() + timer.next_delay()
             fire_at = max(self._timer_due, earliest)
-            if fire_at >= end_epoch:
-                # The next firing is not in this stretch: whether it would be held back is decided when it comes.
-                break
-            # What the page does by itself before then comes first, at its own time: a song card's ten seconds,
-            # a held greeting (which, NEKO having spoken, may end the stretch).
-            if await self._page_moments_until(fire_at, session, until_it_speaks=until_it_speaks):
+            # What the page does by itself before then (or before the stretch's end) comes first, at its own
+            # time: a song card's ten seconds, a held greeting (which, NEKO having spoken, may end the stretch).
+            if await self._page_moments_until(min(fire_at, end_epoch), session, until_it_speaks=until_it_speaks):
                 delivered_total += 1
                 if until_it_speaks:
                     self._take_what_came(session)
                     return delivered_total
+            if self._timer is not timer or self._retime_for_a_changed_interval(session):
+                # The page's own moments looked at it: a reload gave the window a timer of its own, or a new
+                # interval was read. The firing worked out on the old timer is not waited for, nor is a stop it
+                # would have met, nor is the stretch given up for it.
+                continue
+            if fire_at >= end_epoch:
+                # The next firing is not in this stretch: whether it would be held back is decided when it comes.
+                break
             # Before the sandbox cap: a stop that happens now is recorded.
             if await stopped_at(fire_at):
                 break
@@ -3106,17 +3143,8 @@ class Engine:
                     )
                     self._timer_due = min(held_until, end_epoch)
                     continue
-                if abs(timer.base - self.features.base_interval_seconds) > 1e-9:
-                    # The interval in the settings changed: the page schedules anew from it.
-                    self._event("proactive_interval_changed", session_id=session.session_id,
-                                seconds=self.features.base_interval_seconds)
-                    # Scheduled anew from the new interval; the stay's requests and who answered are as they were.
-                    retimed = ProactiveTimer(
-                        self.features.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered,
-                    )
-                    retimed.restore(timer.state())
-                    self._timer = timer = retimed
-                    self._timer_due = None
+                if self._retime_for_a_changed_interval(session):
+                    # Read with the look just now: the firing due on the old interval is not sent.
                     continue
                 page_fields = self.features.proactive_request(self.sim_epoch()) or {}
             request_started = time.monotonic()
@@ -3126,6 +3154,7 @@ class Engine:
                 now=self.sim_epoch(),
                 **{key: page_fields[key] for key in (
                     "is_music_occupied", "mini_game_invite_enabled", "theater_invite_enabled", "vision_chat_enabled",
+                    "vision_interval_seconds",
                 ) if key in page_fields},
             )
             if result.get("skipped"):
