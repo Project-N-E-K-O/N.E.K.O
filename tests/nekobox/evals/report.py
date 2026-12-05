@@ -840,6 +840,8 @@ def scores_without(
     truth = truth_module.build_truth([row for row in rows if row.get("seq") not in dropped])
     texts = [entry.text for day in box.days for entry in box.memory[day]]
     matcher = whitebox.Matcher(list(truth.facts.values()), texts, box.matcher.embedder)
+    # The words weigh what they weighed for the scores beside these: only what was taken out moves the numbers.
+    matcher.corpus = box.matcher.corpus
     smaller = dataclasses.replace(box, truth=truth, tracks=whitebox.build_tracks(truth, box.memory, matcher), matcher=matcher)
     labels = tasks_module.presence_labels(run_dir, judge, tasks) if judge else None
     white = smaller.results(labels or None, with_prompts=False)

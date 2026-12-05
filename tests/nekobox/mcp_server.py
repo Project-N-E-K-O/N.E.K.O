@@ -536,7 +536,7 @@ def read_simuser_notes_impl(run: str, day: int | None, session_id: str | None, a
     curve = simuser_side.come_back_curve(run_dir)
     out: dict[str, Any] = {
         "run": run_dir.name, "in_scores": False, "count": len(shown), "notes": shown,
-        "by_item": simuser_side.notes_by_item(notes),
+        "by_item": simuser_side.notes_by_item(shown),
         "come_back": {key: value for key, value in curve.items() if key not in ("moments_list", "grid")},
     }
     if not as_verdicts:

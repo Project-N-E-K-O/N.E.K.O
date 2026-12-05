@@ -207,9 +207,11 @@ def her_verdicts(
                 if reading is None:
                     drop("verdict_unknown")
                     continue
+                # Her last note on the answer is her verdict; every note on it stays listed.
+                earlier = probe_rows.get(found["task_id"], {}).get("notes", [])
                 probe_rows[found["task_id"]] = {
                     "task_id": found["task_id"], "kind": "probe_answer", "judge": judge, "verdict": reading,
-                    "her_verdict": verdict, "notes": [note["note"]], "rationale": str(note.get("why") or ""),
+                    "her_verdict": verdict, "notes": earlier + [note["note"]], "rationale": str(note.get("why") or ""),
                     "task_digest": found.get("digest"),
                 }
                 placed[note["note"]] = found["task_id"]

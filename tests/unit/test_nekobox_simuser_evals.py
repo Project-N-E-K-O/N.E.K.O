@@ -237,6 +237,15 @@ def test_a_session_she_took_part_in_without_a_note_is_compared_as_one_she_found_
     assert {verdict["task_id"] for verdict in unseen["verdicts"]} == {"conv-d01-evening"}
 
 
+def test_several_notes_on_one_answer_are_all_listed_and_the_last_one_counts(run_dir, box):
+    built = _tasks(run_dir, box)
+    notes = simuser_side.load_notes(run_dir)
+    again = {**next(note for note in notes if note["note"] == 6), "note": 12, "verdict": "fail", "verdict_as_written": "fail"}
+    her = simuser_side.her_verdicts(run_dir, built, _messages(run_dir), notes + [again])
+    row = next(row for row in her["verdicts"] if row["task_id"] == "probe-13")
+    assert row["notes"] == [6, 12] and row["verdict"] == "wrong_or_dodged"
+
+
 def test_what_she_was_shown_is_read_from_her_context(run_dir):
     assert simuser_side.seen_messages(run_dir) == {2, 4, 6, 7, 8, 10, 12, 14, 16}
     (run_dir / "record" / "simuser_context.jsonl").unlink()
@@ -348,7 +357,7 @@ def test_what_the_floor_pulled_out_is_her_marked_messages_and_all_said_after_it_
     assert simuser_side.floor_messages(run_dir, _messages(run_dir)) == {15, 16, 17}
 
 
-def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_in_them(run_dir, box):
+def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_in_them(run_dir, box, monkeypatch):
     built = _judged(run_dir, box)
     # The judge counts NEKO's reply to the message the floor pulled out as memory used right.
     tasks_module.submit_verdict(run_dir, "conv-d02-evening", JUDGE, {"items": [{"seq": 16, "verdict": "correct_use"}]})
@@ -366,6 +375,12 @@ def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_
     assert made["scores"]["samples"]["use_accuracy"] == 1 and made["scores"]["parts"]["use_accuracy"] == 0.0
     # The unasked message said after the floor began (17) is out of the repeat count as well.
     assert full["samples"]["proactive_variety"] == 3 and made["scores"]["samples"]["proactive_variety"] == 2
+    # The words weigh what they weigh for the full scores: only what was taken out moves the numbers.
+    corpora = []
+    real = whitebox.build_tracks
+    monkeypatch.setattr(whitebox, "build_tracks", lambda truth, days, matcher: corpora.append(matcher.corpus) or real(truth, days, matcher))
+    report_module.scores_without(run_dir, box, JUDGE, built, messages, black, message_seqs=floor)
+    assert corpora == [box.matcher.corpus]
     # Nothing to leave out: no second set of scores.
     assert report_module.scores_without(run_dir, box, JUDGE, built, messages, black) is None
 
@@ -548,11 +563,24 @@ def test_the_spot_check_asks_where_the_model_judge_asks(run_dir, monkeypatch):
 
     monkeypatch.setattr(judge_model, "run", judged)
     monkeypatch.setattr(ledger_check, "spot_check", spot)
-    judge = judge_model.JudgeSettings(model="judge-1", provider="relay", key_source={"file_section": "relay"}, timeout=33.0)
+    judge = judge_model.JudgeSettings(
+        model="judge-1", provider="relay", key_source={"file_section": "relay"}, timeout=33.0, max_tokens=9000, budget_usd=0.25,
+    )
     pipeline.evaluate_run(run_dir, judge=judge, use_vectors=False, log=lambda _line: None)
-    assert [(item.model, item.provider, item.key_source, item.timeout) for item in seen] == [
-        ("judge-1", "relay", {"file_section": "relay"}, 33.0),
+    assert [(item.model, item.provider, item.key_source, item.timeout, item.max_tokens, item.budget_usd) for item in seen] == [
+        ("judge-1", "relay", {"file_section": "relay"}, 33.0, 9000, 0.25),
     ]
+
+
+def test_a_fault_of_the_spot_check_does_not_undo_the_evaluation(run_dir, monkeypatch):
+    said: list[str] = []
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("a fault of its own")
+
+    monkeypatch.setattr(ledger_check, "spot_check", broken)
+    assert pipeline.check_ledger(run_dir, log=said.append) is None
+    assert said == ["[nekobox ledger] spot check stopped by RuntimeError: a fault of its own"]
 
 
 # ---------------------------------------------------------------- compare

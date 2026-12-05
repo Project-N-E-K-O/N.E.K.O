@@ -79,10 +79,12 @@ def check_ledger(
 ) -> dict[str, Any] | None:
     """The ledger's model spot check (new model calls; see :mod:`.ledger_check`). None when it could not start.
 
-    ``judge``: the model judge's settings, whose model, provider and key
-    source the spot check then uses as well (it asks the same endpoint);
-    ``model`` names a model when there are none. A missing key or address
-    leaves the evaluation as it is: the literal check still goes into the
+    ``judge``: the model judge's settings, whose model, provider, key
+    source, timeout and output limit the spot check then uses as well (it
+    asks the same endpoint), and whose budget is its own cap for this pass
+    too; ``model`` names a model when there are none. The spot check is
+    optional: whatever stops it (no key, no address, a fault of its own)
+    leaves the evaluation as it is, the literal check still goes into the
     report, and the log says why the spot check did not run.
     """
     from tests.nekobox import keys
@@ -93,10 +95,15 @@ def check_ledger(
         settings.provider = judge.provider
         settings.key_source = dict(judge.key_source)
         settings.timeout = judge.timeout
+        settings.max_tokens = judge.max_tokens
+        settings.budget_usd = judge.budget_usd
     try:
         return asyncio.run(ledger_check.spot_check(run_dir, settings, log=log))
     except keys.KeyError_ as exc:
         log(f"[nekobox ledger] spot check not run: {exc}")
+        return None
+    except Exception as exc:  # noqa: BLE001 - an optional check must not undo an evaluation the judge has paid for
+        log(f"[nekobox ledger] spot check stopped by {type(exc).__name__}: {exc}")
         return None
 
 
