@@ -2441,7 +2441,7 @@ async def _new_dialog(
                 'locale_admission_order': locale_admission_order,
                 'generation': generation,
             }
-            async with outbox_infra._outbox_schedule_lock(lanlan_name):
+            async with outbox_infra._outbox_enqueue(lanlan_name):
                 try:
                     op_id = await runtime.outbox.aappend_pending(
                         lanlan_name,

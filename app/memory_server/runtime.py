@@ -783,6 +783,10 @@ async def release_character_resources(
     # drain them and their spawned post-turn tasks before disposing any manager.
     from . import outbox_infra, post_turn
 
+    # A cloud download can reopen the same name without a publication hold.
+    # Its new roster may be visible before an earlier replay scan finishes.
+    outbox_infra._invalidate_resumed_outbox_replays(lanlan_name)
+
     # One budget for the whole release: drain plus both lock waits must fit caller
     # timeouts, or abandoned/compensated calls still dispose in the background.
     deadline = (

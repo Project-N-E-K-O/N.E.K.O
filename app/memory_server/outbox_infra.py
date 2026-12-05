@@ -24,7 +24,8 @@ stale; tests monkeypatch it on this module.
 """
 
 import asyncio
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import os
 from typing import Awaitable, Callable
@@ -59,11 +60,13 @@ def get_current_outbox_op_id() -> str | None:
 _REPLAY_CONCURRENCY = 2
 _replay_semaphore: asyncio.Semaphore | None = None  # Construct lazily, bound to the event loop.
 _outbox_schedule_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_pending_outbox_enqueues: dict[str, set[asyncio.Event]] = {}
 _running_outbox_ops: dict[str, set[str]] = {}
+_resumed_outbox_fences: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
 
 
 def _outbox_schedule_lock(name: str) -> asyncio.Lock:
-    """Serialize enqueue-and-spawn with replay scans of the same ledger."""
+    """Keep new enqueues and other scans out of a replay's ledger snapshot."""
     lock = _outbox_schedule_locks.get(name)
     if lock is None:
         lock = asyncio.Lock()
@@ -71,10 +74,28 @@ def _outbox_schedule_lock(name: str) -> asyncio.Lock:
     return lock
 
 
+@asynccontextmanager
+async def _outbox_enqueue(name: str) -> AsyncIterator[None]:
+    """Register a live append until its task is visible to replay."""
+    complete = asyncio.Event()
+    async with _outbox_schedule_lock(name):
+        enqueues = _pending_outbox_enqueues.setdefault(name, set())
+        enqueues.add(complete)
+    try:
+        # The append goes through the outbox's own file lock. Concurrent live
+        # enqueues can finish in either order.
+        yield
+    finally:
+        enqueues.remove(complete)
+        if not enqueues:
+            _pending_outbox_enqueues.pop(name)
+        complete.set()
+
+
 def _spawn_outbox_op(
     name: str, op_id: str, operation: Coroutine[None, None, None],
 ) -> asyncio.Task:
-    """Spawn a durable operation while holding its character's schedule lock."""
+    """Spawn a durable operation during a live enqueue or replay scan."""
     from . import post_turn
 
     task = post_turn._track_character_post_turn_task(
@@ -252,16 +273,20 @@ async def _replay_pending_outbox() -> list[asyncio.Task]:
 
 
 async def _replay_pending_outbox_for(
-    name: str, *, active_only: bool = False,
+    name: str, *, release_fence: asyncio.Event | None = None,
 ) -> list[asyncio.Task]:
     """Replay one ledger while honoring active work and character retirement."""
     from . import review
 
     global _replay_semaphore
     async with _outbox_schedule_lock(name):
+        if release_fence is not None and release_fence.is_set():
+            return []
         if not review.is_character_periodic_write_admitted(name):
             return []
-        generation = review._capture_character_admission_generation(name) if active_only else None
+        generation = review._capture_character_admission_generation(name) if release_fence is not None else None
+        for complete in tuple(_pending_outbox_enqueues.get(name, ())):
+            await complete.wait()
         # A task may append its done record while the read is in flight. Exclude
         # it from this snapshot even if its done callback has already run.
         running = set(_running_outbox_ops.get(name, ()))
@@ -275,7 +300,7 @@ async def _replay_pending_outbox_for(
         if not pending:
             # Opportunistic compaction handles accumulated done rows. Failure affects only space reclamation,
             # not the main flow; log at debug for observability.
-            if not active_only:
+            if release_fence is None:
                 try:
                     dropped = await runtime.outbox.amaybe_compact(name)
                     if dropped:
@@ -285,10 +310,10 @@ async def _replay_pending_outbox_for(
             return []
         # Unlike startup recovery, a resume must not recreate a retired name
         # after publication has moved or removed its directory.
-        if active_only:
+        if release_fence is not None:
             if not await review.ais_character_periodic_write_admitted(name):
                 return []
-            if generation != review._capture_character_admission_generation(name):
+            if release_fence.is_set() or generation != review._capture_character_admission_generation(name):
                 return []
         pending = [op for op in pending if op.get('op_id') not in running]
         if not pending:
@@ -312,6 +337,13 @@ async def _replay_pending_outbox_for(
         return spawned
 
 
+def _invalidate_resumed_outbox_replays(name: str) -> None:
+    """Fence earlier scans when this service accepts a character release."""
+    release_fence = _resumed_outbox_fences.pop(name, None)
+    if release_fence is not None:
+        release_fence.set()
+
+
 def _schedule_resumed_outbox_replay(name: str) -> None:
     if runtime.outbox is None:
         return
@@ -320,8 +352,17 @@ def _schedule_resumed_outbox_replay(name: str) -> None:
     except HTTPException:
         return
 
-    from . import post_turn
+    from . import post_turn, review
+
+    if not review.is_character_periodic_write_admitted(name):
+        return
+    # Capture the memory server's release boundary when scheduling, before
+    # the scan can wait for another task or read the ledger.
+    release_fence = _resumed_outbox_fences.get(name)
+    if release_fence is None:
+        release_fence = asyncio.Event()
+        _resumed_outbox_fences[name] = release_fence
 
     post_turn._track_character_post_turn_task(
-        name, runtime._spawn_background_task(_replay_pending_outbox_for(name, active_only=True)),
+        name, runtime._spawn_background_task(_replay_pending_outbox_for(name, release_fence=release_fence)),
     )

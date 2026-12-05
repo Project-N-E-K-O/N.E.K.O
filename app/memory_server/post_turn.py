@@ -233,7 +233,7 @@ async def _spawn_outbox_post_turn_signals(
             render_language,
             format='full',
         )
-    async with outbox_infra._outbox_schedule_lock(lanlan_name):
+    async with outbox_infra._outbox_enqueue(lanlan_name):
         try:
             op_id = await runtime.outbox.aappend_pending(lanlan_name, OP_POST_TURN_SIGNALS, payload)
         except Exception as e:
