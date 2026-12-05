@@ -251,6 +251,14 @@ def test_case_sensitive_terms_need_the_same_case_in_the_text():
     assert dx.parse_extracted_terms(raw, "stop talking about the US") == ["US"]
 
 
+def test_spaced_han_referent_is_still_empty():
+    from config.prompts.prompts_directives import is_semantically_empty_term
+    from memory.user_directives import find_directive_term_hits
+
+    assert is_semantically_empty_term("这 个")
+    assert find_directive_term_hits("这个周末见", ["这 个"]) == []
+
+
 def test_referent_with_doubled_spaces_is_still_empty():
     raw = json.dumps({"bans": [{"term": "This  Topic"}]})
     assert dx.parse_extracted_terms(raw, "stop talking about This  Topic") == []

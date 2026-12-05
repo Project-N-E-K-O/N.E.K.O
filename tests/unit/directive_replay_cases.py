@@ -24,6 +24,9 @@ VENTING = "venting"
 
 CASES: list[tuple[str, str, tuple[str, ...]]] = [
     # ── zh: real requests ──
+    # Kept as a positive on purpose: issue #4480's acceptance list names this
+    # exact sentence and the term "工作". Other "only for now" phrasings are in
+    # the reject group below.
     ("不想聊工作了 现在只想眯会儿", BAN, ("工作",)),
     ("考研的事别再问我了", BAN, ("考研",)),
     ("以后别聊mc了", BAN, ("mc",)),
@@ -40,17 +43,17 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("不许再提那个游戏的抽卡", BAN, ("抽卡",)),
     ("别再讨论政治了好吗", BAN, ("政治",)),
     ("别给我推荐恐怖片了", BAN, ("恐怖片",)),
-    ("懒得聊股票，换个话题吧", BAN, ("股票",)),
-    ("我没心情聊相亲", BAN, ("相亲",)),
+    ("以后别跟我聊股票了", BAN, ("股票",)),
+    ("以后别提相亲了", BAN, ("相亲",)),
     ("别再提芽芽了好不好 忘了它", BAN, ("芽芽",)),
     ("以后不要跟我说加班的事", BAN, ("加班",)),
     # ── zh: ASR with characters split by spaces ──
     ("别 再 提 工 作 了", BAN, ("工作",)),
-    ("不 想 聊 考 研", BAN, ("考研",)),
+    ("以 后 别 提 考 研", BAN, ("考研",)),
     ("以 后 别 叫 我 小 猪", BAN, ("小猪",)),
     # ── zh-TW ──
     ("別再提我前男友了", BAN, ("前男友",)),
-    ("不想聊工作的事", BAN, ("工作",)),
+    ("以後不想再聊工作的事", BAN, ("工作",)),
     ("以後別叫我小可愛", BAN, ("小可愛",)),
     ("別叫我お兄ちゃん。", BAN, ("お兄ちゃん",)),
     ("別提ポケモン了", BAN, ("ポケモン",)),
@@ -63,9 +66,10 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("I don't want to talk about work anymore", BAN, ("work",)),
     ("拜托 stop saying 加班 already", BAN, ("加班",)),
     ("stop calling me buddy", BAN, ("buddy",)),
-    ("can we change the topic? I'm tired of crypto", BAN, ("crypto",)),
+    ("Stop bringing up crypto, ever.", BAN, ("crypto",)),
     ("dont bring up my weight anymore", BAN, ("my weight",)),
     ("Stop recommending horror movies", BAN, ("horror movies",)),
+    ("Let's not discuss my divorce again.", BAN, ("my divorce",)),
     ("Don't say Voldemort anymore", BAN, ("Voldemort",)),
     ("Please stop going on about work.", BAN, ("work",)),
     ("Don't say my old nickname again.", BAN, ("my old nickname",)),
@@ -85,7 +89,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("이제 회사 얘기는 하기 싫어", BAN, ("회사",)),
     ("나를 꼬맹이라고 부르지 마", BAN, ("꼬맹이",)),
     # ── ru ──
-    ("Не говори о работе", BAN, ("работе",)),
+    ("Не говори больше о работе", BAN, ("работе",)),
     ("хватит говорить о работе", BAN, ("работе",)),
     ("хватит про экзамены", BAN, ("экзамены",)),
     ("не называй меня малыш", BAN, ("малыш",)),
@@ -95,6 +99,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("deja de mencionar el trabajo", BAN, ("el trabajo",)),
     ("no me llames gordito", BAN, ("gordito",)),
     ("no hables más de mi ex", BAN, ("mi ex",)),
+    ("No digas Voldemort otra vez.", BAN, ("Voldemort",)),
     ("no quiero hablar más del trabajo", BAN, ("trabajo",)),
     # ── pt ──
     ("Para de falar do meu chefe, nunca mais", BAN, ("meu chefe",)),
@@ -117,6 +122,9 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     # Only for now, not from now on: not a lasting ban.
     ("I don't want to talk about work right now", REJECT, ()),
     ("Não fale de trabalho agora", REJECT, ()),
+    ("我没心情聊相亲", REJECT, ()),
+    ("懒得聊股票，换个话题吧", REJECT, ()),
+    ("can we change the topic? I'm tired of crypto", REJECT, ()),
     ("先别说了，我去洗个澡", REJECT, ()),
     ("别 说 了 太 多 了", REJECT, ()),
     ("你別說，這遊戲還挺好玩的", REJECT, ()),

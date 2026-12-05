@@ -447,9 +447,10 @@ def test_entries_older_than_the_reader_are_not_pending(tmp_path, monkeypatch):
     assert reader.take_pending_injection(name) is False
 
 
-def test_same_mtime_and_size_still_reloads(tmp_path):
-    """A replace with identical mtime and size (coarse clocks) must not be
-    served from the reader's cache: the new file is a new inode."""
+def test_same_mtime_size_and_inode_still_reloads(tmp_path):
+    """The reader sees exactly the same (mtime_ns, size, inode) twice, yet the
+    content changed (coarse timestamps, reused inode). A read taken that close
+    to the file's mtime must not be trusted."""
     import os
 
     reader = _build_manager(tmp_path)
@@ -458,13 +459,38 @@ def test_same_mtime_and_size_still_reloads(tmp_path):
     writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1000.0)
     path = os.path.join(str(tmp_path), name, "user_directives.json")
     assert reader.get_active_terms(name, now=1001.0) == ["考研"]
-    st = os.stat(path)
+    before = os.stat(path)
+    # Same-length content, rewritten in place (same inode), mtime put back.
+    text = _read_text(path).replace("考研", "加班")
+    with open(path, "r+", encoding="utf-8") as f:
+        f.write(text)
+        f.truncate()
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(path)
+    assert (after.st_mtime_ns, after.st_size, after.st_ino) == (
+        before.st_mtime_ns, before.st_size, before.st_ino,
+    )
+    assert reader.get_active_terms(name, now=1001.0) == ["加班"]
+
+
+def test_a_removed_latest_entry_never_lends_its_stamp(tmp_path, monkeypatch):
+    """Remove the newest entry, then write again in the same clock tick: the new
+    write must still read as new to a reader that already saw the removed one."""
+    frozen = 1_800_000_000.0
+    monkeypatch.setattr("memory.user_directives._now", lambda: frozen)
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
     writer.remove(name, "考研")
-    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=1000.0)
-    # Same length term, same stamps: force the mtime back as a coarse FS would.
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-    if os.stat(path).st_size == st.st_size:
-        assert reader.get_active_terms(name, now=1001.0) == ["加班"]
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    # And across a writer restart (the mark is in the file).
+    writer2 = _build_manager(tmp_path)
+    writer2.remove(name, "加班")
+    writer2.record(name, locale="zh", kind="ban_topic", term="股票", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
 
 
 def test_a_coarse_clock_never_hides_a_write(tmp_path, monkeypatch):

@@ -96,6 +96,7 @@ from config import (
     USER_DIRECTIVE_TTL_SECONDS,
 )
 from config.prompts.prompts_directives import (
+    close_cjk_gaps,
     is_semantically_empty_term,
     render_directives_block,
     term_needs_case_sensitive_match,
@@ -306,19 +307,6 @@ _LATIN_WORD_CHAR = r"0-9A-Za-zÀ-ɏͰ-ϿЀ-ӿ"
 _LATIN_EDGE_RE = re.compile(rf"[{_LATIN_WORD_CHAR}]")
 
 
-_CJK_GAP_RE = re.compile(
-    r"(?<=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])\s+(?=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])"
-)
-
-
-def close_cjk_gaps(text: str) -> str:
-    """Drop whitespace between two Han / kana characters ("工 作" → "工作").
-
-    ASR splits Chinese into single characters, so a term or a text can carry
-    spaces Chinese never has. Hangul keeps its spaces (Korean is written with
-    them), and a gap next to a Latin letter ("my 加班") stays.
-    """  # noqa: DOCSTRING_CJK
-    return _CJK_GAP_RE.sub("", text)
 
 
 def _english_plural_suffix(term: str) -> str:
@@ -457,6 +445,8 @@ class UserDirectivesManager:
         self._cache_stat: Dict[str, Optional[tuple[int, int, int]]] = {}
         # Wall time each cached read was taken; see ``_cache_trusted``.
         self._cache_read_at: Dict[str, float] = {}
+        # Per-file ``write_mark``: the highest ``written_at`` handed out so far.
+        self._write_mark: Dict[str, float] = {}
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         # Process-local flags for characters with newly persisted directives not yet injected into live sessions.
@@ -586,6 +576,9 @@ class UserDirectivesManager:
 
     def _load_unlocked(self, name: str) -> List[Dict[str, Any]]:
         path = self._file_path(name)
+        # Taken before the stat: a write landing between the two must count as
+        # "after the read", never as already covered by it.
+        read_started = time.time()
         disk_stat = self._stat_path(path)
         if name in self._cache and (
             name not in self._cache_stat or self._cache_trusted(name, disk_stat)
@@ -593,6 +586,7 @@ class UserDirectivesManager:
             return self._cache[name]
         directives: List[Dict[str, Any]] = []
         needs_migration = False
+        write_mark = 0.0
         if disk_stat is not None:
             try:
                 import json
@@ -607,6 +601,8 @@ class UserDirectivesManager:
                 needs_migration = isinstance(raw, dict) and not _is_regex_free_version(
                     raw.get("version")
                 )
+                if isinstance(raw, dict):
+                    write_mark = _written_at_field(raw.get("write_mark")).get("written_at", 0.0)
             except Exception as exc:  # Corrupt files are nonfatal; restart empty.
                 logger.warning(
                     "[UserDirectives] load failed for %s, starting empty: %s",
@@ -615,7 +611,8 @@ class UserDirectivesManager:
                 directives = []
         self._cache[name] = directives
         self._cache_stat[name] = disk_stat
-        self._cache_read_at[name] = time.time()
+        self._cache_read_at[name] = read_started
+        self._write_mark[name] = write_mark
         if needs_migration:
             self._drop_retired_entries_unlocked(name)
         return self._cache[name]
@@ -673,6 +670,9 @@ class UserDirectivesManager:
             return _SAVE_SKIPPED
         payload = {
             "version": _SCHEMA_VERSION,
+            # Highest ``written_at`` ever handed out for this file, kept even
+            # when that entry is removed later (see ``record``).
+            "write_mark": self._write_mark.get(name, 0.0),
             "directives": self._cache.get(name, []),
         }
         try:
@@ -730,10 +730,15 @@ class UserDirectivesManager:
             # Strictly after every write already in the file: Windows clocks
             # tick about every 15.6 ms, and two writes in one tick must still
             # read as two separate events to the pending check.
+            # The file-level high-water mark covers entries since removed: a
+            # write must never reuse a stamp the reader may already have seen.
             written_at = max(
                 _now(),
-                max((_write_mark(e) for e in entries), default=0.0) + _WRITE_MARK_STEP,
+                max(
+                    [self._write_mark.get(name, 0.0)] + [_write_mark(e) for e in entries]
+                ) + _WRITE_MARK_STEP,
             )
+            self._write_mark[name] = written_at
             prev = [dict(e) for e in entries]
             target: Optional[Dict[str, Any]] = None
             for e in entries:

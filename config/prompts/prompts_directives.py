@@ -286,9 +286,25 @@ def is_semantically_empty_term(term: str) -> bool:
     return normalized.casefold() in _SEMANTICALLY_EMPTY_TERMS
 
 
+_CJK_GAP_RE = re.compile(
+    r"(?<=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])\s+(?=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])"
+)
+
+
+def close_cjk_gaps(text: str) -> str:
+    """Drop whitespace between two Han / kana characters ("工 作" → "工作").
+
+    ASR splits Chinese into single characters, so a term or a text can carry
+    spaces Chinese never has. Hangul keeps its spaces (Korean is written with
+    them), and a gap next to a Latin letter ("my 加班") stays.
+    """  # noqa: DOCSTRING_CJK
+    return _CJK_GAP_RE.sub("", text)
+
+
 def _normalize_referent(term: str) -> str:
-    """NFC, trimmed, inner whitespace runs folded to one space ("This  Topic")."""
-    return " ".join(unicodedata.normalize("NFC", term).split())
+    """NFC, trimmed, whitespace between Han / kana dropped ("这 个" → "这个"),
+    other whitespace runs folded to one space ("This  Topic")."""  # noqa: DOCSTRING_CJK
+    return " ".join(close_cjk_gaps(unicodedata.normalize("NFC", term)).split())
 
 
 def _is_capitalized_single_word(normalized: str) -> bool:
@@ -381,6 +397,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "stop calling me", "quit talking about", "quit mentioning",
         "don't mention", "do not mention", "never mention",
         "don't talk about", "do not talk about", "let's not talk about",
+        "let's not discuss", "let us not discuss", "don't discuss", "stop discussing",
         "don't bring up", "do not bring up", "don't bring that up",
         "don't ask me about", "don't ask about", "don't recommend",
         "don't call me", "do not call me", "never call me",
@@ -422,6 +439,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     ),
     "es": (
         "no hables de", "no me hables de", "deja de hablar de",
+        "no digas", "no vuelvas a decir", "deja de decir",
         "no menciones", "deja de mencionar", "no vuelvas a mencionar",
         "cambia de tema", "cambiemos de tema", "no me llames",
         "no quiero hablar de", "no quiero hablar del", "no quiero hablar mas", "no saques el tema", "no me preguntes por",
