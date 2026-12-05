@@ -573,6 +573,8 @@ class Engine:
         #: whose search the page has still to make.
         self._resume_features: dict[str, Any] = {}
         self._music_to_search: list[str] = []
+        #: Greetings NEKO said, counted so that a look at the page can tell whether one came with it.
+        self._greetings_heard = 0
         #: Her memory tests that counted, per simulated day. Kept by the checkpoint.
         self._her_checks: Counter[str] = Counter()
         #: Per day of the plan: how often she opened the window and how many messages she sent. The floor
@@ -1901,6 +1903,8 @@ class Engine:
         spoke = False
         for turn in self.front.take_unsolicited():
             spoke = self._record_unsolicited(turn, session, kind="greeting") or spoke
+        if spoke:
+            self._greetings_heard += 1
         return spoke
 
     def _show_features(self, shown: list[Shown], session: PlannedSession) -> None:
@@ -1932,10 +1936,12 @@ class Engine:
         Cards and notices over the websocket, a song card whose ten seconds
         are up, the songs a reply named; a reload the server asked for; the
         greeting an icebreaker held back, once it is over. Returns whether
-        NEKO said something meanwhile (that greeting).
+        NEKO said something meanwhile: that greeting, or the one of the page
+        opened again for a reload.
         """
         if self.features is None or self.front is None or not self.front.window_open:
             return False
+        greetings_before = self._greetings_heard
         now = self.sim_epoch()
         shown = await self.features.take_frames(now)
         named, self._music_to_search = self._music_to_search, []
@@ -1945,7 +1951,8 @@ class Engine:
         self._show_features(shown, session)
         if self.features.reload_requested:
             await self._reload_page(session)
-        return await self._late_greeting(session)
+        await self._late_greeting(session)
+        return self._greetings_heard > greetings_before
 
     async def _late_greeting(self, session: PlannedSession) -> bool:
         """The greeting an icebreaker held back, if it is due and the window is there; whether NEKO said something.
@@ -2920,6 +2927,10 @@ class Engine:
                         until_it_speaks=until_it_speaks,
                     )
                     if until_it_speaks and delivered:
+                        # What she sees ends the wait, but a restart or crash whose time came while NEKO was
+                        # speaking has happened by the time she looks.
+                        if timed is not None and self.sim_epoch() >= float(timed["at"]) - 0.05 and timed in self._timed:
+                            told += await self._fire_timed(timed, present=attended, moment=moment)
                         break
                 elif self.awake:
                     await self._advance(to=dt.datetime.fromtimestamp(stretch_end), why="her_wait")

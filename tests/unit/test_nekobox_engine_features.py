@@ -561,3 +561,56 @@ async def test_a_press_after_looking_at_what_came_took_her_time_presses_nothing(
     await engine._run_session(_session())
     assert "没点成" in results(engine)[1]
     assert not backend.sent("/api/icebreaker/choice")
+
+
+async def test_a_greeting_from_a_reload_ends_a_stretch_that_waits_for_neko_to_speak(tmp_path):
+    from tests.unit.test_nekobox_engine import NOTHING
+
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, NOTHING, leave("walk_away")], backend=backend,
+                                     max_requests=3, greeting="早呀")
+    _done_with_the_icebreaker(engine)
+    original_idle = engine._idle
+
+    async def reload_comes(session, seconds, **kwargs):
+        # The server tells the page to reload while she reads (a persona chosen in another window).
+        page._ui_frames.append({"type": "reload_page", "message": "{}"})
+        return await original_idle(session, seconds, **kwargs)
+
+    engine._idle = reload_comes
+    await engine._run_session(_session())
+    assert page.log.count("greeting_check") == 2 and _events(engine, "page_reload")
+    assert "早呀" in results(engine)[1]
+    assert page.proactive_bodies == [], "the stretch ended with the greeting, before any request"
+
+
+async def test_what_came_due_while_neko_spoke_happens_before_her_wait_ends(tmp_path):
+    import datetime as dt
+
+    from tests.nekobox.engine import _Moment
+
+    engine, page, _ = _with_features(tmp_path, [], max_requests=None)
+    page.connected = True
+    now = engine.sim_epoch()
+    fired: list[str] = []
+
+    async def speaks_slowly(session, seconds, *, attended, until, until_it_speaks=False):
+        # NEKO speaks, and saying it took until 45 seconds in.
+        await engine._advance(to=dt.datetime.fromtimestamp(now + 45), why="test")
+        return 1
+
+    async def fire(item, *, present, moment):
+        fired.append(item["downtime_id"])
+        engine._timed.remove(item)
+        return "（电脑重启了）"
+
+    engine._idle, engine._fire_timed = speaks_slowly, fire
+    for at, expected in ((40.0, ["d01-restart"]), (200.0, [])):
+        fired.clear()
+        now = engine.sim_epoch()
+        moment = _Moment(session=_session(), started=now, deadline=now + 3600)
+        engine._timed = [{"downtime_id": "d01-restart", "kind": "restart", "session_id": "d01-morning", "at": now + at}]
+        told = await engine._let_time_pass(moment, 90.0, attended=True, until_it_speaks=True)
+        # Due while NEKO spoke: it happens before she looks. Not due yet: it waits for its time.
+        assert fired == expected and (("电脑重启了" in told) == bool(expected))
