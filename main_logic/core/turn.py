@@ -1848,13 +1848,23 @@ class TurnMixin:
                         self.pending_session_warmed_up_event.is_set() and \
                         not self.is_hot_swap_imminent and \
                         (not self.final_swap_task or self.final_swap_task.done()):
-                    logger.info(
-                        "Main Listener: OLD session completed a turn & PENDING session is warmed up. Triggering FINAL SWAP sequence.")
-                    self.is_hot_swap_imminent = True
-                    self.pending_session_final_prime_complete_event = asyncio.Event()
-                    self.final_swap_task = asyncio.create_task(
-                        self._perform_final_swap_sequence()
-                    )
+                    # Ban-topic directives are confirmed in the background after a
+                    # turn; one confirmed since the last user-turn entry would
+                    # otherwise miss the session this swap is about to start. The
+                    # swap reads the next-session cache, so fill it first.
+                    await self._inject_pending_user_directives()
+                    # Re-checked: another turn end may have started the swap
+                    # while the directive check above awaited.
+                    if not self.is_hot_swap_imminent and (
+                        not self.final_swap_task or self.final_swap_task.done()
+                    ):
+                        logger.info(
+                            "Main Listener: OLD session completed a turn & PENDING session is warmed up. Triggering FINAL SWAP sequence.")
+                        self.is_hot_swap_imminent = True
+                        self.pending_session_final_prime_complete_event = asyncio.Event()
+                        self.final_swap_task = asyncio.create_task(
+                            self._perform_final_swap_sequence()
+                        )
             except Exception as e:
                 logger.error(f"💥 Hot-swap preparation error: {e}")
 

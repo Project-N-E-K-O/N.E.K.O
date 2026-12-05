@@ -351,12 +351,15 @@ def _arecord(mgr, name, term, **kwargs):
 
 
 def test_arecord_marks_pending_injection(tmp_path):
-    """A stored directive raises the flag main_logic consumes to inject."""
+    """A stored directive raises the in-process flag main_logic consumes to inject."""
     mgr = _build_manager(tmp_path)
     name = "Neko"
     assert mgr.take_pending_injection(name) is False  # Initially clean.
-    assert _arecord(mgr, name, "小明")
+    # Stamped before this manager existed, so the file check cannot report it:
+    # only the in-process flag can make the next take True.
+    assert _arecord(mgr, name, "小明", now=mgr._injection_origin - 60)
     assert mgr.take_pending_injection(name) is True
+    assert mgr.take_pending_injection(name) is False
 
 
 def test_take_pending_injection_is_take_once(tmp_path):
@@ -574,6 +577,14 @@ def test_clear_removes_all(tmp_path):
 # ── 8. schema-2 migration: rule-extracted entries go, once ──────────
 
 
+@pytest.fixture
+def writer_process(monkeypatch):
+    """Behave as the memory server, the one process that rewrites old files."""
+    import memory.user_directives as ud_module
+
+    monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", True)
+
+
 def _write_raw(tmp_path, name, payload) -> str:
     char_dir = os.path.join(str(tmp_path), name)
     os.makedirs(char_dir, exist_ok=True)
@@ -597,7 +608,7 @@ def _entry(term, source, *, last_seen=1000.0):
     return row
 
 
-def test_migration_keeps_only_manual_and_model_entries(tmp_path):
+def test_migration_keeps_only_manual_and_model_entries(tmp_path, writer_process):
     """A version-1 file loses what the regex wrote; manual (and llm) entries stay."""
     name = "Neko"
     _write_raw(tmp_path, name, {"version": 1, "directives": [
@@ -616,7 +627,7 @@ def test_migration_keeps_only_manual_and_model_entries(tmp_path):
     assert {e["source"] for e in data["directives"]} == {"manual", "llm"}
 
 
-def test_migration_runs_once(tmp_path):
+def test_migration_runs_once(tmp_path, writer_process):
     """The version written back is the marker: a later read never filters again."""
     name = "Neko"
     path = _write_raw(tmp_path, name, {"version": 1, "directives": [
@@ -641,7 +652,7 @@ def test_migration_runs_once(tmp_path):
     assert sorted(mgr3.get_active_terms(name, now=1001.0)) == ["legacy", "mc"]
 
 
-def test_migration_on_a_file_with_nothing_to_drop_still_marks_it(tmp_path):
+def test_migration_on_a_file_with_nothing_to_drop_still_marks_it(tmp_path, writer_process):
     name = "Neko"
     _write_raw(tmp_path, name, {"directives": [_entry("mc", "manual")]})
     mgr = _build_manager(tmp_path)
@@ -649,7 +660,7 @@ def test_migration_on_a_file_with_nothing_to_drop_still_marks_it(tmp_path):
     assert _read_file(tmp_path, name)["version"] == 2
 
 
-def test_migration_without_a_file_creates_nothing(tmp_path):
+def test_migration_without_a_file_creates_nothing(tmp_path, writer_process):
     mgr = _build_manager(tmp_path)
     assert mgr.get_active_terms("Neko", now=1001.0) == []
     assert not os.path.exists(os.path.join(str(tmp_path), "Neko"))
@@ -661,7 +672,7 @@ def test_migration_without_a_file_creates_nothing(tmp_path):
     json.dumps({"version": 1, "directives": "nope"}),
     json.dumps({"version": "x", "directives": [None, 3, {"term": 5}]}),
 ])
-def test_migration_survives_damaged_files(tmp_path, payload):
+def test_migration_survives_damaged_files(tmp_path, writer_process, payload):
     name = "Neko"
     _write_raw(tmp_path, name, payload)
     mgr = _build_manager(tmp_path)
@@ -671,7 +682,7 @@ def test_migration_survives_damaged_files(tmp_path, payload):
     assert mgr.get_active_terms(name, now=1003.0) == ["加班"]
 
 
-def test_migration_is_not_reported_as_a_new_directive(tmp_path):
+def test_migration_is_not_reported_as_a_new_directive(tmp_path, writer_process):
     """Rewriting the file during migration must not arm a mid-session injection."""
     import time
 
@@ -685,23 +696,64 @@ def test_migration_is_not_reported_as_a_new_directive(tmp_path):
     assert mgr.get_active_terms(name) == ["mc"]
 
 
-def test_migration_under_write_fence_filters_in_memory_and_retries_later(tmp_path, monkeypatch):
+def test_migration_under_write_fence_filters_in_memory_and_retries_later(
+    tmp_path, monkeypatch, writer_process,
+):
     import utils.character_memory as cm_module
 
     name = "Neko"
     path = _write_raw(tmp_path, name, {"version": 1, "directives": [
         _entry("哈哈", "regex"), _entry("mc", "manual"),
     ]})
+    real_fence = cm_module.is_character_write_fenced
     monkeypatch.setattr(cm_module, "is_character_write_fenced", lambda n: n == name)
     mgr = _build_manager(tmp_path)
     assert mgr.get_active_terms(name, now=1001.0) == ["mc"]
     with open(path, encoding="utf-8") as f:
         assert json.load(f)["version"] == 1
 
-    monkeypatch.undo()
+    monkeypatch.setattr(cm_module, "is_character_write_fenced", real_fence)
     mgr2 = _build_manager(tmp_path)
     assert mgr2.get_active_terms(name, now=1001.0) == ["mc"]
     assert _read_file(tmp_path, name)["version"] == 2
+
+
+def test_reader_process_filters_but_never_rewrites(tmp_path):
+    """The main server must not write: its stale snapshot could overwrite a
+    directive the memory server stored in between (no cross-process lock)."""
+    name = "Neko"
+    path = _write_raw(tmp_path, name, {"version": 1, "directives": [
+        _entry("哈哈", "regex"), _entry("mc", "manual"),
+    ]})
+    before = open(path, encoding="utf-8").read()
+    reader = _build_manager(tmp_path)
+    assert reader.get_active_terms(name, now=1001.0) == ["mc"]
+    assert open(path, encoding="utf-8").read() == before
+
+    # The memory server then stores a new term (and migrates); the reader
+    # reloads on the file change and sees it, without the regex entry.
+    import memory.user_directives as ud_module
+
+    ud_module._ON_DISK_MIGRATION = True
+    try:
+        writer = _build_manager(tmp_path)
+        writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1002.0)
+    finally:
+        ud_module._ON_DISK_MIGRATION = False
+    assert sorted(reader.get_active_terms(name, now=1003.0)) == ["mc", "考研"]
+    assert _read_file(tmp_path, name)["version"] == 2
+
+
+def test_manual_add_of_an_extracted_term_relabels_it(tmp_path):
+    """A term the user typed in by hand is theirs, whoever stored it first."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=1000.0)
+    mgr.record(name, locale="zh", kind="ban_topic", term="加班", source="manual", now=1001.0)
+    assert [e["source"] for e in mgr.get_active(name, now=1002.0)] == ["manual"]
+    # A later model hit never downgrades it.
+    mgr.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=1003.0)
+    assert [e["source"] for e in mgr.get_active(name, now=1004.0)] == ["manual"]
 
 
 # ── 9. find_directive_term_hits: one rule for every hard consumer ────
@@ -717,6 +769,13 @@ def test_migration_under_write_fence_filters_in_memory_and_retries_later(tmp_pat
     (["US"], "Want us to pick a movie?", []),
     (["US"], "The US economy is wild.", ["US"]),
     (["遊戲"], "这个游戏真好玩", ["遊戲"]),
+    # Whitespace between Han characters is ignored on both sides (ASR).
+    (["工 作"], "今天工作累吗", ["工 作"]),
+    (["工作"], "今天 工 作 累吗", ["工作"]),
+    # English plural of the last word still counts, nothing longer does.
+    (["horror movie"], "Horror movies tonight?", ["horror movie"]),
+    (["box"], "Two boxes arrived", ["box"]),
+    (["cat"], "That catalog is long", []),
     ([], "anything", []),
     (["加班"], "", []),
 ])

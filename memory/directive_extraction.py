@@ -65,9 +65,10 @@ _CALL_TYPE = "memory_directive_extraction"
 _KIND = "ban_topic"
 
 # Recent ordinary lines per character, carried from one post-turn batch to the
-# next so "别提这个了" can be resolved against the line before it. Process
-# memory only, never persisted; lost on restart, which only means the first
-# judged message after a restart has less context.
+# next so "别提这个了" can be resolved against the line before it. Updated
+# only by ``snapshot_directive_context``, in the order turns are accepted. The
+# ring itself lives in process memory; each batch's snapshot is stored with
+# its outbox work item, so a replay after a restart still has its context.
 _RECENT_LINES: "collections.OrderedDict[str, collections.deque]" = collections.OrderedDict()
 _RECENT_LINES_GUARD = threading.Lock()
 _RECENT_LINES_MAX_CHARACTERS = 64
@@ -119,6 +120,42 @@ def _remember_lines(lanlan_name: str, lines: Sequence[Tuple[str, str]]) -> List[
     return previous
 
 
+def snapshot_directive_context(lanlan_name: str, messages: Iterable[Any]) -> List[List[str]]:
+    """Context for this batch: the lines carried from earlier batches.
+
+    Called synchronously when the memory server accepts a turn, which is the
+    one place turns of a character are seen in order. The background work
+    that follows runs concurrently and can finish out of order (an earlier
+    turn may still be waiting on its fact extraction), so the carried lines
+    are captured here, and this batch's ordinary lines are appended for the
+    next one, before anything is awaited. The result rides along with the
+    work item (outbox payload) as ``[[role, text], ...]``.
+    """
+    try:
+        from memory.message_sources import is_theater_memory_message
+
+        if not lanlan_name:
+            return []
+        ordinary = [m for m in messages or () if not is_theater_memory_message(m)]
+        previous = _remember_lines(lanlan_name, _turn_lines(ordinary))
+        return [[role, text] for role, text in previous]
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("[Directives] context snapshot skipped: %s", type(exc).__name__)
+        return []
+
+
+def _coerce_context(raw: Any) -> List[Tuple[str, str]]:
+    """Payload ``[[role, text], ...]`` back to tuples; anything malformed is dropped."""
+    lines: List[Tuple[str, str]] = []
+    for item in raw or ():
+        if (
+            isinstance(item, (list, tuple)) and len(item) == 2
+            and item[0] in ("human", "ai") and isinstance(item[1], str) and item[1].strip()
+        ):
+            lines.append((item[0], item[1]))
+    return lines
+
+
 def forget_recent_lines(*lanlan_names: str) -> None:
     """Drop the carried context for renamed / deleted characters."""
     with _RECENT_LINES_GUARD:
@@ -130,8 +167,15 @@ def build_extraction_prompt(
     context_lines: Sequence[Tuple[str, str]],
     judged: Sequence[str],
     lang: str,
-) -> str:
-    """The extraction prompt with both blocks fenced and token-capped."""
+) -> Tuple[str, str]:
+    """``(prompt, shown_text)``: the fenced, token-capped prompt, and exactly
+    the conversation text it shows.
+
+    ``shown_text`` is what extracted terms are checked against. It has to be
+    the text after fencing, truncation and dropping old lines, not the raw
+    input: a term that only occurs in a line the model never saw cannot have
+    come from reading it.
+    """
     from config import (
         USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS,
         USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES,
@@ -141,38 +185,36 @@ def build_extraction_prompt(
     from utils.prompt_fence import fence_safe, render_prompt_template
     from utils.tokenize import take_lines_within_token_budget, truncate_to_tokens
 
+    def _body(text: str, budget: int) -> str:
+        return truncate_to_tokens(_WHITESPACE_RE.sub(" ", fence_safe(text)).strip(), budget)
+
     user_label, character_label = get_directive_extraction_speakers(lang)
-    rendered_context = [
-        "{}: {}".format(
+    context_bodies = [
+        (
             user_label if role == "human" else character_label,
-            truncate_to_tokens(
-                _WHITESPACE_RE.sub(" ", fence_safe(text)).strip(),
-                USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS,
-            ),
+            _body(text, USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS),
         )
         for role, text in list(context_lines)[-USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES:]
     ]
+    rendered_context = [f"{label}: {body}" for label, body in context_bodies]
     # Keep the newest lines: the one right before the request matters most.
     kept_reversed, _dropped = take_lines_within_token_budget(
         list(reversed(rendered_context)),
         USER_DIRECTIVE_EXTRACTION_CONTEXT_MAX_TOKENS,
         separator="\n",
     )
+    kept_count = len(kept_reversed)
+    kept_bodies = [body for _label, body in context_bodies[len(context_bodies) - kept_count:]]
     context = "\n".join(reversed(kept_reversed)) or "-"
-    messages = "\n".join(
-        "{}: {}".format(
-            user_label,
-            truncate_to_tokens(
-                _WHITESPACE_RE.sub(" ", fence_safe(text)).strip(),
-                USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS,
-            ),
-        )
-        for text in judged
-    )
-    return render_prompt_template(
+    judged_bodies = [
+        _body(text, USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS) for text in judged
+    ]
+    messages = "\n".join(f"{user_label}: {body}" for body in judged_bodies)
+    prompt = render_prompt_template(
         get_directive_extraction_prompt(lang),
         {"CONTEXT": context, "MESSAGES": messages},
     )
+    return prompt, "\n".join(kept_bodies + judged_bodies)
 
 
 def _squeeze(text: str) -> str:
@@ -184,6 +226,14 @@ def _squeeze(text: str) -> str:
     except Exception:  # pragma: no cover - defensive
         pass
     return _WHITESPACE_RE.sub("", folded).casefold()
+
+
+def _join_spaced_cjk(raw: Any) -> Any:
+    """Store "工 作" as "工作" (see ``memory.user_directives.close_cjk_gaps``)."""  # noqa: DOCSTRING_CJK
+    if not isinstance(raw, str):
+        return raw
+    from memory.user_directives import close_cjk_gaps
+    return close_cjk_gaps(raw)
 
 
 def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
@@ -222,7 +272,7 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     seen: set[str] = set()
     for item in bans:
         raw_term = item.get("term") if isinstance(item, dict) else item
-        term = _normalize_term(raw_term)
+        term = _normalize_term(_join_spaced_cjk(raw_term))
         if term is None or is_semantically_empty_term(term):
             continue
         squeezed = _squeeze(term)
@@ -312,8 +362,7 @@ async def aconfirm_directive_terms(
     if config_manager is None:
         from utils.config_manager import get_config_manager
         config_manager = get_config_manager()
-    prompt = build_extraction_prompt(context_lines, judged, lang)
-    shown_text = "\n".join([text for _role, text in context_lines] + list(judged))
+    prompt, shown_text = build_extraction_prompt(context_lines, judged, lang)
     tiers = list(dict.fromkeys((
         USER_DIRECTIVE_EXTRACTION_MODEL_TIER,
         USER_DIRECTIVE_EXTRACTION_FALLBACK_MODEL_TIER,
@@ -343,17 +392,23 @@ async def aextract_and_record_directives(
     messages: Iterable[Any],
     lang: str,
     *,
+    context: Any = None,
     config_manager: Any = None,
     manager: Any = None,
 ) -> int:
-    """Post-turn entry point: returns how many directives were stored. Never raises."""
+    """Post-turn entry point: returns how many directives were stored. Never raises.
+
+    ``context`` is the snapshot ``snapshot_directive_context`` took when the
+    turn was accepted; ``None`` (work items queued before this field existed)
+    means no carried context.
+    """
     from config import USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES
 
     try:
         if not lanlan_name:
             return 0
         lines = _turn_lines(list(messages or ()))
-        previous = _remember_lines(lanlan_name, lines)
+        previous = _coerce_context(context)
         judged_indexes = [
             index for index, (role, text) in enumerate(lines)
             if role == "human" and has_explicit_ban_cue(text)

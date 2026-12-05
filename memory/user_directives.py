@@ -115,6 +115,23 @@ logger = get_module_logger(__name__, "Memory")
 _SCHEMA_VERSION = 2
 _SCHEMA_VERSION_WITHOUT_REGEX = 2
 _RETIRED_SOURCE = "regex"
+# Which source wins when the same term is recorded again: an entry the user
+# typed in by hand must not stay labelled as (and later be cleaned up as)
+# something an extractor guessed.
+_SOURCE_RANK = {"regex": 0, "llm": 1, "manual": 2}
+
+# Only the memory server writes directive files (post-turn extraction, memory
+# browser), so only it rewrites a version-1 file. Other processes (the main
+# server) apply the same filter in memory and leave the file alone: the
+# per-character lock is process-local, and a second writer could put back a
+# stale snapshot over a directive the memory server had just stored.
+_ON_DISK_MIGRATION = False
+
+
+def enable_on_disk_migration() -> None:
+    """Mark this process as the directive store's writer (memory server startup)."""
+    global _ON_DISK_MIGRATION
+    _ON_DISK_MIGRATION = True
 
 _SIDECAR_FILENAME = "user_directives.json"
 
@@ -247,7 +264,7 @@ def _is_regex_free_version(raw: Any) -> bool:
 # matches ``favorite`` / ``waiting``, silencing all proactive speech (adversarial review
 # dropped 3/3 drafts). If term contains any unspaced-script character, fall back to substrings.
 _BOUNDARYLESS_SCRIPT_RE = re.compile(
-    r"[⺀-鿿぀-ヿ가-힯豈-﫿ｦ-ﾟ]"
+    r"[⺀-鿿぀-ヿ가-힯\uF900-\uFAFFｦ-ﾟ]"
 )
 
 # Word-delimited alphabet: ASCII + extended Latin (Spanish/Portuguese accents) + Greek + Cyrillic.
@@ -258,6 +275,27 @@ _BOUNDARYLESS_SCRIPT_RE = re.compile(
 # characters from the same script family, not generic \w.
 _LATIN_WORD_CHAR = r"0-9A-Za-zÀ-ɏͰ-ϿЀ-ӿ"
 _LATIN_EDGE_RE = re.compile(rf"[{_LATIN_WORD_CHAR}]")
+
+
+_CJK_GAP_RE = re.compile(
+    r"(?<=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])\s+(?=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])"
+)
+
+
+def close_cjk_gaps(text: str) -> str:
+    """Drop whitespace between two Han / kana characters ("工 作" → "工作").
+
+    ASR splits Chinese into single characters, so a term or a text can carry
+    spaces Chinese never has. Hangul keeps its spaces (Korean is written with
+    them), and a gap next to a Latin letter ("my 加班") stays.
+    """  # noqa: DOCSTRING_CJK
+    return _CJK_GAP_RE.sub("", text)
+
+
+# English plural on the last word of a Latin term: a ban on "horror movie"
+# also covers "Horror movies". Only these two suffixes, so the boundary rule
+# still keeps "it" out of "item" / "favorite".
+_LATIN_PLURAL_SUFFIX = r"(?:s|es)?"
 
 
 def _normalize_for_match(text: str) -> str:
@@ -288,7 +326,7 @@ def _term_in_text(term: str, text_prepared: str, *, fold_case: bool = True) -> b
     if not folded_term:
         return False
     if _BOUNDARYLESS_SCRIPT_RE.search(folded_term):
-        return folded_term in text_prepared
+        return close_cjk_gaps(folded_term) in close_cjk_gaps(text_prepared)
     # ⚠️ Boundaries matter only when both term ends are word-delimited characters. ``my ex`` ends
     # with letters, fine; a punctuation-ended term places lookarounds outside the punctuation,
     # nearly always missing. Fall back to substrings, favoring extra blocking.
@@ -296,8 +334,9 @@ def _term_in_text(term: str, text_prepared: str, *, fold_case: bool = True) -> b
             and _LATIN_EDGE_RE.match(folded_term[-1])):
         return folded_term in text_prepared
     # re already caches compiled patterns; no extra lru_cache.
+    plural = _LATIN_PLURAL_SUFFIX if folded_term[-1].isascii() and folded_term[-1].isalpha() else ""
     return re.search(
-        rf"(?<![{_LATIN_WORD_CHAR}]){re.escape(folded_term)}"
+        rf"(?<![{_LATIN_WORD_CHAR}]){re.escape(folded_term)}{plural}"
         rf"(?![{_LATIN_WORD_CHAR}])",
         text_prepared,
     ) is not None
@@ -312,8 +351,10 @@ def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
     - Traditional/Simplified folded on both sides (``memory.script_fold``): a
       ban typed as "遊戲" must still catch "游戏".
     - Unicode NFC on both sides.
-    - Word boundaries for Latin/Cyrillic/Greek terms, substrings for scripts
-      written without spaces (``_term_in_text``).
+    - Word boundaries for Latin/Cyrillic/Greek terms (an English plural
+      ``s`` / ``es`` on the last word still counts), substrings for scripts
+      written without spaces, ignoring whitespace between Han / kana
+      characters (``_term_in_text``).
     - Bare referents (``这个`` / ``this`` / ``me``) skipped: matching the most
       common words of a language would silence everything for the directive's
       whole lifetime (``is_semantically_empty_term``).
@@ -520,14 +561,23 @@ class UserDirectivesManager:
         happen (fenced, retired, disk error) the filtered list still serves
         this process and the next start tries again.
 
-        Not serialized across processes: on the first start after the upgrade,
-        if the memory server migrates and adds a confirmed term between this
-        process's read and its write, that one term is lost and the user would
-        have to say it again. The window is one file write, once per file.
+        Only the writer process (``enable_on_disk_migration``) saves; other
+        processes filter their cache only. Inside the writer every change to
+        a character's file holds that character's lock, so the rewrite cannot
+        overwrite a directive stored in between.
+
+        Entries recorded by the old extractor and later added again by hand
+        were relabelled ``manual`` only from this version on (``record``);
+        such an overlap stored before the upgrade still reads as ``regex`` and
+        is dropped. Nothing on disk tells the two apart.
         """  # noqa: DOCSTRING_CJK
         entries = self._cache.get(name, [])
         kept = [e for e in entries if e.get("source") != _RETIRED_SOURCE]
         self._cache[name] = kept
+        if not _ON_DISK_MIGRATION:
+            # Read-only process: the cache stat still points at the version-1
+            # file, so a later write by the memory server reloads normally.
+            return
         status = self._save_unlocked(name)
         if len(kept) != len(entries):
             # Counts only: the dropped terms are what the user asked not to hear.
@@ -594,9 +644,12 @@ class UserDirectivesManager:
         if term_norm is None:
             return {}
         term = term_norm
-        ts = float(now if now is not None else _now())
         key = (kind, term.casefold())
         with self._get_lock(name):
+            # Stamped under the lock: the cross-process pending check compares
+            # ``last_seen_at`` against the newest value it has seen, so stamps
+            # must follow the order writes land in.
+            ts = float(now if now is not None else _now())
             entries = self._load_unlocked(name)
             prev = [dict(e) for e in entries]
             target: Optional[Dict[str, Any]] = None
@@ -609,6 +662,8 @@ class UserDirectivesManager:
                     # not wait for another future hit.
                     e["expire_at"] = ts + _effective_ttl(hits)
                     e["hit_count"] = hits
+                    if _SOURCE_RANK.get(source, 0) > _SOURCE_RANK.get(e.get("source"), 0):
+                        e["source"] = source
                     target = e
                     break
             if target is None:

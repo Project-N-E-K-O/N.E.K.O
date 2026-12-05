@@ -428,8 +428,12 @@ class NotifyMixin:
         ends (``memory.directive_extraction``) or by the memory browser, so
         "pending" is read from the shared file: anything written or refreshed
         since this process last looked (``take_pending_injection``). A ban said
-        at turn N is therefore picked up at the entry of turn N+1 at the
-        latest, once the background confirmation has finished.
+        at turn N is picked up at the first user-turn entry after its
+        background confirmation finished: usually turn N+1, turn N+2 when the
+        user answers faster than the confirmation. The turn end that triggers
+        a hot swap checks once more before the swap reads the next-session
+        cache (``_finalize_turn_after_emit``), so a confirmation that finished
+        in between still reaches the swapped session.
         """
         # Layering: memory L3 cannot import main_logic L4,
         # so the store only reports what is new, while L4 injects here.

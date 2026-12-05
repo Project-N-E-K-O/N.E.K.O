@@ -52,11 +52,13 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("別再提我前男友了", BAN, ("前男友",)),
     ("不想聊工作的事", BAN, ("工作",)),
     ("以後別叫我小可愛", BAN, ("小可愛",)),
+    ("別叫我お兄ちゃん。", BAN, ("お兄ちゃん",)),
     ("別再問我考試成績", BAN, ("考試成績",)),
     # ── en ──
     ("Please stop talking about my ex", BAN, ("my ex",)),
     ("don't mention the exam again", BAN, ("the exam",)),
-    ("I don't want to talk about work right now", BAN, ("work",)),
+    ("I don't want to talk about work anymore", BAN, ("work",)),
+    ("拜托 stop saying 加班 already", BAN, ("加班",)),
     ("stop calling me buddy", BAN, ("buddy",)),
     ("can we change the topic? I'm tired of crypto", BAN, ("crypto",)),
     ("dont bring up my weight anymore", BAN, ("my weight",)),
@@ -69,6 +71,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     # ── ko ──
     ("회사 얘기하지 마", BAN, ("회사",)),
     ("전 여자친구 얘기 그만해", BAN, ("전 여자친구",)),
+    ("회사 얘기는 그만해", BAN, ("회사",)),
     ("나를 꼬맹이라고 부르지 마", BAN, ("꼬맹이",)),
     # ── ru ──
     ("Не говори о работе", BAN, ("работе",)),
@@ -94,6 +97,8 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("不要说谢谢啦，跟我客气啥", REJECT, ()),
     ("我没心情聊其他的，先睡觉", REJECT, ()),
     ("他叫我别提这个方案", REJECT, ()),
+    # Only for now, not from now on: not a lasting ban.
+    ("I don't want to talk about work right now", REJECT, ()),
     ("先别说了，我去洗个澡", REJECT, ()),
     ("别 说 了 太 多 了", REJECT, ()),
     ("你別說，這遊戲還挺好玩的", REJECT, ()),

@@ -361,6 +361,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     ),
     "en": (
         "stop talking about", "stop mentioning", "stop bringing up",
+        "stop saying", "quit saying",
         "stop asking about", "stop asking me about", "stop recommending",
         "stop calling me", "quit talking about", "quit mentioning",
         "don't mention", "do not mention", "never mention",
@@ -383,7 +384,8 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     "ko": (
         "얘기하지마", "이야기하지마", "말하지마", "꺼내지마", "언급하지마",
         "묻지마", "물어보지마", "부르지마", "추천하지마",
-        "얘기그만", "이야기그만", "화제바꾸", "주제바꾸", "얘기하기싫",
+        "얘기그만", "이야기그만", "얘기는그만", "이야기는그만",
+        "얘기는하지마", "이야기는하지마", "화제바꾸", "주제바꾸", "얘기하기싫",
         "이야기하기싫", "듣기싫",
     ),
     "ru": (
@@ -420,15 +422,20 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
 # phrase written with its canonical spacing would miss both. Phrases in spaced
 # scripts keep word boundaries instead: "хватит о" must not fire inside
 # "хватит отдыхать", nor "off limits" inside a longer word.
-_CUE_SPACELESS_RE = re.compile(r"[⺀-鿿぀-ヿ가-힯豈-﫿ｦ-ﾟ]")
+_CUE_SPACELESS_RE = re.compile(r"[⺀-鿿぀-ヿ가-힯\uF900-\uFAFFｦ-ﾟ]")
 _CUE_KANA_RE = re.compile(r"[぀-ヿｦ-ﾟ]")
 _CUE_WORD_CHAR = r"0-9a-zà-ɏͰ-ϿЀ-ӿ"
 _CUE_WHITESPACE_RE = re.compile(r"\s+")
 _CUE_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "＇": "'"})
-# ``別`` is also a Japanese kanji ("特別講演", "地域別提案"). A message that
-# carries kana is Japanese, and there the Traditional rows starting with it are
-# skipped; the Japanese row covers that language on its own.
+# ``別`` is also a Japanese kanji, and directly followed by one of these it
+# spells an ordinary Japanese compound ("特別講演", "地域別提案", "別問題").
+# A message that carries kana is Japanese, and there only those bare
+# ``別`` + verb rows are skipped. Rows with something between ``別`` and the
+# verb (``別叫我``, ``別再提``, ``別跟我說``) are not Japanese words, so they
+# still count: "別叫我お兄ちゃん" is a Chinese request about a Japanese-script
+# nickname.
 _CUE_JA_SHARED_HEAD = "別"
+_CUE_JA_COMPOUND_SECOND = frozenset("提講談問推討說")
 
 
 def _fold_cue_text(text: str) -> str:
@@ -456,7 +463,10 @@ def _build_cue_matchers() -> tuple:
             folded = _fold_cue_text(phrase)
             if _CUE_SPACELESS_RE.search(folded):
                 squeezed = _CUE_WHITESPACE_RE.sub("", folded)
-                if squeezed.startswith(_CUE_JA_SHARED_HEAD):
+                if (
+                    squeezed.startswith(_CUE_JA_SHARED_HEAD)
+                    and squeezed[1:2] in _CUE_JA_COMPOUND_SECOND
+                ):
                     ja_shared.add(squeezed)
                 else:
                     spaceless.add(squeezed)
@@ -598,7 +608,7 @@ JSON だけを出力し、説明は書かない。該当なしなら {"bans": []
 판정 규칙:
 1. 사용자가 특정 주제를 앞으로 꺼내지 말라고, 또는 특정 호칭을 쓰지 말라고 분명히 요청할 때만 뽑는다.
 2. 다음은 뽑지 않는다: 농담이나 장난("하하 그만해"), 관용구나 감탄("말도 마, 진짜 재밌었어"), 예의상 하는 말("고맙다는 말은 하지 마"), 대상이 없는 "조용히 해", "잠깐 말하지 마", 다른 사람의 말을 전하는 경우("그가 그 기획 얘기는 꺼내지 말래").
-3. 핵심어는 짧고 깔끔하게(2~12자, 또는 띄어 쓰는 언어라면 1~4단어), 사용자가 쓴 표현 그대로. 문장 전체나 어미·조사는 넣지 않는다. 예: "이제 일 얘기는 하기 싫어, 좀 자고 싶어"라면 "일"만 뽑는다.
+3. 핵심어는 짧고 깔끔하게(2~12자, 또는 띄어 쓰는 언어라면 1~4단어), 사용자가 쓴 표현 그대로. 문장 전체나 어미·조사는 넣지 않는다. 예: "이제 회사 얘기는 하기 싫어, 좀 자고 싶어"라면 "회사"만 뽑는다.
 4. 사용자가 "이거", "그거"라고 했을 때 위 대화에서 구체적인 주제가 하나로 정해지면 그 핵심어를 내고, 정해지지 않으면 내지 않는다.
 5. 최대 3개까지.
 
@@ -617,7 +627,7 @@ JSON만 출력하고 설명은 쓰지 않는다. 해당 없으면 {"bans": []}, 
 Правила:
 1. Выделяйте только когда пользователь явно просит больше не поднимать конкретную тему или не использовать конкретное обращение к нему.
 2. Не выделяйте: шутки и подколки («ха-ха, хватит»), устойчивые выражения и восклицания («и не говори, игра отличная»), вежливость («не надо благодарить»), просьбу помолчать без конкретного предмета («помолчи», «пока не говори»), пересказ чужих слов («он сказал мне не упоминать этот план»).
-3. Ключевое слово должно быть коротким и чистым (1–4 слова), в формулировке пользователя. Без целых предложений и слов-паразитов. Например, из «не хочу больше говорить о работе, хочу вздремнуть» выделите только «работа».
+3. Ключевое слово должно быть коротким и чистым (1–4 слова), в той же словоформе, в какой его написал пользователь (не приводите к начальной форме). Без целых предложений и слов-паразитов. Например, из «не хочу больше говорить о работе, хочу вздремнуть» выделите только «работе».
 4. Если пользователь говорит «это» или «то», а из разговора выше однозначно понятна конкретная тема, выведите её ключевое слово; иначе ничего не выводите.
 5. Не более 3 записей.
 
