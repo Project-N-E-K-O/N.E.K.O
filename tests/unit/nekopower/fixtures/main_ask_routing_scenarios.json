@@ -8,7 +8,8 @@
     {"name": "book-club", "chat": ["qq", "group", "g-101", "读书会"]},
     {"name": "alex", "chat": ["telegram", "dm", "u-1", "Alex"]},
     {"name": "xiaoming", "chat": ["qq", "dm", "u-200", "小明"]},
-    {"name": "raid", "chat": ["discord", "group", "c-9", "raid night"]}
+    {"name": "raid", "chat": ["discord", "group", "c-9", "raid night"]},
+    {"name": "task-group", "chat": ["wechat", "group", "w-5", "项目任务群"]}
   ],
   "cases": [
     {"lang": "zh", "say": "猫咖群", "expect": "cat-cafe"},
@@ -45,6 +46,11 @@
     {"lang": "es", "say": "el chat privado de Alex", "expect": "alex"},
     {"lang": "es", "say": "la tarea de traducir el manual", "expect": "translator"},
     {"lang": "pt", "say": "o grupo do discord", "expect": "raid"},
-    {"lang": "pt", "say": "o chat privado", "expect": null}
+    {"lang": "pt", "say": "o chat privado", "expect": null},
+    {"lang": "zh", "say": "项目任务群", "expect": "task-group"},
+    {"lang": "zh", "say": "微信群里讨论任务的那个", "expect": "task-group"},
+    {"lang": "zh", "say": "读书会群里讨论任务分配的那个", "expect": "book-club"},
+    {"lang": "en", "say": "the discord group where we talk about tasks", "expect": "raid"},
+    {"lang": "zh", "say": "QQ私聊里那个任务", "expect": "xiaoming"}
   ]
 }

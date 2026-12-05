@@ -791,12 +791,14 @@ class NekoPowerHost:
             max_turns=max_turns,
         )
 
-    async def ask_task_agent(self, target: str, question: str, *, lang: str = "en") -> MainAskAnswer:
+    async def ask_task_agent(
+        self, target: str, question: str, *, lang: str = "en", lanlan_name: str = ""
+    ) -> MainAskAnswer:
         """Have the session she means answer her question, read-only; see ``MainAsk.ask``."""
         if self._shut_down:
             raise HostShuttingDown("the host is shutting down")
         self._first_use()
-        return await self.main_ask.ask(target, question, lang=lang)
+        return await self.main_ask.ask(target, question, lang=lang, lanlan_name=lanlan_name)
 
     async def session_context(self, session_id: str) -> dict[str, Any] | None:
         """Return a 6-part token diagnostic breakdown for ``session_id``."""

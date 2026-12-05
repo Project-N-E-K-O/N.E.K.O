@@ -828,18 +828,17 @@ async def test_a_chat_rotated_while_the_copy_answers_hands_nothing_on(host, monk
 
 
 async def test_a_chat_rotated_while_the_answer_is_cut_hands_nothing_on(host, monkeypatch):
-    import utils.tokenize as tokenize
+    from utils.tokenize import atruncate_to_tokens as real
 
     old = await _chat(host, platform="qq", chat_type="group", chat_id="g-9")
     _stand_in(host, monkeypatch, _Copy("旧会话里的回答"))
-    real = tokenize.atruncate_to_tokens
 
     async def cutting_while_rotated(text: str, *args: Any, **kwargs: Any) -> str:
         if text == "旧会话里的回答":
             await host.ledger.bind_channel_session("Lan", "ext_qq_group", "g-9", rotate=True)
         return await real(text, *args, **kwargs)
 
-    monkeypatch.setattr(tokenize, "atruncate_to_tokens", cutting_while_rotated)
+    monkeypatch.setattr("utils.tokenize.atruncate_to_tokens", cutting_while_rotated)
 
     answer = await host.ask_task_agent(old.id, "?", lang="zh")
 
@@ -882,3 +881,76 @@ async def test_only_an_answer_from_an_external_chat_is_marked_external(host, mon
     # Not asked: nothing came back from the chat.
     await _chat(host, platform="qq", chat_type="group", chat_id="g-other", shown_as="另一个群")
     assert (await host.ask_task_agent("QQ群里那个", "?", lang="zh")).external is False
+
+
+# ---------------------------------------------------------------------------
+# Owner review round 1 (#4497)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("description", "which"),
+    [
+        ("QQ群里讨论任务分配的那个", "group"),
+        ("the QQ group where we talk about tasks", "group"),
+        ("微信私聊里那个任务", "dm"),
+    ],
+)
+async def test_a_description_naming_two_kinds_is_met_by_either(host, monkeypatch, description, which):
+    copy = _stand_in(host, monkeypatch)
+    await _task(host, name="weekly", title="整理本周周报")
+    group = await _chat(host, platform="qq", chat_type="group", chat_id="g-1", shown_as="读书会")
+    dm = await _chat(host, platform="wechat", chat_type="dm", chat_id="u-1", shown_as="小红")
+
+    answer = await host.ask_task_agent(description, "?", lang="zh")
+
+    assert answer.status == main_ask.ANSWERED, answer
+    assert [call["session_id"] for call in copy.calls] == [{"group": group, "dm": dm}[which].id]
+
+
+async def test_a_chat_whose_name_says_task_is_asked_by_that_name(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    group = await _chat(host, platform="qq", chat_type="group", chat_id="g-1", shown_as="项目任务群")
+
+    answer = await host.ask_task_agent("项目任务群", "?", lang="zh")
+
+    assert answer.status == main_ask.ANSWERED
+    assert [call["session_id"] for call in copy.calls] == [group.id]
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [
+        {"answer": "说到一半……", "error": "daily free quota exhausted", "cancelled": False},
+        {"answer": "说到一半……", "error": "model error", "cancelled": False},
+        {"answer": "说到一半……", "error": None, "cancelled": True},
+    ],
+)
+async def test_an_answer_cut_off_midway_is_not_handed_on_and_stays_counted(host, monkeypatch, returned):
+    _stand_in(host, monkeypatch)
+
+    async def partial(session_id: str, question: str, **kwargs: Any) -> dict[str, Any]:
+        return {"text": returned["answer"], **returned}
+
+    monkeypatch.setattr(host.task_agents, "side_ask", partial)
+    group = await _chat(host, platform="qq", chat_type="group", chat_id="g-1")
+
+    answer = await host.ask_task_agent(group.id, "?", lang="zh")
+
+    assert (answer.status, answer.reason, answer.external) == (main_ask.FAILED, "partial_answer", False)
+    assert "说到一半" not in answer.text
+    assert await _counted(host) == [(group.id, "delivered")]
+
+
+async def test_another_characters_main_conversation_is_refused_as_such(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    _b1, mine, _c1 = await host.ledger.bind_channel_session("Lan", "main", "main", title="main:main")
+    _b2, theirs, _c2 = await host.ledger.bind_channel_session("Mio", "main", "main", title="main:main")
+
+    own = await host.main_ask.ask(mine.id, "?", lang="zh", lanlan_name="Lan")
+    other = await host.main_ask.ask(theirs.id, "?", lang="zh", lanlan_name="Lan")
+
+    assert own.reason == "self"
+    assert other.reason == "other_main"
+    assert other.text == ASK_TOOL_RESULTS["zh"]["other_main"].format(name=theirs.name)
+    assert copy.calls == []

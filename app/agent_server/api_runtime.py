@@ -1120,6 +1120,7 @@ async def nekopower_ask_session(payload: Dict[str, Any]):
             target if isinstance(target, str) else "",
             question if isinstance(question, str) else "",
             lang=lang,
+            lanlan_name=lanlan_name,
         )
     except RuntimeError as exc:
         # The host's own HostShuttingDown, checked by name as the console routes do.

@@ -543,9 +543,7 @@ async def test_asking_with_no_answer_back_in_time_says_nothing_was_learned(agent
 
 @pytest.mark.asyncio
 async def test_asking_times_out_on_the_whole_request(monkeypatch):
-    import config.nekopower_settings as np_settings
-
-    monkeypatch.setattr(np_settings, "ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr("config.nekopower_settings.ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS", 0.1)
 
     class _Slow:
         async def post(self, url, **kwargs):
