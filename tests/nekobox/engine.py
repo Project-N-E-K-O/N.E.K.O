@@ -420,8 +420,10 @@ class Engine:
         self._fresh: list[tuple[float, int, str]] = []
         #: Her memory tests that counted, per simulated day. Kept by the checkpoint.
         self._her_checks: Counter[str] = Counter()
-        #: The proactive timer of the window that is open; a new window starts a new one.
+        #: The proactive timer of the window that is open; a new window starts a new one. Whether its
+        #: stop (nobody answering) is on record yet: once per stop, however many stretches meet it.
         self._timer: ProactiveTimer | None = None
+        self._timer_stop_recorded = False
         #: Real time when the last thing she did began: typing time is counted from there.
         self._her_last_action = time.monotonic()
         #: What the simulated user has cost so far, and where the run stops for her spending.
@@ -1587,6 +1589,7 @@ class Engine:
         if self._timer is not None:
             # Only a message she really sent resets the page's timer.
             self._timer.reset()
+            self._timer_stop_recorded = False
         # Only now anything that waits: an interruption during it finds the message on record.
         await self._set_desktop(self._screen_scene, attended=True, touch=True)
         reply = await self.front.wait_reply(pending, timeout=speed.turn_timeout_real_seconds)
@@ -1711,6 +1714,7 @@ class Engine:
 
     def _new_timer(self) -> None:
         proactive = self.config.proactive
+        self._timer_stop_recorded = False
         self._timer = ProactiveTimer(
             proactive.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered
         )
@@ -2016,9 +2020,12 @@ class Engine:
 
         def stopped_at(when: float) -> bool:
             # Nobody answered for long enough: the sandbox sends nothing more until she writes.
+            # The window's timer outlives one stretch: the stop is recorded once, the first time it is met.
             if not timer.stop_due(when):
                 return False
-            self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
+            if not self._timer_stop_recorded:
+                self._timer_stop_recorded = True
+                self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
             return True
 
         while True:
@@ -2163,7 +2170,11 @@ class Engine:
         self.log(f"[nekobox] {self.sim_now().strftime('%m-%d %H:%M')} session {session.session_id} ({session.kind})")
         self._event("session_start", session=session.to_dict())
         moment = await self._her_moment(session)
-        await self._close_page(session, ok=moment.ok, ending=moment.how or "closed")
+        if self._page_session is not None or self.front.window_open:
+            await self._close_page(session, ok=moment.ok, ending=moment.how or "closed")
+        else:
+            # She never opened it, or it was closed already (a window that would not open).
+            await self._after_page_closed(session)
         self._after_her_moment(moment)
         self._current_session = ""
         return moment.ok
@@ -2229,6 +2240,10 @@ class Engine:
                 "page_closed", session_id=session.session_id, ending=ending, ok=ok,
                 closed_by="server" if server_close else "client", server_close=server_close,
             )
+        await self._after_page_closed(session)
+
+    async def _after_page_closed(self, session: PlannedSession) -> None:
+        """Nobody at the machine any more; bring in what the stack has to hand over."""
         if self.stack is None or not self.stack.alive():
             # Nothing to ask a child that is gone. Said out loud: what it did
             # after the last pull is not in the record, and that should show.
