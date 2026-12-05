@@ -138,7 +138,7 @@ EMBEDDING_MODEL_FILE = Path("data") / "embedding_models" / "local-text-retrieval
 LIMIT_STATUS_CODES = frozenset({"API_QUOTA_TIME", "API_RATE_LIMIT", "API_RATE_LIMIT_SESSION", "API_ARREARS"})
 #: What the stack is told the graphics card is doing while a game is in front.
 GAMING_GPU_PERCENT = 72.0
-CHECKPOINT_VERSION = 4
+CHECKPOINT_VERSION = 5
 #: Taking the run directory: how often it is tried, and how long between tries.
 OWNERSHIP_ATTEMPTS = 5
 #: How long a resume waits for the stack of the leg before to be gone. That stack looks for its
@@ -311,18 +311,6 @@ class _Moment:
 #: Seconds it takes her to press something in the window (simulated, drawn for each press).
 PRESS_SECONDS = (2.0, 6.0)
 
-def want_by_day(moments: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """What she said, leaving, about wanting to open it again, gathered by day: every answer and their mean."""
-    days: dict[str, list[int]] = {}
-    for row in moments:
-        if row.get("want_to_come_back") is not None:
-            days.setdefault(str(row.get("day")), []).append(int(row["want_to_come_back"]))
-    return {
-        day: {"values": values, "mean": round(sum(values) / len(values), 2)}
-        for day, values in sorted(days.items(), key=lambda item: int(item[0]) if item[0].isdigit() else 0)
-    }
-
-
 #: Below this share of what the schedule planned for her (what she said before she decided for herself),
 #: the report says the run has too little material for its scores to be compared.
 MATERIAL_SHORT_SHARE = 0.5
@@ -397,8 +385,6 @@ def her_side_summary(
             [row.get("day"), row.get("kind"), row.get("want_to_come_back")] for row in moments
             if row.get("want_to_come_back") is not None
         ],
-        # Day by day: whether a new user wants it more or less the longer she has it.
-        "want_to_come_back_by_day": want_by_day(moments),
         "floor": {
             # The floor is at work only in the last moment of a day: its moments are its days.
             "days": len(floor_days), "moments": floor_moments, "opened": floor_opened,

@@ -35,8 +35,10 @@ written with it say nothing about the writing (``run_config.json`` has no
 tools; version 3 lets her quit the application, shut the computer down and
 close the lid of her laptop, and tells her how she finds things when she
 sits down (the window as she left it, the application restarted or not);
-version 4 starts her as a new user (she installs the companion on day 1)
-and tells her what the software can do.
+version 4 closes for her a window she walked away from once it has stood
+open long enough, and tells her at lunch how she leaves for work; version 5
+starts her as a new user (she installs the companion on day 1) and tells
+her what the software can do.
 """
 from __future__ import annotations
 
@@ -57,7 +59,7 @@ from tests.nekobox.simuser.tools import TOOL_NAMES, TOOLS, Checking, ToolCall, f
 
 #: How she is written. Raised whenever what she is shown or can do changes: the system prompt, the tools,
 #: the blocks. Goes into ``run_config.json`` and the report; a resumed run refuses another version.
-WRITING_VERSION = 4
+WRITING_VERSION = 5
 WRITING_NAME = "tools-append-only"
 
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
