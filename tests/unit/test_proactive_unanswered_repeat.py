@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -122,7 +122,7 @@ async def test_normal_delivery_guards_tts_and_commit_with_engagement_snapshot(
             == 100.0
         )
     if expects_cleanup:
-        mgr.handle_new_message.assert_awaited_once_with()
+        mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     else:
         mgr.handle_new_message.assert_not_awaited()
     assert result.delivery is None
@@ -456,7 +456,7 @@ async def test_break_reminder_applies_unanswered_repeat_regen_before_delivery(
         if preempted_after_initial:
             mgr.handle_new_message.assert_not_awaited()
         else:
-            mgr.handle_new_message.assert_awaited_once_with()
+            mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     elif interaction_during_regen:
         assert corpus.score_unanswered_proactive_draft.call_count == 1
         assert result == break_reminders.BreakReminderDeliveryResult()
@@ -465,7 +465,7 @@ async def test_break_reminder_applies_unanswered_repeat_regen_before_delivery(
         if replacement_sid_during_regen:
             mgr.handle_new_message.assert_not_awaited()
         else:
-            mgr.handle_new_message.assert_awaited_once_with()
+            mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     elif regen_returns_pass:
         assert corpus.score_unanswered_proactive_draft.call_count == 1
         assert result.delivered_text is None
@@ -473,7 +473,7 @@ async def test_break_reminder_applies_unanswered_repeat_regen_before_delivery(
         assert result.repeat_suppressed is True
         mgr.feed_tts_chunk.assert_not_awaited()
         mgr.finish_proactive_delivery.assert_not_awaited()
-        mgr.handle_new_message.assert_awaited_once_with()
+        mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     elif regen_still_repeats:
         assert corpus.score_unanswered_proactive_draft.call_count == 2
         assert result.delivered_text is None
@@ -481,7 +481,7 @@ async def test_break_reminder_applies_unanswered_repeat_regen_before_delivery(
         assert result.repeat_suppressed is True
         mgr.feed_tts_chunk.assert_not_awaited()
         mgr.finish_proactive_delivery.assert_not_awaited()
-        mgr.handle_new_message.assert_awaited_once_with()
+        mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     elif tts_feed_rejected:
         assert result == break_reminders.BreakReminderDeliveryResult()
         mgr.feed_tts_chunk.assert_awaited_once_with(
@@ -490,7 +490,7 @@ async def test_break_reminder_applies_unanswered_repeat_regen_before_delivery(
             expected_user_engagement_time=None,
         )
         mgr.finish_proactive_delivery.assert_not_awaited()
-        mgr.handle_new_message.assert_awaited_once_with()
+        mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     elif tts_feed_failed_locally:
         assert result.delivered_text == regenerated_text
         assert result.proactive_sid == "break-sid"
@@ -512,7 +512,7 @@ async def test_break_reminder_applies_unanswered_repeat_regen_before_delivery(
             expected_speech_id="break-sid",
             expected_user_engagement_time=None,
         )
-        mgr.handle_new_message.assert_awaited_once_with()
+        mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     else:
         assert corpus.score_unanswered_proactive_draft.call_count == 2
         assert result.delivered_text == regenerated_text
@@ -584,7 +584,7 @@ async def test_break_reminder_tts_failure_restores_message_handling(monkeypatch)
     )
 
     assert result == break_reminders.BreakReminderDeliveryResult()
-    mgr.handle_new_message.assert_awaited_once_with()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     mgr.finish_proactive_delivery.assert_not_awaited()
     record_proactive.assert_not_called()
 
@@ -663,7 +663,7 @@ async def test_guard_regenerates_then_drops_still_unanswered_repeat(monkeypatch)
 
     assert make_llm_calls == 1
     assert corpus.score_unanswered_proactive_draft.call_count == 2
-    mgr.handle_new_message.assert_awaited_once()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     assert output.result is not None
     assert output.result.body["action"] == "pass"
     assert output.result.body["reason_code"] == PROACTIVE_REASON_PASS_DUPLICATE
@@ -964,7 +964,7 @@ async def test_fresh_meme_rewrite_still_literal_repeat_is_dropped(monkeypatch):
     harness.corpus.score_draft.assert_not_called()
     harness.corpus.score_unanswered_proactive_draft.assert_not_called()
     harness.similarity_guard.assert_not_called()
-    harness.mgr.handle_new_message.assert_awaited_once()
+    harness.mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     assert output.result is not None
     assert output.result.body["reason_code"] == PROACTIVE_REASON_PASS_DUPLICATE
     assert [d.outcome for d in harness.decisions] == ["blocked_after_regen_literal"]
@@ -1062,7 +1062,7 @@ async def test_regenerated_music_without_material_keeps_text_rechecks(monkeypatc
     )
 
     assert corpus.score_unanswered_proactive_draft.call_count == 2
-    mgr.handle_new_message.assert_awaited_once_with()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     assert output.result is not None
     assert output.result.body["reason_code"] == PROACTIVE_REASON_PASS_DUPLICATE
 
@@ -1217,7 +1217,7 @@ async def test_regenerated_delivery_aborts_when_engagement_cutoff_advances(
         corpus.score_unanswered_proactive_draft.call_args.kwargs["silence_since"]
         == 100.0
     )
-    mgr.handle_new_message.assert_awaited_once_with()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     assert output.result is not None
     assert output.result.body["action"] == "pass"
     assert (
@@ -1834,3 +1834,90 @@ async def test_regen_bm25_block_records_its_own_reason_and_fragment(monkeypatch)
     assert decision.signature is not None
     # The REWRITE's phrase, not the initial draft's.
     assert decision.signature.normalized_phrase == "改写后的新梗"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("regen_reply", "expected_text", "expected_reason"),
+    [
+        ("[CHAT]\n屏幕观察：换个话题聊聊呀", "换个话题聊聊呀", None),
+        ("[CHAT]\n[Screen]\n换个话题聊聊呀", "换个话题聊聊呀", None),
+        ("[CHAT][Screen][PASS]换个话题聊聊呀", None, "PASS_DUPLICATE"),
+        ("[CHAT]\n[Screen]\n", None, "PASS_DUPLICATE"),
+    ],
+)
+async def test_guard_phase2_bm25_regen_strips_screen_tag_leaks(
+    monkeypatch,
+    regen_reply,
+    expected_text,
+    expected_reason,
+):
+    """F0169: BM25/repeat regen path in _guard_phase2_output must strip screen tag leaks."""
+    monkeypatch.setattr(
+        generation_module,
+        "record_anti_repeat_decision",
+        lambda *_a, **_kw: None,
+    )
+
+    corpus = MagicMock()
+    corpus.apreload = AsyncMock()
+    corpus.score_unanswered_proactive_draft.return_value = (
+        anti_repeat_module.UnansweredProactiveRepeatSignal(triggered=False)
+    )
+    corpus.score_draft.side_effect = [(25.0, {"老梗": 25.0}), (0.0, {})]
+    monkeypatch.setattr(
+        anti_repeat_module, "get_anti_repeat_corpus", lambda: corpus
+    )
+    monkeypatch.setattr(
+        "main_logic.proactive_chat.generation._find_similar_recent_proactive_chat",
+        lambda _name, _message: generation_module.ProactiveSimilarityMatch(),
+    )
+
+    regen_llm = MagicMock()
+    regen_llm.ainvoke = AsyncMock(
+        return_value=SimpleNamespace(content=regen_reply)
+    )
+    regen_llm.__aenter__ = AsyncMock(return_value=regen_llm)
+    regen_llm.__aexit__ = AsyncMock(return_value=False)
+
+    mgr = SimpleNamespace(
+        state=_NeverPreemptedState(),
+        current_speech_id="sid",
+        last_user_message_time=None,
+        last_user_engagement_time=None,
+        proactive_engagement_observation_started_at=100.0,
+        handle_new_message=AsyncMock(),
+    )
+
+    outcome = await _guard_phase2_output(
+        mgr=mgr,
+        proactive_sid="sid",
+        lanlan_name="regen-screen-leak-test",
+        response_text="又是老梗的初稿。",
+        full_text="又是老梗的初稿。",
+        source_tag="CHAT",
+        active_channels=["chat"],
+        selected_music_link=None,
+        selected_meme_link=None,
+        music_content=None,
+        meme_content=None,
+        is_playing_music=False,
+        music_cooldown=False,
+        expects_source_tag=True,
+        make_llm=AsyncMock(return_value=regen_llm),
+        messages=[SystemMessage(content="system"), HumanMessage(content="begin")],
+        human_text="begin",
+        screenshot_b64=None,
+        phase2_use_vision=False,
+        phase2_disable_thinking=True,
+        proactive_lang="zh",
+        master_name="博士",
+    )
+
+    if expected_text is not None:
+        assert outcome.result is None
+        assert outcome.response_text == expected_text
+        assert outcome.source_tag == "CHAT"
+    else:
+        assert outcome.result is not None
+        assert outcome.result.body.get("reason_code") == expected_reason

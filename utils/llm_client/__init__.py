@@ -40,6 +40,7 @@ from .retry import (
     _OPENAI_RETRY_EXCEPTION_TYPES,
     anthropic_retry_error_types,
     chat_retry_error_types,
+    chat_retry_error_types_snapshot,
     openai_retry_error_types,
 )
 from .thinking import (
@@ -72,8 +73,17 @@ from .lifecycle import (
 from .cache_control import (
     _CACHE_CONTROL_EPHEMERAL,
     _TEXT_PART_TYPES,
+    CACHE_EPHEMERAL_KEY,
+    CACHE_STATIC_PREFIX_LEN_KEY,
+    CACHE_STATIC_SYSTEM_KEY,
     _attach_cache_control,
+    _extract_cache_hints,
+    _extract_full_cache_hints,
+    _has_openai_cache_control,
     _inject_cache_control,
+    _split_system_prefix_blocks,
+    _split_system_prefix_blocks_with_static,
+    _strip_openai_cache_control,
 )
 from .messages import (
     AIMessage,
@@ -93,7 +103,7 @@ from .messages import (
     messages_from_dict,
     messages_to_dict,
 )
-from .openai_client import ChatOpenAI
+from .openai_client import ChatOpenAI, first_token_top_logprobs, top_logprobs_of
 from .anthropic_client import (
     Anthropic,
     AsyncAnthropic,

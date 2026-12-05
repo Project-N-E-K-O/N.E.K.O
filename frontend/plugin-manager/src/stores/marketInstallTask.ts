@@ -21,6 +21,7 @@ import { computed, ref } from 'vue'
 
 import { fetchBridge } from '@/api/marketBridge'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { messageKeyReady } from '@/i18n'
 import { collectPluginInstallWarnings } from '@/utils/pluginInstallResult'
 
 const LOG_PREFIX = '[market-install]'
@@ -53,6 +54,17 @@ export interface MarketInstallContext {
   toVersion?: string | null
 }
 
+export interface MarketUpgradePreview {
+  current_version: string
+  target_version: string
+  permission_changes: Array<{ id: string; change: 'added' | 'removed' | 'changed' }> | null
+  undeclared_permission_change?: 'while_in_use_only' | 'anytime_available' | null
+  lock_changed: boolean
+  python_version: string
+  excluding_python_requirement: string | null
+  lock_python_check_incomplete?: boolean
+}
+
 export interface MarketInstallTask {
   task_id: string
   status: string
@@ -68,6 +80,7 @@ export interface MarketInstallTask {
   error_details?: Record<string, unknown> | null
   retryable?: boolean | null
   cancel_requested?: boolean
+  upgrade_preview?: MarketUpgradePreview | null
   install_source_warning?: string | null
   result?: { rollback_status?: string | null } | null
   rollback?: {
@@ -92,6 +105,7 @@ export interface InstallStep {
 export interface TrackOutcome {
   ok: boolean
   errorKey?: string
+  errorCode?: string | null
   canceled?: boolean
   /** Tracking was dropped (``dismiss`` / a newer task). Not a failure. */
   aborted?: boolean
@@ -174,6 +188,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
    */
   const reservation = ref<MarketInstallOwner | null>(null)
   const cancelling = ref(false)
+  const upgradeConfirmation = ref<'idle' | 'sending' | 'accepted'>('idle')
   const overtime = ref(false)
   const detailsExpanded = ref(false)
   /** Bytes/s over the last few samples; null while unknown or not downloading. */
@@ -210,6 +225,14 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
   })
 
   const done = computed(() => !!task.value && TERMINAL_STATUSES.has(task.value.status))
+
+  const upgradePreview = computed(() => (
+    owner.value === 'float'
+    && task.value?.status === 'awaiting_confirmation'
+    && upgradeConfirmation.value !== 'accepted'
+      ? task.value.upgrade_preview ?? null
+      : null
+  ))
 
   /** Monotonic: a retry must not drag the bar backwards. */
   const percent = computed(() => (
@@ -352,6 +375,14 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     }
   }
 
+  function startOvertimeTimer(myGeneration: number): void {
+    clearOvertimeTimer()
+    overtimeTimer = setTimeout(() => {
+      overtimeTimer = null
+      if (myGeneration === generation) overtime.value = true
+    }, OVERTIME_MS)
+  }
+
   function beginTracking(
     id: string,
     ctx: MarketInstallContext,
@@ -372,13 +403,10 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     eta.value = null
     overtime.value = false
     cancelling.value = false
+    upgradeConfirmation.value = 'idle'
     syntheticErrorKey.value = null
-    clearOvertimeTimer()
     const myGeneration = generation
-    overtimeTimer = setTimeout(() => {
-      overtimeTimer = null
-      if (myGeneration === generation) overtime.value = true
-    }, OVERTIME_MS)
+    startOvertimeTimer(myGeneration)
     context.value = ctx
     log.info('tracking', { taskId: id, pluginId: ctx.pluginId, mode: ctx.mode })
     return myGeneration
@@ -546,7 +574,14 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         continue
       }
 
+      const wasAwaitingConfirmation = task.value?.status === 'awaiting_confirmation'
       task.value = current
+      if (current.status === 'awaiting_confirmation') {
+        clearOvertimeTimer()
+        overtime.value = false
+      } else if (wasAwaitingConfirmation && !TERMINAL_STATUSES.has(current.status)) {
+        startOvertimeTimer(myGeneration)
+      }
       observe(performance.now(), current)
 
       if (current.status === 'completed') {
@@ -562,7 +597,11 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
           errorCode: current.error_code,
           detail: current.error,
         })
-        return { ok: false, errorKey: resolvePluginInstallErrorKey(current.error_code) }
+        // Shown once by its callers (ElMessage): its words must be there.
+        const errorKey = await messageKeyReady(resolvePluginInstallErrorKey(current.error_code))
+        // The dialog may have been closed or a new task started meanwhile.
+        if (myGeneration !== generation) return { ok: false, aborted: true }
+        return { ok: false, errorKey, errorCode: current.error_code }
       }
       if (current.status === 'canceled') {
         log.info('task canceled', { taskId: id, pluginId: ctx.pluginId })
@@ -571,6 +610,35 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
 
       const step = stageToStep(current.stage)
       if (step) lastRunningStep = step
+    }
+  }
+
+  async function confirmUpgrade(): Promise<'ok' | 'unpaired' | 'unavailable' | 'conflict'> {
+    const id = taskId.value
+    if (!id || !upgradePreview.value || upgradeConfirmation.value !== 'idle'
+      || cancelling.value || task.value?.cancel_requested) return 'unavailable'
+    const myGeneration = generation
+    upgradeConfirmation.value = 'sending'
+    try {
+      const res = await fetchBridge(
+        `/market/tasks/${id}/confirm-upgrade`,
+        { method: 'POST' },
+        { throwOnTransportError: true },
+      )
+      if (myGeneration !== generation) return 'unavailable'
+      if (!res || res.status === 401 || res.status === 403) return 'unpaired'
+      if (res.status === 409) return 'conflict'
+      if (!res.ok) return 'unavailable'
+      // An earlier poll may still return the preview after confirmation.
+      upgradeConfirmation.value = 'accepted'
+      return 'ok'
+    } catch (err) {
+      log.warn('upgrade confirmation failed', { taskId: id, err })
+      return 'unavailable'
+    } finally {
+      if (myGeneration === generation && upgradeConfirmation.value === 'sending') {
+        upgradeConfirmation.value = 'idle'
+      }
     }
   }
 
@@ -677,6 +745,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     eta.value = null
     overtime.value = false
     cancelling.value = false
+    upgradeConfirmation.value = 'idle'
   }
 
   function toggleDetails(): void {
@@ -692,6 +761,8 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     reserve,
     release,
     cancelling,
+    upgradeConfirmation,
+    upgradePreview,
     overtime,
     detailsExpanded,
     // `speed` / `eta` are the raw derivations; `transferText` only formats them.
@@ -709,6 +780,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     transferText,
     steps,
     track,
+    confirmUpgrade,
     cancel,
     dismiss,
     toggleDetails,

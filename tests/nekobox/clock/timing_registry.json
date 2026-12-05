@@ -1,0 +1,147 @@
+{
+  "_readme": "Timing points the nekobox simulated clock does not reach, per file and kind, with how each is handled. Checked by tests/unit/test_nekobox_timing_guard.py: the test fails when tests/nekobox/clock/timing_inventory.py finds more of a kind in a file than 'count' here. After reviewing a new one, add or raise the entry (or run `uv run python -m tests.nekobox.clock.timing_inventory --write` and fill in 'handling').",
+  "kinds": {
+    "thread_sleep": "time.sleep: a real wait. Harmless when it is a short retry or lock back-off; a problem only if it paces a periodic job.",
+    "thread_timer": "threading.Timer / sched / signal.alarm: fires in real time.",
+    "real_cpu_clock": "perf_counter / process_time: real. Fine for durations, wrong for cooldowns.",
+    "blocking_timeout": "A thread-level wait with a timeout, in real time.",
+    "file_mtime": "A file's modification time, stamped by the OS in real time. Harmless as a change signature; wrong when compared with the simulated 'now'.",
+    "sql_clock": "SQL asking the database for the current time: real."
+  },
+  "files": {
+    "app/memory_server/__main__.py": {
+      "thread_sleep": {
+        "count": 1,
+        "handling": "Standalone entry point's shutdown watcher (0.1 s poll). nekobox does not run this module; it serves the app object itself."
+      }
+    },
+    "app/memory_server/idempotency.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Accepted. Fallback age of a staging file without created_at, compared with a 365-day TTL; only wrong if simulated time is more than a year ahead of real time."
+      }
+    },
+    "app/memory_server/legacy_ingame_cleanup.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Change signature (inode, size, mtime) of the files the one-off in-game cleanup works on, to notice a writer in between; never compared with 'now'."
+      }
+    },
+    "memory/_embeddings/resources.py": {
+      "file_mtime": {
+        "count": 2,
+        "handling": "Change signature of the model files (compared with an earlier stat of the same file, never with 'now')."
+      }
+    },
+    "memory/analytics/snapshots.py": {
+      "thread_sleep": {
+        "count": 1,
+        "handling": "Short retry after a locked file while recording a restore outcome; a real wait is what it needs."
+      }
+    },
+    "memory/analytics/star_map.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Change signature of the corpus files for the star-map cache; never compared with 'now'."
+      }
+    },
+    "memory/archive_shards.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Shimmed. Feeds the 24-hour fact-archive cooldown; tests/nekobox/stack/isolation.py gives this module an os.path.getmtime that returns the simulated time at which the file was written."
+      }
+    },
+    "memory/cold_store.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Change signature for the shard stub cache; never compared with 'now'."
+      }
+    },
+    "memory/event_log.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "File identity (inode, size, mtime) to detect a replaced log; never compared with 'now'."
+      }
+    },
+    "memory/evidence_handlers.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Change signature of archive shards; never compared with 'now'."
+      }
+    },
+    "memory/facts/forget_archive.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Harmless. A change signature only: the embedding worker's skip check for an unchanged fact archive compares every archive file's mtime and size with the previous scan's, never with 'now'."
+      }
+    },
+    "memory/facts/persistence.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Shimmed. The .last_attempt marker of the 24-hour fact-archive cooldown; same os.path.getmtime shim as memory/archive_shards.py."
+      }
+    },
+    "memory/hybrid_recall.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Change signature for the parsed-pool cache; never compared with 'now'."
+      }
+    },
+    "memory/legacy_ingame_cleanup.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Accepted. Fallback date of a cleanup backup directory whose name carries no timestamp; the ones the cleanup makes are named after the simulated time and never get here."
+      }
+    },
+    "memory/long_term_sync.py": {
+      "file_mtime": {
+        "count": 2,
+        "handling": "Change signatures for the sync-state caches; never compared with 'now'. Long-term sync has no binding in a sandbox anyway."
+      }
+    },
+    "memory/user_directives.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Change signature for the directives cache; never compared with 'now'."
+      }
+    },
+    "utils/file_utils.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Shimmed. The stale-temp-file sweep deletes temp files older than a day by mtime; with simulated time ahead of real time it would delete temp files still being written. tests/nekobox/stack/isolation.py gives this module a time.time() that is the real clock, so the age is a real age."
+      },
+      "thread_sleep": {
+        "count": 4,
+        "handling": "Back-off while a file is busy (Windows replace/read retries); real waits are what they need."
+      }
+    },
+    "utils/logger_config.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Disabled. The log-retention sweep compares log mtimes with the simulated 'now' minus 30 days; tests/nekobox/stack/isolation.py turns the sweep off (every run has a new root and the logs are evidence)."
+      }
+    },
+    "utils/recent_file.py": {
+      "blocking_timeout": {
+        "count": 3,
+        "handling": "Lock acquisition with a deadline, in a worker thread. The deadline arithmetic uses time.monotonic (simulated) while the waits are real; a clock jump while a thread waits for the lock can end the wait early, and fast-forward does not jump while executor work is in flight."
+      }
+    },
+    "utils/token_tracker/_shared.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Shimmed. A lock file older than 30 s by mtime is treated as crash residue; same real-clock time.time() shim as utils/file_utils.py, so a held lock is not taken for stale."
+      },
+      "thread_sleep": {
+        "count": 3,
+        "handling": "Lock back-off; real waits are what they need."
+      }
+    },
+    "utils/token_tracker/telemetry.py": {
+      "thread_sleep": {
+        "count": 1,
+        "handling": "Short wait for a peer process writing the telemetry branch file; real."
+      }
+    }
+  }
+}

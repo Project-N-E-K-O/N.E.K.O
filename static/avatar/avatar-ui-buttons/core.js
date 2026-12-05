@@ -247,6 +247,9 @@ function _removeFloatingButtonsElement(el) {
         _stopNekoIdleCat1AmbientSound({ reason: 'container-removed' });
         const returnButton = el.querySelector('.neko-idle-return-btn');
         if (returnButton) {
+            _cancelNekoIdleCat1PlaygroundPendingEntry(returnButton);
+            _clearNekoIdleCat1PlaygroundQuestionBlockClone(returnButton);
+            _releaseNekoIdleCat1PlaygroundDropLifecycle(returnButton, 'container-removed');
             _cancelNekoIdleCat1EatAction(returnButton, { restoreArt: false });
             _cancelNekoIdleCat1VisualAction(returnButton, { restoreArt: false, reason: 'container-removed' });
             _cancelNekoIdleCat1StretchAction(returnButton, { restoreArt: false });
@@ -559,10 +562,13 @@ const _NEKO_IDLE_THOUGHT_BUBBLE_POPPING_CLASS = 'is-thought-bubble-popping';
 const _NEKO_IDLE_THOUGHT_BUBBLE_ASSET_URL = '/static/assets/neko-idle/thought-items/cloud-thought-bubble.gif';
 const _NEKO_IDLE_THOUGHT_BUBBLE_SLEEPING_ASSET_URL = '/static/assets/neko-idle/thought-items/sleeping-zzz.gif';
 const _NEKO_IDLE_THOUGHT_BUBBLE_POP_ASSET_URL = '/static/assets/neko-idle/thought-items/cloud-thought-bubble-pop.gif';
+const _NEKO_IDLE_THOUGHT_BUBBLE_CATNIP_POUCH_URL = '/static/assets/neko-idle/thought-items/catnip-pouch.png';
+const _NEKO_IDLE_THOUGHT_BUBBLE_FISH_COOKIE_URL = '/static/assets/neko-idle/thought-items/fish-cookie.png';
+const _NEKO_IDLE_THOUGHT_BUBBLE_TOY_MOUSE_URL = '/static/assets/neko-idle/thought-items/toy-mouse.png';
 const _NEKO_IDLE_THOUGHT_BUBBLE_ITEM_ASSET_URLS = Object.freeze([
-    '/static/assets/neko-idle/thought-items/catnip-pouch.png',
-    '/static/assets/neko-idle/thought-items/fish-cookie.png',
-    '/static/assets/neko-idle/thought-items/toy-mouse.png'
+    _NEKO_IDLE_THOUGHT_BUBBLE_CATNIP_POUCH_URL,
+    _NEKO_IDLE_THOUGHT_BUBBLE_FISH_COOKIE_URL,
+    _NEKO_IDLE_THOUGHT_BUBBLE_TOY_MOUSE_URL
 ]);
 const _NEKO_IDLE_CAT1_QUESTION_MARK_ASSET_URL = '/static/assets/neko-idle/cat1-question-mark.png';
 const _NEKO_IDLE_CAT1_QUESTION_MARK_VISIBLE_MS = 10 * 1000;
@@ -582,6 +588,20 @@ const _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_RESTITUTION = 0.52;
 const _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC = 38;
 const _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION = 0.48;
 const _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC = 220;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX = 16;
+// While a body is dragged, the push velocity it hands to the body it touches
+// follows the measured drag speed instead of always using the flat
+// _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC: slow drags nudge,
+// fast swings keep the original push (never stronger than before).
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_SPEED_FACTOR = 0.45;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_MIN_VELOCITY_PX_PER_SEC = 20;
+// Per-frame decay of the measured drag speed while the pointer is held still.
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SPEED_DECAY_AT_60HZ = 0.85;
+// Max distance one resolve pass may eject a body away from a dragged body;
+// deeper overlaps separate over the following passes instead of teleporting.
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_EJECT_MAX_PX = 24;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX = 24;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_MS = 56;
 const _NEKO_IDLE_CAT1_PLAYGROUND_DEFAULT_BODY_MASS = 1;
 const _NEKO_IDLE_CAT1_PLAYGROUND_MIN_BODY_MASS = 0.2;
 const _NEKO_IDLE_CAT1_PLAYGROUND_MAX_BODY_MASS = 8;
@@ -748,6 +768,9 @@ function _stopNekoIdleCat1ActionSounds() {
         _stopNekoIdleSoundAudio(button.__nekoIdleCat1EatActionState);
         _stopNekoIdleSoundAudio(button.__nekoIdleCat1PlayActionState);
         _stopNekoIdleSoundAudio(button.__nekoIdleCat1StretchActionState);
+        if (button.__nekoIdleCat1VisualActionState?.audio) {
+            _stopNekoIdleSoundAudio(button.__nekoIdleCat1VisualActionState);
+        }
     });
 }
 let _nekoIdleThoughtBubblePopPreloadImage = null;

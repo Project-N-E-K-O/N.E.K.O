@@ -68,6 +68,7 @@ async def test_watches_endpoint_does_not_read_analysis_history(monkeypatch):
     ('video.mp4', 'video/mp4', False),
 ])
 async def test_imported_resources_cannot_execute_inline(monkeypatch, tmp_path, filename, media_type, attachment):
+    (tmp_path / 'object').write_bytes(b'stored object')
     monkeypatch.setattr(router, 'application_library', lambda: SimpleNamespace(resource=lambda *args: tmp_path / 'object'))
     response = await router.media('job', 'version', filename)
     assert response.media_type == media_type

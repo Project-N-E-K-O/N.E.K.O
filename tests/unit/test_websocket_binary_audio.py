@@ -12,6 +12,7 @@ import pytest
 import main_routers.websocket_router as websocket_router
 from utils import external_route_registry
 from main_routers.websocket_router import _decode_binary_audio_frame
+from tests.fake_clock import patch_module_clock
 
 
 class _ProtocolManager:
@@ -133,6 +134,9 @@ class _EventWebSocket:
     async def send_text(self, payload: str) -> None:
         self.sent_text.append(payload)
 
+    async def send_json(self, payload: dict) -> None:
+        self.sent_text.append(json.dumps(payload))
+
     async def close(self) -> None:
         self.closed = True
 
@@ -209,6 +213,62 @@ def _install_protocol_endpoint(
 
 async def _finalize_none(_name: str) -> int:
     return 0
+
+
+@pytest.mark.asyncio
+async def test_reviewed_input_is_echoed_without_starting_or_streaming_a_session(monkeypatch):
+    manager = _ProtocolManager()
+    manager.websocket_lock = asyncio.Lock()
+    now = 1_000_000
+    patch_module_clock(monkeypatch, websocket_router, time=lambda: now / 1000)
+    socket = _EventWebSocket([
+        {"action": "reviewed_input_activity", "lanlan_name": "Lan", "timestamp": now},
+        {"action": "reviewed_input_activity", "lanlan_name": "Lan", "timestamp": now},
+        {"action": "reviewed_input_activity", "lanlan_name": "Other", "timestamp": now},
+    ])
+    _, routed = _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    await websocket_router.websocket_endpoint(socket, "Lan")
+    events = [json.loads(raw) for raw in socket.sent_text]
+    assert [e for e in events if e.get("type") == "reviewed_input_activity"] == [
+        {"type": "reviewed_input_activity", "lanlan_name": "Lan", "timestamp": now}]
+    assert not any(kind in {"start_session", "stream_data"} for kind, _ in manager.calls)
+    assert not routed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timestamp", [None, True, "1000000", float("nan"), float("inf"), 10**400, -(10**400), 994999, 1000001])
+async def test_reviewed_input_rejects_invalid_or_expired_timestamps(monkeypatch, timestamp):
+    from types import SimpleNamespace
+    socket = _EventWebSocket([])
+    manager = SimpleNamespace(websocket=socket, websocket_lock=asyncio.Lock())
+    patch_module_clock(monkeypatch, websocket_router, time=lambda: 1000)
+    await websocket_router._relay_reviewed_input_activity(socket, manager,
+        {"lanlan_name": "Lan", "timestamp": timestamp}, "Lan", {})
+    assert not socket.sent_text
+
+
+@pytest.mark.asyncio
+async def test_reviewed_input_rechecks_connection_and_limits_echo_rate(monkeypatch):
+    from types import SimpleNamespace
+    socket = _EventWebSocket([])
+    manager = SimpleNamespace(websocket=socket, websocket_lock=asyncio.Lock())
+    clock = [1000.0]
+    patch_module_clock(monkeypatch, websocket_router, time=lambda: clock[0], monotonic=lambda: clock[0])
+    previous = {}
+    async def relay(timestamp):
+        await websocket_router._relay_reviewed_input_activity(socket, manager,
+            {"lanlan_name": "Lan", "timestamp": timestamp}, "Lan", previous)
+    await relay(1000000)
+    clock[0] += .1
+    await relay(1000100)
+    assert len(socket.sent_text) == 1
+    clock[0] += 1
+    await relay(1001100)
+    assert len(socket.sent_text) == 2
+    manager.websocket = object()
+    clock[0] += 1
+    await relay(1002100)
+    assert len(socket.sent_text) == 2
 
 
 def test_binary_audio_frame_decodes_pcm_and_sample_rate() -> None:
@@ -2497,3 +2557,140 @@ async def test_synthetic_avatar_drop_text_is_dispatched_without_early_user_obser
     assert "_conversation_input_id" not in streams[0]
     assert [(fact, payload["text"]) for fact, payload in observed] == [("input.submitted", "user text")]
     assert streams[1]["_conversation_input_id"] == observed[0][1]["input_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_seconds", [0.7, 6.0])
+async def test_reviewed_input_revalidates_age_and_rate_after_waiting_for_lock(monkeypatch, wait_seconds):
+    from types import SimpleNamespace
+    socket = _EventWebSocket([])
+    clock = [1000.0]
+    patch_module_clock(monkeypatch, websocket_router, time=lambda: clock[0], monotonic=lambda: clock[0])
+    class DelayedLock:
+        async def __aenter__(self):
+            clock[0] += wait_seconds
+        async def __aexit__(self, *args):
+            pass
+    manager = SimpleNamespace(websocket=socket, websocket_lock=DelayedLock())
+    previous = {}
+    await websocket_router._relay_reviewed_input_activity(socket, manager,
+        {"lanlan_name": "Lan", "timestamp": 1000000}, "Lan", previous)
+    if wait_seconds > 5:
+        assert socket.sent_text == []
+        assert previous == {}
+    else:
+        assert len(socket.sent_text) == 1
+        assert previous["sent_at"] == clock[0] * 1000
+        manager.websocket_lock = asyncio.Lock()
+        await websocket_router._relay_reviewed_input_activity(socket, manager,
+            {"lanlan_name": "Lan", "timestamp": clock[0] * 1000}, "Lan", previous)
+        assert len(socket.sent_text) == 1
+
+
+@pytest.mark.asyncio
+async def test_huge_activity_timestamp_does_not_end_connection_before_next_valid_message(monkeypatch):
+    manager = _ProtocolManager()
+    manager.websocket_lock = asyncio.Lock()
+    patch_module_clock(monkeypatch, websocket_router, time=lambda: 1000)
+    socket = _EventWebSocket([
+        {"action": "reviewed_input_activity", "lanlan_name": "Lan", "timestamp": 10**400},
+        {"action": "reviewed_input_activity", "lanlan_name": "Lan", "timestamp": 1000000},
+    ])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    await websocket_router.websocket_endpoint(socket, "Lan")
+    events = [json.loads(raw) for raw in socket.sent_text]
+    assert len([event for event in events if event.get("type") == "reviewed_input_activity"]) == 1
+    assert not socket.closed
+
+
+@pytest.mark.asyncio
+async def test_old_recording_socket_ignores_activity_and_continues_pcm(monkeypatch):
+    manager = _ProtocolManager()
+    socket = _TwoPhaseWebSocket([_LEASE_SYNC_MESSAGE, _PCM_MESSAGE], [
+        {"action": "reviewed_input_activity", "lanlan_name": "Lan", "timestamp": 1000000},
+        _PCM_MESSAGE,
+    ])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    recording = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    await _drain_until(lambda: "stream_data" in [name for name, _ in manager.calls])
+    chat = _TwoPhaseWebSocket([{"action": "ping"}], [])
+    displaying = asyncio.create_task(websocket_router.websocket_endpoint(chat, "Lan"))
+    await _drain_until(lambda: bool(chat.sent_text))
+    socket.release.set()
+    try:
+        await recording
+        assert not socket.closed
+        assert [name for name, _ in manager.calls].count("stream_data") == 2
+        assert _SWITCHING_TERMINAL_STATUS not in _statuses_sent_to(socket)
+        assert not any(json.loads(raw).get("type") == "reviewed_input_activity" for raw in chat.sent_text)
+    finally:
+        chat.release.set()
+        await displaying
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end",["send","replaced","expired"])
+async def test_remaining_input_tail_after_sender_lock_wait_is_coalesced_and_revalidated(monkeypatch,end):
+    from types import SimpleNamespace
+    socket=_EventWebSocket([]);clock=[1000.0];sleeping=asyncio.Event();wake=asyncio.Event();delays=[]
+    patch_module_clock(monkeypatch,websocket_router,time=lambda:clock[0],monotonic=lambda:clock[0])
+    real_asyncio=asyncio
+    class ScopedAsyncio:
+        def __getattr__(self,name):return getattr(real_asyncio,name)
+        async def sleep(self,delay):
+            delays.append(delay);sleeping.set();await wake.wait();clock[0]+=delay
+    monkeypatch.setattr(websocket_router,"asyncio",ScopedAsyncio())
+    class SenderLock:
+        async def __aenter__(self):clock[0]+=.7
+        async def __aexit__(self,*args):pass
+    manager=SimpleNamespace(websocket=socket,websocket_lock=SenderLock());previous={}
+    await websocket_router._relay_reviewed_input_activity(socket,manager,{"lanlan_name":"Lan","timestamp":1000000},"Lan",previous)
+    manager.websocket_lock=asyncio.Lock();clock[0]=1001.0
+    for timestamp in [1000900,1000950]:
+        await websocket_router._relay_reviewed_input_activity(socket,manager,{"lanlan_name":"Lan","timestamp":timestamp},"Lan",previous)
+    task=previous.get("task");assert task is not None
+    await asyncio.wait_for(sleeping.wait(),1);assert len(socket.sent_text)==1
+    if end=="replaced":manager.websocket=object()
+    if end=="expired":clock[0]+=6
+    wake.set();await asyncio.wait_for(task,1)
+    events=[json.loads(raw) for raw in socket.sent_text]
+    assert len(events)==(2 if end=="send" else 1)
+    if end=="send":assert events[-1]["timestamp"]==1000950
+    assert len(delays)==1 and 0 < delays[0] <= .5
+
+@pytest.mark.asyncio
+async def test_remaining_disconnect_cancels_delayed_input_tail(monkeypatch):
+    manager=_ProtocolManager();manager.websocket_lock=asyncio.Lock()
+    patch_module_clock(monkeypatch,websocket_router,time=lambda:1000,monotonic=lambda:1000)
+    socket=_EventWebSocket([
+        {"action":"reviewed_input_activity","lanlan_name":"Lan","timestamp":999900},
+        {"action":"reviewed_input_activity","lanlan_name":"Lan","timestamp":1000000}])
+    _install_protocol_endpoint(monkeypatch,manager=manager,websocket=socket)
+    await websocket_router.websocket_endpoint(socket,"Lan")
+    assert not [task for task in asyncio.all_tasks() if task.get_coro().__name__=="_flush_reviewed_input_activity"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_optional_review_input_activity_without_initialized_lock(monkeypatch, replaced):
+    from types import SimpleNamespace
+    socket = _EventWebSocket([])
+    manager = SimpleNamespace(websocket=object() if replaced else socket, websocket_lock=None)
+    patch_module_clock(monkeypatch, websocket_router, time=lambda: 1000, monotonic=lambda: 1000)
+    await websocket_router._relay_reviewed_input_activity(socket, manager,
+        {"lanlan_name": "Lan", "timestamp": 1000000}, "Lan", {})
+    assert len(socket.sent_text) == (0 if replaced else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["send", "replaced", "expired"])
+async def test_optional_review_input_tail_without_initialized_lock(monkeypatch, end):
+    from types import SimpleNamespace
+    socket = _EventWebSocket([])
+    manager = SimpleNamespace(websocket=object() if end == "replaced" else socket, websocket_lock=None)
+    patch_module_clock(monkeypatch, websocket_router,
+                       time=lambda: 1006 if end == "expired" else 1000, monotonic=lambda: 1000)
+    previous = {"pending": 1000000}
+    await websocket_router._flush_reviewed_input_activity(socket, manager, "Lan", previous)
+    assert len(socket.sent_text) == (1 if end == "send" else 0)
+    assert "pending" not in previous

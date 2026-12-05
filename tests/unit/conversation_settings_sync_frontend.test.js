@@ -1,0 +1,1184 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '../..');
+const APP_SETTINGS_PATH = path.join(ROOT, 'static', 'app', 'app-settings.js');
+const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
+const POPUP_CONFIG_PATH = path.join(ROOT, 'static', 'avatar', 'avatar-ui-popup-config.js');
+const I18N_PATH = path.join(ROOT, 'static', 'i18n-i18next.js');
+const SUBTITLE_PATH = path.join(ROOT, 'static', 'subtitle', 'subtitle.js');
+
+function makeResponse(ok, status, etag, data) {
+  return {
+    ok,
+    status,
+    headers: {
+      get(name) {
+        return String(name).toLowerCase() === 'etag' ? etag : null;
+      },
+    },
+    json: async () => data,
+  };
+}
+
+function createSettingsEnv(serverQueue) {
+  const store = new Map([
+    [
+      'project_neko_settings',
+      JSON.stringify({
+        subtitleEnabled: false,
+        userLanguage: 'zh',
+        focusModeEnabled: false,
+        mergeMessagesEnabled: false,
+        independentAsrEnabled: false,
+        independentAsrProviderPreference: 'auto',
+        voiceInputResourceOptimizationEnabled: true,
+      }),
+    ],
+    ['neko_noise_reduction', '0'],
+    ['userLanguage', 'zh'],
+  ]);
+  const events = [];
+  const subtitleCalls = [];
+  const userLangCalls = [];
+  const getCalls = [];
+  const postCalls = [];
+  let queueIndex = 0;
+
+  class FakeCustomEvent {
+    constructor(type, init) {
+      this.type = type;
+      this.detail = init ? init.detail : undefined;
+    }
+  }
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: FakeCustomEvent,
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      const timer = setTimeout(fn, ms);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      return timer;
+    },
+    clearTimeout,
+    localStorage: {
+      getItem(key) { return store.has(key) ? store.get(key) : null; },
+      setItem(key, value) { store.set(key, String(value)); },
+      removeItem(key) { store.delete(key); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(url, opts) {
+      if (opts && opts.method === 'POST') {
+        const record = { url, opts, headers: opts.headers || {}, body: JSON.parse(opts.body) };
+        postCalls.push(record);
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-99"', {
+          success: true,
+          revision: 99,
+          settings: record.body,
+          decisions: {},
+        }));
+      }
+      getCalls.push({ url, opts });
+      const next = serverQueue[Math.min(queueIndex, serverQueue.length - 1)];
+      queueIndex += 1;
+      return Promise.resolve(next);
+    },
+  };
+
+  sandbox.window = {
+    appState: {
+      subtitleEnabled: false,
+      userLanguage: 'zh',
+      focusModeEnabled: false,
+      mergeMessagesEnabled: false,
+      independentAsrEnabled: false,
+      independentAsrProviderPreference: 'auto',
+      voiceInputResourceOptimizationEnabled: true,
+      settingsHydrated: false,
+      independentAsrAuthoritative: false,
+      voiceInputResourceOptimizationAuthoritative: false,
+      independentAsrProviderPreferenceAuthoritative: false,
+    },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    subtitleBridge: {
+      setSubtitleEnabled(enabled, options) {
+        subtitleCalls.push({ enabled, options });
+      },
+      setUserLanguage(lang, options) {
+        userLangCalls.push({ lang, options });
+      },
+    },
+    scheduleProactiveChat() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent(event) {
+      events.push(event.type);
+      return true;
+    },
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  return {
+    S: sandbox.window.appState,
+    win: sandbox.window,
+    mod: sandbox.window.appSettings,
+    events,
+    subtitleCalls,
+    userLangCalls,
+    getCalls,
+    postCalls,
+  };
+}
+
+test('app-settings refreshFromServer deduplicates revisions, updates ETag, and runs side effects', async () => {
+  const env = createSettingsEnv([
+    makeResponse(true, 200, '"conversation-settings-1"', {
+      success: true,
+      revision: 1,
+      settings: {
+        subtitleEnabled: false,
+        userLanguage: 'zh',
+        focusModeEnabled: false,
+        mergeMessagesEnabled: false,
+        independentAsrEnabled: false,
+        independentAsrProviderPreference: 'auto',
+        voiceInputResourceOptimizationEnabled: true,
+      },
+      decisions: {},
+    }),
+    makeResponse(true, 200, '"conversation-settings-2"', {
+      success: true,
+      revision: 2,
+      settings: {
+        subtitleEnabled: true,
+        userLanguage: 'en',
+        focusModeEnabled: true,
+        mergeMessagesEnabled: true,
+        independentAsrEnabled: false,
+        independentAsrProviderPreference: 'faster_whisper',
+        voiceInputResourceOptimizationEnabled: false,
+      },
+      decisions: {},
+    }),
+  ]);
+
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(env.getCalls.length, 1);
+
+  env.events.length = 0;
+  env.subtitleCalls.length = 0;
+  env.userLangCalls.length = 0;
+  env.S.independentAsrAuthoritative = false;
+  env.S.voiceInputResourceOptimizationAuthoritative = false;
+  env.S.independentAsrProviderPreferenceAuthoritative = false;
+
+  // Duplicate/stale notice (revision <= 1) skips fetching.
+  const skipped = await env.mod.refreshFromServer({ revision: 1 });
+  assert.equal(skipped, false);
+  assert.equal(env.getCalls.length, 1);
+
+  // Fresh notice (revision 2) fetches and merges with all runtime side effects.
+  const applied = await env.mod.refreshFromServer({ revision: 2 });
+  assert.equal(applied, true);
+  assert.equal(env.getCalls.length, 2);
+  assert.equal(env.S.subtitleEnabled, true);
+  assert.equal(env.S.userLanguage, 'en');
+  assert.equal(env.S.focusModeEnabled, true);
+  assert.equal(env.S.independentAsrProviderPreference, 'faster_whisper');
+  assert.equal(env.S.voiceInputResourceOptimizationEnabled, false);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(env.subtitleCalls)), [
+    { enabled: true, options: { persist: false, source: 'server-settings-refresh' } },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(env.userLangCalls)), [
+    { lang: 'en', options: { persist: false, source: 'server-settings-refresh' } },
+  ]);
+  assert.ok(env.events.includes('neko:conversation-settings-hydrated'));
+  assert.equal(env.S.independentAsrAuthoritative, true);
+  assert.equal(env.S.voiceInputResourceOptimizationAuthoritative, true);
+  assert.equal(env.S.independentAsrProviderPreferenceAuthoritative, true);
+
+  // Repeat of revision 2 is deduplicated.
+  const skippedRepeat = await env.mod.refreshFromServer({ revision: 2 });
+  assert.equal(skippedRepeat, false);
+  assert.equal(env.getCalls.length, 2);
+
+  // Subsequent save sends updated ETag ("conversation-settings-2").
+  env.S.mergeMessagesEnabled = false;
+  await env.mod.syncSettingsToServer({ userInitiated: true });
+  assert.equal(env.postCalls.length, 1);
+  assert.equal(env.postCalls[0].headers['If-Match'], '"conversation-settings-2"');
+});
+
+test('app-settings refreshFromServer uses bounded timeout so hung GET never stalls subsequent POSTs', async () => {
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ subtitleEnabled: false, focusModeEnabled: false })],
+    ['neko_noise_reduction', '0'],
+    ['userLanguage', 'zh'],
+  ]);
+  let getCount = 0;
+  let postCount = 0;
+  let abortedCount = 0;
+  const scheduledCallbacks = [];
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    AbortController: class {
+      constructor() { this.signal = { aborted: false }; }
+      abort() { this.signal.aborted = true; abortedCount += 1; }
+    },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms >= 5000) {
+        const id = scheduledCallbacks.length + 1;
+        scheduledCallbacks.push(fn);
+        setImmediate(() => {
+          if (scheduledCallbacks[id - 1]) fn();
+        });
+        return id;
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(id) {
+      if (typeof id === 'number' && id > 0 && id <= scheduledCallbacks.length) {
+        scheduledCallbacks[id - 1] = null;
+      } else {
+        clearTimeout(id);
+      }
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        postCount += 1;
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+          success: true,
+          revision: 3,
+          settings: { subtitleEnabled: false, focusModeEnabled: true },
+        }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+          success: true,
+          revision: 1,
+          settings: { subtitleEnabled: false, focusModeEnabled: false },
+          decisions: {},
+        }));
+      }
+      // Second GET (from refreshFromServer) hangs forever unless bounded by timeout.
+      return new Promise(() => {});
+    },
+  };
+  sandbox.window = {
+    AbortController: sandbox.AbortController,
+    appState: { subtitleEnabled: false, focusModeEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  const refreshed = await sandbox.window.appSettings.refreshFromServer({ revision: 2 });
+  assert.equal(refreshed, false);
+  assert.equal(abortedCount, 1);
+
+  // Subsequent POST chained onto _syncChainTail must still execute promptly.
+  sandbox.window.appState.focusModeEnabled = true;
+  await sandbox.window.appSettings.syncSettingsToServer({ userInitiated: true });
+  assert.equal(postCount, 1);
+});
+
+test('app-settings refreshFromServer preserves pre-GET unconfirmed cross-window edits across repeated refreshes', async () => {
+  const storageListeners = [];
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false })],
+    ['neko_noise_reduction', '0'],
+    ['userLanguage', 'zh'],
+  ]);
+  let getCount = 0;
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout,
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-4"', {
+          success: true,
+          revision: 4,
+          settings: { subtitleEnabled: true, focusModeEnabled: true, mergeMessagesEnabled: true },
+        }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+          success: true,
+          revision: 1,
+          settings: { subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false },
+          decisions: {},
+        }));
+      }
+      if (getCount === 2) {
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+          success: true,
+          revision: 2,
+          settings: { subtitleEnabled: true, focusModeEnabled: false, mergeMessagesEnabled: false },
+          decisions: {},
+        }));
+      }
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+        success: true,
+        revision: 3,
+        settings: { subtitleEnabled: true, focusModeEnabled: false, mergeMessagesEnabled: true },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: { subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener(type, fn) {
+      if (type === 'storage') storageListeners.push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  // Sibling window edits focusModeEnabled=true (unconfirmed) BEFORE refreshFromServer starts.
+  const crossWindowPayload = JSON.stringify({
+    subtitleEnabled: false,
+    focusModeEnabled: true,
+    mergeMessagesEnabled: false,
+    _sharedWriteMeta: { writerId: 'sibling-window', writeId: Date.now(), changedKeys: ['focusModeEnabled'] },
+  });
+  store.set('project_neko_settings', crossWindowPayload);
+  for (const fn of storageListeners) {
+    fn({ key: 'project_neko_settings', newValue: crossWindowPayload });
+  }
+  assert.equal(sandbox.window.appState.focusModeEnabled, true);
+
+  // First refresh at rev 2 adopts subtitleEnabled=true and keeps unconfirmed focusModeEnabled=true.
+  const ok1 = await sandbox.window.appSettings.refreshFromServer({ revision: 2 });
+  assert.equal(ok1, true);
+  assert.equal(sandbox.window.appState.subtitleEnabled, true);
+  assert.equal(sandbox.window.appState.focusModeEnabled, true);
+
+  // Second refresh at rev 3 (still unconfirmed on server) adopts mergeMessagesEnabled=true and STILL keeps focusModeEnabled=true.
+  const ok2 = await sandbox.window.appSettings.refreshFromServer({ revision: 3 });
+  assert.equal(ok2, true);
+  assert.equal(sandbox.window.appState.mergeMessagesEnabled, true);
+  assert.equal(sandbox.window.appState.focusModeEnabled, true);
+});
+
+test('app-settings refreshFromServer adopts newer server value over superseded confirmed cross-window write while preserving pending local edits', async () => {
+  const storageListeners = [];
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false })],
+    ['neko_noise_reduction', '0'],
+    ['userLanguage', 'zh'],
+  ]);
+  let getCount = 0;
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout,
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        // Fail POST so mergeMessagesEnabled remains an unconfirmed local pending edit.
+        return Promise.resolve(makeResponse(false, 500, null, { success: false }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+          success: true,
+          revision: 1,
+          settings: { subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false },
+          decisions: {},
+        }));
+      }
+      // Newer server revision 5 superseded sibling window's confirmed rev-2 write (focusModeEnabled -> false).
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-5"', {
+        success: true,
+        revision: 5,
+        settings: { subtitleEnabled: true, focusModeEnabled: false, mergeMessagesEnabled: false },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: { subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener(type, fn) {
+      if (type === 'storage') storageListeners.push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  // Unconfirmed local edit on mergeMessagesEnabled (POST fails -> stays in _pendingSettingsKeys).
+  sandbox.window.appState.mergeMessagesEnabled = true;
+  await sandbox.window.appSettings.syncSettingsToServer({ userInitiated: true });
+
+  // Sibling window wrote focusModeEnabled=true confirmed at older serverRevision 2.
+  const siblingWriteId = Date.now();
+  const confirmedSiblingPayload = JSON.stringify({
+    subtitleEnabled: false,
+    focusModeEnabled: true,
+    mergeMessagesEnabled: true,
+    _sharedWriteMeta: {
+      writerId: 'sibling-window',
+      writeId: siblingWriteId,
+      changedKeys: ['focusModeEnabled'],
+      knownKeyWrites: {
+        focusModeEnabled: {
+          writeId: siblingWriteId,
+          writerId: 'sibling-window',
+          confirmedRevision: 2,
+        },
+      },
+    },
+  });
+  store.set('project_neko_settings', confirmedSiblingPayload);
+  for (const fn of storageListeners) {
+    fn({ key: 'project_neko_settings', newValue: confirmedSiblingPayload });
+  }
+  assert.equal(sandbox.window.appState.focusModeEnabled, true);
+
+  // Server refresh at rev 5 must overwrite superseded confirmed focusModeEnabled (false),
+  // adopt subtitleEnabled (true), AND keep unconfirmed pending mergeMessagesEnabled (true).
+  const ok = await sandbox.window.appSettings.refreshFromServer({ revision: 5 });
+  assert.equal(ok, true);
+  assert.equal(sandbox.window.appState.subtitleEnabled, true);
+  assert.equal(sandbox.window.appState.focusModeEnabled, false);
+  assert.equal(sandbox.window.appState.mergeMessagesEnabled, true);
+});
+
+test('app-websocket handles conversation_settings_changed before turn gates with strict > ui_language_revision tracking', () => {
+  const wsSource = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
+  assert.match(wsSource, /let _lastAppliedUiLanguageRevision = null;/);
+  assert.match(wsSource, /let _lastAppliedUiLanguageFallbackRevision = null;/);
+
+  const avatarIdx = wsSource.indexOf("if (response.type === 'chat_avatar_changed')");
+  const settingsIdx = wsSource.indexOf("if (response.type === 'conversation_settings_changed')");
+  const gateIdx = wsSource.indexOf('suppressAssistantStreamUntilNextSession', avatarIdx);
+  assert.ok(avatarIdx > 0, 'chat_avatar_changed handler must exist');
+  assert.ok(settingsIdx > avatarIdx, 'conversation_settings_changed should sit right after chat_avatar_changed');
+  assert.ok(gateIdx > settingsIdx, 'conversation_settings_changed must run before turn gates');
+
+  // Preserve #4374 quad-surface handlers on main.
+  assert.ok(wsSource.includes("if (response.type === 'task_outcome_stage')"), 'quad-surface task_outcome_stage must remain intact');
+  assert.ok(wsSource.includes("if (response.type === 'task_outcome_commit')"), 'quad-surface task_outcome_commit must remain intact');
+
+  const returnIdx = wsSource.indexOf('return;', settingsIdx);
+  const block = wsSource.slice(settingsIdx, wsSource.indexOf('}', returnIdx) + 1);
+  assert.match(block, /Number\.isInteger\(response\.ui_language_revision\)/);
+  assert.match(block, /incomingUiLangRev > _lastAppliedUiLanguageRevision/);
+
+  const appliedLangs = [];
+  const refreshCalls = [];
+  const handlerSandbox = {
+    _lastAppliedUiLanguageRevision: null,
+    _lastAppliedUiLanguageFallbackRevision: null,
+    window: {
+      appSettings: {
+        refreshFromServer(resp) { refreshCalls.push(resp); },
+      },
+      changeLanguage(lng) { appliedLangs.push(lng); return Promise.resolve(); },
+    },
+    console: { warn() {} },
+  };
+  vm.createContext(handlerSandbox);
+  const dispatch = vm.runInContext(`(function(response) {\n${block}\n})`, handlerSandbox);
+
+  // Non-language conversation setting broadcast: refreshes settings only.
+  dispatch({ type: 'conversation_settings_changed', revision: 4, changed_keys: ['subtitleEnabled'], ui_language: null });
+  assert.equal(refreshCalls.length, 1);
+  assert.deepEqual(appliedLangs, []);
+
+  // Out-of-order delayed broadcasts with SAME conversation revision=5:
+  // ui_language_revision=2 ('es') arrives first -> applies.
+  dispatch({ type: 'conversation_settings_changed', revision: 5, changed_keys: ['ui.language'], ui_language: 'es', ui_language_revision: 2 });
+  // Delayed older ui_language_revision=1 ('ja') -> ignored!
+  dispatch({ type: 'conversation_settings_changed', revision: 5, changed_keys: ['ui.language'], ui_language: 'ja', ui_language_revision: 1 });
+  // Duplicate ui_language_revision=2 ('ko') -> ignored (strict >)!
+  dispatch({ type: 'conversation_settings_changed', revision: 5, changed_keys: ['ui.language'], ui_language: 'ko', ui_language_revision: 2 });
+  // Newer ui_language_revision=3 ('en') -> applies!
+  dispatch({ type: 'conversation_settings_changed', revision: 5, changed_keys: ['ui.language'], ui_language: 'en', ui_language_revision: 3 });
+
+  assert.equal(refreshCalls.length, 5);
+  assert.deepEqual(appliedLangs, ['es', 'en']);
+
+  // Fallback path without ui_language_revision uses conversation revision monotonically.
+  dispatch({ type: 'conversation_settings_changed', revision: 10, changed_keys: ['ui.language'], ui_language: 'pt' });
+  dispatch({ type: 'conversation_settings_changed', revision: 9, changed_keys: ['ui.language'], ui_language: 'ru' });
+  dispatch({ type: 'conversation_settings_changed', revision: 10, changed_keys: ['ui.language'], ui_language: 'zh-TW' });
+  assert.deepEqual(appliedLangs, ['es', 'en', 'pt', 'zh-TW']);
+});
+
+test('avatar-ui-popup-config re-syncs open settings popup controls on hydrated event without leaking listeners', () => {
+  const listeners = new Map();
+  let styleUpdates = 0;
+  const makeCheckbox = () => ({
+    checked: false,
+    updateStyle() { styleUpdates += 1; },
+  });
+  const checkboxes = {
+    '#live2d-merge-messages': makeCheckbox(),
+    '#live2d-focus-mode': makeCheckbox(),
+    '#live2d-proactive-chat': makeCheckbox(),
+    '#live2d-proactive-vision': makeCheckbox(),
+    '#live2d-mouse-tracking-toggle': makeCheckbox(),
+  };
+  const popup = {
+    id: 'live2d-popup-settings',
+    isConnected: true,
+    style: { display: 'none' },
+    _hideTimeoutId: null,
+    querySelector(sel) { return checkboxes[sel] || null; },
+  };
+  const sandbox = {
+    AVATAR_POPUP_ANIMATION_DURATION_MS: 200,
+    requestAnimationFrame(fn) { fn(); },
+    document: {
+      querySelector(sel) { return checkboxes[sel] || null; },
+      getElementById(id) { return id === 'live2d-popup-settings' ? popup : null; },
+    },
+    window: {
+      mergeMessagesEnabled: false,
+      focusModeEnabled: false,
+      proactiveChatEnabled: false,
+      proactiveVisionEnabled: true,
+      mouseTrackingEnabled: true,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        if (listeners.has(type)) listeners.get(type).delete(fn);
+      },
+    },
+    console: { log() {}, warn() {} },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(POPUP_CONFIG_PATH, 'utf8'), sandbox);
+
+  const hydratedListeners = listeners.get('neko:conversation-settings-hydrated');
+  assert.ok(hydratedListeners && hydratedListeners.size >= 2);
+  const countBeforeLive2d = hydratedListeners.size;
+  const onPopupShow1 = sandbox.createSettingsPopupShowSync('live2d');
+  assert.equal(typeof onPopupShow1, 'function');
+  assert.equal(hydratedListeners.size, countBeforeLive2d + 1);
+  const onPopupShow2 = sandbox.createSettingsPopupShowSync('live2d');
+  // Calling twice for the same prefix must replace the previous listener without leaking duplicates.
+  assert.equal(hydratedListeners.size, countBeforeLive2d + 1);
+
+  const fireHydrated = () => {
+    for (const fn of hydratedListeners) fn();
+  };
+
+  // Popup closed: hydrated event does not touch checkboxes.
+  sandbox.window.mergeMessagesEnabled = true;
+  sandbox.window.proactiveChatEnabled = true;
+  fireHydrated();
+  assert.equal(checkboxes['#live2d-merge-messages'].checked, false);
+  assert.equal(styleUpdates, 0);
+
+  // Popup visible: show sync binds context and syncs checkboxes.
+  popup.style.display = 'flex';
+  onPopupShow2.call({ _getMouseTrackingState: () => false }, popup, 'settings');
+  assert.equal(checkboxes['#live2d-merge-messages'].checked, true);
+  assert.equal(checkboxes['#live2d-proactive-chat'].checked, true);
+  assert.equal(checkboxes['#live2d-mouse-tracking-toggle'].checked, false);
+
+  // Hydrated event while popup is open updates checkboxes (including inverted controls).
+  sandbox.window.mergeMessagesEnabled = false;
+  sandbox.window.focusModeEnabled = true;
+  sandbox.window.proactiveChatEnabled = false;
+  sandbox.window.proactiveVisionEnabled = false;
+  fireHydrated();
+  assert.equal(checkboxes['#live2d-merge-messages'].checked, false);
+  // focus-mode checkbox is inverted in the popup config.
+  assert.equal(checkboxes['#live2d-focus-mode'].checked, false);
+  assert.equal(checkboxes['#live2d-proactive-chat'].checked, false);
+  // proactive-vision is inverted (Privacy Mode ON when proactiveVisionEnabled is false).
+  assert.equal(checkboxes['#live2d-proactive-vision'].checked, true);
+
+  // Popup currently hiding (_hideTimeoutId truthy): hydrated event skips syncing.
+  popup._hideTimeoutId = 123;
+  sandbox.window.mergeMessagesEnabled = true;
+  fireHydrated();
+  assert.equal(checkboxes['#live2d-merge-messages'].checked, false);
+});
+
+function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
+  const store = new Map();
+  const listeners = new Map();
+  const i18nEvents = new Map();
+  const startedLoads = [];
+  const committedLoads = [];
+
+  const mockI18next = {
+    language: 'zh-CN',
+    isInitialized: true,
+    use() { return this; },
+    init(_opts, cb) { cb(null, (k) => k); },
+    hasResourceBundle() { return true; },
+    getResourceBundle() { return {}; },
+    t(k) { return k; },
+    on(ev, fn) {
+      if (!i18nEvents.has(ev)) i18nEvents.set(ev, new Set());
+      i18nEvents.get(ev).add(fn);
+    },
+    off(ev, fn) {
+      if (i18nEvents.has(ev)) i18nEvents.get(ev).delete(fn);
+    },
+    async changeLanguage(lng) {
+      startedLoads.push(lng);
+      if (typeof changeImpl === 'function') {
+        await changeImpl(lng);
+      }
+      this.language = lng;
+      committedLoads.push(lng);
+      for (const fn of (i18nEvents.get('languageChanged') || [])) {
+        fn(lng);
+      }
+      return (k) => k;
+    },
+  };
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    HTMLImageElement: class {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    setTimeout(fn, ms) {
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout,
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    navigator: { language: 'zh-CN' },
+    fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }),
+    i18next: mockI18next,
+    i18nextHttpBackend: {},
+    i18nextBrowserLanguageDetector: {},
+    document: {
+      readyState: 'complete',
+      documentElement: { lang: 'zh-CN' },
+      body: { classList: { contains: (cls) => isEditorPage && cls === 'avatar-tool-editor-page' } },
+      head: { appendChild() {} },
+      querySelector() { return {}; },
+      querySelectorAll() { return []; },
+      createElement() { return {}; },
+      addEventListener() {},
+    },
+  };
+  sandbox.window = {
+    i18next: mockI18next,
+    i18nextHttpBackend: {},
+    i18nextBrowserLanguageDetector: {},
+    location: { search: '', pathname: '/' },
+    navigator: sandbox.navigator,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(I18N_PATH, 'utf8'), sandbox);
+  return { sandbox, mockI18next, store, listeners, startedLoads, committedLoads };
+}
+
+test('i18n-i18next serializes overlapping changeLanguage calls so latest requested language always wins once', async () => {
+  let releaseFirstLoad = null;
+  const env = createI18nEnv({
+    changeImpl: async (lng) => {
+      if (lng === 'ja') {
+        await new Promise((resolve) => { releaseFirstLoad = resolve; });
+      }
+    },
+  });
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(typeof env.sandbox.window.changeLanguage, 'function');
+
+  // Overlapping requests: slow 'ja', superseded 'en', superseded 'es', final 'en' (dedupes earlier 'en' too!).
+  const pJa = env.sandbox.window.changeLanguage('ja');
+  const pEn1 = env.sandbox.window.changeLanguage('en');
+  const pEs = env.sandbox.window.changeLanguage('es');
+  const pEn2 = env.sandbox.window.changeLanguage('en');
+
+  assert.equal(typeof releaseFirstLoad, 'function');
+  assert.deepEqual(env.startedLoads, ['ja']);
+
+  releaseFirstLoad();
+  await Promise.all([pJa, pEn1, pEs, pEn2]);
+
+  assert.deepEqual(env.startedLoads, ['ja', 'en']);
+  assert.deepEqual(env.committedLoads, ['ja', 'en']);
+  assert.equal(env.mockI18next.language, 'en');
+  assert.equal(env.store.get('i18nextLng'), 'en');
+});
+
+test('i18n-i18next shares serialized queue between window.changeLanguage and followCrossWindowLanguage and recovers from rejection', async () => {
+  let releaseJa = null;
+  let failOnce = true;
+  const env = createI18nEnv({
+    isEditorPage: true,
+    changeImpl: async (lng) => {
+      if (lng === 'ja') {
+        await new Promise((resolve) => { releaseJa = resolve; });
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('network error loading ja');
+        }
+      }
+    },
+  });
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+
+  const storageListeners = env.listeners.get('storage');
+  assert.ok(storageListeners && storageListeners.size > 0);
+  const fireStorage = (newValue) => {
+    for (const fn of storageListeners) {
+      fn({ key: 'i18nextLng', newValue });
+    }
+  };
+
+  // Start slow 'ja' via window.changeLanguage; while in flight, sibling window broadcasts revert to 'zh-CN'
+  // (which equals current pre-change i18next.language!) via storage event.
+  const pJa = env.sandbox.window.changeLanguage('ja');
+  assert.equal(typeof releaseJa, 'function');
+  assert.deepEqual(env.startedLoads, ['ja']);
+
+  // Must NOT short-circuit even though i18next.language is still 'zh-CN', because 'ja' is in flight.
+  fireStorage('zh-CN');
+  // And a subsequent storage event for 'ko' supersedes 'zh-CN'.
+  fireStorage('ko');
+
+  releaseJa();
+  await assert.rejects(pJa, /network error loading ja/);
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+
+  // Queue recovered from rejection, skipped superseded 'zh-CN', and applied final 'ko'!
+  assert.deepEqual(env.startedLoads, ['ja', 'ko']);
+  assert.deepEqual(env.committedLoads, ['ko']);
+  assert.equal(env.mockI18next.language, 'ko');
+  assert.equal(env.store.get('i18nextLng'), 'ko');
+});
+
+test('i18n-i18next followCrossWindowLanguage reverts to pre-change language when in-flight changeLanguage succeeds', async () => {
+  let releaseJa = null;
+  const env = createI18nEnv({
+    isEditorPage: true,
+    changeImpl: async (lng) => {
+      if (lng === 'ja') {
+        await new Promise((resolve) => { releaseJa = resolve; });
+      }
+    },
+  });
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+
+  const storageListeners = env.listeners.get('storage');
+  const fireStorage = (newValue) => {
+    for (const fn of storageListeners) {
+      fn({ key: 'i18nextLng', newValue });
+    }
+  };
+
+  // Initial language is 'zh-CN'; start slow switch to 'ja'.
+  const pJa = env.sandbox.window.changeLanguage('ja');
+  assert.equal(typeof releaseJa, 'function');
+  assert.equal(env.mockI18next.language, 'zh-CN');
+
+  // While 'ja' is still loading, another window switches back to 'zh-CN'.
+  fireStorage('zh-CN');
+
+  releaseJa();
+  await pJa;
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+
+  // 'ja' committed first, then the queued 'zh-CN' ran and won deterministically.
+  assert.deepEqual(env.startedLoads, ['ja', 'zh-CN']);
+  assert.deepEqual(env.committedLoads, ['ja', 'zh-CN']);
+  assert.equal(env.mockI18next.language, 'zh-CN');
+  assert.equal(env.store.get('i18nextLng'), 'zh-CN');
+});
+
+test('app-settings refreshFromServer with updated userLanguage does not trigger saveSettings or POST via subtitleBridge.setUserLanguage', async () => {
+  const subtitleSource = fs.readFileSync(SUBTITLE_PATH, 'utf8');
+  const commitStart = subtitleSource.indexOf('var userLanguageMutationSeq = 0;');
+  const commitEnd = subtitleSource.indexOf('// 用户语言（懒加载', commitStart);
+  assert.ok(commitStart >= 0 && commitEnd > commitStart);
+  const commitFnSource = subtitleSource.slice(commitStart, commitEnd);
+
+  const setLangStart = subtitleSource.indexOf('setUserLanguage: function(lang, options)');
+  const setLangEnd = subtitleSource.indexOf('/** 供 app-chat.js / app-chat-adapter.js 在 isNewMessage', setLangStart);
+  assert.ok(setLangStart >= 0 && setLangEnd > setLangStart);
+  const setLangMethodSource = subtitleSource.slice(setLangStart, setLangEnd).replace(/,\s*$/, '');
+
+  const env = createSettingsEnv([
+    makeResponse(true, 200, '"conversation-settings-1"', {
+      success: true,
+      revision: 1,
+      settings: {
+        subtitleEnabled: false,
+        userLanguage: 'zh',
+        focusModeEnabled: false,
+      },
+      decisions: {},
+    }),
+    makeResponse(true, 200, '"conversation-settings-2"', {
+      success: true,
+      revision: 2,
+      settings: {
+        subtitleEnabled: false,
+        userLanguage: 'ja',
+        focusModeEnabled: false,
+      },
+      decisions: {},
+    }),
+  ]);
+
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(env.getCalls.length, 1);
+
+  const sharedCalls = [];
+  const renderSources = [];
+  let saveSettingsInvocations = 0;
+  const origSaveSettings = env.mod.saveSettings;
+  env.mod.saveSettings = function wrappedSaveSettings(...args) {
+    saveSettingsInvocations += 1;
+    return origSaveSettings.apply(this, args);
+  };
+
+  const subtitleSandbox = {
+    userLanguage: 'zh',
+    window: env.win,
+    normalizeLanguageCode(code) {
+      return String(code || 'zh').trim().toLowerCase();
+    },
+    applySharedSubtitleSettings(patch, opts) {
+      sharedCalls.push({ patch, opts });
+      return patch;
+    },
+    syncSettingsPanel() {},
+    retranslateCurrentSubtitle() {},
+    syncSubtitleRenderState(source) {
+      renderSources.push(source);
+    },
+  };
+  vm.createContext(subtitleSandbox);
+  const realBridge = vm.runInContext(
+    `${commitFnSource}\n({ ${setLangMethodSource} });`,
+    subtitleSandbox
+  );
+  env.win.subtitleBridge.setUserLanguage = realBridge.setUserLanguage;
+
+  env.postCalls.length = 0;
+  saveSettingsInvocations = 0;
+
+  // Server-hydrated refresh updating userLanguage from 'zh' -> 'ja' MUST NOT call saveSettings() or POST!
+  const refreshed = await env.mod.refreshFromServer({ revision: 2 });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(refreshed, true);
+  assert.equal(env.S.userLanguage, 'ja');
+  assert.equal(subtitleSandbox.userLanguage, 'ja');
+  assert.equal(saveSettingsInvocations, 0);
+  assert.equal(env.postCalls.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(sharedCalls)), [
+    { patch: { userLanguage: 'ja' }, opts: { source: 'server-settings-refresh', persist: false } },
+  ]);
+  assert.deepEqual(renderSources, ['server-settings-refresh']);
+
+  // Control: user-initiated call without options still persists and calls saveSettings().
+  sharedCalls.length = 0;
+  renderSources.length = 0;
+  env.win.subtitleBridge.setUserLanguage('en');
+  assert.equal(subtitleSandbox.userLanguage, 'en');
+  assert.equal(saveSettingsInvocations, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(sharedCalls)), [
+    { patch: { userLanguage: 'en' }, opts: { source: 'subtitle-bridge-language', persist: true } },
+  ]);
+  assert.deepEqual(renderSources, ['subtitle-bridge-language']);
+});
+
+test('app-settings stale initial boot GET does not trigger first-launch A/B proactiveChatInterval override after newer refreshFromServer', async () => {
+  const store = new Map([
+    ['_neko_first_launch_branch_pending', '1'],
+    ['neko_noise_reduction', '0'],
+    ['userLanguage', 'zh'],
+  ]);
+  let resolveInitialGet = null;
+  let getCount = 0;
+  const gateTimers = [];
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms >= 1000) {
+        const id = gateTimers.length + 1;
+        gateTimers.push(fn);
+        return id;
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(id) {
+      if (typeof id === 'number' && id > 0 && id <= gateTimers.length) {
+        gateTimers[id - 1] = null;
+      } else {
+        clearTimeout(id);
+      }
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+          success: true,
+          revision: 3,
+          settings: body,
+          decisions: {},
+        }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        // Slow initial boot GET that resolves with stale rev=0 and A/B branch after refreshFromServer completes.
+        return new Promise((resolve) => { resolveInitialGet = resolve; });
+      }
+      // Newer refreshFromServer GET with rev=2 and explicit proactiveChatInterval=15.
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+        success: true,
+        revision: 2,
+        settings: {
+          subtitleEnabled: true,
+          proactiveChatInterval: 15,
+        },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: {
+      subtitleEnabled: false,
+      userLanguage: 'zh',
+      proactiveChatInterval: 15,
+      settingsHydrated: false,
+    },
+    appConst: {
+      DEFAULT_PROACTIVE_CHAT_INTERVAL: 15,
+    },
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(getCount, 1);
+  assert.equal(typeof resolveInitialGet, 'function');
+
+  // Simulate _settingsGetGate timeout opening while the slow initial boot GET is still in flight.
+  assert.ok(gateTimers.length >= 1);
+  for (const fn of gateTimers.splice(0)) {
+    if (typeof fn === 'function') fn();
+  }
+
+  // Newer live refresh advances _conversationSettingsRevision to 2 with proactiveChatInterval=15.
+  const refreshed = await sandbox.window.appSettings.refreshFromServer({ revision: 2 });
+  assert.equal(refreshed, true);
+  assert.equal(sandbox.window.appState.subtitleEnabled, true);
+  assert.equal(sandbox.window.appState.proactiveChatInterval, 15);
+
+  // Now the slow initial boot GET resolves with stale revision=0 and A/B branch proactive_interval_40s.
+  resolveInitialGet(makeResponse(true, 200, '"conversation-settings-0"', {
+    success: true,
+    revision: 0,
+    settings: {},
+    telemetryBranch: 'proactive_interval_40s',
+    decisions: {},
+  }));
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+
+  // Must NOT overwrite proactiveChatInterval from 15 to 40!
+  assert.equal(sandbox.window.appState.proactiveChatInterval, 15);
+});
+
+test('subtitle getUserLanguage does not overwrite a newer explicit setUserLanguage that landed during fetch', async () => {
+  const subtitleSource = fs.readFileSync(SUBTITLE_PATH, 'utf8');
+  const langBlockStart = subtitleSource.indexOf('var userLanguageMutationSeq = 0;');
+  const langBlockEnd = subtitleSource.indexOf('// 当前 turn 的原始（未翻译）累积文本', langBlockStart);
+  assert.ok(langBlockStart >= 0 && langBlockEnd > langBlockStart);
+  const langBlockSource = subtitleSource.slice(langBlockStart, langBlockEnd);
+
+  const setLangStart = subtitleSource.indexOf('setUserLanguage: function(lang, options)');
+  const setLangEnd = subtitleSource.indexOf('/** 供 app-chat.js / app-chat-adapter.js 在 isNewMessage', setLangStart);
+  assert.ok(setLangStart >= 0 && setLangEnd > setLangStart);
+  const setLangMethodSource = subtitleSource.slice(setLangStart, setLangEnd).replace(/,\s*$/, '');
+
+  function createSubtitleLangEnv(fetchImpl, cachedLocalLang) {
+    const sharedCalls = [];
+    const sandbox = {
+      console: { warn() {}, log() {} },
+      window: {},
+      navigator: { language: 'en-US' },
+      localStorage: {
+        getItem(key) {
+          return key === 'userLanguage' ? (cachedLocalLang || null) : null;
+        },
+      },
+      fetch: fetchImpl,
+      normalizeLanguageCode(code) {
+        return String(code || 'zh').trim().toLowerCase().split('-')[0];
+      },
+      applySharedSubtitleSettings(patch, opts) {
+        sharedCalls.push({ patch, opts });
+        return patch;
+      },
+      syncSettingsPanel() {},
+      retranslateCurrentSubtitle() {},
+      syncSubtitleRenderState() {},
+    };
+    vm.createContext(sandbox);
+    const api = vm.runInContext(
+      `${langBlockSource}\n({ getUserLanguage, readUserLanguage: () => userLanguage, ${setLangMethodSource} });`,
+      sandbox
+    );
+    return { api, sharedCalls };
+  }
+
+  // Case 1: slow /api/config/user_language returns stale 'zh' after explicit setUserLanguage('ja').
+  let resolveFetch1 = null;
+  const env1 = createSubtitleLangEnv(
+    () => new Promise((resolve) => { resolveFetch1 = resolve; }),
+    'ko'
+  );
+  const p1 = env1.api.getUserLanguage();
+  assert.equal(typeof resolveFetch1, 'function');
+  env1.api.setUserLanguage('ja', { persist: false, source: 'server-settings-refresh' });
+  assert.equal(env1.api.readUserLanguage(), 'ja');
+
+  resolveFetch1({ json: async () => ({ success: true, language: 'zh' }) });
+  const result1 = await p1;
+  assert.equal(result1, 'ja');
+  assert.equal(env1.api.readUserLanguage(), 'ja');
+  assert.deepEqual(JSON.parse(JSON.stringify(env1.sharedCalls)), [
+    { patch: { userLanguage: 'ja' }, opts: { source: 'server-settings-refresh', persist: false } },
+  ]);
+
+  // Case 2: slow /api/config/user_language rejects after explicit setUserLanguage('es') -> must NOT fall back to cached 'ko'.
+  let rejectFetch2 = null;
+  const env2 = createSubtitleLangEnv(
+    () => new Promise((_resolve, reject) => { rejectFetch2 = reject; }),
+    'ko'
+  );
+  const p2 = env2.api.getUserLanguage();
+  assert.equal(typeof rejectFetch2, 'function');
+  env2.api.setUserLanguage('es', { persist: false, source: 'server-settings-refresh' });
+  assert.equal(env2.api.readUserLanguage(), 'es');
+
+  rejectFetch2(new Error('offline'));
+  const result2 = await p2;
+  assert.equal(result2, 'es');
+  assert.equal(env2.api.readUserLanguage(), 'es');
+  assert.deepEqual(JSON.parse(JSON.stringify(env2.sharedCalls)), [
+    { patch: { userLanguage: 'es' }, opts: { source: 'server-settings-refresh', persist: false } },
+  ]);
+});

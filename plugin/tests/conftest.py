@@ -35,7 +35,27 @@ from tests.storage_root_env_guard import (  # noqa: E402
     pytest_sessionstart,  # noqa: F401
 )
 
+# xdist crash guard (tests/xdist_crash_guard.py): with --max-worker-restart 0 (Windows CI), a
+# worker that crashes before reporting its collection would otherwise end the run green with no
+# test run. Hooks are discovered by name; the import has no explicit call site but is not dead code.
+from tests.xdist_crash_guard import (  # noqa: E402
+    pytest_sessionfinish,  # noqa: F401
+    pytest_testnodedown,  # noqa: F401
+)
+
 import asyncio.events as _events
+import os
+
+# Load anyio's asyncio backend now, before any test can patch asyncio. It binds
+# `from asyncio import sleep` once per process, so a test that patches the
+# global asyncio.sleep while the backend loads for the first time would leave
+# anyio.sleep_forever() returning at once and break later TestClient WebSockets.
+try:
+    import anyio._backends._asyncio  # noqa: F401
+except ImportError:
+    # The module is private to anyio. If a release moves it, skip the preload
+    # rather than fail collection of every test.
+    pass
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -49,6 +69,16 @@ from plugin.server.routes.health import router as health_router
 from plugin.server.routes.metrics import router as metrics_router
 from plugin.server.routes.runs import router as runs_router
 
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # Real-data write guard (tests/real_data_write_guard.py): a test that tries to write
+    # into this machine's real N.E.K.O directories fails with the path and the stack.
+    # Registered as a plugin object: the pytest_runtest_* names in this conftest are taken
+    # by the guards imported above, and a second hook of the same name would replace them.
+    from tests import real_data_write_guard
+
+    real_data_write_guard.register(config)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -116,7 +146,7 @@ def _isolate_runtime_overrides(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture(autouse=True)
 def isolated_plugin_consent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """Real consent and report stores, isolated in a temporary directory."""
+    """Real consent, permission and report stores, isolated in a temporary directory."""
     import json
     from plugin.server.infrastructure import plugin_consent
     from plugin.server.application.plugins import (
@@ -136,12 +166,82 @@ def isolated_plugin_consent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     store = plugin_consent.PluginConsentStore(Manager())
     monkeypatch.setattr(plugin_consent, "consent_store", store)
     monkeypatch.setattr(consent_service, "consent_store", store)
+    from plugin.server.application.plugins import permission_service
+    from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore
+
+    monkeypatch.setattr(
+        permission_service,
+        "permission_store",
+        PluginPermissionStore(
+            Manager(), source_resolver=permission_service.current_source
+        ),
+    )
     runner = capability_analysis_service.CapabilityAnalysisService(
         CapabilityReportStore(tmp_path / "reports")
     )
     monkeypatch.setattr(capability_analysis_service, "analysis_service", runner)
     yield store
     runner.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _no_background_host_model_autobind(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Keep the install hook's auto-bind thread out of unrelated tests.
+
+    The daemon thread reads the freshly installed plugin directory; tests that
+    rename or remove that directory right after install() would race it
+    (Windows: WinError 5 on open handles). Tests exercising auto-bind itself
+    opt out with @pytest.mark.host_model_autobind.
+    """
+    if request.node.get_closest_marker("host_model_autobind"):
+        return
+    from plugin.server.application.plugins import capability_analysis_service
+
+    monkeypatch.setattr(
+        capability_analysis_service, "_auto_bind_host_models_safe", lambda *_a, **_k: None
+    )
+
+
+_GIT_IDENTITY_ENV = (
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+):
+    """Keep the developer's git identity and config out of test repos.
+
+    Identity variables beat ``git -c user.name=...``, and a global or system
+    config (signing, hooks, default branch, aliases) changes what the CLI's
+    git calls see. Configuration passed through the environment
+    (``GIT_CONFIG_COUNT`` with ``GIT_CONFIG_KEY_<n>`` / ``_VALUE_<n>``,
+    ``GIT_CONFIG_PARAMETERS``, e.g. a ``url.*.insteadOf`` rewrite) does the
+    same; the CLI forwards it on purpose, so tests must drop it here.
+    Repository-locating variables exported by a git hook (``GIT_DIR``,
+    ``GIT_INDEX_FILE`` ...) would point the tests' own bare git helpers at
+    the outer repository. CI runners have none of these, so a test that passed
+    there could fail on a developer machine.
+    """
+    from plugin.neko_plugin_cli.git_env import REPOSITORY_ENV_VARS
+
+    for name in (*_GIT_IDENTITY_ENV, *REPOSITORY_ENV_VARS, "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
+        monkeypatch.delenv(name, raising=False)
+    for name in list(os.environ):
+        if name.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+            monkeypatch.delenv(name)
+    # Not under tmp_path: many tests turn tmp_path itself into the repository.
+    empty_config = tmp_path_factory.getbasetemp() / "gitconfig-isolated"
+    if not empty_config.exists():
+        empty_config.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture(autouse=True)
@@ -178,3 +278,26 @@ async def plugin_async_client(plugin_test_app: FastAPI) -> AsyncIterator[AsyncCl
     transport = ASGITransport(app=plugin_test_app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
+
+
+@pytest.fixture(scope="session")
+def pinned_ruff() -> None:
+    """Skip a test that runs the Market CI's pinned ruff when it cannot run here.
+
+    Probed once per session: uvx needs network to fetch the pinned version the
+    first time, and without it retries until the timeout.
+    """
+    import shutil
+    import subprocess
+
+    from plugin.neko_plugin_cli.core.lint import RUFF_LINT_SPEC
+
+    command = ["uvx", f"ruff=={RUFF_LINT_SPEC.version}", "--version"]
+    try:
+        available = shutil.which("uvx") is not None and (
+            subprocess.run(command, capture_output=True, text=True, timeout=60, check=False).returncode == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        available = False
+    if not available:
+        pytest.skip(f"ruff {RUFF_LINT_SPEC.version} cannot be run through uvx here")

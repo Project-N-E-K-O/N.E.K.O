@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import threading
 
 from config import PERSONA_RENDER_ENCODING
 logger = logging.getLogger(__name__)
@@ -43,6 +44,8 @@ logger = logging.getLogger(__name__)
 # failed permanently — caching the failure avoids retrying disk IO on
 # every render.
 _ENCODERS: dict = {}
+_ENCODER_LOCK = threading.Lock()
+_MISSING = object()
 
 # One-shot warning latch (per process). Set on the first heuristic
 # fallback so we don't spam the log on subsequent calls.
@@ -57,33 +60,52 @@ _FALLBACK_WARNED = False
 _HEURISTIC_VERSION = "v2"
 
 
-def _get_encoder(encoding: str):
+def _get_encoder(encoding: str, *, cache_failure: bool = True):
     """Return the cached `tiktoken.Encoding` for `encoding`, or `None`
     if tiktoken / the data file is unavailable. Emits a one-shot warning
     on the first failure so packaging issues surface in logs.
+
+    When ``cache_failure`` is False (background startup warmup), exceptions
+    are re-raised without caching ``None`` or tripping ``_FALLBACK_WARNED``
+    so a transient boot-time network error cannot lock the process into
+    heuristic fallback permanently.
     """
     global _FALLBACK_WARNED
-    if encoding in _ENCODERS:
-        return _ENCODERS[encoding]
-    try:
-        import tiktoken
-        enc = tiktoken.get_encoding(encoding)
-        _ENCODERS[encoding] = enc
-        return enc
-    except Exception as e:  # noqa: BLE001 — any failure → fallback path
-        # Cache the failure so we don't retry per-call. ``None`` is a
-        # legal sentinel here because the caller treats it as "use
-        # heuristic".
-        _ENCODERS[encoding] = None
-        if not _FALLBACK_WARNED:
-            logger.warning(
-                "tiktoken 不可用 (%s)，降级到启发式 token 计数；如果这是"
-                "打包产物，请检查 Nuitka/PyInstaller 配置是否包含 tiktoken "
-                "encoding 文件",
-                e,
-            )
-            _FALLBACK_WARNED = True
-        return None
+    cached = _ENCODERS.get(encoding, _MISSING)
+    if cached is not _MISSING:
+        return cached
+    with _ENCODER_LOCK:
+        cached = _ENCODERS.get(encoding, _MISSING)
+        if cached is not _MISSING:
+            return cached
+        try:
+            import tiktoken
+            try:
+                enc = tiktoken.get_encoding(encoding)
+            except FileExistsError:
+                # On Windows, tiktoken's read_file_cached uses os.rename(tmp, cache_path)
+                # and re-raises FileExistsError when TIKTOKEN_CACHE_DIR is explicitly set
+                # and a concurrent process finishes writing the same blob first. The cache
+                # file now exists on disk, so one retry loads it cleanly.
+                enc = tiktoken.get_encoding(encoding)
+            _ENCODERS[encoding] = enc
+            return enc
+        except Exception as e:  # noqa: BLE001 — any failure → fallback path
+            if not cache_failure:
+                raise
+            # Cache the failure so we don't retry per-call. ``None`` is a
+            # legal sentinel here because the caller treats it as "use
+            # heuristic".
+            _ENCODERS[encoding] = None
+            if not _FALLBACK_WARNED:
+                logger.warning(
+                    "tiktoken 不可用 (%s)，降级到启发式 token 计数；如果这是"
+                    "打包产物，请检查 Nuitka/PyInstaller 配置是否包含 tiktoken "
+                    "encoding 文件",
+                    e,
+                )
+                _FALLBACK_WARNED = True
+            return None
 
 
 def _count_tokens_heuristic(text: str) -> int:
@@ -140,6 +162,88 @@ async def acount_tokens(
     return await asyncio.to_thread(count_tokens, text, encoding)
 
 
+def _trim_incomplete_utf8_suffix(raw_bytes: bytes) -> bytes:
+    """Drop a trailing incomplete multi-byte UTF-8 sequence from a valid UTF-8 prefix."""
+    end = len(raw_bytes)
+    if end == 0:
+        return raw_bytes
+    lead = end - 1
+    while lead > 0 and (raw_bytes[lead] & 0xC0) == 0x80:
+        lead -= 1
+    b = raw_bytes[lead]
+    if b < 0x80:
+        expected = 1
+    elif (b & 0xE0) == 0xC0:
+        expected = 2
+    elif (b & 0xF0) == 0xE0:
+        expected = 3
+    elif (b & 0xF8) == 0xF0:
+        expected = 4
+    else:
+        return raw_bytes[:lead]
+    if end - lead < expected:
+        return raw_bytes[:lead]
+    return raw_bytes
+
+
+def _trim_leading_utf8_continuations(raw_bytes: bytes) -> bytes:
+    """Drop leading UTF-8 continuation bytes (10xxxxxx) from a valid UTF-8 suffix."""
+    start = 0
+    while start < len(raw_bytes) and (raw_bytes[start] & 0xC0) == 0x80:
+        start += 1
+    return raw_bytes[start:]
+
+
+def _decode_prefix_tokens(enc, head_tokens: list[int], max_tokens: int, text: str) -> str:
+    """Decode a leading BPE token slice on a clean UTF-8 code-point boundary."""
+    if not head_tokens or max_tokens <= 0:
+        return ""
+    decode_bytes = getattr(enc, "decode_bytes", None)
+    if callable(decode_bytes):
+        raw_bytes = decode_bytes(head_tokens)
+        if isinstance(raw_bytes, (bytes, bytearray)):
+            raw_bytes = bytes(raw_bytes)
+            trimmed = _trim_incomplete_utf8_suffix(raw_bytes)
+            decoded = trimmed.decode("utf-8", errors="replace")
+            if len(trimmed) < len(raw_bytes) and decoded and len(enc.encode(decoded, disallowed_special=())) > max_tokens:
+                for drop in range(1, len(head_tokens) + 1):
+                    sub_raw = bytes(decode_bytes(head_tokens[:-drop]))
+                    sub_trimmed = _trim_incomplete_utf8_suffix(sub_raw)
+                    decoded = sub_trimmed.decode("utf-8", errors="replace")
+                    if not decoded or len(enc.encode(decoded, disallowed_special=())) <= max_tokens:
+                        break
+            return decoded
+    decoded = enc.decode(head_tokens)
+    while decoded.endswith("\ufffd") and not text.startswith(decoded):
+        decoded = decoded[:-1]
+    return decoded
+
+
+def _decode_suffix_tokens(enc, tail_tokens: list[int], max_tokens: int, text: str) -> str:
+    """Decode a trailing BPE token slice on a clean UTF-8 code-point boundary."""
+    if not tail_tokens or max_tokens <= 0:
+        return ""
+    decode_bytes = getattr(enc, "decode_bytes", None)
+    if callable(decode_bytes):
+        raw_bytes = decode_bytes(tail_tokens)
+        if isinstance(raw_bytes, (bytes, bytearray)):
+            raw_bytes = bytes(raw_bytes)
+            trimmed = _trim_leading_utf8_continuations(raw_bytes)
+            decoded = trimmed.decode("utf-8", errors="replace")
+            if len(trimmed) < len(raw_bytes) and decoded and len(enc.encode(decoded, disallowed_special=())) > max_tokens:
+                for drop in range(1, len(tail_tokens) + 1):
+                    sub_raw = bytes(decode_bytes(tail_tokens[drop:]))
+                    sub_trimmed = _trim_leading_utf8_continuations(sub_raw)
+                    decoded = sub_trimmed.decode("utf-8", errors="replace")
+                    if not decoded or len(enc.encode(decoded, disallowed_special=())) <= max_tokens:
+                        break
+            return decoded
+    decoded = enc.decode(tail_tokens)
+    while decoded.startswith("\ufffd") and not text.endswith(decoded):
+        decoded = decoded[1:]
+    return decoded
+
+
 def truncate_to_tokens(
     text: str,
     max_tokens: int,
@@ -148,12 +252,9 @@ def truncate_to_tokens(
     """Return ``text`` truncated to at most ``max_tokens`` tokens.
 
     If ``text`` already fits, it is returned unchanged. Otherwise the
-    tiktoken-encoded token sequence is sliced and decoded back to a
-    string. Decoding may yield a string slightly shorter than the original
-    cut boundary because BPE merges can split a multi-byte char across
-    tokens — that is acceptable for our budget-trim use cases (LLM prompt
-    truncation, log truncation): we'd rather drop a partial char than
-    leak past the limit.
+    tiktoken-encoded token sequence is sliced and decoded back on a complete
+    UTF-8 code-point boundary so multi-byte CJK/emoji characters never emit
+    trailing U+FFFD replacement characters.
 
     Heuristic fallback: when tiktoken is unavailable, we under-estimate
     `max_tokens` worth of chars by inverting the same per-class density
@@ -164,13 +265,18 @@ def truncate_to_tokens(
     """
     if not text or max_tokens <= 0:
         return "" if max_tokens <= 0 else text
+    # Every byte-level BPE token covers at least one UTF-8 byte (and every
+    # Unicode code point encodes to at least one UTF-8 byte), so check char
+    # length first to avoid encoding long inputs just to reject them.
+    if len(text) <= max_tokens and len(text.encode("utf-8", errors="surrogatepass")) <= max_tokens:
+        return text
     enc = _get_encoder(encoding)
     if enc is None:
         return _truncate_to_tokens_heuristic(text, max_tokens)
     tokens = enc.encode(text, disallowed_special=())
     if len(tokens) <= max_tokens:
         return text
-    return enc.decode(tokens[:max_tokens])
+    return _decode_prefix_tokens(enc, tokens[:max_tokens], max_tokens, text)
 
 
 async def atruncate_to_tokens(
@@ -183,6 +289,43 @@ async def atruncate_to_tokens(
     if not text or max_tokens <= 0:
         return "" if max_tokens <= 0 else text
     return await asyncio.to_thread(truncate_to_tokens, text, max_tokens, encoding)
+
+
+def truncate_tail_tokens(
+    text: str,
+    max_tokens: int,
+    encoding: str = PERSONA_RENDER_ENCODING,
+) -> str:
+    """Return the trailing suffix of ``text`` within ``max_tokens`` tokens.
+
+    If ``text`` already fits, it is returned unchanged. Otherwise keeps the
+    newest trailing tokens rather than the oldest prefix — useful for
+    chronological summaries or logs where recent context carries the highest
+    weight. Heuristic fallback mirrors ``_truncate_to_tokens_heuristic`` in
+    reverse so it never over-admits past ``max_tokens``.
+    """
+    if not text or max_tokens <= 0:
+        return "" if max_tokens <= 0 else text
+    if len(text) <= max_tokens and len(text.encode("utf-8", errors="surrogatepass")) <= max_tokens:
+        return text
+    enc = _get_encoder(encoding)
+    if enc is None:
+        return _truncate_tail_to_tokens_heuristic(text, max_tokens)
+    tokens = enc.encode(text, disallowed_special=())
+    if len(tokens) <= max_tokens:
+        return text
+    return _decode_suffix_tokens(enc, tokens[-max_tokens:], max_tokens, text)
+
+
+async def atruncate_tail_tokens(
+    text: str,
+    max_tokens: int,
+    encoding: str = PERSONA_RENDER_ENCODING,
+) -> str:
+    """Async twin of ``truncate_tail_tokens``."""
+    if not text or max_tokens <= 0:
+        return "" if max_tokens <= 0 else text
+    return await asyncio.to_thread(truncate_tail_tokens, text, max_tokens, encoding)
 
 
 def take_lines_within_token_budget(
@@ -292,6 +435,8 @@ def truncate_head_tail_tokens(
     total = head_tokens + tail_tokens
     if total <= 0:
         return ""
+    if len(text) <= total and len(text.encode("utf-8", errors="surrogatepass")) <= total:
+        return text
     enc = _get_encoder(encoding)
     tokens = None
     if enc is None:
@@ -346,13 +491,15 @@ def truncate_head_tail_tokens(
                 cut_idx = 0
             tail_str = text[cut_idx:]
         if not head_str and not tail_str:
-            return ""
+            return truncate_to_tokens(text, total, encoding) or separator
         return f"{head_str}{separator}{tail_str}"
     assert tokens is not None
     head_tok = tokens[:head_alloc] if head_alloc else []
     tail_tok = tokens[-tail_alloc:] if tail_alloc > 0 else []
-    head_str = enc.decode(head_tok) if head_tok else ""
-    tail_str = enc.decode(tail_tok) if tail_tok else ""
+    head_str = _decode_prefix_tokens(enc, head_tok, head_alloc, text) if head_tok else ""
+    tail_str = _decode_suffix_tokens(enc, tail_tok, tail_alloc, text) if tail_tok else ""
+    if not head_str and not tail_str:
+        return truncate_to_tokens(text, total, encoding) or separator
     return f"{head_str}{separator}{tail_str}"
 
 
@@ -390,6 +537,17 @@ def _truncate_to_tokens_heuristic(text: str, max_tokens: int) -> str:
     return text
 
 
+def _truncate_tail_to_tokens_heuristic(text: str, max_tokens: int) -> str:
+    """Heuristic suffix scan mirroring ``_truncate_to_tokens_heuristic`` from the end."""
+    running = 0.0
+    for i in range(len(text) - 1, -1, -1):
+        weight = _heuristic_char_weight(text[i])
+        if math.ceil(running + weight) > max_tokens:
+            return text[i + 1:]
+        running += weight
+    return text
+
+
 def tokenizer_identity(encoding: str = PERSONA_RENDER_ENCODING) -> str:
     """Short fingerprint of the counter that `count_tokens` currently
     uses, for use as part of a cache key.
@@ -420,5 +578,13 @@ def _reset_fallback_warned_for_tests() -> None:
     assert the warning fires on first heuristic use without leaking state.
     Not part of the public API."""
     global _FALLBACK_WARNED
-    _FALLBACK_WARNED = False
-    _ENCODERS.clear()
+    with _ENCODER_LOCK:
+        _FALLBACK_WARNED = False
+        _ENCODERS.clear()
+
+
+def __getattr__(name: str) -> object:
+    """Lazily warm the default tiktoken encoding for background startup warmup."""
+    if name == "DEFAULT_ENCODER":
+        return _get_encoder(PERSONA_RENDER_ENCODING, cache_failure=False)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

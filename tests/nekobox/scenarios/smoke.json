@@ -1,0 +1,42 @@
+{
+  "name": "smoke",
+  "tier": "smoke",
+  "title": "冒烟",
+  "purpose": "沙箱和评测流水线还能不能从头跑到尾：起真实栈、聊一个晚上、存快照、出评测和报告。只看能不能跑通和有没有碰真实数据，分数不作数（一个晚上的事实太少）。",
+  "expects": "一个晚上的会话加快进到次日凌晨 4 点，实测两次：运行 5.1 和 5.9 分钟，评测加裁判约 20 秒；模拟用户加裁判合计约 0.05 美元。",
+  "run": {
+    "start": "2027-03-01T19:30:00",
+    "seed": 7,
+    "persona": "xiaoman",
+    "greeting": true,
+    "simuser": {
+      "provider": "openai",
+      "key_source": {
+        "file_section": "openai"
+      },
+      "timeout": 90,
+      "_floor": "冒烟档不设底线：一个晚上只看能不能跑通",
+      "floor_opens_per_day": 0,
+      "floor_messages_per_day": 0
+    },
+    "neko": {
+      "core_api": "free",
+      "assist_api": "free",
+      "character_name": "奈奈",
+      "language": "zh-CN",
+      "free_route": "mainland",
+      "content_region": "china"
+    },
+    "days": 1,
+    "routine": {
+      "_note": "周一一个晚上，一定有空",
+      "monday": [
+        ["evening", "20:00", "22:10", 1.0]
+      ]
+    }
+  },
+  "judge": {
+    "enabled": true,
+    "budget_usd": 0.3
+  }
+}

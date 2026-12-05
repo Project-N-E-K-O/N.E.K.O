@@ -26,7 +26,14 @@
         <div class="plugin-statuses">
           <StatusIndicator :status="plugin.status || 'stopped'" />
           <PluginAutoStartBadge v-if="plugin.autoStart === true" />
-          <el-tag v-if="plugin.consent?.state === 'confirm'" size="small" type="info">{{ t('pluginConsent.pending') }}</el-tag>
+          <el-tag
+            v-if="isPartlyUnconfirmed(plugin.consent)"
+            size="small"
+            type="info"
+            effect="plain"
+            :title="t('pluginConsent.findings.partialTagHint')"
+            data-testid="plugin-blind-spots"
+          >{{ t('pluginConsent.findings.partialTag') }}</el-tag>
         </div>
       </header>
 
@@ -83,6 +90,7 @@ import { useMarketVersionsStore } from '@/stores/marketVersions'
 import { hasNewerVersion } from '@/utils/version'
 import { resolvePluginDisplayText } from '@/utils/pluginDisplay'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
+import { isPartlyUnconfirmed } from '@/utils/pluginCapabilities'
 import type { PluginListAction, PluginMeta, PluginInstallSourceDetailMarket } from '@/types/api'
 
 interface Props {

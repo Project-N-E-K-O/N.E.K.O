@@ -15,7 +15,19 @@
 - provider 注册、解析和 worker 构造保持对偶；新增 provider 不能只改 UI；
 - 旧配置读取后应迁移到规范化 key，同时保留安全 fallback；
 - API key、region、base URL 和模型字段属于 provider 配置，不写进 voice id；
-- 未知/不可用 provider 返回明确错误或回退，不得静默路由到错误声音。
+- 未知/不可用 provider 返回明确错误或回退，不得静默路由到错误声音；
+- 语音（realtime）会话是否改用外部 TTS 由 `main_logic/core/tts_runtime.py` 的 `_resolve_session_use_tts()` 判定，其中一条分支是：`TTSProvider.realtime_output_override=True` 的 provider 满足 `main_logic/tts_client/__init__.py` 中 `selected_realtime_output_tts_provider_key()` 的条件时接管出声——用户在 TTS 下拉框里明确选中该 provider，或角色声音正好是它目录里的预置音色名；已保存的自定义声音不走这条分支。接管前还要通过 `realtime_output_tts_provider_ready()`，不可用（如缺 API Key）时保留 realtime 原生语音。
+
+## 2026-12-03 状态
+
+近 21 天合并、与本页相关的改动（细节以代码为准）：
+
+- #3727 接入 DeepSeek TTS，并在 `TTSProvider` 上新增 `realtime_output_override` 字段；#3731 把该字段扩展到 MiMo、豆包和自定义 provider。目前带此字段的 provider 是 `custom`、`mimo`、`deepseek`、`doubao_tts`、`qwen_token_plan`，测试见 `tests/unit/test_tts_realtime_output_override.py`。
+- #4069 新增 `qwen_token_plan` provider（worker 为 `main_logic/tts_client/workers/qwen_token_plan.py`），同样走注册表登记。
+- #4369 把原生 OpenAI 声音迁到 Realtime API，旧 Speech API 音色通过 `utils/tts/providers/openai.py` 的 `OPENAI_LEGACY_VOICE_ALIASES` 映射到新音色。
+- #3989 调整了多个 worker 的提前建连与连接保持，不改变本页的注册/选声合同。
+
+以上 PR 都没有实现完整的 source-first 选声 UI，下面的 proposal 不变。
 
 ## Proposal：source-first UI
 

@@ -22,10 +22,12 @@ launcher (in-process or via spawned subprocess targets) rather than
 executed as standalone scripts.
 
 Importing the package also installs runtime bindings (see
-``app.runtime_bindings``): higher-layer helpers (utils.language_utils,
-utils.tokenize, plugin.core.state, main_routers.system_router) are wired
-into the registry hooks exposed by lower layers (``config._runtime``,
-``main_logic.agent_event_bus``). This satisfies
+``app.runtime_bindings``): helpers from layers above the registry owner
+(utils.language_utils, utils.tokenize, and the
+music-refusal and quota hooks under main_logic) are wired into the registry
+hooks exposed by ``config._runtime`` and ``main_logic.agent_event_bus``.
+``plugin.core.state`` and ``main_routers.system_router`` register their own
+event-bus consumers on import instead. This satisfies
 ``scripts/check_module_layering.py`` while keeping the runtime behaviour
 identical to the previous direct-import style.
 """

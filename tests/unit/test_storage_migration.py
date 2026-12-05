@@ -4980,21 +4980,21 @@ async def test_chat_sync_migrates_all_durable_work_with_the_same_device_witness(
         await reopened.close()
 
 
-def _nekoclaw_with_links(tmp_path):
-    """A data root whose NekoClaw directory holds what a task agent and a browser leave there."""
+def _nekopower_with_links(tmp_path):
+    """A data root whose NekoPower directory holds what a task agent and a browser leave there."""
     config_manager = _make_config_manager(tmp_path)
     source_root = config_manager.app_docs_dir
     target_root = tmp_path / "target-selected" / "N.E.K.O"
     (source_root / "config").mkdir(parents=True)
     (source_root / "config" / "characters.json").write_text("new", encoding="utf-8")
-    nekoclaw = source_root / "nekoclaw"
-    nekoclaw.mkdir()
-    (nekoclaw / "ledger.db").write_bytes(b"ledger")
-    (nekoclaw / "ledger.db-wal").write_bytes(b"not yet in the ledger file")
-    (nekoclaw / "permissions.json").write_text('{"browser": "always"}', encoding="utf-8")
-    (nekoclaw / "browser.json").write_text('{"mode": "own_profile"}', encoding="utf-8")
+    nekopower = source_root / "nekopower"
+    nekopower.mkdir()
+    (nekopower / "ledger.db").write_bytes(b"ledger")
+    (nekopower / "ledger.db-wal").write_bytes(b"not yet in the ledger file")
+    (nekopower / "permissions.json").write_text('{"browser": "always"}', encoding="utf-8")
+    (nekopower / "browser.json").write_text('{"mode": "own_profile"}', encoding="utf-8")
     # What task agents keep for later commissions, and what a plugin publishes for others.
-    space = nekoclaw / "task_agent_space"
+    space = nekopower / "task_agent_space"
     (space / "projects" / "Budget app" / "reviews").mkdir(parents=True)
     (space / "memory").mkdir()
     (space / "MEMORY.md").write_text("- [Use uv](memory/use-uv.md)\n", encoding="utf-8")
@@ -5003,14 +5003,14 @@ def _nekoclaw_with_links(tmp_path):
     (source_root / "plugin_shared" / "weather").mkdir(parents=True)
     (source_root / "plugin_shared" / "weather" / "cities.json").write_text("[]", encoding="utf-8")
     # A working directory with a virtual environment: links to an interpreter elsewhere.
-    work = nekoclaw / "task_agents" / "projects" / "_daily" / "sessions" / "c1" / "work"
+    work = nekopower / "task_agents" / "projects" / "_daily" / "sessions" / "c1" / "work"
     work.mkdir(parents=True)
     (work / "notes.txt").write_text("half done", encoding="utf-8")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     _link_directory(work / "venv", elsewhere)
     # The profile of a browser that was killed: its lock is a link.
-    profile = nekoclaw / "browser_profile"
+    profile = nekopower / "browser_profile"
     profile.mkdir()
     (profile / "Preferences").write_text("{}", encoding="utf-8")
     _link_directory(profile / "SingletonLock", elsewhere)
@@ -5024,44 +5024,44 @@ def _nekoclaw_with_links(tmp_path):
 
 
 @pytest.mark.unit
-def test_links_below_nekoclaw_do_not_stop_a_migration_and_its_plain_files_move(tmp_path):
-    config_manager, source_root, target_root = _nekoclaw_with_links(tmp_path)
+def test_links_below_nekopower_do_not_stop_a_migration_and_its_plain_files_move(tmp_path):
+    config_manager, source_root, target_root = _nekopower_with_links(tmp_path)
 
     result = run_pending_storage_migration(config_manager)
 
     # A link anywhere in a migrated entry stops the whole migration; these are in none.
     assert result["completed"] is True, result
-    moved = target_root / "nekoclaw"
+    moved = target_root / "nekopower"
     assert (moved / "ledger.db").read_bytes() == b"ledger"
     assert (moved / "ledger.db-wal").read_bytes() == b"not yet in the ledger file"
     assert (moved / "permissions.json").read_text(encoding="utf-8") == '{"browser": "always"}'
     assert (moved / "browser.json").read_text(encoding="utf-8") == '{"mode": "own_profile"}'
     copied = set(result["payload"]["copied_entries"])
-    assert {"nekoclaw/ledger.db", "nekoclaw/ledger.db-wal", "nekoclaw/permissions.json", "nekoclaw/browser.json"} <= copied
+    assert {"nekopower/ledger.db", "nekopower/ledger.db-wal", "nekopower/permissions.json", "nekopower/browser.json"} <= copied
     # A file that is not there (nothing was learned about a model yet) is no entry.
-    assert "nekoclaw/model_capabilities.json" not in copied
+    assert "nekopower/model_capabilities.json" not in copied
     # The task agent space moves whole, and so does what plugins share.
-    assert {"nekoclaw/task_agent_space", "plugin_shared"} <= copied
+    assert {"nekopower/task_agent_space", "plugin_shared"} <= copied
     assert (moved / "task_agent_space" / "MEMORY.md").read_text(encoding="utf-8") == "- [Use uv](memory/use-uv.md)\n"
     assert (moved / "task_agent_space" / "memory" / "use-uv.md").read_text(encoding="utf-8") == "Run Python through uv."
     assert (moved / "task_agent_space" / "projects" / "Budget app" / "reviews" / "c1.md").is_file()
     assert (target_root / "plugin_shared" / "weather" / "cities.json").read_text(encoding="utf-8") == "[]"
     # The working directories and the browser profile stay in the old root, untouched.
     assert not (moved / "task_agents").exists() and not (moved / "browser_profile").exists()
-    assert (source_root / "nekoclaw" / "task_agents" / "projects" / "_daily" / "sessions" / "c1" / "work" / "notes.txt").is_file()
-    assert (source_root / "nekoclaw" / "browser_profile" / "Preferences").is_file()
+    assert (source_root / "nekopower" / "task_agents" / "projects" / "_daily" / "sessions" / "c1" / "work" / "notes.txt").is_file()
+    assert (source_root / "nekopower" / "browser_profile" / "Preferences").is_file()
 
 
 # ---------------------------------------------------------------------------
 # The ledger and its write-ahead log go together
 # ---------------------------------------------------------------------------
 
-_LEDGER = "nekoclaw/ledger.db"
-_LEDGER_LOG = "nekoclaw/ledger.db-wal"
+_LEDGER = "nekopower/ledger.db"
+_LEDGER_LOG = "nekopower/ledger.db-wal"
 
 
 def _ledger_roots(tmp_path, *, source: dict, target: dict, selection_source: str):
-    """Two roots holding the given ``nekoclaw`` files, and a migration from one to the other pending."""
+    """Two roots holding the given ``nekopower`` files, and a migration from one to the other pending."""
     config_manager = _make_config_manager(tmp_path)
     source_root = config_manager.app_docs_dir
     target_root = tmp_path / "target-selected" / "N.E.K.O"
@@ -5288,3 +5288,273 @@ def test_a_log_that_comes_to_be_in_the_target_while_the_entries_are_published_is
     assert _LEDGER not in _ledger_files(target_root)
     assert (target_root / "config" / "characters.json").read_text(encoding="utf-8") == "target"
     assert _ledger_files(source_root) == source
+
+
+def _crash_publishing_character_cards_after_referenced_workshop(tmp_path, monkeypatch):
+    """Keep target config referencing source workshop, publish workshop, then crash on character_cards."""
+    import json
+    from utils import storage_migration as storage_migration_module
+
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    (source_root / "workshop" / "mods").mkdir(parents=True)
+    (source_root / "workshop" / "mods" / "item.txt").write_bytes(b"mod")
+    (source_root / "character_cards").mkdir(parents=True)
+    (source_root / "character_cards" / "cat.json").write_bytes(b"{}")
+    for root in (source_root, target_root):
+        (root / "config").mkdir(parents=True)
+    (source_root / "config" / "workshop_config.json").write_text("{}", encoding="utf-8")
+    (target_root / "config" / "workshop_config.json").write_text(
+        json.dumps({"user_mod_folder": str(source_root / "workshop" / "mods")}),
+        encoding="utf-8",
+    )
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source="legacy",
+    )
+    original_publish = storage_migration_module._publish_without_overwrite
+
+    def _crash_on_cards(staged, target, **kwargs):
+        if Path(staged).name == "character_cards":
+            raise KeyboardInterrupt("simulated process loss")
+        original_publish(staged, target, **kwargs)
+
+    monkeypatch.setattr(storage_migration_module, "_publish_without_overwrite", _crash_on_cards)
+    with pytest.raises(KeyboardInterrupt):
+        run_pending_storage_migration(config_manager)
+    monkeypatch.undo()
+    return config_manager, source_root, target_root
+
+
+@pytest.mark.unit
+def test_recovery_keeps_published_referenced_entry_written_since(tmp_path, monkeypatch):
+    """Published entries omitted from copied_entries must still detect post-publish writes via staged_target_manifests."""
+    config_manager, source_root, target_root = _crash_publishing_character_cards_after_referenced_workshop(
+        tmp_path, monkeypatch
+    )
+    (target_root / "workshop" / "mods" / "item.txt").write_bytes(b"post-publish edit")
+
+    retry = run_pending_storage_migration(config_manager)
+
+    assert retry["error_code"] == "migration_publish_conflict", retry
+    assert (target_root / "workshop" / "mods" / "item.txt").read_bytes() == b"post-publish edit"
+    assert (source_root / "workshop" / "mods" / "item.txt").read_bytes() == b"mod"
+    assert list((target_root / ".smtx").iterdir())
+
+
+@pytest.mark.unit
+def test_recovery_rolls_back_unchanged_published_referenced_entry(tmp_path, monkeypatch):
+    """Unmodified published entries omitted from copied_entries must roll back cleanly."""
+    from utils import storage_migration as storage_migration_module
+
+    config_manager, source_root, target_root = _crash_publishing_character_cards_after_referenced_workshop(
+        tmp_path, monkeypatch
+    )
+    _stop_after_recovery(monkeypatch, storage_migration_module)
+    retry = run_pending_storage_migration(config_manager)
+
+    assert retry["error_code"] == "stop_after_recovery", retry
+    assert not (target_root / "workshop").exists()
+    assert (source_root / "workshop" / "mods" / "item.txt").read_bytes() == b"mod"
+
+
+@pytest.mark.unit
+def test_recovery_fails_closed_when_published_entry_has_no_manifest(tmp_path, monkeypatch):
+    """Missing manifest for a published target must raise migration_rollback_required without deleting target."""
+    from utils import storage_migration as storage_migration_module
+
+    config_manager, _source_root, target_root = _crash_publishing_character_cards_after_referenced_workshop(
+        tmp_path, monkeypatch
+    )
+    payload = storage_migration_module.load_storage_migration(config_manager)
+    assert isinstance(payload, dict)
+    payload["copied_entries"].pop("workshop", None)
+    payload["staged_target_manifests"].pop("workshop", None)
+    storage_migration_module.save_storage_migration(config_manager, payload)
+
+    _stop_after_recovery(monkeypatch, storage_migration_module)
+    retry = run_pending_storage_migration(config_manager)
+
+    assert retry["error_code"] == "migration_rollback_required", retry
+    assert (target_root / "workshop" / "mods" / "item.txt").read_bytes() == b"mod"
+
+
+@pytest.mark.unit
+def test_self_settings_ledger_and_wal_migrate_together_and_keep_target_pair_intact(tmp_path):
+    """self_settings_ledger.db and its -wal move together, skip -shm, and never mix across roots."""
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-self-settings" / "N.E.K.O"
+    (source_root / "config").mkdir(parents=True)
+    (source_root / "config" / "characters.json").write_text("source", encoding="utf-8")
+    (source_root / "self_settings_ledger.db").write_bytes(b"self-ledger")
+    (source_root / "self_settings_ledger.db-wal").write_bytes(b"self-wal")
+    (source_root / "self_settings_ledger.db-shm").write_bytes(b"self-shm")
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source="custom",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True, result
+    assert (target_root / "self_settings_ledger.db").read_bytes() == b"self-ledger"
+    assert (target_root / "self_settings_ledger.db-wal").read_bytes() == b"self-wal"
+    assert not (target_root / "self_settings_ledger.db-shm").exists()
+    assert {"self_settings_ledger.db", "self_settings_ledger.db-wal"} <= set(
+        result["payload"]["copied_entries"]
+    )
+
+    # When an existing target keeps its own ledger, the source's -wal must not be copied onto it.
+    config_manager2, _src2, tgt2 = _ledger_roots(
+        tmp_path / "keep-target",
+        source={
+            "self_settings_ledger.db": b"source-ledger",
+            "self_settings_ledger.db-wal": b"source-wal",
+        },
+        target={"self_settings_ledger.db": b"target-ledger"},
+        selection_source="legacy",
+    )
+    result2 = run_pending_storage_migration(config_manager2)
+
+    assert result2["completed"] is True, result2
+    assert (tgt2 / "self_settings_ledger.db").read_bytes() == b"target-ledger"
+    assert not (tgt2 / "self_settings_ledger.db-wal").exists()
+
+    # An orphaned non-empty -wal on the target must block copying the source ledger on top of it.
+    config_manager3, _src3, tgt3 = _ledger_roots(
+        tmp_path / "orphan-wal",
+        source={"self_settings_ledger.db": b"source-ledger"},
+        target={"self_settings_ledger.db-wal": b"stray-target-wal"},
+        selection_source="legacy",
+    )
+    result3 = run_pending_storage_migration(config_manager3)
+
+    assert result3["completed"] is False, result3
+    assert result3["error_code"] == "companion_entry_conflict", result3
+    assert not (tgt3 / "self_settings_ledger.db").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "restored_target_ledger",
+    [b"target-ledger-restored", b"source-ledger"],
+    ids=["different-db", "identical-db"],
+)
+def test_a_ledger_appearing_in_reused_target_mid_staging_stops_source_wal_publication(
+    tmp_path, monkeypatch, restored_target_ledger
+):
+    """If a reused target gains its own ledger mid-staging, the source WAL must not be published beside it."""
+    from utils import storage_migration as storage_migration_module
+
+    config_manager, source_root, target_root = _ledger_roots(
+        tmp_path,
+        source={
+            "memory/item.txt": b"mem",
+            "self_settings_ledger.db": b"source-ledger",
+            "self_settings_ledger.db-wal": b"source-wal",
+        },
+        target={},
+        selection_source="legacy",
+    )
+    original_copy = storage_migration_module._copy_and_verify_entry
+
+    def _copy_then_target_gains_ledger(source_entry, staged_entry, **kwargs):
+        copied = original_copy(source_entry, staged_entry, **kwargs)
+        if source_entry == source_root / "memory":
+            (target_root / "self_settings_ledger.db").write_bytes(restored_target_ledger)
+        return copied
+
+    monkeypatch.setattr(storage_migration_module, "_copy_and_verify_entry", _copy_then_target_gains_ledger)
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is False, result
+    assert result["error_code"] == "companion_entry_conflict", result
+    assert (target_root / "self_settings_ledger.db").read_bytes() == restored_target_ledger
+    assert not (target_root / "self_settings_ledger.db-wal").exists()
+
+
+@pytest.mark.unit
+def test_a_source_wal_appearing_mid_staging_prevents_identical_ledger_copy_evidence(tmp_path, monkeypatch):
+    """A source WAL restored during staging must prevent recording copy evidence for the reused identical ledger."""
+    from utils import storage_migration as storage_migration_module
+
+    config_manager, source_root, target_root = _ledger_roots(
+        tmp_path,
+        source={
+            "memory/item.txt": b"mem",
+            "self_settings_ledger.db": b"same-ledger",
+        },
+        target={"self_settings_ledger.db": b"same-ledger"},
+        selection_source="legacy",
+    )
+    original_copy = storage_migration_module._copy_and_verify_entry
+
+    def _copy_then_source_gains_wal(source_entry, staged_entry, **kwargs):
+        copied = original_copy(source_entry, staged_entry, **kwargs)
+        if source_entry == source_root / "memory":
+            (source_root / "self_settings_ledger.db-wal").write_bytes(b"late-source-wal")
+        return copied
+
+    monkeypatch.setattr(storage_migration_module, "_copy_and_verify_entry", _copy_then_source_gains_wal)
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True, result
+    assert "self_settings_ledger.db" not in result["payload"]["copied_entries"]
+    assert "self_settings_ledger.db-wal" not in result["payload"]["copied_entries"]
+    assert not (target_root / "self_settings_ledger.db-wal").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("source_wal", "expect_completed"),
+    [
+        (b"uncheckpointed-source-wal", False),
+        (b"", True),
+        (None, True),
+    ],
+    ids=["nonempty-source-wal", "empty-source-wal", "no-source-wal"],
+)
+def test_target_ledger_vanishing_mid_staging_blocks_only_when_source_has_nonempty_wal(
+    tmp_path, monkeypatch, source_wal, expect_completed
+):
+    """If a reused target loses its ledger mid-staging, publishing the source ledger must stop when a non-empty source WAL was excluded."""
+    from utils import storage_migration as storage_migration_module
+
+    source = {
+        "memory/item.txt": b"mem",
+        "self_settings_ledger.db": b"source-ledger",
+    }
+    if source_wal is not None:
+        source["self_settings_ledger.db-wal"] = source_wal
+    config_manager, source_root, target_root = _ledger_roots(
+        tmp_path,
+        source=source,
+        target={"self_settings_ledger.db": b"target-ledger"},
+        selection_source="legacy",
+    )
+    original_copy = storage_migration_module._copy_and_verify_entry
+
+    def _copy_then_target_loses_ledger(source_entry, staged_entry, **kwargs):
+        copied = original_copy(source_entry, staged_entry, **kwargs)
+        if source_entry == source_root / "memory":
+            (target_root / "self_settings_ledger.db").unlink()
+        return copied
+
+    monkeypatch.setattr(storage_migration_module, "_copy_and_verify_entry", _copy_then_target_loses_ledger)
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is expect_completed, result
+    if expect_completed:
+        assert (target_root / "self_settings_ledger.db").read_bytes() == b"source-ledger"
+    else:
+        assert result["error_code"] == "verification_failed", result
+        assert not (target_root / "self_settings_ledger.db").exists()

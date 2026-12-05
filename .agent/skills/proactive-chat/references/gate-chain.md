@@ -4,6 +4,8 @@
 
 ## 入口闸（还没占位）
 
+路由层（`main_routers/system_router/proactive_chat_flow.py`）在进服务层之前还有两道兜底：本机会话非活动（熄屏、锁屏、睡眠，或刚从这些状态回来 60 秒内，见 `main_logic/activity/system_presence.py`，只在 Windows、请求来自本机时生效）→ `PASS_SYSTEM_INACTIVE`；小剧场演绎中 → `PASS_ROUTE_ACTIVE`。`PASS_SYSTEM_INACTIVE` 前端不计入退避和语音「连续无回复」。这道闸只有亲眼见过一次亮屏和未锁之后才会拦，任何出错都放行。它排在服务层所有入口闸（包括角色不存在的 404、告别静默的 `PASS_DISABLED`）之前，所以非活动期间这些请求统一返回 `PASS_SYSTEM_INACTIVE`；排查「为什么没说话」时先看它。前端收到它后，下一轮至少等 `max(基础间隔, 60 秒)` 再试。语音通话进行中的请求（前端在发送时按 `isRecording` 带 `voice_session_active: true`）只受锁屏和睡眠约束，不受熄屏和回来后 60 秒安静期约束：Windows 只按键鼠输入计时熄屏，纯语音聊天的人仍在麦克风前。
+
 | 顺序 | 闸 | 含义 | 结果 |
 |---|---|---|---|
 | 1 | `_decide_manager_entry_guard` | 角色不存在；或会话处于告别后的静默（`is_goodbye_silent`） | 404 / `PASS_DISABLED` |
@@ -59,7 +61,7 @@
 - 服务层每跨一个 `await`（抓来源、取记忆、Phase 1、要截图、Phase 2）就查一次 `_round_preempted()`。
 - `prepare_proactive_delivery` 在生成新 `current_speech_id` 之前、拿锁之后各查一次抢占；用户已经接管还去写 `current_speech_id`，会把用户那一轮的回复和 TTS 记到错误的 id 上。
 - `feed_tts_chunk`、`finish_proactive_delivery` 都带三个期望值，在锁内和发布边界各查一次。
-- 被拦下后清理 TTS 之前先查 `_proactive_turn_still_owned`：用户已接管时再调 `handle_new_message()` 会把用户正在播的回复一起清掉。
+- 被拦下后清理 TTS 一律走 `_release_proactive_turn(mgr, proactive_sid)`（`state.py`），不要在主动搭话代码里直接写 `mgr.handle_new_message()`：它先查 `_proactive_turn_still_owned`，再把 `still_owned` 回调传给 `handle_new_message(still_owned=...)`，后者在每个 `await` 之后和 `mgr.lock` 内各复查一次。用户在清理的 ~20ms 窗口里接管时，旧写法会把用户刚起的那一轮的 sid 和回复音频一起冲掉。返回值表示 sid 是否真的轮换过，`False` 也可能是会话接管，日志别写成「用户已接管」。`tests/unit/test_proactive_sid_guard.py` 里的 AST 守卫会拦住裸调用。
 - 测试里用窄替身代替管理器时，状态替身要有真实的 `proactive_sid` / `proactive_round_id` 字段；`MagicMock` 自动生成的属性会让归属判断恒为「不持有」。
 
 ## 休息提醒、邀请、语音提醒不走完整出口
@@ -83,6 +85,6 @@
 
 - 来源：读用户情绪的小模型调用顺带输出（`config/prompts/prompts_emotion.py`），0 到 1。语义是「这一轮多大程度上需要外部能力」：明确要求对外操作，或者需要外部、实时、超出已知范围的信息才能回答（只限这类疑问句，普通常识问题不算）。纯推理就能解的难题归 `complexity`，这里取低。改这段提示词要八种语言一起改，并且别把范围放宽到一般疑问句。
 - 读取：`main_logic/activity/master_emotion.py::gate_signal_for` 返回 `max(external_intent, complexity)`，并且只在这份读数确实来自本轮这句用户文本时才返回；读数过期、文本对不上、带附件的轮都返回 `None`。
-- 消费：`nekoclaw/host/decision.py::looks_like_a_task`。信号是 `None` 一律放行；只有信号已知且低于 `TURN_CHECK_INTENT_THRESHOLD`、用户的话里又没有命中任何插件关键词时，才省掉这次检查。
+- 消费：`nekopower/host/decision.py::looks_like_a_task`。信号是 `None` 一律放行；只有信号已知且低于 `TURN_CHECK_INTENT_THRESHOLD`、用户的话里又没有命中任何插件关键词时，才省掉这次检查。
 
 ⚠️ 这个信号只能用来省调用，不能变成会挡住请求的条件。任何读不到、对不上的情况都必须落到「放行」。

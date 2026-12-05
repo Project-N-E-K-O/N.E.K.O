@@ -20,11 +20,12 @@ import {
 } from '@/api/pluginProjects'
 import type { SubmissionPanelState, SubmissionPhase } from '@/api/marketSubmissions'
 import type { AuthoringMessageKey } from '@/i18n/authoring'
+import { toolEnvironmentReady, toolErrorKey } from '@/components/authoring/toolEnvironment'
 
 export type PublishStepId = 'repository' | 'verify' | 'submission' | 'release' | 'market'
 /** Step 0 prepares the machine; it is a page of the publish tab, not a publish step. */
 export type PublishPageId = 'toolchain' | PublishStepId
-export type PublishStepState = 'done' | 'todo' | 'waiting' | 'unknown'
+export type PublishStepState = 'done' | 'failed' | 'todo' | 'waiting' | 'unknown'
 
 /** An i18n key under `authoring.` with its parameters. */
 export interface FlowMessage {
@@ -155,12 +156,24 @@ function localRepositoryProblem(status: PublishStatus): FlowMessage | null {
   if (!repo.head) return message('publishRepoNoCommits')
   if (repo.detached) return message('publishRepoDetached')
   if (repo.head_pushed !== true) {
-    const branch = repo.branch ?? ''
-    if (!repo.upstream) return message('publishRepoNoUpstream', { branch })
-    if (!repo.upstream.startsWith('origin/')) {
-      return message('publishRepoUpstreamNotOrigin', { upstream: repo.upstream, branch })
+    // Quoted by the server for the shell; never built here. None for an
+    // origin branch no quoting keeps literal: no command to paste then.
+    const command = repo.push_command
+    if (!command) return message('publishRepoUpstreamUnsafe')
+    // Names beside the command are the quoted ones too; a name no quoting
+    // keeps literal is left out of the sentence.
+    const branch = repo.branch_argument
+    if (!repo.upstream) {
+      return branch
+        ? message('publishRepoNoUpstream', { branch, command })
+        : message('publishRepoNoUpstreamUnnamed', { command })
     }
-    return message('publishRepoUnpushed')
+    if (!repo.upstream.startsWith('origin/')) {
+      return branch && repo.upstream_argument
+        ? message('publishRepoUpstreamNotOrigin', { upstream: repo.upstream_argument, branch, command })
+        : message('publishRepoUpstreamNotOriginUnnamed', { command })
+    }
+    return message('publishRepoUnpushed', { command })
   }
   if (repo.tag_exists && repo.tag_at_head === false) {
     return message('publishRepoTagElsewhere', { tag: repo.tag })
@@ -247,16 +260,15 @@ function decodeTag(value: string): string | null {
 /**
  * Whether `url` is the GitHub Release page of `tag` in `repository`.
  *
- * Only `https://github.com/<owner>/<repo>/releases/tag/<tag>` counts; query,
- * fragment and a trailing slash are ignored. GitHub owner and repository names
- * ignore case; tags do not, so the URL's tag is percent-decoded (the Market
+ * Query, fragment and a trailing slash are ignored. Owner and repository names
+ * ignore case. Tags are case-sensitive, so the URL's tag is percent-decoded (the Market
  * re-encodes tags, and not always the same way: `v1%2Fpreview`, `v2%2E0%2E0`)
  * and compared exactly with `tag`. `tag` is the literal Git tag, never URL
  * text, so it is not decoded: a tag may itself contain `%`. Old receipts may
- * name a Release by its numeric ID (`/releases/<id>`), which says nothing
- * about the tag, so they never match.
+ * name a Release by its numeric ID (`/releases/<id>`); these need the tag
+ * resolved by the Market to identify the Release.
  */
-export function isReleaseUrlOf(url: string, repository: string, tag: string): boolean {
+export function isReleaseUrlOf(url: string, repository: string, tag: string, resolvedTag?: string | null): boolean {
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -264,9 +276,9 @@ export function isReleaseUrlOf(url: string, repository: string, tag: string): bo
     return false
   }
   if (parsed.protocol !== 'https:' || parsed.host.toLowerCase() !== 'github.com') return false
-  const match = /^\/([^/]+\/[^/]+)\/releases\/tag\/(.+?)\/?$/.exec(parsed.pathname)
+  const match = /^\/([^/]+\/[^/]+)\/releases\/(?:tag\/(.+?)|\d+)\/?$/.exec(parsed.pathname)
   if (!match || match[1]!.toLowerCase() !== repository.toLowerCase()) return false
-  return decodeTag(match[2]!) === tag
+  return match[2] === undefined ? resolvedTag === tag : decodeTag(match[2]) === tag
 }
 
 /** The Market's answer to the latest task's release notification, when it carries one. */
@@ -292,9 +304,9 @@ function marketPublicationAnswer(status: MarketPublicationStatus, candidate?: nu
     case 'retry_wait':
       return { state: 'waiting', detail: message('marketVersionVerifying') }
     case 'platform_attention':
-      return { state: 'waiting', detail: message('marketVersionPlatformAttention') }
+      return { state: 'failed', detail: message('marketVersionPlatformAttention') }
     case 'superseded':
-      return { state: 'waiting', detail: message('marketVersionSuperseded') }
+      return { state: 'failed', detail: message('marketVersionSuperseded') }
     case 'rejected':
       return { state: 'todo', detail: candidate
         ? message('marketVersionRejected', { candidate })
@@ -427,6 +439,8 @@ const bySeverity = (blockers: ActionBlocker[]) => [
  * Step 0. Required: git (the plugin's own repository, commits need an author),
  * uv (`uvx` runs the pinned ruff in checks and `publish`). gh is recommended:
  * it creates the repository and signs GitHub reads in; without it those are done by hand.
+ * A packaged build reports the uv its tool environment prepares; whether that
+ * is ready yet is the environment blocker's concern.
  */
 function toolchainPage(toolchain: Toolchain | null | undefined): ToolchainPage {
   const check = (
@@ -450,21 +464,47 @@ function toolchainPage(toolchain: Toolchain | null | undefined): ToolchainPage {
     check('gh', gh?.installed, gh?.version, false),
     check('githubAccount', gh ? gh.authenticated : undefined, gh?.login, false),
   ]
+  // Packaged builds also need the prepared tool environment before any CLI runs.
+  const environmentReady = toolchain ? toolEnvironmentBlocker(toolchain) === null : false
   const state: PublishStepState = !toolchain
     ? 'unknown'
-    : tools.some((tool) => tool.required && tool.state === 'missing')
+    : !environmentReady || tools.some((tool) => tool.required && tool.state === 'missing')
       ? 'todo'
       : 'done'
   return { state, tools }
 }
 
+function toolEnvironmentBlocker(toolchain: Toolchain): ActionBlocker | null {
+  if (toolEnvironmentReady(toolchain.tool_environment)) return null
+  switch (toolchain.tool_environment) {
+    case 'preparing':
+      return hard('toolchain', message('toolEnvironmentPreparing'))
+    case 'failed': {
+      const reason = toolErrorKey(toolchain.tool_environment_error_code)
+      return hard('toolchain', reason
+        ? message(reason)
+        : message('toolEnvironmentFailed', { error: toolchain.tool_environment_error ?? '' }))
+    }
+    case 'unavailable':
+      return hard('toolchain', message('toolEnvironmentUnavailable'))
+    default:
+      return hard('toolchain', message('toolEnvironmentMissing'))
+  }
+}
+
 /** A required tool that is missing makes every publish mode fail on the server or in the CLI. */
-function toolchainBlockers(page: ToolchainPage, mode: PublishMode): ActionBlocker[] {
+function toolchainBlockers(
+  page: ToolchainPage,
+  mode: PublishMode,
+  toolchain: Toolchain | null | undefined
+): ActionBlocker[] {
   // Notifying the Market runs no ruff, so it does not need uv.
   const needed: ToolId[] = mode === 'market_notify' ? ['git'] : ['git', 'uv']
-  return page.tools
+  const missing = page.tools
     .filter((tool) => needed.includes(tool.id) && tool.state === 'missing')
     .map((tool) => hard('toolchain', message('publishToolMissingBlocker', { tool: TOOL_NAMES[tool.id] })))
+  const environment = toolchain ? toolEnvironmentBlocker(toolchain) : null
+  return environment ? [...missing, environment] : missing
 }
 
 /** Product names, not translated. */
@@ -513,7 +553,7 @@ export function publishFlow(facts: PublishFlowFacts): PublishFlow {
   const current: { id: PublishPageId } | undefined =
     tools.state === 'todo'
       ? { id: 'toolchain' }
-      : (steps.find((step) => step.state === 'todo') ?? steps.find((step) => step.state === 'unknown'))
+      : (steps.find((step) => step.state === 'todo' || step.state === 'failed') ?? steps.find((step) => step.state === 'unknown'))
   const blockerFacts: BlockerFacts = {
     status,
     submission,
@@ -522,7 +562,7 @@ export function publishFlow(facts: PublishFlowFacts): PublishFlow {
     marketDone: !!answer || facts.marketListed === true,
   }
   const blockers = (mode: PublishMode, own: ActionBlocker[]) =>
-    bySeverity([...toolchainBlockers(tools, mode), ...own])
+    bySeverity([...toolchainBlockers(tools, mode, facts.toolchain), ...own])
   return {
     steps,
     toolchain: tools,

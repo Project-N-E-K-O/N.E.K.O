@@ -2,7 +2,7 @@
 # Verify frontend build outputs that are required by packaged desktop builds.
 set -euo pipefail
 
-for model in yui-lolita yui-origin; do
+for model in yui-lolita yui-origin yui-sister; do
   required_model_file="static/$model/$model.model3.json"
   if [ ! -s "$required_model_file" ]; then
     echo "ERROR: missing or empty $required_model_file after build_frontend.sh" >&2
@@ -14,6 +14,14 @@ for model in yui-lolita yui-origin yui-sister; do
   required_pngtuber_file="static/pngtuber/$model/model.json"
   if [ ! -s "$required_pngtuber_file" ]; then
     echo "ERROR: missing or empty $required_pngtuber_file after build_frontend.sh" >&2
+    exit 1
+  fi
+done
+
+# The catalog and UI ship with the application; optional image packs do not.
+for file in static/pngtuber-catalog.json static/js/model_manager/pngtuber-downloads.js; do
+  if [ ! -s "$file" ]; then
+    echo "ERROR: missing optional PNGTuber download support: $file" >&2
     exit 1
   fi
 done

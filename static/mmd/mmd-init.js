@@ -485,17 +485,157 @@ async function autoInitMMDOnMainPage() {
         await window.pageConfigReady;
     }
 
+    if (window.__nekoPageModelConfigPending) return;
+    if (window.appState?.isSwitchingCatgirl) {
+        // Tutorial recovery can start before a switch reaches teardown. Read
+        // the settled role below, not the old or provisional role mid-switch.
+        do {
+            if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+        } while (window.appState?.isSwitchingCatgirl);
+        if (window.__nekoPageModelConfigPending || window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.()) return;
+    }
     const modelType = (window.lanlan_config?.model_type || '').toLowerCase();
     const subType = (window.lanlan_config?.live3d_sub_type || '').toLowerCase();
     if (modelType !== 'live3d' || subType !== 'mmd') return;
 
+    // This boot is not a central character switch. Once a switch takes over,
+    // do not resume old settings/assets on the successor's (possibly reused) manager.
+    const catgirlName = window.lanlan_config?.lanlan_name;
+    const startupAttempt = window.appState?._switchAttemptCounter || 0;
+    const effectiveMmdPath = value => {
+        const raw = typeof value === 'string' ? value.trim() : '';
+        return raw && raw !== 'undefined' && raw !== 'null'
+            ? raw
+            : '/static/mmd/Miku/Miku.pmx';
+    };
+    const startupMmdPath = effectiveMmdPath(window.mmdModel);
+    let manager, loadToken;
+    let loadStarted = false;
+    let loadCompleted = false;
+    let recoveryScheduled = false;
+    let recordLoadedRefresh;
+    const currentStillTargetsMmd = () => window.lanlan_config?.lanlan_name === catgirlName
+        && (window.lanlan_config?.model_type || '').toLowerCase() === 'live3d'
+        && (window.lanlan_config?.live3d_sub_type || '').toLowerCase() === 'mmd';
+    const currentMmdPath = () => effectiveMmdPath(window.mmdModel);
+    const rendererNeedsRecovery = () => window.appCharacter?.rolledBackRendererNeedsRecovery?.(catgirlName) === true;
+    const startupAttemptChanged = () => (window.appState?._switchAttemptCounter || 0) !== startupAttempt;
+    const resolvedMmdPath = value => window._mmdConvertPath ? window._mmdConvertPath(value) : value;
+    const mountedManager = window.mmdManager;
+    const mounted = mountedManager?.currentModel;
+    // A timed-out switch can have attached a mesh without committing its owner.
+    if (mounted?.mesh && mounted.url === resolvedMmdPath(startupMmdPath) && !rendererNeedsRecovery()) return;
+    const revision = window.lanlan_config?.switch_revision;
+    const bootOwnerAttempt = window.appCharacter?.committedPageModelAttempt?.();
+    const pinnedSnapshotRefresh = revision === 0
+        && window.isAcceptedPinnedPageModelSnapshot?.('mmd', catgirlName, window.mmdModel)
+        && window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision,
+            { pinnedPreview: true, allowPositivePreviewOwner: true });
+    const refreshAttempt = mounted?.mesh && mounted.url !== resolvedMmdPath(startupMmdPath)
+        && (window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision)
+            || window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision, { olderThan: true })
+            || pinnedSnapshotRefresh)
+        ? bootOwnerAttempt : null;
+    const mountedToken = mountedManager?._activeLoadToken;
+    // A failed switch can leave the same accepted refresh and the same old mesh alive.
+    const ownsAcceptedRefresh = () => refreshAttempt != null
+        && window.appCharacter?.committedPageModelAttempt?.() === refreshAttempt
+        && window.mmdManager === mountedManager && !mountedManager._isDisposed
+        && mountedManager.currentModel === mounted && mountedManager._activeLoadToken === mountedToken;
+    const stillOwnsStartup = () => !window.appState?.isSwitchingCatgirl
+        && currentStillTargetsMmd()
+        && currentMmdPath() === startupMmdPath
+        && (!manager || (window.mmdManager === manager && !manager._isDisposed))
+        && (loadStarted
+            ? manager._activeLoadToken === loadToken
+            : !startupAttemptChanged() || ownsAcceptedRefresh()
+                || (!!manager && window.mmdManager === manager
+                    && !manager._isDisposed && !window.mmdManager?.currentModel?.mesh));
+    const scheduleCurrentMmdRecovery = () => {
+        // A fresh initializer exits while a switch owns the page. Preserve the
+        // one recovery opportunity for the surviving owner after settlement.
+        if (recoveryScheduled || window.appState?.isSwitchingCatgirl || !currentStillTargetsMmd()) return;
+        recoveryScheduled = true;
+        Promise.resolve().then(() => autoInitMMDOnMainPage()).catch(error => {
+            console.warn('[MMD Init] 回滚/路径刷新后的重新启动失败:', error);
+        });
+    };
+    const ownsStartupAfterSwitchSettlement = async () => {
+        const deadline = Date.now() + 46000;
+        while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        if (window.appState?.isSwitchingCatgirl && loadStarted) {
+            // Keep the same post-load continuation without polling or reloading
+            // a mesh that may already be mounted behind the hidden canvas.
+            window.MMDLoadingOverlay.end(loadingSessionId);
+            const settled = await new Promise(resolve => {
+                const finish = result => {
+                    window.removeEventListener('neko-character-switch-settled', onSettled);
+                    window.removeEventListener('pagehide', onPageHide);
+                    resolve(result);
+                };
+                const onSettled = () => {
+                    if (!window.appState?.isSwitchingCatgirl) finish(true);
+                };
+                const onPageHide = event => {
+                    if (!event.persisted) finish(false);
+                };
+                window.addEventListener('neko-character-switch-settled', onSettled);
+                window.addEventListener('pagehide', onPageHide);
+            });
+            if (!settled || window.appCharacter?.committedPageModelAttempt?.() !== bootOwnerAttempt) return false;
+        } else if (window.appState?.isSwitchingCatgirl && (refreshAttempt != null || !mounted?.mesh)) {
+            // A cold boot and an accepted path refresh can both outlive the
+            // bounded wait. Retry only if the same role and owner survive it.
+            const clearResume = () => {
+                window.removeEventListener('neko-character-switch-settled', resumeBoot);
+                window.removeEventListener('pagehide', onPageHide);
+            };
+            const resumeBoot = () => {
+                if (window.appState?.isSwitchingCatgirl) return;
+                clearResume();
+                if (currentStillTargetsMmd() && currentMmdPath() === startupMmdPath
+                    && window.appCharacter?.committedPageModelAttempt?.() === bootOwnerAttempt) {
+                    scheduleCurrentMmdRecovery();
+                }
+            };
+            const onPageHide = event => {
+                if (!event.persisted) clearResume();
+            };
+            window.addEventListener('neko-character-switch-settled', resumeBoot);
+            window.addEventListener('pagehide', onPageHide);
+        }
+        const owns = stillOwnsStartup();
+        if (!owns && currentStillTargetsMmd()) {
+            const activeManager = window.mmdManager;
+            const pathChanged = currentMmdPath() !== startupMmdPath;
+            // Preserve a successful intermediate mesh only when handing off a new saved path.
+            if (pathChanged) recordLoadedRefresh?.();
+            const managerReplaced = !!manager && (activeManager !== manager || manager._isDisposed);
+            const startupManagerLost = !manager && startupAttemptChanged();
+            const desiredResolvedPath = resolvedMmdPath(currentMmdPath());
+            const activeResolvedPath = activeManager?.currentModel?.url || '';
+            const wrongRenderer = rendererNeedsRecovery();
+            const activeAlreadyCurrent = !!activeManager?.currentModel?.mesh
+                && activeResolvedPath === desiredResolvedPath && !wrongRenderer;
+            if (!activeAlreadyCurrent && (pathChanged || managerReplaced || startupManagerLost || wrongRenderer)) {
+                // A same-name config refresh needs the new path; an MMD→MMD
+                // failed takeover may have disposed this startup's manager.
+                // Restart from current globals/settings instead of reviving the
+                // stale instance.
+                scheduleCurrentMmdRecovery();
+            }
+        }
+        return owns;
+    };
+
     const loadingSessionId = window._createMMDLoadingSessionId('mmd-main');
     window.MMDLoadingOverlay.begin(loadingSessionId, { stage: 'engine' });
 
-    let mmdPath = window.mmdModel;
-    if (!mmdPath || mmdPath === 'undefined' || mmdPath === 'null' || mmdPath.trim() === '') {
+    let mmdPath = startupMmdPath;
+    if (!window.mmdModel || window.mmdModel === 'undefined' || window.mmdModel === 'null' || String(window.mmdModel).trim() === '') {
         console.warn('[MMD Init] MMD 模型路径为空，使用默认模型');
-        mmdPath = '/static/mmd/Miku/Miku.pmx';
     }
 
     console.log('[MMD Init] 检测到 MMD 模式，自动初始化并加载:', mmdPath);
@@ -516,15 +656,34 @@ async function autoInitMMDOnMainPage() {
 
     try {
         await window._waitForMMDModules(10000);
-        const initializedManager = await initMMDModel();
-        if (!initializedManager || !window.mmdManager || window.mmdManager._isDisposed) {
+        if (!await ownsStartupAfterSwitchSettlement()) return;
+        // A stale mesh does not make its canvas or renderer stale. loadModel
+        // already retires the old mesh and animation without recreating WebGL.
+        if (mounted?.mesh && window.mmdManager === mountedManager && mountedManager.currentModel === mounted
+            && mountedManager.scene && mountedManager.renderer && !mountedManager._isDisposed
+            && !mountedManager.renderer.getContext?.()?.isContextLost?.()) {
+            manager = mountedManager;
+            _stopMmdIdleRotation();
+            manager.currentAnimationUrl = null;
+        } else {
+            manager = await initMMDModel();
+        }
+        if (!await ownsStartupAfterSwitchSettlement()) return;
+        if (!manager) {
+            const replacementManager = window.mmdManager;
+            if (replacementManager && !replacementManager._isDisposed) {
+                // Another owner replaced the manager while initMMDModel awaited.
+                // Its loading/model lifecycle owns the surface; do not overlay a
+                // stale failure from this retired startup attempt.
+                window.MMDLoadingOverlay.end(loadingSessionId);
+                return;
+            }
             const detail = (window.t && window.t('mmd.managerInitFailed')) || 'MMD 管理器初始化失败';
             window.MMDLoadingOverlay.fail(loadingSessionId, { detail });
             return;
         }
-        if (window.mmdManager) {
+        if (manager) {
             // 先获取保存的设置，预置影响加载路径的字段（如物理开关）
-            const catgirlName = window.lanlan_config?.lanlan_name;
             let savedSettings = null;
             if (catgirlName) {
                 try {
@@ -532,16 +691,9 @@ async function autoInitMMDOnMainPage() {
                     const settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(catgirlName) + '/mmd_settings');
                     if (settingsRes.ok) {
                         const settingsData = await settingsRes.json();
+                        if (!await ownsStartupAfterSwitchSettlement()) return;
                         if (settingsData.success && settingsData.settings) {
                             savedSettings = settingsData.settings;
-                            // 预置物理开关和强度，避免 loadModel 时不必要的 Ammo 初始化，
-                            // 且确保 warmup 使用正确的重力（防止 warmup 后变更重力导致拉丝）
-                            if (savedSettings.physics?.enabled != null) {
-                                window.mmdManager.enablePhysics = !!savedSettings.physics.enabled;
-                            }
-                            if (savedSettings.physics?.strength != null) {
-                                window.mmdManager.physicsStrength = Math.max(0.1, Math.min(2.0, savedSettings.physics.strength));
-                            }
                         }
                     }
                 } catch (settingsErr) {
@@ -549,16 +701,41 @@ async function autoInitMMDOnMainPage() {
                 }
             }
 
+            if (!await ownsStartupAfterSwitchSettlement()) return;
             const resolvedPath = window._mmdConvertPath ? window._mmdConvertPath(mmdPath) : mmdPath;
             window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'model' });
-            await window.mmdManager.loadModel(resolvedPath, { loadingSessionId });
+            // Once this load starts, its own resulting mesh is not evidence of
+            // takeover. The manager's existing token already distinguishes it.
+            // A switch can own the renderer in the microtask after settlement. Wait
+            // for a failed takeover rather than retiring the only current-model boot.
+            while (!stillOwnsStartup()) {
+                if (!await ownsStartupAfterSwitchSettlement()) return;
+            }
+            // Fall back to the active quality preset, not the previous role's settings.
+            // An explicit per-role override still wins before any physics warmup.
+            const physics = savedSettings?.physics;
+            manager.enablePhysics = physics?.enabled == null ? window.renderQuality !== 'low' : !!physics.enabled;
+            manager.physicsStrength = physics?.strength == null ? 1.0 : Math.max(0.1, Math.min(2.0, physics.strength));
+            const loading = manager.loadModel(resolvedPath, { loadingSessionId });
+            loadToken = manager._activeLoadToken;
+            loadStarted = true;
+            const loaded = await loading;
+            const loadedModel = manager.currentModel;
+            loadCompleted = true;
+            if (refreshAttempt != null && loaded && loadedModel?.url === resolvedPath) {
+                recordLoadedRefresh = () => window.appCharacter?.recordCommittedRendererRefresh?.(catgirlName, 'mmd', {
+                    attempt: refreshAttempt, manager, token: loadToken,
+                    previous: mounted.mesh, mounted: loadedModel.mesh,
+                });
+            }
+            if (!await ownsStartupAfterSwitchSettlement()) return;
 
             // 加载完成后应用外观设置（光照/渲染/鼠标跟踪）
             // physics 已在 loadModel 前预置，不在此重复应用
             // （warmup 后变更重力或切换物理开关会导致拉丝/爆炸）
             if (savedSettings) {
                 const { physics, ...nonPhysicsSettings } = savedSettings;
-                window.mmdManager.applySettings(nonPhysicsSettings);
+                manager.applySettings(nonPhysicsSettings);
             }
 
             // 播放待机动作 & 启动轮换
@@ -567,6 +744,7 @@ async function autoInitMMDOnMainPage() {
                     const charRes = await fetch('/api/characters');
                     if (charRes.ok) {
                         const charData = await charRes.json();
+                        if (!await ownsStartupAfterSwitchSettlement()) return;
                         const catData = charData?.['猫娘']?.[catgirlName];
                         // 优先取列表，向前兼容单字符串
                         let idleList = catData?.mmd_idle_animations;
@@ -574,11 +752,12 @@ async function autoInitMMDOnMainPage() {
                             const single = catData?.mmd_idle_animation;
                             idleList = single ? [single] : [];
                         }
-                        if (idleList.length > 0 && window.mmdManager) {
+                        if (idleList.length > 0) {
                             try {
                                 window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'idle' });
-                                await window.mmdManager.loadAnimation(idleList[0]);
-                                window.mmdManager.playAnimation();
+                                await manager.loadAnimation(idleList[0]);
+                                if (!await ownsStartupAfterSwitchSettlement()) return;
+                                manager.playAnimation();
                                 console.log('[MMD Init] 已播放待机动作:', idleList[0]);
                                 // 多于 1 个时启动轮换
                                 _startMmdIdleRotation(idleList);
@@ -592,18 +771,38 @@ async function autoInitMMDOnMainPage() {
                 }
             }
 
+            if (!await ownsStartupAfterSwitchSettlement()) return;
             window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'done' });
-            await window._waitForMMDRenderFrame(window.mmdManager);
+            await window._waitForMMDRenderFrame(manager);
+            if (!await ownsStartupAfterSwitchSettlement()) return;
             window.MMDLoadingOverlay.end(loadingSessionId);
             if (mmdCanvas) {
                 mmdCanvas.style.visibility = 'visible';
                 mmdCanvas.style.pointerEvents = 'auto';
             }
+            recordLoadedRefresh?.();
+            window.appCharacter?.confirmRestoredRenderer?.(catgirlName, 'mmd', manager.currentModel?.mesh);
             console.log('[MMD Init] MMD 模型自动加载完成');
         }
     } catch (e) {
-        console.error('[MMD Init] MMD 自动加载失败:', e);
-        window.MMDLoadingOverlay.fail(loadingSessionId, { detail: e?.message || String(e) });
+        const deferredFailure = loadStarted && !loadCompleted && window.appState?.isSwitchingCatgirl;
+        if (deferredFailure) {
+            // The loader already tried its normal fallback. Report its error
+            // only if this startup still owns the page after the switch settles.
+            window.MMDLoadingOverlay.end(loadingSessionId);
+            do {
+                if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+            } while (window.appState?.isSwitchingCatgirl);
+            if (window.appCharacter?.committedPageModelAttempt?.() !== bootOwnerAttempt
+                || mmdContainer?.dataset.mmdLoadingSessionId) return;
+        }
+        if (stillOwnsStartup()) {
+            console.error('[MMD Init] MMD 自动加载失败:', e);
+            if (deferredFailure) window.MMDLoadingOverlay.begin(loadingSessionId, { stage: 'failed' });
+            window.MMDLoadingOverlay.fail(loadingSessionId, { detail: e?.message || String(e) });
+        }
+    } finally {
+        if (!stillOwnsStartup()) window.MMDLoadingOverlay.end(loadingSessionId);
     }
 }
 
@@ -794,14 +993,16 @@ async function initMMDModel() {
         window.mmdManager.dispose();
     }
 
-    window.mmdManager = new MMDManager();
-    await window.mmdManager.init('mmd-canvas', 'mmd-container');
+    const manager = window.mmdManager = new MMDManager();
+    await manager.init('mmd-canvas', 'mmd-container');
+    if (window.mmdManager !== manager || manager._isDisposed) return null;
 
     // 获取后端路径配置
     await fetchMMDConfig();
+    if (window.mmdManager !== manager || manager._isDisposed) return null;
 
     console.log('[MMD Init] MMD 管理器已初始化');
-    return window.mmdManager;
+    return manager;
 }
 
 // 导出到全局

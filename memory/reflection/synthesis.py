@@ -104,6 +104,34 @@ def _oldest_fact_time(facts: list[dict]) -> str | None:
     return oldest.isoformat() if oldest is not None else None
 
 
+def _recover_supporting_event_window(
+    supporting: list[dict], *, needs_end: bool,
+) -> tuple[str | None, str | None]:
+    """Recover explicit event bounds from supporting facts when synthesis emits no event_when.
+
+    Fact extraction keeps fact prose time-neutral and stores relative timing in
+    each fact's resolved ``event_start_at`` / ``event_end_at``. When reflection
+    synthesis omits ``event_when``, preserve the supporting facts' explicit
+    event window instead of falling back to the later synthesis timestamp.
+    """
+    from memory._reflection.refine import _merged_event_window, _pick_temporal_boundary
+    from memory.temporal import explicit_event_window
+
+    start_iso, end_iso = _merged_event_window(supporting)
+    if start_iso is None and end_iso is None:
+        return None, None
+    if needs_end and end_iso is None:
+        bounds = [
+            bound
+            for fact in supporting
+            if isinstance(fact, dict)
+            for bound in explicit_event_window(fact)
+            if bound is not None
+        ]
+        end_iso = _pick_temporal_boundary(bounds, latest=True) or start_iso
+    return start_iso, end_iso
+
+
 def _detect_synthesis_prompt_language(text: str) -> str:
     return detect_prompt_language_with_ascii_fallback(
         text,
@@ -401,6 +429,15 @@ class SynthesisMixin:
             return []
 
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
+        prompt_lang = _detect_synthesis_prompt_language(
+            self._synthesis_locale_text(unabsorbed),
+        )
+        from config.prompts.prompts_memory import (
+            get_neutral_human_label,
+            get_reflection_ai_disclosure_mark,
+        )
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
         if memory_subject is not None:
             # Scoped synthesis never injects private-chat master names: legacy reflection templates'
             # {MASTER_NAME} asks for insights about the master, rewriting correctly
@@ -409,15 +446,13 @@ class SynthesisMixin:
             # already contains readable member labels, preserving model anchoring.
             master_name = memory_subject.key
         else:
-            master_name = name_mapping.get('human', '主人')
+            master_name = str((name_mapping or {}).get('human') or '').strip() or get_neutral_human_label(prompt_lang)
 
-        prompt_lang = _detect_synthesis_prompt_language(
-            self._synthesis_locale_text(unabsorbed),
+        ai_mark = get_reflection_ai_disclosure_mark(prompt_lang).replace(
+            '{LANLAN_NAME}', lanlan_name,
         )
-        from config.prompts.prompts_memory import get_reflection_ai_disclosure_mark
-        ai_mark = get_reflection_ai_disclosure_mark(prompt_lang)
         facts_text = "\n".join(
-            _synthesis_fact_line(f, ai_mark, number)
+            fence_safe(_synthesis_fact_line(f, ai_mark, number))
             for number, f in enumerate(unabsorbed, 1)
         )
         related_block = await self._build_related_context_block(
@@ -435,15 +470,20 @@ class SynthesisMixin:
             )
         )
         reflection_prompt = get_reflection_prompt(prompt_lang)
-        prompt = reflection_prompt.replace('{RELATED_CONTEXT_BLOCK}', related_block)
-        prompt = prompt.replace('{EXISTING_IMPRESSIONS_BLOCK}', impressions_block)
-        prompt = prompt.replace('{FACTS}', facts_text)
-        prompt = prompt.replace('{LANLAN_NAME}', lanlan_name)
-        prompt = prompt.replace('{MASTER_NAME}', master_name)
+        prompt = render_prompt_template(
+            reflection_prompt,
+            {
+                'RELATED_CONTEXT_BLOCK': related_block,
+                'EXISTING_IMPRESSIONS_BLOCK': impressions_block,
+                'FACTS': facts_text,
+                'LANLAN_NAME': lanlan_name,
+                'MASTER_NAME': master_name,
+            },
+        )
 
         try:
             set_call_type("memory_reflection")
-            api_config = await self._config_manager.aget_model_api_config('summary')
+            api_config = await self._config_manager.aget_model_api_config('memory')
             # Timeout: see MEMORY_LLM_HARD_TIMEOUT_SECONDS. Upstream forwarding
             # caps at 120s, clients at ≤110s. Thinking-enabled multi-field
             # JSON ontology is longer than classification, justifying 110s. LLM runs unlocked,
@@ -743,12 +783,27 @@ class SynthesisMixin:
         from config import MEMORY_SCHEMA_VERSION_CURRENT as _SCHEMA_V
         temporal = draft['temporal_scope']
         _needs_end = temporal in ('state', 'episode')
-        event_start_at, event_end_at = _compute_ts(
-            draft['event_when_raw'],
-            now_iso,
-            fallback_start=True,
-            fallback_end=_needs_end,
-        )
+        if draft['event_when_raw'] is not None:
+            event_start_at, event_end_at = _compute_ts(
+                draft['event_when_raw'],
+                now_iso,
+                fallback_start=True,
+                fallback_end=_needs_end,
+            )
+        else:
+            rec_start, rec_end = _recover_supporting_event_window(
+                supporting, needs_end=_needs_end,
+            )
+            if rec_start is not None or rec_end is not None:
+                event_start_at = rec_start or now_iso
+                event_end_at = rec_end
+            else:
+                event_start_at, event_end_at = _compute_ts(
+                    None,
+                    now_iso,
+                    fallback_start=True,
+                    fallback_end=_needs_end,
+                )
 
         supporting_ids = sorted(f['id'] for f in supporting)
         reflection = self._normalize_reflection({
@@ -919,8 +974,12 @@ class SynthesisMixin:
             get_reflection_ai_disclosure_mark,
             get_reflection_related_context_note,
         )
-        ai_mark = get_reflection_ai_disclosure_mark(prompt_lang)
-        related_text = "\n".join(_synthesis_fact_line(f, ai_mark) for f in related)
+        from utils.prompt_fence import fence_safe
+
+        ai_mark = get_reflection_ai_disclosure_mark(prompt_lang).replace(
+            '{LANLAN_NAME}', lanlan_name,
+        )
+        related_text = "\n".join(fence_safe(_synthesis_fact_line(f, ai_mark)) for f in related)
         return (
             "======以下为相关历史背景======\n"
             f"{related_text}\n"
@@ -1026,13 +1085,14 @@ class SynthesisMixin:
         if not ranked:
             return "", {}
 
+        from utils.prompt_fence import fence_safe
         from utils.tokenize import take_lines_within_token_budget, truncate_to_tokens
         lines = [
             f"[{pool[i][0]}] "
-            + truncate_to_tokens(
+            + fence_safe(truncate_to_tokens(
                 str(pool[i][2].get('text') or '').strip(),
                 REFLECTION_TEXT_MAX_TOKENS,
-            )
+            ))
             for i in ranked
         ]
         lines, _dropped = take_lines_within_token_budget(

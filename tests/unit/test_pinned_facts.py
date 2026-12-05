@@ -1415,11 +1415,13 @@ def test_post_turn_payload_carries_the_turn_time_into_replay(monkeypatch):
 
     monkeypatch.setattr(runtime, "outbox", SimpleNamespace(aappend_pending=append_pending))
     monkeypatch.setattr(post_turn.outbox_infra, "_run_outbox_op", run_op)
-    monkeypatch.setattr(runtime, "_spawn_background_task", lambda coro: coro.close())
-    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+
+    async def enqueue():
+        task = await post_turn._spawn_outbox_post_turn_signals(_NAME, messages)
+        await task
 
     before = pinned_mod._now()
-    asyncio.run(post_turn._spawn_outbox_post_turn_signals(_NAME, messages))
+    asyncio.run(enqueue())
     assert before <= captured["turn_at"] <= pinned_mod._now()
 
     seen: dict = {}

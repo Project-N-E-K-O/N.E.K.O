@@ -29,14 +29,16 @@ would answer when its :class:`EmbeddingService` is in the sticky
 "vectors disabled → no-op" branches in the rest of the memory
 pipeline, so consumers don't need any extra ``hasattr`` guards.
 
-Kept intentionally pure-Python with no imports beyond ``logging`` and no
-low-level CPU-probing tricks, so AV heuristic scanners have nothing to
-latch onto here.
+Kept intentionally pure-Python with no imports beyond ``logging`` and the
+plain-data purpose enum of ``memory._embeddings.schema``, and no low-level
+CPU-probing tricks, so AV heuristic scanners have nothing to latch onto here.
 """
 from __future__ import annotations
 
 import logging
 from typing import Any
+
+from memory._embeddings.schema import EmbeddingPurpose, coerce_purpose
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +67,13 @@ class _DisabledEmbeddingService:
     def disable_reason(self) -> str:
         return self._DISABLE_REASON
 
+    def state_name(self) -> str:
+        return "disabled"
+
     def model_id(self) -> str | None:
+        return None
+
+    def knowledge_model_id(self) -> str | None:
         return None
 
     def dim(self) -> int | None:
@@ -83,15 +91,26 @@ class _DisabledEmbeddingService:
     async def request_load(self) -> bool:
         return False
 
-    async def embed(self, text: str, *, sticky_failure: bool = True) -> list[float] | None:
+    async def embed(
+        self, text: str, *, purpose: EmbeddingPurpose, sticky_failure: bool = True,
+    ) -> list[float] | None:
+        coerce_purpose(purpose)
         return None
 
     async def embed_batch(
-        self, texts: list[str], *, sticky_failure: bool = True
+        self,
+        texts: list[str],
+        *,
+        purpose: EmbeddingPurpose,
+        sticky_failure: bool = True,
     ) -> list[list[float] | None]:
+        coerce_purpose(purpose)
         return [None] * len(texts) if texts else []
 
 
+# Built eagerly at import (the import lock serializes it), so unlike the
+# lazy singleton in ``memory.embeddings`` there is no construction race and
+# no lock is needed here.
 _SERVICE_SINGLETON = _DisabledEmbeddingService()
 
 
@@ -127,6 +146,13 @@ def is_cached_embedding_valid(
     entry: dict, current_text: str, current_model_id: str | None,
 ) -> bool:
     return False
+
+
+def decode_valid_cached_embedding(
+    entry: dict, current_text: str, current_model_id: str | None,
+):
+    """Always ``None``: no cache is ever valid without the real service."""
+    return None
 
 
 # ── decode helpers ────────────────────────────────────────────────────

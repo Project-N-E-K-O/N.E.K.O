@@ -162,8 +162,9 @@
     var fallback = el('span', 'neko-social-hub-avatar is-hue');
     fallback.style.setProperty('--neko-avatar-hue', String(hue));
     fallback.setAttribute('role', 'img');
-    fallback.setAttribute('aria-label', displayName || '喵友');
-    fallback.textContent = Array.from(String(displayName || '喵').trim())[0] || '喵';
+    fallback.setAttribute('aria-label', displayName || tr('visit.socialHub.friendFallback', '喵友'));
+    var defaultChar = tr('visit.socialHub.avatarFallbackChar', '喵');
+    fallback.textContent = Array.from(String(displayName || defaultChar).trim())[0] || defaultChar;
     return fallback;
   }
   function button(label, className, handler) {
@@ -239,9 +240,10 @@
     if (['online', 'away', 'offline'].indexOf(presenceStatus) === -1) {
       presenceStatus = item && item.online === true ? 'online' : 'offline';
     }
+    var rawName = String(item && (item.display_name || item.username) || '');
     return {
       id: String(item && item.id || ''),
-      displayName: String(item && (item.display_name || item.username) || '喵友'),
+      get displayName() { return rawName || tr('visit.socialHub.friendFallback', '喵友'); },
       avatarUrl: String(item && item.avatar_url || ''),
       online: item && item.online === true,
       presenceStatus: presenceStatus,
@@ -252,9 +254,10 @@
     if (!item || !item.id) return null;
     var presenceStatus = String(item.presence_status || 'online');
     if (['online', 'away', 'invisible'].indexOf(presenceStatus) === -1) presenceStatus = 'online';
+    var rawName = String(item.display_name || item.username || '');
     return {
       id: String(item.id),
-      displayName: String(item.display_name || item.username || '我'),
+      get displayName() { return rawName || tr('visit.socialHub.selfFallback', '我'); },
       username: String(item.username || ''),
       avatarUrl: String(item.avatar_url || ''),
       presenceStatus: presenceStatus
@@ -264,9 +267,10 @@
     if (!item || !item.id) return null;
     var reason = String(item.reason || 'active_user');
     if (['active_user', 'liked_you', 'recent_follower'].indexOf(reason) === -1) reason = 'active_user';
+    var rawName = String(item.display_name || item.username || '');
     return {
       id: String(item.id),
-      displayName: String(item.display_name || item.username || '喵友'),
+      get displayName() { return rawName || tr('visit.socialHub.friendFallback', '喵友'); },
       username: String(item.username || ''),
       avatarUrl: String(item.avatar_url || ''),
       reason: reason,
@@ -275,10 +279,11 @@
   }
   function normalizeIncoming(item) {
     if (!item || (!item.visit_id && !item.invite_code)) return null;
+    var rawName = String(item.actor_display_name || '');
     return {
       id: String(item.id || ''),
       actorId: String(item.actor_id || ''),
-      displayName: String(item.actor_display_name || '喵友'),
+      get displayName() { return rawName || tr('visit.socialHub.friendFallback', '喵友'); },
       avatarUrl: String(item.actor_avatar_url || ''),
       visitId: String(item.visit_id || ''),
       inviteCode: String(item.invite_code || ''),
@@ -819,8 +824,8 @@
     if (!presenceMenu || !state.open) return;
     var picker = panel.querySelector('.neko-social-hub-presence-picker');
     if (!picker) return;
-    var anchor = picker.getBoundingClientRect();
     var viewport = panelViewport();
+    var anchor = getPanelPlacementRect(picker, viewport);
     var leftEdge = viewport.left + 12;
     var rightEdge = viewport.right - 12;
     var topEdge = viewport.top + 12;
@@ -1140,7 +1145,7 @@
     if (!Number.isFinite(timestamp)) return '';
     var elapsed = Math.max(0, Date.now() - timestamp);
     var minutes = Math.floor(elapsed / 60000);
-    var locale = document.documentElement.lang || undefined;
+    var locale = (window.i18n && window.i18n.language) || document.documentElement.lang || undefined;
     var formatter;
     try { formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }); } catch (_) {}
     if (minutes < 1) return tr('visit.socialHub.justNow', '刚刚');
@@ -1402,20 +1407,46 @@
     });
   }
 
+  function getPanelCropLayout() {
+    if (standalone) return null;
+    try {
+      var api = window.__nekoNiriPetPhysicalCrop;
+      var state = typeof api?.getLayoutState === 'function' ? api.getLayoutState() : api?.getState?.();
+      if (state?.enabled !== true) return null;
+      var bounds = state.virtualBounds;
+      var x = Number(bounds?.x ?? NaN);
+      var y = Number(bounds?.y ?? NaN);
+      var width = Number(bounds?.width);
+      var height = Number(bounds?.height);
+      if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+      var offsetX = Number(state.offsetX ?? NaN);
+      var offsetY = Number(state.offsetY ?? NaN);
+      if (!Number.isFinite(offsetX)) offsetX = Number(state.cropBounds?.x ?? NaN) - x;
+      if (!Number.isFinite(offsetY)) offsetY = Number(state.cropBounds?.y ?? NaN) - y;
+      if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return null;
+      return { x: x, y: y, width: width, height: height, offsetX: offsetX, offsetY: offsetY };
+    } catch (_) {
+      return null;
+    }
+  }
+
   function panelViewport() {
-    var visual = window.visualViewport;
+    // 裁剪会平移 body。浮层的 CSS 使用裁剪前坐标，DOM 测量结果需要加回这段偏移。
+    // 桌面端会把按钮旁的浮层计入原生窗口的裁剪范围。
+    var crop = getPanelCropLayout();
+    var visual = crop ? null : window.visualViewport;
     var left = visual ? Number(visual.offsetLeft) || 0 : 0;
     var top = visual ? Number(visual.offsetTop) || 0 : 0;
-    var width = visual && visual.width > 0 ? visual.width : innerWidth;
-    var height = visual && visual.height > 0 ? visual.height : innerHeight;
+    var width = crop ? crop.width : (visual && visual.width > 0 ? visual.width : innerWidth);
+    var height = crop ? crop.height : (visual && visual.height > 0 ? visual.height : innerHeight);
     var right = left + width;
     var bottom = top + height;
 
     // Electron 的透明桌面窗可能覆盖 Dock / 任务栏，innerHeight 因而比实际可用区大。
-    // 把 visual viewport 与 screen.avail* 的工作区取交集，沿用其他头像悬浮框的边界思路。
+    // 把浮层的布局视口与 screen.avail* 的工作区取交集。
     var screenRef = window.screen || {};
-    var windowLeft = Number(window.screenX);
-    var windowTop = Number(window.screenY);
+    var windowLeft = crop ? crop.x : Number(window.screenX);
+    var windowTop = crop ? crop.y : Number(window.screenY);
     var availableLeft = Number(screenRef.availLeft);
     var availableTop = Number(screenRef.availTop);
     var availableWidth = Number(screenRef.availWidth);
@@ -1428,7 +1459,21 @@
       right = Math.min(right, availableLeft + availableWidth - windowLeft);
       bottom = Math.min(bottom, availableTop + availableHeight - windowTop);
     }
-    return { left: left, top: top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom) };
+    return {
+      left: left, top: top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom),
+      offsetX: crop?.offsetX ?? 0,
+      offsetY: crop?.offsetY ?? 0
+    };
+  }
+
+  function getPanelPlacementRect(element, viewport) {
+    var rect = element.getBoundingClientRect();
+    return {
+      left: rect.left + viewport.offsetX,
+      right: rect.right + viewport.offsetX,
+      top: rect.top + viewport.offsetY,
+      bottom: rect.bottom + viewport.offsetY
+    };
   }
 
   function clamp(value, min, max) {
@@ -1439,8 +1484,8 @@
     if (standalone || !panel || !state.open) return;
     var currentTop = Number.parseFloat(panel.style.top);
     if (!Number.isFinite(currentTop)) return;
-    var rect = panel.getBoundingClientRect();
     var viewport = panelViewport();
+    var rect = getPanelPlacementRect(panel, viewport);
     var topEdge = viewport.top + 12;
     var bottomEdge = viewport.bottom - 12;
     var nextTop = currentTop;
@@ -1454,7 +1499,10 @@
     if (standalone) { positionPresenceMenu(); return; }
     var margin = 12;
     var gap = 14;
-    var anchor = document.querySelector('[id$="-btn-social"]');
+    var anchor = Array.from(document.querySelectorAll('[id$="-btn-social"]')).find(function (button) {
+      var rect = button.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && window.getComputedStyle(button).visibility === 'visible';
+    });
     var viewport = panelViewport();
     var leftEdge = viewport.left + margin;
     var rightEdge = viewport.right - margin;
@@ -1478,7 +1526,7 @@
     var left = clamp(rightEdge - width, leftEdge, rightEdge - width);
     var top = clamp((topEdge + bottomEdge - height) / 2, topEdge, bottomEdge - height);
     if (anchor) {
-      var rect = anchor.getBoundingClientRect();
+      var rect = getPanelPlacementRect(anchor, viewport);
       var rightCandidate = rect.right + gap;
       var leftCandidate = rect.left - width - gap;
       if (rightCandidate + width <= rightEdge) left = rightCandidate;
@@ -1500,7 +1548,7 @@
     panel = el('section', 'neko-social-hub-panel');
     panel.tabIndex = -1;
     panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', '喵宇宙串门');
+    panel.setAttribute('aria-label', tr('visit.socialHub.windowTitle', '喵宇宙串门'));
     panel.addEventListener('animationend', positionPresenceMenu);
     if (standalone) (document.getElementById('neko-social-hub-root') || document.body).appendChild(panel);
     else {
@@ -1621,6 +1669,7 @@
     render();
   });
   window.addEventListener('resize', positionPanel);
+  window.addEventListener('neko:niri-pet-physical-crop-state-applied', positionPanel);
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', positionPanel);
     window.visualViewport.addEventListener('scroll', positionPanel);
@@ -1676,6 +1725,19 @@
       }
     });
   }
+
+  window.addEventListener('localechange', function () {
+    if (panel) {
+      panel.setAttribute('aria-label', tr('visit.socialHub.windowTitle', '喵宇宙串门'));
+    }
+    if (standalone) {
+      document.title = tr('visit.socialHub.windowTitle', '喵宇宙串门');
+    }
+    if (state.open) {
+      render();
+      if (panel) positionPanel();
+    }
+  });
 
   window.nekoSocialHub = {
     open: open, close: close, toggle: toggle, handlePrimaryClick: toggle,

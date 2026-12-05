@@ -106,13 +106,17 @@ Mode is inferred from the entry extension:
 | `.md`, `.mdx` | `markdown` |
 | `.html`, `.htm` | `static` |
 
+A hosted static panel may declare `file:download` to enable browser downloads in
+its iframe. The browser or Electron host determines where the file is saved.
+This permission applies to static panels in the hosted frame.
+
 ## 2. Provide context and actions in Python
 
 ```python
 from plugin.sdk.plugin import (
     NekoPluginBase,  # Default plugin base class.
     neko_plugin,     # Default decorator for plugin discovery.
-    plugin_entry,    # Default backend entry and LLM-visible tool.
+    plugin_entry,    # Default backend entry, callable by the Agent and other plugins.
     ui,              # Hosted UI decorators: context and action.
     tr,              # Recommended: plugin-local i18n reference.
     Ok,              # Recommended result helper for successful entries.
@@ -146,7 +150,7 @@ class MyPlugin(NekoPluginBase):
         id="refresh_item",
         name=tr("entries.refresh.name", default="Refresh Item"),
         description=tr("entries.refresh.description", default="Refresh an item."),
-        # Recommended: schema drives forms, validation hints, and LLM tool metadata.
+        # Recommended: schema drives forms and validation hints, and is published to callers.
         input_schema={
             "type": "object",
             "properties": {
@@ -157,7 +161,7 @@ class MyPlugin(NekoPluginBase):
             },
             "required": ["item_id"],
         },
-        # Optional: tells the LLM-facing layer which result fields matter.
+        # Optional: result fields the model reading the result sees.
         llm_result_fields=["message"],
     )
     async def refresh_item(self, item_id: str, **_):
@@ -168,7 +172,8 @@ This gives the UI two things:
 
 - `@ui.context(id="dashboard")` returns the `props.state` payload.
 - `@ui.action(...)` exposes a backend entry as a UI action.
-- `@plugin_entry(...)` is still the callable backend entry and the LLM-visible tool metadata.
+- `@plugin_entry(...)` is still the callable backend entry; the Agent and other plugins can call it too. It is not a tool of the main dialogue model: see [Choosing between `@plugin_entry` and `@llm_tool`](/plugins/tool-calling#choosing-an-entry-type).
+- `llm_result_fields` limits which result fields the model reading the result sees; see [Controlling what the AI sees](./entries#controlling-what-the-ai-sees).
 - `tr(...)` declares a plugin-local i18n key with an English default.
 - `refresh_context=True` asks the hosted UI to refresh context after the action succeeds.
 
@@ -286,6 +291,8 @@ tr("actions.refresh.label", default="Refresh")
 self.i18n.t("messages.done", default="Done")
 ```
 
+`self.i18n.t(...)` does not follow the viewer's language: without `locale=` it uses the plugin `default_locale`, then its base language (for example `fr` for `fr-CA`), then `en`, then the `default` argument or key name. Text that must appear in each user's language belongs in `tr(...)` declarations (resolved by the host per user) or in TSX `props.t(...)`.
+
 ```tsx
 // TSX runtime: use props.t(...) for visible UI text.
 props.t("panel.subtitle")
@@ -375,6 +382,14 @@ type HostedApi = {
   ```
 
   Call it directly from a real user event handler, such as a file input's `onChange`, a click, or a drop. The Hosted UI runtime marks synchronous calls from those handlers as user initiated; a call made after unrelated asynchronous work is rejected.
+
+  Before uploading, the host asks the user to allow the plugin to parse the file. To handle several files, call `parseDocument()` once per file in the same handler: the host collects the calls that arrive within about 100 ms of the first one and then shows one dialog listing every one of those files. Once the dialog is shown its list does not grow: a call that arrives while it is open is rejected with `document_parse_busy` and is not covered by the user's answer. Accepting starts every listed file; cancelling rejects all of them with `document_parse_permission_denied`. Aborting one call through its `signal` removes only that file.
+
+  Accepted files are uploaded a few at a time (at most 2 across all panels of the same plugin manager page); the others wait in a queue and start in the order they arrived. This limits what the page sends; a file whose upload was aborted may still be finishing on the local parser. Each panel can have at most 20 files waiting for confirmation, queued, or being parsed; further calls are rejected with `document_parse_busy`. While an action confirmation (the `confirm` option of a button or form) is open, `parseDocument()` is rejected with `document_parse_permission_denied` instead, so do not treat that as busy. Do not retry a `document_parse_busy` rejection from a timer or another callback: a retry must come from a new user event, such as another click or drop, after the current files are answered. A retry from other asynchronous code is not user initiated and is rejected with `document_parse_permission_denied`. A `useConfirm()` the user accepted counts as user initiated only for the one call right after it: if you ask first and then call `parseDocument()` once per file, only the first file passes and the rest are rejected with `document_parse_permission_denied`. To parse several files, call `parseDocument()` for every file synchronously in the event handler itself, so they join one confirmation.
+
+  The time the user spends on the confirmation and the time a file waits in the queue count toward the timeout (30 seconds by default, measured from the call). Pass a larger `timeoutMs` if users may need longer to decide, if they parse several files at once, or if the documents are large.
+
+  Rejections carry `error.code`: `document_parse_permission_denied` (permission missing, not user initiated, or cancelled by the user), `document_parse_busy`, `document_parse_timeout`, `document_too_large` (over 16 MiB), `unsupported_document` (not a PDF or DOCX), or an error code from the parser. A call aborted through its own `signal` rejects with an error whose `name` is `"AbortError"` (the same name `fetch()` uses when aborted) and that has no `error.code`; check `error.name` for that case.
 - `api.refresh()` fetches the latest context and re-renders the surface.
 - If an action has `refresh_context=false`, it will not refresh automatically.
 

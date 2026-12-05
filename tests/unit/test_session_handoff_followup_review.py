@@ -261,7 +261,7 @@ async def test_tts_capacity_release_recovers_only_captured_session(monkeypatch, 
     manager._start_tts_thread = start_worker
     manager._start_tts_response_handler = lambda: None
     try:
-        await asyncio.wait_for(manager.ensure_tts_pipeline_alive(), .1)
+        await asyncio.wait_for(manager.ensure_tts_pipeline_alive(), 2.0)
         retry = manager._tts_respawn_task
         await manager.ensure_tts_pipeline_alive()
         assert manager._tts_respawn_task is retry

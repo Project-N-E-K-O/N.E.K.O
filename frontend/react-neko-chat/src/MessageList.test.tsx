@@ -13,6 +13,25 @@ const message = parseChatMessage({
   status: 'sent',
 });
 
+it('hides empty message rows and shows streaming messages when their first block arrives', () => {
+  const empty = { ...message, id: 'empty', author: 'Empty author', blocks: [] };
+  const streaming = { ...message, id: 'streaming', author: 'Streaming author', blocks: [], status: 'streaming' as const };
+  const actionOnly = {
+    ...message, id: 'action-only', blocks: [],
+    actions: [{ id: 'continue', action: 'continue', label: '继续' }],
+  };
+  const { queryByText, getByText, getByRole, rerender } = render(
+    <MessageList messages={[message, empty, streaming, actionOnly]} />,
+  );
+
+  expect(queryByText('Empty author')).toBeNull();
+  expect(queryByText('Streaming author')).toBeNull();
+  expect(getByRole('button', { name: '继续' })).toBeVisible();
+
+  rerender(<MessageList messages={[message, { ...streaming, blocks: [{ type: 'text', text: '第一段回复' }] }]} />);
+  expect(getByText('第一段回复')).toBeVisible();
+});
+
 describe('MessageList 凝神 thinking-dots', () => {
   it('appends a thinking-dots bubble at the tail only when thinking', () => {
     const { container, rerender } = render(<MessageList messages={[message]} />);

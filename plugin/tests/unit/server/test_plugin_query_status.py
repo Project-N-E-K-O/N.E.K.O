@@ -99,7 +99,8 @@ def test_build_plugin_list_reports_source_missing_status(monkeypatch: pytest.Mon
             "id": "missing_plugin",
             "name": "Missing Plugin",
             "autostart_pending": False,
-            "consent": {"state": "analyzing", "decision": None, "upgraded": False},
+            "in_development": False,
+            "consent": {"state": "analyzing", "decision": None, "upgraded": False, "blind_spots": 0, "analysis_incomplete": False},
             "runtime_source_missing": True,
             "status": "source_missing",
             "i18n": {"messages": {}},
@@ -560,3 +561,43 @@ def test_router_query_reports_source_missing_status(monkeypatch: pytest.MonkeyPa
             "status": "source_missing",
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("summary", [True, False])
+@pytest.mark.parametrize("error_type", [OSError, TypeError])
+async def test_list_plugins_falls_back_per_plugin_on_io_runtime_error(
+    monkeypatch: pytest.MonkeyPatch, summary: bool, error_type: type[Exception],
+) -> None:
+    """One broken plugin must degrade to a fallback card, not fail the whole list.
+
+    The summary builder once caught ``(ServerDomainError, IO_RUNTIME_ERRORS)``
+    without unpacking the tuple, so any real exception turned into a
+    ``TypeError`` from the ``except`` clause and the request failed with 500.
+    """
+    monkeypatch.setattr(query_module.state, "get_plugins_snapshot_cached", lambda timeout=2.0: {
+        "healthy": {"id": "healthy", "name": "Healthy"},
+        "broken": {"id": "broken", "name": "Broken plugin", "description": "desc", "source": "local"},
+    })
+    monkeypatch.setattr(query_module.state, "get_plugin_hosts_snapshot_cached", lambda timeout=2.0: {})
+    monkeypatch.setattr(query_module.state, "get_event_handlers_snapshot_cached", lambda timeout=2.0: {})
+    monkeypatch.setattr(query_module, "_install_source_index", lambda: ({}, {}))
+    real_prepare = query_module._prepare_plugin_projection
+
+    def _prepare(*, plugin_id: str, **kwargs):
+        if plugin_id == "broken":
+            raise error_type("metadata read failed")
+        return real_prepare(plugin_id=plugin_id, **kwargs)
+
+    monkeypatch.setattr(query_module, "_prepare_plugin_projection", _prepare)
+
+    result = await query_module.PluginQueryService().list_plugins("en", summary=summary)
+
+    plugins = {plugin["id"]: plugin for plugin in result["plugins"]}
+    assert set(plugins) == {"healthy", "broken"}
+    assert plugins["healthy"]["name"] == "Healthy"
+    broken = plugins["broken"]
+    assert broken["name"] == "Broken plugin"
+    assert broken["description"] == "desc"
+    assert broken["source"] == "local"
+    assert broken["entries"] == []

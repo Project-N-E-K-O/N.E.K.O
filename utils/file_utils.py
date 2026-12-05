@@ -828,12 +828,47 @@ def move_aside(path: str | os.PathLike[str], suffix: str) -> Path | None:
     return target
 
 
+def _fsync_directory(path: str | os.PathLike[str]) -> None:
+    """Sync a directory entry where supported, surfacing genuine I/O errors."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(os.fspath(path), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise
+
+
+class PublishedFileSyncError(OSError):
+    """The target was replaced, but its directory entry may not be durable."""
+
+
+def _sync_replaced_file(target: Path, *, strict: bool = False) -> None:
+    try:
+        _fsync_directory(target.parent)
+    except OSError as exc:
+        if strict:
+            raise PublishedFileSyncError(
+                exc.errno, f"File replaced but directory sync failed: {exc}", str(target)
+            ) from exc
+        logger.warning(
+            "File replaced but parent directory sync failed for %s: %s",
+            target,
+            exc,
+        )
+
+
 def atomic_write_text(
     path: str | os.PathLike[str],
     content: str,
     *,
     encoding: str = "utf-8",
     create_parents: bool = True,
+    strict_dir_sync: bool = False,
 ) -> None:
     """Atomically replace a text file in the same directory.
 
@@ -869,9 +904,15 @@ def atomic_write_text(
         with suppress(OSError):
             os.remove(temp_path)
         raise
+    _sync_replaced_file(target_path, strict=strict_dir_sync)
 
 
-def atomic_write_bytes(path: str | os.PathLike[str], content: bytes) -> None:
+def atomic_write_bytes(
+    path: str | os.PathLike[str],
+    content: bytes,
+    *,
+    strict_dir_sync: bool = False,
+) -> None:
     """Atomically replace a binary file in the same directory."""
     target_path = Path(path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -890,6 +931,7 @@ def atomic_write_bytes(path: str | os.PathLike[str], content: bytes) -> None:
         with suppress(OSError):
             os.remove(temp_path)
         raise
+    _sync_replaced_file(target_path, strict=strict_dir_sync)
 
 
 def atomic_write_json(
@@ -899,6 +941,7 @@ def atomic_write_json(
     encoding: str = "utf-8",
     ensure_ascii: bool = False,
     indent: int | None = 2,
+    strict_dir_sync: bool = False,
     **json_kwargs: Any,
 ) -> None:
     """Serialize JSON and atomically replace the destination file.
@@ -920,7 +963,12 @@ def atomic_write_json(
         indent=indent,
         **json_kwargs,
     )
-    atomic_write_text(path, content, encoding=encoding)
+    atomic_write_text(
+        path,
+        content,
+        encoding=encoding,
+        strict_dir_sync=strict_dir_sync,
+    )
 
 
 def is_json_number(value: Any) -> bool:
@@ -990,6 +1038,27 @@ def scrub_non_finite_numbers(
     return value
 
 
+def is_replace_busy_read_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` is a Windows read error from racing ``os.replace``.
+
+    Win32 APIs (``os.replace`` / ``os.rename`` / ``os.unlink``) populate
+    ``exc.winerror`` with 5 (``ERROR_ACCESS_DENIED``) or 32
+    (``ERROR_SHARING_VIOLATION``). Python's ``open()`` and ``Path.read_bytes()``
+    instead go through Windows CRT ``_wopen()``, which collapses both codes into
+    ``PermissionError(errno.EACCES, ...)`` with ``winerror=None``.
+    """
+    if not isinstance(exc, OSError):
+        return False
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return winerror in _REPLACE_BUSY_WINERRORS
+    return (
+        os.name == "nt"
+        and isinstance(exc, PermissionError)
+        and exc.errno == errno.EACCES
+    )
+
+
 def read_json_tolerating_replace(
     path: str | os.PathLike[str],
     *,
@@ -1002,15 +1071,17 @@ def read_json_tolerating_replace(
     turns a transient sharing violation into "the file is unreadable" and falls
     back to defaults, which is far worse than waiting a few milliseconds.
 
-    Only the Windows "target is busy" codes are retried, the budget is the same
-    bounded one as the write side, and the final attempt re-raises the real
-    error rather than a wrapped one.
+    Only Windows "target is busy" errors (Win32 codes 5/32, or the CRT
+    ``PermissionError(errno.EACCES)`` with ``winerror=None`` that Python's
+    ``open()`` raises on Windows) are retried, the budget is the same bounded
+    one as the write side, and the final attempt re-raises the real error
+    rather than a wrapped one.
     """
     for delay in _REPLACE_RETRY_BACKOFF_S:
         try:
             return read_json(path, encoding=encoding)
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in _REPLACE_BUSY_WINERRORS:
+            if not is_replace_busy_read_error(exc):
                 raise
             # Same rule as writes: never sleep on event loops. Synchronous reads such as
             # get_workshop_path() also run in async handlers; loop callers get first-attempt
@@ -1030,12 +1101,34 @@ def read_bytes_tolerating_replace(path: str | os.PathLike[str]) -> bytes:
         try:
             return target_path.read_bytes()
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in _REPLACE_BUSY_WINERRORS:
+            if not is_replace_busy_read_error(exc):
                 raise
             if running_on_event_loop():
                 raise
         time.sleep(delay)
     return target_path.read_bytes()
+
+
+def read_bytes_with_busy_retry(path: str | os.PathLike[str], limit: int) -> bytes:
+    """Read up to ``limit`` bytes of ``path``, riding out a Windows "file is
+    busy" error the way :func:`read_bytes_tolerating_replace` does (Win32
+    5/32 or CRT ``EACCES``, see :func:`is_replace_busy_read_error`; never
+    sleeping on an event loop)."""
+
+    def attempt() -> bytes:
+        with open(path, "rb") as stream:
+            return stream.read(limit)
+
+    for delay in _REPLACE_RETRY_BACKOFF_S:
+        try:
+            return attempt()
+        except OSError as exc:
+            if not is_replace_busy_read_error(exc):
+                raise
+            if running_on_event_loop():
+                raise
+        time.sleep(delay)
+    return attempt()
 
 
 def read_json(path: str | os.PathLike[str], *, encoding: str = "utf-8") -> Any:
@@ -1048,8 +1141,15 @@ async def atomic_write_text_async(
     content: str,
     *,
     encoding: str = "utf-8",
+    strict_dir_sync: bool = False,
 ) -> None:
-    await asyncio.to_thread(atomic_write_text, path, content, encoding=encoding)
+    await asyncio.to_thread(
+        atomic_write_text,
+        path,
+        content,
+        encoding=encoding,
+        strict_dir_sync=strict_dir_sync,
+    )
 
 
 async def atomic_write_json_async(
@@ -1059,6 +1159,7 @@ async def atomic_write_json_async(
     encoding: str = "utf-8",
     ensure_ascii: bool = False,
     indent: int | None = 2,
+    strict_dir_sync: bool = False,
     **json_kwargs: Any,
 ) -> None:
     await asyncio.to_thread(
@@ -1068,6 +1169,7 @@ async def atomic_write_json_async(
         encoding=encoding,
         ensure_ascii=ensure_ascii,
         indent=indent,
+        strict_dir_sync=strict_dir_sync,
         **json_kwargs,
     )
 
@@ -1078,3 +1180,19 @@ async def read_json_async(
     encoding: str = "utf-8",
 ) -> Any:
     return await asyncio.to_thread(read_json, path, encoding=encoding)
+
+
+def extract_unc_share(raw_path: str) -> tuple[str, str] | None:
+    """Extract normalized ``(server, share)`` from a Windows UNC path, else ``None``."""
+    unified = raw_path.replace("/", "\\")
+    if unified.startswith(("\\??\\", "\\\\.\\", "\\\\?\\")):
+        return None
+    if not unified.startswith("\\\\"):
+        return None
+    remainder = unified[2:]
+    if not remainder or remainder.startswith("\\"):
+        return None
+    parts = remainder.split("\\")
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        return None
+    return parts[0].lower(), parts[1].lower()

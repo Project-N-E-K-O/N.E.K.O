@@ -186,6 +186,242 @@ def test_an_unrelated_receiver_with_the_same_attr_is_not_flagged():
     assert out == []
 
 
+def test_facade_qualified_atomic_write_is_flagged_directly_and_transitively():
+    """Package splits call ``_facts_facade.atomic_write_json`` / ``_svc.atomic_write_bytes``
+    so facade monkeypatches work; the checker must still catch them without matching
+    unrelated receivers."""
+    files = {
+        Path("memory/facts/__init__.py"): textwrap.dedent("""
+            from utils.file_utils import atomic_write_json
+        """),
+        Path("memory/facts/forget_archive.py"): textwrap.dedent("""
+            from memory import facts as _facts_facade
+
+            async def bad_direct(path, payload):
+                _facts_facade.atomic_write_json(path, payload)
+        """),
+        Path("services/knowledge/service.py"): textwrap.dedent("""
+            from utils.file_utils import atomic_write_bytes
+        """),
+        Path("services/knowledge/_service_jobs.py"): textwrap.dedent("""
+            def persist_staged_pack(path, raw):
+                from . import service as _svc
+                _svc.atomic_write_bytes(path, raw)
+
+            async def bad_transitive(path, raw):
+                persist_staged_pack(path, raw)
+        """),
+    }
+    parsed = [(p, src, ast.parse(src)) for p, src in files.items()]
+    atomic_modules = MOD._collect_atomic_exporting_modules(parsed)
+    assert "memory.facts" in atomic_modules
+    assert "services.knowledge.service" in atomic_modules
+
+    indexer = MOD.RiskySyncDefIndexer()
+    async_names: set[str] = set()
+    aliases_by_path = {}
+    for p, _src, tree in parsed:
+        aliases = MOD._collect_atomic_write_aliases(
+            tree, path=p, atomic_modules=atomic_modules,
+        )
+        aliases_by_path[p] = aliases
+        indexer.index_module(tree, p, atomic_aliases=aliases)
+        async_names |= MOD._collect_async_def_names(tree)
+
+    ambiguous = async_names & set(indexer.risky)
+    direct_hits = MOD.check_file(
+        Path("memory/facts/forget_archive.py"),
+        files[Path("memory/facts/forget_archive.py")],
+        parsed[1][2],
+        risky_helpers=indexer.risky,
+        ambiguous_async_names=ambiguous,
+        atomic_aliases=aliases_by_path[Path("memory/facts/forget_archive.py")],
+    )
+    assert len(direct_hits) == 1
+    assert "atomic_write_json" in direct_hits[0][2]
+
+    transitive_hits = MOD.check_file(
+        Path("services/knowledge/_service_jobs.py"),
+        files[Path("services/knowledge/_service_jobs.py")],
+        parsed[3][2],
+        risky_helpers=indexer.risky,
+        ambiguous_async_names=ambiguous,
+        atomic_aliases=aliases_by_path[Path("services/knowledge/_service_jobs.py")],
+    )
+    assert len(transitive_hits) == 1
+    assert "persist_staged_pack" in transitive_hits[0][2]
+
+
+def test_function_local_atomic_alias_does_not_bleed_to_other_functions():
+    """A function-local ``atomic_write_* as <name>`` import must not flag
+    unrelated calls with the same name in sibling or enclosing functions."""
+    out = _violations("""
+    def persist_sync(path, payload):
+        from utils.file_utils import atomic_write_json as write
+        write(path, payload)
+
+    def unrelated_sync(buf):
+        write(buf)
+
+    async def sibling_handler(buf):
+        write(buf)
+        unrelated_sync(buf)
+
+    async def nested_worker_handler(path, payload, buf):
+        def worker():
+            from utils.file_utils import atomic_write_json as write
+            write(path, payload)
+        await asyncio.to_thread(worker)
+        write(buf)
+    """)
+    assert out == []
+
+
+def test_function_local_atomic_alias_is_flagged_in_same_and_nested_scope():
+    """Local aliases still catch direct calls in the defining coroutine,
+    nested coroutines closing over them, and depth-1 sync helpers."""
+    out = _violations("""
+    def persist_sync(path, payload):
+        from utils.file_utils import atomic_write_json as write
+        write(path, payload)
+
+    async def direct_local(path, payload):
+        from utils.file_utils import atomic_write_json as write
+        write(path, payload)
+
+    async def closure_local(path, payload):
+        from utils.file_utils import atomic_write_json as write
+        async def inner():
+            write(path, payload)
+        await inner()
+
+    async def transitive_local(path, payload):
+        persist_sync(path, payload)
+    """)
+    assert len(out) == 3
+    msgs = [msg for _, _, msg in out]
+    assert sum("atomic_write_json" in m for m in msgs) == 3
+    assert any("persist_sync" in m for m in msgs)
+
+
+def test_function_local_facade_alias_does_not_bleed_to_sibling_functions():
+    """A lazy ``from . import service as _svc`` inside one method must not
+    turn an unrelated ``_svc.atomic_write_bytes`` in another method into a hit."""
+    files = {
+        Path("services/knowledge/service.py"): textwrap.dedent("""
+            from utils.file_utils import atomic_write_bytes
+        """),
+        Path("services/knowledge/_service_jobs.py"): textwrap.dedent("""
+            def persist_staged_pack(path, raw):
+                from . import service as _svc
+                _svc.atomic_write_bytes(path, raw)
+
+            async def sibling(_svc, path, raw):
+                _svc.atomic_write_bytes(path, raw)
+        """),
+    }
+    parsed = [(p, src, ast.parse(src)) for p, src in files.items()]
+    atomic_modules = MOD._collect_atomic_exporting_modules(parsed)
+    jobs_path = Path("services/knowledge/_service_jobs.py")
+    jobs_tree = parsed[1][2]
+    aliases = MOD._collect_atomic_write_aliases(
+        jobs_tree, path=jobs_path, atomic_modules=atomic_modules,
+    )
+    hits = MOD.check_file(
+        jobs_path,
+        files[jobs_path],
+        jobs_tree,
+        atomic_aliases=aliases,
+    )
+    assert hits == []
+
+
+def test_disk_reexport_cycle_does_not_poison_cache(tmp_path, monkeypatch):
+    """When module B imports ``*`` from cyclic sibling A before importing
+    ``atomic_write_json``, probing B first must not permanently cache A as False."""
+    (tmp_path / "mod_b.py").write_text(
+        "from mod_a import *\nfrom utils.file_utils import atomic_write_json\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "mod_a.py").write_text(
+        "from mod_b import *\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "dead_a.py").write_text(
+        "from dead_b import *\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "dead_b.py").write_text(
+        "from dead_a import *\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(MOD, "REPO_ROOT", tmp_path)
+    cache: dict[str, bool] = {}
+
+    assert MOD._module_reexports_atomic_write("mod_b", cache) is True
+    assert MOD._module_reexports_atomic_write("mod_a", cache) is True
+    assert MOD._module_reexports_atomic_write("dead_a", cache) is False
+    assert cache["dead_a"] is False
+    assert cache["dead_b"] is False
+
+
+def test_class_body_atomic_alias_is_flagged_without_leaking_to_methods():
+    """A class body inside an ``async def`` (or sync helper) executes eagerly,
+    so class-local aliases must be checked in the class body without leaking
+    into methods or sibling scopes."""
+    out = _violations("""
+    async def handler(path, buf):
+        class Eager:
+            from utils.file_utils import atomic_write_json as write
+            write(path, {})
+
+            async def method(self):
+                write(buf)
+
+        write(buf)
+
+    def sync_with_class(path):
+        class SyncEager:
+            from utils.file_utils import atomic_write_json as write
+            write(path, {})
+
+    async def call_sync(path):
+        sync_with_class(path)
+    """)
+    assert len(out) == 2
+    msgs = [msg for _, _, msg in out]
+    assert any("atomic_write_json" in m and "sync_with_class" not in m for m in msgs)
+    assert any("sync_with_class" in m for m in msgs)
+
+
+def test_global_and_nonlocal_atomic_aliases_target_owning_scope():
+    """Imports bound via ``global`` or ``nonlocal`` must land in the scope
+    that owns the name (and still not leak from ``nonlocal`` to siblings)."""
+    out = _violations("""
+    def setup_global():
+        global g_write
+        from utils.file_utils import atomic_write_json as g_write
+
+    async def uses_global(path, payload):
+        g_write(path, payload)
+
+    async def outer_nonlocal(path, payload):
+        nl_write = None
+        async def mid():
+            def bind():
+                nonlocal nl_write
+                from utils.file_utils import atomic_write_json as nl_write
+            bind()
+        await mid()
+        nl_write(path, payload)
+
+    async def unrelated_sibling(buf):
+        nl_write(buf)
+    """)
+    assert len(out) == 2
+    assert all("atomic_write_json" in msg for _, _, msg in out)
+
+
 def test_the_offloaded_form_is_not_flagged():
     out = _violations('''
     def save_storage_policy(policy):

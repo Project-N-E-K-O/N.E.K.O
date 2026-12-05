@@ -34,9 +34,10 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Iterator, TypeVar
 
 T = TypeVar("T")
 
@@ -113,11 +114,23 @@ def load_json_config_snapshot(manager: Any, filename: str) -> dict:
     open: on Windows that overlap can fail the read with a sharing violation,
     which would surface as a misleading "file may be corrupt" refusal.
     """
+    with json_config_read_lock(filename):
+        return load_json_config_for_update(manager, filename)
+
+
+@contextmanager
+def json_config_read_lock(filename: str) -> Iterator[None]:
+    """Hold ``filename``'s update lock around a read that decides on it.
+
+    The lock behind :func:`load_json_config_snapshot`, for readers that parse
+    the file their own way. The lock is not reentrant, so taking it from
+    inside the file's own mutator raises instead of deadlocking.
+    """
     held: set[str] = _held.__dict__.setdefault("filenames", set())
     if filename in held:
         raise RuntimeError(f"snapshot read of {filename} from inside its own mutator")
     with json_config_lock(filename):
-        return load_json_config_for_update(manager, filename)
+        yield
 
 
 def update_json_config(manager: Any, filename: str, mutator: Callable[[dict], T]) -> T:

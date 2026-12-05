@@ -42,6 +42,9 @@ def fixture():
         m.resolve_response(manager, manager.websocket, reply)
 
     manager.websocket = SimpleNamespace(send_json=send)
+    # _on_tool_call consults these mixin helpers for every call.
+    manager._self_settings_tool_name = lambda: "self_settings"
+    manager._defers_acted_mark = lambda name: False
     return manager, calls
 
 

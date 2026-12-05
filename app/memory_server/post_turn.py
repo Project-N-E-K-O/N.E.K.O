@@ -66,6 +66,11 @@ def _track_character_post_turn_task(
 
 
 async def cancel_character_post_turn_tasks(lanlan_name: str) -> int:
+    try:
+        from memory.directive_extraction import forget_recent_lines
+        forget_recent_lines(lanlan_name)
+    except Exception:  # pragma: no cover - defensive
+        pass
     tasks = [
         task
         for task in _character_post_turn_tasks.get(lanlan_name, ())
@@ -144,6 +149,16 @@ async def _spawn_outbox_post_turn_signals(
     ``_run_post_turn_signals``. The registered payload contains the whole turn's
     conversation serialized via messages_to_dict, replayable at restart.
     """
+    # Before the first await: this is where a character's turns are seen in
+    # the order they were accepted. The ban-topic extraction later runs
+    # concurrently with other turns, so its context is captured now.
+    try:
+        from memory.directive_extraction import snapshot_directive_context
+
+        directive_context = snapshot_directive_context(lanlan_name, messages)
+    except Exception as e:  # pragma: no cover - defensive: never block the turn's signals
+        logger.debug(f"[MemoryServer] 话题禁令上下文快照失败: {type(e).__name__}")
+        directive_context = []
     from .locale_state import (
         PromptLocalePersistenceError,
         allocate_character_prompt_locale_order,
@@ -189,6 +204,9 @@ async def _spawn_outbox_post_turn_signals(
         # When the turn happened: a replay after a restart can run much
         # later, and the pinned-fact section dates its entries by the turn.
         'turn_at': time.time(),
+        # Lines from the turns before this one, for the ban-topic extraction
+        # (see snapshot_directive_context).
+        'directive_context': directive_context,
     }
     if has_explicit_language:
         if locale_order is not None:
@@ -215,41 +233,42 @@ async def _spawn_outbox_post_turn_signals(
             render_language,
             format='full',
         )
-    try:
-        op_id = await runtime.outbox.aappend_pending(lanlan_name, OP_POST_TURN_SIGNALS, payload)
-    except Exception as e:
-        # Outbox write failure must not block main flow; degrade to one-shot task, matching prerefactor behavior.
-        logger.warning(
-            f"[Outbox] {lanlan_name}: append_pending 失败，降级为内存任务: "
-            f"{type(e).__name__}: {e}"
-        )
-        if has_explicit_language and locale_order is None:
-            operation = _run_post_turn_signals_after_locale_reservation(
-                messages,
-                lanlan_name,
-                language=language,
-                admission_order=locale_admission_order,
-                locale_only=not messages,
+    async with outbox_infra._outbox_enqueue(lanlan_name):
+        try:
+            op_id = await runtime.outbox.aappend_pending(lanlan_name, OP_POST_TURN_SIGNALS, payload)
+        except Exception as e:
+            # Preserve the one-shot fallback when the durable write fails.
+            logger.warning(
+                f"[Outbox] {lanlan_name}: append_pending 失败，降级为内存任务: "
+                f"{type(e).__name__}: {e}"
             )
         else:
-            operation = _run_post_turn_signals(
-                messages,
-                lanlan_name,
-                language=language,
-                render_language=payload.get('render_language'),
-                locale_order=locale_order,
-                locale_only=not messages,
+            op = {'op_id': op_id, 'type': OP_POST_TURN_SIGNALS, 'payload': payload}
+            return outbox_infra._spawn_outbox_op(
+                lanlan_name, op_id, outbox_infra._run_outbox_op(lanlan_name, op),
             )
-        return _track_character_post_turn_task(
+    if has_explicit_language and locale_order is None:
+        operation = _run_post_turn_signals_after_locale_reservation(
+            messages,
             lanlan_name,
-            runtime._spawn_background_task(operation),
+            language=language,
+            admission_order=locale_admission_order,
+            locale_only=not messages,
+            directive_context=directive_context,
         )
-    op = {'op_id': op_id, 'type': OP_POST_TURN_SIGNALS, 'payload': payload}
+    else:
+        operation = _run_post_turn_signals(
+            messages,
+            lanlan_name,
+            language=language,
+            render_language=payload.get('render_language'),
+            locale_order=locale_order,
+            locale_only=not messages,
+            directive_context=directive_context,
+        )
     return _track_character_post_turn_task(
         lanlan_name,
-        runtime._spawn_background_task(
-            outbox_infra._run_outbox_op(lanlan_name, op),
-        ),
+        runtime._spawn_background_task(operation),
     )
 
 
@@ -290,6 +309,8 @@ async def _run_post_turn_signals_after_locale_reservation(
     admission_order: int | None,
     locale_only: bool = False,
     conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
+    directive_context: list | None = None,
 ):
     locale_order = await _wait_for_character_prompt_locale_order(
         lanlan_name,
@@ -302,6 +323,8 @@ async def _run_post_turn_signals_after_locale_reservation(
         locale_order=locale_order,
         locale_only=locale_only,
         conversation_at=conversation_at,
+        activity_op_id=activity_op_id,
+        directive_context=directive_context,
     )
 
 
@@ -336,12 +359,45 @@ async def _resolve_corrections_with_subject_locale(lanlan_name: str) -> int:
     )
 
 
-async def _record_pinned_mentions(lanlan_name: str, ai_response: str) -> None:
+async def _record_pinned_mentions(
+    lanlan_name: str,
+    ai_response: str,
+    *,
+    conversation_at: datetime | None = None,
+) -> None:
     """Start the mention cooldown of the pinned entries a reply of hers brought up."""
     store = runtime.pinned_fact_store
     if store is None or not ai_response:
         return
-    await store.arecord_mentions(lanlan_name, ai_response)
+    now = None
+    if conversation_at is not None:
+        try:
+            now = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            now = None
+    await store.arecord_mentions(lanlan_name, ai_response, now=now)
+
+
+async def _record_user_profile_activity(
+    lanlan_name: str,
+    *,
+    conversation_at: datetime | None = None,
+    op_id: str | None = None,
+) -> None:
+    """Record one private-chat user utterance timestamp into the 0-LLM rhythm buckets."""
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    at_ts = None
+    if conversation_at is not None:
+        try:
+            at_ts = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            at_ts = None
+    try:
+        await store.arecord_user_activity(lanlan_name, at=at_ts, op_id=op_id)
+    except Exception as exc:
+        logger.debug(f"[MemoryServer] user_profile 活跃节律更新失败: {type(exc).__name__}")
 
 
 @_with_language_context
@@ -353,6 +409,8 @@ async def _run_post_turn_signals(
     locale_order: int | None = None,
     locale_only: bool = False,
     conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
+    directive_context: list | None = None,
 ):
     """Background async: per-turn signals at every turn end. Failures are skipped silently.
 
@@ -367,6 +425,8 @@ async def _run_post_turn_signals(
       3. check_feedback — detects user feedback on surfaced reflections (LLM runs
          only when surfaced has pending entries) + NEGATIVE_KEYWORDS hits trigger
          the LLM target check
+      3.4 ban-topic directives — explicit-cue prefilter, one small model call
+         on a hit (runs with powerful_memory off too)
 
     Naming history — this function was introduced in PR-1 (RFC #928) as
     ``_extract_facts_and_check_feedback``, when step 1 still unconditionally ran
@@ -401,6 +461,11 @@ async def _run_post_turn_signals(
             # Best-effort counter bump; a failure here only delays the next
             # signal-extraction cycle — not worth interrupting conversation flow.
             logger.debug(f"[MemoryServer] signal-check turn counter 更新失败: {e}")
+        await _record_user_profile_activity(
+            lanlan_name,
+            conversation_at=conversation_at,
+            op_id=activity_op_id,
+        )
 
     # Strong-memory switch gates this turn's evidence-related paths (promote/negative-keyword/
     # corrections). check_feedback still runs; proactive-chat responses are a core channel.
@@ -434,6 +499,7 @@ async def _run_post_turn_signals(
         except Exception as e:
             logger.warning(f"[MemoryServer] OFF-mode 事实提取失败: {e}")
 
+    ai_response = ""
     try:
         # 2. Global repetition sniffing: scan AI responses for repeated persona entries +
         #    confirmed reflections (§2.6 five-hour suppression window, orthogonal mechanisms).
@@ -450,7 +516,11 @@ async def _run_post_turn_signals(
         # 2b. The same sniffing for the pinned section (private chat only, like
         #     this whole flow): what she just brought up enters its mention
         #     cooldown, so a resident fact or promise is not raised every turn.
-        await _record_pinned_mentions(lanlan_name, _extract_ai_response(ordinary_messages))
+        await _record_pinned_mentions(
+            lanlan_name,
+            ai_response or _extract_ai_response(ordinary_messages),
+            conversation_at=conversation_at,
+        )
     except Exception as e:
         logger.warning(f"[MemoryServer] 常驻区复读嗅探失败: {type(e).__name__}")
 
@@ -538,6 +608,34 @@ async def _run_post_turn_signals(
     except Exception as e:
         logger.warning(f"[MemoryServer] 反馈检查失败: {e}")
 
+    try:
+        # 3.4 Ban-topic directives: model-free prefilter over this turn's
+        # ordinary user lines, and one small background call only on a hit
+        # (memory.directive_extraction). Deliberately outside the
+        # powerful-memory switch, unlike 3.5 below and the habitual-phrase
+        # review: "stop bringing X up" is a basic conversation boundary the
+        # user stated outright, not a memory-quality feature. Theater lines
+        # are already out of ordinary_messages, so acted lines never count.
+        # Context comes from the snapshot taken when the turn was accepted
+        # (``directive_context``), not from whatever earlier turns have
+        # finished by now.
+        if user_msgs:
+            from memory.directive_extraction import aextract_and_record_directives
+            from utils.language_utils import get_global_language_full
+            _track_character_post_turn_task(
+                lanlan_name,
+                runtime._spawn_background_task(
+                    aextract_and_record_directives(
+                        lanlan_name, ordinary_messages, get_global_language_full(),
+                        context=directive_context,
+                        conversation_at=conversation_at,
+                        turn_id=activity_op_id,
+                    ),
+                ),
+            )
+    except Exception as e:
+        logger.debug(f"[MemoryServer] 话题禁令抽取派发失败: {type(e).__name__}")
+
     if powerful_enabled:
         try:
             # 3.5 Negative-keyword hook (§3.4.5): matches dispatch asynchronous small-LLM tasks.
@@ -614,6 +712,11 @@ async def _outbox_post_turn_signals_handler(lanlan_name: str, payload: dict) -> 
     # carry no such information and are extracted as "now", as before.
     turn_time = _payload_turn_time(payload)
     dated = {'conversation_at': turn_time} if turn_time is not None else {}
+    op_id = outbox_infra.get_current_outbox_op_id()
+    if op_id:
+        dated['activity_op_id'] = op_id
+    if isinstance(payload.get('directive_context'), list):
+        dated['directive_context'] = payload['directive_context']
     if payload.get('locale_order_deferred'):
         kwargs = {
             'language': language,

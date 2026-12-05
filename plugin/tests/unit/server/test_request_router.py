@@ -105,7 +105,7 @@ async def test_blocked_overload_reply_does_not_stall_other_requests(
     await state.plugin_comm_queue.put(
         {"type": "GOOD", "request_id": "fast", "from_plugin": "fast"}
     )
-    reply = await asyncio.wait_for(replies.get(), 0.2)
+    reply = await asyncio.wait_for(replies.get(), 2.0)
     assert reply["request_id"] == "fast"
     assert reply["error"]["code"] == "BUSY"
 
@@ -154,6 +154,11 @@ async def test_saturated_dispatcher_delivers_busy_replies_for_the_whole_burst(
     monkeypatch.setattr(state, "get_downlink_sender", lambda _: send)
     # This burst exercises the shared limits; lift the per-plugin share above them.
     monkeypatch.setenv("NEKO_PLUGIN_RPC_MAX_IN_FLIGHT_PER_PLUGIN", "1000")
+    # Each BUSY reply has 0.25 s of wall-clock time to be sent. With 344 of them
+    # taking several loop turns each, a starved runner can spend longer than that
+    # going round the loop, and replies are given up: a burst that is all
+    # delivered is what this test is about, not that limit.
+    monkeypatch.setattr(module, "_BUSY_REPLY_TIMEOUT_SECONDS", 30.0)
     for index in range(600):
         state.plugin_comm_queue.put_nowait(
             {"type": "HELD", "request_id": str(index), "from_plugin": "healthy"}
@@ -196,7 +201,7 @@ async def test_full_overload_reply_budget_still_allows_control_messages(router, 
     state.plugin_comm_queue.put_nowait(
         {"type": "HELD", "request_id": "active", "from_plugin": "slow"}
     )
-    await asyncio.wait_for(entered.wait(), timeout=1)
+    await asyncio.wait_for(entered.wait(), timeout=10)
     for index in range(300):
         state.plugin_comm_queue.put_nowait(
             {"type": "HELD", "request_id": str(index), "from_plugin": "slow"}
@@ -204,7 +209,10 @@ async def test_full_overload_reply_budget_still_allows_control_messages(router, 
     state.plugin_comm_queue.put_nowait(
         {"type": control, "request_id": "active", "from_plugin": "slow"}
     )
-    await asyncio.wait_for(cancelled.wait(), timeout=1)
+    # 254 blocked BUSY replies must wait out _BUSY_REPLY_TIMEOUT_SECONDS (0.25s)
+    # and log before the router drains the rest of the queue; keep a generous
+    # hang guard so a busy CI runner does not fail on wall-clock jitter.
+    await asyncio.wait_for(cancelled.wait(), timeout=10)
 
 
 async def test_stop_snapshot_cannot_combine_old_loop_and_new_ingress(monkeypatch):

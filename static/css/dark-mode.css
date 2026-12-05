@@ -417,7 +417,7 @@ html #chat-container {
 [data-theme="dark"] .modal-overlay,
 [data-theme="dark"] .dialog-overlay,
 [data-theme="dark"] .neko-dialog-overlay {
-  background: rgba(0, 0, 0, 0.65);
+  background: var(--nts-overlay-bg, rgba(0, 0, 0, 0.65));
 }
 
 [data-theme="dark"] .modal-dialog,
@@ -425,8 +425,8 @@ html #chat-container {
 [data-theme="dark"] .dialog-content,
 [data-theme="dark"] .neko-dialog-content,
 [data-theme="dark"] .neko-dialog {
-  background: #2d2d2d;
-  color: #e0e0e0;
+  background: var(--nts-modal-bg, #2d2d2d);
+  color: var(--nts-modal-text, #e0e0e0);
   border-color: rgba(255, 255, 255, 0.1);
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
 }
@@ -439,12 +439,12 @@ html #chat-container {
 [data-theme="dark"] .modal-title,
 [data-theme="dark"] .dialog-title,
 [data-theme="dark"] .neko-dialog-title {
-  color: #ffffff;
+  color: var(--nts-modal-text, #ffffff);
 }
 
 [data-theme="dark"] .modal-body,
 [data-theme="dark"] .dialog-body {
-  color: #e0e0e0;
+  color: var(--nts-modal-text, #e0e0e0);
 }
 
 [data-theme="dark"] .modal-input,
@@ -681,7 +681,7 @@ html #chat-container {
 
 /* ===== 暗色模式：选中文本 ===== */
 [data-theme="dark"] ::selection {
-  background: rgba(74, 163, 223, 0.4);
+  background: var(--nts-highlight, rgba(74, 163, 223, 0.4));
   color: #fff;
 }
 
@@ -988,10 +988,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   border-color: #3a5a6e;
 }
 
-[data-theme="dark"] .api-key-info.newbie-recommend {
-  background: #2d2d2d;
-}
-
 [data-theme="dark"] .api-key-info h3,
 [data-theme="dark"] .api-key-info li {
   color: #4aa3df;
@@ -1022,16 +1018,55 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: #252525;
 }
 
-/* ===== 子页面：API Key Book 管理簿面板 =====
+/* ===== 子页面：API Key Book 管理簿与 ChatGPT 账号面板 =====
    api_key_settings.css 中：
-   - #key-book-inputs：浅蓝面板 #f0f9ff + #d0e8ff 边框
+   - #key-book-inputs / #subscriptions-options：浅蓝面板 #f0f9ff + #d0e8ff 边框
    - .key-book-row input：白底 #fff + #b3e5fc 边框 + var(--text-blue) 文字
    - .key-book-row input::placeholder：浅蓝 #b3e5fc
    - .key-book-row input[readonly]：#f0f0f0 灰底 + #666 文字
    暗色基调：面板 #252525，输入 #2d2d2d，边框 #3a5a6e。 */
-[data-theme="dark"] #key-book-inputs {
+[data-theme="dark"] #key-book-inputs,
+[data-theme="dark"] #subscriptions-options {
   background: #252525;
   border-color: #3a5a6e;
+}
+
+[data-theme="dark"] .subscription-card {
+  background: #2d2d2d;
+  border-color: #3a5a6e;
+}
+
+[data-theme="dark"] .subscription-name,
+[data-theme="dark"] .subscription-feature-note em {
+  color: #8fd3f4;
+}
+
+[data-theme="dark"] .subscription-tiers-title,
+[data-theme="dark"] .subscription-state,
+[data-theme="dark"] .subscription-tier-note {
+  color: #aaa;
+}
+
+[data-theme="dark"] .subscription-state[data-kind="error"] {
+  color: #ef9a9a;
+}
+
+[data-theme="dark"] .subscription-summary {
+  background: #252525;
+  border-color: #3a5a6e;
+  color: #8fd3f4;
+}
+
+[data-theme="dark"] .subscription-tag {
+  background: #1e3a48;
+  border-color: #3a5a6e;
+  color: #b3e5fc;
+}
+
+[data-theme="dark"] .subscription-badge {
+  background: #3a2e1a;
+  border-color: #6b5426;
+  color: #f3d19e;
 }
 
 [data-theme="dark"] .key-book-row label {
@@ -1948,6 +1983,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 /* 图片背景按钮无法直接随主题换色，暗色下用伪元素加一层低透明遮罩。 */
 [data-theme="dark"] #backToMainBtn,
 [data-theme="dark"] #upload-btn,
+[data-theme="dark"] #model-workshop-btn,
 [data-theme="dark"] #model-type-select-btn,
 [data-theme="dark"] #model-select-btn,
 [data-theme="dark"] #live2d-model-select-btn,
@@ -1971,6 +2007,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 [data-theme="dark"] #backToMainBtn::before,
 [data-theme="dark"] #upload-btn::before,
+[data-theme="dark"] #model-workshop-btn::before,
 [data-theme="dark"] #model-type-select-btn::before,
 [data-theme="dark"] #model-select-btn::before,
 [data-theme="dark"] #live2d-model-select-btn::before,
@@ -2004,6 +2041,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 [data-theme="dark"] #backToMainBtn:hover:not(:disabled)::before,
 [data-theme="dark"] #upload-btn:hover:not(:disabled)::before,
+[data-theme="dark"] #model-workshop-btn:hover:not(:disabled)::before,
 [data-theme="dark"] #model-type-select-btn:hover:not(:disabled)::before,
 [data-theme="dark"] #model-select-btn:hover:not(:disabled)::before,
 [data-theme="dark"] #live2d-model-select-btn:hover:not(:disabled)::before,
@@ -2028,6 +2066,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 /* 纯图片小按钮不套矩形遮罩，避免盖住透明 PNG 外沿。 */
 [data-theme="dark"] #delete-model-btn img,
+[data-theme="dark"] #pngtuber-resource-action img,
 [data-theme="dark"] #delete-mmd-model-btn img,
 [data-theme="dark"] #delete-mmd-animation-btn img,
 [data-theme="dark"] #play-motion-btn img,

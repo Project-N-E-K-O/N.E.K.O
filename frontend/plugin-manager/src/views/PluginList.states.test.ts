@@ -17,7 +17,6 @@ vi.mock('@/stores/metrics', () => ({ useMetricsStore: () => ({ fetchAllMetrics: 
 vi.mock('@/stores/marketVersions', () => ({ useMarketVersionsStore: () => ({ ensureFresh: async () => {} }) }))
 vi.mock('@/stores/pluginUpdates', () => ({ usePluginUpdatesStore: () => ({ checking: false, candidates: [], openFromButton: vi.fn() }) }))
 vi.mock('@/composables/useMarketAuth', () => ({ useMarketAuth: () => ({ marketAuth: ref({ authenticated: false, auth_state: 'anonymous' }), marketAuthDisplayName: ref(''), loadMarketAuthStatus: async () => {} }) }))
-vi.mock('@/composables/pluginConsentNotices', () => ({ usePluginConsentNotices: () => {} }))
 vi.mock('@/composables/usePluginListContextActions', () => ({ usePluginListContextActions: () => ({ buildActions: vi.fn(), executeAction: vi.fn(), shouldUseHoldConfirm: vi.fn() }) }))
 vi.mock('@/components/plugin/PluginGridSection.vue', () => ({ default: defineComponent({ props: ['items'], setup: props => () => h('div', { 'data-testid': 'visible-plugins' }, props.items.map((item: { name: string }) => item.name).join(',')) }) }))
 vi.mock('@/components/plugin/PluginImportDialog.vue', () => ({ default: defineComponent({
@@ -61,7 +60,16 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
-afterEach(() => { cleanup(); cleanup = () => {}; vi.restoreAllMocks() })
+afterEach(async () => {
+  cleanup(); cleanup = () => {}; vi.restoreAllMocks()
+  // A refresh with a failed part raises an ElMessage toast on document.body, outside
+  // the app, with a 3s auto-close timer. Close it while happy-dom is still up and wait
+  // until it is removed (which clears the timer); otherwise the timer can run the leave
+  // transition after teardown and fail the run with an unhandled
+  // `requestAnimationFrame is not defined`.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
+})
 
 describe('plugin list states through its real store and filter', () => {
   it('suppresses an older refresh warning after the newest refresh succeeds', async () => {

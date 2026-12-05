@@ -13,9 +13,10 @@ from memory import received_messages
 from memory.extraction_progress import unprocessed
 from memory.facts import FactExtractionFailed
 from memory.long_term_sync import DesktopLongTermAdapter, FactEvidenceUnavailable
-from utils.llm_client import convert_to_messages
+from utils.llm_client import HumanMessage, convert_to_messages
+from utils.tokenize import truncate_to_tokens
 
-from . import runtime
+from . import review, runtime
 from ._shared import logger
 
 # How long the device that said a message keeps the first turn, by this device's clock.
@@ -100,6 +101,53 @@ async def extract_received(name, uid):
     return len(unread)
 
 
+OWNER_DM_MESSAGE_MAX_TOKENS = 400
+
+
+async def extract_owner_dm_messages(
+    name: str,
+    raw_messages: list[str],
+    message_provenance: list[dict] | None = None,
+) -> int:
+    """Run Stage-1 private fact extraction on verified-owner DM human messages (Decision 1C).
+
+    Only owner-sent ``HumanMessage`` utterances are accepted (capped at
+    ``MAX_ENTRIES_PER_RUN`` per call, matching ``extract_received``). Stage-2
+    dedup/judging belongs to the normal memory organizer. Raises
+    ``FactExtractionFailed`` / ``FactEvidenceUnavailable`` fail-closed so the
+    caller keeps its consolidation cursor intact for retry.
+    """
+    from memory.long_term_sync import iso as _sync_iso
+
+    unread: list[HumanMessage] = []
+    prov_list = message_provenance if isinstance(message_provenance, list) else None
+    for idx, raw in enumerate((raw_messages or ())[:MAX_ENTRIES_PER_RUN]):
+        if not isinstance(raw, str):
+            continue
+        cleaned = truncate_to_tokens(raw.strip(), OWNER_DM_MESSAGE_MAX_TOKENS)
+        if not cleaned:
+            continue
+        extra: dict = {}
+        if prov_list is not None and idx < len(prov_list) and isinstance(prov_list[idx], dict):
+            sid = str(prov_list[idx].get("source_id") or "").strip()
+            if sid:
+                extra["memory_source_id"] = sid
+            raw_ts = prov_list[idx].get("created_at")
+            if type(raw_ts) in (int, float) and raw_ts > 0:
+                # ``memory.long_term_sync.iso`` interprets timestamps as epoch milliseconds;
+                # normalize callers passing epoch seconds (< 1e11) to milliseconds.
+                ts_ms = int(round(float(raw_ts) * 1000.0)) if float(raw_ts) < 1e11 else int(round(float(raw_ts)))
+                if _sync_iso(ts_ms) is not None:
+                    extra["memory_source_created_at"] = ts_ms
+        unread.append(HumanMessage(content=cleaned, additional_kwargs=extra))
+    if not unread:
+        return 0
+    await runtime.fact_store.extract_facts(unread, name, fail_closed=True)
+    from .long_term_sync import queue_capture_after_extraction
+    queue_capture_after_extraction(name)
+    return len(unread)
+
+
 async def _periodic_received_extraction_loop():
     from utils.config_manager.reserved_schema import get_character_uid
     from .signal_extraction import _run_signal_check_with_character_locale
@@ -110,6 +158,8 @@ async def _periodic_received_extraction_loop():
             if getattr(runtime._config_manager, 'app_docs_dir', None):
                 characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
                 for name, profile in characters.items():
+                    if not await review.ais_character_periodic_write_admitted(name):
+                        continue
                     uid = get_character_uid(profile) if isinstance(profile, dict) else None
                     if not uid:
                         continue

@@ -439,7 +439,8 @@ async def test_active_and_pending_clients_receive_only_supported_tools(realtime_
 
     await manager._sync_tools_to_active_session(raise_on_failure=True)
 
-    assert [tool.name for tool in offline._tool_definitions] == ['recall_memory', 'read_current_screen']
+    # Sessions receive the registry sorted by name (stable wire prefix).
+    assert [tool.name for tool in offline._tool_definitions] == ['read_current_screen', 'recall_memory']
     assert [tool.name for tool in realtime._tool_definitions] == ['recall_memory']
     assert manager.tool_registry.names() == ['recall_memory', 'read_current_screen']
 

@@ -62,6 +62,12 @@ def test_storage_language_follow_only_switches_the_editor_without_server_overrid
         "// 先使用同步方式获取初始语言",
         "getInitialLanguage",
     )
+    queue_source = _slice_between(
+        source,
+        "let _languageChangeInFlight = false;",
+        "/**",
+        "enqueueLanguageChange",
+    )
     follow_source = _slice_between(
         source,
         "function followCrossWindowLanguage(event) {",
@@ -90,6 +96,7 @@ def test_storage_language_follow_only_switches_the_editor_without_server_overrid
         const storageEvent = newValue => ({ key: 'i18nextLng', newValue });
 
         __INITIAL_LANGUAGE__
+        __QUEUE__
         __FOLLOW__
 
         (async () => {
@@ -118,6 +125,7 @@ def test_storage_language_follow_only_switches_the_editor_without_server_overrid
         """
     )
     harness = harness.replace("__INITIAL_LANGUAGE__", initial_language_source)
+    harness = harness.replace("__QUEUE__", queue_source)
     harness = harness.replace("__FOLLOW__", follow_source)
     result = run_node_script(
         node_path,

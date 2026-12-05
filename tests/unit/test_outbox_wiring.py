@@ -19,7 +19,14 @@ from utils.llm_client import AIMessage, HumanMessage
 
 @pytest.fixture(autouse=True)
 def _isolate_prompt_locale_sidecar(monkeypatch, tmp_path):
+    from app import memory_server
     from app.memory_server import locale_state
+
+    # Snapshot and restore module globals overwritten by _install_fresh_memory_state()
+    # so MagicMock config managers never leak to later tests in the same xdist worker.
+    monkeypatch.setattr(memory_server.runtime, "outbox", memory_server.runtime.outbox)
+    monkeypatch.setattr(memory_server.runtime, "_config_manager", memory_server.runtime._config_manager)
+    monkeypatch.setattr(memory_server.outbox_infra, "_replay_semaphore", memory_server.outbox_infra._replay_semaphore)
 
     locale_path = tmp_path / "prompt_locale.json"
     monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
@@ -852,6 +859,318 @@ async def test_replay_reinvokes_pending_handler(tmp_path):
     assert replay_calls[0][0] == "小天"
     # done should be written → pending_ops empty
     assert await ob.apending_ops("小天") == []
+
+
+@pytest.mark.asyncio
+async def test_aborted_character_release_replays_cancelled_outbox(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, post_turn, runtime
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, _ = _install_fresh_memory_state(str(tmp_path))
+    name = "小天"
+    op_id = await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {})
+    await outbox.aappend_pending("Other", OP_POST_TURN_SIGNALS, {})
+    entered = asyncio.Event()
+    calls = []
+
+    async def handler(character, _payload):
+        calls.append(character)
+        if len(calls) == 1:
+            entered.set()
+            await asyncio.Future()
+
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    monkeypatch.setattr(runtime, "_wait_for_character_requests", AsyncMock(return_value=False))
+    spawn = runtime._spawn_background_task
+    old_task = post_turn._track_character_post_turn_task(
+        name,
+        spawn(outbox_infra._run_outbox_op(name, {"op_id": op_id, "type": OP_POST_TURN_SIGNALS})),
+    )
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    spawned = []
+
+    def record_spawn(operation):
+        task = spawn(operation)
+        spawned.append(task)
+        return task
+
+    monkeypatch.setattr(runtime, "_spawn_background_task", record_spawn)
+    result = await runtime.release_character_resources(
+        name,
+        hold_derived_task_admission=True,
+        derived_task_claim_token="outbox-replay-test",
+        derived_task_claim_generation=0,
+    )
+    assert result.status_code == 503
+    assert old_task.cancelled()
+    await asyncio.gather(*spawned)
+    await asyncio.gather(*spawned)
+
+    assert calls == [name, name]
+    assert await outbox.apending_ops(name) == []
+    assert len(await outbox.apending_ops("Other")) == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_and_startup_replay_share_active_outbox_work(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, _ = _install_fresh_memory_state(str(tmp_path))
+    name = "小天"
+    await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {})
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def handler(character, _payload):
+        calls.append(character)
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    startup = await outbox_infra._replay_pending_outbox()
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert await outbox_infra._replay_pending_outbox_for(name, release_fence=asyncio.Event()) == []
+    finally:
+        release.set()
+        await asyncio.gather(*startup)
+
+    assert calls == [name]
+    assert await outbox.apending_ops(name) == []
+
+
+@pytest.mark.asyncio
+async def test_replay_waits_for_live_enqueue_to_register_its_task(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, post_turn
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, _ = _install_fresh_memory_state(str(tmp_path))
+    name = "小天"
+    pending_written = asyncio.Event()
+    finish_enqueue = asyncio.Event()
+    ledger_read = asyncio.Event()
+    append_pending = outbox.aappend_pending
+    read_pending = outbox.apending_ops
+    handler = AsyncMock()
+
+    async def append(*args):
+        op_id = await append_pending(*args)
+        pending_written.set()
+        await finish_enqueue.wait()
+        return op_id
+
+    async def read(character):
+        ledger_read.set()
+        return await read_pending(character)
+
+    monkeypatch.setattr(outbox, "aappend_pending", append)
+    monkeypatch.setattr(outbox, "apending_ops", read)
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    enqueue = asyncio.create_task(
+        post_turn._spawn_outbox_post_turn_signals(name, [HumanMessage(content="hello")]),
+    )
+    replay = None
+    try:
+        await asyncio.wait_for(pending_written.wait(), timeout=5)
+        replay = asyncio.create_task(
+            outbox_infra._replay_pending_outbox_for(name, release_fence=asyncio.Event()),
+        )
+        await asyncio.sleep(0)
+        assert not ledger_read.is_set()
+    finally:
+        finish_enqueue.set()
+        live_task = await enqueue
+        await live_task
+        if replay is not None:
+            replay_tasks = await replay
+            await asyncio.gather(*replay_tasks)
+
+    handler.assert_awaited_once()
+    assert await outbox.apending_ops(name) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial_failure", [None, "held", "connect"], ids=["ready", "held", "connect"])
+async def test_explicit_replay_reads_the_published_rename(tmp_path, monkeypatch, initial_failure):
+    import httpx
+
+    from app.memory_server import outbox_infra, runtime
+    from main_routers.characters_router.notify import notify_memory_server_outbox_replay
+    from memory.outbox import OP_POST_TURN_SIGNALS
+    from utils import internal_http_client
+
+    outbox, config = _install_fresh_memory_state(str(tmp_path))
+    await outbox.aappend_pending("小天", OP_POST_TURN_SIGNALS, {"work": "retained"})
+    await outbox.aappend_pending("Other", OP_POST_TURN_SIGNALS, {})
+    (tmp_path / "小天").rename(tmp_path / "Renamed")
+    config.aload_characters.return_value = {"猫娘": {"Renamed": {}, "Other": {}}}
+    handler = AsyncMock()
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    before = set(runtime._BACKGROUND_TASKS)
+    requests = []
+
+    async def respond(request):
+        requests.append(request)
+        if len(requests) == 1:
+            if initial_failure == "held":
+                return httpx.Response(409)
+            if initial_failure == "connect":
+                raise httpx.ConnectError("memory server temporarily unavailable", request=request)
+        result = await runtime.replay_character_outbox(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(200, json=result)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(internal_http_client, "get_internal_http_client", lambda: client)
+        await notify_memory_server_outbox_replay("Renamed")
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+
+    handler.assert_awaited_once_with("Renamed", {"work": "retained"})
+    expected_requests = 2 if initial_failure else 1
+    assert [request.url.path for request in requests] == ["/replay_character_outbox/Renamed"] * expected_requests
+    assert await outbox.apending_ops("Renamed") == []
+    assert len(await outbox.apending_ops("Other")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rollback", "failed_restore"),
+    [(False, False), (True, False), (True, True)],
+    ids=["abort", "rollback", "incomplete-rollback"],
+)
+async def test_lifecycle_recovery_replays_outbox_when_reload_fails(tmp_path, monkeypatch, rollback, failed_restore):
+    import httpx
+    from fastapi import FastAPI
+
+    from app.memory_server import outbox_infra, review, runtime
+    from main_routers.characters_router import crud
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, config = _install_fresh_memory_state(str(tmp_path))
+    name, token = "小天", f"outbox-recovery-claim-{rollback}-{failed_restore}"
+    await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {"work": "cancelled by release"})
+    await review.cancel_character_derived_tasks(
+        name, hold_until_publication=True, claim_token=token, claim_generation=0,
+    )
+    assert review.is_character_publication_held(name)
+
+    # Use the real notification payload and memory-server handler without a listening port.
+    app = FastAPI()
+    app.add_api_route("/reload", runtime.reload_config, methods=["POST"])
+    client_factory = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kwargs: client_factory(transport=httpx.ASGITransport(app=app), **kwargs),
+    )
+    monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
+    monkeypatch.setattr(runtime, "_reload_lock", asyncio.Lock())
+    handler = AsyncMock()
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    before = set(runtime._BACKGROUND_TASKS)
+
+    if rollback:
+        if failed_restore:
+            monkeypatch.setattr(
+                crud, "_restore_snapshot_paths", MagicMock(side_effect=OSError("disk unavailable")),
+            )
+        monkeypatch.setattr(
+            crud, "get_initialize_character_data",
+            lambda: AsyncMock(side_effect=RuntimeError("initialization failed")),
+        )
+        diagnostic = await crud._rollback_character_operation(
+            config, memory_snapshot_records=[], release_derived_task_claims={name: (token,)},
+            reason="test rollback",
+        )
+        assert "initialize_character_data failed" in diagnostic
+        assert ("memory restore failed" in diagnostic) is failed_restore
+    else:
+        diagnostic = await crud._resume_released_character_admission(name, token, reason="test abort")
+
+    assert "notify_memory_server_reload failed: returned False" in diagnostic
+    assert not review.is_character_publication_held(name)
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+
+    if failed_restore:
+        handler.assert_not_awaited()
+        assert len(await outbox.apending_ops(name)) == 1
+    else:
+        handler.assert_awaited_once_with(name, {"work": "cancelled by release"})
+        assert await outbox.apending_ops(name) == []
+
+
+@pytest.mark.asyncio
+async def test_admission_resume_does_not_replay_the_local_ledger_by_default(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, review, runtime
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, _ = _install_fresh_memory_state(str(tmp_path))
+    name, token = "小天", "cloud-local-outbox-claim"
+    await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {"work": "predates restore"})
+    await review.cancel_character_derived_tasks(
+        name, hold_until_publication=True, claim_token=token, claim_generation=0,
+    )
+    handler = AsyncMock()
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
+    before = set(runtime._BACKGROUND_TASKS)
+
+    assert await runtime.reload_memory_components(
+        resume_derived_task_names={name}, release_derived_task_claims={name: {token}},
+    ) is False
+    assert not review.is_character_publication_held(name)
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+
+    handler.assert_not_awaited()
+    assert len(await outbox.apending_ops(name)) == 1
+
+
+@pytest.mark.asyncio
+async def test_nonholding_release_invalidates_a_resumed_ledger_scan(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, review, runtime
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, _ = _install_fresh_memory_state(str(tmp_path))
+    name, token = "小天", "outbox-cloud-release-during-scan"
+    await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {"work": "predates restore"})
+    snapshot_read = asyncio.Event()
+    finish_scan = asyncio.Event()
+    read_pending = outbox.apending_ops
+    handler = AsyncMock()
+
+    async def read(character):
+        pending = await read_pending(character)
+        snapshot_read.set()
+        await finish_scan.wait()
+        return pending
+
+    monkeypatch.setattr(outbox, "apending_ops", read)
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    monkeypatch.setattr(runtime, "_reload_lock", asyncio.Lock())
+    monkeypatch.setattr(runtime, "_dispose_character_engines_across_generations", lambda _name: (0, 0))
+    before = set(runtime._BACKGROUND_TASKS)
+    await runtime.replay_character_outbox(name)
+    try:
+        await asyncio.wait_for(snapshot_read.wait(), timeout=5)
+        result = await runtime.release_character_resources(
+            name, derived_task_claim_token=token, derived_task_claim_generation=0,
+        )
+        assert result["status"] == "success"
+        assert not review.is_character_periodic_write_admitted(name)
+        # Cloud download keeps outbox.ndjson and publishes the same character
+        # name. Its main-process path generation does not change in this service.
+        await review.release_character_derived_task_admission_claim(name, token)
+        assert await review.ais_character_periodic_write_admitted(name)
+    finally:
+        finish_scan.set()
+        await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+        await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+
+    handler.assert_not_awaited()
+    assert len(await outbox.apending_ops(name)) == 1
 
 
 @pytest.mark.asyncio

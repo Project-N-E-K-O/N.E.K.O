@@ -11,6 +11,7 @@
     };
     const CLEAR_EMOTIONS = new Set(['neutral', 'idle', 'default', 'none', 'clear', '']);
     const DEFAULT_EMOTION_DURATION_MS = 5000;
+    const DEFAULT_CLICK_DURATION_MS = 600;
     const SCALE_MIN = 0.1;
     const SCALE_MAX = 5;
     const REMIX_FRAME_SPEED_MULTIPLIER = 4;
@@ -26,6 +27,7 @@
     const PNGTUBER_LAYERED_CANVAS_MAX_RENDER_EDGE = 1024;
     const PNGTUBER_EDGE_SNAP_MIN_VISIBLE_PX = 200;
     const PNGTUBER_EDGE_SNAP_DURATION_MS = 260;
+    const PNGTUBER_DISPLAY_RESIZE_SETTLE_MS = 120;
     const REMIX_MESH_DEFORM_STRENGTH = 0.28;
     const PNGTUBER_PLUS_VISIBLE_VALUES = new Set([0, 10, 20, 30, 1, 21, 12, 32, 3, 13, 4, 15, 26, 36, 27, 38]);
     // 空闲低频驱动（对齐 live2d-core.js round-2 模式）：呼吸是 0.32Hz 正弦、
@@ -97,6 +99,19 @@
         });
     }
 
+    async function loadReviewedImageElement(src) {
+        let timer;
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('reviewed image load/decode timed out')), 15000);
+        });
+        const decoded = loadImageElement(src).then(async image => {
+            if (typeof image.decode === 'function') await image.decode();
+            return image;
+        });
+        try { return await Promise.race([decoded, timeout]); }
+        finally { clearTimeout(timer); }
+    }
+
     function isModelManagerPage() {
         return window.location.pathname.includes('model_manager')
             || document.body?.classList.contains('model-manager-page')
@@ -162,6 +177,11 @@
             this.layeredBlinkTimer = null;
             this.layeredBlinkEndTimer = null;
             this.layeredStateIndex = 0;
+            // 说话优先时被延后的情绪：话说完再补上（不是丢弃，也不是插进来）
+            this.pendingEmotion = null;
+            this.activeLayeredEmotionIndex = null;
+            // 瞬时状态槽（说话/拖动/点击）随包一起重来，别把上一个模型的槽带到新模型上
+            this.resetLayeredTransientSlots();
             this.layeredStateReturnTimer = null;
             this.layeredToggleVisibility = new Map();
             this.layeredLayerById = new Map();
@@ -342,6 +362,8 @@
             window.removeEventListener('pointerup', this._boundDragEnd);
             window.removeEventListener('pointercancel', this._boundDragEnd);
             this._dragListenersAttached = false;
+            this.releaseReviewedDrag(this._dragState);
+            this.releaseReviewedDrag(this._touchZoomState);
             this._dragState = null;
             this._dragSequence += 1;
             this.cancelEdgeSnapAnimation();
@@ -414,8 +436,39 @@
             this.layeredBlinking = false;
         }
 
+        freezeReviewedBodyClock() {
+            if (this.hasReviewedActions() && this.layeredAnimationStart && this._reviewedBodyFrozenAt == null) {
+                this._reviewedBodyFrozenAt = performance.now();
+            }
+        }
+
+        thawReviewedBodyClock() {
+            if (this._reviewedBodyFrozenAt == null || this._renderingPaused || this._reviewedHidden) return;
+            const frozenMs = Math.max(0, performance.now() - this._reviewedBodyFrozenAt);
+            if (this.layeredAnimationStart) this.layeredAnimationStart += frozenMs;
+            this._reviewedBodyFrozenAt = null;
+        }
+
+        settleReviewedHiddenTime() {
+            const hiddenAt = this._reviewedHiddenAt;
+            this._reviewedHiddenAt = null;
+            if (hiddenAt == null || !this.hasReviewedActions()) return;
+            const hiddenMs = Math.max(0, performance.now() - hiddenAt);
+            if (this._reviewedReturnDeadline != null) this._reviewedReturnDeadline += hiddenMs;
+            if (this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata && this._reviewedSlotHomePolicy.deadline != null) this._reviewedSlotHomePolicy.deadline += hiddenMs;
+        }
+
         pauseRendering() {
+            this.freezeReviewedBodyClock();
+            // Extend deadlines only for hidden time before rendering was paused.
+            this.settleReviewedHiddenTime();
             this._renderingPaused = true;
+            const queued = this.hasReviewedActions() ? this._reviewedQueued : null;
+            const recovery = this.hasReviewedActions() ? this._reviewedRecovery : null;
+            this.cancelReviewedRequests();
+            // Keep accepted queued work and idle recovery; invalidate in-flight requests.
+            this._reviewedQueued = queued;
+            this._reviewedRecovery = recovery;
             this.clearLayeredTimers();
             if (this.speakingMouthTimer) {
                 clearTimeout(this.speakingMouthTimer);
@@ -429,6 +482,7 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            this.clearLayeredTransientSlot('click');
             if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
@@ -446,16 +500,22 @@
         resumeRendering() {
             if (!this._renderingPaused) return;
             this._renderingPaused = false;
+            if (this._reviewedHidden && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
+            this.thawReviewedBodyClock();
             const container = this.container || document.getElementById(this.containerId);
             if (!container || container.style.display === 'none' ||
                 (container.classList && container.classList.contains('hidden'))) {
                 return;
             }
+            this.flushReviewedSlotSync();
+            this.flushReviewedEmotionClear();
+            if (this.pendingEmotion?.metadata && !this.isSpeaking) this.flushPendingEmotion();
             if (this.isLayeredActive()) {
-                this.drawLayeredState(this.state || 'idle');
                 if (!this.layeredBlinkTimer && !this.layeredBlinkEndTimer) {
                     this.startLayeredBlinkLoop();
                 }
+                this.scheduleReviewedReturn();
+                this.drawLayeredState(this.state || 'idle');
                 this.startLayeredAnimationLoop({ preserveTimeline: true });
             }
             if (this.isSpeaking) {
@@ -595,19 +655,45 @@
         }
 
         setLayeredStateIndex(index, options = {}) {
+            if (this.hasReviewedActions() && !options.reviewedCommit) return this.requestReviewedState(Math.max(0, Math.min(this.getLayeredStateCount() - 1, Number(index) || 0)), { ...options, reviewedIdleEntry: true, reviewedSupersededEmotion: this.pendingEmotion });
             if (!this.isLayeredActive()) return false;
             const stateCount = this.getLayeredStateCount();
             const nextIndex = Math.max(0, Math.min(stateCount - 1, Number(index) || 0));
             const previousIndex = this.layeredStateIndex;
-            if (this.layeredStateReturnTimer) {
+            const isSlotChange = /^slot(:|-)/.test(String(options.source || ''));
+            if (!isSlotChange && this.layeredStateReturnTimer) {
                 clearTimeout(this.layeredStateReturnTimer);
                 this.layeredStateReturnTimer = null;
             }
+            const nextTrack = this.layeredMetadata?.tracked_animations?.[nextIndex] || this.layeredMetadata?.tracked_animation;
+            if (nextTrack) this.validateTrackedAnimation(nextTrack);
             this.layeredStateIndex = nextIndex;
+            if (previousIndex !== nextIndex || (!this._trackedPlayback && nextTrack)) {
+                this.initializeTrackedPlayback(this.layeredMetadata, this._trackedPlayback?.baseUrl || this.config.layered_metadata);
+            }
+            if (options.reviewedCommit) {
+                this.seedReviewedEntry(options.reviewedEntries);
+                if (this._trackedPlayback) {
+                    this._trackedPlayback.entryPending = false;
+                    // Establish ownership before drawing or state-event listeners can reenter.
+                    this._trackedPlayback.reviewedSlot = options.reviewedSlot || null;
+                }
+                this._reviewedSlotNeedsSync = null;
+            }
+            // 显式的状态切换（情绪、快捷键、外部 API）重定义"家"，并作废旧的瞬时槽：
+            // 槽里的动作此刻已被盖掉，留着它只会在结束时把用户刚选中的状态抢走。
+            // 槽自己发起的切换（source 以 slot 开头）不参与这个判断。
+            if (!isSlotChange) {
+                if (this.pendingEmotion && this.pendingEmotion === options.reviewedSupersededEmotion) this.clearPendingEmotion();
+                this.layeredSlotHomeIndex = nextIndex;
+                this.layeredTransientSlots = [];
+                this._reviewedSlotHomePolicy = null;
+            }
             // 状态切换后的 900ms 满帧余温：切换过渡（贴图换装/弹跳）以 rAF 满帧渲染
             this._layeredFullRateHoldUntil = performance.now() + PNGTUBER_FULL_RATE_HOLD_MS;
-            this.drawLayeredState();
             this.restartLayeredAnimationLoop();
+            if (options.reviewedCommit) this.applyReviewedPlaybackOptions(options, true);
+            this.drawLayeredState();
             if ((options.source === 'hotkey' || options.source === 'alt-one-cycle-hotkey')
                 && previousIndex !== nextIndex
                 && this.isLayeredPlusModel()
@@ -622,10 +708,11 @@
                 }
             }));
             const returnDelay = Number(options.returnToDefaultAfterMs) || 0;
-            if (returnDelay > 0 && this.layeredStateIndex !== 0) {
+            if (!this.hasReviewedActions() && returnDelay > 0 && this.layeredStateIndex !== 0) {
                 this.layeredStateReturnTimer = setTimeout(() => {
                     this.layeredStateReturnTimer = null;
-                    this.setLayeredStateIndex(0, { source: 'return' });
+                    if (this.layeredSlotStack().length) this.layeredSlotHomeIndex = 0;
+                    else this.setLayeredStateIndex(0, { source: 'return' });
                 }, Math.max(80, returnDelay));
             }
             return true;
@@ -633,9 +720,14 @@
 
         playLayeredAnimation(target, options = {}) {
             if (this._renderingPaused) return false;
+            if (this.hasReviewedActions()) return this.requestReviewedState(this.resolveLayeredAnimationTarget(target), { ...options, reviewedIdleEntry: true, reviewedSupersededEmotion: this.pendingEmotion });
             if (!this.isLayeredActive()) return false;
             return this.setLayeredStateIndex(this.resolveLayeredAnimationTarget(target), {
-                returnToDefaultAfterMs: options.returnToDefaultAfterMs,
+                returnToDefaultAfterMs: options.returnToDefaultAfterMs ?? (() => {
+                    const index = this.resolveLayeredAnimationTarget(target);
+                    const clip = this.layeredMetadata?.tracked_animations?.[index];
+                    return clip?.playback === 'once' ? clip.duration_ms : 0;
+                })(),
                 source: options.source || 'api'
             });
         }
@@ -648,6 +740,9 @@
                 if (mapping && typeof mapping === 'object' && Number.isFinite(Number(mapping.state_index))) {
                     return Number(mapping.state_index);
                 }
+                // An explicit table defines all supported emotions, even when
+                // empty. Its missing keys must not address unrelated states.
+                return null;
             }
             const fallbackOrder = { happy: 1, sad: 2, angry: 3, surprised: 4 };
             const fallbackIndex = fallbackOrder[emotionName];
@@ -795,7 +890,13 @@
         cycleLayeredState() {
             if (!this.isLayeredActive() || this.getLayeredStateCount() <= 1) return false;
             const stateCount = this.getLayeredStateCount();
-            return this.setLayeredStateIndex((this.layeredStateIndex + 1) % stateCount, { source: 'alt-one-cycle-hotkey' });
+            let next = this.layeredStateIndex;
+            for (let step = 0; step < stateCount; step++) {
+                next = (next + 1) % stateCount;
+                const group = this.hasReviewedActions() ? this.layeredStateCatalog().find(row => row.state_index === next)?.group : null;
+                if (group !== 'visit-leave' && group !== 'visit-return') break;
+            }
+            return this.setLayeredStateIndex(next, { source: 'alt-one-cycle-hotkey', force: this.hasReviewedActions() });
         }
 
         isLayeredAssetActionHotkey(event) {
@@ -883,7 +984,11 @@
                 ? options.isCurrentLoad
                 : () => true;
             if (!isCurrentLoad()) return false;
+            this.cancelReviewedRequests(true);
             this.clearLayeredTimers();
+            // A new model owns a new timeline. Leave it unstarted until its
+            // entry is ready; an action committed during preparation sets its own clock.
+            this.layeredAnimationStart = 0;
             this.detachLayeredHotkeys();
             this.detachLayeredPlayEvent();
             this.detachLayeredPointerTracking();
@@ -892,6 +997,11 @@
             this._fallbackLayersBySpriteId = new Map();
             this._fallbackLayersBySpriteIdSource = null;
             this.layeredStateIndex = 0;
+            // 说话优先时被延后的情绪：话说完再补上（不是丢弃，也不是插进来）
+            this.pendingEmotion = null;
+            this.activeLayeredEmotionIndex = null;
+            // 瞬时状态槽（说话/拖动/点击）随包一起重来，别把上一个模型的槽带到新模型上
+            this.resetLayeredTransientSlots();
             this.layeredToggleVisibility = new Map();
             this.layeredLayerById = new Map();
             this.layeredCanvasPadding = 0;
@@ -905,6 +1015,9 @@
             this.layeredPointer = { x: 0, y: 0, targetX: 0, targetY: 0, active: false, at: 0, lastTime: 0 };
             this.layeredAssetVisibility = new Map();
             this.layeredAssetActionActive = false;
+            this._trackedPlayback = null;
+            this._reviewedIdleMetadata = null;
+            this._reviewedIdleResources = null;
             if (config.adapter !== 'layered_canvas_v1' || !config.layered_metadata) return false;
             try {
                 const response = await fetch(config.layered_metadata, { cache: 'no-cache' });
@@ -920,7 +1033,13 @@
                 await Promise.all(layers.map(async (layer, index) => {
                     const src = resolveSiblingAsset(config.layered_metadata, layer.image);
                     if (!src) return;
-                    const img = await loadImageElement(src);
+                    let img;
+                    const loadLayer = metadata.reviewed_actions?.version === 1 ? loadReviewedImageElement : loadImageElement;
+                    try { img = await loadLayer(src); }
+                    catch (error) {
+                        if (index !== 0 || metadata.reviewed_actions?.version !== 1 || !config.idle_image) throw error;
+                        img = await loadLayer(config.idle_image);
+                    }
                     if (!isCurrentLoad()) return;
                     layeredImages.set(index, img);
                     layer._imageIndex = index;
@@ -928,8 +1047,30 @@
                 if (!isCurrentLoad()) return false;
                 if (layeredImages.size === 0) throw new Error('no layer images loaded');
                 this.layeredImages = layeredImages;
+                this.validateReviewedMetadata(metadata);
                 this.layeredMetadata = metadata;
-                this.layeredStateIndex = 0;
+                this.layeredStateIndex = this.hasReviewedActions() ? this.reviewedChooseIdle() : 0;
+                this.initializeTrackedPlayback(metadata, config.layered_metadata);
+                if (this.hasReviewedActions()) {
+                    const initialIndex = this.layeredStateIndex;
+                    const initialPlayback = this._trackedPlayback;
+                    initialPlayback.entryPending = true;
+                    let entries;
+                    try { entries = await this.prepareReviewedEntry(initialIndex); }
+                    catch (error) {
+                        if (isCurrentLoad() && this.layeredMetadata === metadata && this._trackedPlayback === initialPlayback) {
+                            this._reviewedIdleEntryFailures ??= new Map();
+                            this._reviewedIdleEntryFailures.set(initialIndex, { metadata, expires: performance.now() + 30000 });
+                            this._reviewedRecovery = { at: performance.now() + (this.reviewedIdleChoices(true).length ? 250 : 5000) };
+                        }
+                        console.warn('[PNGTuber] reviewed idle entry deferred; continuing layered playback', error);
+                    }
+                    if (!isCurrentLoad()) return false;
+                    if (entries && this._trackedPlayback === initialPlayback && initialPlayback.entryPending) {
+                        this.seedReviewedEntry(entries);
+                    }
+                    initialPlayback.entryPending = false;
+                }
                 this.initializeLayeredToggleState(layers);
                 this.ensureContainer();
                 const canvas = this.canvasElement;
@@ -966,7 +1107,10 @@
                 canvas.style.height = 'auto';
                 canvas.style.aspectRatio = `${logicalWidth} / ${logicalHeight}`;
                 this.startLayeredBlinkLoop();
-                this.restartLayeredAnimationLoop();
+                // Entry preloading may have yielded to a newer committed action.
+                // Starting the renderer must not rewind its clock or lose its return timer.
+                this.restartLayeredAnimationLoop({ preserveTimeline: true });
+                this.scheduleReviewedReturn();
                 this.attachLayeredHotkeys();
                 this.attachLayeredPlayEvent();
                 this.attachLayeredPointerTracking();
@@ -974,7 +1118,11 @@
             } catch (error) {
                 if (!isCurrentLoad()) return false;
                 console.warn('[PNGTuber] layered adapter disabled, falling back to image mode:', error);
+                this.cancelReviewedRequests(true);
                 this.layeredMetadata = null;
+                this._trackedPlayback = null;
+                this._reviewedIdleMetadata = null;
+                this._reviewedIdleResources = null;
                 this.layeredImages = new Map();
                 this.layeredCanvasPadding = 0;
                 this.layeredCanvasLogicalWidth = 1;
@@ -1302,6 +1450,7 @@
                 ? Math.max(0, Math.floor(Number(layerState.frame) || 0))
                 : Math.max(0, Math.floor(Number(overrideFrame) || 0));
             const speed = Math.max(0, Number(layerState.animation_speed) || Number(layer.animation_speed) || 0);
+            const fps = speed * REMIX_FRAME_SPEED_MULTIPLIER;
             const canAnimate = this.layeredRuntimeFeatureEnabled('sprite_sheet_animation')
                 && frames > 1
                 && speed > 0
@@ -1309,7 +1458,8 @@
                 && layerState.non_animated_sheet !== true;
             if (overrideFrame === null && canAnimate) {
                 const elapsedSeconds = Math.max(0, (timestamp - (this.layeredAnimationStart || timestamp)) / 1000);
-                frame = Math.floor(elapsedSeconds * speed * REMIX_FRAME_SPEED_MULTIPLIER) % frames;
+                const elapsedFrames = Math.floor(elapsedSeconds * fps);
+                frame = this.layeredTransientSlots?.at(-1)?.kind === 'click' ? elapsedFrames : elapsedFrames % frames;
             }
             frame = Math.min(frames - 1, frame);
             return {
@@ -1324,6 +1474,7 @@
                 hframes,
                 vframes,
                 animated: canAnimate,
+                durationMs: canAnimate ? frames * 1000 / fps : 0,
                 legacyOffsetX: legacyFullSheetX ? (imageWidth - frameWidth) / 2 : 0,
                 legacyOffsetY: legacyFullSheetY ? (imageHeight - frameHeight) / 2 : 0
             };
@@ -1341,8 +1492,1106 @@
                 && layerState.non_animated_sheet !== true;
         }
 
+        hasReviewedActions() {
+            return this.isLayeredActive() && this.layeredMetadata?.reviewed_actions?.version === 1;
+        }
+
+        reviewedPick(group) {
+            const list = this.layeredMetadata?.reviewed_actions?.groups?.[group] || [];
+            const choices = list.filter(index => index !== this._reviewedLast?.[group]);
+            const pool = choices.length ? choices : list;
+            if (!pool.length) return null;
+            const index = pool[Math.floor(Math.random() * pool.length)];
+            (this._reviewedLast ||= {})[group] = index;
+            return index;
+        }
+
+        reviewedIdleFailure(resource, index) {
+            const failure = resource?.failures.get(index);
+            if (failure && performance.now() >= failure.expires) {
+                resource.failures.delete(index);
+                return null;
+            }
+            return failure;
+        }
+
+        reviewedEntryIndices(data) {
+            const initial = this.trackedLoopSelection(data, 0).index;
+            const limit = Math.min(6, data.frames.length);
+            if (data.playback === 'once') return Array.from({ length: limit }, (_, i) => (initial + i) % data.frames.length);
+            const loop = data.loop || {};
+            const end = Math.max(1, Math.min(data.duration_ms, Number(loop.end_ms) || data.duration_ms));
+            const start = Math.max(0, Math.min(end - 1, Number(loop.start_ms) || 0));
+            const overlap = Math.max(0, Math.min((end - start) / 3, Number(loop.crossfade_ms) || 0));
+            const firstTime = start + overlap, cycle = end - firstTime, fadeAt = cycle - overlap;
+            const indices = new Set();
+            let elapsed = 0;
+            // Visit actual sample boundaries, including both sides of a crossfade.
+            for (let step = 0; step < limit * 2 + 2 && indices.size < limit; step++) {
+                const selection = this.trackedLoopSelection(data, elapsed);
+                for (const index of [selection.index, selection.blendIndex]) {
+                    if (index != null && indices.size < limit) indices.add(index);
+                }
+                const frame = data.frames[selection.index];
+                let next = frame.time_ms + frame.duration_ms - firstTime;
+                if (overlap && elapsed < fadeAt) next = Math.min(next, fadeAt);
+                if (selection.blendIndex != null) {
+                    const head = data.frames[selection.blendIndex];
+                    next = Math.min(next, fadeAt + head.time_ms + head.duration_ms - start);
+                }
+                if (next <= elapsed || next >= cycle) break;
+                elapsed = next + Number.EPSILON * Math.max(1, end) * 4;
+            }
+            return Array.from(indices);
+        }
+
+        reviewedIdleChoices(healthyOnly = false) {
+            const metadata = this.layeredMetadata;
+            const list = metadata?.reviewed_actions?.groups?.idle || [];
+            return list.filter(index => {
+                if (metadata.tracked_animations?.[index]?.playback !== 'loop') return false;
+                if (!healthyOnly) return true;
+                const entry = this._reviewedIdleEntryFailures?.get(index);
+                if (entry?.metadata === metadata && performance.now() < entry.expires) return false;
+                const resource = this._reviewedIdleMetadata === metadata ? this._reviewedIdleResources?.get(index) : null;
+                return !this.reviewedEntryIndices(metadata.tracked_animations[index]).some(frame => {
+                    const failure = this.reviewedIdleFailure(resource, frame);
+                    return failure && (failure.count >= 3 || performance.now() < failure.at);
+                });
+            });
+        }
+
+        reviewedChooseIdle() {
+            const healthy = this.reviewedIdleChoices(true);
+            const choices = healthy.length ? healthy : this.reviewedIdleChoices();
+            // Independent entry choice: repetition is allowed, no forced alternation.
+            return choices.length ? choices[Math.floor(Math.random() * choices.length)] : 0;
+        }
+
+        cancelReviewedRequests(release = false) {
+            // A released slot may still own playback while its home entry is decoding.
+            if (!release && (this._reviewedPreparing || this._reviewedRetry) && this._trackedPlayback?.reviewedSlot
+                && !this.layeredSlotStack().includes(this._trackedPlayback.reviewedSlot)) {
+                this._reviewedSlotNeedsSync = this.layeredMetadata;
+            }
+            this._reviewedRequest = (this._reviewedRequest || 0) + 1;
+            this._reviewedWarmGeneration = (this._reviewedWarmGeneration || 0) + 1;
+            this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
+            this._reviewedPreparingRequest = null;
+            this._reviewedPreparingDrag = null;
+            this._reviewedQueued = null;
+            this._reviewedRetry = null;
+            this._reviewedRecovery = null;
+            this._reviewedIdleSince = null;
+            if (release) {
+                this._reviewedEntries?.clear();
+                this._reviewedIdleResources?.clear();
+                this._reviewedRetainedIdleIndex = null;
+                this._reviewedEntryMetadata = this._reviewedIdleMetadata = null;
+                this._reviewedSessionMetadata = null;
+                this._reviewedTransition = null;
+                this._reviewedVisit = null;
+                this._reviewedVisitPermit = null;
+                this._reviewedHoldLast = false;
+                this._reviewedReturnDeadline = null;
+                this._reviewedIdleEntryFailures = null;
+                this._reviewedClearEmotionMetadata = null;
+                this._reviewedSlotNeedsSync = null;
+                this._reviewedSlotHomePolicy = null;
+                this._reviewedLast = null;
+                this._reviewedHiddenAt = null;
+                this._reviewedBodyFrozenAt = null;
+            }
+        }
+
+        reviewedActivity() {
+            try { return window.getReviewedPNGTuberActivity?.() || null; } catch (_) { return null; }
+        }
+
+        reviewedLeisureEligible(activity = this.reviewedActivity()) {
+            return activity?.proactiveEnabled === false && activity?.owner === true && !activity.busy
+                && !this.isSpeaking && !this._dragState && !this._touchZoomState
+                && !this._reviewedVisit && !this.currentEmotion;
+        }
+
+        reviewedDragEligible(options) {
+            const gesture = options.dragGesture;
+            return Boolean(gesture && ((gesture === this._dragState && gesture.moved)
+                || (gesture === this._touchZoomState && gesture.changed)));
+        }
+
+        releaseReviewedDrag(gesture) {
+            if (!gesture) return;
+            let cancelled = false;
+            if (this._reviewedPreparingDrag?.gesture === gesture) {
+                cancelled = true;
+                this._reviewedEntries?.delete(this._reviewedPreparingDrag.index);
+                this._reviewedRequest = (this._reviewedRequest || 0) + 1;
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
+                this._reviewedPreparingRequest = null;
+                this._reviewedPreparingDrag = null;
+            }
+            if (this._reviewedQueued?.options.source === 'reviewed-drag'
+                && this._reviewedQueued.options.dragGesture === gesture) { this._reviewedQueued = null; cancelled = true; }
+            if (this._reviewedRetry?.options?.source === 'reviewed-drag'
+                && this._reviewedRetry.options.dragGesture === gesture) { this._reviewedRetry = null; cancelled = true; }
+            if (cancelled) this.flushReviewedSlotSync();
+        }
+
+        reviewedLeisureDelay() {
+            const delay = this.layeredMetadata?.reviewed_actions?.leisure_idle_ms;
+            return Number.isFinite(delay) && delay >= 0 ? delay : 30000;
+        }
+
+        reviewedActionComplete(playback, elapsed) {
+            const last = playback.data.frames.length - 1;
+            return elapsed >= playback.data.duration_ms
+                && (playback.lastIndex === last || playback.failed.has(last));
+        }
+
+        requestReviewedState(index, options = {}) {
+            if (this._renderingPaused || this._reviewedHidden || !this.hasReviewedActions()) return false;
+            if (options.reviewedSlot && this.layeredSlotStack().at(-1) !== options.reviewedSlot) return false;
+            const idleIndices = this.layeredMetadata.reviewed_actions.groups.idle || [];
+            if (options.returnToIdle) {
+                if (idleIndices.includes(this.layeredStateIndex)) {
+                    this.currentEmotion = null;
+                    this.activeLayeredEmotionIndex = null;
+                    this.layeredSlotHomeIndex = this.layeredStateIndex;
+                    this._reviewedSlotHomePolicy = null;
+                    this.cancelReviewedRequests();
+                    this.applyReviewedPlaybackOptions(options, true);
+                    if (this.isSpeaking && !this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) {
+                        const home = this.layeredSlotHomeIndex;
+                        this.syncLayeredSpeechSlot();
+                        this.layeredSlotHomeIndex = home;
+                        this._reviewedSlotHomePolicy = null;
+                    }
+                    return true;
+                }
+                index = this.reviewedChooseIdle();
+                options = { ...options, returnToIdle: false, reviewedIdleEntry: true };
+            }
+            const metadata = this.layeredMetadata, data = metadata.tracked_animations?.[index];
+            if (!data) return false;
+            const visitOnly = ['visit-leave', 'visit-return'].includes(this.layeredStateCatalog().find(row => row.state_index === index)?.group);
+            if (visitOnly && (!options.visitPermit || options.visitPermit !== this._reviewedVisitPermit)) return false;
+            if (options.source === 'reviewed-leisure') {
+                const inputAt = this.reviewedActivity()?.inputAt || 0;
+                options = { ...options, leisureInputAt: options.leisureInputAt ?? inputAt };
+                if (options.leisureInputAt !== inputAt || !this.reviewedLeisureEligible()) return false;
+            }
+            if (options.source === 'reviewed-drag') {
+                options = { reviewedSupersededEmotion: this.pendingEmotion, ...options, dragGesture: options.dragGesture || (this._dragState?.moved ? this._dragState : this._touchZoomState) };
+                if (!this.reviewedDragEligible(options)) return false;
+            }
+            const current = this._trackedPlayback;
+            if (!options.force && index === this.layeredStateIndex && current?.data === data) {
+                if ((options.reviewedIdleEntry || idleIndices.includes(index) || options.emotion || options.returnToDefaultAfterMs !== undefined)
+                    && (this._reviewedPreparing || this._reviewedRetry || this._reviewedRecovery || this._reviewedQueued)) this.cancelReviewedRequests();
+                if (!/^slot(:|-)/.test(String(options.source || ''))) {
+                    if (this.pendingEmotion && this.pendingEmotion === options.reviewedSupersededEmotion) this.clearPendingEmotion();
+                    this.layeredSlotHomeIndex = index;
+                    this.layeredTransientSlots = [];
+                    current.reviewedSlot = null;
+                    this._reviewedSlotHomePolicy = null;
+                    this._reviewedSlotNeedsSync = null;
+                }
+                this.applyReviewedPlaybackOptions(options);
+                return true;
+            }
+            const elapsed = performance.now() - this.layeredAnimationStart;
+            if (!options.force && current?.data.playback === 'once' && !this.reviewedActionComplete(current, elapsed)) {
+                this._reviewedQueued = { index, options, metadata };
+                if (this._reviewedRecovery) this._reviewedRecovery = null;
+                return true;
+            }
+            // Keep the identity across retries: a newer queue item can target the same clip.
+            if (!Object.prototype.hasOwnProperty.call(options, 'reviewedQueueEntry')) {
+                options = { ...options, reviewedQueueEntry: this._reviewedQueued || null };
+            }
+            const token = (this._reviewedRequest || 0) + 1;
+            this._reviewedRequest = token;
+            this._reviewedRetry = null;
+            this._reviewedRecovery = null;
+            this._reviewedPreparing = true;
+            this._reviewedPreparingRequest = { index, options, metadata };
+            this._reviewedPreparingSlot = options.reviewedSlot || null;
+            this._reviewedPreparingEmotion = options.emotion
+                ? { name: options.emotion, options: options.emotionOptions ?? { durationMs: options.returnToDefaultAfterMs }, metadata }
+                : (options.source === 'slot-home' && index === this.activeLayeredEmotionIndex);
+            this._reviewedPreparingDrag = options.source === 'reviewed-drag' ? { gesture: options.dragGesture, index } : null;
+            const inputAt = options.leisureInputAt ?? (this.reviewedActivity()?.inputAt || 0);
+            const ownerIsCurrent = () => (!options.reviewedSlot || this.layeredSlotStack().at(-1) === options.reviewedSlot)
+                && (options.source !== 'slot-home' || !this.layeredSlotStack().length)
+                && (options.source !== 'reviewed-drag' || this.reviewedDragEligible(options))
+                && (!visitOnly || options.visitPermit === this._reviewedVisitPermit)
+                && (options.source !== 'reviewed-leisure' || (this.reviewedLeisureEligible() && (this.reviewedActivity()?.inputAt || 0) === inputAt));
+            this.prepareReviewedEntry(index).then(entries => {
+                if (this.layeredMetadata !== metadata || this._reviewedRequest !== token || !this.hasReviewedActions()) return;
+                if (this._renderingPaused || this._reviewedHidden || !ownerIsCurrent()) {
+                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
+                    this._reviewedPreparingRequest = null;
+                    this._reviewedPreparingDrag = null;
+                    if (options.source === 'slot-home' && this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
+                    this.flushReviewedSlotSync();
+                    return;
+                }
+                if (options.emotion && this.emotionBlockedBySpeech()) {
+                    // Speech may take the current track while this emotion decodes.
+                    this.setEmotion(options.emotion, options.emotionOptions ?? { durationMs: options.returnToDefaultAfterMs });
+                    return;
+                }
+                if (options.reviewedHomePolicy?.deadline != null && performance.now() >= options.reviewedHomePolicy.deadline) {
+                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
+                    this._reviewedPreparingRequest = null;
+                    this._reviewedPreparingDrag = null;
+                    this._reviewedSlotHomePolicy = null;
+                    this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                    this.requestReviewedState(this.layeredSlotHomeIndex, { force: true, reviewedIdleEntry: true, source: 'slot-home' });
+                    return;
+                }
+                // Validate before changing the visible state or publishing its event.
+                this.validateTrackedAnimation(data);
+                // Initial-entry failure may schedule recovery while this request decodes.
+                this._reviewedRecovery = null;
+                const canvas = this.canvasElement;
+                if (canvas) {
+                    const snapshot = document.createElement('canvas');
+                    snapshot.width = canvas.width; snapshot.height = canvas.height;
+                    snapshot.getContext('2d').drawImage(canvas, 0, 0);
+                    this._reviewedTransition = { snapshot, at: performance.now() };
+                }
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
+                this._reviewedPreparingRequest = null;
+                this._reviewedPreparingDrag = null;
+                if (this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
+                this._reviewedLeisureInputAt = inputAt;
+                if (idleIndices.includes(index)) {
+                    this._reviewedIdleEntryFailures?.delete(index);
+                }
+                const homePolicy = options.reviewedHomePolicy;
+                const restoresEmotion = homePolicy?.metadata === metadata && homePolicy.index === index
+                    && this.currentEmotion && this.activeLayeredEmotionIndex === index;
+                const slotHome = this.layeredSlotStack().includes(options.reviewedSlot) ? this._reviewedSlotHomePolicy : null;
+                const homeFinished = slotHome && !slotHome.holdLast && slotHome.deadline == null
+                    && this._trackedPlayback?.data === metadata.tracked_animations[slotHome.index]
+                    && this._trackedPlayback.data.playback === 'once'
+                    && this.reviewedActionComplete(this._trackedPlayback, performance.now() - this.layeredAnimationStart);
+                const homeEmotion = slotHome?.metadata === metadata && slotHome.index === this.activeLayeredEmotionIndex && this.currentEmotion;
+                const homeExpired = homeEmotion && (homeFinished || (slotHome.deadline != null && performance.now() >= slotHome.deadline));
+                if (homeExpired) {
+                    this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
+                    this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                    this._reviewedSlotHomePolicy = null;
+                }
+                const preservesHomeEmotion = homeEmotion && !homeExpired;
+                if (options.emotion) { this.currentEmotion = options.emotion; this.activeLayeredEmotionIndex = index; }
+                else if (idleIndices.includes(index) && !restoresEmotion && !preservesHomeEmotion) {
+                    this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
+                }
+                this.setLayeredStateIndex(index, {
+                    source: options.source || 'reviewed', reviewedCommit: true,
+                    emotion: options.emotion, returnToDefaultAfterMs: options.returnToDefaultAfterMs,
+                    reviewedEntries: entries, reviewedHomePolicy: options.reviewedHomePolicy, reviewedSlot: options.reviewedSlot,
+                    reviewedSupersededEmotion: options.reviewedSupersededEmotion
+                });
+                // A state-event listener may have accepted a newer direct request synchronously.
+                if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
+                this._reviewedIdleSince = null;
+                this._reviewedPreserveIdleSince = null;
+                this._reviewedIdleCycle = 0;
+                if (idleIndices.includes(index) && !restoresEmotion && this.isSpeaking && !this.hasPendingReviewedAction()
+                    && !this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) {
+                    const home = this.layeredSlotHomeIndex;
+                    this.syncLayeredSpeechSlot();
+                    this.layeredSlotHomeIndex = home;
+                    this._reviewedSlotHomePolicy = null;
+                    if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
+                }
+                // A fallback loop cannot wait for a one-shot completion to hand off newer work.
+                if (this._reviewedQueued && (idleIndices.includes(index)
+                    || (data.playback === 'loop' && this._reviewedReturnDeadline == null))) this.finishReviewedAction();
+            }).catch(error => {
+                if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
+                this._reviewedPreparingRequest = null;
+                this._reviewedPreparingDrag = null;
+                if (this._renderingPaused || this._reviewedHidden || !ownerIsCurrent()) {
+                    if (options.source === 'slot-home' && this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
+                    this.flushReviewedSlotSync();
+                    return;
+                }
+                const attempts = (options.retryAttempt || 0) + 1;
+                if (attempts < 3) {
+                    this._reviewedRetry = { index, metadata, options: { ...options, force: true, retryAttempt: attempts },
+                        at: performance.now() + 250 * 2 ** (attempts - 1) };
+                } else {
+                    // A failed fallback must settle, not create an every-frame request loop.
+                    if (this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
+                    if (options.reviewedSlot?.kind === 'click' && this._trackedPlayback?.reviewedSlot !== options.reviewedSlot) {
+                        // An entry that never took ownership must not dismiss the visible emotion.
+                        this.clearLayeredTransientSlot('click');
+                    } else if (this._reviewedQueued) {
+                        this._reviewedRetry = { handoff: true, at: performance.now() + 1000 };
+                    } else if (this._reviewedSlotNeedsSync === metadata) {
+                        this.flushReviewedSlotSync();
+                    } else if (!idleIndices.includes(index) && !options.failureFallback) {
+                        this._reviewedRetry = { index: this.reviewedChooseIdle(), options: { force: true, reviewedIdleEntry: true, failureFallback: true }, at: performance.now() + 1000 };
+                    } else {
+                        this._reviewedIdleEntryFailures ??= new Map();
+                        this._reviewedIdleEntryFailures.set(index, { metadata, expires: performance.now() + 30000 });
+                        this._reviewedRecovery = { at: performance.now() + (this.reviewedIdleChoices(true).length ? 250 : 5000) };
+                    }
+                    if (!this.isSpeaking) this.flushPendingEmotion();
+                }
+                console.warn('[PNGTuber] reviewed entry unavailable; retaining current pose', error);
+            });
+            return true;
+        }
+
+        applyReviewedPlaybackOptions(options, newPlayback = false) {
+            if (options.emotion) {
+                this.currentEmotion = options.emotion;
+                this.activeLayeredEmotionIndex = this.layeredStateIndex;
+            }
+            if (!newPlayback && !options.emotion && options.returnToDefaultAfterMs === undefined && !options.reviewedHomePolicy) return;
+            if (this.layeredStateReturnTimer) clearTimeout(this.layeredStateReturnTimer);
+            this.layeredStateReturnTimer = null;
+            const policy = options.reviewedHomePolicy;
+            this._reviewedHoldLast = policy ? policy.holdLast : options.returnToDefaultAfterMs === 0;
+            const delay = Number(options.returnToDefaultAfterMs);
+            this._reviewedReturnDeadline = policy ? policy.deadline : Number.isFinite(delay) && delay > 0 ? performance.now() + delay : null;
+            this.scheduleReviewedReturn();
+        }
+
+        scheduleReviewedReturn() {
+            if (!this.hasReviewedActions()) return;
+            if (this.layeredStateReturnTimer) clearTimeout(this.layeredStateReturnTimer);
+            this.layeredStateReturnTimer = null;
+            const deadline = this._reviewedReturnDeadline, playback = this._trackedPlayback;
+            if (deadline == null || this._renderingPaused || this._reviewedHidden) return;
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) { this.tryReviewedDeadline(); return; }
+            this.layeredStateReturnTimer = setTimeout(() => {
+                this.layeredStateReturnTimer = null;
+                if (this._trackedPlayback !== playback || this._reviewedReturnDeadline !== deadline
+                    || this._renderingPaused || this._reviewedHidden) return;
+                this.tryReviewedDeadline();
+            }, remaining);
+        }
+
+        tryReviewedDeadline(timestamp = performance.now()) {
+            if (!this.hasReviewedActions() || this._renderingPaused || this._reviewedHidden
+                || this._reviewedPreparing || this._reviewedRetry || this._reviewedRecovery || this._reviewedReturnDeadline == null
+                || timestamp < this._reviewedReturnDeadline) return false;
+            // Timer and render-clock expiry share precedence: accepted newer work wins.
+            return this.finishReviewedAction();
+        }
+
+        seedReviewedEntry(entries = []) {
+            const playback = this._trackedPlayback;
+            for (const [offset, item] of entries.entries()) {
+                const i = item.index ?? offset;
+                playback.cache.set(i, item.image);
+                if (item.patch) playback.mouthPatches.set(playback.data.frames[i].mouth_patch.image, item.patch);
+            }
+        }
+
+        finishReviewedAction() {
+            const next = this._reviewedQueued;
+            if (next && this.requestReviewedState(next.index, { ...next.options, force: true })) return true;
+            // A recovered visit can invalidate a queued visit-only request. Do not strand the old action.
+            return this.requestReviewedState(0, { force: true, returnToIdle: true });
+        }
+
+        retainReviewedIdle(index) {
+            if (this._reviewedRetainedIdleIndex === index) return;
+            this._reviewedRetainedIdleIndex = index;
+            for (const [other, resource] of this._reviewedIdleResources || []) {
+                if (other === index) continue;
+                const entries = new Set(this.reviewedEntryIndices(resource.data));
+                for (const frame of resource.cache.keys()) if (!entries.has(frame)) resource.cache.delete(frame);
+                const used = new Set([...entries].map(index => resource.data.frames[index].mouth_patch?.image));
+                for (const patch of resource.patches.keys()) if (!used.has(patch)) resource.patches.delete(patch);
+                resource.bytes = Math.min(6, resource.data.frames.length) * ((resource.data.width || 720) * (resource.data.height || 960) * 4 + 16384);
+            }
+        }
+
+        reviewedIdleResources(index) {
+            const metadata = this.layeredMetadata;
+            if (!this.hasReviewedActions() || !metadata.reviewed_actions.groups.idle?.includes(index)) return null;
+            const data = metadata.tracked_animations[index];
+            if (!data || data.playback !== 'loop') return null;
+            // Only the opted-in idle clips share decoded frames across state changes.
+            // Reserve conservatively for RGBA bodies and their small speech plates.
+            const frames = index === this._reviewedRetainedIdleIndex ? data.frames.length : Math.min(6, data.frames.length);
+            const bytes = frames * ((data.width || 720) * (data.height || 960) * 4 + 16384);
+            const budget = 512 * 1024 * 1024 - 80 * 1024 * 1024;
+            if (this._reviewedIdleMetadata !== metadata) {
+                this._reviewedIdleMetadata = metadata;
+                this._reviewedIdleResources = new Map();
+            }
+            const resources = this._reviewedIdleResources;
+            const reserved = [...resources.entries()].reduce((sum, [key, item]) => sum + (key === index ? 0 : item.bytes), 0);
+            if (bytes + reserved > budget) {
+                resources.delete(index);
+                return null;
+            }
+            if (resources.has(index)) { resources.get(index).bytes = bytes; return resources.get(index); }
+            const item = { metadata, index, data, bytes, cache: new Map(), patches: new Map(), pending: new Map(), failures: new Map() };
+            resources.set(index, item);
+            return item;
+        }
+
+        loadReviewedIdleFrame(resource, index, base) {
+            if (resource.cache.has(index)) return Promise.resolve({ image: resource.cache.get(index),
+                patch: resource.patches.get(resource.data.frames[index].mouth_patch?.image) });
+            if (resource.pending.has(index)) return resource.pending.get(index);
+            const failure = this.reviewedIdleFailure(resource, index);
+            if (failure && (failure.count >= 3 || performance.now() < failure.at)) return Promise.reject(new Error('idle frame retry deferred'));
+            const generation = this._reviewedWarmGeneration;
+            const frame = resource.data.frames[index];
+            const patch = resource.data.speech_mouth_patches && frame.mouth_patch;
+            const ready = Promise.all([loadReviewedImageElement(resolveSiblingAsset(base, frame.image)),
+                patch ? loadReviewedImageElement(resolveSiblingAsset(base, patch.image)) : Promise.resolve(null)
+            ]).then(([image, mouthPatch]) => {
+                if (!this._renderingPaused && !this._reviewedHidden && generation === this._reviewedWarmGeneration
+                    && this.layeredMetadata === resource.metadata && this._reviewedIdleMetadata === resource.metadata
+                    && (resource.index === this._reviewedRetainedIdleIndex || this.reviewedEntryIndices(resource.data).includes(index))) {
+                    resource.failures.delete(index);
+                    resource.cache.set(index, image);
+                    if (mouthPatch) resource.patches.set(patch.image, mouthPatch);
+                }
+                return { image, patch: mouthPatch };
+            }).catch(error => {
+                const count = (resource.failures.get(index)?.count || 0) + 1;
+                resource.failures.set(index, { count, at: performance.now() + 250 * 2 ** (count - 1), expires: performance.now() + 30000 });
+                throw error;
+            }).finally(() => resource.pending.delete(index));
+            resource.pending.set(index, ready);
+            return ready;
+        }
+
+        warmReviewedIdle(index) {
+            const resource = this.reviewedIdleResources(index);
+            if (!resource || resource.warming || this._renderingPaused || this._reviewedHidden
+                || performance.now() < (resource.retryAt || 0)) return;
+            const frames = this.reviewedEntryIndices(resource.data);
+            if (frames.every(frame => resource.cache.has(frame))) return;
+            const base = this._trackedPlayback?.baseUrl || this.config.layered_metadata;
+            const generation = this._reviewedWarmGeneration;
+            let cursor = 0;
+            const worker = async () => {
+                while (cursor < frames.length && this.layeredMetadata === resource.metadata
+                    && this._reviewedIdleMetadata === resource.metadata && this.hasReviewedActions()
+                    && generation === this._reviewedWarmGeneration && !this._renderingPaused && !this._reviewedHidden) {
+                    const frame = frames[cursor++];
+                    if (this.reviewedIdleFailure(resource, frame)?.count >= 3) continue;
+                    await this.loadReviewedIdleFrame(resource, frame, base);
+                    // Yield between decodes; never enqueue a whole clip on the main thread.
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
+            };
+            resource.warming = Promise.allSettled([worker(), worker()]).then(results => {
+                const failure = results.find(result => result.status === 'rejected');
+                if (failure) console.warn('[PNGTuber] idle prewarm deferred', failure.reason);
+            }).finally(() => { resource.retryAt = performance.now() + 1000; resource.warming = null; });
+        }
+
+        prepareReviewedEntry(index) {
+            const metadata = this.layeredMetadata, data = metadata.tracked_animations[index];
+            if (this._reviewedEntryMetadata !== metadata) { this._reviewedEntryMetadata = metadata; this._reviewedEntries = new Map(); }
+            const cache = this._reviewedEntries;
+            if (cache.has(index)) return cache.get(index);
+            const base = this._trackedPlayback?.baseUrl || this.config.layered_metadata;
+            const idleResource = this.reviewedIdleResources(index);
+            const indices = this.reviewedEntryIndices(data);
+            const ready = idleResource
+                ? Promise.all(indices.map(async index => ({ ...await this.loadReviewedIdleFrame(idleResource, index, base), index })))
+                : Promise.all(indices.map(async index => {
+                const frame = data.frames[index];
+                const [image, patch] = await Promise.all([loadReviewedImageElement(resolveSiblingAsset(base, frame.image)),
+                    data.speech_mouth_patches && frame.mouth_patch
+                        ? loadReviewedImageElement(resolveSiblingAsset(base, frame.mouth_patch.image)) : null]);
+                return { image, patch, index };
+            }));
+            cache.set(index, ready);
+            ready.catch(() => { if (cache.get(index) === ready) cache.delete(index); });
+            while (cache.size > 2) cache.delete(cache.keys().next().value);
+            return ready;
+        }
+
+        reviewedPlaybackTick(timestamp) {
+            if (!this.hasReviewedActions() || this._reviewedPreparing || this._renderingPaused || this._reviewedHidden) return;
+            const playback = this._trackedPlayback;
+            if (!playback) return;
+            // Settle an emotion stranded by a replaced request only after transient work releases ownership.
+            if (!this.isSpeaking && !this.returnIdleTimer && this.pendingEmotion?.metadata === this.layeredMetadata
+                && !this.hasPendingReviewedAction() && !this.layeredSlotStack().length && !this._dragState && !this._touchZoomState
+                && this.flushPendingEmotion()) return;
+            if (this._reviewedRecovery && timestamp >= this._reviewedRecovery.at && !this._reviewedRetry) {
+                if (this._reviewedQueued) { this.finishReviewedAction(); return; }
+                if (this.reviewedIdleChoices(true).length) {
+                    const index = this.reviewedChooseIdle();
+                    this.requestReviewedState(index, { force: true, reviewedIdleEntry: true, failureFallback: true });
+                    return;
+                }
+                this._reviewedRecovery.at = timestamp + 5000;
+            }
+            if (this._reviewedRetry) {
+                const retry = this._reviewedRetry;
+                if (timestamp >= retry.at) {
+                    this._reviewedRetry = null;
+                    if (retry.handoff) this.finishReviewedAction();
+                    else if (!this.requestReviewedState(retry.index, retry.options)) this.flushReviewedSlotSync();
+                }
+                return;
+            }
+            if (this.tryReviewedDeadline(timestamp)) return;
+            const elapsed = timestamp - this.layeredAnimationStart;
+            const slot = playback.reviewedSlot;
+            if (slot?.kind === 'click' && this.layeredSlotStack().at(-1) === slot
+                && (playback.data.playback === 'once' ? this.reviewedActionComplete(playback, elapsed) : elapsed >= playback.data.duration_ms)) {
+                if (this._reviewedQueued) {
+                    this.layeredTransientSlots = this.layeredSlotStack().filter(item => item !== slot);
+                    this.finishReviewedAction();
+                } else this.clearLayeredTransientSlot('click');
+                return;
+            }
+            const queued = this._reviewedQueued;
+            if (queued && playback.data.playback === 'once' && !queued.warming
+                && elapsed >= playback.data.duration_ms - 500 && elapsed < playback.data.duration_ms) {
+                // Decode the next entry before the current one-shot reaches its last frame.
+                // This prepares resources only; normal request guards still own the handoff.
+                queued.warming = true;
+                this.prepareReviewedEntry(queued.index).catch(() => {});
+            }
+            const group = this.layeredStateCatalog().find(x => x.state_index === this.layeredStateIndex)?.group;
+            const activity = this.reviewedActivity();
+            if (!this._reviewedRecovery && group === 'leisure' && (this.isSpeaking || activity?.proactiveEnabled || activity?.busy
+                || (activity?.inputAt || 0) > (this._reviewedLeisureInputAt || 0))) {
+                if (this._reviewedQueued) this.finishReviewedAction();
+                else this.requestReviewedState(0, { force: true, source: 'reviewed-interrupt', returnToIdle: true });
+                return;
+            }
+            const speakingOwnsPlayback = slot?.kind === 'talking' && this.isSpeaking && this.layeredSlotStack().at(-1) === slot;
+            if (!this._reviewedRecovery && playback.data.playback === 'once' && this.reviewedActionComplete(playback, elapsed)
+                && (!speakingOwnsPlayback || this._reviewedQueued)
+                && (!this._reviewedHoldLast || this._reviewedQueued)
+                && this._reviewedReturnDeadline == null) {
+                this.finishReviewedAction(); return;
+            }
+            const idle = group === 'idle';
+            if (idle) this._reviewedIdleSince ??= timestamp;
+            if (idle && activity?.inputAt && activity.inputAt !== this._reviewedInputAt) {
+                this._reviewedInputAt = activity.inputAt;
+                this._reviewedIdleSince = Math.max(this._reviewedIdleSince, timestamp - Math.max(0, Date.now() - activity.inputAt));
+            }
+            const eligible = idle && this.reviewedLeisureEligible(activity);
+            if (!eligible) this._reviewedIdleSince = null;
+            else {
+                this._reviewedIdleSince ??= timestamp;
+                if (timestamp - this._reviewedIdleSince >= this.reviewedLeisureDelay()) {
+                    const index = this.reviewedPick('leisure');
+                    this._reviewedIdleSince = null;
+                    if (index !== null) this.requestReviewedState(index, { source: 'reviewed-leisure' });
+                    return;
+                }
+            }
+            if (idle && !this._dragState && !this._touchZoomState) {
+                const list = this.layeredMetadata.reviewed_actions.groups.idle || [];
+                // Warm the other variant only after the active loop is fully resident.
+                const data = playback.data, loop = data.loop || {};
+                const end = Math.max(1, Math.min(data.duration_ms, Number(loop.end_ms) || data.duration_ms));
+                const start = Math.max(0, Math.min(end - 1, Number(loop.start_ms) || 0));
+                // Include the head samples used by crossfade, excluding trimmed tails.
+                if (data.frames.every((frame, index) => frame.time_ms >= end
+                    || frame.time_ms + frame.duration_ms <= start || playback.cache.has(index))) {
+                    for (const index of list) if (index !== this.layeredStateIndex) this.warmReviewedIdle(index);
+                }
+                // The selected idle loops until an actual action/model change.
+                // Prewarming prepares a later return; it never schedules a variant switch.
+            }
+        }
+
+        drawReviewedTransition(ctx, timestamp, snapshot = false) {
+            const transition = this._reviewedTransition;
+            if (!transition || !this.hasReviewedActions()) return;
+            const mix = (timestamp - transition.at) / 80;
+            if (mix >= 1) { if (!snapshot) this._reviewedTransition = null; return; }
+            ctx.save(); ctx.globalAlpha = Math.max(0, 1 - mix);
+            ctx.drawImage(transition.snapshot, 0, 0,
+                this.layeredCanvasLogicalWidth, this.layeredCanvasLogicalHeight);
+            ctx.restore();
+        }
+
+        handleReviewedVisit(msg) {
+            if (!this.hasReviewedActions() || !msg?.visit_id || msg.side !== 'guest') return false;
+            if (msg.recovery) {
+                if (msg.action === 'restored') {
+                    // A same-visit snapshot must preserve an accepted departure in flight.
+                    if (this._reviewedVisit !== msg.visit_id) this._reviewedVisitPermit = null;
+                    this._reviewedVisit = msg.visit_id;
+                }
+                if (msg.action === 'ended' && this._reviewedVisit === msg.visit_id) {
+                    this._reviewedVisit = null; this._reviewedVisitPermit = null;
+                }
+                return false;
+            }
+            if (msg.action === 'departed' && this._reviewedVisit !== msg.visit_id) {
+                this._reviewedVisit = msg.visit_id;
+                const index = this.reviewedPick('visit-leave');
+                this._reviewedVisitPermit = {};
+                return index !== null && this.requestReviewedState(index, { source: 'reviewed-visit', visitPermit: this._reviewedVisitPermit });
+            }
+            if (msg.action === 'ended' && this._reviewedVisit === msg.visit_id) {
+                this._reviewedVisit = null;
+                const index = this.reviewedPick('visit-return');
+                this._reviewedVisitPermit = {};
+                return index !== null && this.requestReviewedState(index, { source: 'reviewed-visit', visitPermit: this._reviewedVisitPermit });
+            }
+            return false;
+        }
+
+        validateTrackedAnimation(data) {
+            if (!data || typeof data !== 'object') throw new Error('invalid tracked animation');
+            const frames = data.frames;
+            if (!Array.isArray(frames) || !frames.length || frames.length > 2000
+                || !Number.isFinite(data.duration_ms) || data.duration_ms <= 0) {
+                throw new Error('invalid tracked animation timeline');
+            }
+            let end = 0;
+            for (const frame of frames) {
+                if (!Number.isFinite(frame.time_ms) || frame.time_ms < 0 || Math.abs(frame.time_ms - end) > 1e-6
+                    || !Number.isFinite(frame.duration_ms) || frame.duration_ms <= 0
+                    || !Number.isFinite(frame.x) || !Number.isFinite(frame.y)
+                    || typeof frame.image !== 'string' || !frame.image) {
+                    throw new Error('invalid tracked animation frame');
+                }
+                end += frame.duration_ms;
+            }
+            if (Math.abs(end - data.duration_ms) > 1e-6) throw new Error('tracked animation duration mismatch');
+            const crop = data.mouth_crop;
+            if (data.lipsync !== false && (!Array.isArray(crop) || crop.length !== 4
+                || !crop.every(Number.isFinite) || crop[0] < 0 || crop[1] < 0
+                || crop[2] <= 0 || crop[3] <= 0)) throw new Error('invalid mouth crop');
+            if ((data.width !== undefined && !(Number.isFinite(data.width) && data.width > 0))
+                || (data.height !== undefined && !(Number.isFinite(data.height) && data.height > 0))) {
+                throw new Error('invalid tracked animation dimensions');
+            }
+        }
+
+        validateReviewedMetadata(metadata) {
+            if (metadata.reviewed_actions?.version !== 1) return;
+            const tracks = metadata.tracked_animations;
+            const count = metadata.state_count;
+            if (!tracks || !Number.isInteger(count) || count < 1 || !metadata.reviewed_actions.groups
+                || !Array.isArray(metadata.state_catalog) || metadata.state_catalog.length !== count) throw new Error('invalid reviewed metadata');
+            for (let index = 0; index < count; index++) {
+                if (!tracks[index]) throw new Error('missing reviewed track');
+                this.validateTrackedAnimation(tracks[index]);
+                if (!['once', 'loop'].includes(tracks[index].playback)) throw new Error('invalid reviewed playback');
+            }
+            const catalog = metadata.state_catalog.map(row => row.state_index);
+            if (new Set(catalog).size !== count || catalog.some(index => !Number.isInteger(index) || index < 0 || index >= count)) throw new Error('invalid reviewed catalog');
+            for (const list of Object.values(metadata.reviewed_actions.groups)) {
+                if (!Array.isArray(list) || new Set(list).size !== list.length
+                    || list.some(index => !Number.isInteger(index) || index < 0 || index >= count)) throw new Error('invalid reviewed group');
+            }
+            const idle = metadata.reviewed_actions.groups.idle;
+            if (!Array.isArray(idle) || !idle.length || idle.some(index => tracks[index].playback !== 'loop')) throw new Error('invalid reviewed idle group');
+        }
+
+        initializeTrackedPlayback(metadata, baseUrl) {
+            if (this._reviewedSessionMetadata !== metadata) {
+                this.cancelReviewedRequests(true);
+                this._reviewedSessionMetadata = metadata;
+                this._reviewedEntries = new Map();
+            }
+            const data = metadata.tracked_animations?.[this.layeredStateIndex]
+                || metadata.tracked_animation;
+            if (!data) { this._trackedPlayback = null; return; }
+            this.validateTrackedAnimation(data);
+            const initialIndex = this.trackedLoopSelection(data, 0).index;
+            if (this.hasReviewedActions() && metadata.reviewed_actions.groups.idle.includes(this.layeredStateIndex)) {
+                this.retainReviewedIdle(this.layeredStateIndex);
+            }
+            const idleResource = this.reviewedIdleResources(this.layeredStateIndex);
+            this._trackedPlayback = {
+                data, baseUrl, cache: data === metadata.tracked_animation && !data.speech_mouth_patches
+                    ? new Map([[initialIndex, this.layeredImages.get(0)]]) : new Map(),
+                mouthPatches: new Map(),
+                pending: new Set(), failed: new Set(), retries: new Map(), lastIndex: initialIndex, initialIndex,
+                openness: 0, lastDraw: 0, idleResource
+            };
+            if (idleResource) {
+                this._trackedPlayback.cache = idleResource.cache;
+                this._trackedPlayback.mouthPatches = idleResource.patches;
+            }
+        }
+
+        requestTrackedFrame(index) {
+            const playback = this._trackedPlayback;
+            if (!playback || playback.cache.has(index) || playback.pending.has(index) || playback.pending.size >= 6) return;
+            if (playback.failed.has(index)) {
+                if (!playback.idleResource || performance.now() < (playback.retries.get(index)?.expires ?? Infinity)) return;
+                playback.failed.delete(index);
+                playback.retries.delete(index);
+            }
+            const retry = playback.retries.get(index);
+            if (retry && performance.now() < retry.at) return;
+            const onFailure = error => {
+                if (this._trackedPlayback !== playback) return;
+                const count = (playback.retries.get(index)?.count || 0) + 1;
+                playback.retries.set(index, { count, at: performance.now() + 250 * 2 ** (count - 1), expires: performance.now() + 30000 });
+                if (count >= 3) playback.failed.add(index);
+                console.warn('[PNGTuber] tracked frame unavailable:', index, error);
+            };
+            playback.pending.add(index);
+            const frame = playback.data.frames[index];
+            if (playback.idleResource) {
+                this.loadReviewedIdleFrame(playback.idleResource, index, playback.baseUrl).catch(onFailure).finally(() => playback.pending.delete(index));
+                return;
+            }
+            const src = resolveSiblingAsset(playback.baseUrl, frame.image);
+            const patch = playback.data.speech_mouth_patches && frame.mouth_patch;
+            const reviewed = this.hasReviewedActions();
+            const loadFrame = reviewed ? loadReviewedImageElement : loadImageElement;
+            const patchLoad = patch ? loadFrame(resolveSiblingAsset(playback.baseUrl, patch.image)) : Promise.resolve(null);
+            Promise.all([loadFrame(src), patchLoad]).then(async ([image, mouthPatch]) => {
+                // Publish body and its matching speech plate together, after both decode.
+                if (!reviewed) await Promise.all([image, mouthPatch].filter(Boolean).map(item =>
+                    typeof item.decode === 'function' ? item.decode() : Promise.resolve()));
+                if (this._trackedPlayback !== playback) return;
+                playback.cache.set(index, image);
+                if (mouthPatch) playback.mouthPatches.set(patch.image, mouthPatch);
+                while (playback.cache.size > 12) {
+                    const evicted = [...playback.cache.keys()].find(key => key !== playback.lastIndex && key !== playback.lastSelection?.blendIndex);
+                    playback.cache.delete(evicted);
+                    const oldPatch = playback.data.frames[evicted].mouth_patch;
+                    if (oldPatch && ![...playback.cache.keys()].some(key => playback.data.frames[key].mouth_patch?.image === oldPatch.image)) {
+                        playback.mouthPatches.delete(oldPatch.image);
+                    }
+                }
+            }).catch(onFailure).finally(() => playback.pending.delete(index));
+        }
+
+        trackedLoopSelection(data, elapsed) {
+            if (data.playback === 'once') {
+                const time = Math.min(data.duration_ms - 0.001, Math.max(0, elapsed));
+                const index = data.frames.findIndex(frame => time < frame.time_ms + frame.duration_ms);
+                return { index: index < 0 ? data.frames.length - 1 : index, blendIndex: null, mix: 0 };
+            }
+            const loop = data.loop || {};
+            const end = Math.max(1, Math.min(data.duration_ms, Number(loop.end_ms) || data.duration_ms));
+            const start = Math.max(0, Math.min(end - 1, Number(loop.start_ms) || 0));
+            const overlap = Math.max(0, Math.min((end - start) / 3, Number(loop.crossfade_ms) || 0));
+            const time = start + overlap + Math.max(0, elapsed) % (end - start - overlap);
+            const frameAt = (at) => {
+                const index = data.frames.findIndex((frame) => at < frame.time_ms + frame.duration_ms);
+                return index < 0 ? data.frames.length - 1 : index;
+            };
+            if (!overlap || time < end - overlap) {
+                return { index: frameAt(time), blendIndex: null, mix: 0 };
+            }
+            const progress = (time - (end - overlap)) / overlap;
+            return { index: frameAt(time), blendIndex: frameAt(start + time - (end - overlap)),
+                mix: progress * progress * (3 - 2 * progress) };
+        }
+
+        classifyTrackedViseme(f1, f2) {
+            if (!(Number.isFinite(f1) && Number.isFinite(f2) && f1 > 0 && f2 > f1)) return 'a';
+            const vowels = { a: [800, 1400], e: [550, 2100], i: [300, 2600], o: [550, 1000], u: [350, 900] };
+            return Object.keys(vowels).reduce((best, key) => {
+                const distance = ([first, second]) => Math.log(f1 / first) ** 2 + 1.6 * Math.log(f2 / second) ** 2;
+                return distance(vowels[key]) < distance(vowels[best]) ? key : best;
+            }, 'a');
+        }
+
+        estimateTrackedFormants(bytes, sampleRate) {
+            // LPC estimates broad vowel resonances. This is an audio approximation,
+            // not phoneme recognition; timed visemes can override it when available.
+            const step = Math.max(1, Math.round(sampleRate / 12000));
+            const rate = sampleRate / step, count = Math.floor(bytes.length / step);
+            if (count < 80) return null;
+            const signal = new Float64Array(count);
+            let previous = 0;
+            for (let i = 0; i < count; i++) {
+                const value = (bytes[i * step] - 128) / 128;
+                signal[i] = (value - 0.96 * previous) * (0.54 - 0.46 * Math.cos(2 * Math.PI * i / (count - 1)));
+                previous = value;
+            }
+            const order = 16, r = new Float64Array(order + 1);
+            for (let lag = 0; lag <= order; lag++) {
+                for (let i = lag; i < count; i++) r[lag] += signal[i] * signal[i - lag];
+            }
+            if (r[0] < 0.00001) return null;
+            let a = new Float64Array(order + 1), error = r[0]; a[0] = 1;
+            for (let n = 1; n <= order; n++) {
+                let value = r[n];
+                for (let j = 1; j < n; j++) value += a[j] * r[n - j];
+                const reflection = Math.max(-0.98, Math.min(0.98, -value / Math.max(error, 1e-9)));
+                const next = a.slice(); next[n] = reflection;
+                for (let j = 1; j < n; j++) next[j] = a[j] + reflection * a[n - j];
+                a = next; error *= 1 - reflection * reflection;
+            }
+            const spectrum = [];
+            for (let frequency = 175; frequency <= 3200; frequency += 25) {
+                let real = 1, imaginary = 0;
+                for (let j = 1; j <= order; j++) {
+                    const phase = -2 * Math.PI * frequency / rate * j;
+                    real += a[j] * Math.cos(phase); imaginary += a[j] * Math.sin(phase);
+                }
+                spectrum.push({ frequency, power: 1 / Math.max(1e-8, real * real + imaginary * imaginary) });
+            }
+            const peaks = spectrum.filter((value, i) => i > 0 && i < spectrum.length - 1
+                && value.power > spectrum[i - 1].power && value.power >= spectrum[i + 1].power);
+            const strongest = values => values.sort((x, y) => y.power - x.power)[0];
+            const first = peaks.filter(p => p.frequency >= 200 && p.frequency <= 1000).sort((x, y) => x.frequency - y.frequency)[0];
+            if (!first) return null;
+            const second = strongest(peaks.filter(p => p.frequency >= Math.max(850, first.frequency + 350) && p.frequency <= 3100));
+            return second ? [first.frequency, second.frequency] : null;
+        }
+
+        setTrackedVisemeTimeline(cues, startMs = performance.now()) {
+            const supported = new Set(['a', 'e', 'i', 'o', 'u', 'closed']);
+            if (!Array.isArray(cues) || !Number.isFinite(startMs)) return false;
+            let end = 0;
+            for (const cue of cues) {
+                if (!cue || !supported.has(cue.viseme) || !Number.isFinite(cue.start_ms)
+                    || !Number.isFinite(cue.end_ms) || cue.start_ms < end || cue.end_ms <= cue.start_ms) return false;
+                end = cue.end_ms;
+            }
+            this._trackedVisemeTimeline = { cues: cues.map(cue => ({ ...cue })), startMs };
+            return true;
+        }
+
+        updateTrackedViseme(bytes, analyser, rms, timestamp) {
+            const timeline = this._trackedVisemeTimeline;
+            if (timeline) {
+                const at = timestamp - timeline.startMs;
+                const cue = timeline.cues.find(c => at >= c.start_ms && at < c.end_ms);
+                this._trackedViseme = cue ? cue.viseme : 'closed';
+                this._trackedVisemeSource = 'timed-cues';
+                return;
+            }
+            if (rms < 0.012 || timestamp - (this._trackedVisemeAt || 0) < 65) return;
+            this._trackedVisemeAt = timestamp;
+            const formants = this.estimateTrackedFormants(bytes, Number(analyser.context?.sampleRate) || 48000);
+            if (!formants) return;
+            const candidate = this.classifyTrackedViseme(...formants);
+            // Require two consecutive votes before switching to prevent vowel chatter.
+            if (this._trackedVisemeVote === candidate) this._trackedViseme = candidate;
+            else this._trackedVisemeVote = candidate;
+            this._trackedVisemeSource = 'audio-estimate';
+        }
+
+        drawTrackedVectorMouth(ctx, frame, amount) {
+            const rawAngle = Number(frame.mouth_rotation);
+            const angle = Number.isFinite(rawAngle) ? Math.max(-0.35, Math.min(0.35, rawAngle)) : 0;
+            const perspective = frame.mouth_perspective;
+            const bounded = (value, fallback, low, high) => Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
+            const sx = bounded(perspective?.scale_x, 1, 0.8, 1.12);
+            const sy = bounded(perspective?.scale_y, 1, 0.8, 1.12);
+            const shear = bounded(perspective?.shear, 0, -0.08, 0.08);
+            if (!angle && sx === 1 && sy === 1 && shear === 0) return this.drawTrackedVectorMouthLocal(ctx, frame, amount);
+            ctx.save();
+            ctx.translate(frame.x, frame.y + 3);
+            ctx.rotate(angle);
+            if (sx !== 1 || sy !== 1 || shear !== 0) ctx.transform(sx, shear, shear, sy, 0, 0);
+            try {
+                return this.drawTrackedVectorMouthLocal(ctx, { ...frame, x: 0, y: -3 }, amount);
+            } finally {
+                ctx.restore();
+            }
+        }
+
+        drawTrackedVectorMouthLocal(ctx, frame, amount) {
+            const playback = this._trackedPlayback;
+            if (playback.data.speech_mouth_patches && this.isSpeaking && amount < 0.04) {
+                const frown = ['sad', 'angry'].includes(playback.data.mouth_emotion);
+                ctx.save(); ctx.globalAlpha = 1; ctx.strokeStyle = '#4b333b'; ctx.lineWidth = 1.2;
+                ctx.beginPath(); ctx.moveTo(frame.x - 10, frame.y + 3);
+                ctx.quadraticCurveTo(frame.x, frame.y + (frown ? -1 : 7), frame.x + 10, frame.y + 3);
+                ctx.stroke(); ctx.restore(); return;
+            }
+            const profiles = { a: [25, 21, 0.0], e: [30, 11, 0.5], i: [32, 6, 0.8], o: [16, 20, 0.0], u: [12, 12, 0.0], closed: [22, 0.5, 0] };
+            const target = profiles[this._trackedViseme] || profiles.a;
+            const shape = playback.visemeShape || (playback.visemeShape = target.slice());
+            const now = playback.lastDraw || performance.now();
+            const dt = Math.max(0, Math.min(80, now - (playback.visemeDrawAt ?? now - 16)));
+            playback.visemeDrawAt = now;
+            const blend = 1 - Math.exp(-dt / 45);
+            for (let i = 0; i < shape.length; i++) shape[i] += (target[i] - shape[i]) * blend;
+            const width = shape[0] * (0.88 + amount * 0.12), height = Math.max(0.7, shape[1] * amount);
+            const x = frame.x, y = frame.y + 3;
+            ctx.save(); ctx.globalAlpha = Math.min(1, amount / 0.12);
+            ctx.beginPath(); ctx.ellipse(x, y, width / 2, height / 2, 0, 0, Math.PI * 2);
+            ctx.fillStyle = '#69414b'; ctx.fill(); ctx.clip();
+            if (height > 4) {
+                ctx.fillStyle = '#cb8c96'; ctx.beginPath();
+                ctx.ellipse(x, y + height * 0.42, width * 0.35, height * 0.28, 0, 0, Math.PI * 2);ctx.fill();
+            }
+            if (shape[2] > 0.1) {
+                ctx.fillStyle = '#fff5ee';
+                ctx.fillRect(x - width / 2, y - height / 2, width, Math.min(height * 0.4, 3.5) * shape[2]);
+            }
+            ctx.restore();ctx.save();ctx.globalAlpha = Math.min(1, amount / 0.12);
+            ctx.strokeStyle = '#4b333b';ctx.lineWidth = 0.9;
+            ctx.beginPath();ctx.ellipse(x, y, width / 2, height / 2, 0, 0, Math.PI * 2);ctx.stroke();ctx.restore();
+        }
+
+        drawTrackedMouth(ctx, image, frame, amount) {
+            if (this._trackedPlayback.data.lipsync === false) return;
+            const mouth = this.layeredImages.get(1);
+            const playback = this._trackedPlayback;
+            const speechPlate = playback.data.speech_mouth_patches === true;
+            if ((!mouth && playback.data.mouth_renderer !== 'viseme_v1')
+                || (amount < 0.008 && !(speechPlate && this.isSpeaking))) return;
+            const patch = speechPlate && frame.mouth_patch;
+            const patchImage = patch && playback.mouthPatches.get(patch.image);
+            const coverAlpha = speechPlate && this.isSpeaking ? 1 : Math.min(1, amount / 0.18);
+            if (patchImage) {
+                ctx.save(); ctx.globalAlpha = coverAlpha;
+                ctx.drawImage(patchImage, patch.x, patch.y, patch.width, patch.height);
+                ctx.restore();
+                this.drawTrackedVectorMouth(ctx, frame, amount);
+                return;
+            }
+            ctx.save();
+            ctx.globalAlpha = coverAlpha;
+            ctx.beginPath();
+            const coverWidth = Math.max(42, Math.min(speechPlate ? 96 : 68, (Number(frame.mouth_width) || 32) + 10));
+            const coverHeight = Math.max(22, Math.min(speechPlate ? 80 : 40, (Number(frame.mouth_height) || 12) + 10));
+            ctx.ellipse(frame.x, frame.y + 1, coverWidth / 2, coverHeight / 2, 0, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.drawImage(image, frame.x - coverWidth / 2, frame.y - coverHeight / 2 - 7, coverWidth, 7,
+                frame.x - coverWidth / 2, frame.y + 1 - coverHeight / 2, coverWidth, coverHeight);
+            ctx.restore();
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, amount / 0.12);
+            if (this._trackedPlayback.data.mouth_renderer === 'viseme_v1') {
+                ctx.restore();
+                this.drawTrackedVectorMouth(ctx, frame, amount);
+                return;
+            }
+            const width = 23 * (0.86 + 0.14 * amount);
+            ctx.drawImage(mouth, ...this._trackedPlayback.data.mouth_crop,
+                frame.x - width / 2, frame.y - 1.5, width, Math.max(0.8, 16 * amount));
+            ctx.restore();
+        }
+
+        drawTrackedPlayback(ctx, timestamp, snapshot = false, playbackTicked = false) {
+            if (!snapshot && !playbackTicked) this.reviewedPlaybackTick(timestamp);
+            const playback = this._trackedPlayback;
+            const data = playback.data;
+            const bodyTimestamp = this._reviewedBodyFrozenAt ?? timestamp;
+            const elapsed = Math.max(0, bodyTimestamp - (this.layeredAnimationStart || bodyTimestamp));
+            const selection = snapshot ? (playback.lastSelection || { index: playback.lastIndex, blendIndex: null, mix: 0 })
+                : this.trackedLoopSelection(data, elapsed);
+            const index = selection.index;
+            if (!snapshot) this.requestTrackedFrame(index);
+            if (!snapshot && selection.blendIndex !== null) this.requestTrackedFrame(selection.blendIndex);
+            // Decode contiguous upcoming samples. Fixed millisecond jumps can skip
+            // the very next frame at 24 fps and repeatedly stall on an uncached frame.
+            const loop = data.loop || {};
+            const end = Math.max(1, Math.min(data.duration_ms, Number(loop.end_ms) || data.duration_ms));
+            const start = Math.max(0, Math.min(end - 1, Number(loop.start_ms) || 0));
+            const overlap = Math.max(0, Math.min((end - start) / 3, Number(loop.crossfade_ms) || 0));
+            let aheadElapsed = elapsed, ahead = selection;
+            for (let step = 0; !snapshot && step < 5; step++) {
+                const once = data.playback === 'once';
+                const phase = once ? Math.min(aheadElapsed, data.duration_ms - 0.001)
+                    : start + overlap + aheadElapsed % (end - start - overlap);
+                const frame = data.frames[ahead.index];
+                let boundary = Math.min(frame.time_ms + frame.duration_ms, once ? data.duration_ms : end);
+                if (!once && overlap && phase < end - overlap) boundary = Math.min(boundary, end - overlap);
+                let delta = boundary - phase;
+                if (ahead.blendIndex !== null) {
+                    const head = data.frames[ahead.blendIndex];
+                    const headPhase = start + phase - (end - overlap);
+                    delta = Math.min(delta, head.time_ms + head.duration_ms - headPhase);
+                }
+                aheadElapsed += Math.max(0, delta) + 0.001;
+                ahead = this.trackedLoopSelection(data, aheadElapsed);
+                this.requestTrackedFrame(ahead.index);
+                if (ahead.blendIndex !== null) this.requestTrackedFrame(ahead.blendIndex);
+            }
+            if (!snapshot && playback.cache.has(index)) playback.lastIndex = index;
+            const image = playback.cache.get(playback.lastIndex) || this.layeredImages.get(0);
+            const frame = data.frames[playback.cache.has(playback.lastIndex) ? playback.lastIndex : playback.initialIndex];
+            if (!image) return false;
+            // Keep the loaded idle body visible until the requested action has a decoded frame.
+            if (!playback.cache.size) {
+                ctx.save();
+                const padding = Number(this.layeredCanvasPadding) || 0;
+                ctx.translate(padding, padding);
+                ctx.drawImage(image, 0, 0, this.layeredMetadata.canvas.width, this.layeredMetadata.canvas.height);
+                ctx.restore();
+                return true;
+            }
+            const dt = Math.min(80, Math.max(0, timestamp - (playback.lastDraw || timestamp)));
+            if (!snapshot) playback.lastDraw = timestamp;
+            const target = this.isSpeaking && !(data.mouth_renderer === 'viseme_v1' && this._trackedViseme === 'closed')
+                ? (this.lipSyncFrame ? this.lipSyncMouthOpen : (this.speakingMouthOpen ? 0.7 : 0))
+                : 0;
+            const tau = target > playback.openness ? 42 : 78;
+            if (!snapshot) {
+                playback.openness += (Math.max(0, Math.min(1, target)) - playback.openness) * (1 - Math.exp(-dt / tau));
+                // Below the existing quiet-render threshold no mouth is visible.
+                if (this.hasReviewedActions() && !this.isSpeaking && playback.openness < 0.001) playback.openness = 0;
+            }
+            const amount = playback.openness;
+            const padding = Number(this.layeredCanvasPadding) || 0;
+            const blendImage = selection.blendIndex === null ? null : playback.cache.get(selection.blendIndex);
+            const mix = blendImage ? selection.mix : 0;
+            if (!snapshot) playback.lastSelection = { index: playback.lastIndex,
+                blendIndex: mix ? selection.blendIndex : null, mix, timestamp };
+            if (!mix) {
+                ctx.save();
+                ctx.translate(padding, padding);
+                if (data.width && data.height) {
+                    ctx.scale(this.layeredMetadata.canvas.width / data.width,
+                        this.layeredMetadata.canvas.height / data.height);
+                }
+                ctx.drawImage(image, 0, 0);
+                this.drawTrackedMouth(ctx, image, frame, amount);
+                ctx.restore();
+                this.drawReviewedTransition(ctx, snapshot ? (selection.timestamp ?? timestamp) : timestamp, snapshot);
+                return true;
+            }
+            const scratch = snapshot ? document.createElement('canvas')
+                : playback.mixCanvas || (playback.mixCanvas = document.createElement('canvas'));
+            const hasTrackSize = data.width && data.height;
+            const width = Number(hasTrackSize ? data.width : this.layeredMetadata.canvas.width);
+            const height = Number(hasTrackSize ? data.height : this.layeredMetadata.canvas.height);
+            if (scratch.width !== width) scratch.width = width;
+            if (scratch.height !== height) scratch.height = height;
+            const mixContext = scratch.getContext('2d');
+            const drawSample = (body, sample, weight) => {
+                mixContext.clearRect(0, 0, scratch.width, scratch.height);
+                mixContext.drawImage(body, 0, 0);
+                this.drawTrackedMouth(mixContext, body, sample, amount);
+                ctx.globalAlpha = weight;
+                ctx.drawImage(scratch, 0, 0);
+            };
+            ctx.save();
+            ctx.translate(padding, padding);
+            if (hasTrackSize) ctx.scale(this.layeredMetadata.canvas.width / data.width, this.layeredMetadata.canvas.height / data.height);
+            drawSample(image, frame, 1 - mix);
+            if (mix > 0) {
+                ctx.globalCompositeOperation = 'lighter';
+                drawSample(blendImage, data.frames[selection.blendIndex], mix);
+            }
+            ctx.restore();
+            this.drawReviewedTransition(ctx, snapshot ? (selection.timestamp ?? timestamp) : timestamp, snapshot);
+            return true;
+        }
+
         hasMotionLayersForCurrentState(stateName = this.state || 'idle') {
             if (!this.isLayeredActive()) return false;
+            if (this._trackedPlayback) return true;
             if (this.stateHasModelMotion(stateName) || this.layeredPointerNeedsFrame()) return true;
             const layers = Array.isArray(this.layeredMetadata.layers) ? this.layeredMetadata.layers : [];
             return layers.some((layer) => {
@@ -1376,6 +2625,12 @@
         // 满帧余温。否则以 PNGTUBER_ANIMATION_IDLE_FPS 定时器低频驱动（避免
         // rAF 请求把 Blink 主帧调度顶到显示器刷新率——live2d round-2 同款策略）。
         _layeredAnimationNeedsFullRate(timestamp) {
+            if (this.hasReviewedActions()) {
+                if (this.isSpeaking || this._trackedPlayback?.openness > 0.001 || this._dragState || this._touchZoomState
+                    || this._reviewedTransition) return true;
+                const playback = this._trackedPlayback;
+                return !!playback && this.trackedLoopSelection(playback.data, timestamp - this.layeredAnimationStart).mix > 0;
+            }
             try {
                 // 页面级豁免（demo/模型管理器等）：与 VRM/MMD governor 的豁免对齐
                 if (window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ === true) return true;
@@ -1393,7 +2648,7 @@
         }
 
         startLayeredAnimationLoop(options = {}) {
-            if (this._renderingPaused) return;
+            if (this._renderingPaused || this._reviewedHidden || this._trackedPlayback?.entryPending) return;
             this.startLayeredBreathingLoop();
             if (this.layeredAnimationFrame) {
                 // 已在低频定时器驱动中且此刻需要满帧：立即升频，不等下一拍
@@ -1430,7 +2685,7 @@
                     this._layeredAnimationDriveMode = 'timer';
                     this.layeredAnimationFrame = setTimeout(
                         () => tick(performance.now()),
-                        Math.round(1000 / PNGTUBER_ANIMATION_IDLE_FPS)
+                        Math.round(1000 / (this.hasReviewedActions() ? 30 : PNGTUBER_ANIMATION_IDLE_FPS))
                     );
                 }
             };
@@ -1439,9 +2694,9 @@
             this.layeredAnimationFrame = requestAnimationFrame(tick);
         }
 
-        restartLayeredAnimationLoop() {
+        restartLayeredAnimationLoop(options = {}) {
             this.stopLayeredAnimationLoop();
-            this.startLayeredAnimationLoop();
+            this.startLayeredAnimationLoop(options);
         }
 
         layeredBreathingEnabled() {
@@ -2463,9 +3718,36 @@
                 0.0001,
                 Number(renderTarget?.scaleY ?? this.layeredCanvasScaleY) || 1
             );
+            const playback = this._trackedPlayback;
+            let playbackTicked = false;
+            if (!renderTarget && this.hasReviewedActions() && playback?.idleResource
+                && !this.isSpeaking && playback.openness === 0 && !this._reviewedTransition) {
+                this.reviewedPlaybackTick(timestamp);
+                playbackTicked = true;
+                const selection = this.trackedLoopSelection(playback.data, Math.max(0, timestamp - this.layeredAnimationStart));
+                const last = playback.lastCanvasDraw;
+                if (this._trackedPlayback === playback && selection.mix === 0 && last
+                    && playback.cache.has(selection.index) && last.speaking === false
+                    && last.viseme === this._trackedViseme
+                    && last.index === selection.index && last.image === playback.cache.get(selection.index)
+                    && last.width === canvas.width && last.height === canvas.height
+                    && last.scaleX === renderScaleX && last.scaleY === renderScaleY
+                    && last.padding === this.layeredCanvasPadding) return true;
+            }
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.setTransform(renderScaleX, 0, 0, renderScaleY, 0, 0);
+            if (this._trackedPlayback) {
+                const drawn = this.drawTrackedPlayback(ctx, timestamp, Boolean(renderTarget), playbackTicked);
+                const active = this._trackedPlayback;
+                if (!renderTarget && drawn && active) active.lastCanvasDraw = {
+                    index: active.lastSelection?.mix ? null : active.lastIndex,
+                    image: active.cache.get(active.lastIndex), width: canvas.width, height: canvas.height,
+                    scaleX: renderScaleX, scaleY: renderScaleY, padding: this.layeredCanvasPadding,
+                    speaking: this.isSpeaking, viseme: this._trackedViseme
+                };
+                return drawn;
+            }
             const layers = Array.isArray(this.layeredMetadata.layers) ? this.layeredMetadata.layers : [];
             if (this.isLayeredPlusModel()) {
                 return this.drawPlusLayerTree(ctx, layers, stateName, timestamp);
@@ -2552,14 +3834,48 @@
         }
 
         showDragImage() {
+            if (this.hasReviewedActions()) {
+                const index = this.reviewedPick('drag');
+                if (index !== null) this.requestReviewedState(index, { source: 'reviewed-drag' });
+                return;
+            }
+            // 分层：拖动是"用这个动作演一演"，只有状态目录里真有 drag 这一格才接管
+            if (this.setLayeredTransientSlot('drag')) {
+                this.applyTransform();
+                this.updateLockIconPosition();
+                return;
+            }
+            // Position-only dragging does not replace a tracked body's pose.
+            if (this._trackedPlayback && this.isLayeredActive()) return;
             this.showTransientImage(this.config.drag_image || this.config.idle_image);
         }
 
         showClickImage() {
+            const restarting = this.layeredTransientSlots?.at(-1)?.kind === 'click';
+            if (this.setLayeredTransientSlot('click')) {
+                if (restarting && !this.hasReviewedActions()) {
+                    this.restartLayeredAnimationLoop();
+                    this.drawLayeredState();
+                }
+                this.applyTransform();
+                this.updateLockIconPosition();
+                const stateName = this.state || 'idle';
+                let durationMs = 0;
+                for (const layer of this.layeredMetadata.layers || []) {
+                    const image = this.layeredImages.get(layer._imageIndex);
+                    if (!image || !this.shouldRenderLayer(layer, stateName)) continue;
+                    const layerState = this.layerStateForRender(layer, stateName);
+                    durationMs = Math.max(durationMs, this.stateFrameInfo(layer, layerState, image).durationMs);
+                }
+                return durationMs || DEFAULT_CLICK_DURATION_MS;
+            }
             this.showTransientImage(this.config.click_image || this.config.talking_image || this.config.idle_image);
+            return null;
         }
 
         restoreStateImage() {
+            this.clearLayeredTransientSlot('drag');
+            this.clearLayeredTransientSlot('click');
             this.setState(this.state || 'idle');
         }
 
@@ -2630,13 +3946,30 @@
             return Number.isFinite(value) ? value : fallback;
         }
 
+        getModelScaleLimits() {
+            // Optional per-model policy; absent/invalid metadata keeps existing limits.
+            const limits = this.layeredMetadata?.scale_limits;
+            if (!limits || typeof limits !== 'object') return { min: SCALE_MIN, max: SCALE_MAX };
+            const valid = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
+            if (valid(limits.min) && valid(limits.max) && limits.min > limits.max) return { min: SCALE_MIN, max: SCALE_MAX };
+            const min = valid(limits.min) ? clampNumber(limits.min, SCALE_MIN, SCALE_MAX, SCALE_MIN) : SCALE_MIN;
+            const max = valid(limits.max) ? clampNumber(limits.max, SCALE_MIN, SCALE_MAX, SCALE_MAX) : SCALE_MAX;
+            return min <= max ? { min, max } : { min: SCALE_MIN, max: SCALE_MAX };
+        }
+
+        clampModelScale(value, fallback = 1) {
+            const limits = this.getModelScaleLimits();
+            return clampNumber(value, limits.min, limits.max,
+                clampNumber(fallback, limits.min, limits.max, 1));
+        }
+
         getActivePlacement() {
             const fields = this.getActiveLayoutFields();
             const desktopScale = this.readConfigNumber('scale', 1);
             const scaleFallback = fields.scale === 'mobile_scale' ? Math.min(desktopScale, 1) : 1;
             return {
                 fields,
-                scale: clampNumber(this.config[fields.scale], SCALE_MIN, SCALE_MAX, scaleFallback),
+                scale: this.clampModelScale(this.config[fields.scale], scaleFallback),
                 offsetX: this.readConfigNumber(fields.offsetX, 0),
                 offsetY: this.readConfigNumber(fields.offsetY, 0)
             };
@@ -2666,7 +3999,7 @@
 
         setActiveScale(nextScale) {
             const placement = this.getActivePlacement();
-            this.config[placement.fields.scale] = clampNumber(nextScale, SCALE_MIN, SCALE_MAX, placement.scale);
+            this.config[placement.fields.scale] = this.clampModelScale(nextScale, placement.scale);
         }
 
         setActiveOffsets(offsetX, offsetY) {
@@ -3130,13 +4463,77 @@
             return true;
         }
 
+        setupViewportRecovery() {
+            if (this._teardownViewportRecovery || window.pngtuberManager !== this || isModelManagerPage()) return;
+
+            let timer = null;
+            let recoveryPending = false;
+            const recoverPlacement = () => {
+                timer = null;
+                if (this._dragState || this._touchZoomState || this._viewportRecoveryLoadGeneration
+                    || this._goodbyeClicked || this._isInReturnState
+                    || window.isNekoModelCatTransitionActive?.() || window._nekoModelReturnEnterPromise) return;
+                recoveryPending = false;
+                if (window.pngtuberManager !== this || !canInteractWithAvatar() || !this.image
+                    || this.container?.style.display === 'none' || this._edgeSnapAnimationFrame !== null) return;
+
+                this.applyTransform();
+                const target = this.getEdgeSnapTarget({ rect: this.getStableAnchorRect() });
+                if (target) this.applyEdgeSnapOffsets(target.offsetX, target.offsetY);
+            };
+            const scheduleRecovery = () => {
+                recoveryPending = true;
+                clearTimeout(timer);
+                timer = setTimeout(recoverPlacement, PNGTUBER_DISPLAY_RESIZE_SETTLE_MS);
+            };
+            const retryRecovery = () => {
+                if (recoveryPending && timer === null) scheduleRecovery();
+            };
+            this._retryViewportRecovery = retryRecovery;
+            const onResize = () => {
+                // Electron 也会为宠物裁剪或回归球调整窗口大小。只有显示器变化时才检查整屏摆放。
+                if (!window.electronScreen || timer !== null) scheduleRecovery();
+            };
+            const onDisplayChanged = (event) => {
+                // 主进程仅在拖拽主动换屏时传 previousScaleFactor，落点由拖拽链路结算。
+                if (event.detail?.previousScaleFactor != null) {
+                    recoveryPending = false;
+                    clearTimeout(timer);
+                    timer = null;
+                    return;
+                }
+                scheduleRecovery();
+            };
+
+            window.addEventListener('resize', onResize);
+            window.addEventListener('electron-display-changed', onDisplayChanged);
+            // 回归完成和动画收尾可以先后到达，等两边的守卫均解除再量模型。
+            window.addEventListener('neko:cat-return-complete', retryRecovery);
+            window.addEventListener('neko:model-transition-end', retryRecovery);
+            // 首次显示时也检查已有摆放。图片尚未加载时，在尺寸可读后再检查一次。
+            const pendingImage = this.image && this.image === this.imageElement && !this.imageElement.complete
+                ? this.imageElement : null;
+            pendingImage?.addEventListener('load', scheduleRecovery, { once: true });
+            scheduleRecovery();
+
+            this._teardownViewportRecovery = () => {
+                clearTimeout(timer);
+                pendingImage?.removeEventListener('load', scheduleRecovery);
+                window.removeEventListener('resize', onResize);
+                window.removeEventListener('electron-display-changed', onDisplayChanged);
+                window.removeEventListener('neko:cat-return-complete', retryRecovery);
+                window.removeEventListener('neko:model-transition-end', retryRecovery);
+                this._retryViewportRecovery = null;
+                this._teardownViewportRecovery = null;
+            };
+        }
+
         getEdgeSnapTarget({
+            rect = this.image?.getBoundingClientRect?.(),
             minVisiblePixels = PNGTUBER_EDGE_SNAP_MIN_VISIBLE_PX,
             horizontalDirection = 0,
             verticalDirection = 0
         } = {}) {
-            if (!this.image || typeof this.image.getBoundingClientRect !== 'function') return null;
-            const rect = this.image.getBoundingClientRect();
             const left = Number(rect?.left);
             const top = Number(rect?.top);
             const width = Number(rect?.width);
@@ -3460,6 +4857,7 @@
             event.preventDefault();
             event.stopPropagation();
             const placement = this.getActivePlacement();
+            this.releaseReviewedDrag(this._dragState);
             this._dragState = {
                 dragSequence: null,
                 pointerId: event.pointerId,
@@ -3532,6 +4930,7 @@
             if (!state || (state.pointerId !== undefined && event.pointerId !== state.pointerId)) return;
             this.rememberDragScreenPoint(state, event);
             this._dragState = null;
+            this.releaseReviewedDrag(state);
             // 拖拽释放后的物理回摆窗口保持满帧：Plus 模型物理状态的内部字段
             // （draggerX/Y）不走 remix 形状探测，用时间窗兜底两种物理形态
             this._layeredFullRateHoldUntil = performance.now() + 2000;
@@ -3540,8 +4939,13 @@
                 try { this.image.releasePointerCapture(event.pointerId); } catch (_) {}
             }
             this.setModelDraggingState(false);
-            this.restoreStateImage();
-            this.restartLayeredAnimationLoop();
+            // Pointer capture starts on every press, even a stationary click.
+            // Without a drag performance there is nothing to restore or rewind.
+            const hasDragPerformance = this.layeredTransientSlots?.some(slot => slot.kind === 'drag');
+            if (!this._trackedPlayback || (state.moved && hasDragPerformance)) {
+                this.restoreStateImage();
+                this.restartLayeredAnimationLoop();
+            }
             if (typeof this.updateFloatingButtonsPosition === 'function') {
                 this.updateFloatingButtonsPosition();
             }
@@ -3560,6 +4964,7 @@
                 if (!this.isDragCompletionCurrent(state)) return;
                 await this.saveOrStageCurrentConfig();
             }
+            this._retryViewportRecovery?.();
         }
 
         handleClick(event) {
@@ -3575,11 +4980,23 @@
             event.preventDefault();
             event.stopPropagation();
             if (this.clickTimer) clearTimeout(this.clickTimer);
-            this.showClickImage();
+            this.clickTimer = null;
+            // A tracked body without a click state has no click performance to
+            // restore. Keep its clock (and active emotion) running untouched.
+            if (this.isLayeredActive() && this._trackedPlayback
+                && this.layeredSlotStateIndex('click') === null) return;
+            const layeredDuration = this.showClickImage();
+            // Reviewed slots release from their committed playback clock, after decoding/queueing.
+            if (layeredDuration !== null && this.hasReviewedActions()) return;
             this.clickTimer = setTimeout(() => {
                 this.clickTimer = null;
-                this.restoreStateImage();
-            }, 600);
+                if (layeredDuration === null) {
+                    if (!this._dragState && !this._touchZoomState) this.setState(this.state || 'idle');
+                } else if (this.clearLayeredTransientSlot('click')) {
+                    this.applyTransform();
+                    this.updateLockIconPosition();
+                }
+            }, layeredDuration ?? DEFAULT_CLICK_DURATION_MS);
         }
 
         handleWheelZoom(event) {
@@ -3593,7 +5010,7 @@
             const scaleFactor = 1 + zoomStep;
             const currentScale = this.getActivePlacement().scale;
             const requestedScale = event.deltaY < 0 ? currentScale * scaleFactor : currentScale / scaleFactor;
-            const nextScale = clampNumber(requestedScale, SCALE_MIN, SCALE_MAX, currentScale);
+            const nextScale = this.clampModelScale(requestedScale, currentScale);
             if (nextScale === currentScale) return;
 
             this._dragSequence += 1;
@@ -3634,6 +5051,8 @@
             event.stopPropagation();
             const center = this.getTouchCenter(event.touches[0], event.touches[1]);
             const placement = this.getActivePlacement();
+            this.releaseReviewedDrag(this._dragState);
+            this.releaseReviewedDrag(this._touchZoomState);
             this._dragState = null;
             this._touchZoomState = {
                 dragSequence: null,
@@ -3670,10 +5089,8 @@
             const changed = Math.abs(scaleChange - 1) > 0.01 || Math.hypot(dx, dy) > 4;
             if (changed && !state.changed) {
                 const candidatePlacement = this.getRenderPlacement(this.getActivePlacement());
-                const nextScale = clampNumber(
+                const nextScale = this.clampModelScale(
                     candidatePlacement.scale * scaleChange,
-                    SCALE_MIN,
-                    SCALE_MAX,
                     candidatePlacement.scale
                 );
                 const nextOffsetX = Math.max(-5000, Math.min(5000, candidatePlacement.offsetX + dx));
@@ -3704,10 +5121,14 @@
             const state = this._touchZoomState;
             if (!state) return;
             this._touchZoomState = null;
+            this.releaseReviewedDrag(state);
             this.resetLayeredDragVelocity();
             this.setModelDraggingState(false);
-            this.restoreStateImage();
-            this.restartLayeredAnimationLoop();
+            const hasDragPerformance = this.layeredTransientSlots?.some(slot => slot.kind === 'drag');
+            if (!this._trackedPlayback || (state.changed && hasDragPerformance)) {
+                this.restoreStateImage();
+                this.restartLayeredAnimationLoop();
+            }
             if (typeof this.updateFloatingButtonsPosition === 'function') {
                 this.updateFloatingButtonsPosition();
             }
@@ -3718,6 +5139,7 @@
                 if (!this.isDragCompletionCurrent(state)) return;
                 await this.saveOrStageCurrentConfig();
             }
+            this._retryViewportRecovery?.();
         }
 
         setupHTMLLockIcon() {
@@ -4043,6 +5465,8 @@
                 this.config = {};
                 this._inFlightLoadGeneration = 0;
             }
+            this._viewportRecoveryLoadGeneration = 0;
+            this._retryViewportRecovery?.();
         }
 
         async load(config, options = {}) {
@@ -4054,6 +5478,7 @@
             const isCurrentLoad = () => (
                 loadGeneration === this._loadGeneration
                 && (!loadToken || loadToken === this._latestLifecycleLoadToken)
+                && (typeof options.isCurrent !== 'function' || options.isCurrent())
             );
             this.detachDragListeners();
             this.clearEmotion({ render: false });
@@ -4063,19 +5488,30 @@
             this._lastSavedPositionKey = '';
             const normalizedConfig = normalizeConfig(config || {});
             this.config = normalizedConfig;
-            window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
-                detail: { loadToken }
-            }));
-            await this.setupLayeredAdapter({ config: normalizedConfig, isCurrentLoad });
+            // 保留已显示模型的监听，加载期间等摆放稳定后再检查。
+            this._viewportRecoveryLoadGeneration = loadGeneration;
+            try {
+                window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
+                    detail: { loadToken }
+                }));
+                await this.setupLayeredAdapter({ config: normalizedConfig, isCurrentLoad });
+            } finally {
+                if (this._viewportRecoveryLoadGeneration === loadGeneration) {
+                    this._viewportRecoveryLoadGeneration = 0;
+                    this._retryViewportRecovery?.();
+                }
+            }
             // 唯一挂起点已过，本次加载不再「在途」。抛错的加载保留标记：其半写状态
             // 的 config 应随下一次取消一并丢弃。
             if (this._inFlightLoadGeneration === loadGeneration) this._inFlightLoadGeneration = 0;
             if (!isCurrentLoad()) return false;
+            this._teardownViewportRecovery?.();
             this.ensureContainer();
             this.preloadImages();
             this.attachSpeechListeners();
             this.attachDragListeners();
-            this.setState('idle');
+            this.syncLayeredSpeechSlot();
+            this.setState('idle', { restartLayeredAnimation: !this.hasReviewedActions() });
             this.applyTransform();
             this.syncGlobalConfig();
             if (typeof this.setupFloatingButtons === 'function') {
@@ -4085,12 +5521,284 @@
             return true;
         }
 
-        stateToSrc(state) {
-            if (state === 'talking') {
-                if (!this.hasIndependentTalkingImage() && this.emotionImage) return this.emotionImage;
-                return this.config.talking_image || this.emotionImage || this.config.idle_image || DEFAULT_PLACEHOLDER;
+        /**
+         * model.json 的 state_priority：'talking'（默认）说话压住情绪，
+         * 'emotion' 情绪压住说话。只认这两个值，其余按默认走。
+         */
+        statePriority() {
+            return String((this.config && this.config.state_priority) || '')
+                .trim().toLowerCase() === 'emotion' ? 'emotion' : 'talking';
+        }
+
+        // 当前是否真有情绪在显示（平铺看 emotionImage，分层看那个情绪占用的状态号）。
+        // 说话优先且正在说话时情绪被压住了，这里要如实说"没有"。
+        emotionIsActive() {
+            if (this.emotionBlockedBySpeech()) return false;
+            if (Boolean(this.emotionImage)) return true;
+            return this.isLayeredActive()
+                && Number.isFinite(this.activeLayeredEmotionIndex)
+                && (this.hasReviewedActions() || this.activeLayeredEmotionIndex !== 0)
+                && this.layeredStateIndex === this.activeLayeredEmotionIndex;
+        }
+
+        // 拖动等瞬时动作可以盖住情绪，但不会结束它；说话仲裁还要看被盖住的"家"。
+        layeredEmotionHeld() {
+            if (!this.isLayeredActive() || this.emotionBlockedBySpeech()) return false;
+            const index = this.activeLayeredEmotionIndex;
+            return Number.isFinite(index)
+                && (this.hasReviewedActions() || index !== 0)
+                && (this.layeredStateIndex === index || this.layeredHomeStateIndex() === index);
+        }
+
+        clearPendingEmotion() {
+            this.pendingEmotion = null;
+        }
+
+        /**
+         * 说话优先（默认）＋正在说话：这一整段话期间情绪不得上画面，新的情绪攒到话说完。
+         * 平铺和分层共用这一条 —— 平铺以前漏在 `stateToSrc('idle')` 上：口型节拍每
+         * 150ms 切一次 talking/idle，而 idle 那一支会返回 emotionImage，于是说话中间
+         * 一闪一闪地插进情绪动作。
+         */
+        emotionBlockedBySpeech() {
+            return Boolean(this.isSpeaking) && this.statePriority() === 'talking'
+                && (!this.isLayeredActive() || this.layeredSlotStateIndex('talking') !== null);
+        }
+
+        /** 话说完了：补上说话期间攒下的情绪，持续时间从实际开始播放时计算。 */
+        flushPendingEmotion() {
+            const pending = this.pendingEmotion;
+            if (!pending) return false;
+            if (pending.metadata === this.layeredMetadata && (this._renderingPaused || this._reviewedHidden || this.isSpeaking)) return false;
+            if (this.hasReviewedActions() && this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) return false;
+            // An accepted independent action owns the handoff until commit or terminal failure.
+            // Transient entries also retain priority; flushing on commit would replace an owned loop slot.
+            const request = this.hasReviewedActions() ? this.reviewedPendingRequest() : null;
+            if (request?.options?.reviewedSupersededEmotion === pending && !request.options.emotion
+                && request.options.source !== 'slot-home') return false;
+            this.pendingEmotion = null;
+            if (pending.metadata ? pending.metadata !== this.layeredMetadata : pending.name !== this.currentEmotion) return false;
+            // 从 setEmotion 走回去：平铺/分层各自的落地与定时器只有一份实现
+            return this.setEmotion(pending.name, pending.options || {});
+        }
+
+        // ── 分层包的瞬时状态槽：说话 / 拖动 / 点击 ──────────────────────────────
+        // 平铺包里这三个动作靠换 <img> 的 src 表现；分层模式没有 src 可换 —— 渲染只认
+        // layeredStateIndex（layerStateForRender 完全不看名字，见 :1078），所以它们必须
+        // 去占状态槽才可能看得见。只有状态目录里真有同名状态才会占槽：PNGTuber Plus /
+        // Remix 那类换装模型的目录里没有 talking/drag/click，行为与改动前完全一致。
+        layeredSlotStateIndex(kind) {
+            if (!this.isLayeredActive()) return null;
+            const wanted = this.normalizeLayeredTargetName(kind);
+            if (!wanted) return null;
+            // 目录里的名字写作 talking_image，运行时传的是状态名 talking；normalize 会
+            // 去掉下划线，所以两者要能对上。
+            const match = this.layeredStateCatalog().find((record) => {
+                const aliases = Array.isArray(record.aliases) ? record.aliases : [];
+                return [record.name, record.label, record.hotkey, ...aliases]
+                    .map((value) => this.normalizeLayeredTargetName(value))
+                    .some((value) => value === wanted || value === `${wanted}image`);
+            });
+            if (!match) return null;
+            const index = Number(match.state_index);
+            if (!Number.isFinite(index)) return null;
+            return Math.max(0, Math.min(this.getLayeredStateCount() - 1, Math.trunc(index)));
+        }
+
+        layeredSlotStack() {
+            if (!Array.isArray(this.layeredTransientSlots)) this.layeredTransientSlots = [];
+            return this.layeredTransientSlots;
+        }
+
+        // 被瞬时动作盖住的那一格：情绪或用户用快捷键挑中的状态都算"家"，由
+        // setLayeredStateIndex 在非槽来源时更新，所以瞬时动作结束时回到原处。
+        layeredHomeStateIndex() {
+            if (Number.isFinite(this.layeredSlotHomeIndex)) return this.layeredSlotHomeIndex;
+            if (Number.isFinite(this.activeLayeredEmotionIndex)) return this.activeLayeredEmotionIndex;
+            return 0;
+        }
+
+        flushReviewedSlotSync() {
+            if (!this._reviewedSlotNeedsSync || this._renderingPaused || this._reviewedHidden) return;
+            const current = this._reviewedSlotNeedsSync === this.layeredMetadata;
+            this._reviewedSlotNeedsSync = null;
+            if (current) {
+                if (this.hasReviewedActions() && this._reviewedQueued) this.finishReviewedAction();
+                else {
+                    // Clearing an emotion can defer speech arbitration behind an independent entry.
+                    if (this.isSpeaking && !this.hasPendingReviewedAction() && !this.layeredSlotStack().length) {
+                        const home = this.layeredHomeStateIndex(), policy = this._reviewedSlotHomePolicy;
+                        const speech = this.syncLayeredSpeechSlot();
+                        this.layeredSlotHomeIndex = home;
+                        this._reviewedSlotHomePolicy = policy;
+                        if (speech) return;
+                    }
+                    this.applyLayeredSlotStack();
+                }
             }
-            if (state === 'idle') return this.emotionImage || this.config.idle_image || DEFAULT_PLACEHOLDER;
+        }
+
+        hasPendingReviewedAction() {
+            return Boolean(this._reviewedQueued || this._reviewedPreparing || this._reviewedRetry);
+        }
+
+        reviewedPendingRequest() {
+            let active = this._reviewedPreparing ? this._reviewedPreparingRequest : this._reviewedRetry;
+            if (active?.metadata !== this.layeredMetadata) active = null;
+            const queued = this._reviewedQueued?.metadata === this.layeredMetadata ? this._reviewedQueued : null;
+            // A captured queue is older than its preparation; a replacement is newer.
+            return queued && queued !== active?.options?.reviewedQueueEntry ? queued : active;
+        }
+
+        applyLayeredSlotStack({ restartClick = false } = {}) {
+            if (!this.isLayeredActive()) return false;
+            const stack = this.layeredSlotStack();
+            const top = stack.length ? stack[stack.length - 1] : null;
+            let target = top ? top.index : this.layeredHomeStateIndex();
+            let homePolicy = !top && this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata
+                && target === this._reviewedSlotHomePolicy.index ? this._reviewedSlotHomePolicy : null;
+            const expiredHome = homePolicy?.deadline != null && performance.now() >= homePolicy.deadline;
+            if (expiredHome) {
+                target = this.reviewedChooseIdle();
+                this.layeredSlotHomeIndex = target;
+                this._reviewedSlotHomePolicy = homePolicy = null;
+            }
+            const repeatClick = restartClick && this.hasReviewedActions() && top?.kind === 'click'
+                && (target === this.layeredStateIndex || this._trackedPlayback?.reviewedSlot?.kind === 'click');
+            if (!Number.isFinite(target)) return false;
+            if (top?.kind === 'talking' && this.emotionBlockedBySpeech()
+                && !this._renderingPaused && !this._reviewedHidden) {
+                const active = this._reviewedPreparing ? this._reviewedPreparingRequest : this._reviewedRetry;
+                const request = this.reviewedPendingRequest();
+                if (request?.options?.emotion) {
+                    this.setEmotion(request.options.emotion, request.options.emotionOptions
+                        ?? { durationMs: request.options.returnToDefaultAfterMs });
+                } else if (active?.metadata === this.layeredMetadata && active.options?.emotion && request !== active) {
+                    // Retire the superseded decode without clearing the visible emotion or home policy.
+                    this._reviewedRequest = (this._reviewedRequest || 0) + 1;
+                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
+                    this._reviewedPreparingRequest = null; this._reviewedPreparingDrag = null;
+                    this._reviewedRetry = null;
+                }
+            }
+            if (target === this.layeredStateIndex && !repeatClick) {
+                if (top?.kind === 'talking' && this.hasReviewedActions()
+                    && this._trackedPlayback?.data === this.layeredMetadata.tracked_animations[target]) {
+                    if (this._trackedPlayback.reviewedSlot !== top) {
+                        this._trackedPlayback.reviewedSlot = top;
+                        // The home policy was captured before speech took ownership.
+                        this.applyReviewedPlaybackOptions({}, true);
+                    }
+                }
+                if (!top && this.hasReviewedActions() && !this.hasPendingReviewedAction()
+                    && this._trackedPlayback?.reviewedSlot) {
+                    this._trackedPlayback.reviewedSlot = null;
+                    if (expiredHome) {
+                        this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
+                        this.applyReviewedPlaybackOptions({}, true);
+                    }
+                    if (homePolicy) this.applyReviewedPlaybackOptions({ reviewedHomePolicy: homePolicy });
+                    this._reviewedSlotHomePolicy = null;
+                    if (this.isSpeaking && !this.layeredEmotionHeld()) {
+                        const home = this.layeredSlotHomeIndex;
+                        const speech = this.syncLayeredSpeechSlot();
+                        this.layeredSlotHomeIndex = home;
+                        // Speech captured the restored home deadline and hold policy.
+                        if (speech) return true;
+                    }
+                }
+                if (!top && this.hasReviewedActions() && this.hasPendingReviewedAction()
+                    && this._trackedPlayback?.reviewedSlot) this._reviewedSlotNeedsSync = this.layeredMetadata;
+                return false;
+            }
+            if (this.hasReviewedActions() && (this._renderingPaused || this._reviewedHidden)) {
+                this._reviewedSlotNeedsSync = this.layeredMetadata;
+                return false;
+            }
+            // Releasing the last slot must not replace an already accepted handoff with home.
+            if (!top && this.hasReviewedActions() && this.hasPendingReviewedAction()) {
+                this._reviewedSlotNeedsSync = this.layeredMetadata;
+                return false;
+            }
+            return this.setLayeredStateIndex(target, {
+                source: top ? `slot:${top.kind}` : 'slot-home',
+                reviewedSlot: top,
+                force: repeatClick || (top?.kind === 'talking' && this.statePriority() === 'talking'),
+                reviewedHomePolicy: homePolicy,
+            });
+        }
+
+        // 返回的是"这一格存在、由槽管着"，不是"画面变了没有"：调用方用它决定要不要
+        // 再走平铺那套换 src 的逻辑，两件事不能混在一起判断。
+        setLayeredTransientSlot(kind) {
+            const index = this.layeredSlotStateIndex(kind);
+            if (index === null) return false;
+            const stack = this.layeredSlotStack();
+            const hadSlots = stack.length > 0;
+            if (kind === 'talking' && this.hasReviewedActions()) this.clearLayeredTransientSlot('click', { apply: false });
+            // A pending return still owns the original home, not the visible outgoing clip.
+            const returningHome = this.hasReviewedActions() && this.reviewedPendingRequest()?.options?.source === 'slot-home';
+            if (!stack.length && !hadSlots && !returningHome) {
+                this.layeredSlotHomeIndex = this.layeredStateIndex;
+                if (this.hasReviewedActions()) this._reviewedSlotHomePolicy = { metadata: this.layeredMetadata, index: this.layeredStateIndex, deadline: this._reviewedReturnDeadline, holdLast: this._reviewedHoldLast };
+            }
+            const existing = stack.findIndex((slot) => slot.kind === kind);
+            if (existing >= 0) stack.splice(existing, 1);
+            // Speech stays below a drag regardless of which started first.
+            const drag = kind === 'talking' ? stack.findIndex((slot) => slot.kind === 'drag') : -1;
+            if (drag >= 0) stack.splice(drag, 0, { kind, index });
+            else stack.push({ kind, index });
+            this.applyLayeredSlotStack({ restartClick: kind === 'click' });
+            return true;
+        }
+
+        clearLayeredTransientSlot(kind, { apply = true } = {}) {
+            const stack = this.layeredSlotStack();
+            const before = stack.length;
+            for (let i = stack.length - 1; i >= 0; i -= 1) {
+                if (stack[i].kind === kind) stack.splice(i, 1);
+            }
+            if (stack.length === before) return false;
+            if (this._reviewedPreparingSlot && !stack.includes(this._reviewedPreparingSlot)) {
+                this._reviewedRequest = (this._reviewedRequest || 0) + 1;
+                this._reviewedPreparing = false;
+                this._reviewedPreparingSlot = null;
+                this._reviewedPreparingRequest = null;
+                this._reviewedPreparingDrag = null;
+            }
+            if (this._reviewedQueued?.options.reviewedSlot && !stack.includes(this._reviewedQueued.options.reviewedSlot)) this._reviewedQueued = null;
+            if (this._reviewedRetry?.options?.reviewedSlot && !stack.includes(this._reviewedRetry.options.reviewedSlot)) this._reviewedRetry = null;
+            return apply ? this.applyLayeredSlotStack() : true;
+        }
+
+        resetLayeredTransientSlots() {
+            this.layeredTransientSlots = [];
+            this.layeredSlotHomeIndex = null;
+            this._reviewedSlotHomePolicy = null;
+        }
+
+        // 情绪优先时，被瞬时动作盖住的情绪也保留优先级（与平铺的仲裁同一条规则）。
+        syncLayeredSpeechSlot() {
+            if (!this.isLayeredActive()) return false;
+            if (!this.isSpeaking) return this.clearLayeredTransientSlot('talking');
+            if (this.statePriority() === 'emotion' && (this.emotionImage || this.layeredEmotionHeld())) {
+                return this.clearLayeredTransientSlot('talking');
+            }
+            return this.setLayeredTransientSlot('talking');
+        }
+
+        stateToSrc(state) {
+            // 说话优先时，整段话期间情绪不进画面 —— 注意 'idle' 那一支：口型节拍每
+            // 150ms 就把 talking/idle 切一次，这里漏了 emotionImage 就会在说话中间
+            // 一闪一闪插进情绪动作（就是"说话优先没用"的成因）。
+            const shown = this.emotionBlockedBySpeech() ? '' : this.emotionImage;
+            if (state === 'talking') {
+                // 情绪优先：有情绪在显示时，说话不得覆盖它
+                if (this.statePriority() === 'emotion' && shown) return shown;
+                if (!this.hasIndependentTalkingImage() && shown) return shown;
+                return this.config.talking_image || shown || this.config.idle_image || DEFAULT_PLACEHOLDER;
+            }
+            if (state === 'idle') return shown || this.config.idle_image || DEFAULT_PLACEHOLDER;
             const emotionKey = `${state}_image`;
             return this.config[emotionKey] || this.config.idle_image || DEFAULT_PLACEHOLDER;
         }
@@ -4109,7 +5817,58 @@
             return !!(talking && talking !== this.config.idle_image);
         }
 
+        flushReviewedEmotionClear() {
+            if (!this._reviewedClearEmotionMetadata || this._renderingPaused || this._reviewedHidden) return;
+            const current = this._reviewedClearEmotionMetadata === this.layeredMetadata;
+            this._reviewedClearEmotionMetadata = null;
+            if (current && this.hasReviewedActions()) this.clearEmotion({ preservePending: true });
+        }
+
         clearEmotion(options = {}) {
+            if (this.hasReviewedActions()) {
+                if (this.emotionTimer) { clearTimeout(this.emotionTimer); this.emotionTimer = null; }
+                // Retire only emotion work: independent queued slots/actions remain valid.
+                if (this._reviewedPreparingEmotion) {
+                    this._reviewedRequest = (this._reviewedRequest || 0) + 1;
+                    this._reviewedPreparing = false;
+                    this._reviewedPreparingEmotion = null;
+                    this._reviewedPreparingRequest = null;
+                }
+                const belongsToEmotion = request => request?.options?.emotion
+                    || (Number.isFinite(this.activeLayeredEmotionIndex) && request?.index === this.activeLayeredEmotionIndex
+                        && request?.options?.source === 'slot-home');
+                if (belongsToEmotion(this._reviewedQueued)) this._reviewedQueued = null;
+                if (belongsToEmotion(this._reviewedRetry)) this._reviewedRetry = null;
+                if (Number.isFinite(this.activeLayeredEmotionIndex) && this.layeredSlotHomeIndex === this.activeLayeredEmotionIndex) {
+                    this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                }
+                this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
+                if (!options.preservePending) this.clearPendingEmotion();
+                this._reviewedSlotHomePolicy = null;
+                if (options.render !== false) {
+                    if (this._renderingPaused || this._reviewedHidden) {
+                        this._reviewedClearEmotionMetadata = this.layeredMetadata;
+                        return true;
+                    }
+                    // Accepted independent work owns the next handoff; do not replace it with idle.
+                    if (this.hasPendingReviewedAction()) {
+                        this._reviewedSlotNeedsSync = this.layeredMetadata;
+                        return true;
+                    }
+                    if (this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) return true;
+                    if (this.isSpeaking) {
+                        const idle = this.reviewedChooseIdle();
+                        const speech = this.syncLayeredSpeechSlot();
+                        this.layeredSlotHomeIndex = idle;
+                        this._reviewedSlotHomePolicy = null;
+                        if (speech) return true;
+                    }
+                    // A committed transient action releases itself on its own playback clock.
+                    if (this.layeredSlotStack().length) return true;
+                    return this.requestReviewedState(0, { source: 'emotion-clear', returnToIdle: true });
+                }
+                return true;
+            }
             if (this.emotionTimer) {
                 clearTimeout(this.emotionTimer);
                 this.emotionTimer = null;
@@ -4117,7 +5876,19 @@
             this.currentEmotion = null;
             this.emotionImage = '';
             if (options.render !== false && this.isLayeredActive()) {
-                this.setLayeredStateIndex(0, { source: 'emotion-clear' });
+                this.activeLayeredEmotionIndex = null;
+                this.clearPendingEmotion();
+                // 情绪退出后"家"回到默认状态；但若说话/拖动正占着状态槽，画面归槽管，
+                // 不能在这里抢回待机（那样说话会看着像被情绪打断后再也没回来）。
+                this.layeredSlotHomeIndex = 0;
+                if (!this.layeredSlotStack().length) {
+                    this.setLayeredStateIndex(0, { source: 'emotion-clear' });
+                }
+                // 情绪让位给说话时，情绪一结束就该把口型接回来
+                if (this.isSpeaking) {
+                    this.setState('talking', { restartLayeredAnimation: false });
+                    this.syncLayeredSpeechSlot();
+                }
             } else if (options.render !== false) {
                 const nextState = this.isSpeaking && this.speakingMouthOpen && this.hasIndependentTalkingImage()
                     ? 'talking'
@@ -4128,15 +5899,32 @@
         }
 
         setLayeredEmotion(emotionName, options = {}) {
+            if (this.hasReviewedActions()) {
+                const index = this.reviewedPick(emotionName);
+                if (index === null) return false;
+                if (this.emotionTimer) { clearTimeout(this.emotionTimer); this.emotionTimer = null; }
+                this.clearPendingEmotion();
+                return this.requestReviewedState(index, {
+                    source: 'emotion', emotion: emotionName,
+                    // Default duration is chosen again if speech defers to another variant.
+                    emotionOptions: { durationMs: options.durationMs },
+                    ...(options.durationMs === undefined
+                        ? (this.layeredMetadata.tracked_animations[index]?.playback === 'once'
+                            ? {} : { returnToDefaultAfterMs: DEFAULT_EMOTION_DURATION_MS })
+                        : { returnToDefaultAfterMs: Number(options.durationMs) })
+                });
+            }
             if (!this.isLayeredActive()) return false;
             const stateIndex = this.layeredEmotionTarget(emotionName);
             if (stateIndex === null) return false;
+            this.clearPendingEmotion();
             if (this.emotionTimer) {
                 clearTimeout(this.emotionTimer);
                 this.emotionTimer = null;
             }
             this.currentEmotion = emotionName;
             this.emotionImage = '';
+            this.activeLayeredEmotionIndex = stateIndex;
             const durationMs = Number(options.durationMs);
             const shouldAutoClear = options.durationMs === undefined
                 ? true
@@ -4145,7 +5933,10 @@
                 this.emotionTimer = setTimeout(() => {
                     this.emotionTimer = null;
                     this.clearEmotion();
-                }, options.durationMs === undefined ? DEFAULT_EMOTION_DURATION_MS : durationMs);
+                }, options.durationMs === undefined
+                    ? (this.layeredMetadata?.tracked_animations?.[stateIndex]?.playback === 'once'
+                        ? this.layeredMetadata.tracked_animations[stateIndex].duration_ms : DEFAULT_EMOTION_DURATION_MS)
+                    : durationMs);
             }
             return this.setLayeredStateIndex(stateIndex, { source: 'emotion' });
         }
@@ -4156,9 +5947,28 @@
             if (CLEAR_EMOTIONS.has(emotionName)) {
                 return this.clearEmotion();
             }
+            // 说话优先 + 正在说话：这一条情绪不进画面，攒到话说完再补（平铺和分层同一套）。
+            // 先作废当前正在显示的那条，否则它的定时器会在说话中途把情绪插回画面。
+            if (this.emotionBlockedBySpeech()) {
+                const hasTarget = this.hasReviewedActions()
+                    ? (this.layeredMetadata.reviewed_actions.groups[emotionName]?.length || 0) > 0
+                    : this.isLayeredActive() ? this.layeredEmotionTarget(emotionName) !== null : Boolean(this.emotionImageFor(emotionName));
+                if (!hasTarget) return false;
+                if (this.hasReviewedActions()) {
+                    this.clearEmotion({ render: false });
+                    this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                    this.pendingEmotion = { name: emotionName, options, metadata: this.layeredMetadata };
+                } else {
+                    this.clearEmotion();
+                    this.currentEmotion = emotionName;
+                    this.pendingEmotion = { name: emotionName, options };
+                }
+                return true;
+            }
             if (this.isLayeredActive()) return this.setLayeredEmotion(emotionName, options);
             const nextImage = this.emotionImageFor(emotionName);
             if (!nextImage) return false;
+            this.clearPendingEmotion();
 
             if (this.emotionTimer) {
                 clearTimeout(this.emotionTimer);
@@ -4212,6 +6022,7 @@
         }
 
         speakingBounceConfig() {
+            if (this._trackedPlayback) return null;
             if (this.isLayeredRemixModel()) return null;
             if (this.isLayeredActive()) return null;
             const settings = this.layeredMetadata && this.layeredMetadata.settings;
@@ -4306,6 +6117,7 @@
         }
 
         startTalkingHopAnimation() {
+            if (this._trackedPlayback) return;
             if (this._renderingPaused) return;
             if (this.talkingHopFrame || !this.isSpeaking || !this.isLayeredActive()) return;
             this.talkingHopStart = performance.now();
@@ -4380,7 +6192,11 @@
             }
             this.isSpeaking = true;
             this.startTalkingHopAnimation();
+            this.syncLayeredSpeechSlot();
             this.lipSyncMouthOpen = 0;
+            this._trackedViseme = 'a';
+            this._trackedVisemeAt = 0;
+            this._trackedVisemeVote = null;
             this.lipSyncMouthState = !!this.speakingMouthOpen;
             this.lipSyncLastStateChangeAt = performance.now();
             this.lipSyncNextPulseAt = this.lipSyncLastStateChangeAt;
@@ -4399,8 +6215,17 @@
                     sum += value * value;
                 }
                 const rms = Math.sqrt(sum / dataArray.length);
+                if (this._trackedPlayback?.data.mouth_renderer === 'viseme_v1') {
+                    this.updateTrackedViseme(dataArray, analyser, rms, timestamp);
+                }
                 const targetOpen = Math.min(1, rms * 10);
                 this.lipSyncMouthOpen = this.lipSyncMouthOpen * 0.55 + targetOpen * 0.45;
+                if (this._trackedPlayback) {
+                    // Continuous amplitude is rendered separately from the legacy binary pulse.
+                    this.speakingMouthOpen = this.lipSyncMouthOpen >= 0.07;
+                    this.lipSyncFrame = requestAnimationFrame(tick);
+                    return;
+                }
                 const activeThreshold = 0.16;
                 const quietThreshold = 0.07;
                 const pulseOpenMs = Math.max(42, Math.min(72, 42 + this.lipSyncMouthOpen * 34));
@@ -4422,6 +6247,9 @@
         }
 
         stopLipSync() {
+            this._trackedVisemeTimeline = null;
+            this._trackedViseme = 'closed';
+            this._trackedVisemeVote = null;
             if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
@@ -4461,17 +6289,31 @@
             if (this._renderingPaused) return;
             this.isSpeaking = true;
             this.startTalkingHopAnimation();
+            // 分层包：说话在状态目录里有自己的那一格时，由它占住状态槽。
+            // 必须放在下面两个 return 之前 —— 口型节拍会反复调用这里，
+            // 早退的那几次同样要保证槽是占着的。
+            this.syncLayeredSpeechSlot();
             if (this.lipSyncFrame) return;
             if (this.speakingMouthTimer) return;
+            // stopLipSync closes the previous utterance; fallback speech starts a new vowel.
+            if (this._trackedPlayback?.data.mouth_renderer === 'viseme_v1') {
+                this._trackedViseme = 'a';
+                this._trackedVisemeAt = 0;
+                this._trackedVisemeVote = null;
+            }
             this.speakingMouthOpen = true;
             this.startSpeakingBounceAnimation();
-            this.setState('talking', { restartLayeredAnimation: false });
+            if (!(this.statePriority() === 'emotion' && this.emotionIsActive())) {
+                this.setState('talking', { restartLayeredAnimation: false });
+            }
             this.scheduleSpeakingMouthFrame();
         }
 
         stopSpeakingMouthAnimation() {
             this.isSpeaking = false;
             this.speakingMouthOpen = false;
+            // 话说完了：状态槽要还给情绪或待机（isSpeaking 已置否，这里走的是释放分支）
+            this.syncLayeredSpeechSlot();
             if (this.speakingMouthTimer) {
                 clearTimeout(this.speakingMouthTimer);
                 this.speakingMouthTimer = null;
@@ -4622,6 +6464,8 @@
         setSpeaking(isSpeaking) {
             if (this._renderingPaused) {
                 this.isSpeaking = !!isSpeaking;
+                this.syncLayeredSpeechSlot();
+                if (!this.isSpeaking) this.flushPendingEmotion();
                 return;
             }
             if (this.returnIdleTimer) {
@@ -4631,23 +6475,39 @@
             if (this.clickTimer) {
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
+                // 点击闪动的复位定时器被取消：分层那一格"点击"占的槽要一起放开，
+                // 否则说话一插进来，点击那一格会一直挂在画面上。
+                this.clearLayeredTransientSlot('click');
             }
             if (isSpeaking) {
                 this.startSpeakingMouthAnimation();
                 return;
             }
             this.stopSpeakingMouthAnimation();
+            const returnLoadGeneration = this._loadGeneration;
             this.returnIdleTimer = setTimeout(() => {
                 this.returnIdleTimer = null;
-                this.setState('idle');
+                if (this._loadGeneration !== returnLoadGeneration) return;
+                // Speech cleanup must not rewind an active tracked emotion while
+                // its independent expiry timer keeps counting from the first play.
+                const preserveEmotionTimeline = Boolean(this._trackedPlayback && (this.hasReviewedActions() || this.layeredEmotionHeld()));
+                this.setState('idle', { restartLayeredAnimation: !preserveEmotionTimeline });
+                // 说话期间被压住的情绪，在这里回到画面（若它还没过期）
+                this.flushPendingEmotion();
             }, 160);
         }
 
         show() {
+            this.settleReviewedHiddenTime();
+            this._reviewedHidden = false;
+            this.thawReviewedBodyClock();
             this.ensureContainer();
             this.container.classList.remove('hidden');
             this.container.style.display = 'block';
             this.container.style.visibility = 'visible';
+            this.flushReviewedSlotSync();
+            this.flushReviewedEmotionClear();
+            if (this.pendingEmotion?.metadata && !this.isSpeaking) this.flushPendingEmotion();
             this.container.style.pointerEvents = isModelManagerPage() ? 'auto' : 'none';
             if (this.image) {
                 this.image.style.visibility = 'visible';
@@ -4655,18 +6515,32 @@
                 this.applyTransform();
             }
             if (this.isLayeredActive()) {
-                this.drawLayeredState();
                 if (!this.layeredBlinkTimer && !this.layeredBlinkEndTimer) {
                     this.startLayeredBlinkLoop();
                 }
-                this.restartLayeredAnimationLoop();
+                this.scheduleReviewedReturn();
+                this.drawLayeredState();
+                if (this.hasReviewedActions()) this.startLayeredAnimationLoop({ preserveTimeline: true });
+                else this.restartLayeredAnimationLoop();
                 this.attachLayeredHotkeys();
                 this.attachLayeredPlayEvent();
                 this.attachLayeredPointerTracking();
             }
+            this.setupViewportRecovery();
         }
 
         hide() {
+            this._teardownViewportRecovery?.();
+            this.freezeReviewedBodyClock();
+            if (!this._reviewedHidden && !this._renderingPaused && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
+            this._reviewedHidden = true;
+            const recovery = this.hasReviewedActions() ? this._reviewedRecovery : null;
+            this.cancelReviewedRequests();
+            this._reviewedRecovery = recovery;
+            if (this.pendingEmotion && this.pendingEmotion.metadata !== this.layeredMetadata) {
+                if (this.currentEmotion === this.pendingEmotion.name) this.currentEmotion = '';
+                this.clearPendingEmotion();
+            }
             this.clearLayeredTimers();
             this.detachLayeredHotkeys();
             this.detachLayeredPlayEvent();
@@ -4680,6 +6554,8 @@
                 this.clickTimer = null;
             }
             this.stopSpeakingMouthAnimation();
+            this.clearLayeredTransientSlot('click');
+            this.clearLayeredTimers();
             // 隐藏前清掉锁定悬停淡化,避免换模型类型等不走解锁的路径把
             // locked-hover-fade 类留在容器上,下次 show() 时模型以 0.12 透明度出现
             if (typeof this._resetPngtuberLockedHoverFade === 'function') {
@@ -4693,6 +6569,8 @@
         }
 
         dispose() {
+            this.cancelInFlightLoad();
+            this.cancelReviewedRequests(true);
             this.detachSpeechListeners();
             this.detachDragListeners();
             if (typeof this._teardownLockedHoverFade === 'function') {
@@ -4728,6 +6606,9 @@
             this.detachLayeredPlayEvent();
             this.detachLayeredPointerTracking();
             this.layeredMetadata = null;
+            this._trackedPlayback = null;
+            this._reviewedIdleMetadata = null;
+            this._reviewedIdleResources = null;
             this.layeredImages = new Map();
             this.layeredToggleVisibility = new Map();
             this.layeredLayerById = new Map();
@@ -4738,6 +6619,9 @@
         }
     }
 
+    let pngtuberSettingsPopupShowSync = null;
+    let pngtuberSettingsPopupSyncWarned = false;
+
     function applyPNGTuberAvatarUiMixins() {
         if (PNGTuberManager.prototype._pngtuberAvatarUiApplied) return;
         if (typeof AvatarPopupMixin !== 'undefined') {
@@ -4747,6 +6631,7 @@
                     : 200,
                 characterMenuItems: [
                     { id: 'general', label: '通用设置', labelKey: 'settings.menu.general', icon: '/static/icons/live2d_settings_icon.png', action: 'navigate', url: '/character_card_manager' },
+                    { id: 'emote-maker', label: '表情包制作', labelKey: 'settings.menu.emoteMaker', icon: '/static/icons/emoji_icon.png', action: 'navigate', url: '/emote_maker' },
                     { id: 'pngtuber-manage', label: '模型管理', labelKey: 'settings.menu.modelSettings', icon: '/static/icons/character_icon.png', action: 'navigate', urlBase: '/model_manager' },
                     { id: 'voice-clone', label: '声音克隆', labelKey: 'settings.menu.voiceClone', icon: '/static/icons/voice_clone_icon.png', action: 'navigate', url: '/voice_clone' }
                 ],
@@ -4761,6 +6646,24 @@
                     return typeof this.isMouseTrackingEnabled === 'function'
                         ? this.isMouseTrackingEnabled()
                         : window.mouseTrackingEnabled !== false;
+                },
+                // Same show-time refresh as Live2D / VRM / MMD, so a switch
+                // changed elsewhere (another window, or "Don't remind me" in a
+                // dialog) is not shown stale. Created on first show because
+                // avatar-ui-popup-config.js can load after this file.
+                overrides: {
+                    _onPopupShow: function(popup, buttonId) {
+                        if (!pngtuberSettingsPopupShowSync
+                            && typeof createSettingsPopupShowSync === 'function') {
+                            pngtuberSettingsPopupShowSync = createSettingsPopupShowSync('pngtuber');
+                        }
+                        if (pngtuberSettingsPopupShowSync) {
+                            pngtuberSettingsPopupShowSync.call(this, popup, buttonId);
+                        } else if (buttonId === 'settings' && !pngtuberSettingsPopupSyncWarned) {
+                            pngtuberSettingsPopupSyncWarned = true;
+                            console.warn('[PNGTuber] avatar-ui-popup-config.js is not loaded; settings switches will not refresh when the popup opens.');
+                        }
+                    }
                 }
             });
         }
@@ -5242,6 +7145,7 @@
         // 若继续写 DOM 会把刚显示的 Live2D 容器与画布隐藏掉。主 app 调用方不传
         // loadToken，行为与既往一致。
         const isStaleCall = () => {
+            if (typeof options.isCurrent === 'function' && !options.isCurrent()) return true;
             if (loadToken && loadToken !== pngtuberLoadSequence) return true;
             return !!(document.body?.classList.contains('model-manager-page')
                 && window._modelManagerCurrentAvatarType
@@ -5300,30 +7204,33 @@
             });
     }
 
-    async function loadPNGTuberAvatar(config) {
+    async function loadPNGTuberAvatar(config, options = {}) {
         const loadToken = ++pngtuberLoadSequence;
+        const isCurrentLoad = () => loadToken === pngtuberLoadSequence
+            && (typeof options.isCurrent !== 'function' || options.isCurrent());
+        if (!isCurrentLoad()) return window.pngtuberManager || null;
         window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
             detail: { loadToken }
         }));
         try {
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken });
-            if (loadToken !== pngtuberLoadSequence) return window.pngtuberManager || null;
+            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+            if (!isCurrentLoad()) return window.pngtuberManager || null;
             if (!window.pngtuberManager) {
                 window.pngtuberManager = new PNGTuberManager();
             }
-            const loaded = await window.pngtuberManager.load(config || {}, { loadToken });
-            if (!loaded || loadToken !== pngtuberLoadSequence) return window.pngtuberManager;
+            const loaded = await window.pngtuberManager.load(config || {}, { loadToken, isCurrent: isCurrentLoad });
+            if (!loaded || !isCurrentLoad()) return window.pngtuberManager;
             if (document.body?.classList.contains('model-manager-page')
                 && window._modelManagerCurrentAvatarType
                 && window._modelManagerCurrentAvatarType !== 'pngtuber') {
                 window.pngtuberManager.hide();
                 return window.pngtuberManager;
             }
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken });
-            if (loadToken !== pngtuberLoadSequence) return window.pngtuberManager;
+            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+            if (!isCurrentLoad()) return window.pngtuberManager;
             window.pngtuberManager.show();
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken });
-            if (loadToken !== pngtuberLoadSequence) return window.pngtuberManager;
+            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+            if (!isCurrentLoad()) return window.pngtuberManager;
             window.dispatchEvent(new CustomEvent('pngtuber-model-loaded', {
                 detail: { loadToken }
             }));

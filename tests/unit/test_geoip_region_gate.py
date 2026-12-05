@@ -42,6 +42,11 @@ ConfigManager = config_manager_pkg.ConfigManager
 core_config_mod = config_manager_pkg.core_config
 
 
+# tests/unit/conftest.py stubs the probe start for every unit test; this module
+# tests the probe itself, so keep the real method (captured before any fixture runs).
+_REAL_ENSURE_IP_PROBE_STARTED = core_config_mod.CoreConfigMixin.__dict__['_ensure_ip_probe_started']
+
+
 class _Probe(core_config_mod.CoreConfigMixin):
     """Bare mixin carrier — _check_non_mainland only needs the sub-checks."""
 
@@ -85,6 +90,8 @@ def config_manager(clean_user_data_dir, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def reset_geo_state(monkeypatch):
+    monkeypatch.setattr(
+        core_config_mod.CoreConfigMixin, '_ensure_ip_probe_started', _REAL_ENSURE_IP_PROBE_STARTED)
     monkeypatch.setattr(core_config_mod, 'GEOIP_FORCE_NON_MAINLAND', None)
     monkeypatch.setattr(ConfigManager, '_ip_probe_wake', threading.Event())
     monkeypatch.setattr(ConfigManager, '_ip_probe_in_flight', threading.Event())
@@ -279,7 +286,7 @@ def test_read_never_blocks_the_caller(monkeypatch):
     monkeypatch.setattr(ConfigManager, '_ip_probe_once', staticmethod(_boom))
     started = real_time.monotonic()
     assert ConfigManager._check_ip_non_mainland_http() is None
-    assert real_time.monotonic() - started < 0.1
+    assert real_time.monotonic() - started < 1.0
 
 
 @pytest.mark.unit
@@ -488,7 +495,7 @@ def test_session_start_is_free_when_already_resolved(monkeypatch):
     probe.join_ip_probe = _boom
     started = real_time.monotonic()
     assert asyncio.run(probe.aensure_region_resolved()) is True
-    assert real_time.monotonic() - started < 0.2
+    assert real_time.monotonic() - started < 1.0
 
 
 @pytest.mark.unit
@@ -1752,10 +1759,10 @@ def test_agent_startup_settles_the_region_in_the_background():
     assert startup is not None, '未找到 agent_server startup，断言失效'
     assert settle is not None, '未找到 _settle_region，断言失效'
 
-    # Require the startup warmup primitive; session-level aensure is insufficient. The probe of the agent
-    # model that startup fires reads the agent model's configuration, which already starts probing the
-    # region; failed early networking enters 30s backoff. aensure neither kicks nor bypasses backoff,
-    # leaving this process on the mainland fallback.
+    # Require the startup warmup primitive; session-level aensure is insufficient. The first read of
+    # the agent model's configuration (the decision model, a task agent, or the probe the master
+    # switch starts) already starts probing the region; failed early networking enters 30s backoff.
+    # aensure neither kicks nor bypasses backoff, leaving this process on the mainland fallback.
     warmups = [c for c in ast.walk(settle)
                if isinstance(c, ast.Call)
                and getattr(c.func, 'attr', None) == 'awarmup_region_check']

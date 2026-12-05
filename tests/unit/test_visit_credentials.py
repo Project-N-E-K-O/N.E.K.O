@@ -1397,8 +1397,12 @@ async def test_preview_display_name_is_cleaned(servers):
         "cross_region": True, "expires_at": time.time() + 300, "host_visit_uid": HOST_UID,
     })]
     preview = await cr.fetch_invite_preview(INVITE, generic_label="Neko", protected_names=["Alice"])
-    # Same name as the local user → substitute a generic label + short code
+    # Same name as the local user -> backend LLM/speech keeps generic label + short code,
+    # while public UI payload sends empty name + short code so the frontend localizes it.
     assert preview.host_display_name == f"Neko {HOST_UID[:6].upper()}"
+    public = preview.to_public(locally_blocked=False)
+    assert public["host_display_name"] == ""
+    assert public["host_short_code"] == HOST_UID[:6].upper()
     assert preview.cross_region is True
 
 
