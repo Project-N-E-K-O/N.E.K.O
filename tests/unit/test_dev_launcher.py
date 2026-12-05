@@ -2050,3 +2050,66 @@ def test_successful_sync_keeps_the_configured_command(tmp_path: Path, monkeypatc
     command = _launched_command(tmp_path, monkeypatch, synced=True)
 
     assert command == ("uv", "run", "python", "launcher.py")
+
+
+# --------------------------------------------------------------------------- #
+# The npm install obligation is recorded before npm runs (round-9 item 2)
+# --------------------------------------------------------------------------- #
+
+
+def test_missing_node_modules_is_recorded_before_npm_runs(tmp_path: Path, monkeypatch) -> None:
+    """An interrupted first install must leave a retry flag behind."""
+    project = tmp_path / "frontend" / "plugin-manager"
+    project.mkdir(parents=True)
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    results: list[tuple[str, bool]] = []
+
+    def interrupted_install(directory, bus, *, timeout, reinstall=False):
+        # npm got far enough to create node_modules before being stopped.
+        (directory / "node_modules").mkdir()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(frontend_mod.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend_mod, "_port_open", lambda port, timeout=0.4: False)
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", interrupted_install)
+    config = _config(
+        tmp_path, frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",))
+    )
+    pending: dict[str, bool] = {}
+
+    with pytest.raises(KeyboardInterrupt):
+        frontend_mod.start_dev_servers(
+            config,
+            LogBus(),
+            dry_run=False,
+            pending=pending,
+            on_deps_result=lambda name, ok: results.append((name, ok)),
+        )
+
+    assert results == [("frontend/plugin-manager", False)]
+    assert pending == {"frontend/plugin-manager": True}
+
+
+def test_complete_node_modules_records_nothing_before_starting(tmp_path: Path, monkeypatch) -> None:
+    _npm_project(tmp_path)
+    results: list[tuple[str, bool]] = []
+
+    def stop_after_install(directory, bus, *, timeout, reinstall=False):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(frontend_mod.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend_mod, "_port_open", lambda port, timeout=0.4: False)
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", stop_after_install)
+    config = _config(
+        tmp_path, frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",))
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        frontend_mod.start_dev_servers(
+            config,
+            LogBus(),
+            dry_run=False,
+            on_deps_result=lambda name, ok: results.append((name, ok)),
+        )
+
+    assert results == []

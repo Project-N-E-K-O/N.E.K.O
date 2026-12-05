@@ -136,11 +136,16 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
 NODE_DEPENDENCY_FILES = ("package.json", "package-lock.json")
 
 
+def node_install_needed(directory: Path, *, reinstall: bool = False) -> bool:
+    """True when ``ensure_node_dependencies`` would run npm for this project."""
+    return reinstall or not (directory / "node_modules").is_dir()
+
+
 def ensure_node_dependencies(
     directory: Path, bus: LogBus, *, timeout: float, reinstall: bool = False
 ) -> bool:
     """Install with the lockfile when needed; skip a complete, up-to-date tree."""
-    if not reinstall and (directory / "node_modules").is_dir():
+    if not node_install_needed(directory, reinstall=reinstall):
         return True
     npm = shutil.which("npm")
     if npm is None:
@@ -327,6 +332,13 @@ def start_dev_servers(
             port += 1
             continue
         reinstall = node_dependencies_stale(changed_paths, relative) or bool(pending_flags.get(relative))
+        if node_install_needed(directory, reinstall=reinstall):
+            # Record the obligation before npm starts: an interrupted first install
+            # leaves a partial node_modules behind that would otherwise look complete
+            # on the next launch and never be repaired.
+            pending_flags[relative] = True
+            if on_deps_result is not None:
+                on_deps_result(relative, False)
         installed = ensure_node_dependencies(
             directory, bus, timeout=config.frontend.build_timeout_seconds, reinstall=reinstall
         )
