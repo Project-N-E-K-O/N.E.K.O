@@ -802,7 +802,9 @@ class _StreamingMixin:
         unknown models → None, non-thinking providers only preserving their
         non-thinking extras) there is no reasoning to reserve for, and a needless
         +800 could push a request past a model's output ceiling near the cap /
-        summary floor. The bump is layered on ``base_max_tokens`` (the live
+        summary floor. A ``chat_template`` slot is the exception: it turns thinking
+        on through ``chat_template_kwargs`` even for an unknown model, so it gets the
+        headroom unless the model's own explicit switch keeps thinking off. The bump is layered on ``base_max_tokens`` (the live
         instance ceiling, already reflecting summary-mode lift / vision-model
         switch), so it composes with both. ``base_max_tokens=None`` (unlimited
         budget) omits the field — the request stays uncapped. The Python-side

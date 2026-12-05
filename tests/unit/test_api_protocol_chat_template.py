@@ -429,3 +429,136 @@ def test_all_locales_have_the_protocol_strings():
         api = json.loads(path.read_text(encoding='utf-8'))['api']
         for key in ('apiProtocolLabel', 'apiProtocolOpenAI', 'apiProtocolChatTemplate', 'apiProtocolHint'):
             assert api.get(key), (path.name, key)
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups: memory calls that think, cached clients, Focus headroom
+# ---------------------------------------------------------------------------
+
+class _MemoryConfig:
+    def __init__(self, protocol):
+        self.protocol = protocol
+
+    def get_model_api_config(self, slot):
+        cfg = {'model': 'qwen3.5-4b', 'base_url': LOCAL, 'api_key': 'test-key',
+               'provider_type': 'openai_compatible'}
+        if self.protocol:
+            cfg['api_protocol'] = self.protocol
+        return cfg
+
+
+def _memory_clients(protocol):
+    import asyncio
+    from types import SimpleNamespace
+
+    from memory.recent import CompressedRecentHistoryManager
+    from memory.thinking_llm import _acreate
+
+    cm = _MemoryConfig(protocol)
+    review = CompressedRecentHistoryManager._get_review_llm(SimpleNamespace(_config_manager=cm))
+    thinking = asyncio.run(_acreate(cm.get_model_api_config('memory'), timeout=30, output_cap=4096))
+    return review, thinking
+
+
+@pytest.mark.unit
+def test_memory_calls_that_think_keep_thinking_on_a_chat_template_slot():
+    for client in _memory_clients('chat_template'):
+        try:
+            body = client._params(MESSAGES)['extra_body']
+            assert body['chat_template_kwargs'] == {'enable_thinking': True}
+        finally:
+            client.close()
+
+
+@pytest.mark.unit
+def test_memory_calls_that_think_are_unchanged_without_a_protocol():
+    for client in _memory_clients(None):
+        try:
+            params = client._params(MESSAGES)
+            assert 'chat_template_kwargs' not in json.dumps(params)
+            assert 'thinking_on' not in params
+        finally:
+            client.close()
+
+
+def _counting_factory(monkeypatch, configs):
+    """Feed ``configs`` in turn as the slot config; count the clients built."""
+    import utils.config_manager as cm_mod
+    import utils.llm_client as llm_mod
+
+    built = []
+
+    class _CM:
+        def get_model_api_config(self, slot):
+            return dict(configs[min(len(built), len(configs) - 1)])
+
+        async def aget_model_api_config(self, slot):
+            return self.get_model_api_config(slot)
+
+    class _Client:
+        async def aclose(self):
+            pass
+
+        def close(self):
+            pass
+
+    async def _create(*args, **kwargs):
+        built.append(kwargs.get('api_protocol'))
+        return _Client()
+
+    monkeypatch.setattr(cm_mod, 'get_config_manager', lambda *a, **k: _CM())
+    import utils.language_utils as lang_mod
+
+    monkeypatch.setattr(llm_mod, 'create_chat_llm_async', _create)
+    monkeypatch.setattr(lang_mod, 'create_chat_llm_async', _create)
+    return built, _CM()
+
+
+_SLOT = {'model': 'qwen3.5-4b', 'base_url': LOCAL, 'api_key': 'test-key', 'provider_type': 'openai_compatible'}
+
+
+@pytest.mark.unit
+def test_cached_clients_rebuild_when_only_the_protocol_changes(monkeypatch):
+    import asyncio
+
+    from nekopower.host.decision import ConfiguredDecisionLLM
+    from utils.language_utils import TranslationService
+    from utils.turn_check import ConfiguredTurnCheckLLM
+
+    configs = [_SLOT, {**_SLOT, 'api_protocol': 'chat_template'}]
+
+    built, _ = _counting_factory(monkeypatch, configs)
+    turn = ConfiguredTurnCheckLLM()
+    for _ in configs:
+        asyncio.run(turn._acquire_client(64, track_in_flight=False))
+    assert built == [None, 'chat_template']
+
+    built, _ = _counting_factory(monkeypatch, configs)
+    decision = ConfiguredDecisionLLM()
+    for _ in configs:
+        asyncio.run(decision._client('emotion', 64))
+    assert built == [None, 'chat_template']
+
+    built, cm = _counting_factory(monkeypatch, configs)
+    translation = TranslationService(cm)
+    for _ in configs:
+        asyncio.run(translation._get_llm_client())
+    assert built == [None, 'chat_template']
+
+
+@pytest.mark.unit
+def test_focus_headroom_on_a_chat_template_slot():
+    from config import FOCUS_THINKING_EXTRA_TOKENS
+    from main_logic.omni_offline_client import OmniOfflineClient as C
+
+    # Unregistered local model: the template switch turns thinking on, so reserve headroom.
+    so = C._focus_stream_overrides(True, 'my-qwen3-gguf', base_max_tokens=500, base_url=LOCAL,
+                                   api_protocol='chat_template')
+    assert so['max_completion_tokens'] == 500 + FOCUS_THINKING_EXTRA_TOKENS
+    assert so['thinking_on'] is True
+    # Without a protocol nothing changes for the same model.
+    assert C._focus_stream_overrides(True, 'my-qwen3-gguf', base_max_tokens=500, base_url=LOCAL) == {
+        'extra_body': focus_extra_body('my-qwen3-gguf', LOCAL)}
+    # Regular turns never get headroom.
+    assert C._focus_stream_overrides(False, 'my-qwen3-gguf', base_max_tokens=500, base_url=LOCAL,
+                                     api_protocol='chat_template') == {}
