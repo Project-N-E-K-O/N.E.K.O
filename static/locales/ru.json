@@ -1597,6 +1597,7 @@
             "atlascloud": "Atlas Cloud (агрегатор моделей)",
             "standardcompute": "Standard Compute (маршрутизатор моделей)",
             "cheaperinference": "Cheaper Inference (шлюз моделей)",
+            "martllm": "MartLLM (шлюз моделей)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (свой сервер)"
         },
@@ -1675,6 +1676,7 @@
             "atlascloud": "Atlas Cloud",
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
+            "martllm": "MartLLM",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "Бесплатная версия не требует API Key",

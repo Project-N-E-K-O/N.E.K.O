@@ -63,15 +63,24 @@ def evaluate_run(
     }
 
 
-def rebuild_report(run_dir: Path, *, judge: str | None = "auto") -> dict[str, Any]:
-    """Build and write the report again from what is in the run's ``eval`` directory now."""
+def rebuild_report(run_dir: Path, *, judge: str | None = "auto", prefer: str | None = None) -> dict[str, Any]:
+    """Build and write the report again from what is in the run's ``eval`` directory now.
+
+    ``prefer`` names a judge to build it with if any of its verdicts still
+    stand for the tasks as they are now; if none do, it is built with
+    ``judge`` as if nobody had been preferred. A judge named in ``judge``
+    itself is used whatever is left of its verdicts.
+    """
     # The tasks first: a verdict counts for what its task shows, and a run that went on since
     # the last evaluation shows other things under the same task ids.
     box = whitebox.evaluate(
         run_dir, use_vectors=report_module.evaluation_settings(run_dir).get("use_vectors", True),
         cache_dir=tasks_module.eval_dir(run_dir) / "cache",
     )
-    tasks_module.write_tasks(run_dir, tasks_module.build(run_dir, box))
+    tasks = tasks_module.build(run_dir, box)
+    tasks_module.write_tasks(run_dir, tasks)
+    if prefer and tasks_module.standing(run_dir, tasks).get(prefer):
+        judge = prefer
     report = report_module.build(run_dir, box=box, judge=judge)
     files = report_module.write(run_dir, report)
     return {"run": run_dir.name, "judge_used": report["judge_used"], "scores": report["scores"], "report": files}

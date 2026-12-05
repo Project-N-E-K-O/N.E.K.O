@@ -1,6 +1,6 @@
 """What phase 2 added to a nekobox run: the application closed and reopened, days ending, pictures, waiting, resuming.
 
-Stand-ins for stack, page and user, as in ``test_nekobox_engine``; the run
+Stand-ins for stack, page and her model, as in ``test_nekobox_engine``; the run
 directory, its record, its snapshots and the picture library are real files
 below ``tmp_path``.
 """
@@ -22,11 +22,11 @@ from tests.nekobox.recorder import RunRecorder
 from tests.nekobox.schedule import (
     PlannedDowntime, PlannedSession, ScheduleError, build_downtimes, build_schedule, summarize,
 )
+from tests.nekobox.simuser.context import SimUserContext
 from tests.nekobox.simuser.ledger import Ledger
-from tests.nekobox.simuser.simulated_user import TurnContext, build_turn_prompt
 from tests.nekobox.stack import provision
 from tests.nekobox.visuals.library import Library
-from tests.unit.test_nekobox_engine import START, FakePage, FakeStack, FakeUser
+from tests.unit.test_nekobox_engine import OPEN, START, FakePage, FakeStack, blocks, her, leave, results, say
 
 
 def _plan(config):
@@ -194,12 +194,40 @@ def test_a_day_away_with_nothing_before_it_is_refused_and_not_planned_as_if_she_
 # -------------------------------------------------------- the orchestrator
 
 
-def _engine(tmp_path, *, page=None, user=None, library=False, days=2) -> Engine:
+def plain(turns: int = 2, how: str = "close_window"):
+    """Her model as a plain user: open the window, say m1, m2 ... until ``turns`` got an answer, then leave.
+
+    Messages are numbered over the whole run. A message that got no answer
+    does not count, so she says one more, as a person would.
+    """
+
+    def step(items):
+        start = max(
+            number for number, item in enumerate(items)
+            if item.get("role") == "user" and str(item.get("content") or "").startswith("————")
+        )
+        here = items[start:]
+        if not any(item.get("type") == "function_call" and item["name"] == "open_app" for item in here):
+            return OPEN
+        answered = sum(
+            1 for item in here if item.get("type") == "function_call_output" and "：reply to " in item["output"]
+        )
+        if answered >= turns:
+            return leave(how)
+        said = sum(1 for item in items if item.get("type") == "function_call" and item["name"] == "say")
+        return say(f"m{said + 1}")
+
+    return step
+
+
+def _engine(tmp_path, *, page=None, steps=None, turns=2, how="close_window", library=False, days=2) -> Engine:
     config = load_run_config("one_day")
     config.days = days
     config.proactive.enabled = False
     config.resilience.no_reply_waits = (0.0, 0.0)
     config.resilience.rate_limit_waits = (0.0,)
+    # The floor has tests of its own (test_nekobox_engine); here a moment is what her script makes it.
+    config.simuser.floor_opens_per_day = config.simuser.floor_messages_per_day = 0
     run_dir = tmp_path / "run"
     engine = Engine(config, run_dir=run_dir, log=lambda _line: None)
     engine.layout = provision.run_paths(run_dir)
@@ -211,7 +239,7 @@ def _engine(tmp_path, *, page=None, user=None, library=False, days=2) -> Engine:
     engine.ledger = Ledger(engine.persona, path=engine.recorder.path("ledger.jsonl"))
     engine.stack = FakeStack()
     engine.front = page or FakePage()
-    engine.simuser = user or FakeUser()
+    her(engine, steps, then=plain(turns, how))
     engine._note_clock(engine.stack._clock())
     if library:
         engine.library = Library(engine.persona, directory=tmp_path / "library", samples_dir=tmp_path / "no-samples")
@@ -226,6 +254,10 @@ def _session(session_id="d01-evening", *, day=1, hour=20, kind="evening", turns=
 
 def _events(engine, *names):
     return [event for event in engine.recorder.read_stream("events") if not names or event["event"] in names]
+
+
+def _her_rows(engine):
+    return [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
 
 
 async def test_a_night_with_the_computer_off_stops_the_stack_and_starts_it_at_the_reopening(tmp_path):
@@ -263,6 +295,8 @@ async def test_a_night_with_the_computer_off_stops_the_stack_and_starts_it_at_th
     # The page was opened anew and asked for its greeting.
     assert engine.front.log.count("greeting_check") == 2
     assert engine._counts["boots"] == 1 and engine._counts["app_closed:overnight"] == 1
+    # She is told, the next morning, that the computer was off.
+    assert "电脑关过机，软件是开机后重新启动的" in blocks(engine)[1]
 
 
 async def test_a_closure_the_session_ran_past_is_skipped(tmp_path):
@@ -278,8 +312,7 @@ async def test_a_closure_the_session_ran_past_is_skipped(tmp_path):
 
 
 async def test_a_crash_in_mid_session_kills_the_stack_and_the_conversation_goes_on_after_it(tmp_path):
-    user = FakeUser()
-    engine = _engine(tmp_path, user=user)
+    engine = _engine(tmp_path, turns=4)
     session = _session(turns=4)
     crash = PlannedDowntime(downtime_id="d01-crash", kind="crash", session_id=session.session_id, after_turn=2, downtime_seconds=300.0)
     engine.plan, engine.downtimes = [session], [crash]
@@ -291,11 +324,28 @@ async def test_a_crash_in_mid_session_kills_the_stack_and_the_conversation_goes_
     gap = dt.datetime.fromisoformat(started["sim_time"]) - dt.datetime.fromisoformat(stopped["sim_time"])
     assert gap == pytest.approx(dt.timedelta(seconds=300), abs=dt.timedelta(seconds=2))
     # Two exchanges before, the rest after; she is told the application closed on her.
-    triggers = [context[0] for context in user.contexts]
-    assert triggers == ["open", "chat", "crash_reopen", "chat"]
+    assert [row["trigger"] for row in _her_rows(engine)] == ["open", "chat", "crash_reopen", "chat"]
+    assert "刚才软件突然自己关掉了，你过了 5 分钟重新打开了它" in results(engine)[2]
     assert engine.front.log.count("open") == 2 and len(engine.front.sent) == 4
     closings = [event["ending"] for event in _events(engine, "page_closed")]
-    assert closings == ["app_crash", "close"]
+    assert closings == ["app_crash", "close_window"]
+
+
+async def test_a_crash_planned_after_more_messages_than_she_sends_comes_after_her_second(tmp_path):
+    # She decides how much she says now. A crash planned after the tenth exchange would never come
+    # in a moment of three: it comes after her second answered message at the latest.
+    engine = _engine(tmp_path, turns=3)
+    session = _session(turns=12)
+    crash = PlannedDowntime(downtime_id="d01-crash", kind="crash", session_id=session.session_id, after_turn=10, downtime_seconds=120.0)
+    engine.plan, engine.downtimes = [session], [crash]
+    assert await engine._run_session(session) is True
+    assert [row["trigger"] for row in _her_rows(engine)] == ["open", "chat", "crash_reopen"]
+    # One that she leaves before is not reached, and that is on record.
+    engine = _engine(tmp_path / "second", turns=1)
+    crash = PlannedDowntime(downtime_id="d01-crash", kind="crash", session_id=session.session_id, after_turn=2, downtime_seconds=120.0)
+    engine.plan, engine.downtimes = [session], [crash]
+    assert await engine._run_session(session) is True
+    assert engine.stack.lifecycle == [] and _events(engine, "crash_not_reached")
 
 
 class Refuses(FakePage):
@@ -315,7 +365,7 @@ class Refuses(FakePage):
 
 
 async def test_a_page_that_will_not_open_again_after_a_crash_ends_the_session_and_not_the_run(tmp_path):
-    engine = _engine(tmp_path, page=Refuses(refused={2}))
+    engine = _engine(tmp_path, page=Refuses(refused={2}), turns=4)
     first, second = _session(turns=4), _session("d02-morning", day=2, hour=8, kind="morning")
     crash = PlannedDowntime(downtime_id="d01-crash", kind="crash", session_id=first.session_id, after_turn=2, downtime_seconds=300.0)
     engine.plan, engine.downtimes = [first, second], [crash]
@@ -328,7 +378,7 @@ async def test_a_page_that_will_not_open_again_after_a_crash_ends_the_session_an
     assert not engine.front.connected and engine._page_session is None and engine._page_opening is False
     # The next session is a session like any other.
     assert await engine._run_session(second) is True
-    assert len(engine.front.sent) == 4 and engine.front.attempts == 3
+    assert len(engine.front.sent) == 6 and engine.front.attempts == 3
 
 
 class SilentOnce(FakePage):
@@ -346,27 +396,22 @@ class SilentOnce(FakePage):
 
 
 async def test_a_message_without_an_answer_is_not_sent_again_and_she_is_told(tmp_path):
-    user = FakeUser()
     page = SilentOnce({1})
     page.statuses = ["LLM_CONNECTION_EXHAUSTED"]
-    engine = _engine(tmp_path, page=page, user=user)
+    engine = _engine(tmp_path, page=page)
     assert await engine._run_session(_session(turns=2)) is True
     # Three different messages went out: the one that got nothing, and two more.
     assert page.sent == ["m1", "m2", "m3"]
-    assert [context[0] for context in user.contexts] == ["open", "no_reply", "chat"]
     rows = engine.recorder.read_stream("conversation")
     assert [(row["role"], row["text"]) for row in rows[:3]] == [("user", "m1"), ("user", "m2"), ("assistant", "reply to m2")]
-    assert rows[1]["trigger"] == "no_reply"
+    assert [row["trigger"] for row in _her_rows(engine)] == ["open", "no_reply", "chat"]
     failed = _events(engine, "reply_failed")[0]
     assert failed["limited"] is False and "LLM_CONNECTION_EXHAUSTED" in failed["reason"]
     waits = _events(engine, "waiting")
     assert [event["why"] for event in waits] == ["no_reply"]
     assert engine._counts["turns_without_reply"] == 1 and engine._counts["turns_rate_limited"] == 0
-    # The simulated user's prompt for that turn says so in her own terms.
-    context = TurnContext(session_id="s", session_kind="evening", sim_now=START, sim_day=1, turn_index=2,
-                          planned_turns=3, character_name="奈奈", trigger="no_reply")
-    prompt, _offered = build_turn_prompt(engine.persona, Ledger(engine.persona), context, [])
-    assert "没有得到回复" in prompt
+    # What she saw of that message says so in her own terms.
+    assert results(engine)[1].endswith("它没有回复。")
 
 
 async def test_a_rate_limit_makes_the_run_wait_instead_of_failing(tmp_path):
@@ -385,7 +430,7 @@ async def test_a_rate_limit_makes_the_run_wait_instead_of_failing(tmp_path):
                 engine.stack.rate_limited += 1
             return await super().reply_to(text, timeout=timeout)
 
-    engine = _engine(tmp_path / "second", page=Limited({1}))
+    engine = _engine(tmp_path / "second", page=Limited({1}), turns=1)
     assert await engine._run_session(_session(turns=1)) is True
     assert _events(engine, "reply_failed")[0]["limited"] is True
 
@@ -422,7 +467,7 @@ class DropsAndRefuses(SilentOnce):
 
 async def test_a_page_that_will_not_reconnect_after_a_drop_ends_the_session_and_not_the_run(tmp_path):
     page = DropsAndRefuses({1}, refused={2})
-    engine = _engine(tmp_path, page=page)
+    engine = _engine(tmp_path, page=page, turns=3)
     first, second = _session(turns=3), _session("d02-morning", day=2, hour=8, kind="morning")
     assert await engine._run_session(first) is False
     order = [event["event"] for event in _events(engine, "reply_failed", "page_reconnecting", "open_failed")]
@@ -431,7 +476,7 @@ async def test_a_page_that_will_not_reconnect_after_a_drop_ends_the_session_and_
     # Nothing more was sent into a page that is not there.
     assert page.sent == ["m1"] and not page.connected
     assert await engine._run_session(second) is True
-    assert len(page.sent) == 3 and page.attempts == 3
+    assert len(page.sent) == 4 and page.attempts == 3
 
     # A page that does reconnect carries the session on, as before.
     page = DropsAndRefuses({1}, refused=set())
@@ -456,23 +501,13 @@ async def test_a_clock_that_cannot_be_read_after_a_wait_does_not_end_the_run(tmp
     assert [event["after"] for event in missed] == ["rate_limit", "pause"] and "ReadTimeout" in missed[0]["error"]
 
 
-class Tells(FakeUser):
-    """Tells the facts it is given, one message each, then leaves."""
-
-    def __init__(self, *facts):
-        super().__init__()
-        self.facts = list(facts)
-
-    async def next_message(self, context, dialogue, *, pictures=None):
-        message = await super().next_message(context, dialogue, pictures=pictures)
-        index = len(self.contexts) - 1
-        message.revealed = [self.facts[index]] if index < len(self.facts) else []
-        return message
+def tells(*facts) -> list:
+    """Her script: open, then one message for each fact, telling it, then leave."""
+    return [OPEN] + [say(f"m{number}", about=[fact]) for number, fact in enumerate(facts, start=1)] + [leave()]
 
 
 async def test_a_picture_goes_out_with_the_message_that_tells_its_fact_and_only_once(tmp_path):
-    user = Tells("d04-badminton-1", "d04-badminton-1", "p-hamster")
-    engine = _engine(tmp_path, user=user, library=True)
+    engine = _engine(tmp_path, steps=tells("d04-badminton-1", "d04-badminton-1", "p-hamster"), library=True)
     session = _session("d04-evening", day=4, hour=22, turns=3)
     engine._day_done = 3
     assert await engine._run_session(session) is True
@@ -481,7 +516,7 @@ async def test_a_picture_goes_out_with_the_message_that_tells_its_fact_and_only_
     assert [len(images) for images in page.images] == [1, 0, 0]
     picture = engine.library.picture("d04-badminton-score")
     assert page.images[0][0] == picture.read() and page.images[0][0][:3] == b"\xff\xd8\xff"
-    rows = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
+    rows = _her_rows(engine)
     assert rows[0]["image_id"] == "d04-badminton-score" and rows[0]["image_sha256"] == picture.sha256
     assert "比分：小满 21 : 17 老周" in rows[0]["image_depicts"] and "image_id" not in rows[1]
     # The ledger holds what the picture shows, as the answer to check NEKO's reading against.
@@ -490,45 +525,28 @@ async def test_a_picture_goes_out_with_the_message_that_tells_its_fact_and_only_
     assert images[0].image_facts == ["d04-badminton-1"] and "胜者：小满" in images[0].image_depicts
     assert engine.ledger.summary()["images_sent"] == 1 and engine._counts["images_sent"] == 1
     assert "image:d04-badminton-score" not in engine.ledger.disclosed_ids()
-    # She was told she has the picture, until it was sent.
-    assert "d04-badminton-1" in user.pictures_offered[0] and "d04-badminton-1" not in user.pictures_offered[1]
-    # What she sees of the conversation afterwards says a picture went with that message.
-    assert engine.dialogue[0]["image"] == "今晚羽毛球计分板的截图" and engine.dialogue[0]["image_count"] == 1
-
-
-class TellsTogether(FakeUser):
-    """Tells all the facts it is given in its first message."""
-
-    def __init__(self, *facts):
-        super().__init__()
-        self.facts = list(facts)
-
-    async def next_message(self, context, dialogue, *, pictures=None):
-        message = await super().next_message(context, dialogue, pictures=pictures)
-        message.revealed = list(self.facts) if len(self.contexts) == 1 else []
-        return message
+    # She was told she has the picture, and that it goes out with the message that tells the fact.
+    assert "你有一张图：今晚羽毛球计分板的截图" in blocks(engine)[0]
+    assert rows[0]["image_caption"] == "今晚羽毛球计分板的截图"
 
 
 async def test_a_message_that_tells_two_facts_takes_the_pictures_of_both(tmp_path):
     # She was told of each fact that its picture goes along. Both do: a picture she said
     # she sent and did not would be a false statement, and one that could never go out.
-    user = TellsTogether("d14-game-1", "d14-gift-2")
-    engine = _engine(tmp_path, user=user, library=True)
+    engine = _engine(tmp_path, steps=[OPEN, say("m1", about=["d14-game-1", "d14-gift-2"]), say("m2"), leave()], library=True)
     engine._day_done = 13
     assert await engine._run_session(_session("d14-evening", day=14, hour=21, turns=2)) is True
     page = engine.front
     farm, order = engine.library.picture("d14-farm-summer"), engine.library.picture("d14-gift-order")
     assert [len(images) for images in page.images] == [2, 0] and page.images[0] == [farm.read(), order.read()]
-    assert set(user.pictures_offered[0]) >= {"d14-game-1", "d14-gift-2"}
-    assert not {"d14-game-1", "d14-gift-2"} & set(user.pictures_offered[1])
-    row = next(row for row in engine.recorder.read_stream("conversation") if row["role"] == "user")
+    row = _her_rows(engine)[0]
     # The row's own picture fields are the first picture's; with more than one, all are listed.
     assert row["image_id"] == "d14-farm-summer" and [item["image_id"] for item in row["images"]] == [
         "d14-farm-summer", "d14-gift-order",
     ]
     assert row["images"][1]["image_sha256"] == order.sha256
     assert engine.ledger.sent_image_ids() == {"d14-farm-summer", "d14-gift-order"}
-    assert engine._counts["images_sent"] == 2 and engine.dialogue[0]["image_count"] == 2
+    assert engine._counts["images_sent"] == 2
     table = records.daily_table(engine.run_dir, start=START, days=14)
     assert table[13]["images_sent"] == 2
 
@@ -549,9 +567,9 @@ class BreaksOffAfterThePicture(FakePage):
 
 
 async def test_a_message_that_broke_off_after_its_picture_is_recorded_as_what_it_was(tmp_path):
-    user = Tells("d04-badminton-1", "d04-badminton-1")
     page = BreaksOffAfterThePicture()
-    engine = _engine(tmp_path, page=page, user=user, library=True)
+    steps = [OPEN, say("m1", about=["d04-badminton-1"]), say("m2", about=["d04-badminton-1"]), say("m3"), leave()]
+    engine = _engine(tmp_path, page=page, steps=steps, library=True)
     engine._day_done = 3
     assert await engine._run_session(_session("d04-evening", day=4, hour=22, turns=2)) is True
     failed = _events(engine, "send_failed")
@@ -559,15 +577,15 @@ async def test_a_message_that_broke_off_after_its_picture_is_recorded_as_what_it
     # But the picture is with the stack, and the record says so.
     assert len(failed) == 1 and failed[0]["images_with_the_stack"] == ["d04-badminton-score"]
     assert failed[0]["request_id"] == "r-broken" and engine._counts["messages_partly_sent"] == 1
-    rows = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
+    rows = _her_rows(engine)
     assert [row["text"] for row in rows] == page.sent and len(rows) == 2
     # It was still hers to send, and went out with the next message that tells the fact.
-    assert "d04-badminton-1" in user.pictures_offered[1] and [len(images) for images in page.images] == [1, 0]
+    assert [len(images) for images in page.images] == [1, 0]
     assert rows[0]["image_id"] == "d04-badminton-score" and engine._counts["images_sent"] == 1
 
 
 async def test_the_screen_and_the_desktop_follow_what_she_is_doing(tmp_path):
-    engine = _engine(tmp_path, library=True)
+    engine = _engine(tmp_path, library=True, turns=1, how="walk_away")
     engine.config.proactive.enabled = True
     engine.config.proactive.max_requests_per_linger = 1
     session = _session(turns=1, ending="walk_away", linger=400.0)  # day 1, 20:00: the farming game is on
@@ -593,11 +611,10 @@ async def test_the_screen_and_the_desktop_follow_what_she_is_doing(tmp_path):
 
 
 async def test_without_a_library_nothing_is_shown_and_nothing_is_sent(tmp_path):
-    user = Tells("d04-badminton-1")
-    engine = _engine(tmp_path, user=user)
+    engine = _engine(tmp_path, steps=tells("p-hamster"))
     assert await engine._run_session(_session(turns=1)) is True
     assert engine.front.images == [[]] and engine.front.screens == [] and engine.front.vision_enabled is False
-    assert user.pictures_offered == [{}]
+    assert "你有一张图" not in blocks(engine)[0]
 
 
 async def test_the_stop_flag_ends_the_run_at_a_safe_point_and_pause_waits(tmp_path):
@@ -641,6 +658,8 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
     await first._reach(first.day_end(1), why="test")
     assert snapshots.list_days(first.run_dir) == [1]
     said_on_day_one = len(first.recorder.read_stream("conversation"))
+    her_context_then = [dict(item) for item in first.simuser.context.items]
+    her_state_then = json.loads(json.dumps(first._her))
     rng_then = first.rng.getstate()
     counts_then = {key: value for key, value in first._counts.items() if not key.endswith("_real_ms")}
 
@@ -739,7 +758,14 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
         key: value for key, value in second._counts.items() if key != "resumes" and not key.endswith("_real_ms")
     } == counts_then
     assert second._counts["resumes"] == 1
-    assert len(second.dialogue) == said_on_day_one and second.dialogue[0]["text"] == "m1"
+    # Her context is what it was when day 1 ended, item for item, and so is what she knows of her last moment;
+    # what she saw and did on day 2 went with the rest of what was set aside.
+    her(second, begin=False)
+    second._take_up_her_side()
+    assert second.simuser.context.items == her_context_then and second._her == her_state_then
+    assert SimUserContext.load(second.layout.record / "simuser_context.jsonl").items == her_context_then
+    assert (second.layout.record / "discarded" / "01" / "simuser_context.jsonl").is_file()
+    assert [event["matches_checkpoint"] for event in _events(second, "simuser_context_restored")] == [True]
     # The ledger is read back, and the next fact she makes up continues its numbering.
     assert [entry.text for entry in second.ledger.entries] == ["小满的同事老周请了奶茶"]
     entry = second.ledger.record_improvised("续跑之后说的", sim_time=second.sim_now(), sim_day=2,
@@ -818,7 +844,7 @@ async def test_a_closure_on_its_way_when_the_day_ended_is_carried_out_after_a_re
     morning = _session("d02-morning", day=2, hour=9, kind="morning")
     overnight = PlannedDowntime(downtime_id="d01-overnight", kind="overnight", session_id=late.session_id,
                                 stop_delay_seconds=600.0, until=dt.datetime(2027, 3, 2, 7, 20))
-    first = _engine(tmp_path, days=3)
+    first = _engine(tmp_path, days=3, turns=1)
     first.plan, first.downtimes = [late, morning], [overnight]
     first._started_real = 1.0
     assert await first._run_session(late) is True
@@ -836,7 +862,8 @@ async def test_a_closure_on_its_way_when_the_day_ended_is_carried_out_after_a_re
     second._prepare_resume()
     try:
         assert second._next_session == 1 and second._pending_closure == checkpoint["pending_closure"]
-        second.stack, second.front, second.simuser = FakeStack(), FakePage(), FakeUser()
+        second.stack, second.front = FakeStack(), FakePage()
+        her(second, begin=False)
         await second._start_stack(second.sim_now(), why="resumed")
         await second._finish_pending_closure()
         # The application is closed until the morning, as the plan says, and not left running.

@@ -13,6 +13,7 @@ strings that would be tokenized.
 from __future__ import annotations
 
 import ast
+import os
 import asyncio
 import base64
 import struct
@@ -191,8 +192,11 @@ _EXPECTED_CALL_PURPOSES = {
 def _purposes_in(path: Path) -> list[str | None]:
     """Purposes of the service ``embed`` / ``embed_batch`` calls in one file.
 
-    Covers direct calls and ``functools.partial(<x>.embed_batch, purpose=...)``.
-    A call without a ``purpose=EmbeddingPurpose.X`` keyword yields None.
+    Covers direct calls on ``service`` / ``self._service``, any ``embed`` /
+    ``embed_batch`` call passing ``purpose=`` (whatever the receiver is named),
+    and ``functools.partial(<x>.embed_batch, purpose=...)`` / ``partial(...)``.
+    A call without ``purpose=`` yields None, a string literal
+    ``<string:...>``, anything else but ``EmbeddingPurpose.X`` ``<non-literal>``.
     """
     found: list[tuple[int, int, str | None]] = []
 
@@ -206,21 +210,33 @@ def _purposes_in(path: Path) -> list[str | None]:
                     and value.value.id == "EmbeddingPurpose"
                 ):
                     return value.attr
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    return f"<string:{value.value}>"
                 return "<non-literal>"
         return None
 
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    source = path.read_text(encoding="utf-8", errors="replace")
+    try:
+        tree = ast.parse(source, filename=str(path))
+    except SyntaxError as exc:
+        pytest.fail(f"cannot parse {path} for embed call sites: {exc}")
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
         if isinstance(func, ast.Attribute) and func.attr in ("embed", "embed_batch"):
             receiver = ast.unparse(func.value)
-            # Only the embedding service (``self._service`` / ``service``),
-            # not the knowledge adapter calling its own wrappers.
-            if receiver in ("service", "self._service"):
+            # The embedding service under its usual names, and any call that
+            # passes ``purpose=`` whatever its receiver is called. Calls on the
+            # knowledge adapter's own wrappers (no ``purpose``) are not ours.
+            has_purpose = any(kw.arg == "purpose" for kw in node.keywords)
+            if receiver in ("service", "self._service") or has_purpose:
                 found.append((node.lineno, node.col_offset, _purpose_of(node.keywords)))
         elif (
-            isinstance(func, ast.Attribute) and func.attr == "partial"
+            (
+                (isinstance(func, ast.Attribute) and func.attr == "partial")
+                or (isinstance(func, ast.Name) and func.id == "partial")
+            )
             and node.args and isinstance(node.args[0], ast.Attribute)
             and node.args[0].attr in ("embed", "embed_batch")
         ):
@@ -233,23 +249,63 @@ def test_call_site_purposes(relative, expected):
     assert _purposes_in(REPO / relative) == expected
 
 
+# Top-level folders with no product Python (or none of ours) are not walked.
+_SKIPPED_TOP = {"tests", "frontend", "static", "docs", "assets", "templates", "data", "deps", "docker", "node_modules"}
+
+
+def _production_python_files():
+    """Every product ``.py`` file in the repository, tests and vendored folders left out."""
+    for root, dirs, files in os.walk(REPO):
+        here = Path(root)
+        at_top = here == REPO
+        dirs[:] = [
+            name for name in dirs
+            if not name.startswith(".") and name not in ("tests", "node_modules", "__pycache__")
+            and not (at_top and name in _SKIPPED_TOP)
+        ]
+        for name in files:
+            if name.endswith(".py"):
+                yield here / name
+
+
 def test_no_unlisted_production_call_site():
     """A new caller of the service must be classified (and added above)."""
     listed = set(_EXPECTED_CALL_PURPOSES)
     unlisted = []
-    for top in ("memory", "app", "main_logic", "main_routers", "services", "utils", "scripts", "brain", "plugin"):
-        root = REPO / top
-        if not root.is_dir():
+    for path in _production_python_files():
+        relative = path.relative_to(REPO).as_posix()
+        if relative in listed or relative in ("memory/embeddings.py", "memory/embeddings_fallback.py"):
             continue
-        for path in root.rglob("*.py"):
-            relative = path.relative_to(REPO).as_posix()
-            if "/tests/" in f"/{relative}" or relative in listed:
-                continue
-            if relative in ("memory/embeddings.py", "memory/embeddings_fallback.py"):
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if ".embed(" not in text and "embed_batch" not in text:
-                continue
-            if _purposes_in(path):
-                unlisted.append(relative)
+        # Cheap text filter only; the AST decides (``svc.embed ("x")`` with
+        # a space before the bracket is still a call).
+        if "embed" not in path.read_text(encoding="utf-8", errors="replace"):
+            continue
+        if _purposes_in(path):
+            unlisted.append(relative)
     assert unlisted == []
+
+
+def test_the_guard_sees_a_purpose_call_under_any_receiver_name(tmp_path):
+    source = tmp_path / "sample.py"
+    source.write_text(
+        "async def f(svc, embedder, other):\n"
+        "    await svc.embed_batch(['a'], purpose=EmbeddingPurpose.QUERY)\n"
+        "    await other.embed('b', purpose='document')\n"
+        "    await embedder.embed('c')\n",
+        encoding="utf-8",
+    )
+    assert _purposes_in(source) == ["QUERY", "<string:document>"]
+
+
+def test_the_guard_sees_a_bare_partial_and_names_an_unparsable_file(tmp_path):
+    source = tmp_path / "sample.py"
+    source.write_text(
+        "from functools import partial\n"
+        "f = partial(svc.embed_batch, purpose=EmbeddingPurpose.DOCUMENT)\n",
+        encoding="utf-8",
+    )
+    assert _purposes_in(source) == ["DOCUMENT"]
+    broken = tmp_path / "broken.py"
+    broken.write_bytes(b"def f(:\n    svc.embed('x')  # \xff\n")
+    with pytest.raises(pytest.fail.Exception, match="broken.py"):
+        _purposes_in(broken)
