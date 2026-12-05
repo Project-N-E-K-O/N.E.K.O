@@ -318,21 +318,24 @@ MEME_SOURCE_FAILURE_THRESHOLD = 3
   source) leaves the count as it is, so failures spread over a long time can
   add up; the count has no time-based expiry on purpose, or a source searched
   less often than once per cooldown would never be skipped.
-- Effect: once the count reaches this value the source sends no requests for
-  MEME_SOURCE_COOLDOWN_SECONDS; searches against it return no results.
+- Effect: once the count reaches this value, new searches skip the source for
+  MEME_SOURCE_COOLDOWN_SECONDS and return no results without sending requests.
+  A search already under way at that moment still finishes its own retries.
 - Rationale: 3 keeps a single flaky search from benching a working source,
   while a source that is down for real (e.g. expired TLS certificate) stops
   costing requests and wait time within about two proactive rounds."""
 
 MEME_SOURCE_COOLDOWN_SECONDS = 600.0
 """How long a meme source is skipped after MEME_SOURCE_FAILURE_THRESHOLD failures.
-- Purpose: when this expires, the next search against the source goes through
-  as a single probe (concurrent searches keep skipping meanwhile). A successful
-  probe puts the source back in normal use; a failed one skips it for another
-  full cooldown.
-- Rationale: 10 minutes bounds a source that stays down to about 6 probe
-  searches per hour, and a source that comes back is used again within
-  10 minutes. Process-local only, never persisted: a restart starts clean."""
+- Purpose: nothing happens when this expires by itself; the next search against
+  the source then goes through as a single probe (concurrent searches keep
+  skipping meanwhile). A successful probe puts the source back in normal use;
+  only a failed probe starts another cooldown. A probe cancelled before any
+  attempt finished decides nothing, so the next search probes again at once.
+- Rationale: 10 minutes keeps a source that stays down to at most about 6
+  failed probes per hour, and a source that comes back is used again by the
+  first search after the cooldown ends. Process-local only, never persisted:
+  a restart starts clean."""
 
 PROACTIVE_PHASE1_TOTAL_TOPICS = 12
 """Total candidate topics supplied to Phase-1 filtering LLMs.

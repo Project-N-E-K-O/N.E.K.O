@@ -263,7 +263,8 @@ class _MemeSourceFetcher:
         succeeded: Optional[bool] = None
         try:
             html = await self._fetch_html_with_retries(url, ticket, **kwargs)
-            succeeded = bool(html)
+            # A page without matches is a success; an empty or blank body is not.
+            succeeded = bool(html and html.strip())
             return html
         except Exception:
             succeeded = False

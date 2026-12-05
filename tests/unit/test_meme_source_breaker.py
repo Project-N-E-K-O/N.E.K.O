@@ -290,6 +290,18 @@ async def test_failing_source_is_skipped_after_threshold(net, fetcher_cls, host)
     assert net.count(host) == MEME_SOURCE_FAILURE_THRESHOLD
 
 
+async def test_blank_page_counts_as_failure_but_page_without_matches_does_not(net):
+    net.respond = lambda request, downgraded: httpx.Response(200, text=' \n\t ')
+    for _ in range(MEME_SOURCE_FAILURE_THRESHOLD + 2):
+        assert await _search(DoutupkFetcher) == []
+    assert net.count() == MEME_SOURCE_FAILURE_THRESHOLD
+
+    net.respond = lambda request, downgraded: httpx.Response(200, text=EMPTY_PAGE_HTML)
+    for _ in range(MEME_SOURCE_FAILURE_THRESHOLD + 2):
+        assert await _search(FabiaoqingFetcher) == []
+    assert net.count('fabiaoqing.com') == MEME_SOURCE_FAILURE_THRESHOLD + 2
+
+
 async def test_probe_after_cooldown_and_skip_again_on_failure(net):
     def respond(request, downgraded):
         raise _expired_certificate(request)
