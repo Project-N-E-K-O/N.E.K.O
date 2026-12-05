@@ -1997,3 +1997,56 @@ def test_build_mode_persists_build_obligation_before_clearing_node_deps_pending(
 
 
 
+
+# --------------------------------------------------------------------------- #
+# A failed uv sync carries over into the launch command (round-9 item 1)
+# --------------------------------------------------------------------------- #
+
+
+def test_without_implicit_sync_only_touches_uv_run() -> None:
+    from scripts.dev_launcher.config import DEFAULT_LAUNCH_COMMAND, without_implicit_sync
+
+    assert without_implicit_sync(DEFAULT_LAUNCH_COMMAND) == (
+        "uv", "run", "--no-sync", "python", "launcher.py"
+    )
+    already = ("uv", "run", "--no-sync", "python", "launcher.py")
+    assert without_implicit_sync(already) == already
+    assert without_implicit_sync(("python", "launcher.py")) == ("python", "launcher.py")
+
+
+def _launched_command(tmp_path: Path, monkeypatch, *, synced: bool) -> tuple[str, ...]:
+    """Run the pipeline with a pending uv sync and return the command it would spawn."""
+    _seed_, work = _seed(tmp_path)
+    launched: list[tuple[str, ...]] = []
+
+    monkeypatch.setattr(frontend_mod, "sync_dependencies", lambda config, bus, *, dry_run: synced)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(
+        backend_mod.Backend, "spawn", lambda self: launched.append(self.config.launch.command)
+    )
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(ready=True, instance_id="x", ports={}),
+    )
+    config = _config(work, launch=LaunchConfig(enabled=True))
+
+    Pipeline(config, LogBus(), state=LaunchState(deps_pending=True)).run(dry_run=False)
+
+    assert len(launched) == 1
+    return launched[0]
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_failed_sync_launches_without_an_implicit_sync(tmp_path: Path, monkeypatch) -> None:
+    command = _launched_command(tmp_path, monkeypatch, synced=False)
+
+    assert command == ("uv", "run", "--no-sync", "python", "launcher.py")
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_successful_sync_keeps_the_configured_command(tmp_path: Path, monkeypatch) -> None:
+    command = _launched_command(tmp_path, monkeypatch, synced=True)
+
+    assert command == ("uv", "run", "python", "launcher.py")

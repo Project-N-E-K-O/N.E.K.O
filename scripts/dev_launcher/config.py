@@ -24,6 +24,19 @@ class ConfigError(RuntimeError):
     """The configuration cannot be used as written."""
 
 
+def without_implicit_sync(command: tuple[str, ...]) -> tuple[str, ...]:
+    """Add ``--no-sync`` to a ``uv run ...`` command; leave any other command alone.
+
+    ``uv run`` syncs the environment before starting Python. Once an explicit
+    ``uv sync`` has failed (offline, an uncached package), that implicit sync fails
+    the same way, so the fallback "keep the existing environment" has to reach the
+    launch command too.
+    """
+    if len(command) >= 2 and command[0] == "uv" and command[1] == "run" and "--no-sync" not in command:
+        return (command[0], command[1], "--no-sync", *command[2:])
+    return command
+
+
 @dataclasses.dataclass(frozen=True)
 class RepoConfig:
     path: Path

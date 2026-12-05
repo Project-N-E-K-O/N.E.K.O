@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from . import backend as backend_mod
 from . import frontend as frontend_mod
 from . import gitops
-from .config import LauncherConfig
+from .config import LauncherConfig, without_implicit_sync
 from .errors import Failure, build_failure
 from .logbus import LogBus
 from .state import LaunchState, state_path
@@ -235,11 +235,13 @@ class Pipeline:
             self.stop_all()
             return PipelineResult(ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED)
 
+        sync_failed = False
         if plan.deps or self._state.deps_pending:
             if self._state.deps_pending and not plan.deps:
                 self.bus.write("上次依赖同步未完成，本次重试")
             self.state("同步依赖", "检测到 pyproject.toml / uv.lock 变化")
             report.deps_synced = frontend_mod.sync_dependencies(config, self.bus, dry_run=dry_run)
+            sync_failed = not report.deps_synced
             if not dry_run:
                 self._state.deps_pending = not report.deps_synced
                 self._save_state()
@@ -330,12 +332,24 @@ class Pipeline:
             self.bus.write("配置里关闭了启动")
             return PipelineResult(ok=True, report=report, dev_servers=[], kind="")
 
-        backend = backend_mod.Backend(config, self.bus)
+        launch_config = config
+        if sync_failed:
+            # The explicit sync already failed and we chose to keep the existing
+            # environment; an implicit sync inside `uv run` would only fail again.
+            launch_config = dataclasses.replace(
+                config,
+                launch=dataclasses.replace(
+                    config.launch, command=without_implicit_sync(config.launch.command)
+                ),
+            )
+            if launch_config.launch.command != config.launch.command:
+                self.bus.write("依赖同步失败，本次以 uv run --no-sync 启动（沿用现有环境）")
+        backend = backend_mod.Backend(launch_config, self.bus)
         self.backend = backend
         self.state("启动后端", "正在拉起 N.E.K.O …")
 
         if dry_run:
-            self.bus.write(f"（模拟）将启动：{' '.join(config.launch.command)}")
+            self.bus.write(f"（模拟）将启动：{' '.join(launch_config.launch.command)}")
             report.ready = True
             self.state("已就绪", "（模拟）")
             return PipelineResult(ok=True, report=report, dev_servers=list(self.dev_servers))
