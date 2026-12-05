@@ -1148,7 +1148,7 @@ def _serialize_lock(lock: LockFile) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_host_store_for_lock_path(lock_path: Path):
+def _resolve_host_store_for_lock_path(lock_path: Path, *, state_root: Path | None = None):
     """Return the :class:`HostStateStore` corresponding to ``lock_path``."""
     from plugin.server.infrastructure.host_state_store import (
         HOST_STATE_FILENAME,
@@ -1158,7 +1158,7 @@ def _resolve_host_store_for_lock_path(lock_path: Path):
     )
 
     resolved_lock = lock_path.expanduser().resolve(strict=False)
-    canonical_lock = resolve_lock_path().expanduser().resolve(strict=False)
+    canonical_lock = resolve_lock_path(state_root=state_root).expanduser().resolve(strict=False)
     if resolved_lock == canonical_lock:
         return get_host_state_store()
 
@@ -1463,6 +1463,8 @@ class InstallSourceManager:
         self._degrade_reason: str | None = None
         self._missing_lock_degraded: bool = False
         self._has_verified_snapshot: bool = False
+        self._synced_state_rev: int | None = None
+        self._synced_store_path: Path | None = None
 
         # Seed an empty snapshot so readers that fire before ``load()``
         # completes (or in tests that skip ``load``) see a consistent
@@ -1557,6 +1559,60 @@ class InstallSourceManager:
         self._host_store.mutate(
             lambda draft: _apply_lock_file_to_host_state(draft, lock)
         )
+        self._synced_state_rev = int(self._host_store.state_rev)
+        self._synced_store_path = self._host_store.path
+
+    def _refresh_projection_if_stale_locked(self) -> None:
+        """Keep ``self._current`` aligned with ``self._host_store`` when ``state_rev`` advances.
+
+        Prevents stale in-memory projections after atomic ``HostStateStore.mutate``
+        commits (e.g., Phase 2 ``commit_flip`` or Phase 3 rollback flip inside
+        :class:`PluginInstallationTransaction` before an explicit :meth:`load`).
+        """
+        from plugin.server.domain.errors import ServerDomainError
+
+        if self._read_only:
+            return
+
+        try:
+            self._host_store.refresh_if_changed()
+        except (ServerDomainError, OSError) as exc:
+            self._has_verified_snapshot = False
+            self._enter_read_only_degrade(reason=f"host_state_load_failed: {exc}")
+            return
+
+        if self._host_store.corrupt_locked:
+            err = self._host_store.corrupt_error
+            reason = err.code if err is not None else "corrupt_locked"
+            self._has_verified_snapshot = False
+            self._enter_read_only_degrade(reason=f"host_state_corrupt_locked: {reason}")
+            return
+
+        state_path = self._host_store.path
+        current_rev = int(self._host_store.state_rev)
+        if not state_path.exists() and current_rev == 0:
+            # Do not clobber an unpersisted in-memory test LockFile or a
+            # previously verified snapshot whose backing file vanished (load()
+            # handles self-healing in that case).
+            return
+
+        if self._synced_state_rev == current_rev and self._synced_store_path == state_path:
+            return
+
+        try:
+            snap = self._host_store.snapshot()
+        except (ServerDomainError, OSError) as exc:
+            self._has_verified_snapshot = False
+            self._enter_read_only_degrade(reason=f"host_state_snapshot_failed: {exc}")
+            return
+
+        self._current = _lock_file_from_host_state(
+            snap, now=self._now_iso(), profile_dirs=self._profile_dirs
+        )
+        self._synced_state_rev = int(snap.get("state_rev", current_rev))
+        self._synced_store_path = state_path
+        self._has_verified_snapshot = True
+        self._clear_degrade()
 
     @property
     def is_degraded(self) -> bool:
@@ -1652,6 +1708,8 @@ class InstallSourceManager:
                     updated_at=now,
                     created_at=now,
                 )
+                self._synced_state_rev = int(snap.get("state_rev", 0))
+                self._synced_store_path = state_path
                 self._has_verified_snapshot = False
                 self._clear_degrade()
                 logger.info(
@@ -1663,6 +1721,8 @@ class InstallSourceManager:
             self._current = _lock_file_from_host_state(
                 snap, now=now, profile_dirs=self._profile_dirs
             )
+            self._synced_state_rev = int(snap.get("state_rev", 0))
+            self._synced_store_path = state_path
             self._has_verified_snapshot = True
             self._clear_degrade()
 
@@ -1730,6 +1790,7 @@ class InstallSourceManager:
             for attempt in range(2):
                 if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
+                self._refresh_projection_if_stale_locked()
 
                 old_lock = self._current
                 disc = self.scanner.scan()
@@ -2608,7 +2669,8 @@ class InstallSourceManager:
             user_root=self.user_root,
             already_resolved=path_resolved,
         )
-        entry = self._find_entry(self._current if snapshot is None else snapshot, root_id, directory_name)
+        current = self.snapshot() if snapshot is None else snapshot
+        entry = self._find_entry(current, root_id, directory_name)
         if entry is None or (entry.removed and not include_removed):
             return None
         return entry
@@ -2682,15 +2744,16 @@ class InstallSourceManager:
         return matches[0] if len(matches) == 1 else None
 
     def snapshot(self) -> LockFile:
-        """Return the current in-memory :class:`LockFile` snapshot.
+        """Return the current :class:`LockFile` snapshot, syncing if ``HostStateStore`` advanced.
 
-        Used by Bridge ``/market/installed`` to project a per-plugin
-        ``latest_install_source`` view (design §3.5.2). Lock-free; the
-        returned object is frozen so the caller can iterate without
-        risking a torn read.
+        Used by Bridge ``/market/installed`` and permission resolution to project
+        a consistent view. The returned object is frozen so the caller can iterate
+        without risking a torn read.
         """
 
-        return self._current
+        with self._lock:
+            self._refresh_projection_if_stale_locked()
+            return self._current
 
     # ------------------------------------------------------------------
     # Write path: mark_removed (delete-hook)
@@ -2785,7 +2848,7 @@ class InstallSourceManager:
         full — never a torn intermediate. ``snapshot`` reads that one instead.
         """
 
-        snapshot = self._current if snapshot is None else snapshot
+        snapshot = self.snapshot() if snapshot is None else snapshot
         if include_removed:
             return list(snapshot.entries)
         return [e for e in snapshot.entries if not e.removed]

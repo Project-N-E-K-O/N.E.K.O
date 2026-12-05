@@ -1,15 +1,13 @@
 """Plugin replacement transaction built on :class:`PluginInstallationTransaction`.
 
-Legacy ``.upgrade-backups``, ``_carry_over_locked_vendor``, and
-``_restore_manifest_adjacent_profiles`` have been removed:
 * Legacy profiles are migrated once into ``state_dir/config/`` via
   :func:`migrate_profiles_to_state_dir`.
 * External locked dependencies live in ``.v/<vendor_key>/`` and are bound via
   ``HostStateStore`` without copying into ``installed_dir``.
 * Generation-based callers pass ``request`` + ``prepare_payload`` directly to
-  :class:`PluginInstallationTransaction`. Legacy callers still passing a
-  zero-arg ``install_new`` targeting ``layout.installed_dir`` are served via a
-  compact generation swap helper until Stage D2 migrates them.
+  :class:`PluginInstallationTransaction`. Callers passing zero-arg
+  ``install_new`` targeting ``layout.installed_dir`` use the compact generation
+  swap helper.
 """
 
 from __future__ import annotations
@@ -231,9 +229,9 @@ async def replace_plugin(
     generation flow), delegates directly to
     :meth:`PluginInstallationTransaction.install_or_replace`.
 
-    Legacy callers still passing zero-arg ``install_new`` are supported without
-    creating ``.upgrade-backups`` or copying legacy profiles/``vendor/`` back
-    into ``installed_dir`` (profiles migrate into ``state_dir/config/``).
+    Callers passing zero-arg ``install_new`` are supported via compact
+    generation staging without copying legacy profiles/``vendor/`` back into
+    ``installed_dir`` (profiles migrate into ``state_dir/config/``).
     """
     plugin_id = layout.plugin_id
     target_dir = layout.installed_dir
@@ -298,7 +296,7 @@ async def replace_plugin(
     if was_running:
         await _stop_plugin(plugin_id)
 
-    # Stage displaced old directory under compact .g/<8hex>/<plugin_id> (no .upgrade-backups).
+    # Stage displaced old directory under compact .g/<8hex>/<plugin_id>.
     catalog = PluginCodeCatalog()
     staged_rel_path, staged_old_dir = await asyncio.to_thread(
         catalog.allocate_generation_dir,

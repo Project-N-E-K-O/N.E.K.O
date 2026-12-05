@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from fastapi import HTTPException
+from plugin.server.infrastructure.error_mapping import http_exception
 
 # Top-level sections that belong solely to the installed manifest plugin.toml
 # and must never be persisted in or trusted from state_dir/config/plugin.toml.
@@ -40,12 +40,12 @@ def validate_protected_fields_unchanged(
     new_entry = _get_plugin_field(new_config, "entry")
 
     if new_id is not None and authority_id is not None and new_id != authority_id:
-        raise HTTPException(
+        raise http_exception(
             status_code=400,
             detail="Cannot modify critical field 'plugin.id'. This field is protected.",
         )
     if new_entry is not None and authority_entry is not None and new_entry != authority_entry:
-        raise HTTPException(
+        raise http_exception(
             status_code=400,
             detail="Cannot modify critical field 'plugin.entry'. This field is protected.",
         )

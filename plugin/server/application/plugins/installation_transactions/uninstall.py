@@ -1,9 +1,8 @@
 """Transactional uninstall backed by :class:`PluginInstallationTransaction`.
 
-All legacy ``.uninstall-backups``, ``committed.json``, and
-``package_profile_cleanup.json`` multi-file saga machinery has been removed in
-favor of a single atomic :meth:`HostStateStore.mutate` flip + ``pending_gc``
-collection via :class:`PluginGarbageCollector`.
+Uninstall flips active install state atomically in :class:`HostStateStore` and
+enqueues displaced user generations into ``pending_gc`` for
+:class:`PluginGarbageCollector`.
 """
 
 from __future__ import annotations
@@ -11,9 +10,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from plugin.logging_config import get_logger
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
-from plugin.server.application.plugins.gc import PluginGarbageCollector
 from plugin.server.application.plugins.installation_transactions.transaction import (
     FilesystemRollback,
     PluginInstallationTransaction,
@@ -22,8 +19,6 @@ from plugin.server.application.plugins.installation_transactions.transaction imp
     UninstallTransactionError,
     UninstallTransactionResult,
 )
-
-logger = get_logger("server.application.plugins.installation_transactions.uninstall")
 
 UninstallPluginResult = UninstallTransactionResult
 UninstallPluginError = UninstallTransactionError
@@ -69,31 +64,11 @@ async def uninstall_plugin(plugin_id: str) -> UninstallPluginResult:
     )
 
 
-# Stage D2 cleanup shim: kept so lifecycle_service.py / lifecycle.py imports do
-# not break mid-wave before Stage D2 switches startup directly to PluginGarbageCollector.
-def retry_deferred_profile_cleanup_sync() -> int:
-    """No-op Stage D2 shim (``package_profile_cleanup.json`` was removed)."""
-    return 0
-
-
-# Stage D2 cleanup shim: delegates directly to PluginGarbageCollector().run().
-def retry_deferred_plugin_code_cleanup_sync() -> int:
-    """Stage D2 shim forwarding deferred code cleanup to :class:`PluginGarbageCollector`."""
-    try:
-        report = PluginGarbageCollector().run()
-        return report.total_deleted
-    except Exception as exc:
-        logger.warning("uninstall: GC cleanup shim failed: {}", exc)
-        return 0
-
-
 __all__ = [
     "FilesystemRollback",
     "PreferenceAction",
     "RuntimeRestart",
     "UninstallPluginError",
     "UninstallPluginResult",
-    "retry_deferred_plugin_code_cleanup_sync",
-    "retry_deferred_profile_cleanup_sync",
     "uninstall_plugin",
 ]

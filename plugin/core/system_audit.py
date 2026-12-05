@@ -383,28 +383,6 @@ def _inside_rmtree() -> bool:
     )
 
 
-def vendor_read_exempt_directories(plugin_dir: os.PathLike | str) -> list[str]:
-    """Return the plugin's bound external ``.v/<vendor_key>/`` directory for read-only exemption.
-
-    External lock-installed dependencies live outside ``plugin_dir`` under
-    ``<USER_PLUGIN_EXEC_ROOT>/.v/<vendor_key>/``. Exempting it in
-    ``_read_exempt`` (never ``_exempt_dirs``) prevents false-positive
-    ``system.fs:read`` records when libraries load data files/wheels from their
-    own vendor directory while still recording any write attempts.
-    """
-    try:
-        from pathlib import Path
-        from plugin.core.host import resolve_child_plugin_external_vendor_dir
-
-        config_path = Path(os.fspath(plugin_dir)) / "plugin.toml"
-        vendor_dir = resolve_child_plugin_external_vendor_dir(config_path)
-        if vendor_dir is not None and vendor_dir.is_dir():
-            return [os.fspath(vendor_dir)]
-    except Exception:
-        pass
-    return []
-
-
 class SystemAuditor:
     """The hook's state for one plugin process. ``hook`` is what is installed."""
 
@@ -436,7 +414,6 @@ class SystemAuditor:
         for path in (
             *interpreter_directories(),
             *system_read_paths(),
-            *vendor_read_exempt_directories(self._plugin_dir),
             *(os.fspath(directory) for directory in read_exempt_dirs),
         ):
             try:
@@ -758,7 +735,10 @@ class SystemAuditor:
     def _frame_kind(self, frame) -> int:
         code = frame.f_code
         filename = code.co_filename
-        if code.co_name == "socketpair" and frame.f_globals.get("__name__") == "socket":
+        if (
+            code.co_name in ("socketpair", "_fallback_socketpair")
+            and frame.f_globals.get("__name__") == "socket"
+        ):
             return _HOST  # asyncio's self-pipe on Windows connects over loopback
         # Only real files are cached: every exec()/eval() shares "<string>".
         cacheable = not filename.startswith("<") or filename.startswith("<frozen ")
@@ -1073,7 +1053,8 @@ def install(auditor: SystemAuditor) -> SystemAuditor:
 
 
 def _dispatch(event: str, args: tuple) -> None:
-    if event not in _HANDLED_EVENTS:
+    handled = _HANDLED_EVENTS
+    if not handled or event not in handled:
         return
     auditor = _installed
     if auditor is not None:

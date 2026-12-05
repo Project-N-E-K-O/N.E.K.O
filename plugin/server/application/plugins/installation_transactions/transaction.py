@@ -14,9 +14,7 @@
 
 """Unified 2-phase plugin installation & uninstall transaction primitive.
 
-Replaces multi-directory backup/rename sagas (``.upgrade-backups``,
-``.uninstall-backups``, ``committed.json``, ``package_profile_cleanup.json``)
-with copy-on-write compact ``.g/<8hex>/<plugin_id>`` generations and a single
+Uses copy-on-write compact ``.g/<8hex>/<plugin_id>`` generations and a single
 atomic :meth:`HostStateStore.mutate` commit flip:
 
 Install / Upgrade / Source Switch:

@@ -350,7 +350,7 @@ class TestExternalVendorMountAndAudit:
                 sys.path[:] = saved_sys_path
 
             # Verify SystemAuditor exempts .v/<vendor_key>/ for READS, NOT WRITES
-            auditor = SystemAuditor(plugin_dir=gen_dir)
+            auditor = SystemAuditor(plugin_dir=gen_dir, read_exempt_dirs=[resolved_ext])
             norm_data = os.path.normcase(os.path.realpath(str(sample_wheel_data)))
             assert auditor._exempt(norm_data, read=True) is True
             assert auditor._exempt(norm_data, read=False) is False

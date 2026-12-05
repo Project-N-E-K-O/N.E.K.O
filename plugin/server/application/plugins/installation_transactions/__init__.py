@@ -28,8 +28,6 @@ from .transaction import (
 from .uninstall import (
     UninstallPluginError,
     UninstallPluginResult,
-    retry_deferred_plugin_code_cleanup_sync,
-    retry_deferred_profile_cleanup_sync,
     uninstall_plugin,
 )
 
@@ -56,8 +54,6 @@ __all__ = [
     "replace_plugin",
     "require_uninstall_ownership",
     "require_uninstall_ownership_for_host_state",
-    "retry_deferred_plugin_code_cleanup_sync",
-    "retry_deferred_profile_cleanup_sync",
     "uninstall_plugin",
     "validate_generation_manifest",
 ]

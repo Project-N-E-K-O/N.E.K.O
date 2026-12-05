@@ -1274,9 +1274,20 @@ def _install_system_audit(
             )
         except Exception:
             pass  # no log directory known: its files are simply not exempt
+        read_exempt_dirs: list[Path] = []
+        try:
+            ext_vendor_dir = resolve_child_plugin_external_vendor_dir(
+                config_path,
+                plugin_id=plugin_id,
+            )
+            if ext_vendor_dir is not None and ext_vendor_dir.is_dir():
+                read_exempt_dirs.append(ext_vendor_dir)
+        except Exception:
+            pass  # no external vendor directory known: simply not exempt
         auditor = system_audit.SystemAuditor(
             plugin_dir=Path(config_path).parent,
             exempt_dirs=exempt_dirs,
+            read_exempt_dirs=read_exempt_dirs,
             project_root=project_root,
             permissions=permissions,
             sender=message_sender.put_nowait,
@@ -2912,24 +2923,98 @@ class PluginHost:
         """Send a newer permission snapshot to the running child."""
         await self.comm_manager.push_permissions(snapshot)
 
+    def _prepare_direct_config_update_sync(
+        self,
+        updates: Mapping[str, Any],
+        *,
+        mode: str,
+        config_rev: int | None,
+    ) -> tuple[dict[str, Any], int, dict[str, Any] | None]:
+        """Merge a partial direct update onto the host's effective config under lock."""
+        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+        from plugin.server.infrastructure.config_merge import deep_merge, strip_reserved_sections
+        from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
+        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+
+        with get_plugin_update_lock(self.plugin_id):
+            prev_live = copy.deepcopy(self._live_config) if isinstance(self._live_config, dict) else None
+            if isinstance(self._live_config, dict):
+                base_snapshot = copy.deepcopy(self._live_config)
+            else:
+                base_snapshot = {}
+                try:
+                    resolved = resolve_plugin_config_from_path(
+                        self.plugin_id,
+                        config_path=Path(self.config_path),
+                        include_effective_config=True,
+                        validate_schema=False,
+                    )
+                    eff = resolved.get("effective_config")
+                    if isinstance(eff, Mapping):
+                        base_snapshot = copy.deepcopy(dict(eff))
+                except Exception as exc:
+                    self.logger.debug(
+                        "Plugin {} direct send_config_update could not resolve base config: err_type={}, err={}",
+                        self.plugin_id,
+                        type(exc).__name__,
+                        str(exc),
+                    )
+            manifest_plugin = (
+                copy.deepcopy(dict(base_snapshot["plugin"]))
+                if isinstance(base_snapshot.get("plugin"), Mapping)
+                else None
+            )
+            purified = strip_manifest_only_sections(strip_reserved_sections(dict(updates)))
+            full_snapshot = strip_reserved_sections(deep_merge(base_snapshot, purified))
+            if manifest_plugin is not None:
+                full_snapshot["plugin"] = manifest_plugin
+            if mode == "temporary":
+                self._live_config = copy.deepcopy(full_snapshot)
+            else:
+                self._live_config = None
+            if isinstance(config_rev, int) and not isinstance(config_rev, bool):
+                next_rev = config_rev
+                if next_rev > int(self._config_rev or 0):
+                    self._config_rev = next_rev
+            else:
+                self._config_rev = int(self._config_rev or 0) + 1
+                next_rev = self._config_rev
+            return full_snapshot, next_rev, prev_live
+
+    def _restore_direct_live_config_sync(
+        self,
+        *,
+        expected_rev: int,
+        prev_live: dict[str, Any] | None,
+    ) -> None:
+        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+
+        with get_plugin_update_lock(self.plugin_id):
+            if self._config_rev == expected_rev:
+                self._live_config = prev_live
+
     async def send_config_update(
         self,
         config: Dict[str, Any],
         mode: str = "temporary",
         profile: str | None = None,
         timeout: float = 10.0,
-        replace: bool = True,
+        replace: bool = False,
         config_rev: int | None = None,
     ) -> Dict[str, Any]:
         """
         Send CONFIG_UPDATE to children for hot updates.
         
         Args:
-            config: Complete new effective configuration snapshot.
+            config: Complete effective configuration snapshot when ``replace=True``,
+                or a partial update dict to merge into the host's current effective
+                configuration when ``replace=False``.
             mode: "temporary" | "permanent" | "sync"
             profile: Profile name in permanent mode.
             timeout: Timeout.
-            replace: Always True under Host-SSoT (kept for protocol clarity).
+            replace: If ``False`` (default for direct callers), merges ``config``
+                into the host's effective configuration before sending a full
+                Host-SSoT snapshot (``replace=True``) to the child.
             config_rev: Monotonic host configuration revision for this snapshot.
         
         Returns:
@@ -2939,24 +3024,62 @@ class PluginHost:
                 "handler_called": bool,
             }
         """
+        effective_config: Dict[str, Any] = config
+        effective_rev = (
+            config_rev
+            if isinstance(config_rev, int) and not isinstance(config_rev, bool)
+            else None
+        )
+        merged_temporarily = False
+        prev_live: dict[str, Any] | None = None
+        if not replace:
+            effective_config, effective_rev, prev_live = await asyncio.to_thread(
+                self._prepare_direct_config_update_sync,
+                config,
+                mode=mode,
+                config_rev=effective_rev,
+            )
+            merged_temporarily = mode == "temporary"
+
         req_id = str(uuid.uuid4())
         cmd: Dict[str, Any] = {
             "type": "CONFIG_UPDATE",
             "req_id": req_id,
-            "config": config,
+            "config": effective_config,
             "mode": mode,
             "profile": profile,
-            "replace": bool(replace),
+            "replace": True,
         }
-        if isinstance(config_rev, int) and not isinstance(config_rev, bool):
-            cmd["config_rev"] = config_rev
+        if effective_rev is not None:
+            cmd["config_rev"] = effective_rev
         if (
             isinstance(timeout, (int, float))
             and not isinstance(timeout, bool)
             and math.isfinite(timeout)
         ):
             cmd["timeout"] = float(timeout)
-        return await self.comm_manager._send_command_and_wait(req_id, cmd, timeout, "CONFIG_UPDATE")
+        try:
+            result = await self.comm_manager._send_command_and_wait(req_id, cmd, timeout, "CONFIG_UPDATE")
+        except Exception:
+            if merged_temporarily and effective_rev is not None:
+                await asyncio.to_thread(
+                    self._restore_direct_live_config_sync,
+                    expected_rev=effective_rev,
+                    prev_live=prev_live,
+                )
+            raise
+        if (
+            merged_temporarily
+            and effective_rev is not None
+            and isinstance(result, Mapping)
+            and result.get("success") is False
+        ):
+            await asyncio.to_thread(
+                self._restore_direct_live_config_sync,
+                expected_rev=effective_rev,
+                prev_live=prev_live,
+            )
+        return result
 
     async def get_ui_context(self, context_id: str = "main", timeout: float = 5.0) -> Any:
         return await self.comm_manager.get_ui_context(context_id=context_id, timeout=timeout)
