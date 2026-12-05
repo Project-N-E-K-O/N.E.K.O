@@ -84,6 +84,7 @@ class Backend:
         #: Recommendation ids whose events the store cannot take now (503).
         self.unavailable: set[str] = set()
         self.settings_read_fails = False
+        self.questions_unreadable = False
 
     def sent(self, path: str, method: str | None = None) -> list[dict]:
         return [item for item in self.requests if item["path"] == path and (method is None or item["method"] == method)]
@@ -127,6 +128,8 @@ class Backend:
             self.onboarding = "completed"
             return httpx.Response(200, json={"success": True, "selection": {"preset_id": body["preset_id"]}})
         if path == "/api/agent/questions":
+            if self.questions_unreadable:
+                return httpx.Response(502, json={"detail": "agent unreadable"})
             return httpx.Response(200, json={"questions": list(self.questions)})
         if path.startswith("/api/icebreaker/"):
             return self._icebreaker(path[len("/api/icebreaker"):], body or {}, request)
@@ -933,3 +936,34 @@ def test_an_answer_of_unknown_fate_is_looked_into_like_the_page_does(still_waiti
     assert says in pressed[0].text
     assert features.pressables.has("settings:self-settings:Nana:ss-abc") is card_stays
     assert backend.sent("/api/agent/questions"), "it read what still waits"
+
+
+@pytest.mark.parametrize("still_waiting", [True, False])
+def test_an_answer_whose_fate_cannot_even_be_looked_into_greys_the_card_until_it_can(still_waiting):
+    backend = Backend()
+    backend.answer_outcome = "drop"
+    backend.questions_unreadable = True
+    features = _features(backend)
+    row = _card()
+
+    async def scenario():
+        features.page._ui_frames.append(_card())
+        card = await features.take_frames(DAY1_MORNING)
+        pressed = await features.press(_labels(card)["只这一次"], DAY1_MORNING + 5)
+        meanwhile = await features.tick(DAY1_MORNING + 30)
+        backend.questions_unreadable = False
+        backend.questions = (
+            [{"task_id": row["task_id"], "title": "t", "question": row["question"], "route": None}] if still_waiting else []
+        )
+        known = await features.tick(DAY1_MORNING + 60)
+        return pressed, meanwhile, known
+
+    pressed, meanwhile, known = _run(scenario())
+    assert "不知道送到没有" in pressed[0].text
+    # Greyed: nothing to press while its fate is not known, and nothing said while it is still not known.
+    assert meanwhile == []
+    if still_waiting:
+        assert "又能点了" in known[0].text and "只这一次" in _labels(known)
+    else:
+        assert "不知道改没改成" in known[0].text and not features.pressables.groups()
+    assert len([item for item in backend.requests if item["path"].endswith("/answer")]) == 1

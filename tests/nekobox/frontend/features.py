@@ -932,12 +932,14 @@ class Features:
             notes.append("卡片上还有一条冲突提示")
         choices = [str(choice) for choice in question.get("options") or question.get("choices") or ["once", "deny"]]
         names = {"once": "只这一次", "deny": "拒绝"}
-        buttons = self.pressables.offer(f"settings:{task_id}", [
+        items = [
             (names.get(choice, choice), {"kind": "settings", "task_id": task_id, "question_id": str(question.get("id") or ""),
                                          "choice": choice})
             for choice in choices
-        ])
-        self._settings_cards[task_id] = {"key": key, "name": name, "diffs": diffs}
+        ]
+        buttons = self.pressables.offer(f"settings:{task_id}", items)
+        self._settings_cards[task_id] = {"key": key, "name": name, "diffs": diffs, "items": items,
+                                         "question_id": str(question.get("id") or "")}
         self._note("settings_card", now, task_id=task_id, setting_key=key, diffs=diffs)
         text = f"[{_clock(now)}] 弹出一张确认卡片「调整设置」：{name}" + (f" {'；'.join(diffs)}" if diffs else "")
         if notes:
@@ -994,9 +996,16 @@ class Features:
             fate = "unsure" if waits is None else "refused" if waits else "gone"
         self._note("settings_answer", now, task_id=task_id, setting_key=card.get("key", ""), choice=button.action["choice"],
                    status=status, outcome=outcome, fate=fate)
-        if fate in ("refused", "unsure"):
+        if fate == "refused":
             # The card stays and can be pressed again.
             return [Shown(UI, f"{stamp}，但没送出去（出错了），卡片还在，可以再点。", now, "settings")]
+        if fate == "unsure":
+            # Not to be answered again until it is known whether this one was taken: the card stays, greyed,
+            # and is looked into at every look of the page (``lookFor`` on the page) until that is known.
+            self.pressables.withdraw(f"settings:{task_id}")
+            if task_id in self._settings_cards:
+                self._settings_cards[task_id]["unsure"] = True
+            return [Shown(UI, f"{stamp}，不知道送到没有，卡片先灰着，等有了结果再说。", now, "settings")]
         self._settings_cards.pop(task_id, None)
         self.pressables.withdraw(f"settings:{task_id}")
         if fate == "gone":
@@ -1162,9 +1171,30 @@ class Features:
             return [Shown(UI, f"{stamp}：选了《{song['name']}》。（这台电脑一直静音，歌其实没有放出来。）", now, "music")]
         return [Shown(UI, f"{stamp}，卡片收起了。", now, "music")]
 
-    async def tick(self, now: float) -> list[Shown]:
-        """Time went on with the window open: a song card left alone for ten seconds is accepted by the page."""
+    async def _look_into_unsure_cards(self, now: float) -> list[Shown]:
+        """Settings cards whose answer's fate is not known: still waiting (to be answered again), or gone."""
         shown: list[Shown] = []
+        for task_id, card in list(self._settings_cards.items()):
+            if not card.get("unsure"):
+                continue
+            waits = await self._still_waits(task_id, str(card.get("question_id") or ""))
+            if waits is None:
+                continue
+            card.pop("unsure", None)
+            self._note("settings_answer_looked_into", now, task_id=task_id, waits=waits)
+            if waits:
+                buttons = self.pressables.offer(f"settings:{task_id}", list(card.get("items") or []))
+                shown.append(Shown(UI, f"[{_clock(now)}] 「调整设置」卡片（{card['name']}）上次没送到，又能点了：{buttons_text(buttons)}",
+                                   now, "settings"))
+            else:
+                self._settings_cards.pop(task_id, None)
+                shown.append(Shown(UI, f"[{_clock(now)}] 「调整设置」卡片（{card['name']}）收起了，不知道改没改成。", now, "settings"))
+        return shown
+
+    async def tick(self, now: float) -> list[Shown]:
+        """Time went on with the window open: a song card left alone for ten seconds is accepted by the page,
+        and a settings card whose answer's fate was not known is looked into again."""
+        shown: list[Shown] = await self._look_into_unsure_cards(now)
         for recommendation_id, song in list(self._songs.items()):
             if song.get("countdown_done") or now - float(song["shown_at"]) < MUSIC_COUNTDOWN_SECONDS:
                 continue
