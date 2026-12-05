@@ -28,6 +28,20 @@ export type HostedAction = {
 export type HostedApi = {
   display: PluginDisplayApi
   call: (actionId: string, args?: Record<string, any>, options?: { timeoutMs?: number; signal?: AbortSignal; userInitiated?: boolean }) => Promise<any>
+  /**
+   * Parse a user-selected PDF/DOCX. The host asks the user first; calls made
+   * within about 100 ms of the first share one dialog listing every file, and
+   * a call made after that dialog is shown is rejected with
+   * `document_parse_busy`. Call it for every file synchronously in the event
+   * handler: an accepted `useConfirm()` covers only the one call right after
+   * it. Accepted files are uploaded at most 2 at a time across the plugin
+   * manager page, in arrival order; a panel can have at most 20 files
+   * waiting, queued, or parsing.
+   * Confirmation and queue time count toward `timeoutMs` (default 30000).
+   * Rejects with a `HostedDocumentError`; a call aborted through its own
+   * `signal` rejects with an `Error` whose `name` is `"AbortError"` (the same
+   * name an aborted `fetch()` uses) and that has no `code`.
+   */
   parseDocument: (file: File, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<ParsedHostedDocument>
   refresh: () => Promise<any>
 }
@@ -47,6 +61,41 @@ export type PluginDisplayApi = {
   requestMode: (mode: "focus" | "fullscreen") => Promise<PluginDisplayResult>
   exit: () => Promise<PluginDisplayResult>
   onStateChange: (listener: (state: PluginDisplayState) => void) => () => void
+}
+
+/**
+ * `code` on an error rejected by `api.parseDocument()`. The parser may add
+ * its own codes.
+ * - `document_parse_permission_denied`: missing `document:parse`, not started
+ *   by a user action, or the user cancelled the confirmation.
+ * - `document_parse_busy`: a document confirmation dialog is already shown,
+ *   or the panel already has 20 files waiting, queued, or parsing. (While the
+ *   dialog is still collecting calls, a new call joins it instead. While an
+ *   action confirmation from `confirm` is open, the call is rejected with
+ *   `document_parse_permission_denied`, not busy.) Retry only from a
+ *   new user event; a retry from other async code (other than the one call
+ *   right after a `useConfirm()` the user accepted) is not user initiated and is rejected
+ *   with `document_parse_permission_denied`.
+ */
+export type HostedDocumentErrorCode =
+  | "document_parse_permission_denied"
+  | "document_parse_busy"
+  | "document_parse_timeout"
+  | "document_too_large"
+  | "unsupported_document"
+  | (string & {})
+
+/**
+ * Error rejected by `api.parseDocument()`, except an abort through the
+ * caller's own `signal` (see `parseDocument`).
+ *
+ * @example
+ * try { await api.parseDocument(file) } catch (error) {
+ *   const code = (error as HostedDocumentError).code
+ * }
+ */
+export interface HostedDocumentError extends Error {
+  code?: HostedDocumentErrorCode
 }
 
 export type ParsedHostedDocument = {

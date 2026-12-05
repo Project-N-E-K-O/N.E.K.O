@@ -1257,6 +1257,9 @@ def vector_stability(box: "WhiteBox") -> dict[str, Any]:
     alone turns a vector into an unrelated one, every step of the product
     that finds like entries by vector misses those pairs. Takes up to
     :data:`STABILITY_SAMPLE` short facts and reflections of the last day.
+    Measured the way the run computed its vectors (with the input prefix
+    when the run stored prefixed ones, see :func:`vectors.prefix_for`), so
+    runs from before and after the prefixes compare.
     """
     embedder = box.matcher.embedder
     last = box.days[-1] if box.days else 0
@@ -1360,22 +1363,32 @@ def evaluate(run_dir: Path, *, use_vectors: bool = True, cache_dir: Path | None 
     embedder = None
     note: dict[str, Any] = {"used": False}
     if use_vectors:
-        stored = [
-            (entry.text, entry.vector) for day in days[-1:] for entry in memory[day]
+        with_vectors = [
+            entry for day in days[-1:] for entry in memory[day]
             if entry.vector and len(entry.text) <= MAX_VECTOR_CHARS
         ]
+        # The run's vectors may come from two model ids for a while (the product recomputes old ones
+        # in the background after an upgrade): compare with those of the most common one, and embed
+        # here the way that one was computed (with or without the input prefix).
+        stamped = Counter(entry.vector_model for entry in with_vectors)
+        vector_model = max(stamped.items(), key=lambda item: (item[1], item[0]))[0] if stamped else ""
+        stored = [(entry.text, entry.vector) for entry in with_vectors if entry.vector_model == vector_model]
         dim = len(stored[0][1]) if stored else 0
         if not dim:
             note["why"] = "no stored vector in the last snapshot to take the dimension from"
         else:
+            prefix = vectors.prefix_for(vector_model)
             embedder, why = vectors.load_embedder(
-                dim=dim, cache_path=(cache_dir / "vectors.json") if cache_dir is not None else None,
+                dim=dim, cache_path=(cache_dir / "vectors.json") if cache_dir is not None else None, prefix=prefix,
             )
             if embedder is None:
                 note["why"] = why
             else:
                 agreement = embedder.agreement(stored)
-                note.update(agreement=agreement, dim=dim, model=vectors.MODEL_PROFILE)
+                note.update(
+                    agreement=agreement, dim=dim, model=vectors.MODEL_PROFILE, stored_model_id=vector_model,
+                    prefix=prefix,
+                )
                 if agreement.get("ok"):
                     note["used"] = True
                 else:

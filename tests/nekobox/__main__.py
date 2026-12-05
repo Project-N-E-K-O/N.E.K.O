@@ -85,6 +85,10 @@ def _print_summary(summary: dict) -> None:
     line("days snapshotted", summary.get("days_snapshotted"))
     simuser = summary["simuser"]
     line("simulated user", f"{simuser['calls']} calls, {simuser['prompt_tokens']} in / {simuser['completion_tokens']} out tokens ({simuser['model']})")
+    if simuser.get("messages") is not None:
+        share = simuser.get("cache_read_share")
+        line("  her messages / moments", f"{simuser['messages']} in {simuser.get('moments')} moment(s); left by {simuser.get('moments_by_how')}")
+        line("  cache read / misses / cost", f"{'-' if share is None else f'{share:.1%}'} / {simuser.get('cache_misses')} / ${simuser.get('cost_usd')}")
     neko = summary["neko_tokens"]
     line("NEKO side (token tracker)", f"{neko['calls']} calls, {neko['prompt_tokens']} in / {neko['completion_tokens']} out tokens")
     calls = summary["neko_calls"]

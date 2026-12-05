@@ -861,7 +861,7 @@ class PluginContext:
         entry_meta_map = getattr(self, "_entry_meta_map", None)
         if isinstance(entry_meta_map, dict):
             entry_meta = entry_meta_map.get(entry_id)
-            if entry_meta is not None:
+            if entry_meta is not None and (getattr(entry_meta, "event_type", None) or "plugin_entry") == "plugin_entry":
                 return entry_meta
 
         instance = getattr(self, "_instance", None)
@@ -872,8 +872,9 @@ class PluginContext:
             except Exception:
                 return None
             if isinstance(collected, dict):
-                handler_obj = collected.get(entry_id)
-                return getattr(handler_obj, "meta", None)
+                entry_meta = getattr(collected.get(entry_id), "meta", None)
+                if (getattr(entry_meta, "event_type", None) or "plugin_entry") == "plugin_entry":
+                    return entry_meta
         return None
 
     @property

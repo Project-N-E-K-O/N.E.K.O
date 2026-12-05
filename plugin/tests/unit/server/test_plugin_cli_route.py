@@ -1821,6 +1821,37 @@ async def test_market_upgrade_and_reinstall_do_not_use_fresh_refresh(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("install_mode", ["upgrade", "reinstall"])
+async def test_market_replacement_rejects_a_saved_package_with_the_wrong_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, install_mode: str,
+) -> None:
+    package = tmp_path / "demo.neko-plugin"
+    package.write_bytes(b"test archive bytes")
+    artifacts_root = tmp_path / "artifacts"
+    service = PluginCliService()
+    monkeypatch.setattr(service, "_path_policy", lambda: SimpleNamespace(package_artifacts_root=artifacts_root))
+
+    async def unexpected_plan(**_kwargs: object) -> None:
+        pytest.fail("The saved package must be verified before creating an install plan")
+
+    monkeypatch.setattr(service, "plan_install", unexpected_plan)
+    override = _market_install_override("demo")
+    override["mode"] = install_mode
+    market_detail = override["market_detail"]
+    assert isinstance(market_detail, dict)
+    market_detail["package_sha256"] = hashlib.sha256(b"expected archive bytes").hexdigest()
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await service.upload_and_install(
+            filename=package.name, package_path=str(package), install_source_override=override,
+        )
+
+    assert exc_info.value.code == "package_hash_mismatch"
+    assert package.is_file()
+    assert not list(artifacts_root.iterdir())
+
+
+@pytest.mark.asyncio
 async def test_market_fresh_refresh_failure_keeps_committed_install_and_warns(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

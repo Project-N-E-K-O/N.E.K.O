@@ -66,6 +66,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyAtlascloud': 'ASSIST_API_KEY_ATLASCLOUD',
         'assistApiKeyStandardcompute': 'ASSIST_API_KEY_STANDARDCOMPUTE',
         'assistApiKeyCheaperinference': 'ASSIST_API_KEY_CHEAPERINFERENCE',
+        'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
     }
 
     @pytest.mark.unit
@@ -115,6 +116,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_ATLASCLOUD',
                        'ASSIST_API_KEY_STANDARDCOMPUTE',
                        'ASSIST_API_KEY_CHEAPERINFERENCE',
+                       'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
@@ -547,6 +549,41 @@ class TestCheaperInferenceResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestMartLLMResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('martllm_key', ['', 'sk-martllm-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, martllm_key,
+    ):
+        """Resolve each MartLLM task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'martllm',
+            'assistApiKeyMartllm': martllm_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_MARTLLM'] == martllm_key
+        assert cfg['OPENROUTER_API_KEY'] == martllm_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == martllm_key
+        for task, model in {
+            'conversation': 'google/gemini-3.1-flash-lite',
+            'memory': 'deepseek/deepseek-v4-flash',
+            'recognition': 'google/gemini-3.5-flash-lite',
+            'decision': 'deepseek/deepseek-v4-flash',
+            'vision': 'google/gemini-3.1-flash-lite',
+            'agent': 'google/gemini-3-flash-preview',
+        }.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == martllm_key, task
+            assert resolved['base_url'] == 'https://api.martllm.com/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAssistOnlyKeyIsolation:
     """coreApiKey always belongs to another vendor when the assist provider is assist-only."""
 
@@ -554,6 +591,7 @@ class TestAssistOnlyKeyIsolation:
     def test_catalog_has_assist_only_providers(self):
         assert {
             'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
+            'martllm',
         } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
@@ -1193,6 +1231,7 @@ class TestProviderExclusion:
             'atlascloud',
             'standardcompute',
             'cheaperinference',
+            'martllm',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',

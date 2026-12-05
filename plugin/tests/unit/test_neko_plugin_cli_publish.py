@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 import re
 import subprocess
@@ -55,6 +56,7 @@ def release_ruff_process(
 
 
 _real_gh_auth_token = github_auth.gh_auth_token
+_real_httpx_client = httpx.Client
 
 
 @pytest.fixture(autouse=True)
@@ -1692,6 +1694,51 @@ def _rate_limited(reset: int) -> httpx.Response:
         headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)},
         json={"message": "API rate limit exceeded"},
     )
+
+
+def test_wait_for_release_only_hides_expected_polling_404s(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    tag = "v1.2.0"
+    release_url = f"https://github.com/{_PUBLISH_REPOSITORY}/releases/tag/{tag}"
+    api_url = f"https://api.github.com/repos/{_PUBLISH_REPOSITORY}/releases/tags/{tag}"
+    releases = iter([httpx.Response(404), httpx.Response(404), _ready_release(release_url)])
+    runs = iter([httpx.Response(404), _successful_runs(), _successful_runs()])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return next(releases) if str(request.url) == api_url else next(runs)
+
+    monkeypatch.setattr(
+        publish_cmd.httpx,
+        "Client",
+        lambda **kwargs: _real_httpx_client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    sleeps: list[float] = []
+    patch_module_clock(monkeypatch, publish_cmd, monotonic=lambda: 0.0, sleep=sleeps.append)
+
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        assert publish_cmd._wait_for_release(
+            _PUBLISH_REPOSITORY,
+            plugin_id="publish_demo",
+            tag=tag,
+            head="a" * 40,
+            headers={},
+            timeout=60,
+        ) == release_url
+
+        assert "waiting for GitHub Release v1.2.0" in capsys.readouterr().out
+        assert sleeps == [15.0, 15.0]
+        assert f"GET {api_url} " in caplog.text
+        assert "release.yml/runs" in caplog.text
+        assert all(api_url not in line for line in caplog.messages if "404" in line)
+        assert any("release.yml/runs" in line and "404" in line for line in caplog.messages)
+
+        caplog.clear()
+        with _real_httpx_client(transport=httpx.MockTransport(lambda _: httpx.Response(404))) as client:
+            client.get(api_url)
+        assert f'GET {api_url} "HTTP/1.1 404 Not Found"' in caplog.text
 
 
 def test_wait_for_release_waits_out_a_rate_limit_inside_the_deadline(

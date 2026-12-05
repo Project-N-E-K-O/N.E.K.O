@@ -1710,10 +1710,10 @@ class PluginCliService:
         ```
 
         Returns a dict with ``upload`` / ``unpack`` / ``install`` keys; the
-        ``install`` dict mirrors :class:`SourceDetailMarket` fields. When
-        warnings accrue (e.g. mismatched sha256, missing market_detail
-        keys, fall back to imported channel) they are joined into an
-        ``install_source_warning`` string in the return value (Req 3.4 / R10.5).
+        ``install`` dict mirrors :class:`SourceDetailMarket` fields. A first
+        install can warn about a mismatched SHA-256 or missing Market metadata.
+        Warnings are joined into ``install_source_warning`` in the return value
+        (Req 3.4 / R10.5).
 
         Failure semantics (Req 3.6 / design §10.1):
 
@@ -1809,6 +1809,10 @@ class PluginCliService:
                 f"unsupported install_source_override channel: {channel!r}"
             )
 
+        install_mode = install_source_override.get("mode") or "install"
+        is_replacement = install_mode in ("upgrade", "reinstall")
+        market_detail = dict(install_source_override.get("market_detail") or {})
+        expected_sha256 = str(market_detail.get("package_sha256") or "").lower()
         warnings: list[str] = []
         saved: dict[str, object] | None = None
         unpack_result: dict[str, object] | None = None
@@ -1823,25 +1827,27 @@ class PluginCliService:
                     filename=filename,
                     package_path=package_path,
                 )
-                actual_sha256 = await asyncio.to_thread(
-                    self._sha256_file,
-                    str(saved["path"]),
-                )
-                owns_saved_package = True
             else:
                 saved = await self.save_uploaded_package(
                     filename=filename,
                     content=content or b"",
                 )
-                owns_saved_package = True
+            owns_saved_package = True
+            saved_path = str(saved["path"])
+            if package_path is not None or is_replacement:
+                actual_sha256 = await asyncio.to_thread(self._sha256_file, saved_path)
+            else:
                 actual_sha256 = hashlib.sha256(content or b"").hexdigest().lower()
 
+            if is_replacement and expected_sha256 and actual_sha256 != expected_sha256:
+                raise ServerDomainError(
+                    code="package_hash_mismatch",
+                    message="Market SHA-256 does not match the saved upgrade package",
+                    status_code=409,
+                )
+
             # Step 2 — install/unpack into the user plugin root.
-            saved_path = str(saved["path"])
-            install_mode = install_source_override.get("mode") or "install"
             if install_mode == "override_builtin":
-                market_detail = dict(install_source_override.get("market_detail") or {})
-                expected_sha256 = str(market_detail.get("package_sha256") or "").lower()
                 if expected_sha256 != actual_sha256:
                     raise ValueError("builtin override Market SHA256 does not match the saved package")
                 unpack_result = await self.install_builtin_override(
@@ -1878,8 +1884,6 @@ class PluginCliService:
                 forced_directory_name,
                 str,
             )
-            market_detail_raw = install_source_override.get("market_detail") or {}
-            market_detail = dict(market_detail_raw)
             install_plan = await self.plan_install(
                 package=saved_path,
                 profiles_root=profiles_root,
@@ -1914,7 +1918,7 @@ class PluginCliService:
                 return result
 
             if (
-                install_mode in ("upgrade", "reinstall")
+                is_replacement
                 and install_plan.get("action") == "override_builtin"
                 and isinstance(forced_directory_name, str)
             ):
@@ -2009,7 +2013,7 @@ class PluginCliService:
                     f"'{expected_toml_id}' but the package contains "
                     f"plugin id '{package_plugin_id}'"
                 )
-                if install_mode in ("upgrade", "reinstall"):
+                if is_replacement:
                     raise ValueError(message)
                 warnings.append(
                     f"{message}; install proceeds but please verify the "
@@ -2020,14 +2024,11 @@ class PluginCliService:
             # the lock entry's source_detail.
             market_detail.pop("expected_plugin_toml_id", None)
 
-            # Step 5 — overwrite hash fields with our own freshly-computed
-            # values. Mismatches are warnings, not failures (R3.5 says
-            # caller's value is informational; the bytes we hashed are what
-            # actually landed on disk).
-            caller_sha = (market_detail.get("package_sha256") or "").lower()
-            if caller_sha and caller_sha != actual_sha256:
+            # Step 5 — record the hashes computed from the saved package.
+            # A first install still warns on an informational hash mismatch (R3.5).
+            if expected_sha256 and expected_sha256 != actual_sha256:
                 warnings.append(
-                    f"package_sha256 mismatch: market={caller_sha!r}, "
+                    f"package_sha256 mismatch: market={expected_sha256!r}, "
                     f"actual={actual_sha256!r}; recording actual"
                 )
             market_detail["package_sha256"] = actual_sha256

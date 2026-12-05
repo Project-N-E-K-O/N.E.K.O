@@ -212,13 +212,16 @@ async def judge_task(
         ]
     prompt = sum(call.prompt_tokens for call in calls)
     cached = sum(call.cached_tokens for call in calls)
+    written = sum(getattr(call, "cache_write_tokens", 0) for call in calls)
     completion = sum(call.completion_tokens for call in calls)
     row = {
         "task_id": task["task_id"], "kind": task["kind"], "judge": judge, "ok": stored, "error": error,
         "at_real": dt.datetime.now().isoformat(timespec="seconds"), "real_seconds": round(time.monotonic() - started, 2),
-        "model_calls": len(calls), "prompt_tokens": prompt, "cached_tokens": cached, "completion_tokens": completion,
-        "reasoning_tokens": sum(call.reasoning_tokens for call in calls),
-        "cost_usd": round(llm.usage_usd(model.model, prompt_tokens=prompt, cached_tokens=cached, completion_tokens=completion), 6),
+        "model_calls": len(calls), "prompt_tokens": prompt, "cached_tokens": cached, "cache_write_tokens": written,
+        "completion_tokens": completion, "reasoning_tokens": sum(call.reasoning_tokens for call in calls),
+        "cost_usd": round(llm.usage_usd(
+            model.model, prompt_tokens=prompt, cached_tokens=cached, completion_tokens=completion, cache_write_tokens=written,
+        ), 6),
     }
     _log_call(run_dir, row)
     return row

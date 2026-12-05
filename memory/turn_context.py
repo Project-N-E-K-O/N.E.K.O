@@ -45,6 +45,7 @@ session is kept.
 from __future__ import annotations
 
 import asyncio
+import functools
 import itertools
 import re
 import time
@@ -77,6 +78,7 @@ from config.turn_context_settings import (
     TURN_CONTEXT_RARE_TERM_MIN_LATIN_CHARS,
     TURN_CONTEXT_SEMANTIC_STEPS,
 )
+from memory._embeddings.schema import EmbeddingPurpose
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
 from utils.semantic_calibration import (
@@ -180,7 +182,9 @@ def _ensure_probe_vectors(service, model_id: str) -> None:
     """Embed the probe sentences for ``model_id`` once, in the background."""
     _probes.ensure(
         model_id,
-        service.embed_batch,
+        # Probes stand in for "a query against unrelated entries", so they
+        # are embedded exactly like the per-turn query: as QUERY.
+        functools.partial(service.embed_batch, purpose=EmbeddingPurpose.QUERY),
         TURN_CONTEXT_CALIBRATION_PROBES,
         batch=TURN_CONTEXT_CALIBRATION_BATCH,
         pause=TURN_CONTEXT_CALIBRATION_BATCH_PAUSE_SECONDS,
@@ -661,7 +665,9 @@ async def _arecall(
         model_id = service.model_id() if service.is_available() else None
         if model_id:
             _ensure_probe_vectors(service, model_id)
-            embed_task = asyncio.create_task(service.embed_batch([query]))
+            embed_task = asyncio.create_task(
+                service.embed_batch([query], purpose=EmbeddingPurpose.QUERY),
+            )
             track(embed_task)
             # An early exit cancels it (see the finally below); this only
             # consumes the outcome nobody reads.

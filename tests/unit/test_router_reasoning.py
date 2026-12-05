@@ -1,4 +1,4 @@
-"""Router reasoning dialects (Opper, OrcaRouter, Atlas Cloud, Requesty floors) at the OpenAI SDK wire boundary."""
+"""Router reasoning dialects (Opper, OrcaRouter, Atlas Cloud, MartLLM, Requesty floors) at the OpenAI SDK wire boundary."""
 
 import json
 
@@ -16,6 +16,7 @@ ORCAROUTER = 'https://api.orcarouter.ai/v1'
 OPENROUTER = 'https://openrouter.ai/api/v1'
 REQUESTY = 'https://router.requesty.ai/v1'
 ATLASCLOUD = 'https://api.atlascloud.ai/v1'
+MARTLLM = 'https://api.martllm.com/v1'
 
 
 def _wire_bodies(model, endpoint, override_sets):
@@ -379,6 +380,31 @@ def test_atlascloud_deepseek_keeps_the_reasoning_object():
     assert bodies[1]['reasoning'] == {'effort': 'low'}
     for body in bodies:
         assert 'reasoning_effort' not in body
+
+
+@pytest.mark.unit
+def test_martllm_deepseek_sends_top_level_effort_both_ways():
+    """MartLLM treats any thinking / enable_thinking value as off, so DeepSeek gets reasoning_effort."""
+    model = 'deepseek/deepseek-v4-flash'
+    assert P.resolve_router_model(model, MARTLLM) == 'deepseek-v4-flash'
+    focus = focus_extra_body(model, MARTLLM)
+    bodies, _ = _wire_bodies(model, MARTLLM, ({}, {'extra_body': focus}))
+    assert bodies[0]['reasoning_effort'] == 'none'
+    assert bodies[1]['reasoning_effort'] == 'low'
+    for body in bodies:
+        assert 'thinking' not in body
+        assert 'enable_thinking' not in body
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('model', [
+    'google/gemini-3.1-flash-lite', 'google/gemini-3.5-flash-lite', 'google/gemini-3-flash-preview',
+])
+def test_martllm_gemini_keeps_the_registered_reasoning_object(model):
+    """MartLLM honours OpenRouter's reasoning:{effort} for Gemini, so the registered body is sent unchanged."""
+    bodies, _ = _wire_bodies(model, MARTLLM, ({},))
+    assert bodies[0]['reasoning'] == P.MODELS_EXTRA_BODY_MAP[model]['reasoning']
+    assert 'reasoning_effort' not in bodies[0]
 
 
 @pytest.mark.unit

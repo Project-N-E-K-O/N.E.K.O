@@ -477,9 +477,11 @@ export const usePluginStore = defineStore('plugin', () => {
     // 设置超时自动清理（仅对全量请求）
     let timeoutId: ReturnType<typeof setTimeout> | null = null
     let finishTimeout: ((result: PluginStatusRefreshResult) => void) | null = null
+    let expired = false
     const seq = !pluginId ? ++fetchStatusSeq : 0
     if (!pluginId) {
       timeoutId = setTimeout(() => {
+        expired = true
         const superseded = seq !== fetchStatusSeq
         if (seq === fetchStatusSeq && pendingFetchStatus) {
           console.warn('[Plugin Store] fetchPluginStatus timeout, clearing pending request')
@@ -495,8 +497,7 @@ export const usePluginStore = defineStore('plugin', () => {
     const doFetch = async (): Promise<PluginStatusRefreshResult> => {
       try {
         const response = await getPluginStatus(pluginId)
-        // 忽略过期响应（仅对全量请求）
-        if (!pluginId && seq !== fetchStatusSeq) return supersededStatusResult(statusTicket)
+        if (expired) return supersededStatusResult(statusTicket)
         if (pluginId) {
           // Before the staleness check: a running that lost the race to a newer
           // stop still ends older pending metadata (it only records a ticket).
@@ -507,11 +508,15 @@ export const usePluginStore = defineStore('plugin', () => {
             pluginStatuses.value = { ...pluginStatuses.value, [pluginId]: response as PluginStatusData }
           }
         } else {
-          const statuses = response as { plugins: Record<string, PluginStatusData> }
-          const incoming = statuses.plugins || {}
+          const incoming = (response as { plugins: Record<string, PluginStatusData> }).plugins || {}
+          // Record running observations even when a newer status request owns the snapshot.
+          for (const [id, status] of Object.entries(incoming)) {
+            noteRuntimeStatus(id, status, statusTicket)
+          }
+          if (seq !== fetchStatusSeq) return supersededStatusResult(statusTicket)
+
           const next = { ...pluginStatuses.value }
           for (const id of new Set([...Object.keys(next), ...Object.keys(incoming)])) {
-            noteRuntimeStatus(id, incoming[id], statusTicket)  // as above: before the staleness check
             if (statusTicket < (runtimeStatusTickets.get(id) ?? 0)) continue
             if (reportedStatus(incoming[id])) {
               runtimeStatusTickets.set(id, statusTicket)

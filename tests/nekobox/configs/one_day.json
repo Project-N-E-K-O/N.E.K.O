@@ -9,7 +9,10 @@
   "simuser": {
     "provider": "openai",
     "key_source": {"file_section": "openai"},
-    "timeout": 90
+    "timeout": 90,
+    "_floor": "和冒烟档一样不设底线：一个模拟日量的是跑通和花费",
+    "floor_opens_per_day": 0,
+    "floor_messages_per_day": 0
   },
   "neko": {
     "core_api": "free",

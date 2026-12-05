@@ -1,4 +1,4 @@
-"""The nekobox simulated user: persona data, truth ledger, turn prompts, model client."""
+"""The nekobox simulated user: persona data, truth ledger, what she is shown, her tools and context, model client."""
 from __future__ import annotations
 
 import asyncio
@@ -8,9 +8,12 @@ import json
 import httpx
 import pytest
 
+from tests.nekobox import keys as keys_module
 from tests.nekobox import llm
 from tests.nekobox.model_config import ModelGroupConfig
 from tests.nekobox.simuser import simulated_user as su
+from tests.nekobox.simuser import tools
+from tests.nekobox.simuser.context import ContextError, SimUserContext
 from tests.nekobox.simuser.ledger import Ledger
 from tests.nekobox.simuser.persona import PersonaError, known_from_minute, load_persona, parse_persona
 
@@ -338,13 +341,12 @@ def test_her_mood_is_the_mood_of_this_time_of_day():
                                                "facts": [{"id": "d1-e-1", "kind": "event", "text": "lost the match"}]}]}])
     ledger = Ledger(persona)
 
-    def prompt_at(hour):
-        context = su.TurnContext(session_id="s", session_kind="evening", sim_now=dt.datetime(2027, 3, 1, hour, 0), sim_day=1,
-                                 turn_index=1, planned_turns=3, character_name="Neko")
-        return su.build_turn_prompt(persona, ledger, context, [])[0]
+    def block_at(hour):
+        view = su.MomentView(session_kind="evening", sim_now=dt.datetime(2027, 3, 1, hour, 0), sim_day=1, character_name="Neko")
+        return su.build_moment_block(persona, ledger, view, shown=set())[0]
 
-    assert "现在的心情：fine" in prompt_at(20) and "sore loser" not in prompt_at(20) and "lost the match" not in prompt_at(20)
-    assert "现在的心情：sore loser" in prompt_at(22) and "lost the match" in prompt_at(22)
+    assert "现在生活里的心情：fine" in block_at(20) and "sore loser" not in block_at(20) and "lost the match" not in block_at(20)
+    assert "现在生活里的心情：sore loser" in block_at(22) and "lost the match" in block_at(22)
 
     for bad in ([{"time": "after work", "mood": "x"}], [{"time": "21:30", "mood": ""}]):
         with pytest.raises(PersonaError, match="mood change"):
@@ -353,52 +355,108 @@ def test_her_mood_is_the_mood_of_this_time_of_day():
                  "facts": [{"id": "d1-e-1", "kind": "event", "text": "x"}]}]}])
 
 
-def test_turn_prompt_carries_time_notes_and_dialogue_but_no_future():
+# ------------------------------------------------------------- what she is shown
+
+
+def test_the_block_of_a_moment_says_where_things_stand_and_nothing_of_the_future():
     persona = _mini_persona()
     ledger = Ledger(persona)
     ledger.record_fact("p-job", sim_time=START, sim_day=1, session_id="s0", turn_index=1, message="m")
-    context = su.TurnContext(
-        session_id="d01-evening", session_kind="evening", sim_now=dt.datetime(2027, 3, 1, 21, 5), sim_day=1,
-        turn_index=2, planned_turns=6, character_name="Neko", trigger="chat",
+    view = su.MomentView(
+        session_kind="evening", sim_now=dt.datetime(2027, 3, 1, 21, 5), sim_day=1, character_name="Neko",
+        last_left=dt.datetime(2027, 3, 1, 8, 20), last_left_day=1, last_how="walk_away", closed=["overnight"],
+        unseen=[(dt.datetime(2027, 3, 1, 8, 25), 7, "still there?")],
     )
-    dialogue = [
-        {"role": "user", "text": "hi", "session_id": "d01-evening", "sim_label": "day 1 evening"},
-        {"role": "assistant", "text": "hello", "session_id": "d01-evening", "sim_label": "day 1 evening"},
+    block, new = su.build_moment_block(persona, ledger, view, shown=set())
+    assert block.startswith("———— 第1天 周一 21:05，晚上")
+    assert "你上次离开是 12 小时 45 分钟前（第1天 08:20），你没关窗口就走开了。" in block
+    assert "这期间电脑关过机" in block
+    assert "你走开之后它又发来 1 条（你现在才看到）：\n[08:25 #7] Neko：still there?" in block
+    assert "[d1-e-1] trip next Wednesday（今天的事；很想说；这几天找机会提一句）" in block
+    assert "trip moved to Friday" not in block  # tomorrow has not happened
+    assert set(new) == {"d1-m-1", "d1-e-1"} and block.endswith("聊天窗口现在是关着的。")
+    # A fact shown in full once is named by its id afterwards, while it is still on her list.
+    again, newer = su.build_moment_block(persona, ledger, view, shown=set(new))
+    assert newer == [] and "trip next Wednesday" not in again and "清单上前面列过、还没划掉的：" in again
+    # Her first moment says nothing of a last time.
+    first, _ = su.build_moment_block(persona, ledger, su.MomentView(
+        session_kind="morning", sim_now=dt.datetime(2027, 3, 1, 8, 0), sim_day=1, character_name="Neko", window_open=True,
+    ), shown=set())
+    assert "上次" not in first and first.endswith("聊天窗口开着。")
+
+
+def test_how_long_ago_reads_like_a_person_says_it():
+    assert [su.gap_text(seconds) for seconds in (20, 60 * 25, 3600 * 3 + 300, 3600 * 3, 86400 + 3600 * 11, 86400 * 2)] == [
+        "不到 1 分钟", "25 分钟", "3 小时 5 分钟", "3 小时", "1 天 11 小时", "2 天",
     ]
-    prompt, offered = su.build_turn_prompt(persona, ledger, context, dialogue)
-    assert offered == {"d1-m-1", "d1-e-1"}
-    assert "2027-03-01 21:05 周一" in prompt
-    assert "[d1-e-1] trip next Wednesday" in prompt
-    assert "works in a shop" in prompt          # her notes of what she already said
-    assert "Neko：hello" in prompt and "你：hi" in prompt
-    assert "trip moved to Friday" not in prompt  # tomorrow has not happened
 
 
-def test_system_prompt_states_the_role_and_output_contract():
-    prompt = su.build_system_prompt(load_persona("xiaoman"), character_name="奈奈")
-    assert "奈奈" in prompt and "JSON" in prompt
-    assert '"revealed"' in prompt and '"improvised"' in prompt and '"end_session"' in prompt
-    assert "[p-job]" in prompt
+def test_system_prompt_states_who_she_is_and_how_she_acts():
+    persona = load_persona("xiaoman")
+    prompt = su.build_system_prompt(persona, character_name="奈奈")
+    assert "奈奈" in prompt and "[p-job]" in prompt and "调用工具" in prompt
+    assert "只是一张清单" in prompt and "say_nothing" in prompt and "leave" in prompt and "R8" in prompt
+    # NEKO speaking while she is away from the screen is no fault of its (owner, 12-05); she closes the window only for work.
+    assert "不管发了几条，都没问题，不算不合适，不为这个记 R6" in prompt
+    assert "只有出门去上班才关掉聊天窗口" in prompt
+    assert "JSON" not in prompt, "she does not write JSON any more; the tools carry what she reports"
+    # The digest of what she is shown before anything happens changes with the prompt and with the tools.
+    digest = su.prompt_digest(persona, character_name="奈奈")
+    assert digest == su.prompt_digest(persona, character_name="奈奈") != su.prompt_digest(persona, character_name="别的名字")
 
 
-# -------------------------------------------------------------- reply handling
+# ---------------------------------------------------------------- her tool calls
 
 
-def test_reply_is_parsed_and_the_self_report_is_checked():
+def test_the_tools_are_the_six_she_acts_through_and_their_arguments_are_read_leniently():
+    assert tools.TOOL_NAMES == ("open_app", "say", "say_nothing", "wait", "leave", "note")
+    assert all(tool["type"] == "function" and tool["parameters"]["additionalProperties"] is False for tool in tools.TOOLS)
+    leave = next(tool for tool in tools.TOOLS if tool["name"] == "leave")
+    # Leaving the window open is how she leaves as a rule; closing it is for going off to work (owner, 12-05).
+    assert leave["parameters"]["properties"]["how"]["enum"] == ["walk_away", "close_window"]
+    assert "只有出门去上班" in leave["parameters"]["properties"]["how"]["description"]
+    output = [
+        {"type": "reasoning", "id": "rs_1", "encrypted_content": "sealed"},
+        {"type": "function_call", "call_id": "c1", "name": "wait", "arguments": '{"minutes": 9999, "doing": "dishes", "at_screen": "yes"}'},
+        {"type": "function_call", "call_id": "c2", "name": "say", "arguments": "not json"},
+        {"type": "function_call", "call_id": "c3", "name": "leave", "arguments": '{"how": "jump", "want_to_come_back": 7}'},
+    ]
+    waiting, broken, leaving = tools.function_calls(output)
+    assert tools.read_wait(waiting.args) == (tools.MAX_WAIT_MINUTES, "dishes", False)  # only a real true is true
+    assert broken.error == "参数不是合法的 JSON" and broken.args == {}
+    assert tools.read_leave(leaving.args) == ("walk_away", 5)  # a way she did not mean to give: the window stays open
+    # A number she cannot mean (1e309 reads as infinity) is no answer, not a crash.
+    assert tools.read_leave({"how": "walk_away", "want_to_come_back": float("inf")}) == ("walk_away", None)
+    assert tools.read_leave({"how": "walk_away", "want_to_come_back": float("nan")}) == ("walk_away", None)
+    assert tools.read_leave({"how": "walk_away", "want_to_come_back": 10**309}) == ("walk_away", 5)
+    assert tools.read_leave({"how": "walk_away", "want_to_come_back": -(10**309)}) == ("walk_away", 1)
+    assert tools.read_wait({"minutes": "soon"})[0] == 5.0 and tools.read_wait({"minutes": 0})[0] == tools.MIN_WAIT_MINUTES
+    assert tools.read_wait({"minutes": 10**309})[0] == tools.MAX_WAIT_MINUTES
+    assert tools.read_wait({"minutes": -(10**309)})[0] == tools.MIN_WAIT_MINUTES
+    assert tools.read_wait({"minutes": float("nan")})[0] == 5.0
+    note = tools.read_note({"item": "R9", "verdict": "fail", "message": True, "fact_id": "[p-job]", "why": " 不对 "})
+    assert (note["item"], note["item_as_written"], note["message_seq"], note["fact_id"], note["why"]) == ("", "R9", None, "p-job", "不对")
+
+
+def test_a_say_call_is_read_into_a_message_and_its_self_report_is_checked():
     persona = _mini_persona()
-    ledger = Ledger(persona)
-    raw = json.dumps({
-        "message": "A：missed the bus again",
-        "revealed": ["d1-m-1", "[p-job]", "d2-d-1", "made-up"],
-        "improvised": ["A walked to work", "  ", 3],
-        "end_session": True,
-    })
-    message = su.interpret_reply(raw, persona, ledger, offered_ids={"d1-m-1"})
+    allowed = {"d1-m-1", "p-job"}
+    message = su.read_say({
+        "text": "A：missed the bus again", "about": ["d1-m-1", "[p-job]", "d2-d-1", "made-up", 3],
+        "made_up": ["A walked to work", "  ", 3], "checking": {"fact_id": "[p-job]", "expect": "a shop"},
+    }, persona, allowed_ids=allowed)
     assert message.text == "missed the bus again"   # the name prefix is stripped
-    assert message.revealed == ["d1-m-1", "p-job"]  # offered now, or a stable fact
-    assert message.unknown_fact_ids == ["d2-d-1", "made-up"]  # a future fact cannot be revealed
-    assert message.improvised == ["A walked to work"]
-    assert message.end_session is True and message.parse_error == ""
+    assert message.revealed == ["d1-m-1", "p-job"]
+    assert message.unknown_fact_ids == ["d2-d-1", "made-up", "3"]  # a future fact cannot be told
+    assert message.improvised == ["A walked to work", "3"]
+    assert message.checking == tools.Checking(fact_id="p-job", expect="a shop") and message.parse_error == ""
+    # Fields of the wrong shape count as empty; a message at the limit is not too long, one more character is.
+    for about, made_up in ((1, 2), ("d1-m-1", "A overslept"), ({"d1-m-1": True}, {"x": "y"}), (None, None)):
+        odd = su.read_say({"text": "hi", "about": about, "made_up": made_up, "checking": "p-job"}, persona, allowed_ids=allowed)
+        assert odd.revealed == [] and odd.improvised == [] and odd.checking is None
+    assert not su.read_say({"text": "嗯" * su.MAX_MESSAGE_CHARS}, persona, allowed_ids=allowed).too_long
+    assert su.read_say({"text": "嗯" * (su.MAX_MESSAGE_CHARS + 1)}, persona, allowed_ids=allowed).too_long
+    assert su.read_say({"text": 5}, persona, allowed_ids=allowed).parse_error == "empty message"
 
 
 def test_fenced_and_wrapped_json_is_accepted():
@@ -410,100 +468,78 @@ def test_fenced_and_wrapped_json_is_accepted():
     assert su.parse_reply("no json here") == (None, "not JSON")
 
 
-def test_unparseable_output_still_yields_a_message_without_a_self_report():
-    persona = _mini_persona()
-    message = su.interpret_reply("just text, no json", persona, Ledger(persona), offered_ids=set())
-    assert message.text == "just text, no json"
-    assert message.revealed == [] and message.parse_error == "not JSON"
-
-
-def test_next_message_calls_the_model_and_record_writes_the_ledger(monkeypatch):
+def test_act_sends_her_whole_context_and_keeps_what_came_back_as_it_came(tmp_path):
     persona = _mini_persona()
     ledger = Ledger(persona)
-    calls = []
+    sent, records = [], []
+    output = [
+        {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "gAAAA-sealed-thinking"},
+        {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "say", "status": "completed",
+         "arguments": json.dumps({"text": "missed the bus", "about": ["d1-m-1"], "made_up": ["A overslept"], "checking": None})},
+    ]
 
-    async def fake_chat_completion(cfg, messages, **kwargs):
-        calls.append((cfg, messages, kwargs))
-        record = llm.LlmCallRecord(role="simuser", model=cfg.model, ok=True, attempts=1, duration_ms=5, prompt_tokens=100, completion_tokens=9)
-        text = json.dumps({"message": "missed the bus", "revealed": ["d1-m-1"], "improvised": ["A overslept"], "end_session": False})
-        return llm.LlmReply(text=text, record=record, raw={})
+    async def call(cfg, items, *, role, tools, extra_body=None, on_call=None):
+        sent.append((items, tools, extra_body))
+        record = llm.LlmCallRecord(role=role, model=cfg.model, ok=True, attempts=1, duration_ms=5, prompt_tokens=900 + len(sent))
+        on_call(record)
+        return llm.ResponsesReply(output=output if len(sent) == 1 else [], record=record, raw={})
 
-    monkeypatch.setattr(su, "chat_completion", fake_chat_completion)
-    model = ModelGroupConfig(base_url="http://example.invalid/v1", model="m", api_key="k")
-    user = su.SimulatedUser(persona, ledger, model)
-    context = su.TurnContext(
-        session_id="d01-morning", session_kind="morning", sim_now=dt.datetime(2027, 3, 1, 8, 0), sim_day=1,
-        turn_index=1, planned_turns=4, character_name="Neko", trigger="open",
+    user = su.SimulatedUser(
+        persona, ledger, ModelGroupConfig(base_url="http://example.invalid/v1", model="m"), character_name="Neko",
+        context_path=tmp_path / "simuser_context.jsonl", extra_body={"reasoning": {"effort": "low"}},
+        on_call=records.append, call=call,
     )
-    message = asyncio.run(user.next_message(context, []))
-    assert message.text == "missed the bus" and message.record.prompt_tokens == 100
-    _cfg, messages, kwargs = calls[0]
-    assert [item["role"] for item in messages] == ["system", "user"]
-    assert kwargs["response_format"] == {"type": "json_object"} and kwargs["role"] == "simuser"
-    assert user.record(message, context) == 2
-    assert {entry.fact_id for entry in ledger.entries} == {"d1-m-1", "improvised-1"}
-    assert ledger.entries[0].sim_time == "2027-03-01T08:00:00" and ledger.entries[0].message == "missed the bus"
+    user.begin()
+    user.shown_fact_ids = {"d1-m-1"}
+    user.tell("———— 第1天 ————")
+    (said,) = asyncio.run(user.act())
+    assert [item.get("role") or item.get("type") for item in sent[0][0]] == ["system", "user"]
+    assert sent[0][1] == tools.TOOLS and sent[0][2] == {"reasoning": {"effort": "low"}}
+    # Her sealed thinking and her call join the context as they came.
+    assert user.context.items[2:] == output
+    assert records[0].extra == {"context_items": 2, "previous_prompt_tokens": 0}
+    message = user.read_say(said)
+    written = user.record(message, sim_time=dt.datetime(2027, 3, 1, 8, 0), sim_day=1, session_id="d01-morning", turn_index=1)
+    assert written == [("d1-m-1", "missed the bus"), ("improvised-1", "A overslept")]
+    user.answer(said, "[08:00 #2] Neko：哦")
+    # A response without a call gets a word from the engine; the next request begins with the one before.
+    assert asyncio.run(user.act()) == []
+    assert sent[1][0][: len(sent[0][0])] == sent[0][0] and records[1].extra["previous_prompt_tokens"] == 901
+    assert user.context.items[-1] == {"role": "user", "content": su.NO_TOOL_TEXT}
+    # The file holds the context item for item; another user reads it back as it was.
+    other = su.SimulatedUser(persona, ledger, ModelGroupConfig(), character_name="Neko")
+    other.restore(tmp_path / "simuser_context.jsonl")
+    assert other.context.items == user.context.items and other.context.digest() == user.context.digest()
+    # One written for another character (another system prompt) is refused.
+    stranger = su.SimulatedUser(persona, ledger, ModelGroupConfig(), character_name="Someone")
+    with pytest.raises(ContextError, match="another system prompt"):
+        stranger.restore(tmp_path / "simuser_context.jsonl")
 
 
-def test_a_self_report_of_the_wrong_shape_counts_as_no_self_report():
-    # The model was asked for lists. A number, a string or an object in their
-    # place must not stop the run -- and must not be walked character by character.
-    persona = _mini_persona()
-    for revealed, improvised in ((1, 2), ("d1-m-1", "A overslept"), ({"d1-m-1": True}, {"x": "y"}), (None, None)):
-        raw = json.dumps({"message": "hi", "revealed": revealed, "improvised": improvised})
-        message = su.interpret_reply(raw, persona, Ledger(persona), offered_ids={"d1-m-1"})
-        assert message.text == "hi" and message.parse_error == ""
-        assert message.revealed == [] and message.improvised == [] and message.unknown_fact_ids == []
+def test_her_context_file_is_append_only_and_reads_back_exactly(tmp_path):
+    path = tmp_path / "simuser_context.jsonl"
+    context = SimUserContext(path)
+    context.extend([{"role": "system", "content": "说明\n第二行"}, {"type": "function_call_output", "call_id": "c", "output": "引号\"和\\反斜杠"}])
+    assert path.read_bytes().decode("utf-8").count("\n") == 2
+    loaded = SimUserContext.load(path)
+    assert loaded.items == context.items and loaded.digest() == context.digest() == context.digest(2)
+    assert loaded.digest(1) != loaded.digest()
+    # A request takes a copy: what is added later is not in a request already made.
+    request = context.snapshot()
+    context.append({"role": "user", "content": "later"})
+    assert len(request) == 2
+    # A line that is not as this module writes it is not taken for her context.
+    path.write_bytes(path.read_bytes() + b'{"role": "user", "content": "x"}\n')
+    with pytest.raises(ContextError, match="does not read back as it was written"):
+        SimUserContext.load(path)
 
 
-def _scripted_user(monkeypatch, replies):
-    """A SimulatedUser whose model answers with ``replies`` in turn; returns (user, calls, context)."""
-    persona = _mini_persona()
-    calls = []
-
-    async def fake_chat_completion(cfg, messages, **kwargs):
-        calls.append(messages)
-        record = llm.LlmCallRecord(role="simuser", model=cfg.model, ok=True, attempts=1, duration_ms=5)
-        return llm.LlmReply(text=replies[len(calls) - 1], record=record, raw={})
-
-    monkeypatch.setattr(su, "chat_completion", fake_chat_completion)
-    user = su.SimulatedUser(persona, Ledger(persona), ModelGroupConfig(base_url="http://example.invalid/v1", model="m"))
-    context = su.TurnContext(
-        session_id="d01-morning", session_kind="morning", sim_now=dt.datetime(2027, 3, 1, 8, 0), sim_day=1,
-        turn_index=1, planned_turns=4, character_name="Neko", trigger="open",
-    )
-    return user, calls, context
-
-
-def test_an_overlong_message_is_asked_for_again_not_cut(monkeypatch):
-    # The fact is disclosed past the 200th character. Cut there, NEKO would
-    # never get it while the ledger says she was told.
-    long_text = "嗯" * su.MAX_MESSAGE_CHARS + "，对了今天没赶上公交"
-    overlong = json.dumps({"message": long_text, "revealed": ["d1-m-1"]}, ensure_ascii=False)
-    short = json.dumps({"message": "今天没赶上公交", "revealed": ["d1-m-1"]}, ensure_ascii=False)
-    user, calls, context = _scripted_user(monkeypatch, [overlong, short])
-    message = asyncio.run(user.next_message(context, []))
-    assert message.text == "今天没赶上公交" and message.revealed == ["d1-m-1"]
-    assert len(calls) == 2
-    # The second request shows the model its overlong answer and says what was wrong.
-    assert [item["role"] for item in calls[1]] == ["system", "user", "assistant", "user"]
-    assert calls[1][2]["content"] == overlong and str(su.MAX_MESSAGE_CHARS) in calls[1][3]["content"]
-    assert user.record(message, context) == 1 and user.ledger.entries[0].message == "今天没赶上公交"
-
-
-def test_two_overlong_messages_in_a_row_fail_the_turn_and_write_nothing(monkeypatch):
-    overlong = json.dumps({"message": "嗯" * (su.MAX_MESSAGE_CHARS + 1), "revealed": ["d1-m-1"]}, ensure_ascii=False)
-    user, calls, context = _scripted_user(monkeypatch, [overlong, overlong])
-    with pytest.raises(llm.LlmError, match="twice"):
-        asyncio.run(user.next_message(context, []))
-    assert len(calls) == 2 and user.ledger.entries == []
-
-
-def test_a_message_at_the_limit_goes_out_whole_in_one_call(monkeypatch):
-    exact = json.dumps({"message": "嗯" * su.MAX_MESSAGE_CHARS}, ensure_ascii=False)
-    user, calls, context = _scripted_user(monkeypatch, [exact])
-    assert len(asyncio.run(user.next_message(context, [])).text) == su.MAX_MESSAGE_CHARS
-    assert len(calls) == 1
+def test_a_key_never_goes_into_her_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(keys_module, "_handed_out", {"sk-test-secret-0123456789"})
+    context = SimUserContext(tmp_path / "simuser_context.jsonl")
+    with pytest.raises(ContextError, match="holds a key"):
+        context.append({"role": "user", "content": "my key is sk-test-secret-0123456789"})
+    assert context.items == [] and not (tmp_path / "simuser_context.jsonl").exists()
 
 
 # -------------------------------------------------------------------- llm client
@@ -641,3 +677,70 @@ def test_a_refused_request_is_not_retried_and_is_reported():
 def test_unconfigured_model_fails_before_any_request():
     with pytest.raises(llm.LlmError, match="no base_url or model"):
         asyncio.run(llm.chat_completion(ModelGroupConfig(), [], role="simuser"))
+
+
+def test_a_responses_request_keeps_nothing_with_the_provider_and_asks_for_her_thinking_back():
+    cfg = ModelGroupConfig(base_url="http://x/v1", model="m", max_tokens=300)
+    items = [{"role": "system", "content": "s"}]
+    body = llm.build_responses_body(cfg, items, tools=tools.TOOLS, extra_body={"reasoning": {"effort": "low"}})
+    assert body["store"] is False and body["include"] == ["reasoning.encrypted_content"]
+    assert body["tool_choice"] == "required" and body["max_output_tokens"] == 300 and body["input"] is items
+    assert body["reasoning"] == {"effort": "low"} and "temperature" not in body
+    (refused_key,) = llm.FORBIDDEN_EXTRA_BODY_KEYS
+    for extra in ({refused_key: 0.2}, {"store": True}, {"input": []}, {"tools": []}):
+        with pytest.raises(ValueError):
+            llm.build_responses_body(cfg, items, tools=tools.TOOLS, extra_body=extra)
+
+
+def test_a_responses_call_returns_its_output_items_and_counts_the_cache_both_ways():
+    seen = []
+    answers = [
+        {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [],
+         "usage": {"input_tokens": 100, "output_tokens": 300}},
+        {"status": "completed", "output": [
+            {"type": "reasoning", "id": "rs_1", "encrypted_content": "sealed"},
+            {"type": "function_call", "call_id": "c1", "name": "open_app", "arguments": "{}"},
+        ], "usage": {
+            "input_tokens": 2149, "output_tokens": 14, "total_tokens": 2163,
+            "input_tokens_details": {"cached_tokens": 1886, "cache_write_tokens": 137},
+            "output_tokens_details": {"reasoning_tokens": 3},
+        }},
+    ]
+    waits, records = [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), json.loads(request.content)))
+        return httpx.Response(200, json=answers[len(seen) - 1])
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    async def run():
+        async with _client(handler) as client:
+            return await llm.responses_call(
+                ModelGroupConfig(base_url="http://x/v1", model="m", api_key="k"), [{"role": "user", "content": "hi"}],
+                role="simuser", tools=tools.TOOLS, client=client, sleep=fake_sleep, on_call=records.append,
+            )
+
+    reply = asyncio.run(run())
+    # A response cut off by the output limit is no answer: asked again, and its tokens are counted.
+    assert seen[0][0] == "http://x/v1/responses" and waits == [2.0] and reply.record.attempts == 2
+    assert [item["type"] for item in reply.output] == ["reasoning", "function_call"] and len(reply.function_calls()) == 1
+    record = reply.record
+    assert (record.prompt_tokens, record.cached_tokens, record.cache_write_tokens) == (2249, 1886, 137)
+    assert (record.completion_tokens, record.reasoning_tokens) == (314, 3) and records == [record]
+    # Billed: both attempts. Measured against by the next request: the one that was answered.
+    assert record.extra == {"accepted_prompt_tokens": 2149, "accepted_cached_tokens": 1886}
+
+
+def test_cache_writes_cost_more_than_plain_input_and_old_records_cost_what_they_did():
+    plain = llm.usage_usd("gpt-6.2-sol", prompt_tokens=1_000_000)
+    written = llm.usage_usd("gpt-6.2-sol", prompt_tokens=1_000_000, cache_write_tokens=1_000_000)
+    read = llm.usage_usd("gpt-6.2-sol", prompt_tokens=1_000_000, cached_tokens=1_000_000)
+    assert (plain, written, read) == (pytest.approx(2.0), pytest.approx(2.5), pytest.approx(0.1))
+    # The three kinds of input add up to the whole; a count of writes larger than what was not read is held to it.
+    mixed = llm.usage_usd("gpt-6.2-sol", prompt_tokens=1000, cached_tokens=600, cache_write_tokens=300, completion_tokens=10)
+    assert mixed == pytest.approx((100 * 2.0 + 600 * 0.1 + 300 * 2.5 + 10 * 10.0) / 1e6)
+    assert llm.usage_usd("gpt-6.2-sol", prompt_tokens=1000, cached_tokens=900, cache_write_tokens=500) == pytest.approx(
+        llm.usage_usd("gpt-6.2-sol", prompt_tokens=1000, cached_tokens=900, cache_write_tokens=100)
+    )

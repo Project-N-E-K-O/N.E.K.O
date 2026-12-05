@@ -1343,7 +1343,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 
 /* 流式文字分块渐现 — 每批新文本整体淡入，参考 ChatGPT / Claude.ai */
 @keyframes textChunkReveal {
-  from { opacity: 0; }
+  from { opacity: 0.85; }
   to   { opacity: 1; }
 }
 
@@ -1370,7 +1370,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .text-chunk-reveal {
-  animation: textChunkReveal 0.18s ease-out both;
+  animation: textChunkReveal 0.18s ease-out;
 }
 
 .message-row[data-guide-message="true"] .text-chunk-reveal {

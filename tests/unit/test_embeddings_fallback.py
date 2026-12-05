@@ -17,6 +17,8 @@ import sys
 
 import pytest
 
+from memory._embeddings.schema import EmbeddingPurpose
+
 
 @pytest.fixture
 def fallback():
@@ -42,9 +44,9 @@ def test_disabled_service_reports_unavailable(fallback):
 
 def test_disabled_service_embed_methods_return_safe_values(fallback):
     svc = fallback.get_embedding_service()
-    assert asyncio.run(svc.embed("hello")) is None
-    assert asyncio.run(svc.embed_batch(["a", "b", "c"])) == [None, None, None]
-    assert asyncio.run(svc.embed_batch([])) == []
+    assert asyncio.run(svc.embed("hello", purpose=EmbeddingPurpose.QUERY)) is None
+    assert asyncio.run(svc.embed_batch(["a", "b", "c"], purpose=EmbeddingPurpose.DOCUMENT)) == [None, None, None]
+    assert asyncio.run(svc.embed_batch([], purpose=EmbeddingPurpose.DOCUMENT)) == []
     # request_load() must report failure so any cold-start poller exits
     # cleanly instead of spinning expecting eventual READY.
     assert asyncio.run(svc.request_load()) is False

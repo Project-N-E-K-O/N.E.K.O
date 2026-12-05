@@ -27,6 +27,7 @@ from websockets import exceptions as web_exceptions
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.music_context import bind_listening_packet, reset_listening_packet
 from main_logic.session_state import SessionEvent
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin
 from utils.external_route_registry import RouteClaim
@@ -1119,9 +1120,13 @@ class StreamingMixin:
 
                                 reply_tail_registry.prepare_reply(self, reply_turn, user_text=record_data)
                             observation_token = _reply_observation_owner.set(reply_turn)
+                            # The page's listening observation for this message,
+                            # read only if the reply calls read_listening_context.
+                            listening_token = bind_listening_packet(message)
                             try:
                                 await self.session.stream_text(data, **stream_text_kwargs)
                             finally:
+                                reset_listening_packet(listening_token)
                                 _reply_observation_owner.reset(observation_token)
                         finally:
                             # stream_text claims the staged attachments (or puts them

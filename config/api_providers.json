@@ -407,6 +407,19 @@
       "vision_model": "gpt-5.6-luna",
       "agent_model": "gpt-5.6-terra"
     },
+    "martllm": {
+      "key": "martllm",
+      "name": "MartLLM",
+      "description": "多厂商模型网关，OpenAI 兼容接口，一个 Key 调用多家模型，国内版不支持",
+      "openrouter_url": "https://api.martllm.com/v1",
+      "conversation_model": "google/gemini-3.1-flash-lite",
+      "memory_model": "deepseek/deepseek-v4-flash",
+      "recognition_model": "google/gemini-3.5-flash-lite",
+      "decision_model": "deepseek/deepseek-v4-flash",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "google/gemini-3.1-flash-lite",
+      "agent_model": "google/gemini-3-flash-preview"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni (TTS)",
@@ -490,6 +503,7 @@
     "atlascloud": "ASSIST_API_KEY_ATLASCLOUD",
     "standardcompute": "ASSIST_API_KEY_STANDARDCOMPUTE",
     "cheaperinference": "ASSIST_API_KEY_CHEAPERINFERENCE",
+    "martllm": "ASSIST_API_KEY_MARTLLM",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -587,6 +601,10 @@
     },
     "cheaperinference": {
       "config_field": "assistApiKeyCheaperinference",
+      "restricted": true
+    },
+    "martllm": {
+      "config_field": "assistApiKeyMartllm",
       "restricted": true
     },
     "vllm_omni": {

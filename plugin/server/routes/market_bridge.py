@@ -97,6 +97,8 @@ from plugin.settings import (
     NEKO_AUTH_URL,
 )
 
+from ._market_upgrade_preview import MarketUpgradePreview
+
 router = APIRouter(prefix="/market", tags=["market-bridge"])
 logger = get_logger("server.routes.market_bridge")
 
@@ -430,6 +432,10 @@ class MarketInstallResponse(BaseModel):
     message: str = ""
 
 
+class MarketUpgradePreviewRequest(MarketInstallRequest):
+    expected_current_version: str
+
+
 class MarketOverrideConfirmationResponse(BaseModel):
     plugin_id: str
     current_version: str
@@ -467,6 +473,7 @@ class MarketTaskStatus(BaseModel):
     install_source_warning: str | None = None
     rollback: dict[str, Any] | None = None
     cancel_requested: bool = False
+    upgrade_preview: MarketUpgradePreview | None = None
 
 
 class MarketInstalledPlugin(BaseModel):
@@ -1066,6 +1073,28 @@ async def market_install(
     record, and start, reversing rollback steps on failure.
     """
     _verify_request_token(token, authorization)
+    return await _queue_market_install(payload)
+
+
+@router.post("/upgrade-preview", response_model=MarketInstallResponse)
+async def market_upgrade_preview(
+    payload: MarketUpgradePreviewRequest,
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> MarketInstallResponse:
+    """Prepare a single Market upgrade and wait for an explicit confirmation."""
+    _verify_request_token(token, authorization)
+    if payload.mode != "upgrade":
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_mode", "message": "An upgrade preview requires mode=upgrade"},
+        )
+    return await _queue_market_install(payload, expected_current_version=payload.expected_current_version)
+
+
+async def _queue_market_install(
+    payload: MarketInstallRequest, *, expected_current_version: str | None = None,
+) -> MarketInstallResponse:
     request_error = _market_release_request_error(payload)
     if request_error is not None:
         raise HTTPException(
@@ -1113,6 +1142,7 @@ async def market_install(
     # Replacement requires one exact active user candidate. A manual
     # candidate is accepted only with confirmation bound to its current
     # ownership and replaceable content snapshot.
+    preview_fingerprint = None
     if payload.mode in ("upgrade", "reinstall"):
         mgr = get_install_source_manager()
         expected_plugin_id = payload.expected_plugin_toml_id or payload.plugin_id or ""
@@ -1130,7 +1160,7 @@ async def market_install(
             )
         if is_manual_takeover_entry(entry):
             supplied_token = (payload.confirmation_token or "").strip()
-            if not supplied_token:
+            if expected_current_version is not None or not supplied_token:
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -1163,6 +1193,14 @@ async def market_install(
                     "message": "only Market or confirmed manual plugins can be replaced",
                 },
             )
+        if expected_current_version is not None:
+            recorded_version = getattr(entry.source_detail, "version", "")
+            if recorded_version != expected_current_version or not recorded_version.strip():
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
+                )
+            preview_fingerprint = _market_entry_fingerprint(entry)
 
     _cleanup_tasks()
     task_id = secrets.token_urlsafe(16)
@@ -1182,6 +1220,8 @@ async def market_install(
         "rollback": None,
         "cancel_requested": False,
     }
+    if preview_fingerprint is not None:
+        _tasks[task_id]["_upgrade_base_fingerprint"] = preview_fingerprint
 
     # Run installation asynchronously.
     _task_workers[task_id] = asyncio.create_task(
@@ -1213,6 +1253,36 @@ async def market_task_status(
     return MarketTaskStatus(**task)
 
 
+@router.post("/tasks/{task_id}/confirm-upgrade", response_model=MarketTaskStatus)
+async def confirm_market_upgrade(
+    task_id: str,
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> MarketTaskStatus:
+    """Approve the exact archive and installed snapshot held by the task."""
+    _verify_request_token(token, authorization)
+    _cleanup_tasks()
+    task = _tasks.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Upgrade task not found")
+    confirmation = task.get("_upgrade_decision")
+    if task.get("status") != "awaiting_confirmation" or confirmation is None or task.get("cancel_requested"):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "plugin_upgrade_plan_changed", "message": "The upgrade preview is no longer pending"},
+        )
+    if asyncio.get_running_loop().time() >= task["_upgrade_deadline"]:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "plugin_upgrade_preview_expired", "message": "The upgrade preview expired"},
+        )
+    _set_task_stage(
+        task, status="verifying", stage="verify", progress=0.7, message="Checking the confirmed upgrade",
+    )
+    confirmation.set()
+    return MarketTaskStatus(**task)
+
+
 @router.post("/tasks/{task_id}/cancel", response_model=MarketTaskStatus)
 async def cancel_market_install_task(
     task_id: str,
@@ -1239,6 +1309,8 @@ async def cancel_market_install_task(
 
     task["cancel_requested"] = True
     task["message"] = "正在取消安装..."
+    if confirmation := task.get("_upgrade_decision"):
+        confirmation.set()
     return MarketTaskStatus(**task)
 
 

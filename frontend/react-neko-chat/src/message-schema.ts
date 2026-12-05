@@ -561,7 +561,7 @@ export function isDirectScreenObservation(block: MessageBlock): boolean {
 }
 
 export function hasVisibleMessageContent(message: ChatMessage): boolean {
-  return message.blocks.length === 0 || !!message.actions?.length || message.blocks.some(block =>
+  return !!message.actions?.length || message.blocks.some(block =>
     block.type !== 'proactive_recommendation'
       || (hasProactiveRecommendationContent(block) && !isDirectScreenObservation(block)));
 }

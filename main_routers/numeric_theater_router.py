@@ -2249,4 +2249,10 @@ async def forget_numeric_story_memory(request: Request):
         return _error("numeric_theater_memory_forget_failed", 502)
 
 
+
+# Stage media (curtain backgrounds, music, illustrations): /api/theater-numeric/stage/*.
+from main_routers.numeric_theater_stage import router as _stage_router  # noqa: E402
+
+router.include_router(_stage_router)
+
 __all__ = ["router"]

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import functools
 import inspect
 import types
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, TypeVar, runtime_checkable
 
 from plugin.sdk.shared.core.base_runtime import (
     resolve_db_config,
@@ -101,25 +102,23 @@ def _router_event_handler(key: str, handler: object) -> EventHandler | None:
     return EventHandler(meta=meta, handler=handler)
 
 
-def _is_plugin_entry(handler: EventHandler) -> bool:
-    return (getattr(handler.meta, "event_type", None) or "plugin_entry") == "plugin_entry"
+def _event_type(handler: EventHandler) -> str:
+    return str(getattr(handler.meta, "event_type", None) or PLUGIN_ENTRY)
+
+
+def _entries_by_id(handlers: Iterable[tuple[str, EventHandler]]) -> dict[str, EventHandler]:
+    """Project the event table onto the SDK's id-keyed API, preferring plugin entries."""
+    entries: dict[str, EventHandler] = {}
+    for entry_id, handler in handlers:
+        previous = entries.get(entry_id)
+        if previous is not None and _event_type(previous) == PLUGIN_ENTRY and _event_type(handler) != PLUGIN_ENTRY:
+            continue
+        entries[entry_id] = handler
+    return entries
 
 
 _UNREAD = object()
-
-
-def _router_handler_replaces(existing: EventHandler, incoming: EventHandler, *, existing_from_class: bool) -> bool:
-    """Decide a router id clash the way the host's scan_static_metadata does.
-
-    All event types share one id table here, while the host keys plugin_entry
-    separately and always registers one when any side declares it, so a
-    plugin_entry wins over other event types. Within one event type the plugin
-    class wins over routers, and a later router wins over an earlier one.
-    """
-    existing_is_entry = _is_plugin_entry(existing)
-    if existing_is_entry != _is_plugin_entry(incoming):
-        return not existing_is_entry
-    return not existing_from_class
+_EntryKey = TypeVar("_EntryKey", str, tuple[str, str])
 
 
 @dataclass(slots=True)
@@ -255,12 +254,8 @@ class NekoPluginBase:
         else:
             if current is not None and (getattr(current.meta, "event_type", None) or PLUGIN_ENTRY) == PLUGIN_ENTRY:
                 return "registered"
-            kept = self._apply_permission_narrowing(dict(gathered))
-            refused_now = {
-                (str(getattr(item.meta, "event_type", None) or PLUGIN_ENTRY), key)
-                for key, item in gathered.items()
-                if key not in kept
-            }
+            kept = self._apply_permission_narrowing(gathered)
+            refused_now = gathered.keys() - kept.keys()
         if (PLUGIN_ENTRY, entry_id) in refused_now:
             return "closed"
         # The executor's attribute fallback resolves a method by its name,
@@ -439,12 +434,17 @@ class NekoPluginBase:
         return logger
 
     def collect_entries(self, wrap_with_hooks: bool = True) -> dict[str, EventHandler]:
+        """Return the id-keyed view, preferring plugin entries when event types share an id."""
+        handlers = self._collect_event_handlers(wrap_with_hooks=wrap_with_hooks)
+        return _entries_by_id((entry_id, item) for (_, entry_id), item in handlers.items())
+
+    def _collect_event_handlers(self, wrap_with_hooks: bool = True) -> dict[tuple[str, str], EventHandler]:
         del wrap_with_hooks
         return self._apply_permission_narrowing(self._gather_entries())
 
-    def _gather_entries(self) -> dict[str, EventHandler]:
-        """Class and router components with id conflicts settled, before the narrowing check."""
-        entries: dict[str, EventHandler] = {}
+    def _gather_entries(self) -> dict[tuple[str, str], EventHandler]:
+        """Settle class and router conflicts per event type before checking permissions."""
+        entries: dict[tuple[str, str], EventHandler] = {}
         getmembers_static = getattr(inspect, "getmembers_static", inspect.getmembers)
         for attr_name, class_value in getmembers_static(type(self)):
             if attr_name.startswith("_"):
@@ -456,9 +456,10 @@ class NekoPluginBase:
             if isinstance(meta, _EventMetaLike) and meta.id != "":
                 value = getattr(self, attr_name, None)
                 if callable(value):
-                    entries[str(meta.id)] = EventHandler(meta=meta, handler=value)
+                    handler = EventHandler(meta=meta, handler=value)
+                    entries[(_event_type(handler), str(meta.id))] = handler
 
-        class_entry_ids = set(entries)
+        class_entries = set(entries)
         for router in self._routers:
             collect_entries = getattr(router, "collect_entries", None)
             if callable(collect_entries):
@@ -469,16 +470,12 @@ class NekoPluginBase:
                 router_handler = _router_event_handler(str(key), handler)
                 if router_handler is None:
                     continue
-                existing = entries.get(str(key))
-                if existing is not None and not _router_handler_replaces(
-                    existing, router_handler, existing_from_class=str(key) in class_entry_ids
-                ):
-                    continue
-                entries[str(key)] = router_handler
-                class_entry_ids.discard(str(key))
+                entry_key = (_event_type(router_handler), str(key))
+                if entry_key not in class_entries:
+                    entries[entry_key] = router_handler
         return entries
 
-    def _apply_permission_narrowing(self, entries: dict[str, EventHandler]) -> dict[str, EventHandler]:
+    def _apply_permission_narrowing(self, entries: dict[_EntryKey, EventHandler]) -> dict[_EntryKey, EventHandler]:
         """Registration check for component narrowing (``permissions=``).
 
         A component narrowing outside plugin.toml is left out (an entry is
@@ -493,37 +490,38 @@ class NekoPluginBase:
         ):
             return entries
         components = {
-            entry_id: Component(
+            key: Component(
                 label=component_label(event_type, entry_id),
                 event_type=event_type,
                 entry_id=entry_id,
                 permissions=getattr(item.meta, "permissions", None),
             )
-            for entry_id, item in entries.items()
-            for event_type in [str(getattr(item.meta, "event_type", None) or PLUGIN_ENTRY)]
+            for key, item in entries.items()
+            for entry_id, event_type in [(key if isinstance(key, str) else key[1], _event_type(item))]
         }
         resolved = resolve_component_permissions(components, hooks, self._declared_permission_ids())
         reported: set[object] = self.__dict__.setdefault("_narrowing_reported", set())
         refused: set[tuple[str, str]] = self.__dict__.setdefault("_narrowing_refused", set())
-        result: dict[str, EventHandler] = {}
-        for entry_id, item in entries.items():
-            resolution = resolved[entry_id]
+        result: dict[_EntryKey, EventHandler] = {}
+        for key, item in entries.items():
+            resolution = resolved[key]
             if not resolution.registered:
-                refused.add((components[entry_id].event_type, entry_id))
+                component = components[key]
+                refused.add((component.event_type, component.entry_id))
                 # Per handler: a refused router entry checked at include time
                 # must not hide a later refusal of the class entry that wins its id.
                 try:
-                    key: object = (components[entry_id].event_type, entry_id, item.handler)
-                    hash(key)
+                    report_key: object = (component.event_type, component.entry_id, item.handler)
+                    hash(report_key)
                 except TypeError:
-                    key = (components[entry_id].event_type, entry_id, id(item.handler))
-                if key not in reported:
-                    reported.add(key)
+                    report_key = (component.event_type, component.entry_id, id(item.handler))
+                if report_key not in reported:
+                    reported.add(report_key)
                     for message in resolution.errors:
                         self.logger.error("Component not registered: {}", message)
                 continue
             meta = with_permissions(item.meta, resolution.permissions)
-            result[entry_id] = item if meta is item.meta else EventHandler(meta=meta, handler=item.handler)
+            result[key] = item if meta is item.meta else EventHandler(meta=meta, handler=item.handler)
         return result
 
     def enable_file_logging(

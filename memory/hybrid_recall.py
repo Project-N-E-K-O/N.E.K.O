@@ -120,6 +120,7 @@ from config import (
     HYBRID_RECALL_TOKEN_CACHE_MAX_BYTES,
     HYBRID_RECALL_VEC_CACHE_MAX_BYTES,
 )
+from memory._embeddings.schema import EmbeddingPurpose
 from memory.evidence import evidence_score
 from memory.script_fold import fold_script
 from utils.logger_config import get_module_logger
@@ -777,7 +778,7 @@ async def _cosine_rank(
     # BM25 results. If awaiting this task caused upstream ``hybrid_recall`` to drop BM25 on errors,
     # recall would become empty, defeating hybrid design.
     try:
-        query_vectors = await service.embed_batch([query])
+        query_vectors = await service.embed_batch([query], purpose=EmbeddingPurpose.QUERY)
         if not query_vectors or query_vectors[0] is None:
             return []
         qvec = query_vectors[0]
