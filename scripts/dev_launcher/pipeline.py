@@ -268,11 +268,19 @@ class Pipeline:
             # The build script only installs node dependencies when vite is missing
             # entirely, so a checkout that already built once would compile the new
             # sources against the old node_modules.
-            pending_projects = list(
-                dict.fromkeys(
-                    [*plan.node_projects, *(p for p, v in self._state.node_deps_pending.items() if v)]
-                )
-            )
+            pending_projects: list[str] = []
+            departed: list[str] = []
+            for name in dict.fromkeys(
+                [*plan.node_projects, *(p for p, v in self._state.node_deps_pending.items() if v)]
+            ):
+                if (frontend_mod.project_directory(repo, name) / "package.json").is_file():
+                    pending_projects.append(name)
+                else:
+                    departed.append(name)
+            if departed and not dry_run:
+                for name in departed:
+                    self._state.node_deps_pending.pop(name, None)
+                self._save_state()
             frontend_needed = (
                 plan.frontend
                 or frontend_mod.frontend_outputs_missing(repo)

@@ -1911,6 +1911,37 @@ def test_build_mode_dependency_scope_ignores_dev_server_config(
     assert "frontend/plugin-manager" not in LaunchState.load(state_file).node_deps_pending
 
 
+@pytest.mark.usefixtures("official_origin")
+def test_build_mode_drops_departed_projects_from_node_deps_pending(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A removed project in ``node_deps_pending`` must be pruned instead of blocking builds."""
+    work, state_file = _build_mode_repo(tmp_path)
+    initial = LaunchState(frontend_pending=True, node_deps_pending={"frontend/ghost": True})
+    initial.save(state_file)
+    calls: list[tuple] = []
+
+    def fake_install(*_args, **_kwargs):
+        raise AssertionError("departed project must not trigger npm install")
+
+    def fake_build(config, bus, *, dry_run):
+        calls.append(("build",))
+        return True
+
+    monkeypatch.setattr(gitops, "changed_paths", lambda repo, before, after: [])
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", fake_install)
+    monkeypatch.setattr(frontend_mod, "build_frontend", fake_build)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+
+    Pipeline(_config(work, state_path=state_file), LogBus()).run(dry_run=False)
+
+    assert calls == [("build",)]
+    saved = LaunchState.load(state_file)
+    assert "frontend/ghost" not in saved.node_deps_pending
+    assert saved.frontend_pending is False
+
+
+
 
 
 
