@@ -12,7 +12,6 @@ import plugin.settings as settings
 from plugin.server.application.install_source.manager import (
     InstallSourceError,
     InstallSourceManager,
-    _atomic_create_if_missing,
     classify_plugin_path,
     resolve_lock_path,
 )
@@ -408,13 +407,6 @@ def test_classify_plugin_path_rejects_lookalike_prefix(tmp_path: Path) -> None:
             user_root=user_root,
         )
     assert info.value.code == "PATH_OUTSIDE_ROOTS"
-
-
-def test_atomic_create_if_missing_preserves_existing_file(tmp_path: Path) -> None:
-    lock_path = tmp_path / "plugins.lock.json"
-    lock_path.write_bytes(b"existing-admin-bytes")
-    assert _atomic_create_if_missing(lock_path, b"new-bytes") is False
-    assert lock_path.read_bytes() == b"existing-admin-bytes"
 
 
 @pytest.mark.asyncio

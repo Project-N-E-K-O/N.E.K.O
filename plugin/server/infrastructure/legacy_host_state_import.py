@@ -67,10 +67,9 @@ from typing import Any, Callable
 
 from plugin.logging_config import get_logger
 from plugin.sdk.shared.permissions import LEGACY_PERMISSION_NAMES
-from plugin.server.application.install_source.manager import (
-    InstallSourceError,
-    _parse_lock,
-    _serialize_source_detail_for_json,
+from plugin.server.infrastructure._legacy_lock_parser import (
+    LegacyLockParseError,
+    parse_legacy_lock,
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
@@ -616,66 +615,57 @@ def _parse_legacy_lock_file(
         raise _abort_read_failed(path.name, exc) from exc
 
     try:
-        lock_file = _parse_lock(raw_bytes)
-    except InstallSourceError as exc:
+        lock_doc = parse_legacy_lock(raw_bytes)
+    except LegacyLockParseError as exc:
         raise _abort_corrupt(path.name, exc.message or exc.code) from exc
 
-    # Extract optional bundle_ref from raw JSON entries (not carried by LockEntry).
-    bundle_refs: dict[tuple[str, str], Any] = {}
-    try:
-        raw_json = json.loads(raw_bytes.decode("utf-8"))
-        for raw_entry in raw_json.get("entries") or ():
-            if isinstance(raw_entry, dict) and "bundle_ref" in raw_entry and raw_entry["bundle_ref"] is not None:
-                key = (str(raw_entry.get("root_id") or ""), str(raw_entry.get("directory_name") or ""))
-                bundle_refs[key] = copy.deepcopy(raw_entry["bundle_ref"])
-    except Exception:
-        pass
-
     installs_by_key: dict[str, dict[str, Any]] = {}
-    for entry in lock_file.entries:
-        plugin_id = (entry.plugin_id or entry.directory_name).strip()
+    for entry in lock_doc["entries"]:
+        dir_name = entry["directory_name"]
+        root_id = entry["root_id"]
+        plugin_id = (entry["plugin_id"] or dir_name).strip()
         if not plugin_id:
             continue
         try:
             rel_code_path = validate_relative_path(
-                entry.directory_name,
-                field_name=f"installs.{entry.root_id}:{entry.directory_name}.rel_code_path",
+                dir_name,
+                field_name=f"installs.{root_id}:{dir_name}.rel_code_path",
             )
         except ValueError as exc:
             logger.warning(
                 "legacy_host_state_import: skipping lock entry with unsafe path {}: {}",
-                entry.directory_name,
+                dir_name,
                 exc,
             )
             continue
 
-        install_key = make_install_key(entry.root_id, rel_code_path)
+        install_key = make_install_key(root_id, rel_code_path)
         install_record: dict[str, Any] = {
             "plugin_id": plugin_id,
-            "root_id": entry.root_id,
+            "root_id": root_id,
             "rel_code_path": rel_code_path,
-            "channel": entry.channel,
-            "reason": entry.reason,
-            "source_detail": _serialize_source_detail_for_json(entry.source_detail),
+            "channel": entry["channel"],
+            "reason": entry["reason"],
+            "source_detail": copy.deepcopy(entry["source_detail"]),
             "vendor_key": None,
-            "installed_at": entry.installed_at,
-            "updated_at": entry.updated_at,
-            "last_seen_at": entry.last_seen_at,
-            "removed": entry.removed,
+            "installed_at": entry["installed_at"],
+            "updated_at": entry["updated_at"],
+            "last_seen_at": entry["last_seen_at"],
+            "removed": entry["removed"],
         }
-        if entry.removed:
-            install_record["removed_at"] = entry.removed_at
-        if entry.package_id:
-            install_record["package_id"] = entry.package_id
-        if entry.profile_installed is not None:
-            install_record["profile_installed"] = entry.profile_installed
-        if entry.primary_key in bundle_refs:
-            install_record["bundle_ref"] = bundle_refs[entry.primary_key]
+        if entry["removed"]:
+            install_record["removed_at"] = entry["removed_at"]
+        if entry["package_id"]:
+            install_record["package_id"] = entry["package_id"]
+        if entry["profile_installed"] is not None:
+            install_record["profile_installed"] = entry["profile_installed"]
+        if "bundle_ref" in entry:
+            install_record["bundle_ref"] = copy.deepcopy(entry["bundle_ref"])
         installs_by_key[install_key] = install_record
 
     meta: dict[str, Any] = {
-        "updated_at": lock_file.updated_at,
-        "created_at": lock_file.created_at,
+        "updated_at": lock_doc["updated_at"],
+        "created_at": lock_doc["created_at"],
     }
     return installs_by_key, meta
 

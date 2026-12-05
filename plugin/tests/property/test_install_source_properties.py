@@ -20,8 +20,6 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from plugin.server.application.install_source.manager import (
     InstallSourceError,
     InstallSourceManager,
-    _parse_lock,
-    _serialize_lock,
 )
 from plugin.server.application.install_source.models import (
     LockEntry,
@@ -189,41 +187,27 @@ def _make_manager(
         scanner=_FakeScanner(discovered or []),  # type: ignore[arg-type]
     )
     if initial_lock is not None:
-        mgr._current = initial_lock  # noqa: SLF001
+        from plugin.server.application.install_source.manager import (
+            _entry_to_install_record,
+        )
+        from plugin.server.infrastructure.host_state_store import make_install_key
+
+        def _seed(draft):
+            installs = draft.setdefault("installs", {})
+            for entry in initial_lock.entries:
+                installs[make_install_key(entry.root_id, entry.directory_name)] = (
+                    _entry_to_install_record(entry)
+                )
+            draft["install_source_meta"] = {
+                "updated_at": initial_lock.updated_at,
+                "created_at": initial_lock.created_at,
+            }
+
+        mgr.host_state_store.mutate(_seed)
     return mgr
 
 
 # --- Properties --------------------------------------------------------------
-
-
-@given(_lock_file_strategy())
-@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
-def test_property_01_round_trip(lock: LockFile) -> None:
-    """Round-trip: serialize → parse → serialize → parse preserves structure."""
-    b = _serialize_lock(lock)
-    parsed1 = _parse_lock(b)
-    b2 = _serialize_lock(parsed1)
-    parsed2 = _parse_lock(b2)
-    assert len(parsed1.entries) == len(parsed2.entries)
-    e1 = sorted(parsed1.entries, key=lambda e: e.primary_key)
-    e2 = sorted(parsed2.entries, key=lambda e: e.primary_key)
-    for a, b in zip(e1, e2):
-        assert a.primary_key == b.primary_key
-        assert a.channel == b.channel
-        assert a.reason == b.reason
-        assert a.installed_at == b.installed_at
-        assert a.updated_at == b.updated_at
-        assert a.last_seen_at == b.last_seen_at
-        assert a.removed == b.removed
-
-
-@given(_lock_file_strategy())
-@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
-def test_property_04_timestamps_monotone(lock: LockFile) -> None:
-    """installed_at <= updated_at <= last_seen_at in every parsed entry."""
-    parsed = _parse_lock(_serialize_lock(lock))
-    for e in parsed.entries:
-        assert e.installed_at <= e.updated_at <= e.last_seen_at
 
 
 @given(
@@ -236,6 +220,8 @@ def test_property_04_timestamps_monotone(lock: LockFile) -> None:
 @settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
 def test_property_06_primary_key_dedup(triples: list[tuple[str, str, str]]) -> None:
     """Duplicate (root_id, directory_name) rows are deduped by last_seen_at max."""
+    from plugin.server.infrastructure._legacy_lock_parser import parse_legacy_lock
+
     entries_json = [
         {
             "root_id": root_id,
@@ -259,15 +245,15 @@ def test_property_06_primary_key_dedup(triples: list[tuple[str, str, str]]) -> N
             "entries": entries_json,
         }
     ).encode("utf-8")
-    parsed = _parse_lock(raw)
+    parsed = parse_legacy_lock(raw)
     by_key: dict[tuple[str, str], str] = {}
     for root_id, dn, ts in triples:
         pk = (root_id, dn)
         if pk not in by_key or ts > by_key[pk]:
             by_key[pk] = ts
-    assert len(parsed.entries) == len(by_key)
-    for e in parsed.entries:
-        assert e.last_seen_at == by_key[e.primary_key]
+    assert len(parsed["entries"]) == len(by_key)
+    for e in parsed["entries"]:
+        assert e["last_seen_at"] == by_key[(e["root_id"], e["directory_name"])]
 
 
 def test_property_07_reconcile_three_way_diff(tmp_path: Path) -> None:
@@ -309,7 +295,7 @@ def test_property_07_reconcile_three_way_diff(tmp_path: Path) -> None:
     ]
     mgr = _make_manager(tmp_path, discovered=disc, initial_lock=initial)
     mgr.reconcile()
-    by_key = {e.primary_key: e for e in mgr._current.entries}  # noqa: SLF001
+    by_key = {e.primary_key: e for e in mgr.snapshot().entries}
     # builtin carries through, still live
     assert by_key[("builtin", "bi")].channel == "builtin"
     assert by_key[("builtin", "bi")].removed is False
@@ -342,9 +328,9 @@ def test_property_08_soft_delete_idempotent(tmp_path: Path) -> None:
     )
     mgr = _make_manager(tmp_path, discovered=[], initial_lock=initial)
     mgr.reconcile()
-    e1 = mgr._current.entries[0]  # noqa: SLF001
+    e1 = mgr.snapshot().entries[0]
     mgr.reconcile()
-    e2 = mgr._current.entries[0]  # noqa: SLF001
+    e2 = mgr.snapshot().entries[0]
     assert e1.removed == e2.removed == True
     assert e1.removed_at == e2.removed_at
     assert e1.updated_at == e2.updated_at
@@ -362,7 +348,7 @@ def test_property_09_record_import_semantics(tmp_path: Path) -> None:
         package_filename="some_plugin.neko-plugin",
         package_sha256="a" * 64,
     )
-    e = mgr._current.entries[0]  # noqa: SLF001
+    e = mgr.snapshot().entries[0]
     assert e.channel == "imported"
     assert e.reason == "user_requested"
     assert e.plugin_id == "some_plugin"
@@ -377,7 +363,7 @@ def test_property_09_record_import_semantics(tmp_path: Path) -> None:
         package_filename="some_plugin.neko-plugin",
         package_sha256="b" * 64,
     )
-    e2 = mgr._current.entries[0]  # noqa: SLF001
+    e2 = mgr.snapshot().entries[0]
     assert e2.installed_at == first_installed
     assert e2.source_detail.package_sha256 == "b" * 64
 
@@ -394,7 +380,7 @@ def test_property_10_record_market_captures_previous_version(tmp_path: Path) -> 
         version="1.0.0",
         package_url="https://market.example/p.neko-plugin",
     )
-    first_installed = mgr._current.entries[0].installed_at  # noqa: SLF001
+    first_installed = mgr.snapshot().entries[0].installed_at
 
     import time
     time.sleep(0.001)
@@ -404,7 +390,7 @@ def test_property_10_record_market_captures_previous_version(tmp_path: Path) -> 
         version="1.0.1",
         package_url="https://market.example/p.neko-plugin",
     )
-    e = mgr._current.entries[0]  # noqa: SLF001
+    e = mgr.snapshot().entries[0]
     assert e.channel == "market"
     assert e.source_detail.version == "1.0.1"
     assert e.source_detail.previous_version == "1.0.0"

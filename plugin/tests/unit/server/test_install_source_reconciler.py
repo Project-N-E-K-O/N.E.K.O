@@ -211,12 +211,16 @@ def test_install_source_manager_degrade_guards(monkeypatch: pytest.MonkeyPatch, 
     manager.load()
     assert manager.is_degraded is True
 
-    sentinel_lock = manager._current
-    new_lock = mgr_mod.LockFile(
-        schema_version=2,
-        entries=(),
-        updated_at="2099-01-01T00:00:00.000000Z",
-        created_at=sentinel_lock.created_at,
-    )
-    assert manager._publish_or_reload_locked(new_lock) is True
-    assert manager._current is sentinel_lock
+    # Degraded mode must refuse disk writes (mutators raise LOCK_READ_ONLY; reconcile stays in-memory).
+    plugin_x = user_root / "degraded_plugin"
+    plugin_x.mkdir()
+    with pytest.raises(mgr_mod.InstallSourceError) as exc_info:
+        manager.record_import(
+            directory_path=plugin_x,
+            package_filename="degraded.neko-plugin",
+            package_sha256="aa" * 32,
+        )
+    assert exc_info.value.code == "INSTALL_SOURCE_READ_ONLY"
+    reconciled = manager.reconcile()
+    assert any(e.directory_name == "degraded_plugin" for e in reconciled.entries)
+    assert not store.path.exists()

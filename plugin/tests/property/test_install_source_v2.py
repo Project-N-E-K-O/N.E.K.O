@@ -33,10 +33,6 @@ from plugin.server.application.install_source import (
     InstallSourceError,
     InstallSourceManager,
 )
-from plugin.server.application.install_source.manager import (
-    _parse_lock,
-    _serialize_lock,
-)
 from plugin.server.application.install_source.models import (
     LockEntry,
     LockFile,
@@ -208,92 +204,6 @@ def _lock_v1_strategy() -> st.SearchStrategy[dict[str, Any]]:
         },
         optional={"created_at": _ts_strategy()},
     )
-
-
-# --- Property 1 — round-trip / idempotence -----------------------------------
-
-
-@settings(
-    max_examples=120,
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
-    deadline=None,
-)
-@given(lock_v1=_lock_v1_strategy())
-def test_property_1_lock_round_trip_and_idempotence(
-    lock_v1: dict[str, Any],
-) -> None:
-    """Feature: neko-market-version-sync, Property 1.
-
-    For any v1 lock document ``L1``:
-
-    1. ``M = parse(serialize(parse(L1)))`` retains the same primary-key
-       set as ``M' = parse(L1)`` (dedup is deterministic so both observe
-       the same kept entries).
-    2. For each market entry, the four v1 fields are preserved exactly
-       and the four v2 fields satisfy the §3.1.2 default rules.
-    3. ``serialize`` always writes ``schema_version=2`` (Req 2.4).
-    4. ``parse∘serialize`` is idempotent on the resulting in-memory state.
-    """
-
-    payload_v1 = json.dumps(lock_v1).encode("utf-8")
-    parsed_once: LockFile = _parse_lock(payload_v1)
-    payload_v2 = _serialize_lock(parsed_once)
-    parsed_twice: LockFile = _parse_lock(payload_v2)
-
-    # —— (3) schema_version on disk is always 2 ——
-    decoded = json.loads(payload_v2.decode("utf-8"))
-    assert decoded["schema_version"] == 2
-
-    # —— (1) same primary-key set ——
-    keys_once = {e.primary_key for e in parsed_once.entries}
-    keys_twice = {e.primary_key for e in parsed_twice.entries}
-    assert keys_once == keys_twice
-
-    by_key_once = {e.primary_key: e for e in parsed_once.entries}
-    by_key_twice = {e.primary_key: e for e in parsed_twice.entries}
-
-    for key in keys_once:
-        a = by_key_once[key]
-        b = by_key_twice[key]
-        # Identity-preserving fields: channel / reason / removed / removed_at
-        # / plugin_id stay byte-equal across the v2 normalisation.
-        assert a.channel == b.channel
-        assert a.reason == b.reason
-        assert a.removed == b.removed
-        assert a.removed_at == b.removed_at
-        assert a.plugin_id == b.plugin_id
-
-        # —— (2) market entries have the v1 fields preserved ——
-        if a.channel == "market" and isinstance(a.source_detail, SourceDetailMarket):
-            assert isinstance(b.source_detail, SourceDetailMarket)
-            assert b.source_detail.plugin_market_id == a.source_detail.plugin_market_id
-            assert b.source_detail.version == a.source_detail.version
-            assert b.source_detail.package_url == a.source_detail.package_url
-            assert b.source_detail.previous_version == a.source_detail.previous_version
-
-            # v2 fields satisfy default-value rules:
-            # - package_sha256 is either 64-hex lowercase or empty
-            sha = b.source_detail.package_sha256
-            assert sha == "" or (len(sha) == 64 and all(c in _HEX for c in sha))
-            # - channel is one of the legal values
-            assert b.source_detail.channel in ("stable", "beta")
-            # - payload_hash is None or a non-empty str
-            ph = b.source_detail.payload_hash
-            assert ph is None or (isinstance(ph, str) and ph != "")
-            # - published_at is a non-empty string (either an ISO ts or the
-            #   installed_at fallback)
-            assert isinstance(b.source_detail.published_at, str)
-            assert b.source_detail.published_at != ""
-
-    # —— (4) idempotence ——
-    payload_v3 = _serialize_lock(parsed_twice)
-    parsed_thrice: LockFile = _parse_lock(payload_v3)
-    keys_thrice = {e.primary_key for e in parsed_thrice.entries}
-    assert keys_twice == keys_thrice
-    # Per-entry deep equality after the second normalization is locked in:
-    by_key_thrice = {e.primary_key: e for e in parsed_thrice.entries}
-    for key in keys_twice:
-        assert by_key_twice[key] == by_key_thrice[key]
 
 
 # --- Property 3 — Market latest_version → SourceDetailMarket fidelity --------
@@ -602,9 +512,11 @@ def test_corrupt_profile_installed_is_treated_as_not_owned() -> None:
         }
     ).encode("utf-8")
 
-    entry = _parse_lock(raw).entries[0]
+    from plugin.server.infrastructure._legacy_lock_parser import parse_legacy_lock
 
-    assert entry.profile_installed is False
+    entry = parse_legacy_lock(raw)["entries"][0]
+
+    assert entry["profile_installed"] is False
 
 
 def test_import_reinstall_clears_profile_ownership_from_removed_entry(
