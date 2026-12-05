@@ -376,6 +376,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     "en": (
         "stop talking about", "stop mentioning", "stop bringing up",
         "stop saying", "quit saying", "don't say", "do not say", "never say",
+        "stop going on about", "quit going on about", "stop harping on",
         "stop asking about", "stop asking me about", "stop recommending",
         "stop calling me", "quit talking about", "quit mentioning",
         "don't mention", "do not mention", "never mention",

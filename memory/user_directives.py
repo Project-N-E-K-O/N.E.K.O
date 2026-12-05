@@ -254,6 +254,10 @@ def _written_at_field(raw: Any) -> Dict[str, float]:
     return {"written_at": value} if value > 0 else {}
 
 
+# A cached read taken within this many seconds of the file's mtime is re-read
+# next time (coarse timestamps can hide a second save; see _cache_trusted).
+_RACY_WINDOW_SECONDS = 2.0
+
 # Smallest step between two ``written_at`` values of one file. Comfortably
 # above float resolution for current epoch seconds (~2.4e-7).
 _WRITE_MARK_STEP = 1e-5
@@ -450,7 +454,9 @@ class UserDirectivesManager:
     def __init__(self) -> None:
         self._config_manager = get_config_manager()
         self._cache: Dict[str, List[Dict[str, Any]]] = {}
-        self._cache_stat: Dict[str, Optional[tuple[int, int]]] = {}
+        self._cache_stat: Dict[str, Optional[tuple[int, int, int]]] = {}
+        # Wall time each cached read was taken; see ``_cache_trusted``.
+        self._cache_read_at: Dict[str, float] = {}
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         # Process-local flags for characters with newly persisted directives not yet injected into live sessions.
@@ -508,12 +514,38 @@ class UserDirectivesManager:
         return self._locks[name]
 
     @staticmethod
-    def _stat_path(path: str) -> Optional[tuple[int, int]]:
+    def _stat_path(path: str) -> Optional[tuple[int, int, int]]:
+        """File identity for the read cache: ``(mtime_ns, size, inode)``.
+
+        The inode matters because every save is an atomic replace (a new
+        file), while mtime alone can repeat on coarse clocks or file systems
+        (Windows ticks ~15.6 ms) and two saves can have the same size. Without
+        it, another process's write could hide behind a cached older read.
+        """
         try:
             st = os.stat(path)
         except OSError:
             return None
-        return (st.st_mtime_ns, st.st_size)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+    def _cache_trusted(self, name: str, disk_stat: Optional[tuple[int, int, int]]) -> bool:
+        """Whether the cached read of ``name`` still describes the file.
+
+        Same identity is necessary but not enough: a file system with coarse
+        timestamps (Windows ~15.6 ms, FAT 2 s) can give two saves made close
+        together the same mtime, and an atomic replace can reuse an inode
+        number. So a read taken while the file's mtime was still within
+        ``_RACY_WINDOW_SECONDS`` of the read is not trusted ("racily clean",
+        the rule git uses for its index); once the file has been quiet for
+        that long, the cache is used as before. A cache left by this
+        process's own save is always trusted: it is what was written.
+        """
+        if self._cache_stat.get(name) != disk_stat:
+            return False
+        if disk_stat is None:
+            return True
+        read_at = self._cache_read_at.get(name, 0.0)
+        return read_at - disk_stat[0] / 1e9 >= _RACY_WINDOW_SECONDS
 
     def invalidate_cache(self, name: str) -> None:
         """Drop cached directives for ``name`` so the next read reloads from disk."""
@@ -556,7 +588,7 @@ class UserDirectivesManager:
         path = self._file_path(name)
         disk_stat = self._stat_path(path)
         if name in self._cache and (
-            name not in self._cache_stat or self._cache_stat[name] == disk_stat
+            name not in self._cache_stat or self._cache_trusted(name, disk_stat)
         ):
             return self._cache[name]
         directives: List[Dict[str, Any]] = []
@@ -583,6 +615,7 @@ class UserDirectivesManager:
                 directives = []
         self._cache[name] = directives
         self._cache_stat[name] = disk_stat
+        self._cache_read_at[name] = time.time()
         if needs_migration:
             self._drop_retired_entries_unlocked(name)
         return self._cache[name]
@@ -645,6 +678,9 @@ class UserDirectivesManager:
         try:
             atomic_write_json(path, payload, indent=2, ensure_ascii=False)  # noqa: ASYNC_BLOCK — Sync by design, see the comment above.
             self._cache_stat[name] = self._stat_path(path)
+            # Our own save: the cache is exactly what is on disk. Only reads of
+            # another process's writes need the racy-clean check.
+            self._cache_read_at[name] = float("inf")
             return _SAVE_OK
         except Exception as exc:
             logger.warning("[UserDirectives] save failed for %s: %s", name, exc)

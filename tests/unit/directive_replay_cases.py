@@ -67,6 +67,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("dont bring up my weight anymore", BAN, ("my weight",)),
     ("Stop recommending horror movies", BAN, ("horror movies",)),
     ("Don't say Voldemort anymore", BAN, ("Voldemort",)),
+    ("Please stop going on about work.", BAN, ("work",)),
     ("Don't say my old nickname again.", BAN, ("my old nickname",)),
     # ── ja ──
     ("もう仕事の話はやめて", BAN, ("仕事",)),

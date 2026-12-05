@@ -447,6 +447,26 @@ def test_entries_older_than_the_reader_are_not_pending(tmp_path, monkeypatch):
     assert reader.take_pending_injection(name) is False
 
 
+def test_same_mtime_and_size_still_reloads(tmp_path):
+    """A replace with identical mtime and size (coarse clocks) must not be
+    served from the reader's cache: the new file is a new inode."""
+    import os
+
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1000.0)
+    path = os.path.join(str(tmp_path), name, "user_directives.json")
+    assert reader.get_active_terms(name, now=1001.0) == ["考研"]
+    st = os.stat(path)
+    writer.remove(name, "考研")
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=1000.0)
+    # Same length term, same stamps: force the mtime back as a coarse FS would.
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    if os.stat(path).st_size == st.st_size:
+        assert reader.get_active_terms(name, now=1001.0) == ["加班"]
+
+
 def test_a_coarse_clock_never_hides_a_write(tmp_path, monkeypatch):
     """Windows' clock ticks about every 15.6 ms: a write can share the reader's
     start stamp, and two writes can share one tick. Neither may be missed."""
