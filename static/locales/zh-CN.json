@@ -1507,6 +1507,7 @@
         "pluginApiSettings": "Plugin API 设置 ↗",
         "settingsTitle": "API Key 设置 - Project Lanlan",
         "quickStart": "快速开始",
+        "openExternalLinkFailed": "无法在系统浏览器中打开链接。",
         "freeVersion": "免费版（推荐新手）",
         "fullVersion": "获取 API Key",
         "fullVersionNote": "以下以阿里云百炼中国站为例，你也可以使用其他供应商。",
