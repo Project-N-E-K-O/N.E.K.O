@@ -350,6 +350,8 @@ def test_what_the_floor_pulled_out_is_her_marked_messages_and_all_said_after_it_
 
 def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_in_them(run_dir, box):
     built = _judged(run_dir, box)
+    # The judge counts NEKO's reply to the message the floor pulled out as memory used right.
+    tasks_module.submit_verdict(run_dir, "conv-d02-evening", JUDGE, {"items": [{"seq": 16, "verdict": "correct_use"}]})
     messages = _messages(run_dir)
     from tests.nekobox.evals import blackbox
 
@@ -359,6 +361,9 @@ def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_
     assert made["left_out"] == {"ledger_entries": 2, "facts": 1, "messages": 3, "her_messages": 1, "probes": 0}
     full = report_module.build(run_dir, box=box)["scores"]
     assert full["samples"]["same_day"] == 4 and made["scores"]["samples"]["same_day"] == 3
+    # Without the floor's messages that use of memory is gone; the contradiction of the first evening stays.
+    assert full["samples"]["use_accuracy"] == 2 and full["parts"]["use_accuracy"] == 0.5
+    assert made["scores"]["samples"]["use_accuracy"] == 1 and made["scores"]["parts"]["use_accuracy"] == 0.0
     # Nothing to leave out: no second set of scores.
     assert report_module.scores_without(run_dir, box, JUDGE, built, messages, black) is None
 
