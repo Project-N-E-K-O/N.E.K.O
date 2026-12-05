@@ -1377,6 +1377,26 @@ class ProactiveMixin:
         scoped = request_id is not None
         if not scoped:
             request_id = uuid4().hex
+        records: list[_PendingScreenshot] = []
+        try:
+            return await ProactiveMixin._capture_fresh_screenshot(
+                self, timeout, allow_backend_fallback=allow_backend_fallback,
+                request_id=request_id, scoped=scoped, records=records,
+            )
+        finally:
+            # The record outlives the WebSocket wait: a decline arriving after
+            # the timeout, while the backend fallback still runs, finds it and
+            # vetoes that image. It goes when this request returns.
+            pending_requests = getattr(self, "_screenshot_requests", None)
+            for record in records:
+                if pending_requests and pending_requests.get(request_id) is record:
+                    del pending_requests[request_id]
+
+    async def _capture_fresh_screenshot(
+        self, timeout: float, *, allow_backend_fallback: bool, request_id: str,
+        scoped: bool, records: list,
+    ) -> FreshScreenshot:
+        """Body of ``request_fresh_screenshot``; its record is cleaned up by the caller."""
         # A revocation while capturing ends this request for good, even if consent
         # is granted again before the image would be returned (same rule as the
         # round-level consent checker).
@@ -1408,6 +1428,7 @@ class ProactiveMixin:
                 # that arrives with its reply. Another request never shares it.
                 pending = _PendingScreenshot(future=loop.create_future())
                 pending_requests[request_id] = pending
+                records.append(pending)
                 await self.websocket.send_json({
                     "type": "request_screenshot", "request_id": request_id,
                 })
@@ -1448,11 +1469,8 @@ class ProactiveMixin:
             except (asyncio.TimeoutError, Exception) as e:
                 logger.warning("[%s] request_fresh_screenshot WS failed: %s", self.lanlan_name, e)
             finally:
-                if pending is not None:
-                    if not pending.future.done():
-                        pending.future.cancel()
-                    if pending_requests.get(request_id) is pending:
-                        del pending_requests[request_id]
+                if pending is not None and not pending.future.done():
+                    pending.future.cancel()
 
         # The initial request carries window constraints; frontend timeouts or disconnects must not expand capture to the desktop.
         if not still_owned():

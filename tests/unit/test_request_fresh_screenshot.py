@@ -732,3 +732,40 @@ def test_legacy_reply_without_id_is_dropped_when_ambiguous():
         second.future.cancel()
 
     asyncio.run(run())
+
+
+@pytest.mark.unit
+def test_late_decline_for_standalone_request_vetoes_backend_fallback(monkeypatch):
+    """A decline arriving after the WebSocket timeout still stops the fallback capture."""
+    from unittest.mock import AsyncMock
+    from main_logic import core as core_facade
+    from main_logic.core import proactive
+
+    monkeypatch.setattr(core_facade, 'aload_global_conversation_settings',
+                        AsyncMock(return_value={'proactiveVisionEnabled': True}))
+    sent = []
+
+    async def run():
+        manager = SimpleNamespace(_proactive_screenshot_request_id=None,
+                                  _proactive_vision_revocation_epoch=0, lanlan_name='Repro')
+
+        def capture():
+            # The frontend's refusal lands while the backend fallback captures.
+            LLMSessionManager.resolve_screenshot_request(
+                manager, '', declined=True, request_id=sent[0],
+            )
+            return Image.new('RGB', (320, 180), (20, 80, 180))
+
+        monkeypatch.setattr(proactive, 'capture_desktop_screenshot', capture)
+
+        async def send(payload):
+            sent.append(payload['request_id'])
+
+        manager.websocket = SimpleNamespace(send_json=send, client=SimpleNamespace(host='127.0.0.1'))
+        result = await LLMSessionManager.request_fresh_screenshot(manager, timeout=0.01)
+        assert manager._screenshot_requests == {}
+        assert manager._proactive_vision_revocation_epoch == 1
+        return result
+
+    result = asyncio.run(run())
+    assert result.declined is True and not result.b64

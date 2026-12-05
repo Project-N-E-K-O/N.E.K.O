@@ -120,7 +120,9 @@ async def _screen_share_switch_off() -> bool:
 
     Proactive chat looks at the screen only with privacy mode off and this
     switch on; the main chat passes the same two gates. Unreadable settings
-    decline, like the privacy check.
+    decline, like the privacy check. Only the saved value is read here:
+    switching it off also bumps the revocation epoch through the frontend's
+    proactive_vision_invalidate, and switching it on counts once saved.
     """
     import main_logic.core as core_facade
 
