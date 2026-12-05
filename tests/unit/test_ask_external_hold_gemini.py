@@ -105,8 +105,7 @@ async def _setup(monkeypatch):
 
     async def on_new_message():
         # What handle_new_message does for the dispatch hold, without the rest of a session.
-        if manager._opened_for_the_user():
-            manager._note_user_input_boundary()
+        manager._note_realtime_turn_opened()
 
     async def on_input_transcript(text, *args, **kwargs):
         manager._publish_user_utterance_to_plugin_bus(text, is_voice_source=True)
@@ -195,15 +194,44 @@ async def test_the_tool_call_before_any_words_with_a_late_transcript_does_not_le
     assert _dispatches(sent) == 1
 
 
-async def test_a_tool_call_marks_model_output_for_the_turn_that_opens_next(monkeypatch):
+async def test_the_next_input_whose_reply_starts_with_a_tool_call_lifts_the_hold(monkeypatch):
+    # The reply with the external answer ended; the user asks something new; Gemini looks the
+    # tasks up first (query_tasks), then speaks, then dispatches: that is a new input.
     manager, client, feed, user_speaks, quiet, sent, session = await _setup(monkeypatch)
     user_speaks()
     await asyncio.sleep(0.01)
-    before = time.time()
+    await feed(_tool_call("c1", "ask_task_agent", {"target": "QQ群", "question": "刚才怎么回事"}))
+    await feed(_content(transcript="问问 QQ 群里刚才怎么回事"))
+    quiet()
+    await feed(_content(text="群里说……"))
+    await feed(_content(turn_complete=True))
 
-    await feed(_tool_call("c1", "ask_task_agent", {"target": "QQ群", "question": "?"}))
+    await asyncio.sleep(0.01)
+    user_speaks()
+    await asyncio.sleep(0.01)
+    await feed(_tool_call("c2", "query_tasks", {"question": ""}))
+    await feed(_content(transcript="帮我订个明早七点的闹钟"))
+    quiet()
+    await feed(_content(text="好的"))
+    await feed(_tool_call("c3", "dispatch_task", {"task": "订明早七点的闹钟"}))
 
-    assert client._gemini_tool_call_time >= before
-    # The shared AI-activity time (bubble merging, proactive gating) is not moved by it.
-    assert client._ai_recent_activity_time < before
-    assert json.loads(json.dumps(sent)) == ["ask_session"]
+    assert sent.count("query") == 1
+    assert _dispatches(sent) == 1
+
+
+async def test_gemini_says_when_the_speech_it_opens_a_turn_for_was_heard(monkeypatch):
+    manager, client, feed, user_speaks, quiet, sent, session = await _setup(monkeypatch)
+    seen: list[tuple[bool, float]] = []
+
+    async def on_new_message():
+        seen.append((client.turn_opened_without_user, client.turn_user_speech_at))
+
+    client.on_new_message = on_new_message
+    user_speaks()
+    heard = client._user_recent_activity_time
+    quiet()
+
+    await feed(_content(text="你好"))
+
+    assert seen == [(False, heard)]
+    assert (client.turn_opened_without_user, client.turn_user_speech_at) == (False, 0.0)

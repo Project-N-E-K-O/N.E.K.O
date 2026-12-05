@@ -667,8 +667,7 @@ async def test_a_late_transcript_and_a_turn_the_model_opened_on_its_own_do_not_l
     await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
     manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=True)
     manager.session.turn_opened_without_user = True
-    if manager._opened_for_the_user():
-        manager._note_user_input_boundary()
+    manager._note_realtime_turn_opened()
     manager.session.turn_opened_without_user = False
 
     assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
@@ -688,13 +687,34 @@ async def test_gemini_sending_the_tool_call_before_any_words_does_not_lift_the_h
 
     await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
     manager._publish_user_utterance_to_plugin_bus("问问 QQ 群里刚才怎么回事，然后照那个去办", is_voice_source=True)
-    if manager._opened_for_the_user():
-        manager._note_user_input_boundary()
+    manager._note_realtime_turn_opened()
 
     assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
     assert manager._close_turn_tool_state() is True
     # Once that reply has ended, the user's next input lifts it.
     _new_input(manager, "好，派吧", voice=True)
+    assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
+
+
+@pytest.mark.asyncio
+async def test_a_boundary_for_speech_heard_before_she_asked_does_not_lift_the_hold(agent_process):
+    # Gemini: the speech that the turn is opened for was heard before the ask, even after an early
+    # turn_complete ended a turn in between.
+    import time as _time
+
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    spoke_at = _time.time()
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    manager._publish_user_utterance_to_plugin_bus("问问群里", is_voice_source=True)
+    manager._close_turn_tool_state()
+    manager._note_user_input_boundary(spoke_at=spoke_at)
+
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    # Speech heard after she asked, behind a boundary after a turn ended: a new input.
+    manager._close_turn_tool_state()
+    manager._note_user_input_boundary(spoke_at=_time.time())
+    manager._publish_user_utterance_to_plugin_bus("好，派吧", is_voice_source=True)
     assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
 
 
@@ -720,10 +740,10 @@ def test_gemini_says_so_while_it_opens_a_turn_with_no_user_speech():
     from main_logic.omni_realtime_client import _gemini_support
 
     source = inspect.getsource(_gemini_support)
-    assert "self.turn_opened_without_user = not (" in source
-    assert source.index("self.turn_opened_without_user = not (") < source.index(
-        "await self.on_new_message()"
-    ) < source.index("self.turn_opened_without_user = False")
+    assert "self.turn_opened_without_user = not _user_spoke_after_ai" in source
+    assert source.index("self.turn_opened_without_user = not _user_spoke_after_ai") < source.index(
+        "self.turn_user_speech_at = float(self._user_recent_activity_time or 0.0)"
+    ) < source.index("await self.on_new_message()") < source.index("self.turn_user_speech_at = 0.0")
 
 
 @pytest.mark.asyncio
@@ -764,7 +784,7 @@ def test_both_entries_count_a_boundary_of_user_input():
 
     # Voice: the realtime client opening a turn for the user (not a proactive turn, which passes still_owned).
     voice = inspect.getsource(TurnMixin.handle_new_message)
-    assert "if still_owned is None and self._opened_for_the_user():\n            self._note_user_input_boundary()" in voice
+    assert "if still_owned is None:\n            self._note_realtime_turn_opened()" in voice
     # Text: right where a typed message fires USER_INPUT.
     text = inspect.getsource(streaming)
     assert "SessionEvent.USER_INPUT, sid=new_user_sid)\n                    # A boundary of user input" in text

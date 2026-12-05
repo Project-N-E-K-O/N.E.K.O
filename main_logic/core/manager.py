@@ -336,6 +336,8 @@ class LLMSessionManager(
         # a new input begins after the reply before it ended (finished or interrupted).
         self._turn_end_seq = 0
         self._boundary_after_turn_end = 0
+        # When the user's speech behind the last boundary was heard (time.time()).
+        self._boundary_spoken_at = 0.0
         self._asked_external_at_input = None
         
         # Mode flag: 'audio' or 'text'.

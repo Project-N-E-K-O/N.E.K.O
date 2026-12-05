@@ -404,8 +404,8 @@ class TurnMixin:
         if self._takeover_active:
             logger.info("[%s] session takeover active: suppressing ordinary realtime new-message handling", self.lanlan_name)
             return False
-        if still_owned is None and self._opened_for_the_user():
-            self._note_user_input_boundary()
+        if still_owned is None:
+            self._note_realtime_turn_opened()
 
         # Reset streaming resampler; new-round audio must not continue the old round's state.
         self.audio_resampler.clear()
@@ -1372,14 +1372,28 @@ class TurnMixin:
         session = getattr(self, "session", None)
         return getattr(session, "turn_opened_without_user", False) is not True
 
-    def _note_user_input_boundary(self) -> None:
+    def _note_realtime_turn_opened(self) -> None:
+        """Count the realtime client opening a turn as a boundary of user input, when it is one."""
+        if self._opened_for_the_user():
+            self._note_user_input_boundary(spoke_at=self._turn_user_speech_at())
+
+    def _turn_user_speech_at(self) -> float | None:
+        """When the user's speech that the realtime client opens this turn for was heard, if it says (Gemini)."""
+        spoke_at = getattr(getattr(self, "session", None), "turn_user_speech_at", 0.0)
+        return float(spoke_at) if isinstance(spoke_at, (int, float)) and spoke_at > 0 else None
+
+    def _note_user_input_boundary(self, *, spoke_at: float | None = None) -> None:
         """Count a boundary of user input: a text input, or the realtime client opening a turn for the user.
 
-        The other of the two things that lift the hold on dispatch after an
-        external chat answered (``ToolCallingMixin._asked_external_this_input``).
+        One of the things that lift the hold on dispatch after an external
+        chat answered (``ToolCallingMixin._asked_external_this_input``).
+        ``spoke_at`` is when the user's speech it stands for was heard, where
+        the client says (Gemini opens the turn at the reply's first words,
+        which may come after a tool call of that same reply); otherwise now.
         """
         self._user_boundary_seq = int(getattr(self, "_user_boundary_seq", 0)) + 1
         self._boundary_after_turn_end = int(getattr(self, "_turn_end_seq", 0))
+        self._boundary_spoken_at = float(spoke_at) if spoke_at is not None else time.time()
 
     def _close_turn_tool_state(self) -> bool:
         """Reset what a turn noted about its tool calls; returns whether it acted through one.

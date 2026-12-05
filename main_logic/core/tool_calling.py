@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is assigned in
 
 import asyncio
 import os
+import time
 
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
@@ -978,6 +979,7 @@ class ToolCallingMixin:
             int(getattr(self, "_user_input_seq", 0)),
             int(getattr(self, "_user_boundary_seq", 0)),
             int(getattr(self, "_turn_end_seq", 0)),
+            time.time(),
         )
         data, may_have_arrived = await self._post_to_task_system(
             "/nekopower/ask_session",
@@ -1019,17 +1021,23 @@ class ToolCallingMixin:
           transcript);
         - a user-input boundary was counted (``_user_boundary_seq``: text
           input, or the realtime client opening a turn for the user);
-        - and that boundary came after a turn had ended
+        - that boundary came after a turn had ended
           (``_boundary_after_turn_end`` past ``_turn_end_seq`` as it stood):
           a new input begins after the reply before it ended, finished or
           interrupted, while the reply to the input she asked in is still
-          that reply.
+          that reply;
+        - and the user's speech behind that boundary was heard after she
+          asked (``_boundary_spoken_at``): Gemini opens a turn only at the
+          reply's first words, which may follow a tool call of the same reply
+          and an early ``turn_complete``; the speech of the input she asked
+          in was heard before she asked, a new input's after.
 
         So none of these lifts it: the late transcript of the same input (an
         utterance alone); a Gemini turn the model opens after a slow tool
         result (no boundary, ``turn_opened_without_user``); the first words
         of the very reply that asked, when Gemini sent its tool call before
-        them (a boundary, but no turn ended since). A new input whose tool
+        them (no turn ended since, or, after an early ``turn_complete``, its
+        speech was heard before she asked). A new input whose tool
         call comes before its own transcript stays held until that
         transcript is in, and one that cut in where no turn end was sent
         stays held until the next: the safe side.
@@ -1037,11 +1045,12 @@ class ToolCallingMixin:
         at = getattr(self, "_asked_external_at_input", None)
         if at is None:
             return False
-        utterances, boundaries, turn_ends = at
+        utterances, boundaries, turn_ends, asked_at = at
         return not (
             int(getattr(self, "_user_input_seq", 0)) > utterances
             and int(getattr(self, "_user_boundary_seq", 0)) > boundaries
             and int(getattr(self, "_boundary_after_turn_end", 0)) > turn_ends
+            and float(getattr(self, "_boundary_spoken_at", 0.0)) > asked_at
         )
 
     # ------------------------------------------------------------------
