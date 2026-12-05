@@ -73,7 +73,7 @@ def test_prefilter_excludes_venting_words():
 
 
 def test_traditional_rows_are_skipped_for_japanese_text():
-    """``別`` is a Japanese kanji; a kana-bearing message must not trip zh-TW rows."""
+    """``別`` is a Japanese kanji; a kana-bearing message must not trip zh-TW rows."""  # noqa: DOCSTRING_CJK
     assert not D.has_explicit_ban_cue("特別講演について話しましょう。")
     # Without kana the same characters are Chinese and do count.
     assert D.has_explicit_ban_cue("別講這個了")
@@ -361,7 +361,7 @@ def test_confirmed_term_is_stored_as_llm_source(monkeypatch):
 
 
 def test_previous_turn_is_carried_as_context(monkeypatch):
-    """"别提这个了" can only be resolved against the line before it."""
+    """"别提这个了" can only be resolved against the line before it."""  # noqa: DOCSTRING_CJK
     _run(
         [HumanMessage(content="最近在准备考研"), AIMessage(content="考研复习得怎么样了？")],
         monkeypatch=monkeypatch,

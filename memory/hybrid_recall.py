@@ -1233,7 +1233,7 @@ def _drop_muted_experiences(rows: list[dict], terms: list[str]) -> list[dict]:
     ban on "it" no longer hides every card containing "favorite"; bare
     referents ("这个", "me") never hide anything; Traditional/Simplified
     folded.
-    """
+    """  # noqa: DOCSTRING_CJK
     if not terms:
         return rows
     from memory.user_directives import find_directive_term_hits

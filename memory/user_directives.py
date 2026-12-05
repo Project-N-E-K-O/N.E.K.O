@@ -319,7 +319,7 @@ def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
       whole lifetime (``is_semantically_empty_term``).
     - Capitalized pronoun-shaped names (``US`` / ``Her``) matched with case,
       everything else case-insensitively (``term_needs_case_sensitive_match``).
-    """
+    """  # noqa: DOCSTRING_CJK
     if not isinstance(text, str) or not text.strip():
         return []
     term_list = [t for t in terms or () if isinstance(t, str) and t.strip()]
@@ -366,7 +366,7 @@ class UserDirectivesManager:
         # concat the block straight onto the system prompt tail
 
     A single process-wide instance ``_GLOBAL_MANAGER`` (see module tail).
-    """
+    """  # noqa: DOCSTRING_CJK
 
     def __init__(self) -> None:
         self._config_manager = get_config_manager()
@@ -519,7 +519,12 @@ class UserDirectivesManager:
         stops the next read from running this again; if the write does not
         happen (fenced, retired, disk error) the filtered list still serves
         this process and the next start tries again.
-        """
+
+        Not serialized across processes: on the first start after the upgrade,
+        if the memory server migrates and adds a confirmed term between this
+        process's read and its write, that one term is lost and the user would
+        have to say it again. The window is one file write, once per file.
+        """  # noqa: DOCSTRING_CJK
         entries = self._cache.get(name, [])
         kept = [e for e in entries if e.get("source") != _RETIRED_SOURCE]
         self._cache[name] = kept

@@ -196,7 +196,7 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     A term must appear in ``shown_text`` (whitespace-, case- and
     script-insensitively): the model distills, it does not invent. ASR splits
     Chinese into spaced characters, so "工 作" in the input still backs "工作".
-    """
+    """  # noqa: DOCSTRING_CJK
     from config import USER_DIRECTIVE_EXTRACTION_MAX_TERMS
     from memory.user_directives import _normalize_term
     from utils.file_utils import robust_json_loads
