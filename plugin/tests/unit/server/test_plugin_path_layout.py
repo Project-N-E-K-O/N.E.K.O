@@ -279,7 +279,7 @@ def test_config_routes_and_config_paths_accept_compact_generation_layout(
     from plugin.server.infrastructure import config_paths
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
     from plugin.server.routes import config as config_routes
 
@@ -294,16 +294,15 @@ def test_config_routes_and_config_paths_accept_compact_generation_layout(
     store = HostStateStore(path=tmp_path / "plugin_host_state.json")
 
     def _seed(doc: dict) -> None:
-        plugin_rec = make_default_plugin_entry()
-        plugin_rec["install"] = {
+        doc.setdefault("installs", {})[make_install_key("user", ".g/deadbeef/demo")] = {
             "root_id": "user",
             "rel_code_path": ".g/deadbeef/demo",
             "plugin_id": "demo",
             "channel": "market",
             "reason": "user_requested",
+            "vendor_key": None,
             "removed": False,
         }
-        doc.setdefault("plugins", {})["demo"] = plugin_rec
 
     store.mutate(_seed)
     monkeypatch.setattr(

@@ -14,7 +14,7 @@ from plugin.server.application.plugins.installation_transactions.ownership impor
 )
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
-    make_default_plugin_entry,
+    make_install_key,
 )
 
 
@@ -105,8 +105,11 @@ def _seed_install(
     record: dict[str, Any],
 ) -> None:
     def _seed(draft: dict[str, Any]) -> None:
-        entry = draft["plugins"].setdefault(key, make_default_plugin_entry())
-        entry["install"] = record
+        install_key = make_install_key(
+            str(record.get("root_id") or "user"),
+            str(record.get("rel_code_path") or key),
+        )
+        draft.setdefault("installs", {})[install_key] = record
 
     store.mutate(_seed)
 
@@ -406,19 +409,17 @@ def test_require_uninstall_ownership_for_host_state_finds_aux_entry(
     alias_cfg = _config_path(exec_root, declared_plugin_id="demo", directory_name="demo_1")
 
     def _seed(draft: dict[str, Any]) -> None:
-        entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
-        entry["install"] = _install_record(
+        installs = draft.setdefault("installs", {})
+        installs[make_install_key("user", rel_primary)] = _install_record(
             plugin_id="demo",
             rel_code_path=rel_primary,
             channel="market",
         )
-        draft["install_source_aux_entries"] = [
-            _install_record(
-                plugin_id="demo",
-                rel_code_path="demo_1",
-                channel="imported",
-            )
-        ]
+        installs[make_install_key("user", "demo_1")] = _install_record(
+            plugin_id="demo",
+            rel_code_path="demo_1",
+            channel="imported",
+        )
 
     store.mutate(_seed)
     install = require_uninstall_ownership_for_host_state(

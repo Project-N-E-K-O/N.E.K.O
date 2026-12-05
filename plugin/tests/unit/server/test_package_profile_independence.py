@@ -168,11 +168,7 @@ async def test_install_uninstall_reinstall_preserves_state_and_ignores_package_p
             if history == "legacy":
                 state_path = env.manager.host_state_store.path
                 doc = json.loads(state_path.read_text(encoding="utf-8"))
-                for row in doc.get("install_source_aux_entries", []):
-                    row.pop("profile_installed", None)
-                    row.pop("profile_dir", None)
-                for pentry in doc.get("plugins", {}).values():
-                    inst = pentry.get("install") if isinstance(pentry, dict) else None
+                for inst in doc.get("installs", {}).values():
                     if isinstance(inst, dict):
                         inst.pop("profile_installed", None)
                         inst.pop("profile_dir", None)

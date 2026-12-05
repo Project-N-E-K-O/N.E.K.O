@@ -257,36 +257,41 @@ async def test_refresh_registry_applies_user_auto_start_override(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "load_overrides",
-    [
-        lambda: (_ for _ in ()).throw(
-            runtime_overrides.RuntimeOverrideReadError("invalid json")
-        ),
-        lambda: runtime_overrides._coerce_overrides(
-            {
-                "manifest_plugin": {
-                    "enabled": False,
-                    "auto_start": "yes",
-                }
-            }
-        ),
-    ],
-    ids=("unreadable-file", "invalid-plugin-entry"),
+    "case",
+    ["unreadable-file", "invalid-plugin-entry"],
 )
 async def test_refresh_registry_uses_manifest_defaults_when_overrides_are_invalid(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    load_overrides,
+    case: str,
 ) -> None:
+    import json
+
+    from plugin.server.infrastructure.host_state_store import (
+        make_default_permissions_entry,
+        make_empty_host_state,
+    )
+
     root = _write_plugin_fixture(tmp_path, "manifest_plugin")
     plugins_backup = copy.deepcopy(module.state.plugins)
     cache_backup = copy.deepcopy(module.state._snapshot_cache)
 
-    monkeypatch.setattr(
-        runtime_overrides,
-        "_load_from_disk",
-        load_overrides,
-    )
+    host_state_path = tmp_path / "plugin_host_state.json"
+    if case == "unreadable-file":
+        host_state_path.write_text("{not json", encoding="utf-8")
+    else:
+        doc = make_empty_host_state()
+        doc["plugins"]["manifest_plugin"] = {
+            "runtime": {
+                "enabled": False,
+                "auto_start": "yes",
+                "autostart_gate": "none",
+            },
+            "permissions": make_default_permissions_entry(),
+        }
+        host_state_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_state_path))
     runtime_overrides.reset_cache_for_testing()
     monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
 
@@ -1152,7 +1157,7 @@ async def test_generation_switch_replaces_in_place_never_renames_and_clears_pend
 ) -> None:
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_exec_root = tmp_path / "exec"
@@ -1182,18 +1187,19 @@ async def test_generation_switch_replaces_in_place_never_renames_and_clears_pend
         _write_packaged_metadata_fixture(target_dir, entry_ids=["ping"])
 
     store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    gen1_key = make_install_key("user", ".g/11111111/demo")
+    gen2_key = make_install_key("user", ".g/22222222/demo")
 
     def _activate_gen1(doc: dict) -> None:
-        plugin_rec = make_default_plugin_entry()
-        plugin_rec["install"] = {
+        doc.setdefault("installs", {})[gen1_key] = {
             "root_id": "user",
             "rel_code_path": ".g/11111111/demo",
             "plugin_id": "demo",
             "channel": "market",
             "reason": "user_requested",
+            "vendor_key": None,
             "removed": False,
         }
-        doc.setdefault("plugins", {})["demo"] = plugin_rec
 
     store.mutate(_activate_gen1)
     monkeypatch.setattr(
@@ -1225,7 +1231,17 @@ async def test_generation_switch_replaces_in_place_never_renames_and_clears_pend
 
         # Switch HostStateStore to gen2 while gen1 still lingers on disk in pending_gc.
         def _switch_to_gen2(doc: dict) -> None:
-            doc["plugins"]["demo"]["install"]["rel_code_path"] = ".g/22222222/demo"
+            doc["installs"][gen1_key]["removed"] = True
+            doc["installs"][gen1_key]["removed_at"] = "2026-01-01T00:00:00Z"
+            doc["installs"][gen2_key] = {
+                "root_id": "user",
+                "rel_code_path": ".g/22222222/demo",
+                "plugin_id": "demo",
+                "channel": "market",
+                "reason": "user_requested",
+                "vendor_key": None,
+                "removed": False,
+            }
             doc["pending_gc"] = [
                 {
                     "kind": "code",
@@ -1247,8 +1263,8 @@ async def test_generation_switch_replaces_in_place_never_renames_and_clears_pend
 
         # Uninstall gen2 into pending_gc while gen2/plugin.toml still sits briefly on disk.
         def _uninstall_gen2(doc: dict) -> None:
-            doc["plugins"]["demo"]["install"]["removed"] = True
-            doc["plugins"]["demo"]["install"]["removed_at"] = "2026-01-02T00:00:00Z"
+            doc["installs"][gen2_key]["removed"] = True
+            doc["installs"][gen2_key]["removed_at"] = "2026-01-02T00:00:00Z"
             doc["pending_gc"].append(
                 {
                     "kind": "code",

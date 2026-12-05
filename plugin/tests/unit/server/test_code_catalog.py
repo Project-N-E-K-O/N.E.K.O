@@ -32,7 +32,7 @@ from plugin.server.application.plugins.code_catalog import (
 )
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
-    make_default_plugin_entry,
+    make_install_key,
 )
 
 
@@ -59,8 +59,7 @@ def _record_user_install(
     vendor_key: str | None = None,
 ) -> None:
     def _mut(draft: dict) -> None:
-        entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
             "root_id": "user",
             "rel_code_path": rel_code_path,
             "channel": channel,
@@ -427,10 +426,9 @@ class TestCodeCatalogSecurityAndAuxEntries:
 
         _record_user_install(store, "demo", rel_primary, channel="market")
         store.mutate(
-            lambda d: d.__setitem__(
-                "install_source_aux_entries",
-                [
-                    {
+            lambda d: d.setdefault("installs", {}).update(
+                {
+                    make_install_key("user", "demo_1"): {
                         "root_id": "user",
                         "rel_code_path": "demo_1",
                         "channel": "market",
@@ -443,7 +441,7 @@ class TestCodeCatalogSecurityAndAuxEntries:
                         "plugin_id": "demo",
                         "removed": False,
                     },
-                    {
+                    make_install_key("user", "demo_removed"): {
                         "root_id": "user",
                         "rel_code_path": "demo_removed",
                         "channel": "market",
@@ -456,7 +454,7 @@ class TestCodeCatalogSecurityAndAuxEntries:
                         "plugin_id": "demo",
                         "removed": True,
                     },
-                ],
+                }
             )
         )
 
@@ -465,10 +463,10 @@ class TestCodeCatalogSecurityAndAuxEntries:
             catalog.active_user_install_records(
                 {
                     "plugins": {},
-                    "install_source_aux_entries": [
-                        {"root_id": "user", "rel_code_path": "", "removed": False},
-                        {"root_id": "user", "rel_code_path": None, "removed": False},
-                    ],
+                    "installs": {
+                        "user:": {"root_id": "user", "rel_code_path": "", "removed": False},
+                        "user:bad": {"root_id": "user", "rel_code_path": None, "removed": False},
+                    },
                 }
             )
             == []
@@ -478,7 +476,7 @@ class TestCodeCatalogSecurityAndAuxEntries:
         assert catalog.pending_gc_rel_keys() == set()
         records = catalog.active_user_install_records()
         assert [r[1]["rel_code_path"] for r in records] == [rel_primary, "demo_1"]
-        # demo_1 is tracked via aux_entries, so it is NOT scanned as an unmanaged manual drop-in!
+        # demo_1 is tracked via installs, so it is NOT scanned as an unmanaged manual drop-in!
         assert catalog.scan_unmanaged_manual_dropins() == []
         user_candidates = catalog.list_user_candidates()
         assert [c.rel_code_path for c in user_candidates] == [rel_primary, "demo_1"]

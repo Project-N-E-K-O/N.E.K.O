@@ -29,26 +29,27 @@ Install / Upgrade / Source Switch:
        - Stop the running plugin (if running).
     2. **Atomic Commit Flip**:
        - Single :meth:`HostStateStore.mutate` flipping
-         ``plugins[id].install.rel_code_path`` to ``.g/<new8>/<id>``, updating
-         ``channel`` / ``reason`` / ``source_detail`` / ``vendor_key``, and
-         appending ``old_rel_code_path`` (if user-managed) to ``pending_gc``.
+         ``installs[make_install_key("user", new_rel_code_path)]`` to
+         ``.g/<new8>/<id>``, removing the replaced active user install key,
+         updating ``channel`` / ``reason`` / ``source_detail`` / ``vendor_key``,
+         and appending ``old_rel_code_path`` (if user-managed) to ``pending_gc``.
        - Persistent ``state_dir`` is never moved or overwritten.
     3. **PostStart / RollbackFlip**:
        - Restart the plugin if ``was_running`` and no locked dependencies are
          pending.
        - If post-commit validation or restart fails, perform ONE atomic
-         :meth:`HostStateStore.mutate` flipping ``plugins[id]`` back to its
-         pre-commit state (``old_rel_code_path``), removing ``old_rel_code_path``
-         from ``pending_gc``, enqueuing the broken ``.g/<new8>/<id>`` in
-         ``pending_gc``, and restarting the old version.
+         :meth:`HostStateStore.mutate` flipping ``installs`` and ``plugins[id]``
+         back to their pre-commit state (``old_rel_code_path``), removing
+         ``old_rel_code_path`` from ``pending_gc``, enqueuing the broken
+         ``.g/<new8>/<id>`` in ``pending_gc``, and restarting the old version.
        - Garbage collection of ``old_rel_code_path`` runs **only after
          PostStart succeeds**.
 
 Uninstall:
     1. Verify ownership & managed path, stop running plugin.
-    2. Single :meth:`HostStateStore.mutate` clearing ``install``, ``permissions``,
-       ``autostart``, and (when not restoring a builtin) ``runtime`` overrides,
-       while appending ``old_rel_code_path`` to ``pending_gc``.
+    2. Single :meth:`HostStateStore.mutate` removing the ``installs`` record,
+       clearing ``permissions`` and (when not restoring a builtin) ``runtime``
+       overrides, while appending ``old_rel_code_path`` to ``pending_gc``.
     3. Purge runtime caches (``meta-cache`` & ``capability-reports``), refresh
        registry, clear LLM tools, restart restored builtin if applicable, and
        run GC (leaving Windows-locked files in ``pending_gc`` for next startup).
@@ -89,10 +90,13 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import plugin_permissions as _plugin_permissions
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
+    find_install_by_rel_path_in_doc,
     get_host_state_store,
-    make_default_permissions_entry,
+    get_install_record_in_doc,
+    iter_installs_in_doc,
     make_default_plugin_entry,
     make_default_runtime_entry,
+    make_install_key,
 )
 from plugin.settings import ensure_plugin_exec_state_roots_separated
 from plugin.utils.long_path import rmtree_long, to_long_path
@@ -509,13 +513,30 @@ class PluginInstallationTransaction:
         catalog = self.catalog
 
         # Fail closed before allocating anything if HostStateStore is corrupt.
-        await asyncio.to_thread(store.refresh_if_changed)
-        old_entry = await asyncio.to_thread(store.get_plugin_entry, plugin_id)
-        old_install = (
-            dict(old_entry["install"])
-            if isinstance(old_entry, dict) and isinstance(old_entry.get("install"), dict)
-            else None
-        )
+        def _load_old_snapshot() -> tuple[
+            dict[str, Any] | None,
+            str | None,
+            dict[str, Any] | None,
+        ]:
+            store.refresh_if_changed()
+            snap = store.snapshot()
+            entry = snap.get("plugins", {}).get(plugin_id)
+            old_plugin_entry = copy.deepcopy(entry) if isinstance(entry, dict) else None
+            rec = get_install_record_in_doc(snap, plugin_id, root_id="user")
+            if not isinstance(rec, dict):
+                return old_plugin_entry, None, None
+            old_inst = copy.deepcopy(rec)
+            rel = old_inst.get("rel_code_path")
+            old_key = make_install_key("user", rel) if isinstance(rel, str) and rel else None
+            if old_key is not None and old_key not in (snap.get("installs") or {}):
+                found = find_install_by_rel_path_in_doc(
+                    snap, "user", rel, include_removed=False
+                )
+                if found is not None:
+                    old_key = found[0]
+            return old_plugin_entry, old_key, old_inst
+
+        old_entry, old_install_key, old_install = await asyncio.to_thread(_load_old_snapshot)
         old_rel_code_path: str | None = None
         old_plugin_dir: Path | None = None
         if (
@@ -597,8 +618,10 @@ class PluginInstallationTransaction:
             def _apply_commit_flip(draft: dict[str, Any]) -> None:
                 nonlocal commit_perms_changed
                 commit_perms_changed = False
-                entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
-                prev_install = entry.get("install")
+                installs = draft.setdefault("installs", {})
+                prev_install = get_install_record_in_doc(
+                    draft, plugin_id, root_id="user"
+                )
                 installed_at = (
                     str(prev_install["installed_at"])
                     if isinstance(prev_install, Mapping)
@@ -624,14 +647,32 @@ class PluginInstallationTransaction:
                     new_install["package_id"] = request.package_id
                 if request.profile_installed is not None:
                     new_install["profile_installed"] = request.profile_installed
-                entry["install"] = new_install
+
+                new_install_key = make_install_key("user", new_rel_code_path)
+                if old_install_key is not None and old_install_key != new_install_key:
+                    installs.pop(old_install_key, None)
+                if old_rel_code_path is not None:
+                    norm_old_rel = normalize_rel_key(old_rel_code_path)
+                    for k, inst in iter_installs_in_doc(
+                        draft, root_id="user", include_removed=False, plugin_id=plugin_id
+                    ):
+                        rel = inst.get("rel_code_path")
+                        if (
+                            k != new_install_key
+                            and isinstance(rel, str)
+                            and rel
+                            and normalize_rel_key(rel) == norm_old_rel
+                        ):
+                            installs.pop(k, None)
+                installs[new_install_key] = new_install
 
                 if request.autostart_approved is not None:
-                    entry["runtime"]["autostart_approved"] = bool(request.autostart_approved)
-                    if request.autostart_approved:
-                        entry["runtime"].pop("autostart_pending", None)
-                    else:
-                        entry["runtime"]["autostart_pending"] = True
+                    entry = draft["plugins"].setdefault(
+                        plugin_id, make_default_plugin_entry()
+                    )
+                    entry["runtime"]["autostart_gate"] = (
+                        "approved" if request.autostart_approved else "pending"
+                    )
 
                 if request.reset_permissions_on_channel_change and (
                     not isinstance(prev_install, Mapping)
@@ -748,6 +789,10 @@ class PluginInstallationTransaction:
                         if isinstance(draft["plugins"].get(plugin_id), Mapping)
                         else None
                     )
+                    installs = draft.setdefault("installs", {})
+                    installs.pop(make_install_key("user", new_rel_code_path), None)
+                    if old_install_key is not None and old_install is not None:
+                        installs[old_install_key] = copy.deepcopy(old_install)
                     if old_entry is not None:
                         draft["plugins"][plugin_id] = copy.deepcopy(old_entry)
                     else:
@@ -969,88 +1014,58 @@ class PluginInstallationTransaction:
             def _apply_uninstall_flip(draft: dict[str, Any]) -> None:
                 uninstall_perm_affected_ids.clear()
                 norm_old = normalize_rel_key(old_rel_code_path)
+                installs = draft.setdefault("installs", {})
 
-                # First drop any matching aux entry for old_rel_code_path.
-                remaining_aux: list[dict[str, Any]] = []
-                aux = draft.get("install_source_aux_entries")
-                if isinstance(aux, list):
-                    for item in aux:
-                        if (
-                            isinstance(item, Mapping)
-                            and item.get("root_id") == "user"
-                            and isinstance(item.get("rel_code_path"), str)
-                            and normalize_rel_key(item["rel_code_path"]) == norm_old
-                        ):
-                            continue
-                        if isinstance(item, dict):
-                            remaining_aux.append(item)
+                affected_ids: set[str] = {plugin_id}
+                keys_to_remove: list[str] = []
+                for install_key, inst in iter_installs_in_doc(
+                    draft, root_id="user", include_removed=True
+                ):
+                    rel = inst.get("rel_code_path")
+                    if isinstance(rel, str) and rel and normalize_rel_key(rel) == norm_old:
+                        keys_to_remove.append(install_key)
+                        declared_id = str(inst.get("plugin_id") or "").strip()
+                        if declared_id:
+                            affected_ids.add(declared_id)
 
-                # Clear both the runtime plugin_id entry AND any alias/declared-id
-                # entry whose active user install points at old_rel_code_path.
-                target_keys: list[str] = []
-                if plugin_id in draft["plugins"]:
-                    target_keys.append(plugin_id)
-                for other_key, other_entry in list(draft["plugins"].items()):
-                    if other_key == plugin_id or not isinstance(other_entry, Mapping):
+                for install_key in keys_to_remove:
+                    installs.pop(install_key, None)
+
+                still_active_user_pids: set[str] = {
+                    str(inst.get("plugin_id") or "").strip()
+                    for _k, inst in iter_installs_in_doc(
+                        draft, root_id="user", include_removed=False
+                    )
+                    if str(inst.get("plugin_id") or "").strip()
+                }
+
+                for key in sorted(affected_ids):
+                    if key in still_active_user_pids:
                         continue
-                    other_inst = other_entry.get("install")
-                    if (
-                        isinstance(other_inst, Mapping)
-                        and other_inst.get("root_id") == "user"
-                        and isinstance(other_inst.get("rel_code_path"), str)
-                        and normalize_rel_key(other_inst["rel_code_path"]) == norm_old
-                    ):
-                        target_keys.append(other_key)
-
-                for key in target_keys:
-                    entry = draft["plugins"].get(key)
-                    if not isinstance(entry, dict):
-                        continue
-
-                    if key != plugin_id:
-                        # If another live installation for the declared ID still
-                        # exists in aux entries, promote it instead of wiping its state.
-                        promoted_idx = next(
-                            (
-                                idx
-                                for idx, item in enumerate(remaining_aux)
-                                if not bool(item.get("removed", False))
-                                and str(item.get("plugin_id") or "") == key
-                            ),
-                            None,
-                        )
-                        if promoted_idx is not None:
-                            entry["install"] = remaining_aux.pop(promoted_idx)
-                            continue
-
                     key_restores_builtin = (
                         restored_builtin
                         if key == plugin_id
                         else catalog.resolve_builtin_dir(key) is not None
                     )
-                    entry["install"] = None
                     if key_restores_builtin:
-                        runtime = entry.setdefault("runtime", make_default_runtime_entry())
-                        runtime["autostart_approved"] = True
-                        runtime.pop("autostart_pending", None)
+                        entry = draft["plugins"].setdefault(
+                            key, make_default_plugin_entry()
+                        )
+                        runtime = entry.setdefault(
+                            "runtime", make_default_runtime_entry()
+                        )
+                        runtime["autostart_gate"] = "approved"
                     else:
-                        entry["runtime"] = make_default_runtime_entry()
+                        entry = draft["plugins"].get(key)
+                        if isinstance(entry, dict):
+                            entry["runtime"] = make_default_runtime_entry()
 
                     if _plugin_permissions.forget_permissions_in_draft(draft, key):
                         uninstall_perm_affected_ids.add(key)
 
-                    if (
-                        key in draft["plugins"]
-                        and entry.get("install") is None
-                        and entry.get("runtime") == make_default_runtime_entry()
-                        and entry.get("permissions") == make_default_permissions_entry()
-                    ):
+                    entry = draft["plugins"].get(key)
+                    if isinstance(entry, dict) and entry == make_default_plugin_entry():
                         draft["plugins"].pop(key, None)
-
-                if remaining_aux:
-                    draft["install_source_aux_entries"] = remaining_aux
-                else:
-                    draft.pop("install_source_aux_entries", None)
 
                 enqueue_pending_gc_in_draft(
                     draft,

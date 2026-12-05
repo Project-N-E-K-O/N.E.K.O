@@ -259,24 +259,28 @@ def test_full_legacy_import_converts_all_files_and_archives(tmp_path: Path):
         "updated_at": "2026-01-06T00:00:00+00:00",
     }
 
-    # Positive autostart_approved conversion
+    # autostart_gate conversion
     assert store.is_autostart_approved("alpha") is True
     assert store.is_autostart_approved("beta") is False
-    assert store.is_autostart_approved("core_builtin") is False
-    assert store.is_autostart_approved("removed_plugin") is False
-    assert store.is_autostart_approved("never_installed") is False
+    assert store.is_autostart_approved("core_builtin") is True
+    assert store.is_autostart_approved("removed_plugin") is True
+    assert store.is_autostart_approved("never_installed") is True
 
     # Runtime overrides
     assert store.get_runtime_record("alpha") == {
         "enabled": False,
         "auto_start": None,
-        "autostart_approved": True,
+        "autostart_gate": "approved",
     }
     assert store.get_runtime_record("beta") == {
         "enabled": True,
         "auto_start": False,
-        "autostart_approved": False,
-        "autostart_pending": True,
+        "autostart_gate": "pending",
+    }
+    assert store.get_runtime_record("core_builtin") == {
+        "enabled": None,
+        "auto_start": None,
+        "autostart_gate": "none",
     }
 
     # Install provenance (in-place rel_code_path, stripped profile_dir)
@@ -288,13 +292,16 @@ def test_full_legacy_import_converts_all_files_and_archives(tmp_path: Path):
     assert "profile_dir" not in alpha_install
     assert store.get_install_record("removed_plugin") is None
 
-    # Permissions
+    # Permissions (native v1 shape)
     alpha_perms = store.get_permissions_record("alpha")
     assert alpha_perms["source"] == {"channel": "market", "fingerprint": "fp-alpha"}
-    assert alpha_perms["grants"][MEMORY_READ]["state"] == "granted"
+    assert alpha_perms["permissions"][MEMORY_READ]["state"] == "granted"
     assert alpha_perms["legacy_denied"] is True
     assert alpha_perms["legacy_denial_superseded"] is True
-    assert alpha_perms["grants_reset"] is True
+    assert alpha_perms["grants_reset"] == {
+        "at": "2026-01-02T00:00:00+00:00",
+        "reason": "source_changed",
+    }
     assert alpha_perms["source_changed_at"] == "2026-01-02T00:00:00+00:00"
 
     # Layout migration ledger IDs
@@ -347,8 +354,8 @@ def test_3way_matrix_imports_consents_only_when_both_perms_and_marker_absent(tmp
 
     assert result.status == "imported"
     approved_perms = store.get_permissions_record("approved_p")
-    assert set(approved_perms["grants"].keys()) == {MEMORY_READ, MESSAGES_PUSH}
-    assert approved_perms["grants"][MEMORY_READ] == {
+    assert set(approved_perms["permissions"].keys()) == {MEMORY_READ, MESSAGES_PUSH}
+    assert approved_perms["permissions"][MEMORY_READ] == {
         "state": "granted",
         "condition": "anytime",
         "legacy_any": True,
@@ -358,7 +365,7 @@ def test_3way_matrix_imports_consents_only_when_both_perms_and_marker_absent(tmp
     assert approved_perms["legacy_denied"] is False
 
     denied_perms = store.get_permissions_record("denied_p")
-    assert denied_perms["grants"] == {}
+    assert denied_perms["permissions"] == {}
     assert denied_perms["legacy_denied"] is True
 
     # Original consents moved to archive so future missing state cannot resurrect it
@@ -389,7 +396,7 @@ def test_3way_matrix_ignores_consents_when_permissions_present(tmp_path: Path):
     result = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
 
     assert result.status == "imported"
-    assert store.get_permissions_record("revoked_p")["grants"] == {}
+    assert store.get_permissions_record("revoked_p")["permissions"] == {}
     assert not perms.exists()
     assert not consents.exists()
     assert (result.archive_dir / "config" / LEGACY_CONSENTS_FILENAME).is_file()
@@ -417,7 +424,7 @@ def test_3way_matrix_ignores_consents_when_marker_present(tmp_path: Path):
     result = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
 
     assert result.status == "imported"
-    assert store.get_permissions_record("revoked_p")["grants"] == {}
+    assert store.get_permissions_record("revoked_p")["permissions"] == {}
     assert not consents.exists()
     assert not marker.exists()
     assert (result.archive_dir / "config" / LEGACY_CONSENTS_FILENAME).is_file()
@@ -428,7 +435,7 @@ def test_3way_matrix_ignores_consents_when_marker_present(tmp_path: Path):
     store.reset_cache()
     second = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
     assert second.status == "no_legacy_files"
-    assert store.get_permissions_record("revoked_p")["grants"] == {}
+    assert store.get_permissions_record("revoked_p")["permissions"] == {}
 
 
 # ---------------------------------------------------------------------------
@@ -904,17 +911,22 @@ def test_b14_corrupt_lock_aborts_fail_closed_and_preserves_tombstones_and_aux_en
     assert len(replace_calls) == 1
 
     snap = store.snapshot()
-    primary = snap["plugins"]["shared_p"]["install"]
+    assert "install_source_aux_entries" not in snap
+    primary = store.get_install_record("shared_p")
+    assert primary is not None
     assert primary["root_id"] == "user"
     assert primary["last_seen_at"] == "2026-01-09T00:00:00.000000Z"
     assert primary["bundle_ref"] == "bundle-123"
+    assert store.get_install_record("gone_p") is None
     assert snap["plugins"].get("gone_p") is None
-    aux = snap["install_source_aux_entries"]
-    assert len(aux) == 2
-    assert {(row["plugin_id"], row["root_id"], row["removed"]) for row in aux} == {
-        ("gone_p", "user", True),
-        ("shared_p", "builtin", False),
+    assert set(snap["installs"]) == {
+        "user:shared_user",
+        "builtin:shared_builtin",
+        "user:gone_dir",
     }
+    assert snap["installs"]["user:gone_dir"]["removed"] is True
+    assert snap["installs"]["user:gone_dir"]["removed_at"] == "2026-01-04T00:00:00.000000Z"
+    assert snap["installs"]["builtin:shared_builtin"]["plugin_id"] == "shared_p"
     assert snap["install_source_meta"] == {
         "created_at": "2026-01-01T00:00:00.000000Z",
         "updated_at": "2026-01-10T00:00:00.000000Z",

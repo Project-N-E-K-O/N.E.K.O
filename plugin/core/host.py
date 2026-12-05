@@ -574,8 +574,8 @@ def resolve_child_plugin_external_vendor_dir(
 
     Checks (in order):
     1. Explicit ``vendor_key`` argument or ``NEKO_PLUGIN_VENDOR_KEY`` env var.
-    2. ``HostStateStore.get_install_record(plugin_id)["vendor_key"]`` when the
-       active install record's ``rel_code_path`` matches ``config_path.parent``.
+    2. Matching active user install in ``HostStateStore["installs"]`` whose
+       ``rel_code_path`` resolves to ``config_path.parent``.
 
     Returns ``None`` on missing/invalid keys, symlinks/escapes, or corrupt store.
     """
@@ -630,22 +630,41 @@ def resolve_child_plugin_external_vendor_dir(
             return None
 
         try:
-            from plugin.server.infrastructure.host_state_store import get_host_state_store
+            from plugin.server.infrastructure.host_state_store import (
+                find_install_by_rel_path_in_doc,
+                get_host_state_store,
+                get_install_record_in_doc,
+                iter_installs_in_doc,
+            )
 
             store = get_host_state_store()
             store.refresh_if_changed()
             if not store.corrupt_locked:
-                for pid in candidate_ids:
-                    matched = _match_install_vendor_key(store.get_install_record(pid))
-                    if matched is not None:
-                        resolved_key = matched
-                        break
-                if resolved_key is None and callable(getattr(store, "snapshot", None)):
-                    snap = store.snapshot()
-                    aux_entries = snap.get("install_source_aux_entries", []) if isinstance(snap, dict) else []
-                    if isinstance(aux_entries, list):
-                        for aux in aux_entries:
-                            matched = _match_install_vendor_key(aux)
+                snap = store.snapshot()
+                if isinstance(snap, dict):
+                    try:
+                        target_root_id, target_rel = catalog.rel_code_path_for(plugin_dir)
+                    except (AttributeError, ValueError):
+                        target_root_id, target_rel = None, None
+                    if target_root_id == "user" and target_rel is not None:
+                        found = find_install_by_rel_path_in_doc(
+                            snap, "user", target_rel, include_removed=False
+                        )
+                        if found is not None:
+                            resolved_key = _match_install_vendor_key(found[1])
+                    if resolved_key is None:
+                        for pid in candidate_ids:
+                            matched = _match_install_vendor_key(
+                                get_install_record_in_doc(snap, pid, root_id="user")
+                            )
+                            if matched is not None:
+                                resolved_key = matched
+                                break
+                    if resolved_key is None:
+                        for _install_key, inst in iter_installs_in_doc(
+                            snap, root_id="user", include_removed=False
+                        ):
+                            matched = _match_install_vendor_key(inst)
                             if matched is not None:
                                 resolved_key = matched
                                 break

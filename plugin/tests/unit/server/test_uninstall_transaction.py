@@ -28,6 +28,7 @@ from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     make_default_permissions_entry,
     make_default_plugin_entry,
+    make_install_key,
 )
 
 pytestmark = pytest.mark.plugin_unit
@@ -146,8 +147,7 @@ class _UninstallHarness:
         self.rel_code_paths[name] = rel_path
 
         def _seed(draft: dict) -> None:
-            entry = draft["plugins"].setdefault(name, make_default_plugin_entry())
-            entry["install"] = {
+            draft.setdefault("installs", {})[make_install_key("user", rel_path)] = {
                 "root_id": "user",
                 "rel_code_path": rel_path,
                 "channel": channel,
@@ -164,11 +164,12 @@ class _UninstallHarness:
                 "plugin_id": name,
                 "removed": False,
             }
+            entry = draft["plugins"].setdefault(name, make_default_plugin_entry())
             entry["runtime"]["enabled"] = True
             entry["runtime"]["auto_start"] = True
             perms = make_default_permissions_entry()
             perms["source"] = {"channel": channel, "fingerprint": "a" * 64}
-            perms["grants"] = {
+            perms["permissions"] = {
                 "plugin_sdk.main_agent.memory:read": {
                     "state": "granted",
                     "condition": "in_use",
@@ -428,11 +429,11 @@ async def test_uninstall_restore_builtin_keeps_preferences_and_restarts(
     assert harness.scheduled_capability == ["demo"]
     entry = harness.store.get_plugin_entry("demo")
     assert entry is not None
-    assert entry["install"] is None
+    assert harness.store.get_install_record("demo") is None
     assert entry["runtime"]["enabled"] is True
     assert entry["runtime"]["auto_start"] is True
-    assert entry["runtime"]["autostart_approved"] is True
-    assert entry["permissions"]["grants"] == {}
+    assert entry["runtime"]["autostart_gate"] == "approved"
+    assert (entry["permissions"].get("permissions") or {}) == {}
 
 
 @pytest.mark.asyncio
@@ -643,8 +644,7 @@ async def test_uninstall_plugin_wrapper_uses_code_catalog_and_host_state_store(
     (gen_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", rel_path)] = {
             "root_id": "user",
             "rel_code_path": rel_path,
             "channel": "market",

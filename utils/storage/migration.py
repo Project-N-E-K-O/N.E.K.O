@@ -1797,35 +1797,11 @@ def _iter_existing_runtime_entries(
     ]
 
 
-_DEFAULT_HOST_STATE_PERMISSIONS: dict[str, Any] = {
-    "source": None,
-    "grants": {},
-    "legacy_denied": False,
-    "legacy_denial_superseded": False,
-    "grants_reset": False,
-    "source_changed_at": None,
-}
-
-
 def _is_strict_schema_version(value: Any, expected: int = 1) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value == expected
 
 
-def _is_host_state_autostart_pending(record: dict[str, Any], runtime: dict[str, Any]) -> bool:
-    """Match ``autostart_approvals._is_entry_pending`` for ``plugin_host_state.json``."""
-    if runtime["autostart_approved"]:
-        return False
-    if runtime.get("autostart_pending") is True:
-        return True
-    install = record.get("install")
-    if isinstance(install, dict) and install.get("root_id") == "user":
-        return True
-    return (
-        install is None
-        and runtime.get("enabled") is None
-        and runtime.get("auto_start") is None
-        and record.get("permissions") == _DEFAULT_HOST_STATE_PERMISSIONS
-    )
+_LEGAL_HOST_STATE_AUTOSTART_GATES = frozenset({"none", "pending", "approved"})
 
 
 def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | None]] | None:
@@ -1854,6 +1830,8 @@ def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | No
             return None
         if not _is_strict_schema_version(payload.get("schema_version"), 1):
             return None
+        if not isinstance(payload.get("installs"), dict):
+            return None
         plugins = payload.get("plugins")
         if not isinstance(plugins, dict):
             return None
@@ -1870,9 +1848,10 @@ def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | No
                 return None
             if auto_start is not None and not isinstance(auto_start, bool):
                 return None
-            if "autostart_approved" not in runtime or not isinstance(runtime.get("autostart_approved"), bool):
+            gate = runtime.get("autostart_gate")
+            if not isinstance(gate, str) or gate not in _LEGAL_HOST_STATE_AUTOSTART_GATES:
                 return None
-            is_pending = _is_host_state_autostart_pending(record, runtime)
+            is_pending = gate == "pending"
             if enabled is None and auto_start is None and not is_pending:
                 continue
             normalized[plugin_id] = {

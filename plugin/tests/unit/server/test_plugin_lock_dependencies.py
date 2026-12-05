@@ -718,7 +718,7 @@ def test_b18_vendor_binding_and_lookup_use_aux_entries_without_synthetic_manual(
     from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     exec_root = tmp_path / "exec"
@@ -740,8 +740,8 @@ def test_b18_vendor_binding_and_lookup_use_aux_entries_without_synthetic_manual(
     (alias_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
-        entry["install"] = {
+        installs = draft.setdefault("installs", {})
+        installs[make_install_key("user", rel_primary)] = {
             "root_id": "user",
             "rel_code_path": rel_primary,
             "channel": "market",
@@ -754,21 +754,19 @@ def test_b18_vendor_binding_and_lookup_use_aux_entries_without_synthetic_manual(
             "plugin_id": "demo",
             "removed": False,
         }
-        draft["install_source_aux_entries"] = [
-            {
-                "root_id": "user",
-                "rel_code_path": "demo_1",
-                "channel": "imported",
-                "reason": "user_requested",
-                "source_detail": None,
-                "vendor_key": None,
-                "installed_at": "2026-01-01T00:00:00.000000Z",
-                "updated_at": "2026-01-01T00:00:00.000000Z",
-                "last_seen_at": "2026-01-01T00:00:00.000000Z",
-                "plugin_id": "demo",
-                "removed": False,
-            }
-        ]
+        installs[make_install_key("user", "demo_1")] = {
+            "root_id": "user",
+            "rel_code_path": "demo_1",
+            "channel": "imported",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "plugin_id": "demo",
+            "removed": False,
+        }
 
     store.mutate(_seed)
 
@@ -786,9 +784,10 @@ def test_b18_vendor_binding_and_lookup_use_aux_entries_without_synthetic_manual(
     snap = store.snapshot()
     # Must NOT have created a synthetic manual entry under demo_1 or touched primary!
     assert "demo_1" not in snap["plugins"]
-    assert snap["plugins"]["demo"]["install"]["vendor_key"] is None
-    assert snap["install_source_aux_entries"][0]["channel"] == "imported"
-    assert snap["install_source_aux_entries"][0]["vendor_key"] == vendor_key
+    assert snap["installs"][make_install_key("user", rel_primary)]["vendor_key"] is None
+    alias_inst = snap["installs"][make_install_key("user", "demo_1")]
+    assert alias_inst["channel"] == "imported"
+    assert alias_inst["vendor_key"] == vendor_key
     assert (
         deps._lookup_bound_vendor_key(
             alias_dir,

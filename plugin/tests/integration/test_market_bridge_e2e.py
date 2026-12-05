@@ -1105,11 +1105,12 @@ async def test_install_happy_path_writes_v2_lock_entry(
     host_state_path: Path = bridge_e2e_env["manager"].host_state_store.path
     assert host_state_path.exists(), "host state file not written"
     assert not lock_path.exists(), "legacy plugins.lock.json should not be written"
+    from plugin.server.infrastructure.host_state_store import get_install_record_in_doc
+
     state_doc = json.loads(host_state_path.read_bytes())
     assert state_doc["schema_version"] == 1
-    plugin_record = state_doc["plugins"].get(plugin_id)
-    assert isinstance(plugin_record, dict), state_doc["plugins"]
-    install_entry = plugin_record["install"]
+    install_entry = get_install_record_in_doc(state_doc, plugin_id)
+    assert isinstance(install_entry, dict), state_doc["installs"]
     assert install_entry["channel"] == "market"
     assert install_entry["root_id"] == "user"
     assert re.fullmatch(
@@ -4633,10 +4634,13 @@ async def test_install_identity_mismatch_warns_but_succeeds(
     host_state_path: Path = bridge_e2e_env["manager"].host_state_store.path
     assert host_state_path.exists(), "host state file not written"
     assert not lock_path.exists(), "legacy plugins.lock.json should not be written"
+    from plugin.server.infrastructure.host_state_store import get_install_record_in_doc
+
     state_doc = json.loads(host_state_path.read_bytes())
-    assert actual_plugin_id in state_doc["plugins"]
+    install_entry = get_install_record_in_doc(state_doc, actual_plugin_id)
+    assert isinstance(install_entry, dict), state_doc["installs"]
+    assert get_install_record_in_doc(state_doc, declared_slug) is None
     assert declared_slug not in state_doc["plugins"]
-    install_entry = state_doc["plugins"][actual_plugin_id]["install"]
     assert install_entry["channel"] == "market"
     # ``expected_plugin_toml_id`` is informational and must NOT be persisted
     # into source_detail (would muddy the v2 schema).

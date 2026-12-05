@@ -2116,13 +2116,19 @@ def test_storage_migration_preserves_scoped_plugin_install_records(tmp_path, mon
     assert not (target_root / unrelated.name).exists()
 
 
-def _make_host_state_doc(plugins: dict[str, dict], *, state_rev: int = 1) -> str:
+def _make_host_state_doc(
+    plugins: dict[str, dict],
+    *,
+    installs: dict[str, dict] | None = None,
+    state_rev: int = 1,
+) -> str:
     return json.dumps(
         {
             "schema_version": 1,
             "state_rev": state_rev,
             "exec_root_scope": "default",
             "permission_switch": {"checks_disabled": False, "updated_at": None},
+            "installs": installs or {},
             "plugins": plugins,
             "vendor_refs": {},
             "pending_gc": [],
@@ -2141,27 +2147,30 @@ def test_storage_migration_keeps_installed_plugins_with_host_state(tmp_path):
     host_state_bytes = _make_host_state_doc(
         {
             "example": {
-                "install": {
-                    "root_id": "user",
-                    "rel_code_path": "example",
-                    "channel": "market",
-                    "reason": "user_requested",
-                    "source_detail": None,
-                    "vendor_key": None,
-                    "installed_at": None,
-                    "updated_at": None,
-                },
-                "runtime": {"enabled": None, "auto_start": True, "autostart_approved": True},
+                "runtime": {"enabled": None, "auto_start": True, "autostart_gate": "approved"},
                 "permissions": {
                     "source": None,
-                    "grants": {},
+                    "permissions": {},
                     "legacy_denied": False,
                     "legacy_denial_superseded": False,
-                    "grants_reset": False,
+                    "grants_reset": None,
                     "source_changed_at": None,
                 },
             }
-        }
+        },
+        installs={
+            "user:example": {
+                "plugin_id": "example",
+                "root_id": "user",
+                "rel_code_path": "example",
+                "channel": "market",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": None,
+                "updated_at": None,
+            }
+        },
     ).encode("utf-8")
     files = {
         f"{exec_entry}/example/plugin.toml": b'[plugin]\nid = "example"\n',
@@ -2203,14 +2212,13 @@ def test_storage_migration_preserves_host_state_for_kept_target_plugins(tmp_path
     target_host_state_text = _make_host_state_doc(
         {
             "target_only": {
-                "install": None,
-                "runtime": {"enabled": True, "auto_start": True, "autostart_approved": True},
+                "runtime": {"enabled": True, "auto_start": True, "autostart_gate": "approved"},
                 "permissions": {
                     "source": None,
-                    "grants": {},
+                    "permissions": {},
                     "legacy_denied": False,
                     "legacy_denial_superseded": False,
-                    "grants_reset": False,
+                    "grants_reset": None,
                     "source_changed_at": None,
                 },
             }
@@ -2318,34 +2326,19 @@ def test_storage_migration_preserves_scoped_plugin_host_state_records(tmp_path, 
 def test_plugin_autostart_settings_match_reads_host_state_and_falls_back_to_legacy(tmp_path):
     from utils.storage.migration import _plugin_autostart_settings_match
 
-    def _entry(enabled, auto_start, autostart_approved, *, grant_state="granted", root_id="user"):
-        install = (
-            None
-            if root_id is None
-            else {
-                "root_id": root_id,
-                "rel_code_path": "plugin",
-                "channel": "builtin" if root_id == "builtin" else "market",
-                "reason": "user_requested",
-                "source_detail": None,
-                "vendor_key": None,
-                "installed_at": None,
-                "updated_at": None,
-            }
-        )
+    def _entry(enabled, auto_start, autostart_gate, *, grant_state="granted"):
         return {
-            "install": install,
             "runtime": {
                 "enabled": enabled,
                 "auto_start": auto_start,
-                "autostart_approved": autostart_approved,
+                "autostart_gate": autostart_gate,
             },
             "permissions": {
                 "source": None,
-                "grants": {"perm.a": {"state": grant_state}},
+                "permissions": {"perm.a": {"state": grant_state}},
                 "legacy_denied": False,
                 "legacy_denial_superseded": False,
-                "grants_reset": False,
+                "grants_reset": None,
                 "source_changed_at": None,
             },
         }
@@ -2355,18 +2348,18 @@ def test_plugin_autostart_settings_match_reads_host_state_and_falls_back_to_lega
     s1.mkdir()
     t1.mkdir()
     (s1 / "plugin_host_state.json").write_text(
-        _make_host_state_doc({"alpha": _entry(True, True, True, grant_state="granted")}, state_rev=2),
+        _make_host_state_doc({"alpha": _entry(True, True, "approved", grant_state="granted")}, state_rev=2),
         encoding="utf-8",
     )
     (t1 / "plugin_host_state.json").write_text(
-        _make_host_state_doc({"alpha": _entry(True, True, True, grant_state="denied")}, state_rev=9),
+        _make_host_state_doc({"alpha": _entry(True, True, "approved", grant_state="denied")}, state_rev=9),
         encoding="utf-8",
     )
     assert _plugin_autostart_settings_match(s1, t1) is True
 
-    # Mismatched autostart_approved in plugin_host_state.json.
+    # Mismatched autostart_gate (pending vs approved) in plugin_host_state.json.
     (t1 / "plugin_host_state.json").write_text(
-        _make_host_state_doc({"alpha": _entry(True, True, False)}, state_rev=9),
+        _make_host_state_doc({"alpha": _entry(True, True, "pending")}, state_rev=9),
         encoding="utf-8",
     )
     assert _plugin_autostart_settings_match(s1, t1) is False
@@ -2378,8 +2371,8 @@ def test_plugin_autostart_settings_match_reads_host_state_and_falls_back_to_lega
     (s2 / "plugin_host_state.json").write_text(
         _make_host_state_doc(
             {
-                "alpha": _entry(None, True, True),
-                "beta": _entry(None, None, False),
+                "alpha": _entry(None, True, "approved"),
+                "beta": _entry(None, None, "pending"),
             }
         ),
         encoding="utf-8",
@@ -2419,17 +2412,18 @@ def test_plugin_autostart_settings_match_normalizes_tier3_host_state_sparsity(tm
         grants = {"perm.a": {"state": "granted"}} if with_grant else {}
         return {
             "source": None,
-            "grants": grants,
+            "permissions": grants,
             "legacy_denied": False,
             "legacy_denial_superseded": False,
-            "grants_reset": False,
+            "grants_reset": None,
             "source_changed_at": None,
         }
 
-    def _install(root_id: str):
+    def _install(root_id: str, plugin_id: str):
         return {
+            "plugin_id": plugin_id,
             "root_id": root_id,
-            "rel_code_path": "plugin",
+            "rel_code_path": plugin_id,
             "channel": "builtin" if root_id == "builtin" else "market",
             "reason": "user_requested",
             "source_detail": None,
@@ -2445,46 +2439,41 @@ def test_plugin_autostart_settings_match_normalizes_tier3_host_state_sparsity(tm
         _make_host_state_doc(
             {
                 "approved_user": {
-                    "install": _install("user"),
-                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": True},
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "approved"},
                     "permissions": _perms(),
                 },
                 "builtin_perms": {
-                    "install": _install("builtin"),
-                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"},
                     "permissions": _perms(with_grant=True),
                 },
                 "perm_only": {
-                    "install": None,
-                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"},
                     "permissions": _perms(with_grant=True),
                 },
                 "user_override": {
-                    "install": _install("user"),
-                    "runtime": {"enabled": None, "auto_start": True, "autostart_approved": True},
+                    "runtime": {"enabled": None, "auto_start": True, "autostart_gate": "approved"},
                     "permissions": _perms(),
                 },
                 "builtin_override": {
-                    "install": _install("builtin"),
-                    "runtime": {"enabled": False, "auto_start": None, "autostart_approved": False},
+                    "runtime": {"enabled": False, "auto_start": None, "autostart_gate": "none"},
                     "permissions": _perms(with_grant=True),
                 },
                 "pending_user": {
-                    "install": _install("user"),
-                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "pending"},
                     "permissions": _perms(),
                 },
                 "pending_explicit": {
-                    "install": None,
-                    "runtime": {
-                        "enabled": None,
-                        "auto_start": None,
-                        "autostart_approved": False,
-                        "autostart_pending": True,
-                    },
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "pending"},
                     "permissions": _perms(with_grant=True),
                 },
-            }
+            },
+            installs={
+                "user:approved_user": _install("user", "approved_user"),
+                "builtin:builtin_perms": _install("builtin", "builtin_perms"),
+                "user:user_override": _install("user", "user_override"),
+                "builtin:builtin_override": _install("builtin", "builtin_override"),
+                "user:pending_user": _install("user", "pending_user"),
+            },
         ),
         encoding="utf-8",
     )
@@ -2568,14 +2557,13 @@ def test_reused_target_without_plugins_copies_host_state_preserving_autostart(
         _make_host_state_doc(
             {
                 "example": {
-                    "install": None,
-                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "pending"},
                     "permissions": {
                         "source": None,
-                        "grants": {},
+                        "permissions": {},
                         "legacy_denied": False,
                         "legacy_denial_superseded": False,
-                        "grants_reset": False,
+                        "grants_reset": None,
                         "source_changed_at": None,
                     },
                 }

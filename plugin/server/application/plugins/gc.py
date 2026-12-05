@@ -55,6 +55,7 @@ from plugin.server.application.plugins.operation_lock import plugin_operation_lo
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
+    iter_installs_in_doc,
     validate_relative_path,
 )
 from plugin.utils.long_path import rmtree_long, to_long_path
@@ -144,14 +145,12 @@ def _collect_active_references(
     active_gen_ids: set[str] = set()
     active_vendor_keys: set[str] = set()
 
-    def _record_install(inst: Any) -> None:
-        if not isinstance(inst, Mapping) or bool(inst.get("removed", False)):
-            return
+    for _install_key, inst in iter_installs_in_doc(snap, include_removed=False):
         vendor_key = inst.get("vendor_key")
         if isinstance(vendor_key, str) and vendor_key:
             active_vendor_keys.add(vendor_key)
         if inst.get("root_id") != "user":
-            return
+            continue
         rel = inst.get("rel_code_path")
         if isinstance(rel, str) and rel:
             posix_rel = rel.replace("\\", "/").strip("/")
@@ -159,17 +158,6 @@ def _collect_active_references(
             parts = posix_rel.split("/")
             if len(parts) >= 2 and parts[0] == GENERATIONS_DIR_NAME:
                 active_gen_ids.add(parts[1])
-
-    plugins = snap.get("plugins")
-    if isinstance(plugins, Mapping):
-        for entry in plugins.values():
-            if isinstance(entry, Mapping):
-                _record_install(entry.get("install"))
-
-    aux_entries = snap.get("install_source_aux_entries")
-    if isinstance(aux_entries, list):
-        for inst in aux_entries:
-            _record_install(inst)
 
     return active_rel_keys, active_gen_ids, active_vendor_keys
 

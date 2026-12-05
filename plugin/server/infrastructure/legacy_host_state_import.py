@@ -42,11 +42,10 @@ Fail-closed invariants:
    ``plugin_consents.json`` is imported ONLY when BOTH
    ``plugin_permissions.json`` and ``plugin_consents.imported.json`` are absent.
 3. Converts negative ``plugin_autostart_pending.json`` into positive
-   ``autostart_approved``: pending plugins -> ``False``; non-builtin user
-   installs NOT in pending -> ``True``.
-4. Imports legacy flat user installs as ``root_id="user"``,
-   ``rel_code_path="<directory_name>"`` (in-place lazy convergence, zero
-   absolute paths).
+   ``autostart_gate`` (``"pending"`` / ``"approved"`` / ``"none"``).
+4. Imports legacy flat user installs directly into ``installs`` as
+   ``root_id="user"``, ``rel_code_path="<directory_name>"`` (in-place lazy
+   convergence, zero absolute paths).
 5. After atomic commit of ``plugin_host_state.json``, moves all migrated
    legacy files into ``<DATA_ROOT>/.migrated-v1-archive/<timestamp>/``
    preserving relative subpaths (e.g. ``config/...``), preventing revoked
@@ -83,8 +82,10 @@ from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_UNSUPPORTED_VERSION,
     HostStateStore,
     build_host_state_error,
+    get_install_record_in_doc,
     make_default_plugin_entry,
     make_empty_host_state,
+    make_install_key,
     validate_relative_path,
 )
 from utils.file_utils import (
@@ -296,12 +297,30 @@ def _parse_legacy_permissions(path: Path) -> tuple[dict[str, dict[str, Any]], di
             grants[perm_id] = copy.deepcopy(entry)
 
         raw_reset = record.get("grants_reset")
+        if isinstance(raw_reset, dict):
+            grants_reset: dict[str, Any] | None = {}
+            if isinstance(raw_reset.get("at"), str):
+                grants_reset["at"] = raw_reset["at"]
+            if isinstance(raw_reset.get("reason"), str):
+                grants_reset["reason"] = raw_reset["reason"]
+        elif raw_reset:
+            grants_reset = {
+                "at": (
+                    record["source_changed_at"]
+                    if isinstance(record.get("source_changed_at"), str)
+                    else None
+                ),
+                "reason": "source_changed",
+            }
+        else:
+            grants_reset = None
+
         perms_entry: dict[str, Any] = {
             "source": normalized_source,
-            "grants": grants,
+            "permissions": grants,
             "legacy_denied": bool(record.get("legacy_denied", False)),
             "legacy_denial_superseded": bool(record.get("legacy_denial_superseded", False)),
-            "grants_reset": bool(raw_reset),
+            "grants_reset": grants_reset,
             "source_changed_at": (
                 record["source_changed_at"]
                 if isinstance(record.get("source_changed_at"), str)
@@ -312,11 +331,6 @@ def _parse_legacy_permissions(path: Path) -> tuple[dict[str, dict[str, Any]], di
             perms_entry["legacy_approved"] = True
         if isinstance(record.get("legacy_decided_at"), str) and record["legacy_decided_at"]:
             perms_entry["legacy_decided_at"] = record["legacy_decided_at"]
-        if isinstance(raw_reset, dict):
-            if isinstance(raw_reset.get("at"), str):
-                perms_entry["grants_reset_at"] = raw_reset["at"]
-            if isinstance(raw_reset.get("reason"), str):
-                perms_entry["grants_reset_reason"] = raw_reset["reason"]
         if isinstance(record.get("updated_at"), str) and record["updated_at"]:
             perms_entry["updated_at"] = record["updated_at"]
 
@@ -424,10 +438,10 @@ def _parse_legacy_consents(
 
         entry: dict[str, Any] = {
             "source": bound_source,
-            "grants": grants,
+            "permissions": grants,
             "legacy_denied": legacy_denied,
             "legacy_denial_superseded": False,
-            "grants_reset": False,
+            "grants_reset": None,
             "source_changed_at": None,
             "updated_at": now,
         }
@@ -567,15 +581,6 @@ def _parse_legacy_permission_switch(path: Path) -> dict[str, Any]:
     }
 
 
-def _install_priority(record: dict[str, Any]) -> tuple[int, int, str]:
-    """Match ``InstallSourceManager._entry_priority`` for primary/aux ordering."""
-    return (
-        1 if not bool(record.get("removed", False)) else 0,
-        1 if record.get("root_id") == "user" else 0,
-        str(record.get("updated_at") or ""),
-    )
-
-
 def _source_from_install_record(install: dict[str, Any] | None) -> dict[str, Any] | None:
     """Build a ``PluginPermissionStore`` source dict from an active install record."""
     if not isinstance(install, dict) or bool(install.get("removed", False)):
@@ -603,8 +608,8 @@ def _source_from_install_record(install: dict[str, Any] | None) -> dict[str, Any
 
 def _parse_legacy_lock_file(
     path: Path,
-) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, Any]]:
-    """Parse ``plugins.lock.json`` into ``(primary_installs, aux_by_pid, install_source_meta)``."""
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Parse ``plugins.lock.json`` into ``(installs_by_key, install_source_meta)``."""
     try:
         raw_bytes = read_bytes_tolerating_replace(path)
     except OSError as exc:
@@ -626,7 +631,7 @@ def _parse_legacy_lock_file(
     except Exception:
         pass
 
-    grouped: dict[str, list[dict[str, Any]]] = {}
+    installs_by_key: dict[str, dict[str, Any]] = {}
     for entry in lock_file.entries:
         plugin_id = (entry.plugin_id or entry.directory_name).strip()
         if not plugin_id:
@@ -634,7 +639,7 @@ def _parse_legacy_lock_file(
         try:
             rel_code_path = validate_relative_path(
                 entry.directory_name,
-                field_name=f"plugins.{plugin_id}.install.rel_code_path",
+                field_name=f"installs.{entry.root_id}:{entry.directory_name}.rel_code_path",
             )
         except ValueError as exc:
             logger.warning(
@@ -644,7 +649,9 @@ def _parse_legacy_lock_file(
             )
             continue
 
+        install_key = make_install_key(entry.root_id, rel_code_path)
         install_record: dict[str, Any] = {
+            "plugin_id": plugin_id,
             "root_id": entry.root_id,
             "rel_code_path": rel_code_path,
             "channel": entry.channel,
@@ -654,7 +661,6 @@ def _parse_legacy_lock_file(
             "installed_at": entry.installed_at,
             "updated_at": entry.updated_at,
             "last_seen_at": entry.last_seen_at,
-            "plugin_id": entry.plugin_id,
             "removed": entry.removed,
         }
         if entry.removed:
@@ -665,27 +671,13 @@ def _parse_legacy_lock_file(
             install_record["profile_installed"] = entry.profile_installed
         if entry.primary_key in bundle_refs:
             install_record["bundle_ref"] = bundle_refs[entry.primary_key]
-        grouped.setdefault(plugin_id, []).append(install_record)
-
-    primary_installs: dict[str, dict[str, Any]] = {}
-    aux_by_pid: dict[str, list[dict[str, Any]]] = {}
-    for pid, candidates in sorted(grouped.items()):
-        ordered = sorted(candidates, key=_install_priority, reverse=True)
-        # Removed-only tombstones stay in install_source_aux_entries so
-        # plugins[pid].install remains None for uninstalled plugins while
-        # preserving tombstone metadata for InstallSourceManager & grant pruning.
-        if bool(ordered[0].get("removed", False)):
-            aux_by_pid[pid] = ordered
-        else:
-            primary_installs[pid] = ordered[0]
-            if len(ordered) > 1:
-                aux_by_pid[pid] = ordered[1:]
+        installs_by_key[install_key] = install_record
 
     meta: dict[str, Any] = {
         "updated_at": lock_file.updated_at,
         "created_at": lock_file.created_at,
     }
-    return primary_installs, aux_by_pid, meta
+    return installs_by_key, meta
 
 
 def _parse_legacy_layout_ledger(path: Path) -> list[str]:
@@ -761,7 +753,9 @@ def _discover_flat_user_installs(user_exec_root: Path) -> dict[str, dict[str, An
         except Exception:
             pass
 
-        discovered[plugin_id] = {
+        install_key = make_install_key("user", rel_code_path)
+        discovered[install_key] = {
+            "plugin_id": plugin_id,
             "root_id": "user",
             "rel_code_path": rel_code_path,
             "channel": "manual",
@@ -770,6 +764,7 @@ def _discover_flat_user_installs(user_exec_root: Path) -> dict[str, dict[str, An
             "vendor_key": None,
             "installed_at": None,
             "updated_at": None,
+            "removed": False,
         }
     return discovered
 
@@ -1053,33 +1048,23 @@ def ensure_imported_or_load(
         doc = make_empty_host_state(exec_root_scope=store.exec_root_scope)
         doc["state_rev"] = 1
 
-        # 3a. Install lock + flat user installs (parsed BEFORE legacy consents
-        #     so migrated consent records bind to their install source).
+        # 3a. Install lock + flat user installs directly into doc["installs"]
+        #     (parsed BEFORE legacy consents so migrated consent records bind
+        #     to their active install source).
         lock_installs: dict[str, dict[str, Any]] = {}
-        aux_by_pid: dict[str, list[dict[str, Any]]] = {}
         install_source_meta: dict[str, Any] | None = None
         if has_lock:
-            lock_installs, aux_by_pid, install_source_meta = _parse_legacy_lock_file(
+            lock_installs, install_source_meta = _parse_legacy_lock_file(
                 resolved_lock_path
             )
             imported_sources.append(resolved_lock_path.name)
 
-        merged_installs: dict[str, dict[str, Any]] = dict(lock_installs)
-        for pid, flat_record in flat_user_installs.items():
-            existing = merged_installs.get(pid)
-            if existing is None or existing["root_id"] != "user":
-                if existing is not None:
-                    aux_by_pid.setdefault(pid, []).append(existing)
-                    aux_by_pid[pid] = sorted(
-                        aux_by_pid[pid], key=_install_priority, reverse=True
-                    )
-                merged_installs[pid] = flat_record
+        doc["installs"].update(lock_installs)
+        for install_key, flat_record in flat_user_installs.items():
+            existing = doc["installs"].get(install_key)
+            if existing is None or bool(existing.get("removed", False)):
+                doc["installs"][install_key] = flat_record
 
-        aux_entries: list[dict[str, Any]] = []
-        for pid in sorted(aux_by_pid):
-            aux_entries.extend(aux_by_pid[pid])
-        if aux_entries:
-            doc["install_source_aux_entries"] = aux_entries
         if install_source_meta is not None:
             doc["install_source_meta"] = install_source_meta
 
@@ -1096,7 +1081,7 @@ def ensure_imported_or_load(
                 resolved = source_resolver(plugin_id)
                 if resolved is not None:
                     return resolved
-            return _source_from_install_record(merged_installs.get(plugin_id))
+            return _source_from_install_record(get_install_record_in_doc(doc, plugin_id))
 
         imported_permissions: dict[str, dict[str, Any]] = {}
         if has_perms:
@@ -1143,18 +1128,26 @@ def ensure_imported_or_load(
             imported_sources.append(LEGACY_LAYOUT_LEDGER_FILENAME)
 
         # 4. Assemble unified plugins map.
+        active_install_pids = {
+            inst["plugin_id"]
+            for inst in doc["installs"].values()
+            if not bool(inst.get("removed", False)) and inst.get("plugin_id")
+        }
+        active_user_install_pids = {
+            inst["plugin_id"]
+            for inst in doc["installs"].values()
+            if inst.get("root_id") == "user"
+            and not bool(inst.get("removed", False))
+            and inst.get("plugin_id")
+        }
         all_plugin_ids = sorted(
-            set(merged_installs.keys())
+            active_install_pids
             | set(imported_permissions.keys())
             | set(runtime_overrides.keys())
             | set(pending_autostart)
         )
         for pid in all_plugin_ids:
             entry = make_default_plugin_entry()
-
-            install = merged_installs.get(pid)
-            if install is not None:
-                entry["install"] = install
 
             override = runtime_overrides.get(pid)
             if override is not None:
@@ -1163,21 +1156,16 @@ def ensure_imported_or_load(
                 if "auto_start" in override:
                     entry["runtime"]["auto_start"] = override["auto_start"]
 
-            # Convert negative pending list -> positive autostart_approved:
-            # - pending list -> False (and autostart_pending=True)
-            # - non-builtin active user installs NOT in pending -> True
-            # - builtin or non-installed plugins -> False
+            # Convert negative pending list -> autostart_gate:
+            # - pending list -> "pending"
+            # - non-builtin active user installs NOT in pending -> "approved"
+            # - builtin or non-installed plugins -> "none"
             if pid in pending_autostart:
-                entry["runtime"]["autostart_approved"] = False
-                entry["runtime"]["autostart_pending"] = True
-            elif (
-                install is not None
-                and install.get("root_id") == "user"
-                and not bool(install.get("removed", False))
-            ):
-                entry["runtime"]["autostart_approved"] = True
+                entry["runtime"]["autostart_gate"] = "pending"
+            elif pid in active_user_install_pids:
+                entry["runtime"]["autostart_gate"] = "approved"
             else:
-                entry["runtime"]["autostart_approved"] = False
+                entry["runtime"]["autostart_gate"] = "none"
 
             perms = imported_permissions.get(pid)
             if perms is not None:

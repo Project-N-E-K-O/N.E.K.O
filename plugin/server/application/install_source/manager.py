@@ -1150,7 +1150,7 @@ def _lock_entry_to_host_install_dict(
 
     rel_code_path = validate_relative_path(
         entry.directory_name,
-        field_name=f"plugins.{entry.plugin_id or entry.directory_name}.install.rel_code_path",
+        field_name=f"installs.{entry.root_id}:{entry.directory_name}.rel_code_path",
     )
     record: dict[str, Any] = {
         "root_id": entry.root_id,
@@ -1189,25 +1189,9 @@ def _lock_file_from_host_state(
         if existing is None or entry.last_seen_at >= existing.last_seen_at:
             by_key[entry.primary_key] = entry
 
-    plugins = snap.get("plugins")
-    if isinstance(plugins, dict):
-        for pid, p_entry in plugins.items():
-            if not isinstance(pid, str) or not isinstance(p_entry, dict):
-                continue
-            inst = p_entry.get("install")
-            if isinstance(inst, dict):
-                _add(
-                    _host_install_dict_to_lock_entry(
-                        inst,
-                        fallback_plugin_id=pid,
-                        now=now,
-                        profile_dirs=profile_dirs,
-                    )
-                )
-
-    aux_entries = snap.get("install_source_aux_entries")
-    if isinstance(aux_entries, list):
-        for inst in aux_entries:
+    installs = snap.get("installs")
+    if isinstance(installs, dict):
+        for inst in installs.values():
             if isinstance(inst, dict):
                 _add(
                     _host_install_dict_to_lock_entry(
@@ -1235,66 +1219,25 @@ def _lock_file_from_host_state(
     )
 
 
-def _entry_priority(entry: LockEntry) -> tuple[int, int, str]:
-    """Preference order for selecting the primary ``plugins[pid].install`` record."""
-    return (
-        1 if not entry.removed else 0,
-        1 if entry.root_id == "user" else 0,
-        entry.updated_at,
-    )
-
-
 def _apply_lock_file_to_host_state(draft: dict[str, Any], lock: LockFile) -> None:
-    from plugin.server.infrastructure.host_state_store import (
-        make_default_permissions_entry,
-        make_default_plugin_entry,
-        make_default_runtime_entry,
-    )
+    from plugin.server.infrastructure.host_state_store import make_install_key
 
-    plugins = draft["plugins"]
-    grouped: dict[str, list[LockEntry]] = {}
+    existing_installs = draft.get("installs")
+    existing_vendor_keys: dict[str, str] = {}
+    if isinstance(existing_installs, dict):
+        for install_key, inst in existing_installs.items():
+            if isinstance(inst, dict) and isinstance(inst.get("vendor_key"), str):
+                existing_vendor_keys[install_key] = inst["vendor_key"]
+
+    new_installs: dict[str, dict[str, Any]] = {}
     for entry in lock.entries:
-        key = (entry.plugin_id or entry.directory_name).strip()
-        if not key:
-            continue
-        grouped.setdefault(key, []).append(entry)
-
-    # Clear install records for plugins no longer present in the lock snapshot,
-    # preserving runtime & permissions state.
-    for pid in list(plugins.keys()):
-        if pid not in grouped:
-            p_entry = plugins[pid]
-            if isinstance(p_entry, dict) and p_entry.get("install") is not None:
-                p_entry["install"] = None
-                if (
-                    p_entry.get("runtime") == make_default_runtime_entry()
-                    and p_entry.get("permissions") == make_default_permissions_entry()
-                ):
-                    del plugins[pid]
-
-    aux_records: list[dict[str, Any]] = []
-    for pid, candidates in sorted(grouped.items()):
-        candidates_sorted = sorted(candidates, key=_entry_priority, reverse=True)
-        primary = candidates_sorted[0]
-        p_entry = plugins.setdefault(pid, make_default_plugin_entry())
-        existing_inst = p_entry.get("install")
-        existing_vendor_key = (
-            existing_inst.get("vendor_key")
-            if isinstance(existing_inst, dict)
-            and isinstance(existing_inst.get("vendor_key"), str)
-            else None
+        install_key = make_install_key(entry.root_id, entry.directory_name)
+        new_installs[install_key] = _lock_entry_to_host_install_dict(
+            entry,
+            existing_vendor_key=existing_vendor_keys.get(install_key),
         )
-        p_entry["install"] = _lock_entry_to_host_install_dict(
-            primary, existing_vendor_key=existing_vendor_key
-        )
-        for extra in candidates_sorted[1:]:
-            aux_records.append(_lock_entry_to_host_install_dict(extra))
 
-    if aux_records:
-        draft["install_source_aux_entries"] = aux_records
-    else:
-        draft.pop("install_source_aux_entries", None)
-
+    draft["installs"] = new_installs
     draft["install_source_meta"] = {
         "updated_at": lock.updated_at,
         "created_at": lock.created_at,
@@ -1309,124 +1252,27 @@ def _apply_single_entry_to_host_state(
     created_at: str | None = None,
     superseded_key: tuple[str, str] | None = None,
 ) -> None:
-    """Update only the affected ``(root_id, directory_name)`` / ``plugin_id`` in ``draft``."""
-    from plugin.server.infrastructure.host_state_store import (
-        make_default_permissions_entry,
-        make_default_plugin_entry,
-        make_default_runtime_entry,
+    """Update only the affected ``<root_id>:<rel_code_path>`` entry in ``draft["installs"]``."""
+    from plugin.server.infrastructure.host_state_store import make_install_key
+
+    installs = draft.setdefault("installs", {})
+    target_install_key = make_install_key(entry.root_id, entry.directory_name)
+    existing = installs.get(target_install_key)
+    existing_vendor_key = (
+        existing.get("vendor_key")
+        if isinstance(existing, dict) and isinstance(existing.get("vendor_key"), str)
+        else None
     )
 
-    plugins = draft["plugins"]
-    target_key = entry.primary_key
-    target_pid = (entry.plugin_id or entry.directory_name).strip()
-    drop_keys: set[tuple[str, str]] = {target_key}
     if superseded_key is not None:
-        drop_keys.add(superseded_key)
+        superseded_install_key = make_install_key(superseded_key[0], superseded_key[1])
+        if superseded_install_key != target_install_key:
+            installs.pop(superseded_install_key, None)
 
-    vendor_keys: dict[tuple[str, str], str] = {}
-    affected_entries: list[LockEntry] = []
-
-    def _collect_vendor_key(inst: dict[str, Any]) -> tuple[str, str] | None:
-        root_id_val = inst.get("root_id")
-        rel_val = inst.get("rel_code_path")
-        if not isinstance(root_id_val, str) or not isinstance(rel_val, str):
-            return None
-        key = (root_id_val, rel_val)
-        vkey = inst.get("vendor_key")
-        if isinstance(vkey, str) and vkey:
-            vendor_keys[key] = vkey
-        return key
-
-    default_runtime = make_default_runtime_entry()
-    default_perms = make_default_permissions_entry()
-    for pid in list(plugins.keys()):
-        p_entry = plugins.get(pid)
-        if not isinstance(p_entry, dict):
-            continue
-        inst = p_entry.get("install")
-        if not isinstance(inst, dict):
-            continue
-        inst_key = _collect_vendor_key(inst)
-        raw_inst_pid = inst.get("plugin_id")
-        inst_pid = (
-            raw_inst_pid.strip()
-            if isinstance(raw_inst_pid, str) and raw_inst_pid.strip()
-            else pid
-        )
-        if pid == target_pid or inst_pid == target_pid or (inst_key is not None and inst_key in drop_keys):
-            p_entry["install"] = None
-            if p_entry.get("runtime") == default_runtime and p_entry.get("permissions") == default_perms:
-                del plugins[pid]
-            if inst_key not in drop_keys:
-                converted = _host_install_dict_to_lock_entry(
-                    inst,
-                    fallback_plugin_id=pid,
-                    now=updated_at,
-                    profile_dirs={},
-                )
-                if converted is not None:
-                    affected_entries.append(converted)
-
-    kept_aux: list[dict[str, Any]] = []
-    raw_aux = draft.get("install_source_aux_entries")
-    if isinstance(raw_aux, list):
-        for inst in raw_aux:
-            if not isinstance(inst, dict):
-                continue
-            inst_key = _collect_vendor_key(inst)
-            raw_pid = inst.get("plugin_id")
-            inst_pid = (
-                raw_pid.strip()
-                if isinstance(raw_pid, str) and raw_pid.strip()
-                else str(inst.get("rel_code_path") or "").strip()
-            )
-            if inst_pid == target_pid or (inst_key is not None and inst_key in drop_keys):
-                if inst_key not in drop_keys:
-                    converted = _host_install_dict_to_lock_entry(
-                        inst,
-                        fallback_plugin_id=inst_pid,
-                        now=updated_at,
-                        profile_dirs={},
-                    )
-                    if converted is not None:
-                        affected_entries.append(converted)
-            else:
-                kept_aux.append(inst)
-
-    affected_entries.append(entry)
-    grouped: dict[str, list[LockEntry]] = {}
-    for item in affected_entries:
-        group_key = (item.plugin_id or item.directory_name).strip()
-        if not group_key:
-            continue
-        grouped.setdefault(group_key, []).append(item)
-
-    for group_pid, candidates in sorted(grouped.items()):
-        candidates_sorted = sorted(candidates, key=_entry_priority, reverse=True)
-        primary = candidates_sorted[0]
-        p_entry = plugins.setdefault(group_pid, make_default_plugin_entry())
-        existing_inst = p_entry.get("install")
-        existing_vkey = (
-            existing_inst.get("vendor_key")
-            if isinstance(existing_inst, dict) and isinstance(existing_inst.get("vendor_key"), str)
-            else vendor_keys.get(primary.primary_key)
-        )
-        p_entry["install"] = _lock_entry_to_host_install_dict(
-            primary,
-            existing_vendor_key=existing_vkey,
-        )
-        for extra in candidates_sorted[1:]:
-            kept_aux.append(
-                _lock_entry_to_host_install_dict(
-                    extra,
-                    existing_vendor_key=vendor_keys.get(extra.primary_key),
-                )
-            )
-
-    if kept_aux:
-        draft["install_source_aux_entries"] = kept_aux
-    else:
-        draft.pop("install_source_aux_entries", None)
+    installs[target_install_key] = _lock_entry_to_host_install_dict(
+        entry,
+        existing_vendor_key=existing_vendor_key,
+    )
 
     prev_meta = draft.get("install_source_meta")
     effective_created = created_at

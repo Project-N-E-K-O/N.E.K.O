@@ -30,7 +30,6 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_FILENAME,
     HostStateStore,
-    adapt_legacy_config_manager,
     get_host_state_store,
 )
 from plugin.server.infrastructure.legacy_host_state_import import ensure_imported_or_load
@@ -55,6 +54,14 @@ def _push_states() -> None:
     permission_push_service.notify(None)
 
 
+def _ensure_store_loaded(store: HostStateStore, config_dir: Path | None) -> None:
+    if not store.path.exists():
+        kwargs: dict[str, Any] = {"data_root": config_dir, "config_dir": config_dir} if config_dir else {}
+        ensure_imported_or_load(store, **kwargs)
+    else:
+        store.refresh_if_changed()
+
+
 class PermissionSwitchStore:
     def __init__(
         self,
@@ -65,6 +72,8 @@ class PermissionSwitchStore:
         on_change=_push_states,
         host_state_store: HostStateStore | None = None,
     ) -> None:
+        if host_state_store is None and isinstance(manager, HostStateStore):
+            host_state_store, manager = manager, None
         self._manager_override = manager
         self._host_state_store_override = host_state_store
         self._owned_store: HostStateStore | None = None
@@ -72,18 +81,12 @@ class PermissionSwitchStore:
         self._clock = clock
         self._spawn = spawn
         self._on_change = on_change
-        # Guards the cached state only; no disk access is made while it is
-        # held, so readers on the event loop never wait on the disk.
         self._lock = threading.Lock()
-        # Serializes writes (and the disk access of a write).
         self._write_lock = threading.Lock()
         self._value: bool | None = None
         self._cache_key: tuple[Path, int] | None = None
         self._failed_at: float | None = None
-        # What callers were told last (False until a value is known).
         self._effective = False
-        # Bumped by every write, so a load that started earlier cannot
-        # overwrite the newer value.
         self._generation = 0
         self._loading = False
 
@@ -94,73 +97,20 @@ class PermissionSwitchStore:
             path = Path(self._manager_override.get_runtime_config_path(HOST_STATE_FILENAME))
             config_dir = path.parent
             if self._owned_store is None or self._owned_store_path != path:
-                cm = adapt_legacy_config_manager(
-                    self._manager_override,
-                    config_dir=config_dir,
-                    legacy_filenames=(LEGACY_FILENAME,),
-                )
+                cm = self._manager_override if hasattr(self._manager_override, "assert_json_config_writable") else None
                 self._owned_store = HostStateStore(path=path, config_manager=cm)
                 self._owned_store_path = path
             return self._owned_store, config_dir
         return get_host_state_store(), None
 
-    def disabled(self) -> bool:
-        """Whether the host config switches the checks off. Never raises and
-        never touches the disk: an unknown value counts as off (checks on)
-        while it is loaded in the background."""
-        store, _ = self._resolve_store()
-        store_path = store.path
-        loaded_path, loaded_rev, corrupt_locked = store.loaded_cache_state()
-        if corrupt_locked:
-            with self._lock:
-                self._value = None
-                self._cache_key = None
-                due = not self._loading and (
-                    self._failed_at is None
-                    or self._clock() - self._failed_at >= RETRY_SECONDS
-                )
-                if due:
-                    self._loading = True
-            if due:
-                try:
-                    self._spawn(self._load_claimed)
-                except Exception:
-                    with self._lock:
-                        self._loading = False
-            with self._lock:
-                return bool(self._value)
-
-        in_memory_fresh = (
-            loaded_path == store_path
-            and loaded_rev is not None
-        )
-        if in_memory_fresh:
-            assert loaded_rev is not None
-            current_key = (store_path, loaded_rev)
-            with self._lock:
-                if self._value is not None and self._cache_key is not None:
-                    cached_path, cached_rev = self._cache_key
-                    if cached_path == store_path and loaded_rev <= cached_rev:
-                        return self._value
-            # HostStateStore holds a newer valid snapshot in memory (O(1) read,
-            # zero disk I/O); sync our cached value with its current state_rev.
-            fresh_value = store.is_permission_checks_disabled()
-            with self._lock:
-                self._value = fresh_value
-                self._cache_key = current_key
-                self._failed_at = None
-                self._effective = fresh_value
-                return self._value
-
+    def _spawn_load_if_due(self, *, reset_cache: bool) -> bool:
         with self._lock:
-            if self._cache_key is not None:
-                # Store cache was reset or its path changed: invalidate stale cache.
-                self._value = None
-                self._cache_key = None
-                self._failed_at = None
+            if reset_cache and self._cache_key is not None:
+                self._value = self._cache_key = self._failed_at = None
+            elif not reset_cache:
+                self._value = self._cache_key = None
             due = not self._loading and (
-                self._failed_at is None
-                or self._clock() - self._failed_at >= RETRY_SECONDS
+                self._failed_at is None or self._clock() - self._failed_at >= RETRY_SECONDS
             )
             if due:
                 self._loading = True
@@ -171,8 +121,30 @@ class PermissionSwitchStore:
                 with self._lock:
                     self._loading = False
         with self._lock:
-            # Set already when the load ran inline (tests inject that).
             return bool(self._value)
+
+    def disabled(self) -> bool:
+        """Whether checks are switched off. Never touches disk on the caller thread."""
+        store, _ = self._resolve_store()
+        store_path = store.path
+        loaded_path, loaded_rev, corrupt_locked = store.loaded_cache_state()
+        if corrupt_locked:
+            return self._spawn_load_if_due(reset_cache=False)
+
+        if loaded_path == store_path and loaded_rev is not None:
+            with self._lock:
+                if self._value is not None and self._cache_key is not None:
+                    if self._cache_key[0] == store_path and loaded_rev <= self._cache_key[1]:
+                        return self._value
+            fresh_value = store.is_permission_checks_disabled()
+            with self._lock:
+                self._value = fresh_value
+                self._cache_key = (store_path, loaded_rev)
+                self._failed_at = None
+                self._effective = fresh_value
+                return self._value
+
+        return self._spawn_load_if_due(reset_cache=True)
 
     def load(self) -> bool:
         """Read the setting now (host startup); returns the effective value."""
@@ -190,17 +162,9 @@ class PermissionSwitchStore:
         problem: str | None = None
         try:
             store, config_dir = self._resolve_store()
-            if not store.path.exists():
-                kwargs: dict[str, Any] = {}
-                if config_dir is not None:
-                    kwargs["data_root"] = config_dir
-                    kwargs["config_dir"] = config_dir
-                ensure_imported_or_load(store, **kwargs)
-            else:
-                store.refresh_if_changed()
+            _ensure_store_loaded(store, config_dir)
             if store.corrupt_locked:
-                err = store.corrupt_error
-                problem = err.code if err is not None else "corrupt_locked"
+                problem = store.corrupt_error.code if store.corrupt_error is not None else "corrupt_locked"
             else:
                 value = store.is_permission_checks_disabled()
                 loaded_path, loaded_rev, is_corrupt = store.loaded_cache_state()
@@ -209,13 +173,11 @@ class PermissionSwitchStore:
         except Exception as exc:
             problem = type(exc).__name__
 
-        changed = False
         with self._lock:
             self._loading = False
             if self._generation != generation:
                 return self._value if self._value is not None else False
             if value is None:
-                # Unreadable / corrupt_locked means checks on, also over an earlier value.
                 self._value, self._cache_key, self._failed_at = None, None, self._clock()
                 result = False
             else:
@@ -223,37 +185,25 @@ class PermissionSwitchStore:
                 result = value
             changed, self._effective = result != self._effective, result
         if problem is not None and failed_before is None:
-            logger.error(
-                "permission master switch setting could not be read, checks stay on: error={}",
-                problem,
-            )
+            logger.error("permission master switch setting could not be read, checks stay on: error={}", problem)
         elif value is not None and failed_before is not None:
             logger.info("permission master switch setting can be read again")
         if changed:
             try:
                 self._on_change()
             except Exception as exc:
-                logger.warning(
-                    "permission master switch change not pushed: error={}",
-                    type(exc).__name__,
-                )
+                logger.warning("permission master switch change not pushed: error={}", type(exc).__name__)
         return result
 
     def set_disabled(self, disabled: bool) -> None:
-        """Write the setting into ``plugin_host_state.json``; raises
-        ``ServerDomainError`` (503) when it cannot be saved, leaving the
-        effective value unchanged. The caller pushes the new states."""
+        """Persist the master switch setting into ``plugin_host_state.json``."""
         if not isinstance(disabled, bool):
             raise ValueError("disabled must be a bool")
         with self._write_lock:
             try:
                 store, config_dir = self._resolve_store()
                 if not store.path.exists():
-                    kwargs: dict[str, Any] = {}
-                    if config_dir is not None:
-                        kwargs["data_root"] = config_dir
-                        kwargs["config_dir"] = config_dir
-                    ensure_imported_or_load(store, **kwargs)
+                    _ensure_store_loaded(store, config_dir)
 
                 def _apply(draft: dict[str, Any]) -> None:
                     draft["permission_switch"] = {
@@ -263,10 +213,7 @@ class PermissionSwitchStore:
 
                 store.mutate(_apply)
             except ServerDomainError as exc:
-                logger.error(
-                    "permission master switch setting could not be saved: code={}",
-                    exc.code,
-                )
+                logger.error("permission master switch setting could not be saved: code={}", exc.code)
                 details: dict[str, Any] = {
                     "file": HOST_STATE_FILENAME,
                     "retryable": bool(exc.details.get("retryable", True)),
@@ -274,16 +221,10 @@ class PermissionSwitchStore:
                 if exc.details.get("corrupt_locked"):
                     details["corrupt_locked"] = True
                 raise ServerDomainError(
-                    WRITE_FAILED,
-                    "The permission master switch could not be saved",
-                    503,
-                    details=details,
+                    WRITE_FAILED, "The permission master switch could not be saved", 503, details=details
                 ) from exc
             except Exception as exc:
-                logger.error(
-                    "permission master switch setting could not be saved: error={}",
-                    type(exc).__name__,
-                )
+                logger.error("permission master switch setting could not be saved: error={}", type(exc).__name__)
                 raise ServerDomainError(
                     WRITE_FAILED,
                     "The permission master switch could not be saved",
@@ -291,19 +232,10 @@ class PermissionSwitchStore:
                     details={"file": HOST_STATE_FILENAME, "retryable": True},
                 ) from exc
             loaded_path, loaded_rev, is_corrupt = store.loaded_cache_state()
-            new_key = (
-                (loaded_path, loaded_rev)
-                if not is_corrupt and loaded_path is not None and loaded_rev is not None
-                else None
-            )
+            new_key = (loaded_path, loaded_rev) if not is_corrupt and loaded_path is not None and loaded_rev is not None else None
             with self._lock:
                 self._generation += 1
-                self._value, self._cache_key, self._failed_at, self._effective = (
-                    disabled,
-                    new_key,
-                    None,
-                    disabled,
-                )
+                self._value, self._cache_key, self._failed_at, self._effective = disabled, new_key, None, disabled
 
 
 switch_store = PermissionSwitchStore()

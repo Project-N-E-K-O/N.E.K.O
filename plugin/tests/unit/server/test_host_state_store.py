@@ -21,10 +21,15 @@ from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_SCHEMA_VERSION,
     HOST_STATE_UNSUPPORTED_VERSION,
     HOST_STATE_WRITE_FAILED,
+    LEGAL_AUTOSTART_GATES,
     HostStateStore,
     compute_exec_root_scope,
+    find_install_by_rel_path_in_doc,
+    get_install_record_in_doc,
+    iter_installs_in_doc,
     make_default_plugin_entry,
     make_empty_host_state,
+    make_install_key,
     resolve_host_state_location,
     resolve_host_state_path,
     validate_relative_path,
@@ -167,10 +172,11 @@ def test_validate_relative_path_rejects_absolute_and_escape_paths(bad_path):
 
 def test_mutate_rejects_bad_paths_without_writing_or_locking(tmp_path: Path):
     store = HostStateStore(path=tmp_path / HOST_STATE_FILENAME)
+    alpha_key = make_install_key("user", "alpha")
 
     def _seed(draft: dict) -> None:
-        entry = make_default_plugin_entry()
-        entry["install"] = {
+        draft["installs"][alpha_key] = {
+            "plugin_id": "alpha",
             "root_id": "user",
             "rel_code_path": "alpha",
             "channel": "market",
@@ -180,14 +186,14 @@ def test_mutate_rejects_bad_paths_without_writing_or_locking(tmp_path: Path):
             "installed_at": "2026-01-01T00:00:00Z",
             "updated_at": "2026-01-01T00:00:00Z",
         }
-        draft["plugins"]["alpha"] = entry
+        draft["plugins"]["alpha"] = make_default_plugin_entry()
 
     store.mutate(_seed)
     assert store.state_rev == 1
 
     # Reject absolute rel_code_path
     with pytest.raises(ValueError):
-        store.mutate(lambda d: d["plugins"]["alpha"]["install"].__setitem__("rel_code_path", "/abs/alpha"))
+        store.mutate(lambda d: d["installs"][alpha_key].__setitem__("rel_code_path", "/abs/alpha"))
 
     # Reject .. traversal in rel_vendor_path
     with pytest.raises(ValueError):
@@ -218,7 +224,7 @@ def test_mutate_rejects_bad_paths_without_writing_or_locking(tmp_path: Path):
     # Reject legacy profile_dir inside install
     with pytest.raises(ValueError):
         store.mutate(
-            lambda d: d["plugins"]["alpha"]["install"].__setitem__("profile_dir", "/abs/profile")
+            lambda d: d["installs"][alpha_key].__setitem__("profile_dir", "/abs/profile")
         )
 
     assert not store.corrupt_locked
@@ -234,14 +240,15 @@ def test_mutate_rejects_bad_paths_without_writing_or_locking(tmp_path: Path):
 def test_full_schema_v1_roundtrip_and_monotonic_state_rev(tmp_path: Path):
     state_path = tmp_path / HOST_STATE_FILENAME
     store = HostStateStore(path=state_path)
+    demo_key = make_install_key("user", "releases/demo/1")
 
     def _populate(draft: dict) -> str:
         draft["permission_switch"] = {
             "checks_disabled": True,
             "updated_at": "2026-02-01T00:00:00+00:00",
         }
-        entry = make_default_plugin_entry()
-        entry["install"] = {
+        draft["installs"][demo_key] = {
+            "plugin_id": "demo",
             "root_id": "user",
             "rel_code_path": "releases/demo/1",
             "channel": "market",
@@ -251,14 +258,15 @@ def test_full_schema_v1_roundtrip_and_monotonic_state_rev(tmp_path: Path):
             "installed_at": "2026-02-01T00:00:00Z",
             "updated_at": "2026-02-01T00:00:00Z",
         }
+        entry = make_default_plugin_entry()
         entry["runtime"] = {
             "enabled": True,
             "auto_start": False,
-            "autostart_approved": True,
+            "autostart_gate": "approved",
         }
         entry["permissions"] = {
             "source": {"channel": "market", "fingerprint": "fp-1"},
-            "grants": {
+            "permissions": {
                 "memory.read": {
                     "state": "granted",
                     "condition": "in_use",
@@ -268,7 +276,7 @@ def test_full_schema_v1_roundtrip_and_monotonic_state_rev(tmp_path: Path):
             },
             "legacy_denied": False,
             "legacy_denial_superseded": False,
-            "grants_reset": False,
+            "grants_reset": None,
             "source_changed_at": None,
         }
         draft["plugins"]["demo"] = entry
@@ -294,7 +302,8 @@ def test_full_schema_v1_roundtrip_and_monotonic_state_rev(tmp_path: Path):
     assert store.state_rev == 1
     assert store.is_permission_checks_disabled() is True
     assert store.is_autostart_approved("demo") is True
-    assert store.is_autostart_approved("unknown") is False
+    assert store.is_autostart_approved("unknown") is True
+    assert store.is_autostart_approved("") is False
 
     # skip_if_unchanged leaves state_rev intact
     store.mutate(lambda _d: None, skip_if_unchanged=True)
@@ -307,7 +316,9 @@ def test_full_schema_v1_roundtrip_and_monotonic_state_rev(tmp_path: Path):
     assert snap["state_rev"] == 1
     assert reloaded.is_permission_checks_disabled() is True
     assert reloaded.is_autostart_approved("demo") is True
-    assert reloaded.get_permissions_record("demo")["grants"]["memory.read"]["state"] == "granted"
+    assert reloaded.get_permissions_record("demo")["permissions"]["memory.read"]["state"] == "granted"
+    assert reloaded.get_install_by_key(demo_key)["rel_code_path"] == "releases/demo/1"
+    assert reloaded.find_install_by_rel_path("user", "releases\\demo\\1")[0] == demo_key
     assert reloaded.get_vendor_ref("sha_cp311")["rel_vendor_path"] == "vendors/sha_cp311"
     assert reloaded.list_pending_gc() == [
         {"kind": "release", "rel_path": "releases/demo/0", "enqueued_at": "2026-02-01T00:00:00Z"}
@@ -328,10 +339,12 @@ def test_hot_reads_perform_zero_disk_io_after_initial_load(monkeypatch, tmp_path
 
     assert store.state_rev == 1
     assert store.is_permission_checks_disabled() is True
-    assert store.is_autostart_approved("missing") is False
-    assert store.get_permissions_record("missing")["grants"] == {}
-    assert store.get_runtime_record("missing")["autostart_approved"] is False
+    assert store.is_autostart_approved("missing") is True
+    assert store.is_autostart_approved("") is False
+    assert store.get_permissions_record("missing")["permissions"] == {}
+    assert store.get_runtime_record("missing")["autostart_gate"] == "none"
     assert store.get_install_record("missing") is None
+    assert store.iter_installs() == []
     assert store.snapshot()["state_rev"] == 1
 
 
@@ -373,44 +386,87 @@ def test_refresh_if_changed_uses_stat_signature_and_picks_up_external_writes(mon
     assert store.list_legacy_layout_migrated_ids() == ["p1"]
 
 
-def test_b15_validate_install_source_aux_entries_and_meta(tmp_path: Path):
+def test_v1_schema_helpers_and_strict_validation(tmp_path: Path):
+    assert LEGAL_AUTOSTART_GATES == frozenset({"none", "pending", "approved"})
+    assert make_install_key("user", ".g\\1234\\Demo\\") == "user:.g/1234/Demo"
+
     doc = make_empty_host_state()
     doc["install_source_meta"] = {
         "updated_at": "2026-01-01T00:00:00Z",
         "created_at": None,
     }
-    doc["install_source_aux_entries"] = [
-        {
-            "root_id": "builtin",
-            "rel_code_path": "demo_builtin",
-            "channel": "builtin",
-            "reason": "user_requested",
-            "source_detail": None,
-            "vendor_key": None,
-            "installed_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:00Z",
-            "last_seen_at": "2026-01-01T00:00:00Z",
-            "removed": False,
-        }
-    ]
+    doc["installs"]["builtin:demo_builtin"] = {
+        "plugin_id": "demo",
+        "root_id": "builtin",
+        "rel_code_path": "demo_builtin",
+        "channel": "builtin",
+        "reason": "user_requested",
+        "source_detail": None,
+        "vendor_key": None,
+        "installed_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "last_seen_at": "2026-01-01T00:00:00Z",
+        "removed": False,
+    }
+    doc["installs"]["user:DemoUser"] = {
+        "plugin_id": "demo",
+        "root_id": "user",
+        "rel_code_path": "DemoUser",
+        "channel": "manual",
+        "reason": "user_requested",
+        "source_detail": None,
+        "vendor_key": None,
+        "installed_at": "2026-01-02T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+        "removed": False,
+    }
     assert hss.validate_host_state_document(doc) is doc
 
-    bad_aux_type = make_empty_host_state()
-    bad_aux_type["install_source_aux_entries"] = {}
-    with pytest.raises(ValueError, match="install_source_aux_entries must be a list"):
-        hss.validate_host_state_document(bad_aux_type)
+    # Helper lookups prefer user over builtin and return detached copies
+    assert len(iter_installs_in_doc(doc)) == 2
+    assert len(iter_installs_in_doc(doc, root_id="builtin")) == 1
+    assert get_install_record_in_doc(doc, "demo")["root_id"] == "user"
+    assert get_install_record_in_doc(doc, "demo", root_id="builtin")["root_id"] == "builtin"
+    found = find_install_by_rel_path_in_doc(doc, "user", "DemoUser")
+    assert found is not None and found[0] == "user:DemoUser"
+    if os.name == "nt":
+        assert find_install_by_rel_path_in_doc(doc, "user", "demouser")[0] == "user:DemoUser"
 
-    bad_aux_path = make_empty_host_state()
-    bad_aux_path["install_source_aux_entries"] = [
-        {
-            "root_id": "user",
-            "rel_code_path": "../escape",
-            "channel": "manual",
-            "reason": "user_requested",
-        }
-    ]
-    with pytest.raises(ValueError, match="rel_code_path"):
-        hss.validate_host_state_document(bad_aux_path)
+    # Reject legacy install_source_aux_entries and plugins.<id>.install
+    bad_aux = make_empty_host_state()
+    bad_aux["install_source_aux_entries"] = []
+    with pytest.raises(ValueError, match="install_source_aux_entries"):
+        hss.validate_host_state_document(bad_aux)
+
+    bad_plugin_install = make_empty_host_state()
+    bad_plugin_install["plugins"]["p"] = {**make_default_plugin_entry(), "install": None}
+    with pytest.raises(ValueError, match="install"):
+        hss.validate_host_state_document(bad_plugin_install)
+
+    # Reject mismatched install_key
+    bad_key = make_empty_host_state()
+    bad_key["installs"]["user:wrong"] = dict(doc["installs"]["user:DemoUser"])
+    with pytest.raises(ValueError, match="does not match"):
+        hss.validate_host_state_document(bad_key)
+
+    # Reject legacy runtime/permission keys
+    bad_rt = make_empty_host_state()
+    bad_rt["plugins"]["p"] = make_default_plugin_entry()
+    bad_rt["plugins"]["p"]["runtime"]["autostart_approved"] = True
+    with pytest.raises(ValueError, match="autostart_approved"):
+        hss.validate_host_state_document(bad_rt)
+
+    bad_gate = make_empty_host_state()
+    bad_gate["plugins"]["p"] = make_default_plugin_entry()
+    bad_gate["plugins"]["p"]["runtime"]["autostart_gate"] = "bogus"
+    with pytest.raises(ValueError, match="autostart_gate"):
+        hss.validate_host_state_document(bad_gate)
+
+    bad_perms = make_empty_host_state()
+    bad_perms["plugins"]["p"] = make_default_plugin_entry()
+    bad_perms["plugins"]["p"]["permissions"]["grants"] = {}
+    with pytest.raises(ValueError, match="grants"):
+        hss.validate_host_state_document(bad_perms)
 
     bad_meta = make_empty_host_state()
     bad_meta["install_source_meta"] = {"updated_at": 123}
@@ -533,7 +589,7 @@ def _assert_fail_closed_locked(
     assert store.is_permission_checks_disabled() is False
     assert store.get_permission_switch() == {"checks_disabled": False, "updated_at": None}
     assert store.is_autostart_approved("any_plugin") is False
-    assert store.get_runtime_record("any_plugin")["autostart_approved"] is False
+    assert store.get_runtime_record("any_plugin")["autostart_gate"] == "none"
 
     # Structured error on permission lookup
     with pytest.raises(ServerDomainError) as perm_exc:
@@ -576,8 +632,8 @@ def test_newer_schema_version_enters_corrupt_locked(tmp_path: Path):
 def test_tampered_absolute_path_on_disk_enters_corrupt_locked(tmp_path: Path):
     state_path = tmp_path / HOST_STATE_FILENAME
     doc = make_empty_host_state()
-    entry = make_default_plugin_entry()
-    entry["install"] = {
+    doc["installs"]["user:/etc/evil"] = {
+        "plugin_id": "evil",
         "root_id": "user",
         "rel_code_path": "/etc/evil",
         "channel": "manual",
@@ -587,7 +643,8 @@ def test_tampered_absolute_path_on_disk_enters_corrupt_locked(tmp_path: Path):
         "installed_at": None,
         "updated_at": None,
     }
-    entry["runtime"]["autostart_approved"] = True
+    entry = make_default_plugin_entry()
+    entry["runtime"]["autostart_gate"] = "approved"
     doc["plugins"]["evil"] = entry
     raw = json.dumps(doc).encode("utf-8")
     state_path.write_bytes(raw)

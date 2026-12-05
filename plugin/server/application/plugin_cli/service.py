@@ -48,7 +48,7 @@ from plugin.server.infrastructure.autostart_approvals import (
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
-    make_default_plugin_entry,
+    make_install_key,
 )
 from plugin.server.infrastructure.runtime_overrides import (
     RuntimeOverridePersistenceError,
@@ -2405,11 +2405,32 @@ class PluginCliService:
         if not vendor_key:
             return None
 
+        rel_code_path: str | None = None
+        try:
+            catalog = PluginCodeCatalog(
+                user_exec_root=user_exec_root,
+                host_state_store=store,
+            )
+            _root_id, rel_code_path = catalog.rel_code_path_for(plugin_dir)
+        except ValueError:
+            rel_code_path = None
+
         def _bind(draft: dict[str, Any]) -> None:
-            entry = draft["plugins"].get(plugin_id)
-            if isinstance(entry, dict):
-                inst = entry.get("install")
+            installs = draft.get("installs")
+            if not isinstance(installs, dict):
+                return
+            if rel_code_path is not None:
+                inst = installs.get(make_install_key("user", rel_code_path))
                 if isinstance(inst, dict) and not bool(inst.get("removed", False)):
+                    inst["vendor_key"] = vendor_key
+                    return
+            for inst in installs.values():
+                if (
+                    isinstance(inst, dict)
+                    and not bool(inst.get("removed", False))
+                    and inst.get("root_id") == "user"
+                    and inst.get("plugin_id") == plugin_id
+                ):
                     inst["vendor_key"] = vendor_key
 
         with suppress(Exception):
@@ -2481,11 +2502,14 @@ class PluginCliService:
                 _rel: str = rel_code_path,
                 _vendor: str | None = vendor_key,
             ) -> None:
-                entry = draft["plugins"].setdefault(_pid, make_default_plugin_entry())
-                inst = entry.get("install")
+                installs = draft.setdefault("installs", {})
+                install_key = make_install_key("user", _rel)
+                inst = installs.get(install_key)
                 if isinstance(inst, dict) and not bool(inst.get("removed", False)):
                     if not recorded_source or not inst.get("rel_code_path"):
                         inst["rel_code_path"] = _rel
+                    if not inst.get("plugin_id"):
+                        inst["plugin_id"] = _pid
                     if _vendor and not inst.get("vendor_key"):
                         inst["vendor_key"] = _vendor
                     return
@@ -2505,7 +2529,7 @@ class PluginCliService:
                     }
                     if package_id:
                         new_inst["package_id"] = package_id
-                    entry["install"] = new_inst
+                    installs[install_key] = new_inst
 
             with suppress(Exception):
                 store.mutate(_ensure_entry, skip_if_unchanged=True)

@@ -42,11 +42,18 @@ SECOND = PluginSource("market", "m-2")
 class Manager:
     def __init__(self, root: Path):
         self.root = root
+        self.fail: Exception | None = None
 
     def get_runtime_config_path(self, name):
         return self.root / name
 
+    def assert_json_config_writable(self, _name: str) -> None:
+        if self.fail is not None:
+            raise self.fail
+
     def save_json_config(self, name, data):
+        if self.fail is not None:
+            raise self.fail
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / name).write_text(json.dumps(data), encoding="utf-8")
 
@@ -383,21 +390,15 @@ def test_the_dialog_shows_when_an_imported_approval_was_decided(env):
     assert consent_service.consent_details("demo")["decided_at"] == "2026-01-02T03:04:05+00:00"
 
 
-def test_dropping_grants_saves_a_first_use_import_or_reports_failure(env, monkeypatch):
+def test_dropping_grants_saves_a_first_use_import_or_reports_failure(env):
     _legacy(env.manager, {"demo": {"decision": "approved", "approved_capabilities": ["memory.read"]}})
-    real_save = env.manager.save_json_config
-
-    def cannot_save(_name, _data):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(env.manager, "save_json_config", cannot_save)
+    env.manager.fail = OSError("disk full")
     assert permission_service.forget_plugin_grants(("demo",)) is False
 
-    monkeypatch.setattr(env.manager, "save_json_config", real_save)
+    env.manager.fail = None
     assert permission_service.forget_plugin_grants(("demo",)) is True
     on_disk = json.loads(
         env.manager.get_runtime_config_path(plugin_permissions.FILENAME).read_text(encoding="utf-8")
     )
-    assert on_disk["plugins"]["demo"]["permissions"]["grants"] == {}
-    assert on_disk["plugins"]["demo"]["permissions"]["grants_reset"] is True
-    assert on_disk["plugins"]["demo"]["permissions"]["grants_reset_reason"] == "source_changed"
+    assert on_disk["plugins"]["demo"]["permissions"]["permissions"] == {}
+    assert on_disk["plugins"]["demo"]["permissions"]["grants_reset"]["reason"] == "source_changed"

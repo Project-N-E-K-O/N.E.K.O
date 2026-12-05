@@ -13,7 +13,7 @@ the user and, once confirmed, has it installed:
    ``<USER_PLUGIN_EXEC_ROOT>/.v/.staging-<hex>``, which is promoted to the
    content-addressed shared directory ``<USER_PLUGIN_EXEC_ROOT>/.v/<cpXY>-<lock_sha256[:12]>/``
    using Windows long-path helpers (``replace_long`` / ``rmtree_long``) and
-   bound to ``HostStateStore.plugins[plugin_id].install.vendor_key`` +
+   bound to ``HostStateStore.installs[<install_key>].vendor_key`` +
    ``HostStateStore.vendor_refs[vendor_key]`` under the plugin operation lock
    — without ever mutating ``installed_dir``.
 
@@ -77,8 +77,10 @@ from plugin.server.application.plugins.code_catalog import (
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
+    find_install_by_rel_path_in_doc,
     get_host_state_store,
-    make_default_plugin_entry,
+    iter_installs_in_doc,
+    make_install_key,
 )
 from plugin.server.infrastructure.plugin_tool_runtime import (
     ProgressEvent,
@@ -144,11 +146,13 @@ def _lookup_bound_vendor_key(
     store: HostStateStore | None = None,
     user_exec_root: Path | None = None,
 ) -> str | None:
+    _ = plugin_id
     resolved_store = store if store is not None else get_host_state_store()
     try:
         resolved_store.refresh_if_changed()
         if resolved_store.corrupt_locked:
             return None
+        snap = resolved_store.snapshot()
     except Exception:
         return None
 
@@ -157,58 +161,43 @@ def _lookup_bound_vendor_key(
         host_state_store=resolved_store,
     )
     resolved_dir = plugin_dir.resolve(strict=False)
-    candidate_ids: list[str] = []
-    if plugin_id:
-        candidate_ids.append(plugin_id)
-    inferred = _infer_plugin_id_from_dir(plugin_dir)
-    if inferred and inferred not in candidate_ids:
-        candidate_ids.append(inferred)
 
-    def _matches(inst: Any) -> str | None:
+    def _extract_valid_vendor(inst: Any) -> str | None:
         if not isinstance(inst, Mapping) or bool(inst.get("removed", False)):
+            return None
+        if inst.get("root_id") != "user":
             return None
         v_key = inst.get("vendor_key")
         if not isinstance(v_key, str) or not is_valid_vendor_key(v_key):
             return None
-        if inst.get("root_id") != "user":
-            return None
-        rel = inst.get("rel_code_path")
-        if not isinstance(rel, str) or not rel:
-            return None
-        try:
-            inst_dir = catalog.resolve_rel_code_path(rel, root_id="user")
-        except ValueError:
-            return None
-        if inst_dir == resolved_dir:
-            return v_key
-        return None
-
-    for pid in candidate_ids:
-        try:
-            inst = resolved_store.get_install_record(pid)
-        except Exception:
-            continue
-        matched = _matches(inst)
-        if matched is not None:
-            return matched
+        return v_key
 
     try:
-        snap = resolved_store.snapshot()
-    except Exception:
-        return None
-    plugins = snap.get("plugins")
-    if isinstance(plugins, Mapping):
-        for entry in plugins.values():
-            if not isinstance(entry, Mapping):
-                continue
-            matched = _matches(entry.get("install"))
+        root_id, rel_code = catalog.rel_code_path_for(resolved_dir)
+    except (AttributeError, ValueError):
+        root_id, rel_code = None, None
+
+    if root_id == "user" and rel_code is not None:
+        found = find_install_by_rel_path_in_doc(
+            snap, "user", rel_code, include_removed=False
+        )
+        if found is not None:
+            matched = _extract_valid_vendor(found[1])
             if matched is not None:
                 return matched
 
-    aux_entries = snap.get("install_source_aux_entries")
-    if isinstance(aux_entries, list):
-        for inst in aux_entries:
-            matched = _matches(inst)
+    for _install_key, inst in iter_installs_in_doc(
+        snap, root_id="user", include_removed=False
+    ):
+        rel = inst.get("rel_code_path")
+        if not isinstance(rel, str) or not rel:
+            continue
+        try:
+            inst_dir = catalog.resolve_rel_code_path(rel, root_id="user")
+        except ValueError:
+            continue
+        if inst_dir == resolved_dir:
+            matched = _extract_valid_vendor(inst)
             if matched is not None:
                 return matched
     return None
@@ -719,7 +708,7 @@ def _bind_vendor_in_host_state(
     store: HostStateStore | None = None,
     catalog: PluginCodeCatalog | None = None,
 ) -> None:
-    """Register ``vendor_refs[vendor_key]`` and bind ``plugins[plugin_id].install.vendor_key`` atomically."""
+    """Register ``vendor_refs[vendor_key]`` and bind ``installs[<key>].vendor_key`` atomically."""
     resolved_store = store if store is not None else get_host_state_store()
     resolved_catalog = (
         catalog if catalog is not None else PluginCodeCatalog(host_state_store=resolved_store)
@@ -733,7 +722,7 @@ def _bind_vendor_in_host_state(
         root_id, rel_code = resolved_catalog.rel_code_path_for(plugin_dir)
         if root_id == "user":
             fallback_rel_code = rel_code
-    except ValueError:
+    except (AttributeError, ValueError):
         fallback_rel_code = None
 
     target_rel_key = (
@@ -742,16 +731,6 @@ def _bind_vendor_in_host_state(
         else None
     )
 
-    def _matches_active_rel(inst: Any) -> bool:
-        if target_rel_key is None:
-            return False
-        if not isinstance(inst, dict) or bool(inst.get("removed", False)):
-            return False
-        if inst.get("root_id") != "user":
-            return False
-        rel = inst.get("rel_code_path")
-        return isinstance(rel, str) and bool(rel) and normalize_rel_key(rel) == target_rel_key
-
     def _mutate_vendor_binding(draft: dict[str, Any]) -> None:
         draft["vendor_refs"][vendor_key] = {
             "lock_sha256": lock_digest,
@@ -759,39 +738,35 @@ def _bind_vendor_in_host_state(
             "rel_vendor_path": rel_vendor_path,
             "created_at": now_iso,
         }
-        plugins = draft["plugins"]
+        installs = draft.setdefault("installs", {})
 
-        if target_rel_key is not None:
-            primary_entry = plugins.get(plugin_id)
-            if isinstance(primary_entry, dict) and _matches_active_rel(primary_entry.get("install")):
-                primary_entry["install"]["vendor_key"] = vendor_key
-                primary_entry["install"]["updated_at"] = now_iso
-                return
-
-            for entry in plugins.values():
-                if not isinstance(entry, dict):
-                    continue
-                inst = entry.get("install")
-                if _matches_active_rel(inst):
-                    inst["vendor_key"] = vendor_key
-                    inst["updated_at"] = now_iso
+        if fallback_rel_code is not None:
+            found = find_install_by_rel_path_in_doc(
+                draft, "user", fallback_rel_code, include_removed=False
+            )
+            if found is not None:
+                found_key, _inst = found
+                target = installs.get(found_key)
+                if isinstance(target, dict):
+                    target["vendor_key"] = vendor_key
+                    target["updated_at"] = now_iso
                     return
 
-            aux_entries = draft.get("install_source_aux_entries")
-            if isinstance(aux_entries, list):
-                for inst in aux_entries:
-                    if _matches_active_rel(inst):
-                        inst["vendor_key"] = vendor_key
-                        inst["updated_at"] = now_iso
+        if target_rel_key is not None:
+            for install_key, inst in iter_installs_in_doc(
+                draft, root_id="user", include_removed=False
+            ):
+                rel = inst.get("rel_code_path")
+                if isinstance(rel, str) and rel and normalize_rel_key(rel) == target_rel_key:
+                    target = installs.get(install_key)
+                    if isinstance(target, dict):
+                        target["vendor_key"] = vendor_key
+                        target["updated_at"] = now_iso
                         return
 
-        entry = plugins.setdefault(plugin_id, make_default_plugin_entry())
-        inst = entry.get("install")
-        if isinstance(inst, dict) and not bool(inst.get("removed", False)):
-            inst["vendor_key"] = vendor_key
-            inst["updated_at"] = now_iso
-        elif fallback_rel_code is not None:
-            entry["install"] = {
+        if fallback_rel_code is not None:
+            install_key = make_install_key("user", fallback_rel_code)
+            installs[install_key] = {
                 "root_id": "user",
                 "rel_code_path": fallback_rel_code,
                 "channel": "manual",
@@ -804,6 +779,16 @@ def _bind_vendor_in_host_state(
                 "plugin_id": plugin_id,
                 "removed": False,
             }
+            return
+
+        for install_key, _inst in iter_installs_in_doc(
+            draft, root_id="user", include_removed=False, plugin_id=plugin_id
+        ):
+            target = installs.get(install_key)
+            if isinstance(target, dict):
+                target["vendor_key"] = vendor_key
+                target["updated_at"] = now_iso
+                return
 
     resolved_store.mutate(_mutate_vendor_binding)
 

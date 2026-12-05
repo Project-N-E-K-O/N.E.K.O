@@ -426,7 +426,7 @@ def test_install_plan_targets_active_generation_without_false_multi_install_bloc
     from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     source = _write_plugin(tmp_path / "source", "gen_upgrade", "2.0.0")
@@ -438,8 +438,9 @@ def test_install_plan_targets_active_generation_without_false_multi_install_bloc
     store = HostStateStore(path=tmp_path / "plugin_host_state.json")
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("gen_upgrade", make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[
+            make_install_key("user", ".g/11223344/gen_upgrade")
+        ] = {
             "root_id": "user",
             "rel_code_path": ".g/11223344/gen_upgrade",
             "channel": "imported",
@@ -472,7 +473,7 @@ def test_plugin_projects_detects_collisions_across_generation_flat_and_builtin_r
     from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_root = tmp_path / "user_plugins"
@@ -484,8 +485,9 @@ def test_plugin_projects_detects_collisions_across_generation_flat_and_builtin_r
     store = HostStateStore(path=tmp_path / "plugin_host_state.json")
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("gen_owned", make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[
+            make_install_key("user", ".g/aabbccdd/gen_owned")
+        ] = {
             "root_id": "user",
             "rel_code_path": ".g/aabbccdd/gen_owned",
             "channel": "market",

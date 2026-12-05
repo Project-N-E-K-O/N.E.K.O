@@ -61,20 +61,10 @@ def market_install_environment(
         path.mkdir()
         monkeypatch.setattr(settings, name, path)
 
-    # Distinct durable stores let the assertions detect cache-only restoration,
-    # unrelated-entry loss, and accidental materialization of an absent override.
-    preference_store = {"unrelated": {"enabled": False, "auto_start": True}}
-
-    def save_preferences(value):
-        preference_store.clear()
-        preference_store.update(deepcopy(value))
-
     monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
-    monkeypatch.setattr(runtime_overrides, "_cache", None)
-    monkeypatch.setattr(runtime_overrides, "_cache_write_blocked_by_invalid_content", False)
-    monkeypatch.setattr(runtime_overrides, "_load_from_disk", lambda: deepcopy(preference_store))
-    monkeypatch.setattr(runtime_overrides, "_save_to_disk", save_preferences)
+    runtime_overrides.reset_cache_for_testing()
     autostart_approvals._reset_cache_for_testing()
+    runtime_overrides.set_runtime_override("unrelated", False, auto_start=True)
     assert autostart_approvals.mark_autostart_pending("unrelated_pending") is True
     # Keep the real user workbench out of discovery and install planning.
     monkeypatch.setattr(authoring_project_store, "list_records", lambda: [])
@@ -134,7 +124,6 @@ def market_install_environment(
         user_root=paths["USER_PLUGIN_CONFIG_ROOT"],
         state_root=paths["PLUGIN_STATE_ROOT"],
         service=service,
-        preference_store=preference_store,
     )
 
 
@@ -170,10 +159,10 @@ async def test_market_replacement_preserves_autostart_state(
 ) -> None:
     env = market_install_environment
     if auto_start is not None:
-        env.preference_store[PLUGIN_ID] = {"enabled": False, "auto_start": auto_start}
+        runtime_overrides.set_runtime_override(PLUGIN_ID, False, auto_start=auto_start)
     if pending:
         assert autostart_approvals.mark_autostart_pending(PLUGIN_ID) is True
-    before_preferences = deepcopy(env.preference_store)
+    before_preferences = runtime_overrides.load_runtime_overrides()
     before_pending = autostart_approvals.get_autostart_pending_snapshot()
     target = _write_plugin(env.user_root, version="1.0.0", payload="old code")
     next_version = "2.0.0" if mode == "upgrade" else "1.0.0"
@@ -253,7 +242,6 @@ async def test_market_replacement_preserves_autostart_state(
     runtime_overrides.reset_cache_for_testing()
     autostart_approvals._reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == before_preferences
-    assert env.preference_store == before_preferences
     assert autostart_approvals.get_autostart_pending_snapshot() == before_pending
 
 
@@ -264,7 +252,7 @@ async def test_market_first_install_still_disables_and_gates_autostart(
 ) -> None:
     env = market_install_environment
     if previous_auto_start is not None:
-        env.preference_store[PLUGIN_ID] = {"enabled": True, "auto_start": previous_auto_start}
+        runtime_overrides.set_runtime_override(PLUGIN_ID, True, auto_start=previous_auto_start)
 
     result = await _upload_market_package(env, mode="install", version="1.0.0")
 
@@ -275,7 +263,10 @@ async def test_market_first_install_still_disables_and_gates_autostart(
     runtime_overrides.reset_cache_for_testing()
     override = runtime_overrides.get_runtime_override_entry(PLUGIN_ID)
     assert override["auto_start"] is False
-    assert env.preference_store["unrelated"] == {"enabled": False, "auto_start": True}
+    assert runtime_overrides.get_runtime_override_entry("unrelated") == {
+        "enabled": False,
+        "auto_start": True,
+    }
     autostart_approvals._reset_cache_for_testing()
     assert autostart_approvals.get_autostart_pending_snapshot() == {"unrelated_pending", PLUGIN_ID}
 
@@ -290,22 +281,36 @@ async def test_first_install_persists_off_before_promotion_without_a_second_writ
     The post-install pass is idempotent for the manifest ID already protected by
     the real install plan; it does not depend on another successful disk write.
     """
+    from plugin.server.infrastructure import host_state_store as hss_module
+
     env = market_install_environment
-    before = deepcopy(env.preference_store)
-    save_preferences = runtime_overrides._save_to_disk
+    before = runtime_overrides.load_runtime_overrides()
+    original_mutate = runtime_overrides._mutate_host_state
+    original_atomic_write = hss_module.atomic_write_json
+    in_override_mutate = False
     writes = []
 
-    def fail_if_not_preflight(value):
-        writes.append(deepcopy(value))
-        assert not (env.user_root / PLUGIN_ID).exists(), "preferences must precede code promotion"
-        assert not list((env.user_root / ".g").glob(f"*/{PLUGIN_ID}")), (
-            "preferences must precede code promotion"
-        )
-        if first_write_fails or len(writes) > 1:
-            raise runtime_overrides.RuntimeOverrideWriteError("preference store is read-only")
-        save_preferences(value)
+    def tracked_atomic_write(path, data, *args, **kwargs):
+        if in_override_mutate:
+            writes.append(deepcopy(data))
+            assert not (env.user_root / PLUGIN_ID).exists(), "preferences must precede code promotion"
+            assert not list((env.user_root / ".g").glob(f"*/{PLUGIN_ID}")), (
+                "preferences must precede code promotion"
+            )
+            if first_write_fails or len(writes) > 1:
+                raise OSError("preference store is read-only")
+        return original_atomic_write(path, data, *args, **kwargs)
 
-    monkeypatch.setattr(runtime_overrides, "_save_to_disk", fail_if_not_preflight)
+    def tracked_override_mutate(fn):
+        nonlocal in_override_mutate
+        in_override_mutate = True
+        try:
+            return original_mutate(fn)
+        finally:
+            in_override_mutate = False
+
+    monkeypatch.setattr(hss_module, "atomic_write_json", tracked_atomic_write)
+    monkeypatch.setattr(runtime_overrides, "_mutate_host_state", tracked_override_mutate)
     if first_write_fails:
         with pytest.raises(ServerDomainError) as raised:
             await _upload_market_package(env, mode="install", version="1.0.0")
@@ -328,7 +333,6 @@ async def test_first_install_persists_off_before_promotion_without_a_second_writ
     assert len(writes) == 1
     runtime_overrides.reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == expected
-    assert env.preference_store == expected
 
 
 @pytest.mark.asyncio

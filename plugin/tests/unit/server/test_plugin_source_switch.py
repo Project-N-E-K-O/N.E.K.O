@@ -226,10 +226,11 @@ async def test_switch_builtin_to_generation_promotes_user_code_without_touching_
 
         entry = store.get_plugin_entry("study_companion")
         assert entry is not None
-        assert entry["install"]["channel"] == "market"
-        assert entry["install"]["rel_code_path"] == result.rel_code_path
-        assert entry["runtime"]["autostart_approved"] is False
-        assert entry["runtime"]["autostart_pending"] is True
+        inst = store.get_install_record("study_companion")
+        assert inst is not None
+        assert inst["channel"] == "market"
+        assert inst["rel_code_path"] == result.rel_code_path
+        assert entry["runtime"]["autostart_gate"] == "pending"
         assert catalog.resolve_active_dir("study_companion", include_projects=False) == result.plugin_dir
     finally:
         with state.acquire_plugins_write_lock():

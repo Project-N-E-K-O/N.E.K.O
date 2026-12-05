@@ -49,6 +49,7 @@ from plugin.logging_config import get_logger
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
+    iter_installs_in_doc,
     validate_relative_path,
 )
 from plugin.utils.long_path import to_long_path
@@ -230,15 +231,6 @@ def normalize_rel_key(rel_path: str) -> str:
 
 
 _normalize_rel_key = normalize_rel_key
-
-
-def _is_active_user_install(inst: Any) -> bool:
-    if not isinstance(inst, Mapping) or bool(inst.get("removed", False)):
-        return False
-    if inst.get("root_id") != "user":
-        return False
-    rel = inst.get("rel_code_path")
-    return isinstance(rel, str) and bool(rel.strip())
 
 
 class PluginCodeCatalog:
@@ -509,44 +501,24 @@ class PluginCodeCatalog:
         records: list[tuple[str, dict[str, Any]]] = []
         seen_rel_keys: set[str] = set()
 
-        plugins = snap.get("plugins")
-        if isinstance(plugins, Mapping):
-            for pid, entry in sorted(plugins.items()):
-                if not isinstance(pid, str) or not isinstance(entry, Mapping):
-                    continue
-                inst = entry.get("install")
-                if not _is_active_user_install(inst):
-                    continue
-                rel_key = normalize_rel_key(inst["rel_code_path"])
-                if rel_key in seen_rel_keys:
-                    continue
-                seen_rel_keys.add(rel_key)
-                raw_pid = inst.get("plugin_id")
-                effective_pid = (
-                    raw_pid.strip()
-                    if isinstance(raw_pid, str) and raw_pid.strip()
-                    else pid
-                )
-                records.append((effective_pid, dict(inst)))
-
-        aux_entries = snap.get("install_source_aux_entries")
-        if isinstance(aux_entries, list):
-            for inst in aux_entries:
-                if not _is_active_user_install(inst):
-                    continue
-                rel_raw = str(inst["rel_code_path"])
-                rel_key = normalize_rel_key(rel_raw)
-                if rel_key in seen_rel_keys:
-                    continue
-                seen_rel_keys.add(rel_key)
-                raw_pid = inst.get("plugin_id")
-                stem = Path(rel_raw.replace("\\", "/")).name
-                effective_pid = (
-                    raw_pid.strip()
-                    if isinstance(raw_pid, str) and raw_pid.strip()
-                    else stem
-                )
-                records.append((effective_pid, dict(inst)))
+        for _install_key, inst in iter_installs_in_doc(
+            snap, root_id="user", include_removed=False
+        ):
+            rel_raw = inst.get("rel_code_path")
+            if not isinstance(rel_raw, str) or not rel_raw.strip():
+                continue
+            rel_key = normalize_rel_key(rel_raw)
+            if rel_key in seen_rel_keys:
+                continue
+            seen_rel_keys.add(rel_key)
+            raw_pid = inst.get("plugin_id")
+            stem = Path(rel_raw.replace("\\", "/")).name
+            effective_pid = (
+                raw_pid.strip()
+                if isinstance(raw_pid, str) and raw_pid.strip()
+                else stem
+            )
+            records.append((effective_pid, dict(inst)))
 
         return records
 

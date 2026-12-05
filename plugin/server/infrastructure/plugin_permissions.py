@@ -47,7 +47,6 @@ from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_UNSUPPORTED_VERSION,
     HOST_STATE_WRITE_FAILED,
     HostStateStore,
-    adapt_legacy_config_manager,
     get_host_state_store,
     maintenance_mode_error_types,
     make_default_permissions_entry,
@@ -321,7 +320,7 @@ def _restore_legacy_denial(record: dict, took_back_grant: bool) -> None:
         isinstance(entry, dict) and entry.get("state") == STATE_GRANTED
         for entry in (record.get("permissions") or {}).values()
     ):
-        record.pop(LEGACY_DENIAL_SUPERSEDED, None)
+        record[LEGACY_DENIAL_SUPERSEDED] = False
 
 
 def _drop_for_source_change(record: dict) -> None:
@@ -331,22 +330,7 @@ def _drop_for_source_change(record: dict) -> None:
             record.pop(marker, None)
 
 
-_KNOWN_HOST_PERMS_KEYS = frozenset(
-    {
-        "source",
-        "grants",
-        "legacy_denied",
-        "legacy_approved",
-        "legacy_denial_superseded",
-        "grants_reset",
-        "grants_reset_at",
-        "grants_reset_reason",
-        "source_changed_at",
-        "legacy_decided_at",
-        "updated_at",
-    }
-)
-_KNOWN_RECORD_KEYS = frozenset(
+_COMPACT_KNOWN_KEYS = frozenset(
     {
         "source",
         "permissions",
@@ -354,115 +338,68 @@ _KNOWN_RECORD_KEYS = frozenset(
         LEGACY_APPROVED,
         LEGACY_DENIAL_SUPERSEDED,
         GRANTS_RESET,
-        "source_changed_at",
         LEGACY_DECIDED_AT,
+        "source_changed_at",
         "updated_at",
     }
 )
 
 
-def _is_empty_host_perms(perms: dict[str, Any] | None) -> bool:
+def _compact_permission_record(perms: Any) -> dict[str, Any] | None:
+    """Return a clean external view omitting falsy/null optional markers."""
     if not isinstance(perms, dict):
-        return True
-    if any(k not in _KNOWN_HOST_PERMS_KEYS for k in perms):
-        return False
-    return (
-        perms.get("source") is None
-        and not perms.get("grants")
-        and not perms.get("legacy_denied")
-        and not perms.get("legacy_approved")
-        and not perms.get("legacy_denial_superseded")
-        and not perms.get("grants_reset")
-        and perms.get("source_changed_at") is None
-        and not perms.get("legacy_decided_at")
-        and not perms.get("updated_at")
-    )
-
-
-def _host_perms_to_record(perms: dict[str, Any] | None) -> dict[str, Any]:
-    """Convert ``HostStateStore`` plugin permissions block to external record shape."""
-    if _is_empty_host_perms(perms):
-        return {}
-    assert isinstance(perms, dict)
-    record: dict[str, Any] = {
+        return None
+    compact: dict[str, Any] = {
         "source": copy.deepcopy(perms.get("source")),
-        "permissions": copy.deepcopy(perms.get("grants") or {}),
+        "permissions": copy.deepcopy(perms.get("permissions") or {}),
     }
-    if perms.get("legacy_denied"):
-        record[LEGACY_DENIED] = True
-    if perms.get("legacy_approved"):
-        record[LEGACY_APPROVED] = True
-    if perms.get("legacy_denial_superseded"):
-        record[LEGACY_DENIAL_SUPERSEDED] = True
-    if perms.get("grants_reset"):
-        record[GRANTS_RESET] = {
-            "at": perms.get("grants_reset_at") or perms.get("source_changed_at"),
-            "reason": perms.get("grants_reset_reason") or RESET_SOURCE_CHANGED,
-        }
-    if isinstance(perms.get("legacy_decided_at"), str) and perms["legacy_decided_at"]:
-        record[LEGACY_DECIDED_AT] = perms["legacy_decided_at"]
-    if isinstance(perms.get("source_changed_at"), str) and perms["source_changed_at"]:
-        record["source_changed_at"] = perms["source_changed_at"]
-    if isinstance(perms.get("updated_at"), str) and perms["updated_at"]:
-        record["updated_at"] = perms["updated_at"]
-    for key, value in perms.items():
-        if key not in _KNOWN_HOST_PERMS_KEYS:
-            record[key] = copy.deepcopy(value)
-    return record
+    for key in (LEGACY_DENIED, LEGACY_APPROVED, LEGACY_DENIAL_SUPERSEDED):
+        if perms.get(key):
+            compact[key] = True
+    reset = perms.get(GRANTS_RESET)
+    if isinstance(reset, dict):
+        compact[GRANTS_RESET] = copy.deepcopy(reset)
+    for key in (LEGACY_DECIDED_AT, "source_changed_at", "updated_at"):
+        val = perms.get(key)
+        if isinstance(val, str) and val:
+            compact[key] = val
+    for key, val in perms.items():
+        if key not in _COMPACT_KNOWN_KEYS:
+            compact[key] = copy.deepcopy(val)
+    if (
+        compact["source"] is None
+        and not compact["permissions"]
+        and len(compact) == 2
+    ):
+        return None
+    return compact
 
 
-def _record_to_host_perms(record: dict[str, Any] | None) -> dict[str, Any]:
-    """Convert external permission record shape to ``HostStateStore`` permissions block."""
-    if not record:
-        return make_default_permissions_entry()
-    raw_reset = record.get(GRANTS_RESET)
-    perms: dict[str, Any] = {
-        "source": copy.deepcopy(record.get("source")),
-        "grants": copy.deepcopy(record.get("permissions") or {}),
-        "legacy_denied": bool(record.get(LEGACY_DENIED, False)),
-        "legacy_denial_superseded": bool(record.get(LEGACY_DENIAL_SUPERSEDED, False)),
-        "grants_reset": bool(raw_reset),
-        "source_changed_at": (
-            record["source_changed_at"]
-            if isinstance(record.get("source_changed_at"), str)
-            and record["source_changed_at"]
-            else None
-        ),
-    }
-    if record.get(LEGACY_APPROVED):
-        perms["legacy_approved"] = True
-    if isinstance(record.get(LEGACY_DECIDED_AT), str) and record[LEGACY_DECIDED_AT]:
-        perms["legacy_decided_at"] = record[LEGACY_DECIDED_AT]
-    if isinstance(raw_reset, dict):
-        if isinstance(raw_reset.get("at"), str):
-            perms["grants_reset_at"] = raw_reset["at"]
-        if isinstance(raw_reset.get("reason"), str):
-            perms["grants_reset_reason"] = raw_reset["reason"]
-    if isinstance(record.get("updated_at"), str) and record["updated_at"]:
-        perms["updated_at"] = record["updated_at"]
-    for key, value in record.items():
-        if key not in _KNOWN_RECORD_KEYS:
-            perms[key] = copy.deepcopy(value)
-    return perms
+def _is_empty_permissions(perms: dict[str, Any] | None) -> bool:
+    return _compact_permission_record(perms) is None
 
 
 def _entry_is_empty(entry: dict[str, Any]) -> bool:
     return (
-        entry.get("install") is None
-        and entry.get("runtime") == make_default_runtime_entry()
-        and _is_empty_host_perms(entry.get("permissions"))
+        entry.get("runtime") == make_default_runtime_entry()
+        and _is_empty_permissions(entry.get("permissions"))
     )
 
 
 class PluginPermissionStore:
     def __init__(
         self,
-        manager=None,
+        config_manager_or_store=None,
         *,
         source_resolver: SourceResolver | None = None,
         host_state_store: HostStateStore | None = None,
     ):
-        self._manager_override = manager
+        if host_state_store is None and isinstance(
+            config_manager_or_store, HostStateStore
+        ):
+            host_state_store = config_manager_or_store
+            config_manager_or_store = None
+        self._manager_override = config_manager_or_store
         self._source_resolver = source_resolver
         self._host_state_store_override = host_state_store
         self._lock = threading.RLock()
@@ -486,10 +423,10 @@ class PluginPermissionStore:
                 raise _read_failed("Plugin permission storage is unavailable") from exc
             config_dir = path.parent
             if self._owned_store is None or self._owned_store_path != path:
-                cm = adapt_legacy_config_manager(
-                    self._manager_override,
-                    config_dir=config_dir,
-                    legacy_filenames=(LEGACY_PERMISSIONS_FILENAME,),
+                cm = (
+                    self._manager_override
+                    if hasattr(self._manager_override, "assert_json_config_writable")
+                    else None
                 )
                 self._owned_store = HostStateStore(path=path, config_manager=cm)
                 self._owned_store_path = path
@@ -624,15 +561,15 @@ class PluginPermissionStore:
         entry = snap["plugins"].get(plugin_id)
         if not isinstance(entry, dict):
             return None
-        record = _host_perms_to_record(entry.get("permissions"))
-        return record if record else None
+        return _compact_permission_record(entry.get("permissions"))
 
     @staticmethod
     def _write_record_into_draft(
         draft: dict[str, Any], plugin_id: str, record: dict[str, Any] | None
     ) -> None:
         plugins = draft["plugins"]
-        if not record:
+        compact = _compact_permission_record(record)
+        if compact is None:
             entry = plugins.get(plugin_id)
             if isinstance(entry, dict):
                 entry["permissions"] = make_default_permissions_entry()
@@ -640,7 +577,9 @@ class PluginPermissionStore:
                     del plugins[plugin_id]
             return
         entry = plugins.setdefault(plugin_id, make_default_plugin_entry())
-        entry["permissions"] = _record_to_host_perms(record)
+        merged = make_default_permissions_entry()
+        merged.update(compact)
+        entry["permissions"] = merged
 
     # ------------------------------------------------------------------
     # Public API
@@ -672,15 +611,15 @@ class PluginPermissionStore:
             record["source_mismatch"] = (
                 known is not None and current is not None and known != current
             )
-            had_reset = GRANTS_RESET in record
+            had_reset = bool(record.get(GRANTS_RESET))
             saved_change = record.get("source_changed_at")
             self._apply_source(record, current)
-            if GRANTS_RESET in record and not had_reset:
+            if record.get(GRANTS_RESET) and not had_reset:
                 record[GRANTS_RESET] = {**record[GRANTS_RESET], "at": None}
-            if saved_change is None:
-                record.pop("source_changed_at", None)
-            else:
+            if saved_change is not None:
                 record["source_changed_at"] = saved_change
+            else:
+                record.pop("source_changed_at", None)
         return record
 
     def sync_source(self, plugin_id: str, current: PluginSource | None) -> dict:
@@ -708,10 +647,10 @@ class PluginPermissionStore:
                 was_first_binding = known is None
                 rec = copy.deepcopy(existing)
                 self._apply_source(rec, current)
-                first_binding_fallback = copy.deepcopy(rec)
+                first_binding_fallback = _compact_permission_record(rec) or {}
                 self._write_record_into_draft(draft, plugin_id, rec)
                 changed = True
-                return rec
+                return copy.deepcopy(first_binding_fallback)
 
             try:
                 result = self._mutate_store(
@@ -814,14 +753,13 @@ class PluginPermissionStore:
             def _apply(draft: dict[str, Any]) -> dict[str, Any]:
                 record = self._record_from_snapshot(draft, plugin_id)
                 if record is None:
-                    record = {
-                        "source": source.to_dict() if source is not None else None,
-                        "permissions": {},
-                    }
+                    record = make_default_permissions_entry()
+                    record["source"] = source.to_dict() if source is not None else None
                 else:
+                    record = copy.deepcopy(record)
                     self._apply_source(record, source)
                 now = _now()
-                record.pop(GRANTS_RESET, None)
+                record[GRANTS_RESET] = None
                 was_granted = _is_granted(record, permission_id)
                 record.setdefault("permissions", {})[permission_id] = {
                     "state": state,
@@ -835,7 +773,7 @@ class PluginPermissionStore:
                     _restore_legacy_denial(record, was_granted)
                 record["updated_at"] = now
                 self._write_record_into_draft(draft, plugin_id, record)
-                return record
+                return _compact_permission_record(record) or {}
 
             result = self._mutate_store(
                 store, _apply, changed_ids=frozenset({plugin_id})
@@ -887,17 +825,14 @@ class PluginPermissionStore:
                         record.get(LEGACY_DENIED) and known_id in LEGACY_IDS
                     ):
                         return record
-                rec = (
-                    copy.deepcopy(record)
-                    if record is not None
-                    else {
-                        "source": source.to_dict() if source is not None else None,
-                        "permissions": {},
-                    }
-                )
+                if record is not None:
+                    rec = copy.deepcopy(record)
+                else:
+                    rec = make_default_permissions_entry()
+                    rec["source"] = source.to_dict() if source is not None else None
                 self._apply_source(rec, source)
                 now = _now()
-                rec.pop(GRANTS_RESET, None)
+                rec[GRANTS_RESET] = None
                 was_granted = _is_granted(rec, known_id or permission_id)
                 permissions = rec.setdefault("permissions", {})
                 if known_id is None:
@@ -912,7 +847,7 @@ class PluginPermissionStore:
                 rec["updated_at"] = now
                 self._write_record_into_draft(draft, plugin_id, rec)
                 changed = True
-                return rec
+                return _compact_permission_record(rec) or {}
 
             result = self._mutate_store(
                 store, _apply, skip_if_unchanged=True
@@ -962,10 +897,8 @@ class PluginPermissionStore:
                 if prior is None:
                     if decision is None:
                         return {}
-                    record: dict[str, Any] = {
-                        "source": source.to_dict() if source is not None else None,
-                        "permissions": {},
-                    }
+                    record = make_default_permissions_entry()
+                    record["source"] = source.to_dict() if source is not None else None
                 else:
                     record = copy.deepcopy(prior)
                     self._apply_source(record, source)
@@ -989,10 +922,11 @@ class PluginPermissionStore:
                         "scope": SCOPE_ALL,
                         "decided_at": now,
                     }
-                for marker in _PLUGIN_MARKERS:
-                    record.pop(marker, None)
+                record[LEGACY_DENIED] = False
+                record[LEGACY_DENIAL_SUPERSEDED] = False
+                record.pop(LEGACY_APPROVED, None)
                 if decision is not None:
-                    record.pop(GRANTS_RESET, None)
+                    record[GRANTS_RESET] = None
                 if decision == "denied":
                     record[LEGACY_DENIED] = True
                     for permission_id in [
@@ -1005,14 +939,14 @@ class PluginPermissionStore:
                         del permissions[permission_id]
                 elif decision == "approved":
                     record[LEGACY_APPROVED] = True
-                if prior is not None and record == prior:
-                    return record
+                if prior is not None and (_compact_permission_record(record) or {}) == prior:
+                    return prior
                 record["updated_at"] = now
                 if decision != "approved":
                     record[LEGACY_DECIDED_AT] = now
                 changed = True
                 self._write_record_into_draft(draft, plugin_id, record)
-                return record
+                return _compact_permission_record(record) or {}
 
             result = self._mutate_store(store, _apply, skip_if_unchanged=True)
             if changed:

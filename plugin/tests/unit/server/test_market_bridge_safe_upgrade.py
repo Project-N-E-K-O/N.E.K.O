@@ -2146,8 +2146,10 @@ async def test_market_full_lifecycle_install_upgrade_override_uninstall_preserve
         assert gen1_dir.name == plugin_id
         assert gen1_dir.parent.parent == user_root / ".g"
         assert not (gen1_dir / "profiles").exists()
+        from plugin.server.infrastructure.host_state_store import get_install_record_in_doc
+
         snap1 = manager.host_state_store.snapshot()
-        assert snap1["plugins"][plugin_id]["install"]["vendor_key"] == expected_vendor_key
+        assert get_install_record_in_doc(snap1, plugin_id)["vendor_key"] == expected_vendor_key
 
         # Populate persistent state_dir (config/, data/, cache/)
         layout1 = resolve_plugin_layout(plugin_id, gen1_dir, storage_root=state_root)
@@ -2185,7 +2187,7 @@ async def test_market_full_lifecycle_install_upgrade_override_uninstall_preserve
         assert 'version = "2.0.0"' in (gen2_dir / "plugin.toml").read_text(encoding="utf-8")
         assert not (gen2_dir / "profiles").exists()
         snap2 = manager.host_state_store.snapshot()
-        assert snap2["plugins"][plugin_id]["install"]["vendor_key"] == expected_vendor_key
+        assert get_install_record_in_doc(snap2, plugin_id)["vendor_key"] == expected_vendor_key
         for path, data in state_sentinels.items():
             assert path.read_bytes() == data
 

@@ -668,21 +668,26 @@ def _setup_host_state_for_delete(
     host_store = hss_module.HostStateStore(path=store_path)
 
     if plugin_id is not None:
+        rel_path = rel_code_path or plugin_id
+
         def _seed(draft: dict) -> None:
-            entry = hss_module.make_default_plugin_entry()
-            entry["install"] = {
+            draft.setdefault("installs", {})[
+                hss_module.make_install_key("user", rel_path)
+            ] = {
                 "root_id": "user",
-                "rel_code_path": rel_code_path or plugin_id,
+                "rel_code_path": rel_path,
                 "plugin_id": plugin_id,
                 "channel": channel,
                 "reason": "user_requested",
                 "removed": False,
             }
-            if runtime_enabled is not None:
-                entry["runtime"]["enabled"] = runtime_enabled
-            if runtime_auto_start is not None:
-                entry["runtime"]["auto_start"] = runtime_auto_start
-            draft["plugins"][plugin_id] = entry
+            if runtime_enabled is not None or runtime_auto_start is not None:
+                entry = hss_module.make_default_plugin_entry()
+                if runtime_enabled is not None:
+                    entry["runtime"]["enabled"] = runtime_enabled
+                if runtime_auto_start is not None:
+                    entry["runtime"]["auto_start"] = runtime_auto_start
+                draft["plugins"][plugin_id] = entry
 
         host_store.mutate(_seed)
 
@@ -938,7 +943,7 @@ async def test_delete_manual_plugin_fails_before_runtime_or_filesystem_mutation(
     assert captured.value.details["plugin_id"] == "manual_plugin"
     assert captured.value.details["stage"] == "ownership"
     assert runtime_checks == []
-    assert host_store.snapshot()["plugins"]["manual_plugin"]["install"]["channel"] == "manual"
+    assert host_store.get_install_record("manual_plugin")["channel"] == "manual"
     assert plugin_dir.is_dir()
 
 
@@ -967,7 +972,7 @@ async def test_delete_reloads_install_source_before_ownership_gate(
     )
     # Simulate an out-of-process update flipping ownership to manual on disk.
     raw = json.loads(host_store.path.read_text(encoding="utf-8"))
-    raw["plugins"]["managed_plugin"]["install"]["channel"] = "manual"
+    raw["installs"]["user:managed_plugin"]["channel"] = "manual"
     raw["state_rev"] += 1
     host_store.path.write_text(json.dumps(raw), encoding="utf-8")
 
@@ -1099,7 +1104,6 @@ def test_delete_path_guard_rejects_builtin_and_state_roots(
 async def test_start_plugin_persists_intent_after_success_and_migrates_resolved_ids(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
     persist_fails: bool,
     refreshed_plugin_id: str,
     resolved_plugin_id: str,
@@ -1190,12 +1194,12 @@ async def test_start_plugin_persists_intent_after_success_and_migrates_resolved_
         assert response["success"] is True
         assert seen["override_at_refresh"] is False
         if persist_fails:
-            assert _isolate_runtime_overrides == {"demo_plugin": False}
+            assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": False}
             assert response["partial_success"] is True
             assert response["preference_persisted"] is False
             assert response["runtime_state_changed"] is True
         else:
-            assert _isolate_runtime_overrides == {
+            assert runtime_overrides_module.load_runtime_overrides() == {
                 resolved_plugin_id: {"enabled": True, "auto_start": True},
             }
             assert response["preference_persisted"] is True
@@ -1218,7 +1222,6 @@ async def test_start_plugin_persists_intent_after_success_and_migrates_resolved_
 @pytest.mark.asyncio
 async def test_start_plugin_refresh_failure_does_not_persist_user_intent(
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     runtime_overrides_module.set_runtime_override(
         "failed_plugin",
@@ -1242,7 +1245,7 @@ async def test_start_plugin_refresh_failure_does_not_persist_user_intent(
         )
 
     assert exc_info.value.code == "PLUGIN_REGISTRY_CONFLICT"
-    assert _isolate_runtime_overrides == {
+    assert runtime_overrides_module.load_runtime_overrides() == {
         "failed_plugin": {"enabled": False, "auto_start": False},
     }
 
@@ -3029,7 +3032,7 @@ async def test_delete_plugin_retains_profile_and_restarts_after_code_staging_fai
         assert plugin_dir.is_dir()
         assert config_path.is_file()
         assert restart_calls == ["running_plugin"]
-        assert host_store.snapshot()["plugins"]["running_plugin"]["install"]["channel"] == "market"
+        assert host_store.get_install_record("running_plugin")["channel"] == "market"
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
@@ -3320,7 +3323,6 @@ async def test_concurrent_stops_do_not_teardown_the_same_host_twice(
 async def test_stop_plugin_persist_user_intent_writes_runtime_override(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = tmp_path / "demo_plugin" / "plugin.toml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3339,7 +3341,7 @@ async def test_stop_plugin_persist_user_intent_writes_runtime_override(
 
         service = module.PluginLifecycleService()
         await service.stop_plugin("demo_plugin", persist_user_intent=True)
-        assert _isolate_runtime_overrides == {
+        assert runtime_overrides_module.load_runtime_overrides() == {
             "demo_plugin": {"enabled": False, "auto_start": False},
         }
         assert runtime_overrides_module.get_runtime_override("demo_plugin") is False
@@ -3363,7 +3365,6 @@ async def test_stop_plugin_persist_user_intent_writes_runtime_override(
 async def test_stop_plugin_internal_call_does_not_touch_override(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = tmp_path / "demo_plugin" / "plugin.toml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3381,7 +3382,7 @@ async def test_stop_plugin_internal_call_does_not_touch_override(
 
         service = module.PluginLifecycleService()
         await service.stop_plugin("demo_plugin")
-        assert _isolate_runtime_overrides == {"demo_plugin": True}
+        assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": True}
         assert runtime_overrides_module.get_runtime_override("demo_plugin") is True
     finally:
         with module.state.acquire_plugins_write_lock():
@@ -3402,7 +3403,6 @@ async def test_stop_plugin_internal_call_does_not_touch_override(
 async def test_stop_plugin_can_leave_auto_start_unchanged_when_sync_is_disabled(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = tmp_path / "demo_plugin" / "plugin.toml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3428,7 +3428,7 @@ async def test_stop_plugin_can_leave_auto_start_unchanged_when_sync_is_disabled(
             persist_user_intent=True,
         )
 
-        assert _isolate_runtime_overrides == {
+        assert runtime_overrides_module.load_runtime_overrides() == {
             "demo_plugin": {"enabled": True, "auto_start": True},
         }
     finally:
@@ -4106,7 +4106,6 @@ def test_sync_auto_start_on_toggle_defaults_to_false(monkeypatch: pytest.MonkeyP
 )
 def test_manual_toggle_auto_start_follows_sync_flag(
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
     sync_enabled: bool,
     enabled: bool,
     expected: dict[str, bool],
@@ -4121,7 +4120,7 @@ def test_manual_toggle_auto_start_follows_sync_flag(
     persisted = module._persist_user_runtime_intent("demo_plugin", enabled)
 
     assert persisted is (enabled or sync_enabled)
-    assert _isolate_runtime_overrides == {"demo_plugin": expected}
+    assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": expected}
 
 
 @pytest.mark.plugin_unit
@@ -4129,7 +4128,6 @@ def test_manual_toggle_auto_start_follows_sync_flag(
 async def test_stop_plugin_leaves_auto_start_unchanged_by_default(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4147,7 +4145,7 @@ async def test_stop_plugin_leaves_auto_start_unchanged_by_default(
 
         assert response["preference_persisted"] is False
         # Nothing is persisted, so the next launch still autostarts it.
-        assert _isolate_runtime_overrides == {
+        assert runtime_overrides_module.load_runtime_overrides() == {
             "demo_plugin": {"enabled": True, "auto_start": True},
         }
     finally:
@@ -4161,7 +4159,6 @@ async def test_stop_plugin_leaves_auto_start_unchanged_by_default(
 async def test_set_plugin_auto_start_keeps_process_and_unblocks_next_launch(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
     auto_start: bool,
     has_enabled_override: bool,
 ) -> None:
@@ -4199,7 +4196,7 @@ async def test_set_plugin_auto_start_keeps_process_and_unblocks_next_launch(
         assert response["auto_start"] is auto_start
         # Turning auto-start on lifts the enabled=false a stop left behind and
         # the pending approval, or the next launch would still skip it.
-        assert _isolate_runtime_overrides == {
+        assert runtime_overrides_module.load_runtime_overrides() == {
             "demo_plugin": {
                 **({"enabled": auto_start} if has_enabled_override or auto_start else {}),
                 "auto_start": auto_start,
@@ -4246,7 +4243,6 @@ def test_auto_start_registry_publication_updates_both_fields_before_invalidating
 async def test_auto_start_toggle_with_unreadable_approval_store(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
     auto_start: bool,
 ) -> None:
     from plugin.server.infrastructure import autostart_approvals
@@ -4271,11 +4267,11 @@ async def test_auto_start_toggle_with_unreadable_approval_store(
                 await module.PluginLifecycleService().set_plugin_auto_start("demo_plugin", True)
             assert exc_info.value.code == "PLUGIN_AUTOSTART_APPROVAL_PERSIST_FAILED"
             assert exc_info.value.status_code == 500
-            assert _isolate_runtime_overrides == {}
+            assert runtime_overrides_module.load_runtime_overrides() == {}
         else:
             result = await module.PluginLifecycleService().set_plugin_auto_start("demo_plugin", False)
             assert result["success"] is True
-            assert _isolate_runtime_overrides == {"demo_plugin": {"auto_start": False}}
+            assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": {"auto_start": False}}
         with module.state.acquire_plugins_read_lock():
             assert module.state.plugins["demo_plugin"]["runtime_auto_start"] is False
     finally:
@@ -4287,7 +4283,6 @@ async def test_auto_start_toggle_with_unreadable_approval_store(
 @pytest.mark.asyncio
 async def test_set_plugin_auto_start_without_enabled_override_stores_auto_start_only(
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4296,7 +4291,7 @@ async def test_set_plugin_auto_start_without_enabled_override_stores_auto_start_
 
         await module.PluginLifecycleService().set_plugin_auto_start("demo_plugin", False)
 
-        assert _isolate_runtime_overrides == {"demo_plugin": {"auto_start": False}}
+        assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": {"auto_start": False}}
         assert runtime_overrides_module.get_runtime_override("demo_plugin") is None
         assert runtime_overrides_module.get_runtime_auto_start_override("demo_plugin") is False
     finally:
@@ -4305,9 +4300,7 @@ async def test_set_plugin_auto_start_without_enabled_override_stores_auto_start_
 
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
-async def test_set_plugin_auto_start_unknown_plugin_is_404(
-    _isolate_runtime_overrides: dict,
-) -> None:
+async def test_set_plugin_auto_start_unknown_plugin_is_404() -> None:
     backup = _backup_lifecycle_state()
     try:
         with module.state.acquire_plugins_write_lock():
@@ -4316,7 +4309,7 @@ async def test_set_plugin_auto_start_unknown_plugin_is_404(
             await module.PluginLifecycleService().set_plugin_auto_start("missing", True)
         assert exc_info.value.code == "PLUGIN_NOT_FOUND"
         assert exc_info.value.status_code == 404
-        assert _isolate_runtime_overrides == {}
+        assert runtime_overrides_module.load_runtime_overrides() == {}
     finally:
         _restore_lifecycle_state(*backup)
 
@@ -4356,7 +4349,6 @@ async def test_set_plugin_auto_start_persist_failure_keeps_registry(
 async def test_set_plugin_auto_start_rolls_back_preference_when_approval_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4385,7 +4377,6 @@ async def test_set_plugin_auto_start_rolls_back_preference_when_approval_fails(
 async def test_set_plugin_auto_start_keeps_pending_when_rollback_also_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4413,7 +4404,6 @@ async def test_set_plugin_auto_start_keeps_pending_when_rollback_also_fails(
 async def test_set_plugin_auto_start_leaves_approval_pending_when_preference_write_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4444,7 +4434,6 @@ async def test_set_plugin_auto_start_leaves_approval_pending_when_preference_wri
 async def test_start_plugins_batch_with_refresh_registry_uses_borrowed_lock_without_deadlock(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     from plugin.server.application.plugins import registry_service as registry_service_module
 

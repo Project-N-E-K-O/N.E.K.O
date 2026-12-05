@@ -36,6 +36,10 @@ class ConfigManager:
     def get_runtime_config_path(self, name):
         return self.root / name
 
+    def assert_json_config_writable(self, _name: str) -> None:
+        if self.fail is not None:
+            raise self.fail
+
     def save_json_config(self, name, data):
         if self.fail is not None:
             raise self.fail
@@ -631,7 +635,7 @@ async def test_a_fallback_snapshot_is_rebuilt_once_reads_recover(monkeypatch, se
 
     monkeypatch.setattr(permission_service, "permission_record", flaky)
     # The store changes behind a failing read (e.g. edited on disk).
-    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["grants"].clear())
+    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
     service.notify(frozenset({"demo"}))
     await _until(lambda: host.pushes and "demo" in service._timers)
     assert host.permissions.get(MEMORY_READ).status == "granted"  # last read
@@ -707,7 +711,7 @@ async def test_a_failed_send_keeps_retrying_an_unreadable_store(monkeypatch, ser
         return real_record(plugin_id)
 
     monkeypatch.setattr(permission_service, "permission_record", flaky)
-    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["grants"].clear())
+    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
     host.fail = RuntimeError("downlink busy")  # the fallback push is not delivered either
     service.notify(frozenset({"demo"}))
     # The failing send happened and a read retry is pending.
@@ -761,7 +765,7 @@ async def test_a_fallback_launch_push_is_retried_by_the_service(monkeypatch, sto
             return real_record(plugin_id)
 
         monkeypatch.setattr(permission_service, "permission_record", flaky)
-        store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["grants"].clear())
+        store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
         assert await permission_push.push_permissions("demo", host)
         await _until(lambda: "demo" in service._timers)
         broken["on"] = False
@@ -807,7 +811,7 @@ async def test_a_failed_send_after_a_read_retry_keeps_retrying(monkeypatch, serv
         return real_record(plugin_id)
 
     monkeypatch.setattr(permission_service, "permission_record", flaky)
-    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["grants"].clear())
+    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
     service.notify(frozenset({"demo"}))
     await _until(lambda: host.pushes and "demo" in service._timers and _idle(service))
     # The read recovers but that send fails: a retry must remain.
@@ -948,7 +952,7 @@ def test_a_read_overtaken_by_a_reload_is_read_again_before_it_is_remembered(monk
             # Another thread reloads the store (e.g. from a new path) and the
             # grant is now denied there; this read already saw "granted".
             store._resolve_store()[0].mutate(
-                lambda d: d["plugins"]["demo"]["permissions"]["grants"][MEMORY_READ].__setitem__("state", "denied")
+                lambda d: d["plugins"]["demo"]["permissions"]["permissions"][MEMORY_READ].__setitem__("state", "denied")
             )
             permission_service._on_store_change(None)
         return record

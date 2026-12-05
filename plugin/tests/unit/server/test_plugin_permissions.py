@@ -39,17 +39,18 @@ class ConfigManager:
     def __init__(self, root: Path):
         self.root = root
         self.fail: Exception | None = None
+        self.fail_name: str | None = None
         self.saves = 0
 
     def get_runtime_config_path(self, name):
         return self.root / name
 
-    def save_json_config(self, name, data):
+    def assert_json_config_writable(self, name):
         if self.fail is not None:
             raise self.fail
+        if self.fail_name is not None and self.fail_name == name:
+            raise OSError("disk full")
         self.saves += 1
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(json.dumps(data), encoding="utf-8")
 
 
 @pytest.fixture
@@ -87,6 +88,7 @@ def _host_state_doc(**overrides) -> dict:
         "state_rev": 1,
         "exec_root_scope": "default",
         "permission_switch": {"checks_disabled": False, "updated_at": None},
+        "installs": {},
         "plugins": {},
         "vendor_refs": {},
         "pending_gc": [],
@@ -341,23 +343,23 @@ def test_source_resolver_failure_imports_without_source(manager):
         (json.dumps({"schema_version": True, "plugins": {}}), "PLUGIN_PERMISSIONS_CORRUPT"),
         (json.dumps(_host_state_doc(plugins={"x": []})), "PLUGIN_PERMISSIONS_CORRUPT"),
         (
-            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": []}})),
+            json.dumps(_host_state_doc(plugins={"x": {"runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"}, "permissions": []}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (
-            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": {"source": None, "grants": {"p": "granted"}, "legacy_denied": True, "legacy_denial_superseded": False, "grants_reset": False, "source_changed_at": None}}})),
+            json.dumps(_host_state_doc(plugins={"x": {"runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"}, "permissions": {"source": None, "permissions": {"p": "granted"}, "legacy_denied": True, "legacy_denial_superseded": False, "grants_reset": None, "source_changed_at": None}}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (
-            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": {"source": None, "grants": {"p": {"state": "maybe"}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": False, "source_changed_at": None}}})),
+            json.dumps(_host_state_doc(plugins={"x": {"runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"}, "permissions": {"source": None, "permissions": {"p": {"state": "maybe"}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": None, "source_changed_at": None}}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (
-            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": {"source": None, "grants": {"p": {"state": []}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": False, "source_changed_at": None}}})),
+            json.dumps(_host_state_doc(plugins={"x": {"runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"}, "permissions": {"source": None, "permissions": {"p": {"state": []}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": None, "source_changed_at": None}}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (
-            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": {"source": None, "grants": {"p": {"state": {}}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": False, "source_changed_at": None}}})),
+            json.dumps(_host_state_doc(plugins={"x": {"runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"}, "permissions": {"source": None, "permissions": {"p": {"state": {}}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": None, "source_changed_at": None}}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (json.dumps({"schema_version": 2, "plugins": {}}), "PLUGIN_PERMISSIONS_UNSUPPORTED_VERSION"),
@@ -570,7 +572,7 @@ def test_clear_removes_a_stored_id_the_vocabulary_no_longer_has(manager):
     store = PluginPermissionStore(manager)
     store.decide("x", MEMORY_READ, "granted")
     document = json.loads(_new_file(manager).read_text(encoding="utf-8"))
-    document["plugins"]["x"]["permissions"]["grants"]["system.retired:read"] = {
+    document["plugins"]["x"]["permissions"]["permissions"]["system.retired:read"] = {
         "state": "granted",
         "condition": "in_use",
         "scope": "all",
@@ -590,7 +592,7 @@ def test_clearing_a_dropped_id_while_the_source_changes_commits_the_change(manag
     store = PluginPermissionStore(manager)
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
     document = json.loads(_new_file(manager).read_text(encoding="utf-8"))
-    document["plugins"]["x"]["permissions"]["grants"]["system.retired:read"] = {
+    document["plugins"]["x"]["permissions"]["permissions"]["system.retired:read"] = {
         "state": "granted",
         "condition": "in_use",
         "scope": "all",
@@ -653,7 +655,7 @@ def test_first_known_source_binds_without_invalidating(manager):
 
     assert record["source"] == MARKET.to_dict()
     assert MEMORY_READ in record["permissions"]
-    assert "source_changed_at" not in record
+    assert record.get("source_changed_at") is None
 
 
 def test_changed_source_discards_grants_and_never_restores_them(manager):
@@ -1002,14 +1004,13 @@ def test_stored_undecided_entries_load_and_repeat_clears_do_not_write(manager):
             _host_state_doc(
                 plugins={
                     "x": {
-                        "install": None,
-                        "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                        "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"},
                         "permissions": {
                             "source": None,
-                            "grants": {MEMORY_READ: {"state": "undecided", "scope": "all"}},
+                            "permissions": {MEMORY_READ: {"state": "undecided", "scope": "all"}},
                             "legacy_denied": True,
                             "legacy_denial_superseded": False,
-                            "grants_reset": False,
+                            "grants_reset": None,
                             "source_changed_at": None,
                         },
                     }
@@ -1023,7 +1024,7 @@ def test_stored_undecided_entries_load_and_repeat_clears_do_not_write(manager):
     record = store.clear("x", MEMORY_READ)
     assert record["permissions"][MEMORY_READ]["state"] == "undecided"
     # Nothing changed: the whole-plugin denial is not superseded either.
-    assert LEGACY_DENIAL_SUPERSEDED not in record
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED)
     assert manager.saves == 0
 
 
@@ -1064,7 +1065,7 @@ def test_reconcile_persists_a_source_change_and_never_revives_old_grants(
     install_sources["manager"] = FakeInstallSources([imported])  # A -> B
     permission_service.reconcile_permission_source("demo")
     on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))["plugins"]["demo"]["permissions"]
-    assert on_disk["grants"] == {}
+    assert on_disk["permissions"] == {}
     assert on_disk["source"] == {"channel": "imported", "fingerprint": "ef" * 32}
 
     install_sources["manager"] = FakeInstallSources([_lock_entry(channel="manual")])  # B -> A
@@ -1082,7 +1083,7 @@ def test_reconcile_persists_the_first_known_source(install_sources, monkeypatch,
 
     on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))["plugins"]["demo"]["permissions"]
     assert on_disk["source"] == MANUAL.to_dict()
-    assert MEMORY_READ in on_disk["grants"]
+    assert MEMORY_READ in on_disk["permissions"]
 
 
 def test_reconcile_with_unknown_source_keeps_grants(install_sources, monkeypatch, manager):
@@ -1117,15 +1118,6 @@ def test_reconcile_never_raises(install_sources, monkeypatch, manager, broken):
 
 class SelectiveConfigManager(ConfigManager):
     """Fails saves of one file only."""
-
-    def __init__(self, root):
-        super().__init__(root)
-        self.fail_name: str | None = None
-
-    def save_json_config(self, name, data):
-        if name == self.fail_name:
-            raise OSError("disk full")
-        super().save_json_config(name, data)
 
 
 @pytest.fixture
@@ -1195,8 +1187,8 @@ async def test_revoke_after_import_is_mirrored(consent_flow):
     assert consent_flow["legacy_bytes"]() == legacy
     record = consent_flow["permissions"].read("demo")
     assert MEMORY_READ not in record["permissions"]
-    assert LEGACY_DENIED not in record
-    assert LEGACY_APPROVED not in record
+    assert not record.get(LEGACY_DENIED)
+    assert not record.get(LEGACY_APPROVED)
 
 
 @pytest.mark.asyncio
@@ -1228,10 +1220,12 @@ async def test_approve_and_deny_are_mirrored_and_keep_permission_flow_decisions(
 
 @pytest.mark.asyncio
 async def test_mirror_write_failure_fails_the_operation_and_a_retry_converges(consent_flow):
+    from plugin.server.infrastructure.host_state_store import HOST_STATE_FILENAME
+
     service = consent_flow["service"]
     consent_flow["seed"]("demo", "approved", ["memory.read"])
     consent_flow["permissions"].read("demo")  # imported
-    consent_flow["manager"].fail_name = "plugin_permissions.json"
+    consent_flow["manager"].fail_name = HOST_STATE_FILENAME
 
     with pytest.raises(ServerDomainError) as captured:
         await service.revoke_plugin("demo")
@@ -1270,15 +1264,17 @@ async def test_mirror_first_loads_and_imports_inside_the_consent_operation(conse
 
 @pytest.mark.asyncio
 async def test_deny_mirror_failure_leaves_both_stores_unchanged(consent_flow):
+    from plugin.server.infrastructure.host_state_store import HOST_STATE_FILENAME
+
     consent_flow["seed"]("demo", "approved", ["memory.read"])
     consent_flow["permissions"].read("demo")
-    consent_flow["manager"].fail_name = "plugin_permissions.json"
+    consent_flow["manager"].fail_name = HOST_STATE_FILENAME
 
     with pytest.raises(ServerDomainError):
         await consent_flow["service"].deny_plugin("demo")
 
     assert consent_flow["consents"].read("demo")["decision"] == "approved"
-    assert LEGACY_DENIED not in consent_flow["permissions"].read("demo")
+    assert not consent_flow["permissions"].read("demo").get(LEGACY_DENIED)
 
 
 def test_mirror_applies_source_rules(manager):
@@ -1924,7 +1920,7 @@ def test_refusals_and_clears_keep_the_whole_plugin_denial(manager, decide):
 
     record = decide(store)
 
-    assert LEGACY_DENIAL_SUPERSEDED not in record
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED)
     assert record[LEGACY_DENIED] is True
     assert permission_service.consent_decision(record)["decision"] == "denied"
 
@@ -1947,7 +1943,7 @@ def test_consent_flow_decision_after_superseding_resets_the_markers(manager, dec
 
     record = store.apply_legacy_decision("x", decision, ["memory.read"] if decision else [])
 
-    assert LEGACY_DENIAL_SUPERSEDED not in record
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED)
     assert bool(record.get(LEGACY_DENIED)) is (decision == "denied")
     # A revocation keeps the grant made here, so the plugin still reads approved.
     expected = {"approved": "approved", "denied": "denied", None: "approved"}[decision]
@@ -1957,9 +1953,9 @@ def test_consent_flow_decision_after_superseding_resets_the_markers(manager, dec
 def test_decisions_on_a_record_without_a_denial_add_no_marker(manager):
     store = PluginPermissionStore(manager)
     record = store.decide("x", MEMORY_READ, "granted")
-    assert LEGACY_DENIAL_SUPERSEDED not in record
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED)
     record = store.clear("x", MEMORY_READ)
-    assert LEGACY_DENIAL_SUPERSEDED not in record
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED)
 
 
 @pytest.fixture
@@ -2043,7 +2039,7 @@ def test_per_permission_decision_without_a_legacy_record(decision_flow):
 
     assert set(record["permissions"]) == {MEMORY_READ}
     assert record["permissions"][MEMORY_READ]["state"] == "granted"
-    assert LEGACY_DENIAL_SUPERSEDED not in record
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED)
     assert consent_service.denied_plugin_ids(["demo"]) == set()
     assert decision_flow["legacy_bytes"]() is None
     record = permission_service.clear_permission("demo", MEMORY_READ)
@@ -2093,24 +2089,25 @@ def test_clear_that_changes_nothing_keeps_the_whole_plugin_denial(manager):
 
     record = store.clear("x", spawn)
 
-    assert LEGACY_DENIAL_SUPERSEDED not in record
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED)
     assert manager.saves == saves
     assert permission_service.consent_decision(store.read("x"))["decision"] == "denied"
 
     # Storing the answer time alone changes no permission either.
     record = store.clear("x", spawn, answer=True)
     assert record["permissions"][spawn]["state"] == "undecided"
-    assert LEGACY_DENIAL_SUPERSEDED not in record
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED)
     assert permission_service.consent_decision(record)["decision"] == "denied"
 
 
 def test_failed_store_write_leaves_the_legacy_file_alone(decision_flow):
     from plugin.server.application.plugins import consent_service
+    from plugin.server.infrastructure.host_state_store import HOST_STATE_FILENAME
 
     decision_flow["seed"]("demo", "denied")
     decision_flow["permissions"].read("demo")  # import saved before the failure
     legacy = decision_flow["legacy_bytes"]()
-    decision_flow["manager"].fail_name = "plugin_permissions.json"
+    decision_flow["manager"].fail_name = HOST_STATE_FILENAME
 
     with pytest.raises(ServerDomainError):
         permission_service.decide_permission("demo", MEMORY_READ, "granted")
@@ -2140,7 +2137,7 @@ def test_taking_the_last_grant_back_restores_the_whole_plugin_denial(decision_fl
     take_back("demo")
 
     record = decision_flow["permissions"].read("demo")
-    assert LEGACY_DENIAL_SUPERSEDED not in record and record[LEGACY_DENIED] is True
+    assert not record.get(LEGACY_DENIAL_SUPERSEDED) and record[LEGACY_DENIED] is True
     assert consent_service.denied_plugin_ids(["demo"]) == {"demo"}
     # Granting again lifts it again.
     permission_service.decide_permission("demo", MEMORY_READ, "granted")
@@ -2230,17 +2227,17 @@ def test_b17_mutators_refresh_before_no_op_check_and_export_draft_helpers(manage
         entry = hss.make_default_plugin_entry()
         entry["permissions"] = {
             "source": MARKET.to_dict(),
-            "grants": {MEMORY_READ: {"state": "granted", "condition": "in_use", "scope": "all"}},
+            "permissions": {MEMORY_READ: {"state": "granted", "condition": "in_use", "scope": "all"}},
             "legacy_denied": False,
             "legacy_denial_superseded": False,
-            "grants_reset": False,
+            "grants_reset": None,
             "source_changed_at": None,
         }
         draft["plugins"]["z"] = entry
 
         assert pp.reset_permissions_for_source_change_in_draft(draft, "z") is True
-        assert draft["plugins"]["z"]["permissions"]["grants"] == {}
-        assert draft["plugins"]["z"]["permissions"]["grants_reset"] is True
+        assert draft["plugins"]["z"]["permissions"]["permissions"] == {}
+        assert isinstance(draft["plugins"]["z"]["permissions"]["grants_reset"], dict)
         assert pp.forget_permissions_in_draft(draft, "z") is True
         assert "z" not in draft["plugins"]
         assert pp.forget_permissions_in_draft(draft, "z") is False

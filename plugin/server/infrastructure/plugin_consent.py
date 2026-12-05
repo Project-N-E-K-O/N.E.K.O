@@ -18,7 +18,6 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_FILENAME,
     HostStateStore,
-    adapt_legacy_config_manager,
     get_host_state_store,
     maintenance_mode_error_types,
     make_default_permissions_entry,
@@ -32,7 +31,7 @@ SCHEMA_VERSION = 2
 
 
 def _permissions_to_consent_view(perms: dict[str, Any]) -> dict[str, Any]:
-    grants = perms.get("grants") or {}
+    grants = perms.get("permissions") or {}
     granted = sorted(
         {
             spec.legacy_name
@@ -44,11 +43,9 @@ def _permissions_to_consent_view(perms: dict[str, Any]) -> dict[str, Any]:
         }
     )
     if perms.get("legacy_denied") and not perms.get("legacy_denial_superseded"):
-        decision: str = "denied"
-        approved: list[str] = []
+        decision, approved = "denied", []
     elif granted or perms.get("legacy_approved"):
-        decision = "approved"
-        approved = granted
+        decision, approved = "approved", granted
     else:
         return {}
     times = [
@@ -61,11 +58,7 @@ def _permissions_to_consent_view(perms: dict[str, Any]) -> dict[str, Any]:
         and (spec := PERMISSIONS.get(permission_id)) is not None
         and spec.legacy_name is not None
     ]
-    decided_at = (
-        max(times)
-        if times
-        else perms.get("legacy_decided_at") or perms.get("updated_at")
-    )
+    decided_at = max(times) if times else perms.get("legacy_decided_at") or perms.get("updated_at")
     return {
         "decision": decision,
         "approved_capabilities": approved,
@@ -73,37 +66,17 @@ def _permissions_to_consent_view(perms: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _read_error(exc: Exception, *, corrupt_locked: bool = False) -> ServerDomainError:
+def _consent_error(code: str, message: str, *, corrupt_locked: bool = False) -> ServerDomainError:
     details: dict[str, Any] = {"file": HOST_STATE_FILENAME}
     if corrupt_locked:
         details["corrupt_locked"] = True
-    return ServerDomainError(
-        "PLUGIN_CONSENT_READ_FAILED",
-        "Plugin consent records could not be read",
-        503,
-        details=details,
-    )
-
-
-def _write_error(exc: Exception, *, corrupt_locked: bool = False) -> ServerDomainError:
-    details: dict[str, Any] = {"file": HOST_STATE_FILENAME}
-    if corrupt_locked:
-        details["corrupt_locked"] = True
-    return ServerDomainError(
-        "PLUGIN_CONSENT_WRITE_FAILED",
-        "Plugin consent records could not be saved",
-        503,
-        details=details,
-    )
+    return ServerDomainError(code, message, 503, details=details)
 
 
 class PluginConsentStore:
-    def __init__(
-        self,
-        manager=None,
-        *,
-        host_state_store: HostStateStore | None = None,
-    ):
+    def __init__(self, manager=None, *, host_state_store: HostStateStore | None = None):
+        if host_state_store is None and isinstance(manager, HostStateStore):
+            host_state_store, manager = manager, None
         self._manager_override = manager
         self._host_state_store_override = host_state_store
         self._lock = threading.RLock()
@@ -115,23 +88,12 @@ class PluginConsentStore:
             return self._host_state_store_override, None
         if self._manager_override is not None:
             try:
-                path = Path(
-                    self._manager_override.get_runtime_config_path(HOST_STATE_FILENAME)
-                )
+                path = Path(self._manager_override.get_runtime_config_path(HOST_STATE_FILENAME))
             except (OSError, ValueError) as exc:
-                raise ServerDomainError(
-                    "PLUGIN_CONSENT_READ_FAILED",
-                    "Plugin consent storage is unavailable",
-                    503,
-                    details={"file": HOST_STATE_FILENAME},
-                ) from exc
+                raise _consent_error("PLUGIN_CONSENT_READ_FAILED", "Plugin consent storage is unavailable") from exc
             config_dir = path.parent
             if self._owned_store is None or self._owned_store_path != path:
-                cm = adapt_legacy_config_manager(
-                    self._manager_override,
-                    config_dir=config_dir,
-                    legacy_filenames=(LEGACY_FILENAME,),
-                )
+                cm = self._manager_override if hasattr(self._manager_override, "assert_json_config_writable") else None
                 self._owned_store = HostStateStore(path=path, config_manager=cm)
                 self._owned_store_path = path
             return self._owned_store, config_dir
@@ -141,24 +103,18 @@ class PluginConsentStore:
         store, config_dir = self._resolve_store()
         try:
             if not store.path.exists():
-                kwargs: dict[str, Any] = {}
-                if config_dir is not None:
-                    kwargs["data_root"] = config_dir
-                    kwargs["config_dir"] = config_dir
+                kwargs: dict[str, Any] = {"data_root": config_dir, "config_dir": config_dir} if config_dir else {}
                 ensure_imported_or_load(store, **kwargs)
             else:
                 store.refresh_if_changed()
         except ServerDomainError as exc:
             if exc.code == "PLUGIN_HOST_STATE_WRITE_FAILED":
-                raise _write_error(exc) from exc
-            raise _read_error(exc, corrupt_locked=store.corrupt_locked) from exc
+                raise _consent_error("PLUGIN_CONSENT_WRITE_FAILED", "Plugin consent records could not be saved") from exc
+            raise _consent_error("PLUGIN_CONSENT_READ_FAILED", "Plugin consent records could not be read", corrupt_locked=store.corrupt_locked) from exc
         except (OSError, *maintenance_mode_error_types()) as exc:
-            raise _write_error(exc) from exc
+            raise _consent_error("PLUGIN_CONSENT_WRITE_FAILED", "Plugin consent records could not be saved") from exc
         if store.corrupt_locked:
-            raise _read_error(
-                store.corrupt_error or RuntimeError("corrupt_locked"),
-                corrupt_locked=True,
-            )
+            raise _consent_error("PLUGIN_CONSENT_READ_FAILED", "Plugin consent records could not be read", corrupt_locked=True)
         return store
 
     def read(self, plugin_id: str) -> dict:
@@ -167,7 +123,7 @@ class PluginConsentStore:
             try:
                 perms = store.get_permissions_record(plugin_id)
             except ServerDomainError as exc:
-                raise _read_error(exc, corrupt_locked=store.corrupt_locked) from exc
+                raise _consent_error("PLUGIN_CONSENT_READ_FAILED", "Plugin consent records could not be read", corrupt_locked=store.corrupt_locked) from exc
             return _permissions_to_consent_view(perms)
 
     def delete(self, plugin_id: str) -> None:
@@ -182,13 +138,9 @@ class PluginConsentStore:
                 if not isinstance(perms, dict):
                     return False
                 before = copy.deepcopy(perms)
-                grants = perms.get("grants")
+                grants = perms.get("permissions")
                 if isinstance(grants, dict):
-                    for key in [
-                        perm_id
-                        for perm_id, item in grants.items()
-                        if isinstance(item, dict) and item.get("legacy_any")
-                    ]:
+                    for key in [k for k, v in grants.items() if isinstance(v, dict) and v.get("legacy_any")]:
                         del grants[key]
                 perms["legacy_denied"] = False
                 perms["legacy_denial_superseded"] = False
@@ -196,11 +148,7 @@ class PluginConsentStore:
                 perms.pop("legacy_decided_at", None)
                 if perms == before:
                     return False
-                if (
-                    entry.get("install") is None
-                    and entry.get("runtime") == make_default_runtime_entry()
-                    and perms == make_default_permissions_entry()
-                ):
+                if entry.get("runtime") == make_default_runtime_entry() and perms == make_default_permissions_entry():
                     del draft["plugins"][plugin_id]
                 return True
 
@@ -208,14 +156,12 @@ class PluginConsentStore:
                 changed = bool(store.mutate(_remove, skip_if_unchanged=True))
             except ServerDomainError as exc:
                 if store.corrupt_locked:
-                    raise _read_error(exc, corrupt_locked=True) from exc
-                raise _write_error(exc) from exc
+                    raise _consent_error("PLUGIN_CONSENT_READ_FAILED", "Plugin consent records could not be read", corrupt_locked=True) from exc
+                raise _consent_error("PLUGIN_CONSENT_WRITE_FAILED", "Plugin consent records could not be saved") from exc
             except (OSError, *maintenance_mode_error_types()) as exc:
-                raise _write_error(exc) from exc
+                raise _consent_error("PLUGIN_CONSENT_WRITE_FAILED", "Plugin consent records could not be saved") from exc
             if changed:
-                from plugin.server.infrastructure.plugin_permissions import (
-                    notify_permissions_changed,
-                )
+                from plugin.server.infrastructure.plugin_permissions import notify_permissions_changed
 
                 notify_permissions_changed(frozenset({plugin_id}))
 

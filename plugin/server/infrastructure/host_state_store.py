@@ -18,8 +18,8 @@ Consolidates machine-local plugin host state into a single atomic JSON file
 with ``schema_version = 1``:
 
 * Permission master switch (``permission_switch``)
-* Per-plugin install provenance, runtime overrides/autostart approval, and
-  permission grants (``plugins``)
+* Top-level install provenance records (``installs``, keyed by ``<root_id>:<rel_code_path>``)
+* Per-plugin runtime overrides/autostart gate, and permission grants (``plugins``)
 * Shared vendor environment references (``vendor_refs``)
 * Deferred garbage collection queue (``pending_gc``)
 * Legacy layout migration ledger IDs (``legacy_layout_migrated_ids``)
@@ -62,7 +62,7 @@ import threading
 import unicodedata
 from contextlib import suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Mapping, TypeVar
 
 from plugin.logging_config import get_logger
 from plugin.server.domain.errors import ServerDomainError
@@ -97,6 +97,7 @@ _LEGAL_ROOT_IDS = frozenset({"builtin", "user"})
 _LEGAL_CHANNELS = frozenset({"builtin", "manual", "imported", "market"})
 _LEGAL_REASONS = frozenset({"user_requested", "auto_dependency"})
 _LEGAL_GRANT_STATES = frozenset({"granted", "denied", "undecided"})
+LEGAL_AUTOSTART_GATES = frozenset({"none", "pending", "approved"})
 _PATH_SPLIT_RE = re.compile(r"[/\\]")
 
 _REQUIRED_TOP_LEVEL_KEYS = frozenset(
@@ -105,6 +106,7 @@ _REQUIRED_TOP_LEVEL_KEYS = frozenset(
         "state_rev",
         "exec_root_scope",
         "permission_switch",
+        "installs",
         "plugins",
         "vendor_refs",
         "pending_gc",
@@ -296,28 +298,123 @@ def _validate_optional_str(value: Any, *, field_name: str) -> None:
         raise _InvalidHostStateSchemaError(f"{field_name} must be str or null")
 
 
+def make_install_key(root_id: str, rel_code_path: str) -> str:
+    """Return canonical ``<root_id>:<normalized_rel_code_path>`` key for ``doc["installs"]``."""
+    normalized_rel = str(rel_code_path or "").replace("\\", "/").strip("/")
+    return f"{root_id}:{normalized_rel}"
+
+
+def _normalize_rel_code_path_for_compare(rel_code_path: Any) -> str:
+    normalized = unicodedata.normalize(
+        "NFC", str(rel_code_path or "").replace("\\", "/").strip("/")
+    )
+    if os.name == "nt":
+        normalized = normalized.casefold()
+    return normalized
+
+
+def iter_installs_in_doc(
+    doc: Mapping[str, Any],
+    *,
+    root_id: str | None = None,
+    include_removed: bool = False,
+    plugin_id: str | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return detached ``(install_key, install_record)`` pairs matching optional filters."""
+    installs = doc.get("installs")
+    if not isinstance(installs, Mapping):
+        return []
+    results: list[tuple[str, dict[str, Any]]] = []
+    for install_key, inst in installs.items():
+        if not isinstance(install_key, str) or not isinstance(inst, Mapping):
+            continue
+        if root_id is not None and inst.get("root_id") != root_id:
+            continue
+        if not include_removed and bool(inst.get("removed", False)):
+            continue
+        if plugin_id is not None and inst.get("plugin_id") != plugin_id:
+            continue
+        results.append((install_key, copy.deepcopy(dict(inst))))
+    return results
+
+
+def get_install_record_in_doc(
+    doc: Mapping[str, Any],
+    plugin_id: str,
+    *,
+    root_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Return active non-removed install matching ``plugin_id`` (preferring ``user`` over ``builtin``)."""
+    if not plugin_id:
+        return None
+    candidates = iter_installs_in_doc(
+        doc, root_id=root_id, include_removed=False, plugin_id=plugin_id
+    )
+    if not candidates:
+        return None
+    candidates.sort(
+        key=lambda item: (
+            1 if item[1].get("root_id") == "user" else 0,
+            str(item[1].get("updated_at") or ""),
+            item[0],
+        ),
+        reverse=True,
+    )
+    return candidates[0][1]
+
+
+def find_install_by_rel_path_in_doc(
+    doc: Mapping[str, Any],
+    root_id: str,
+    rel_code_path: str,
+    *,
+    include_removed: bool = False,
+) -> tuple[str, dict[str, Any]] | None:
+    """Find ``(install_key, install_record)`` matching ``(root_id, rel_code_path)``."""
+    target = _normalize_rel_code_path_for_compare(rel_code_path)
+    if not target:
+        return None
+    matches = [
+        (key, inst)
+        for key, inst in iter_installs_in_doc(
+            doc, root_id=root_id, include_removed=include_removed
+        )
+        if _normalize_rel_code_path_for_compare(inst.get("rel_code_path")) == target
+    ]
+    if not matches:
+        return None
+    matches.sort(
+        key=lambda item: (
+            1 if not bool(item[1].get("removed", False)) else 0,
+            str(item[1].get("updated_at") or ""),
+            item[0],
+        ),
+        reverse=True,
+    )
+    return matches[0]
+
+
 def make_default_runtime_entry() -> dict[str, Any]:
     return {
         "enabled": None,
         "auto_start": None,
-        "autostart_approved": False,
+        "autostart_gate": "none",
     }
 
 
 def make_default_permissions_entry() -> dict[str, Any]:
     return {
         "source": None,
-        "grants": {},
+        "permissions": {},
         "legacy_denied": False,
         "legacy_denial_superseded": False,
-        "grants_reset": False,
+        "grants_reset": None,
         "source_changed_at": None,
     }
 
 
 def make_default_plugin_entry() -> dict[str, Any]:
     return {
-        "install": None,
         "runtime": make_default_runtime_entry(),
         "permissions": make_default_permissions_entry(),
     }
@@ -332,6 +429,7 @@ def make_empty_host_state(*, exec_root_scope: str = DEFAULT_EXEC_ROOT_SCOPE) -> 
             "checks_disabled": False,
             "updated_at": None,
         },
+        "installs": {},
         "plugins": {},
         "vendor_refs": {},
         "pending_gc": [],
@@ -400,25 +498,32 @@ def _validate_install_record(
 def _validate_runtime_record(runtime: Any, *, plugin_id: str) -> None:
     if not isinstance(runtime, dict):
         raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.runtime must be an object")
+    for legacy_key in ("autostart_approved", "autostart_pending"):
+        if legacy_key in runtime:
+            raise _InvalidHostStateSchemaError(
+                f"plugins.{plugin_id}.runtime.{legacy_key} is not supported in host state v1"
+            )
     for opt_bool in ("enabled", "auto_start"):
         val = runtime.get(opt_bool)
         if val is not None and not isinstance(val, bool):
             raise _InvalidHostStateSchemaError(
                 f"plugins.{plugin_id}.runtime.{opt_bool} must be bool or null"
             )
-    if "autostart_approved" not in runtime or not isinstance(runtime.get("autostart_approved"), bool):
+    gate = runtime.get("autostart_gate")
+    if not isinstance(gate, str) or gate not in LEGAL_AUTOSTART_GATES:
         raise _InvalidHostStateSchemaError(
-            f"plugins.{plugin_id}.runtime.autostart_approved must be bool"
-        )
-    if "autostart_pending" in runtime and not isinstance(runtime.get("autostart_pending"), bool):
-        raise _InvalidHostStateSchemaError(
-            f"plugins.{plugin_id}.runtime.autostart_pending must be bool"
+            f"plugins.{plugin_id}.runtime.autostart_gate must be one of {sorted(LEGAL_AUTOSTART_GATES)}"
         )
 
 
 def _validate_permissions_record(permissions: Any, *, plugin_id: str) -> None:
     if not isinstance(permissions, dict):
         raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.permissions must be an object")
+    for legacy_key in ("grants", "grants_reset_at", "grants_reset_reason"):
+        if legacy_key in permissions:
+            raise _InvalidHostStateSchemaError(
+                f"plugins.{plugin_id}.permissions.{legacy_key} is not supported in host state v1"
+            )
 
     source = permissions.get("source")
     if source is not None:
@@ -430,25 +535,46 @@ def _validate_permissions_record(permissions: Any, *, plugin_id: str) -> None:
                 f"plugins.{plugin_id}.permissions.source.fingerprint must be str or null"
             )
 
-    grants = permissions.get("grants")
+    grants = permissions.get("permissions")
     if not isinstance(grants, dict):
-        raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.permissions.grants must be an object")
+        raise _InvalidHostStateSchemaError(
+            f"plugins.{plugin_id}.permissions.permissions must be an object"
+        )
     for perm_id, entry in grants.items():
         if not isinstance(perm_id, str) or not perm_id or not isinstance(entry, dict):
             raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.permissions.grants contains invalid entry"
+                f"plugins.{plugin_id}.permissions.permissions contains invalid entry"
             )
         state = entry.get("state")
         if not isinstance(state, str) or state not in _LEGAL_GRANT_STATES:
             raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.permissions.grants.{perm_id}.state is invalid"
+                f"plugins.{plugin_id}.permissions.permissions.{perm_id}.state is invalid"
             )
 
-    for bool_field in ("legacy_denied", "legacy_denial_superseded", "grants_reset"):
+    for bool_field in ("legacy_denied", "legacy_denial_superseded"):
         if bool_field not in permissions or not isinstance(permissions.get(bool_field), bool):
             raise _InvalidHostStateSchemaError(
                 f"plugins.{plugin_id}.permissions.{bool_field} must be bool"
             )
+
+    if "grants_reset" not in permissions:
+        raise _InvalidHostStateSchemaError(
+            f"plugins.{plugin_id}.permissions.grants_reset is required"
+        )
+    grants_reset = permissions.get("grants_reset")
+    if grants_reset is not None:
+        if not isinstance(grants_reset, dict):
+            raise _InvalidHostStateSchemaError(
+                f"plugins.{plugin_id}.permissions.grants_reset must be object or null"
+            )
+        _validate_optional_str(
+            grants_reset.get("at"),
+            field_name=f"plugins.{plugin_id}.permissions.grants_reset.at",
+        )
+        _validate_optional_str(
+            grants_reset.get("reason"),
+            field_name=f"plugins.{plugin_id}.permissions.grants_reset.reason",
+        )
 
     _validate_optional_str(
         permissions.get("source_changed_at"),
@@ -474,6 +600,11 @@ def validate_host_state_document(raw: Any) -> dict[str, Any]:
     if version != HOST_STATE_SCHEMA_VERSION:
         raise _InvalidHostStateSchemaError(f"Invalid schema_version: {version}")
 
+    if "install_source_aux_entries" in raw:
+        raise _InvalidHostStateSchemaError(
+            "install_source_aux_entries is not supported in host state v1"
+        )
+
     missing = _REQUIRED_TOP_LEVEL_KEYS - set(raw.keys())
     if missing:
         raise _InvalidHostStateSchemaError(f"Missing required top-level keys: {sorted(missing)}")
@@ -492,6 +623,30 @@ def validate_host_state_document(raw: Any) -> dict[str, Any]:
         raise _InvalidHostStateSchemaError("permission_switch.checks_disabled must be bool")
     _validate_optional_str(perm_switch.get("updated_at"), field_name="permission_switch.updated_at")
 
+    installs = raw.get("installs")
+    if not isinstance(installs, dict):
+        raise _InvalidHostStateSchemaError("installs must be an object")
+    for install_key, inst in installs.items():
+        if not isinstance(install_key, str) or not install_key:
+            raise _InvalidHostStateSchemaError("installs keys must be non-empty strings")
+        if not isinstance(inst, dict):
+            raise _InvalidHostStateSchemaError(f"installs.{install_key} must be object")
+        if not isinstance(inst.get("plugin_id"), str):
+            raise _InvalidHostStateSchemaError(
+                f"installs.{install_key}.plugin_id must be a string"
+            )
+        _validate_install_record(
+            inst,
+            plugin_id=str(inst.get("plugin_id") or install_key),
+            field_prefix=f"installs.{install_key}",
+            allow_null=False,
+        )
+        expected_key = make_install_key(inst["root_id"], inst["rel_code_path"])
+        if install_key != expected_key:
+            raise _InvalidHostStateSchemaError(
+                f"installs.{install_key} key does not match {expected_key!r}"
+            )
+
     plugins = raw.get("plugins")
     if not isinstance(plugins, dict):
         raise _InvalidHostStateSchemaError("plugins must be an object")
@@ -500,7 +655,10 @@ def validate_host_state_document(raw: Any) -> dict[str, Any]:
             raise _InvalidHostStateSchemaError("plugins keys must be non-empty strings")
         if not isinstance(record, dict):
             raise _InvalidHostStateSchemaError(f"plugins.{plugin_id} must be an object")
-        _validate_install_record(record.get("install"), plugin_id=plugin_id)
+        if "install" in record:
+            raise _InvalidHostStateSchemaError(
+                f"plugins.{plugin_id}.install is not supported in host state v1"
+            )
         if "runtime" not in record:
             raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.runtime is required")
         _validate_runtime_record(record.get("runtime"), plugin_id=plugin_id)
@@ -550,18 +708,6 @@ def validate_host_state_document(raw: Any) -> dict[str, Any]:
         raise _InvalidHostStateSchemaError(
             "legacy_layout_migrated_ids must be a list of non-empty strings"
         )
-
-    if "install_source_aux_entries" in raw:
-        aux_entries = raw.get("install_source_aux_entries")
-        if not isinstance(aux_entries, list):
-            raise _InvalidHostStateSchemaError("install_source_aux_entries must be a list")
-        for idx, item in enumerate(aux_entries):
-            _validate_install_record(
-                item,
-                plugin_id="",
-                field_prefix=f"install_source_aux_entries[{idx}]",
-                allow_null=False,
-            )
 
     if "install_source_meta" in raw:
         install_source_meta = raw.get("install_source_meta")
@@ -995,7 +1141,7 @@ class HostStateStore:
             return copy.deepcopy(self._snapshot["permission_switch"])
 
     def is_autostart_approved(self, plugin_id: str) -> bool:
-        """O(1) hot read of positive autostart approval. Fail-closed to ``False``."""
+        """O(1) hot read of autostart gate approval. Fail-closed to ``False``."""
         normalized = str(plugin_id or "").strip()
         if not normalized:
             return False
@@ -1005,11 +1151,11 @@ class HostStateStore:
                 return False
             entry = self._snapshot["plugins"].get(normalized)
             if not isinstance(entry, dict):
-                return False
+                return True
             runtime = entry.get("runtime")
             if not isinstance(runtime, dict):
-                return False
-            return bool(runtime.get("autostart_approved", False))
+                return True
+            return runtime.get("autostart_gate") != "pending"
 
     def get_permissions_record(self, plugin_id: str) -> dict[str, Any]:
         """O(1) hot read of a plugin's permission record.
@@ -1029,8 +1175,8 @@ class HostStateStore:
         """O(1) hot read of a plugin's runtime record.
 
         When ``corrupt_locked``: returns default fail-closed runtime record
-        (``autostart_approved=False``) if ``fail_closed=True``, or raises
-        ``corrupt_error`` if ``fail_closed=False``.
+        if ``fail_closed=True``, or raises ``corrupt_error`` if
+        ``fail_closed=False``.
         """
         with self._lock:
             self._ensure_loaded_locked()
@@ -1045,14 +1191,54 @@ class HostStateStore:
                 return make_default_runtime_entry()
             return copy.deepcopy(entry["runtime"])
 
-    def get_install_record(self, plugin_id: str) -> dict[str, Any] | None:
-        """O(1) hot read of a plugin's install record; raises when ``corrupt_locked``."""
+    def iter_installs(
+        self,
+        *,
+        root_id: str | None = None,
+        include_removed: bool = False,
+        plugin_id: str | None = None,
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """O(1) hot read of matching ``(install_key, install_record)`` entries; raises when ``corrupt_locked``."""
         with self._lock:
             snap = self._require_healthy_snapshot_locked()
-            entry = snap["plugins"].get(plugin_id)
-            if not isinstance(entry, dict):
-                return None
-            return copy.deepcopy(entry.get("install"))
+            return iter_installs_in_doc(
+                snap,
+                root_id=root_id,
+                include_removed=include_removed,
+                plugin_id=plugin_id,
+            )
+
+    def get_install_by_key(self, install_key: str) -> dict[str, Any] | None:
+        """O(1) hot read of an install record by canonical ``install_key``; raises when ``corrupt_locked``."""
+        with self._lock:
+            snap = self._require_healthy_snapshot_locked()
+            inst = snap["installs"].get(install_key)
+            return copy.deepcopy(inst) if isinstance(inst, dict) else None
+
+    def get_install_record(
+        self, plugin_id: str, *, root_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """O(1) hot read of a plugin's active install record; raises when ``corrupt_locked``."""
+        with self._lock:
+            snap = self._require_healthy_snapshot_locked()
+            return get_install_record_in_doc(snap, plugin_id, root_id=root_id)
+
+    def find_install_by_rel_path(
+        self,
+        root_id: str,
+        rel_code_path: str,
+        *,
+        include_removed: bool = False,
+    ) -> tuple[str, dict[str, Any]] | None:
+        """O(1) hot lookup of ``(install_key, install_record)`` by ``(root_id, rel_code_path)``; raises when ``corrupt_locked``."""
+        with self._lock:
+            snap = self._require_healthy_snapshot_locked()
+            return find_install_by_rel_path_in_doc(
+                snap,
+                root_id,
+                rel_code_path,
+                include_removed=include_removed,
+            )
 
     def get_plugin_entry(self, plugin_id: str) -> dict[str, Any] | None:
         """O(1) hot read of a full plugin entry; raises when ``corrupt_locked``."""
@@ -1170,11 +1356,6 @@ class HostStateStore:
             return result
 
 
-# ---------------------------------------------------------------------------
-# Legacy ConfigManager write-fence adapter (test doubles & compatibility)
-# ---------------------------------------------------------------------------
-
-
 def maintenance_mode_error_types() -> tuple[type[BaseException], ...]:
     """Return ``(MaintenanceModeError,)`` when cloudsave runtime is importable."""
     try:
@@ -1183,69 +1364,6 @@ def maintenance_mode_error_types() -> tuple[type[BaseException], ...]:
         return (MaintenanceModeError,)
     except Exception:
         return ()
-
-
-class LegacyManagerWriteFence:
-    """Bridge legacy/test ConfigManager doubles onto ``HostStateStore``'s write fence."""
-
-    def __init__(
-        self,
-        manager: Any,
-        *,
-        config_dir: Path,
-        legacy_filenames: tuple[str, ...] = (),
-    ) -> None:
-        self._manager = manager
-        self.config_dir = config_dir
-        self._legacy_filenames = legacy_filenames
-
-    def get_runtime_config_path(self, name: str) -> Path:
-        return Path(self._manager.get_runtime_config_path(name))
-
-    def assert_json_config_writable(self, filename: str) -> None:
-        assert_fn = getattr(self._manager, "assert_json_config_writable", None)
-        if callable(assert_fn):
-            assert_fn(filename)
-            return
-        fail = getattr(self._manager, "fail", None)
-        if fail is True:
-            raise OSError("disk full")
-        if isinstance(fail, BaseException):
-            raise fail
-        if isinstance(fail, dict):
-            for candidate in (filename, *self._legacy_filenames):
-                if candidate in fail:
-                    raise fail[candidate]
-        fail_name = getattr(self._manager, "fail_name", None)
-        if fail_name is not None and fail_name in (filename, *self._legacy_filenames):
-            raise OSError("disk full")
-        save_fn = getattr(self._manager, "save_json_config", None)
-        if callable(save_fn):
-            probe_name = f".{filename}.write_probe"
-            try:
-                save_fn(probe_name, {})
-            finally:
-                with suppress(Exception):
-                    Path(self._manager.get_runtime_config_path(probe_name)).unlink(
-                        missing_ok=True
-                    )
-
-
-def adapt_legacy_config_manager(
-    manager: Any,
-    *,
-    config_dir: Path,
-    legacy_filenames: tuple[str, ...] = (),
-) -> Any:
-    """Return ``manager`` if it already exposes ``assert_json_config_writable``,
-    otherwise wrap it with :class:`LegacyManagerWriteFence`."""
-    if manager is None or callable(getattr(manager, "assert_json_config_writable", None)):
-        return manager
-    return LegacyManagerWriteFence(
-        manager,
-        config_dir=config_dir,
-        legacy_filenames=legacy_filenames,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -1287,16 +1405,19 @@ __all__ = [
     "HOST_STATE_UNSUPPORTED_VERSION",
     "HOST_STATE_WRITE_FAILED",
     "HostStateStore",
-    "LegacyManagerWriteFence",
-    "adapt_legacy_config_manager",
+    "LEGAL_AUTOSTART_GATES",
     "build_host_state_error",
     "compute_exec_root_scope",
+    "find_install_by_rel_path_in_doc",
     "get_host_state_store",
+    "get_install_record_in_doc",
+    "iter_installs_in_doc",
     "maintenance_mode_error_types",
     "make_default_permissions_entry",
     "make_default_plugin_entry",
     "make_default_runtime_entry",
     "make_empty_host_state",
+    "make_install_key",
     "reset_host_state_store_for_testing",
     "resolve_host_state_location",
     "resolve_host_state_path",

@@ -41,11 +41,9 @@ class ConfigManager:
     def get_runtime_config_path(self, name):
         return self.root / name
 
-    def save_json_config(self, name, data):
+    def assert_json_config_writable(self, name):
         if name in self.fail:
             raise self.fail[name]
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(json.dumps(data), encoding="utf-8")
         self.saved.append(name)
 
 

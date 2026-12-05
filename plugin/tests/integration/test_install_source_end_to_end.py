@@ -28,7 +28,7 @@ from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
-    make_default_plugin_entry,
+    make_install_key,
 )
 
 pytestmark = pytest.mark.plugin_unit
@@ -455,8 +455,7 @@ async def test_scanner_and_reconciler_handle_generations_vendors_pending_gc_and_
     (manual_dir / "plugin.toml").write_text('[plugin]\nid = "hand_dropped"\n', encoding="utf-8")
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("gen_plugin", make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", rel_gen)] = {
             "root_id": "user",
             "rel_code_path": rel_gen,
             "channel": "market",

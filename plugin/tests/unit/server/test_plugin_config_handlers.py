@@ -145,15 +145,15 @@ def test_resolve_child_plugin_external_vendor_dir_searches_aux_entries(
 
         def snapshot(self) -> dict[str, object]:
             return {
-                "install_source_aux_entries": [
-                    {
+                "installs": {
+                    "user:.g/deadbeef/alias_plugin": {
                         "plugin_id": "other_id",
                         "root_id": "user",
                         "rel_code_path": ".g/deadbeef/alias_plugin",
                         "vendor_key": vendor_key,
                         "removed": False,
                     }
-                ]
+                }
             }
 
     from plugin.server.application.plugins import code_catalog as code_catalog_mod

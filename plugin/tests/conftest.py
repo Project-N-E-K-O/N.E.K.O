@@ -120,26 +120,17 @@ def _isolate_plugin_runtime_root(
 
 
 @pytest.fixture(autouse=True)
-def _isolate_runtime_overrides(monkeypatch: pytest.MonkeyPatch):
-    """Redirect plugin runtime override persistence to an in-memory dict for tests.
+def _isolate_runtime_overrides():
+    """Reset cached plugin runtime overrides around each test.
 
-    Without this, lifecycle tests could write to the real user's
-    ``plugin_runtime_overrides.json`` and persist test state on the developer's
-    machine.
+    ``_isolate_plugin_runtime_root`` already points ``NEKO_STORAGE_SELECTED_ROOT``
+    at ``tmp_path``, so ``HostStateStore`` persistence is isolated per test.
     """
     from plugin.server.infrastructure import runtime_overrides as _ro
 
-    fake_store: dict[str, bool] = {}
-
-    monkeypatch.setattr(_ro, "_load_from_disk", lambda: dict(fake_store))
-    monkeypatch.setattr(
-        _ro,
-        "_save_to_disk",
-        lambda overrides: fake_store.clear() or fake_store.update(overrides),
-    )
     _ro.reset_cache_for_testing()
     try:
-        yield fake_store
+        yield
     finally:
         _ro.reset_cache_for_testing()
 
@@ -147,33 +138,29 @@ def _isolate_runtime_overrides(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def isolated_plugin_consent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Real consent, permission and report stores, isolated in a temporary directory."""
-    import json
     from plugin.server.infrastructure import plugin_consent
     from plugin.server.application.plugins import (
         capability_analysis_service,
         consent_service,
+        permission_service,
     )
     from plugin.server.infrastructure.capability_reports import CapabilityReportStore
-
-    class Manager:
-        def get_runtime_config_path(self, name):
-            return tmp_path / "consent" / name
-        def save_json_config(self, name, data):
-            path = self.get_runtime_config_path(name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(data), encoding="utf-8")
-
-    store = plugin_consent.PluginConsentStore(Manager())
-    monkeypatch.setattr(plugin_consent, "consent_store", store)
-    monkeypatch.setattr(consent_service, "consent_store", store)
-    from plugin.server.application.plugins import permission_service
+    from plugin.server.infrastructure.host_state_store import (
+        HOST_STATE_FILENAME,
+        HostStateStore,
+    )
     from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore
 
+    host_store = HostStateStore(path=tmp_path / "consent" / HOST_STATE_FILENAME)
+    store = plugin_consent.PluginConsentStore(host_state_store=host_store)
+    monkeypatch.setattr(plugin_consent, "consent_store", store)
+    monkeypatch.setattr(consent_service, "consent_store", store)
     monkeypatch.setattr(
         permission_service,
         "permission_store",
         PluginPermissionStore(
-            Manager(), source_resolver=permission_service.current_source
+            host_state_store=host_store,
+            source_resolver=permission_service.current_source,
         ),
     )
     runner = capability_analysis_service.CapabilityAnalysisService(

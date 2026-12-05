@@ -696,7 +696,7 @@ def test_grant_pruning_and_source_binding_work_for_compact_generations(
 ) -> None:
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_root = plugin_roots / "user"
@@ -705,10 +705,10 @@ def test_grant_pruning_and_source_binding_work_for_compact_generations(
     (gen_dir / "plugin.toml").write_text('[plugin]\nid = "compact_demo"\n', encoding="utf-8")
 
     store = HostStateStore(path=tmp_path / "compact_host_state.json")
+    install_key = make_install_key("user", ".g/1234abcd/compact_demo")
 
     def _seed_active(doc: dict) -> None:
-        plugin_rec = make_default_plugin_entry()
-        plugin_rec["install"] = {
+        doc.setdefault("installs", {})[install_key] = {
             "root_id": "user",
             "rel_code_path": ".g/1234abcd/compact_demo",
             "plugin_id": "compact_demo",
@@ -720,7 +720,6 @@ def test_grant_pruning_and_source_binding_work_for_compact_generations(
                 "plugin_market_id": "mkt-compact-demo",
             },
         }
-        doc.setdefault("plugins", {})["compact_demo"] = plugin_rec
 
     store.mutate(_seed_active)
     _grant("compact_demo")
@@ -758,8 +757,8 @@ def test_grant_pruning_and_source_binding_work_for_compact_generations(
 
     # Once uninstalled and queued in pending_gc (even while gen_dir still lingers on disk), grants prune cleanly.
     def _mark_pending_gc(doc: dict) -> None:
-        doc["plugins"]["compact_demo"]["install"]["removed"] = True
-        doc["plugins"]["compact_demo"]["install"]["removed_at"] = _iso(removed_after_grants)
+        doc["installs"][install_key]["removed"] = True
+        doc["installs"][install_key]["removed_at"] = _iso(removed_after_grants)
         doc["pending_gc"] = [
             {
                 "kind": "code",

@@ -15,6 +15,7 @@ from plugin.server.application.plugins.code_catalog import (
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
+    iter_installs_in_doc,
 )
 
 
@@ -182,6 +183,7 @@ def _find_matching_host_install_record(
     plugin_dir: Path,
     candidate_ids: tuple[str, ...],
 ) -> dict[str, Any] | None:
+    _ = candidate_ids
     resolved_dir = plugin_dir.resolve(strict=False)
     try:
         target_root_id, target_rel = catalog.rel_code_path_for(resolved_dir)
@@ -202,36 +204,13 @@ def _find_matching_host_install_record(
             return False
         return inst_path == resolved_dir or normalize_rel_key(rel) == normalize_rel_key(target_rel)
 
-    seen: set[str] = set()
-    for pid in candidate_ids:
-        if not pid or pid in seen:
-            continue
-        seen.add(pid)
-        inst = store.get_install_record(pid)
-        if _matches(inst):
-            assert isinstance(inst, dict)
-            return inst
-
     snap = store.snapshot()
-    plugins = snap.get("plugins")
-    if isinstance(plugins, Mapping):
-        for pid, entry in plugins.items():
-            if not isinstance(entry, Mapping):
-                continue
-            inst = entry.get("install")
-            if _matches(inst):
-                result = dict(inst)
-                result.setdefault("plugin_id", pid)
-                return result
-
-    aux_entries = snap.get("install_source_aux_entries")
-    if isinstance(aux_entries, list):
-        for inst in aux_entries:
-            if _matches(inst):
-                result = dict(inst)
-                if "plugin_id" not in result or result["plugin_id"] is None:
-                    result["plugin_id"] = ""
-                return result
+    for _install_key, inst in iter_installs_in_doc(snap, include_removed=False):
+        if _matches(inst):
+            result = dict(inst)
+            if "plugin_id" not in result or result["plugin_id"] is None:
+                result["plugin_id"] = ""
+            return result
     return None
 
 

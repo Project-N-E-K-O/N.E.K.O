@@ -177,7 +177,7 @@ def test_generation_install_resolved_by_ref_string_and_absolute_path(
     from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     policy = _make_policy(tmp_path)
@@ -186,8 +186,9 @@ def test_generation_install_resolved_by_ref_string_and_absolute_path(
     stale_gen = _write_plugin(policy.user_plugins_root / ".g" / "deadbeef", "gen_demo", "gen_demo")
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("gen_demo", make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[
+            make_install_key("user", ".g/a1b2c3d4/gen_demo")
+        ] = {
             "root_id": "user",
             "rel_code_path": ".g/a1b2c3d4/gen_demo",
             "channel": "market",

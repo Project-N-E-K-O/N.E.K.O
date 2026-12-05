@@ -641,7 +641,7 @@ async def test_migration_skips_legacy_plugin_when_generation_install_already_exi
 ) -> None:
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     state_root = tmp_path / "user" / "plugins"
@@ -654,10 +654,9 @@ async def test_migration_skips_legacy_plugin_when_generation_install_already_exi
     store = HostStateStore(path=tmp_path / "plugin_host_state.json")
 
     def _seed(draft: dict[str, object]) -> None:
-        plugins = draft["plugins"]
-        assert isinstance(plugins, dict)
-        entry = make_default_plugin_entry()
-        entry["install"] = {
+        installs = draft["installs"]
+        assert isinstance(installs, dict)
+        installs[make_install_key("user", ".g/1234abcd/study_companion")] = {
             "root_id": "user",
             "rel_code_path": ".g/1234abcd/study_companion",
             "channel": "market",
@@ -670,7 +669,6 @@ async def test_migration_skips_legacy_plugin_when_generation_install_already_exi
             "plugin_id": "study_companion",
             "removed": False,
         }
-        plugins["study_companion"] = entry
 
     store.mutate(_seed)
 

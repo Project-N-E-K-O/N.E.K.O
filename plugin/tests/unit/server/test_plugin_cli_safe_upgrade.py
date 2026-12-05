@@ -418,7 +418,6 @@ def _rewrite_package_manifest_id(package_path: Path, package_id: str) -> None:
 async def test_manifestless_rollback_restores_preferences_independently_of_approval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
     initially_pending: bool,
     code_remains: bool,
 ) -> None:
@@ -440,7 +439,8 @@ async def test_manifestless_rollback_restores_preferences_independently_of_appro
     sentinel = target / "data" / "user.txt"
     sentinel.write_text("retained", encoding="utf-8")
     initial = {"demo": {"enabled": False, "auto_start": True}, "unrelated": False}
-    _isolate_runtime_overrides.update(deepcopy(initial))
+    runtime_overrides.set_runtime_override("demo", False, auto_start=True)
+    runtime_overrides.set_runtime_override("unrelated", False)
     pending = {"demo"} if initially_pending else set()
     cleared = []
 
@@ -482,7 +482,7 @@ async def test_manifestless_rollback_restores_preferences_independently_of_appro
     expected = deepcopy(initial)
     if code_remains:
         expected["demo"]["auto_start"] = False
-    assert _isolate_runtime_overrides == expected
+    assert runtime_overrides.load_runtime_overrides() == expected
     runtime_overrides.reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == expected
     assert pending == ({"demo"} if initially_pending or code_remains else set())

@@ -23,6 +23,7 @@ from plugin.server.application.plugins.installation_transactions.transaction imp
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     make_default_plugin_entry,
+    make_install_key,
 )
 from plugin.utils.long_path import to_long_path
 
@@ -65,8 +66,7 @@ def _seed_active_gen(
     _write_manifest(plugin_dir, plugin_id, version=version)
 
     def _mut(draft: dict) -> None:
-        entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", rel_path)] = {
             "root_id": "user",
             "rel_code_path": rel_path,
             "channel": channel,
@@ -79,9 +79,12 @@ def _seed_active_gen(
             "plugin_id": plugin_id,
             "removed": False,
         }
-        entry["permissions"]["grants"] = {"system.network:connect": {"state": "granted"}}
+        entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
+        entry.setdefault("permissions", {})["permissions"] = {
+            "system.network:connect": {"state": "granted"}
+        }
         entry["runtime"]["enabled"] = True
-        entry["runtime"]["autostart_approved"] = True
+        entry["runtime"]["autostart_gate"] = "approved"
 
     store.mutate(_mut)
     return rel_path, plugin_dir
@@ -388,7 +391,7 @@ class TestPluginInstallationTransaction:
         assert start_calls[1] == old_rel
         # HostStateStore is atomically back at old_rel, old_dir intact, broken new_dir GC'd!
         assert store.get_install_record("demo")["rel_code_path"] == old_rel
-        assert store.get_permissions_record("demo")["grants"]["system.network:connect"]["state"] == "granted"
+        assert store.get_permissions_record("demo")["permissions"]["system.network:connect"]["state"] == "granted"
         assert old_dir.is_dir()
         assert not created_new_dir[0].exists()
         assert store.list_pending_gc() == []
@@ -441,7 +444,7 @@ class TestPluginInstallationTransaction:
         assert not meta_dir.exists()
         assert not report_file.exists()
         assert store.get_install_record("override_p") is None
-        assert store.get_permissions_record("override_p")["grants"] == {}
+        assert (store.get_permissions_record("override_p").get("permissions") or {}) == {}
         assert store.get_runtime_record("override_p")["enabled"] is True
         assert store.list_pending_gc() == []
 
@@ -510,8 +513,7 @@ class TestPluginInstallationTransaction:
         manifest = _write_manifest(alias_dir, "demo", version="1.0.0")
 
         def _seed_alias(draft: dict) -> None:
-            entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
-            entry["install"] = {
+            draft.setdefault("installs", {})[make_install_key("user", "demo_1")] = {
                 "root_id": "user",
                 "rel_code_path": "demo_1",
                 "channel": "market",
@@ -524,6 +526,7 @@ class TestPluginInstallationTransaction:
                 "plugin_id": "demo",
                 "removed": False,
             }
+            draft["plugins"].setdefault("demo", make_default_plugin_entry())
 
         store.mutate(_seed_alias)
 
@@ -563,7 +566,10 @@ class TestPluginInstallationTransaction:
 
         # Simulate process dying immediately after the atomic HostStateStore flip before GC ran.
         def _flip(draft: dict) -> None:
-            draft["plugins"]["crash_after_p"]["install"]["rel_code_path"] = new_rel
+            installs = draft.setdefault("installs", {})
+            old_inst = installs.pop(make_install_key("user", old_rel))
+            old_inst["rel_code_path"] = new_rel
+            installs[make_install_key("user", new_rel)] = old_inst
             enqueue_pending_gc_in_draft(draft, old_rel, kind="code_gen")
 
         store.mutate(_flip)
@@ -719,8 +725,9 @@ class TestTransactionHardeningTrack1B:
 
         def _fake_reset(draft: dict, pid: str) -> bool:
             reset_calls.append(pid)
-            draft["plugins"][pid]["permissions"]["grants"] = {}
-            draft["plugins"][pid]["permissions"]["grants_reset"] = True
+            perms = draft["plugins"][pid].setdefault("permissions", {})
+            perms["permissions"] = {}
+            perms["grants_reset"] = {"at": "2026-01-01T00:00:00Z", "reason": "source_changed"}
             return True
 
         def _fake_notify(pids: frozenset[str]) -> None:
@@ -759,7 +766,7 @@ class TestTransactionHardeningTrack1B:
 
         # Post-commit fails -> reset on commit, then restored on rollback -> notified twice!
         async def _fail_post(_new_dir: Path) -> None:
-            assert store.get_permissions_record("demo")["grants"] == {}
+            assert (store.get_permissions_record("demo").get("permissions") or {}) == {}
             assert notified == [frozenset({"demo"})]
             raise RuntimeError("reject upgrade")
 
@@ -777,7 +784,7 @@ class TestTransactionHardeningTrack1B:
         assert reset_calls == ["demo"]
         assert notified == [frozenset({"demo"}), frozenset({"demo"})]
         assert (
-            store.get_permissions_record("demo")["grants"]["system.network:connect"]["state"]
+            store.get_permissions_record("demo")["permissions"]["system.network:connect"]["state"]
             == "granted"
         )
 

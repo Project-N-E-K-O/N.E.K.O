@@ -237,7 +237,7 @@ def test_the_gate_records_the_manifest_id_not_the_directory_name(
 
 
 def test_a_fresh_install_persists_auto_start_off(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _isolate_runtime_overrides: dict
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The switch must be off the first time a plugin lands on disk.
 
@@ -261,6 +261,7 @@ def test_a_fresh_install_persists_auto_start_off(
     )
     from plugin.server.infrastructure.runtime_overrides import (
         get_runtime_auto_start_override,
+        load_runtime_overrides,
     )
 
     monkeypatch.setattr(
@@ -273,7 +274,7 @@ def test_a_fresh_install_persists_auto_start_off(
 
     assert unrecorded == []
     assert get_runtime_auto_start_override("shipped_on") is False
-    assert _isolate_runtime_overrides["shipped_on"]["auto_start"] is False
+    assert load_runtime_overrides()["shipped_on"]["auto_start"] is False
 
 
 def test_packaging_probes_the_tree_it_ships(
@@ -581,7 +582,7 @@ async def test_uninstalling_clears_the_pending_record(
     from plugin.server.infrastructure import autostart_approvals
     from plugin.server.infrastructure.host_state_store import (
         get_host_state_store,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_exec = tmp_path / "exec"
@@ -606,11 +607,10 @@ async def test_uninstalling_clears_the_pending_record(
     store = get_host_state_store()
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
             "root_id": "user",
-            "directory_name": "demo",
             "rel_code_path": rel_code_path,
+            "plugin_id": "demo",
             "channel": "imported",
             "reason": "user_requested",
             "installed_at": "2026-01-01T00:00:00.000000Z",
@@ -620,7 +620,7 @@ async def test_uninstalling_clears_the_pending_record(
                 "package_sha256": "a" * 64,
                 "package_id": "demo",
             },
-            "profile_installed": False,
+            "removed": False,
         }
 
     store.mutate(_seed)
@@ -662,8 +662,7 @@ async def test_uninstalling_clears_the_pending_record(
         )
         snapshot = store.snapshot()
         if has_builtin:
-            assert snapshot["plugins"]["demo"]["runtime"]["autostart_approved"] is True
-            assert "autostart_pending" not in snapshot["plugins"]["demo"]["runtime"]
+            assert snapshot["plugins"]["demo"]["runtime"]["autostart_gate"] == "approved"
         else:
             assert "demo" not in snapshot["plugins"]
     finally:
@@ -740,7 +739,7 @@ async def test_uninstall_fails_when_the_approval_record_cannot_be_cleared(
     from plugin.server.infrastructure.host_state_store import (
         HOST_STATE_WRITE_FAILED,
         get_host_state_store,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_exec = tmp_path / "exec"
@@ -759,11 +758,10 @@ async def test_uninstall_fails_when_the_approval_record_cannot_be_cleared(
     store = get_host_state_store()
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
             "root_id": "user",
-            "directory_name": "demo",
             "rel_code_path": rel_code_path,
+            "plugin_id": "demo",
             "channel": "imported",
             "reason": "user_requested",
             "installed_at": "2026-01-01T00:00:00.000000Z",
@@ -773,7 +771,7 @@ async def test_uninstall_fails_when_the_approval_record_cannot_be_cleared(
                 "package_sha256": "a" * 64,
                 "package_id": "demo",
             },
-            "profile_installed": False,
+            "removed": False,
         }
 
     store.mutate(_seed)
@@ -1054,19 +1052,17 @@ async def test_every_plugin_in_a_bundle_is_gated_before_promotion(
 )
 async def test_bundle_gate_failure_restores_exact_runtime_preferences(
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
     previous: object,
 ) -> None:
     """A later gate failure must undo preferences written before promotion."""
-    from copy import deepcopy
-
     from plugin.server.domain.errors import ServerDomainError
     from plugin.server.infrastructure import runtime_overrides
 
-    initial = {"beta": {"auto_start": True}}
+    initial: dict[str, object] = {"beta": {"auto_start": True}}
     if previous is not None:
         initial["alpha"] = previous
-    _isolate_runtime_overrides.update(deepcopy(initial))
+    for pid, value in initial.items():
+        assert runtime_overrides.restore_runtime_override(pid, value, expected_current=None)
     monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
     monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
     monkeypatch.setattr(
@@ -1104,7 +1100,7 @@ async def test_bundle_gate_failure_restores_exact_runtime_preferences(
     assert excinfo.value.details["plugin_id"] == "gamma"
     assert installed == []
     assert restored_approvals == ["alpha", "beta", "gamma"]
-    assert _isolate_runtime_overrides == initial
+    assert runtime_overrides.load_runtime_overrides() == initial
     runtime_overrides.reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == initial
 
@@ -1113,27 +1109,34 @@ async def test_bundle_gate_failure_restores_exact_runtime_preferences(
 @pytest.mark.parametrize("failure_stage", ["gate", "preference"])
 async def test_bundle_preference_restore_failure_preserves_install_error_and_continues(
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
     failure_stage: str,
 ) -> None:
     """One failed rollback write must not prevent restoring later bundle entries."""
-    from copy import deepcopy
-
     from plugin.server.domain.errors import ServerDomainError
     from plugin.server.infrastructure import runtime_overrides
 
     initial = {"alpha": {"enabled": True, "auto_start": True}, "beta": False}
-    _isolate_runtime_overrides.update(deepcopy(initial))
-    save_to_disk = runtime_overrides._save_to_disk
+    for pid, value in initial.items():
+        assert runtime_overrides.restore_runtime_override(pid, value, expected_current=None)
+    real_mutate_host_state = runtime_overrides._mutate_host_state
 
-    def _save(overrides):
-        if "gamma" in overrides:
-            raise runtime_overrides.RuntimeOverrideWriteError("gamma preference failed")
-        if overrides.get("alpha") == initial["alpha"]:
-            raise runtime_overrides.RuntimeOverrideWriteError("alpha restore failed")
-        save_to_disk(overrides)
+    def _mutate_host_state(fn):
+        def _checked(draft):
+            result = fn(draft)
+            overrides = {
+                pid: ov
+                for pid in (draft.get("plugins") or {})
+                if (ov := runtime_overrides._extract_single_override(draft, pid)) is not None
+            }
+            if "gamma" in overrides:
+                raise runtime_overrides.RuntimeOverrideWriteError("gamma preference failed")
+            if overrides.get("alpha") == initial["alpha"]:
+                raise runtime_overrides.RuntimeOverrideWriteError("alpha restore failed")
+            return result
 
-    monkeypatch.setattr(runtime_overrides, "_save_to_disk", _save)
+        return real_mutate_host_state(_checked)
+
+    monkeypatch.setattr(runtime_overrides, "_mutate_host_state", _mutate_host_state)
     monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
     monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
     monkeypatch.setattr(
@@ -1170,7 +1173,7 @@ async def test_bundle_preference_restore_failure_preserves_install_error_and_con
     )
     assert excinfo.value.details["plugin_id"] == "gamma"
     assert installed == []
-    assert _isolate_runtime_overrides == {
+    assert runtime_overrides.load_runtime_overrides() == {
         "alpha": {"enabled": True, "auto_start": False},
         "beta": False,
     }
@@ -1442,7 +1445,7 @@ async def test_a_lost_pending_restore_shows_up_in_the_uninstall_result(
     from plugin.server.infrastructure.host_state_store import (
         HOST_STATE_WRITE_FAILED,
         get_host_state_store,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_exec = tmp_path / "exec"
@@ -1461,11 +1464,10 @@ async def test_a_lost_pending_restore_shows_up_in_the_uninstall_result(
     store = get_host_state_store()
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
             "root_id": "user",
-            "directory_name": "demo",
             "rel_code_path": rel_code_path,
+            "plugin_id": "demo",
             "channel": "imported",
             "reason": "user_requested",
             "installed_at": "2026-01-01T00:00:00.000000Z",
@@ -1475,7 +1477,7 @@ async def test_a_lost_pending_restore_shows_up_in_the_uninstall_result(
                 "package_sha256": "a" * 64,
                 "package_id": "demo",
             },
-            "profile_installed": False,
+            "removed": False,
         }
 
     store.mutate(_seed)
@@ -1549,7 +1551,7 @@ async def _drive_failed_uninstall(
     from plugin.server.infrastructure.host_state_store import (
         HOST_STATE_WRITE_FAILED,
         get_host_state_store,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_exec = tmp_path / "exec"
@@ -1572,11 +1574,10 @@ async def _drive_failed_uninstall(
     store = get_host_state_store()
 
     def _seed(draft: dict) -> None:
-        entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
             "root_id": "user",
-            "directory_name": plugin_id,
             "rel_code_path": rel_code_path,
+            "plugin_id": plugin_id,
             "channel": "imported",
             "reason": "user_requested",
             "installed_at": "2026-01-01T00:00:00.000000Z",
@@ -1586,7 +1587,7 @@ async def _drive_failed_uninstall(
                 "package_sha256": "a" * 64,
                 "package_id": plugin_id,
             },
-            "profile_installed": False,
+            "removed": False,
         }
 
     store.mutate(_seed)

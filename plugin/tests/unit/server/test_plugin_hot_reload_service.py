@@ -922,7 +922,7 @@ async def test_hot_reload_switches_watched_root_on_generation_upgrade(
 ) -> None:
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_exec_root = tmp_path / "exec"
@@ -932,18 +932,19 @@ async def test_hot_reload_switches_watched_root_on_generation_upgrade(
     _write_plugin_source(gen2_dir)
 
     store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    gen1_key = make_install_key("user", ".g/aaaaaaaa/demo")
+    gen2_key = make_install_key("user", ".g/bbbbbbbb/demo")
 
     def _seed_gen1(doc: dict) -> None:
-        plugin_rec = make_default_plugin_entry()
-        plugin_rec["install"] = {
+        doc.setdefault("installs", {})[gen1_key] = {
             "root_id": "user",
             "rel_code_path": ".g/aaaaaaaa/demo",
             "plugin_id": "demo",
             "channel": "market",
             "reason": "user_requested",
+            "vendor_key": None,
             "removed": False,
         }
-        doc.setdefault("plugins", {})["demo"] = plugin_rec
 
     store.mutate(_seed_gen1)
     monkeypatch.setattr(
@@ -972,7 +973,17 @@ async def test_hot_reload_switches_watched_root_on_generation_upgrade(
 
     # Upgrade to gen2: watcher switches key to (demo, gen2) cleanly without spurious reload.
     def _switch_gen2(doc: dict) -> None:
-        doc["plugins"]["demo"]["install"]["rel_code_path"] = ".g/bbbbbbbb/demo"
+        doc["installs"][gen1_key]["removed"] = True
+        doc["installs"][gen1_key]["removed_at"] = "2026-01-01T00:00:00Z"
+        doc["installs"][gen2_key] = {
+            "root_id": "user",
+            "rel_code_path": ".g/bbbbbbbb/demo",
+            "plugin_id": "demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "vendor_key": None,
+            "removed": False,
+        }
 
     store.mutate(_switch_gen2)
     await service._tick(stop_event)

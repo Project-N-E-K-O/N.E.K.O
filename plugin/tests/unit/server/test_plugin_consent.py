@@ -30,11 +30,9 @@ class ConfigManager:
     def get_runtime_config_path(self, name):
         return self.root / name
 
-    def save_json_config(self, name, data):
+    def assert_json_config_writable(self, name):
         if self.fail:
             raise OSError("disk full")
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(json.dumps(data), encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)

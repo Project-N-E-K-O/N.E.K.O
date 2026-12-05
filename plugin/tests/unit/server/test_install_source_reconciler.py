@@ -79,7 +79,7 @@ def test_install_source_manager_persists_to_host_state_without_absolute_paths(tm
     assert manager.state_rev > rev0
     assert host_state_path.is_file()
     raw = json.loads(host_state_path.read_text(encoding="utf-8"))
-    install_rec = raw["plugins"]["demo_plugin"]["install"]
+    install_rec = raw["installs"]["user:demo_plugin"]
     assert install_rec["rel_code_path"] == "demo_plugin"
     assert "profile_dir" not in install_rec
     assert raw["legacy_layout_migrated_ids"] == ["demo_plugin"]
@@ -91,7 +91,7 @@ def test_install_source_manager_reads_sync_and_writes_are_single_entry_scoped(tm
     from plugin.server.application.install_source.scanner import PluginDirectoryScanner
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
-        make_default_plugin_entry,
+        make_install_key,
     )
 
     user_root = tmp_path / "user_plugins"
@@ -125,8 +125,7 @@ def test_install_source_manager_reads_sync_and_writes_are_single_entry_scoped(tm
 
     # Simulate an out-of-band HostStateStore commit for alpha_plugin (e.g. CommitFlip).
     def _seed_alpha(draft):
-        entry = make_default_plugin_entry()
-        entry["install"] = {
+        draft.setdefault("installs", {})[make_install_key("user", "alpha_plugin")] = {
             "root_id": "user",
             "rel_code_path": "alpha_plugin",
             "channel": "market",
@@ -149,7 +148,6 @@ def test_install_source_manager_reads_sync_and_writes_are_single_entry_scoped(tm
             "removed": False,
             "package_id": "pkg-alpha",
         }
-        draft["plugins"]["alpha_plugin"] = entry
         draft["install_source_meta"] = {
             "updated_at": "2026-01-02T00:00:00.000000Z",
             "created_at": "2026-01-01T00:00:00.000000Z",
@@ -173,9 +171,9 @@ def test_install_source_manager_reads_sync_and_writes_are_single_entry_scoped(tm
         package_id="pkg-beta",
     )
     snap = store.snapshot()
-    assert snap["plugins"]["alpha_plugin"]["install"]["vendor_key"] == "vk-alpha"
-    assert snap["plugins"]["alpha_plugin"]["install"]["package_id"] == "pkg-alpha"
-    assert snap["plugins"]["beta_plugin"]["install"]["channel"] == "imported"
+    assert snap["installs"][make_install_key("user", "alpha_plugin")]["vendor_key"] == "vk-alpha"
+    assert snap["installs"][make_install_key("user", "alpha_plugin")]["package_id"] == "pkg-alpha"
+    assert snap["installs"][make_install_key("user", "beta_plugin")]["channel"] == "imported"
 
 
 def test_install_source_manager_degrade_guards(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

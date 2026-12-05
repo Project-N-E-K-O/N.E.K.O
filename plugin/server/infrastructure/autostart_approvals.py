@@ -14,19 +14,8 @@
 
 """Per-plugin auto-start approval gate backed by :class:`HostStateStore`.
 
-Auto-start approval is stored positively as
-``plugins.<plugin_id>.runtime.autostart_approved`` inside
-``plugin_host_state.json``:
-
-* :func:`mark_autostart_pending` records ``autostart_approved = False`` (and
-  ``autostart_pending = True``) so newly installed third-party code cannot
-  autostart until the user explicitly turns on its auto-start switch.
-* :func:`clear_autostart_pending` records ``autostart_approved = True`` (and
-  removes ``autostart_pending``) once explicit approval or cleanup succeeds.
-* When ``HostStateStore`` is in uniform fail-closed ``corrupt_locked`` mode:
-  - :func:`is_autostart_approved` returns ``False`` (or raises ``OSError``
-    when ``strict=True``);
-  - mutations refuse to overwrite disk and return ``False``.
+Auto-start approval is stored as ``plugins.<plugin_id>.runtime.autostart_gate``
+(``"none"`` | ``"pending"`` | ``"approved"``) inside ``plugin_host_state.json``.
 """
 
 from __future__ import annotations
@@ -40,7 +29,6 @@ from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_FILENAME,
     HostStateStore,
     get_host_state_store,
-    make_default_permissions_entry,
     make_default_plugin_entry,
 )
 
@@ -56,34 +44,8 @@ def _store() -> HostStateStore:
     return get_host_state_store()
 
 
-def _is_entry_pending(entry: dict[str, Any]) -> bool:
-    """Return True iff ``entry`` represents a plugin awaiting auto-start approval."""
-    runtime = entry.get("runtime")
-    if not isinstance(runtime, dict):
-        return False
-    if runtime.get("autostart_approved") is True:
-        return False
-    if runtime.get("autostart_pending") is True:
-        return True
-    install = entry.get("install")
-    if isinstance(install, dict) and install.get("root_id") == "user":
-        return True
-    if (
-        install is None
-        and runtime.get("enabled") is None
-        and runtime.get("auto_start") is None
-        and entry.get("permissions") == make_default_permissions_entry()
-    ):
-        return True
-    return False
-
-
 def mark_autostart_pending(plugin_id: str) -> bool:
-    """Record that ``plugin_id`` awaits explicit auto-start approval.
-
-    Sets ``autostart_approved = False`` in :class:`HostStateStore`.
-    Returns whether the record is durable.
-    """
+    """Record that ``plugin_id`` awaits explicit auto-start approval."""
     normalized = str(plugin_id or "").strip()
     if not normalized:
         return True
@@ -92,8 +54,7 @@ def mark_autostart_pending(plugin_id: str) -> bool:
 
         def _mark(draft: dict[str, Any]) -> None:
             entry = draft["plugins"].setdefault(normalized, make_default_plugin_entry())
-            entry["runtime"]["autostart_approved"] = False
-            entry["runtime"]["autostart_pending"] = True
+            entry["runtime"]["autostart_gate"] = "pending"
 
         try:
             store.mutate(_mark, skip_if_unchanged=True)
@@ -113,11 +74,7 @@ def mark_autostart_pending(plugin_id: str) -> bool:
 
 
 def clear_autostart_pending(plugin_id: str) -> bool:
-    """Clear a pending gate after explicit approval or source cleanup.
-
-    Sets ``autostart_approved = True`` in :class:`HostStateStore`.
-    Returns whether the change is durable.
-    """
+    """Clear a pending gate after explicit approval or source cleanup."""
     normalized = str(plugin_id or "").strip()
     if not normalized:
         return True
@@ -128,8 +85,7 @@ def clear_autostart_pending(plugin_id: str) -> bool:
             entry = draft["plugins"].get(normalized)
             if not isinstance(entry, dict):
                 return
-            entry["runtime"]["autostart_approved"] = True
-            entry["runtime"].pop("autostart_pending", None)
+            entry["runtime"]["autostart_gate"] = "approved"
 
         try:
             store.mutate(_clear, skip_if_unchanged=True)
@@ -147,9 +103,8 @@ def clear_autostart_pending(plugin_id: str) -> bool:
 def get_autostart_pending_snapshot() -> frozenset[str]:
     """Read once for a projection of plugins awaiting explicit auto-start approval."""
     with _lock:
-        store = _store()
         try:
-            snap = store.snapshot()
+            snap = _store().snapshot()
         except ServerDomainError:
             return frozenset()
         return frozenset(
@@ -157,7 +112,8 @@ def get_autostart_pending_snapshot() -> frozenset[str]:
             for plugin_id, entry in snap["plugins"].items()
             if isinstance(plugin_id, str)
             and isinstance(entry, dict)
-            and _is_entry_pending(entry)
+            and isinstance(entry.get("runtime"), dict)
+            and entry["runtime"].get("autostart_gate") == "pending"
         )
 
 
@@ -165,9 +121,8 @@ def is_autostart_approved(plugin_id: str, *, strict: bool = False) -> bool:
     """Whether ``plugin_id`` may autostart; fail-closed on ``corrupt_locked``."""
     normalized = str(plugin_id or "").strip()
     with _lock:
-        store = _store()
         try:
-            snap = store.snapshot()
+            snap = _store().snapshot()
         except ServerDomainError as exc:
             if strict:
                 raise OSError(f"Failed to read {HOST_STATE_FILENAME}: {exc.code}") from exc
@@ -177,7 +132,8 @@ def is_autostart_approved(plugin_id: str, *, strict: bool = False) -> bool:
         entry = snap["plugins"].get(normalized)
         if not isinstance(entry, dict):
             return True
-        return not _is_entry_pending(entry)
+        runtime = entry.get("runtime")
+        return not isinstance(runtime, dict) or runtime.get("autostart_gate") != "pending"
 
 
 def _reset_cache_for_testing() -> None:
