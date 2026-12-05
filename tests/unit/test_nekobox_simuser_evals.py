@@ -398,6 +398,21 @@ def test_the_floor_ends_where_she_left(run_dir):
     crashed = rows + [{"sim_time": "2027-03-02T20:05:00", "event": "page_closed", "session_id": "d02-evening", "ending": "app_crash"}]
     _jsonl(events, crashed)
     assert simuser_side.floor_messages(run_dir, _messages(run_dir)) == {15, 16, 17}
+    # So does any other stop of the application after which her window opens again in the same moment.
+    restarted = rows + [
+        {"sim_time": "2027-03-02T20:05:00", "event": "page_closed", "session_id": "d02-evening", "ending": "app_update"},
+        {"sim_time": "2027-03-02T20:06:00", "event": "page_opened", "session_id": "d02-evening"},
+    ]
+    _jsonl(events, restarted)
+    assert simuser_side.floor_messages(run_dir, _messages(run_dir)) == {15, 16, 17}
+    # A closing not followed by her window in the same moment ends it.
+    ended = rows + [
+        {"sim_time": "2027-03-02T20:05:00", "event": "page_closed", "session_id": "d02-evening", "ending": "app_update"},
+        {"sim_time": "2027-03-03T08:00:00", "event": "moment_start", "session_id": "d03-morning"},
+        {"sim_time": "2027-03-03T08:00:01", "event": "page_opened", "session_id": "d02-evening"},
+    ]
+    _jsonl(events, ended)
+    assert simuser_side.floor_messages(run_dir, _messages(run_dir)) == {15, 16}
     rows.append({"sim_time": "2027-03-02T20:10:00", "event": "her_leave", "session_id": "d02-evening", "how": "walk_away"})
     _jsonl(events, rows)
     # She walked away at 20:10: what NEKO said at 20:20 to the open window is not the floor's doing.

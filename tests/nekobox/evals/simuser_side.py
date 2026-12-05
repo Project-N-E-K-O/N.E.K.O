@@ -449,8 +449,9 @@ def away_windows(run_dir: Path) -> list[tuple[str, str, str]]:
             continue
         if name == "walked_away":
             end = next(
-                (str(later.get("sim_time") or "") for later in events[index + 1:]
-                 if _closes_for_good(later) and str(later.get("session_id") or "") == session),
+                (str(events[at].get("sim_time") or "") for at in range(index + 1, len(events))
+                 if events[at].get("event") == "page_closed" and _closes_for_good(events, at)
+                 and str(events[at].get("session_id") or "") == session),
                 "9999",
             )
             windows.append((session, start, end))
@@ -483,9 +484,26 @@ _GONE = frozenset({"her_leave", "walked_away", "page_closed"})
 _REOPENED = frozenset({"app_crash"})
 
 
-def _closes_for_good(row: dict[str, Any]) -> bool:
-    """An event that ends what she is doing at the window: anything but a closing the engine reopens from (a crash)."""
-    return not (row.get("event") == "page_closed" and str(row.get("ending") or "") in _REOPENED)
+def _closes_for_good(events: list[dict[str, Any]], index: int) -> bool:
+    """Whether an event ends what she is doing at the window.
+
+    Every event of :data:`_GONE` does but a closing of the window the
+    engine opens again within the same moment: a crash, or any other
+    stop of the application after which the same session's window opens
+    again before the next moment begins.
+    """
+    row = events[index]
+    if row.get("event") != "page_closed":
+        return True
+    if str(row.get("ending") or "") in _REOPENED:
+        return False
+    session = str(row.get("session_id") or "")
+    for later in events[index + 1:]:
+        if later.get("event") == "moment_start":
+            return True
+        if later.get("event") == "page_opened" and str(later.get("session_id") or "") == session:
+            return False
+    return True
 
 
 def floor_messages(run_dir: Path, messages: list[blackbox.Message]) -> set[int]:
@@ -506,9 +524,9 @@ def floor_messages(run_dir: Path, messages: list[blackbox.Message]) -> set[int]:
         if session and moment and (session not in started or moment < started[session]):
             started[session] = moment
     ended: dict[str, str] = {}
-    for row in events:
+    for index, row in enumerate(events):
         session, moment = str(row.get("session_id") or ""), str(row.get("sim_time") or "")
-        if row.get("event") in _GONE and _closes_for_good(row) and session in started and moment >= started[session]:
+        if row.get("event") in _GONE and _closes_for_good(events, index) and session in started and moment >= started[session]:
             if session not in ended or moment < ended[session]:
                 ended[session] = moment
     out = set()
