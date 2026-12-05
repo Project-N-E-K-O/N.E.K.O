@@ -407,3 +407,81 @@ def test_old_cache_id_invalidated_after_max_length_change():
     # Sanity: matching ID stays valid, not blanket cache invalidation.
     entry_match = dict(entry, embedding_model_id=new_id)
     assert embeddings.is_cached_embedding_valid(entry_match, "hello", new_id)
+
+
+class _CausalMaskedSession:
+    """Fake session whose hidden state at position p depends only on ids[0..p].
+
+    That is what a causal encoder with an attention mask guarantees, so a
+    row's last real token gives the same vector whatever padding follows it
+    or whichever rows share its run. Records the (batch, seq) shape of runs.
+    """
+    HIDDEN = 8
+
+    def __init__(self):
+        self.calls: list[tuple[int, int]] = []
+
+    def get_inputs(self):
+        return [types.SimpleNamespace(name="input_ids"),
+                types.SimpleNamespace(name="attention_mask")]
+
+    def run(self, output_names, feeds):
+        ids = feeds["input_ids"]
+        batch, seq = ids.shape
+        self.calls.append((batch, seq))
+        onehot = np.zeros((batch, seq, self.HIDDEN), dtype=np.float32)
+        onehot[np.arange(batch)[:, None], np.arange(seq)[None, :], ids % self.HIDDEN] = 1.0
+        weights = np.arange(1, seq + 1, dtype=np.float32)[None, :, None]
+        return [np.cumsum(onehot * weights, axis=1)]
+
+
+def test_load_turns_off_shipped_padding_so_length_buckets_form(tmp_path, monkeypatch):
+    """The shipped tokenizer.json pads every batch to its longest row; left on,
+    every encoding reports that length and ``_infer_blocking`` cannot bucket
+    by length. Loading must switch it off, and vectors must not change."""
+    tokenizers = pytest.importorskip("tokenizers")
+    embeddings = pytest.importorskip("memory.embeddings")
+
+    profile_dir = tmp_path / "profile"
+    profile_dir.mkdir()
+    tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel(
+        {"[UNK]": 0, "x": 1, "y": 2, "z": 3, "[PAD]": 4}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    tokenizer.enable_padding(pad_id=4, pad_token="[PAD]")  # BatchLongest, like the shipped file
+    tokenizer.save(str(profile_dir / "tokenizer.json"))
+
+    session = _CausalMaskedSession()
+
+    class _SessOpts:
+        def add_session_config_entry(self, _key, _value):
+            pass
+
+    fake_ort = types.SimpleNamespace(
+        SessionOptions=_SessOpts,
+        InferenceSession=lambda *a, **kw: session,
+        GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_ALL=0),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "onnxruntime", fake_ort)
+    monkeypatch.setattr(embeddings, "_is_nonempty_file", lambda _path: True)
+    monkeypatch.setattr(embeddings, "_INFER_BATCH_MAX_TOKENS", 64)
+
+    svc = object.__new__(embeddings.EmbeddingService)
+    svc._profile_id = "profile"
+    svc._model_dir = str(tmp_path)
+    svc._quantization = "int8"
+    svc._dim = None
+    svc._session = None
+    svc._tokenizer = None
+    svc._load_session_blocking()
+    assert svc._tokenizer.padding is None
+
+    short = ["x", "y z", "z", "x y", "y", "z x", "x", "y", "z y", "x z"]
+    long_row = " ".join(["x", "y", "z"] * 14)  # 42 tokens
+    texts = short[:5] + [long_row] + short[5:]
+    batched = svc._infer_blocking(texts)
+    # Short rows run together at their own length; the long row runs alone.
+    assert session.calls == [(10, 2), (1, 42)]
+
+    session.calls.clear()
+    alone = [svc._infer_blocking([text])[0] for text in texts]
+    assert batched == alone
