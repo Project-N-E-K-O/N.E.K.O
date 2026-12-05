@@ -3109,6 +3109,11 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
     drawn_again = json.loads(json.dumps(drawn_otherwise))
     drawn_again["config"]["plan_fingerprint"] = "0123456789abcdef"
     assert report_module.compare(drawn_again, drawn_now)["comparable"] is True
+    # A plan file that cannot be read is no plan on record.
+    plan_path.unlink()
+    plan_path.mkdir()
+    assert report_module.plan_fingerprint_of(run_dir) == ""
+    plan_path.rmdir()
     # A run with no plan on record is not taken to have walked the same one: neither side may be unknown.
     unknown = json.loads(json.dumps(drawn_again))
     unknown["config"]["plan_fingerprint"] = ""

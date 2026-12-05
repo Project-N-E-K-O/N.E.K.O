@@ -1198,3 +1198,24 @@ async def test_what_came_due_while_she_typed_comes_first_even_when_the_clock_ran
     assert await engine._run_session(session) is True
     # Typed by 30 s on the plan; the clock stood at 60 s when she was done, past the restart at 40 s: it came first.
     assert engine.front.sent == [] and "（你正打着字，这条没发出去。）" in results(engine)[1]
+
+
+async def test_what_comes_due_after_her_time_was_up_while_she_typed_does_not_find_her_there(tmp_path, still_clock):
+    class Overshooting(FakeStack):
+        async def advance(self, *, to_epoch=None, by_seconds=None, max_real_seconds=0.0, at_once=False):
+            return await super().advance(to_epoch=(to_epoch + 30.0) if to_epoch is not None else None, by_seconds=by_seconds,
+                                         max_real_seconds=max_real_seconds, at_once=at_once)
+
+    engine = _engine(tmp_path, steps=[OPEN, say("m1"), leave()])
+    engine.stack = Overshooting()
+    engine._note_clock(engine.stack._clock())
+    session = _session()
+    following = PlannedSession(session_id="d01-late_night", day=1, kind="late_night", start=session.start + dt.timedelta(seconds=660))
+    # The clock runs 30 s past every jump: she sits down at 30 s, her time is up at 90 s (a minute at least),
+    # she is done typing by 75 s on the plan and at 105 s in fact; the crash is at 100 s, after her time.
+    engine.plan, engine.downtimes = [session, following], [_inside(session, "crash", at=70.0)]
+    engine.turn_seconds = lambda *_args: 45.0
+    assert await engine._run_session(session) is True
+    assert engine.front.sent == [] and results(engine)[1] == "（没发出去：还没打完你就得走了。）"
+    # She was gone by then: nothing reopened the application for her inside the moment.
+    assert not [event for event in _events(engine, "app_crash") if event.get("present")]

@@ -173,7 +173,7 @@ def plan_fingerprint_of(run_dir: Path) -> str:
     """
     try:
         plan = records.read_json(records.record_dir(run_dir) / "plan.json")
-    except records.RecordError:
+    except (records.RecordError, OSError):
         return ""
     return str(plan.get("fingerprint") or "") if isinstance(plan, dict) else ""
 

@@ -2483,8 +2483,9 @@ class Engine:
             return "（没发出去：还没打完你就得走了。）"
         if typed_at > self.sim_epoch():
             await self._advance(to=dt.datetime.fromtimestamp(typed_at), why="typing")
-        # The clock goes on at real speed meanwhile: what came due by the time she is done still comes first.
-        timed = self._next_timed(self.sim_epoch())
+        # The clock goes on at real speed meanwhile: what came due by the time she is done still comes first,
+        # if it came before her time was up; after that she is gone, and it happens without her.
+        timed = self._next_timed(min(self.sim_epoch(), moment.deadline))
         if timed is not None:
             happened = await self._fire_timed(timed, present=True, moment=moment)
             return happened.lstrip(NL_CHAR) + NL_CHAR + "（你正打着字，这条没发出去。）"
