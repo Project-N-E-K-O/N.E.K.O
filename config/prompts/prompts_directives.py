@@ -586,11 +586,16 @@ _BIE_WORD_RE = re.compile(rf"(?<=[{_BIE_WORD_HEADS}])[别別]")
 _BIE_REQUEST_TAIL_RE = re.compile(
     r"(?:再)?(?:提|说|說|讲|講|谈|談|聊|问|問|推|讨论|討論)"
     r"(?:[了啦吧呗唄嘛啊呀喔哦]|[，。！？、,.!?~…]|$)"
+    # An explicit request structure after 别 is never part of a compound:
+    # "稳定性别再跟我聊了", "可能性别跟我提".
+    r"|(?:再|老|总|總|一直)?(?:跟我|和我|给我|給我|对我|對我)"
+    r"|再(?:跟|和|给|給|对|對)?"
 )
 # Characters before the head that make the head end another word, so the 别
 # that follows starts the request: 这个 / 三个 + 别聊, 十分 / 部分 + 别提,
 # 地区 + 别说, 等级 + 别说, 同类 + 别提, 知识 + 别提, 可能性 + 别提, 模特 + 别提.
-_NUMERALS_AND_DEMONSTRATIVES = "这那哪一二两三四五六七八九十百千几每某整各些单這兩幾單"
+# Arabic digits included (full-width ones are folded to these first).
+_NUMERALS_AND_DEMONSTRATIVES = "0123456789这那哪一二两三四五六七八九十百千几每某整各些单這兩幾單"
 _BIE_HEAD_CLOSES_WORD = {
     "个": _NUMERALS_AND_DEMONSTRATIVES,
     "個": _NUMERALS_AND_DEMONSTRATIVES,
@@ -609,7 +614,12 @@ _BIE_HEAD_CLOSES_WORD = {
 
 
 def _mask_bie_compounds(squeezed: str) -> str:
-    """``squeezed`` with the 别 / 別 of common compounds replaced by NUL."""  # noqa: DOCSTRING_CJK
+    """``squeezed`` with the 别 / 別 of common compounds replaced by NUL.
+
+    Runs on the text with its whitespace still in place (single spaces): a
+    space between two words ("稳定性 别再聊") is a word boundary the masking
+    must respect, so only a head character right next to the 别 counts.
+    """  # noqa: DOCSTRING_CJK
     def _mask(match: "re.Match[str]") -> str:
         start = match.start()
         head = squeezed[start - 1]
@@ -634,7 +644,9 @@ def has_explicit_ban_cue(text: str) -> bool:
     if not isinstance(text, str) or not text.strip():
         return False
     folded = _fold_cue_text(text)
-    squeezed = _mask_bie_compounds(_CUE_WHITESPACE_RE.sub("", folded))
+    squeezed = _CUE_WHITESPACE_RE.sub(
+        "", _mask_bie_compounds(_CUE_WHITESPACE_RE.sub(" ", folded)),
+    )
     if any(cue in squeezed for cue in _CUE_SPACELESS):
         return True
     has_kana = _CUE_KANA_RE.search(squeezed) is not None

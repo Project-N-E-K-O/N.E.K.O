@@ -268,10 +268,13 @@ _RACY_WINDOW_SECONDS = 2.0
 _WRITE_MARK_STEP = 1e-5
 
 
-# Turns already counted per entry, newest last; enough to cover a replay of
-# the last few turns after a restart. A replay of a turn older than the last
-# eight that hit the same term would count again (bounded, on the safe side).
-_TURN_IDS_KEPT = 8
+# Turns already counted per entry, newest last. An unfinished outbox operation
+# can wait for a replay across any number of later turns, so the window is
+# sized to the entry's own lifetime rather than to "the last few turns": at
+# most one hit per turn and a 30-day lifetime cap make 64 different turns
+# hitting one term while an older operation is still pending implausible,
+# and the list stays a few hundred bytes per entry.
+_TURN_IDS_KEPT = 64
 
 
 def _turn_ids_field(raw: Any) -> Dict[str, List[str]]:
@@ -432,12 +435,14 @@ def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
     # because narrow entry points are exactly where it can fail.
     try:
         from memory.script_fold import fold_script
-        folded = _normalize_for_match(fold_script(text)).casefold()
+        folded = fold_script(_normalize_for_match(text)).casefold()
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[UserDirectives] script fold unavailable: %s", exc)
         fold_script = _no_fold
         folded = _normalize_for_match(text).casefold()
-    cased = _normalize_for_match(fold_script(text))
+    # Same order as the term side: NFKC first, then the script fold, or a
+    # compatibility form (a Kangxi radical) folds differently on each side.
+    cased = fold_script(_normalize_for_match(text))
     hits: List[str] = []
     for term in term_list:
         # Normalize before the referent and case checks: a full-width "ＵＳ"

@@ -250,6 +250,9 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
     # Bordering words that are not 别-compounds (adversarial review).
     "我们这三个别聊工作", "你们三个别提这个", "知道别提她名字", "你知道别说这件事",
     "可惜别提这个了吧", "十分别提这事", "同类别提学习", "等级别说这个",
+    # Arabic digits (half- and full-width) and word boundaries kept by spaces.
+    "我们这3个别聊工作", "我们这３个别聊工作",
+    "以后关于工作的稳定性 别再跟我聊了", "稳定性别再跟我聊了", "可能性别跟我提",
 ])
 def test_bie_word_masking_keeps_real_requests(text):
     """特别 / 个别 masking must not swallow a request that only borders them."""  # noqa: DOCSTRING_CJK

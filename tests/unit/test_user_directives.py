@@ -932,6 +932,20 @@ def test_clock_rollback_never_hides_a_write(tmp_path, monkeypatch):
     assert reader.take_pending_injection(name, now=clock["t"]) is True
 
 
+def test_a_pending_turn_is_still_recognized_after_many_later_hits(tmp_path):
+    """An unfinished operation can be replayed after many later turns hit the
+    same term; its id must still be remembered then."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-old")
+    for i in range(20):
+        mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1001.0 + i, turn_id=f"op-{i}")
+    hits = mgr.get_active(name, now=1100.0)[0]["hit_count"]
+    reloaded = _build_manager(tmp_path)
+    reloaded.record(name, locale="zh", kind="ban_topic", term="考研", now=1100.0, turn_id="op-old")
+    assert reloaded.get_active(name, now=1101.0)[0]["hit_count"] == hits
+
+
 def test_turn_ids_survive_a_reload(tmp_path):
     mgr = _build_manager(tmp_path)
     name = "Neko"
@@ -994,6 +1008,8 @@ def test_manual_add_of_an_extracted_term_relabels_it(tmp_path):
     (["ＰＳ５"], "Want to play PS5 tonight?", ["ＰＳ５"]),
     (["PS5"], "今晚玩ＰＳ５吗", ["PS5"]),
     (["ｶﾀｶﾅ"], "カタカナの練習", ["ｶﾀｶﾅ"]),
+    # Same normalization order on both sides (Kangxi radical 車 in the text).
+    (["车站"], "去\u2f9e站接你", ["车站"]),
     # Full-width referents and pronoun-shaped names keep their special rules.
     (["ｔｈｉｓ"], "this is it", []),
     (["ｍｅ"], "call me later", []),
