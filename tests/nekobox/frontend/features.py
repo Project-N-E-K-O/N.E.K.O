@@ -383,6 +383,8 @@ class Features:
         #: What ``/api/config/conversation-settings`` held at the last read.
         self.server_settings: dict[str, Any] = {}
         self._icebreaker: _Icebreaker | None = None
+        #: Routes of icebreakers given up that the server may still hold open (see ``_abandon``).
+        self._routes_to_end: list[str] = []
         self._scripts: dict[str, Any] | None = None
         self._locale: dict[str, Any] | None = None
         self._setting_names: dict[str, Any] | None = None
@@ -415,7 +417,11 @@ class Features:
 
     async def read_settings(self, now: float) -> None:
         status, body = await self.page.call("GET", "/api/config/conversation-settings")
-        if status == 200 and isinstance(body, dict) and isinstance(body.get("settings"), dict):
+        # A failed read answers 200 with success false and empty settings: the page keeps what it had.
+        if (
+            status == 200 and isinstance(body, dict) and body.get("success") is True
+            and isinstance(body.get("settings"), dict)
+        ):
             self.server_settings = dict(body["settings"])
         else:
             self._note("settings_read_failed", now, status=status)
@@ -520,6 +526,8 @@ class Features:
             status, answer = await self.page.call("POST", f"{ICEBREAKER_API}/route/end", json_body=body)
             self._note("icebreaker_left", now, day=session.day, node=session.node_id, status=status,
                        ok=isinstance(answer, dict) and answer.get("ok") is True)
+        if self._routes_to_end:
+            await self._end_routes(now, reason="icebreaker_page_exit")
         self.pressables.withdraw_all()
         self._settings_cards.clear()
         self._recommendations.clear()
@@ -641,14 +649,33 @@ class Features:
         if not answer.get("ok"):
             self._note("icebreaker_speak_failed", now, reason=str(answer.get("reason") or ""))
 
-    def _abandon(self, now: float, *, step: str, answer: dict[str, Any]) -> list[Shown]:
+    async def _abandon(self, now: float, *, step: str, answer: dict[str, Any]) -> list[Shown]:
+        """Give the icebreaker up after a step failed; its route, still open on the server, is ended with it."""
         session = self._icebreaker
         self._icebreaker = None
         self.pressables.withdraw("icebreaker")
-        if session is not None:
-            self._note("icebreaker_failed", now, day=session.day, node=session.node_id, step=step,
-                       reason=str(answer.get("reason") or ""))
+        if session is None:
+            return []
+        self._note("icebreaker_failed", now, day=session.day, node=session.node_id, step=step,
+                   reason=str(answer.get("reason") or ""))
+        if str(answer.get("reason")) != "route_not_active":
+            self._routes_to_end.append(session.session_id)
+            await self._end_routes(now, reason="icebreaker_abandoned")
         return []
+
+    async def _end_routes(self, now: float, *, reason: str) -> None:
+        """End the routes of icebreakers given up; one that will not end is tried again later (at the latest on close)."""
+        left = []
+        for session_id in self._routes_to_end:
+            answer = await self._post_icebreaker("/route/end", {
+                "lanlan_name": self.page.character_name, "session_id": session_id, "reason": reason,
+                "postgameProactive": {"enabled": False},
+            }, now)
+            # Gone already, or now another icebreaker's route: nothing of this one is left to end.
+            if not answer.get("ok") and str(answer.get("reason")) not in ("session_id_mismatch",):
+                left.append(session_id)
+            self._note("icebreaker_route_end", now, session_id=session_id, reason=reason, ok=answer.get("ok") is True)
+        self._routes_to_end = left
 
     async def _start_icebreaker(self, day: int, now: float) -> list[Shown]:
         scripts, locale = await self._icebreaker_texts()
@@ -675,10 +702,10 @@ class Features:
         node = session.node(node_id)
         line = self._text(str(node.get("lineKey") or ""))
         if not line:
-            return self._abandon(now, step="line", answer={"reason": f"no line for node {node_id}"})
+            return await self._abandon(now, step="line", answer={"reason": f"no line for node {node_id}"})
         answer = await self._context("assistant", line, now, node_id=node_id, voice_key=str(node.get("voiceKey") or ""))
         if not answer.get("ok"):
-            return self._abandon(now, step="context", answer=answer)
+            return await self._abandon(now, step="context", answer=answer)
         session.node_id = node_id
         self.storage.mark_day(
             session.day, started=True, completed=False, session_id=session.session_id, node_id=node_id, updated_at=now,
@@ -716,7 +743,7 @@ class Features:
                    recorded=answer.get("ok") is True)
         if not answer.get("ok"):
             if str(answer.get("reason")) == "route_not_active":
-                return self._abandon(now, step="choice", answer=answer)
+                return await self._abandon(now, step="choice", answer=answer)
             # The page puts the same answers up again.
             return [self._options_shown(now)]
         if option.get("next"):
@@ -731,7 +758,7 @@ class Features:
         if line:
             answer = await self._context("assistant", line, now, voice_key=voice_key, handoff=how == "handoff", **event)
             if not answer.get("ok"):
-                return self._abandon(now, step="context", answer=answer)
+                return await self._abandon(now, step="context", answer=answer)
             shown.append(Shown(NEKO_LINE, line, now, "icebreaker"))
             await self._speak(line, voice_key, now)
         self.pressables.withdraw("icebreaker")
@@ -749,7 +776,7 @@ class Features:
             still = isinstance(route, dict) and route.get("icebreaker_active") is True
             ended = await self._post_icebreaker("/route/end", end_body, now) if still else {"ok": status == 200}
         if not ended.get("ok"):
-            return shown + self._abandon(now, step="route_end", answer=ended)
+            return shown + await self._abandon(now, step="route_end", answer=ended)
         self.storage.mark_day(
             session.day, started=True, completed=True, completed_at=now, session_id=session.session_id,
             node_id=session.node_id, released=how == "release",
@@ -769,20 +796,29 @@ class Features:
         self.pressables.withdraw("icebreaker")
         answer = await self._context("user", button.text, now, choice=choice)
         if not answer.get("ok"):
-            return self._abandon(now, step="context", answer=answer)
+            return await self._abandon(now, step="context", answer=answer)
         shown = [Shown(HER_LINE, button.text, now, "icebreaker")]
         return shown + await self._choose(option, choice, button.text, now, by="press")
 
     async def icebreaker_text(self, text: str, now: float, *, request_id: str = "") -> list[Shown]:
-        """She typed while the icebreaker's answers were up: the page asks what she meant (``handleFreeText``)."""
+        """She typed while the icebreaker's answers were up: the page asks what she meant (``handleFreeText``).
+
+        The request id is the chat box's id for what she typed; without one,
+        one is made the way the chat box makes it. As on the page, her line
+        and the line written in answer to it both carry it, so the server's
+        context writes may keep only the first of the two (its duplicate
+        check does not look at the role). That is the product's behaviour,
+        kept here so a run shows it.
+        """
         session = self._icebreaker
         if session is None:
             raise RuntimeError("no icebreaker is running")
+        request_id = request_id or self.page._next_request_id()
         node_id = session.node_id
         node = session.node()
         answer = await self._context("user", text, now, free_text=True, request_id=request_id)
         if not answer.get("ok"):
-            return self._abandon(now, step="context", answer=answer)
+            return await self._abandon(now, step="context", answer=answer)
         body = {
             "lanlan_name": self.page.character_name, "session_id": session.session_id, "day": str(session.day),
             "node_id": node_id, "assistant_line": self._text(str(node.get("lineKey") or "")),
@@ -796,7 +832,7 @@ class Features:
             decision = normalize_interpretation(interpreted)
         else:
             if str(interpreted.get("reason")) == "route_not_active":
-                return self._abandon(now, step="interpret", answer=interpreted)
+                return await self._abandon(now, step="interpret", answer=interpreted)
             decision = {"action": "respond_and_keep_options", "choice": "", "reply": "", "topic_state": "soft_derail"}
             decision["reply"] = self._text(str(fallback.get("redirectKey") or ""))
         self._note("icebreaker_free_text", now, day=session.day, node=node_id, action=decision["action"],
@@ -829,7 +865,7 @@ class Features:
         answer = await self._context("assistant", line, now, fallback="respond_and_keep_options", free_text=True,
                                      request_id=request_id)
         if not answer.get("ok"):
-            return self._abandon(now, step="context", answer=answer)
+            return await self._abandon(now, step="context", answer=answer)
         session.derail[node_id] = 1 if decision["topic_state"] == "soft_derail" else 0
         await self._speak(line, "", now)
         return [Shown(NEKO_LINE, line, now, "icebreaker"), self._options_shown(now)]
@@ -918,12 +954,29 @@ class Features:
 
     # -------------------------------------------------------- recommendations
 
-    async def _event(self, recommendation_id: str, kind: str, now: float, **extra: Any) -> tuple[int | None, dict[str, Any]]:
-        body = {"event_id": uuid.uuid4().hex, "kind": kind, "occurred_at": float(now), **extra}
+    async def _event(
+        self, recommendation_id: str, kind: str, now: float, *, event_id: str = "", **extra: Any,
+    ) -> tuple[int | None, dict[str, Any]]:
+        body = {"event_id": event_id or uuid.uuid4().hex, "kind": kind, "occurred_at": float(now), **extra}
         status, answer = await self.page.call(
             "POST", f"/api/proactive/recommendations/{quote(recommendation_id, safe='')}/events", json_body=body,
         )
         return status, answer if isinstance(answer, dict) else {}
+
+    @staticmethod
+    def _event_id_for(card: dict[str, Any], decision: str) -> str:
+        """The id of one decision on a card: kept, so trying the same decision again sends the same event."""
+        return card.setdefault("event_ids", {}).setdefault(decision, uuid.uuid4().hex)
+
+    @staticmethod
+    def _gone_text(answer: dict[str, Any]) -> str:
+        """What a 409 on a card's event means to her."""
+        error = str(answer.get("error") or answer.get("detail") or "")
+        if "disabled" in error:
+            return "这类推荐已经在设置里关掉了"
+        if "expired" in error:
+            return "这张卡片已经过期了"
+        return "这张卡片已经失效了"
 
     async def on_proactive_answer(self, answer: dict[str, Any], now: float) -> list[Shown]:
         """Cards attached to a proactive answer the page got (only to one NEKO really spoke on)."""
@@ -963,15 +1016,25 @@ class Features:
     async def _press_recommendation(self, button: Button, now: float) -> list[Shown]:
         recommendation_id = button.action["id"]
         decision = button.action["decision"]
-        card = self._recommendations.pop(recommendation_id, {"title": ""})
-        self.pressables.withdraw(f"rec:{recommendation_id}")
-        status, answer = await self._event(recommendation_id, decision, now)
+        card = self._recommendations.get(recommendation_id)
+        if card is None:
+            self.pressables.withdraw(button.group)
+            return [Shown(UI, f"（[{button.label}] 已经不能点了。）", now, "recommendation")]
+        status, answer = await self._event(
+            recommendation_id, decision, now, event_id=self._event_id_for(card, decision),
+        )
         self._note("recommendation_decision", now, id=recommendation_id, decision=decision, status=status,
-                   applied=answer.get("applied"))
+                   applied=answer.get("applied"), action_grant=answer.get("action_grant"))
         stamp = f"[{_clock(now)}] 你点了「{button.text}」"
+        if status not in (200, 409):
+            # The page keeps the card and says so; the same decision goes out with the same event id next time.
+            return [Shown(UI, f"{stamp}，但选择保存失败，请重试（卡片还在）。", now, "recommendation")]
+        self._recommendations.pop(recommendation_id, None)
+        self.pressables.withdraw(f"rec:{recommendation_id}")
         if status == 409:
-            return [Shown(UI, f"{stamp}，但这张卡片已经过期了。", now, "recommendation")]
-        if decision == "accepted":
+            return [Shown(UI, f"{stamp}，但{self._gone_text(answer)}。", now, "recommendation")]
+        if decision == "accepted" and answer.get("action_grant") is True:
+            # The page opens the link only when the server grants it; here nothing is opened at all.
             return [Shown(UI, f"{stamp}，浏览器打开了「{card['title']}」（内容在这里看不到，你只知道标题）。", now, "recommendation")]
         return [Shown(UI, f"{stamp}，卡片收起了。", now, "recommendation")]
 
@@ -987,50 +1050,63 @@ class Features:
         self._songs[recommendation_id] = {"name": name, "artist": artist, "shown_at": now}
         self._note("song_offered", now, id=recommendation_id, name=name, artist=artist, shown_status=status)
         song = f"《{name}》" + (f"— {artist}" if artist else "")
+        # The card's own words (``music.recommendation.autoPlayCountdown``); nothing plays here, she knows why.
         return [Shown(UI, f"[{_clock(now)}] 它推荐了一首歌：{song}。想听听这首歌吗？{int(MUSIC_COUNTDOWN_SECONDS)} 秒后自动播放 {buttons_text(buttons)}",
                       now, "music")]
 
-    async def _decide_song(self, recommendation_id: str, decision: str, now: float, *, by: str) -> tuple[int | None, dict[str, Any]]:
-        song = self._songs.pop(recommendation_id)
-        self.pressables.withdraw(f"music:{recommendation_id}")
+    async def _decide_song(self, recommendation_id: str, decision: str, now: float, *, by: str) -> tuple[str, dict[str, Any]]:
+        """Report a decision on a song card: ``("saved" | "gone" | "failed", the song)``. A failed one leaves the card up."""
+        song = self._songs[recommendation_id]
+        event_id = self._event_id_for(song, f"{decision}:{by}")
         if by == "press":
             await self.page.call("POST", "/api/proactive/music_card_decision", json_body={
                 "lanlan_name": self.page.character_name, "recommendation_id": recommendation_id, "decision": decision,
             })
-            status, answer = await self._event(recommendation_id, decision, now)
+            status, answer = await self._event(recommendation_id, decision, now, event_id=event_id)
         else:
-            status, answer = await self._event(recommendation_id, "accepted", now, reason="countdown_elapsed")
+            status, answer = await self._event(recommendation_id, "accepted", now, event_id=event_id, reason="countdown_elapsed")
+        result = "saved" if status == 200 else "gone" if status == 409 else "failed"
         # Whatever the answer grants, nothing is played: no audio is fetched and no playback is reported.
         self._note("song_decision", now, id=recommendation_id, name=song["name"], decision=decision, by=by, status=status,
-                   playback_grant=answer.get("playback_grant"), played=False)
-        return status, song
+                   result=result, playback_grant=answer.get("playback_grant"), played=False)
+        if result == "failed":
+            if by == "countdown":
+                song["countdown_done"] = True
+            return result, song
+        self._songs.pop(recommendation_id, None)
+        self.pressables.withdraw(f"music:{recommendation_id}")
+        return result, song
 
     async def _press_song(self, button: Button, now: float) -> list[Shown]:
         recommendation_id = button.action["id"]
         if recommendation_id not in self._songs:
             return [Shown(UI, f"（[{button.label}] 已经不能点了。）", now, "music")]
         decision = button.action["decision"]
-        status, song = await self._decide_song(recommendation_id, decision, now, by="press")
+        result, song = await self._decide_song(recommendation_id, decision, now, by="press")
         stamp = f"[{_clock(now)}] 你点了「{button.text}」"
-        if status == 409:
-            return [Shown(UI, f"{stamp}，但这首推荐已经过期了。", now, "music")]
+        if result == "failed":
+            return [Shown(UI, f"{stamp}，但选择保存失败，请重试（卡片还在）。", now, "music")]
+        if result == "gone":
+            return [Shown(UI, f"{stamp}，但这首推荐已经失效了。", now, "music")]
         if decision == "accepted":
-            return [Shown(UI, f"{stamp}。（这台电脑一直静音，歌其实没有放出来；你只知道它挑的是《{song['name']}》。）", now, "music")]
+            return [Shown(UI, f"{stamp}：选了《{song['name']}》。（这台电脑一直静音，歌其实没有放出来。）", now, "music")]
         return [Shown(UI, f"{stamp}，卡片收起了。", now, "music")]
 
     async def tick(self, now: float) -> list[Shown]:
         """Time went on with the window open: a song card left alone for ten seconds is accepted by the page."""
         shown: list[Shown] = []
         for recommendation_id, song in list(self._songs.items()):
-            if now - float(song["shown_at"]) < MUSIC_COUNTDOWN_SECONDS:
+            if song.get("countdown_done") or now - float(song["shown_at"]) < MUSIC_COUNTDOWN_SECONDS:
                 continue
             due = float(song["shown_at"]) + MUSIC_COUNTDOWN_SECONDS
-            status, song = await self._decide_song(recommendation_id, "accepted", due, by="countdown")
-            if status == 409:
-                continue
-            shown.append(Shown(
-                UI, f"[{_clock(due)}] 歌的卡片倒计时到了，自动开始放《{song['name']}》（这台电脑一直静音，你听不到）。", due, "music"
-            ))
+            result, song = await self._decide_song(recommendation_id, "accepted", due, by="countdown")
+            stamp = f"[{_clock(due)}] 歌的卡片倒计时到了"
+            if result == "saved":
+                shown.append(Shown(
+                    UI, f"{stamp}，自动选了「听听看」：《{song['name']}》（这台电脑一直静音，歌其实没有放出来）。", due, "music"
+                ))
+            elif result == "failed":
+                shown.append(Shown(UI, f"{stamp}，但自动选择没保存上（出错了），卡片还在。", due, "music"))
         return shown
 
     # ---------------------------------------------------------- music in replies
@@ -1050,7 +1126,7 @@ class Features:
                 shown.append(Shown(UI, f"[{_clock(now)}] 提示：找不到歌曲: {command['name']}", now, "music"))
                 continue
             song = f"《{chosen.get('name') or command['name']}》" + (f"— {chosen.get('artist')}" if chosen.get("artist") else "")
-            shown.append(Shown(UI, f"[{_clock(now)}] 播放器开始放{song}（这台电脑一直静音，你听不到）。", now, "music"))
+            shown.append(Shown(UI, f"[{_clock(now)}] 它给你选了一首{song}要放（这台电脑一直静音，歌其实没有放出来）。", now, "music"))
         return strip_music_commands(text), shown
 
     # ------------------------------------------------------------ frames, press

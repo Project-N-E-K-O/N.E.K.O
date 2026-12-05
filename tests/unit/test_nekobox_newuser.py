@@ -59,6 +59,8 @@ def test_install_is_checked_when_it_is_there_and_may_be_absent():
 
 
 def test_she_starts_as_a_new_user_and_nothing_about_later_is_decided_for_her():
+    # Not the familiar chat partner of version 2: runs written the two ways are not compared.
+    assert su.WRITING_VERSION >= 3
     persona = load_persona("xiaoman")
     prompt = su.build_system_prompt(persona, character_name="奈奈")
     # No longer a familiar chat partner from the start (owner, 12-05: start from the new-user stage).
@@ -77,8 +79,10 @@ def test_she_is_told_what_the_software_can_do_and_left_to_use_it_as_she_likes():
     prompt = su.build_system_prompt(load_persona("xiaoman"), character_name="奈奈")
     assert su.FEATURES_TEXT in prompt
     # The first batch only (owner, 12-05): icebreaker and presets, recommendations and songs, settings cards.
-    for feature in ("开场白", "挑一种性格", "推荐的视频", "一首歌", "改改自己的习惯", "只这一次", "press"):
+    for feature in ("开场白", "挑一种性格", "推荐的视频", "一首歌", "改改自己的习惯", "只这一次"):
         assert feature in su.FEATURES_TEXT, feature
+    # How to press is told only while she has the tool to press with.
+    assert ("用 press 点" in su.FEATURES_TEXT) == ("press" in tools.TOOL_NAMES)
     for not_now in ("小游戏", "一起看", "串门", "提醒", "操作电脑"):
         assert not_now not in su.FEATURES_TEXT, not_now
     # No quota: whether and when is hers.

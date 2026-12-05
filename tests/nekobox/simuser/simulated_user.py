@@ -31,7 +31,9 @@ entry so a later pass can audit it.
 Version 1 of this module was one model call per turn returning one JSON
 message, with a window of the recent conversation rebuilt every time; runs
 written with it say nothing about the writing (``run_config.json`` has no
-``simuser_writing``) and count as version 1.
+``simuser_writing``) and count as version 1. Version 2 was the first with
+tools; version 3 starts her as a new user (she installs the companion on
+day 1) and tells her what the software can do.
 """
 from __future__ import annotations
 
@@ -48,11 +50,11 @@ from tests.nekobox.model_config import ModelGroupConfig
 from tests.nekobox.simuser.context import ContextError, SimUserContext, item_line
 from tests.nekobox.simuser.ledger import Ledger
 from tests.nekobox.simuser.persona import Fact, Persona, known_from_minute
-from tests.nekobox.simuser.tools import TOOLS, Checking, ToolCall, function_calls, read_checking, string_list
+from tests.nekobox.simuser.tools import TOOL_NAMES, TOOLS, Checking, ToolCall, function_calls, read_checking, string_list
 
 #: How she is written. Raised whenever what she is shown or can do changes: the system prompt, the tools,
 #: the blocks. Goes into ``run_config.json`` and the report; a resumed run refuses another version.
-WRITING_VERSION = 2
+WRITING_VERSION = 3
 WRITING_NAME = "tools-append-only"
 
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -207,8 +209,9 @@ FEATURES_TEXT = (
     "歌的卡片不点的话过 10 秒会自动放。\n"
     "- 想让它改改自己的习惯（比如少主动找你、别主动推歌、换个搭话的频率），直接跟它说；"
     "有的改动它会弹一张确认卡片，让你点「只这一次」或者「拒绝」。\n"
-    "- 窗口里能点的东西前面有方括号编号，比如 [b3]，用 press 点。\n"
-    "- 这台电脑一直是静音的，放歌你也听不到声音；点开的视频、网页在这里看不到内容，你只知道标题。"
+    # Told only while she has the tool to press with: an instruction she cannot carry out is none.
+    + ("- 窗口里能点的东西前面有方括号编号，比如 [b3]，用 press 点。\n" if "press" in TOOL_NAMES else "")
+    + "- 这台电脑一直是静音的，放歌你也听不到声音；点开的视频、网页在这里看不到内容，你只知道标题。"
 )
 
 

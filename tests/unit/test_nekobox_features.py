@@ -78,6 +78,11 @@ class Backend:
         self.choice_failures = 0
         self.search_results: list[dict] = []
         self.stale_token_once = False
+        #: Icebreaker context writes refused from this many on (0: none refused).
+        self.context_fails_from = 0
+        #: Recommendation ids whose events the store cannot take now (503).
+        self.unavailable: set[str] = set()
+        self.settings_read_fails = False
 
     def sent(self, path: str, method: str | None = None) -> list[dict]:
         return [item for item in self.requests if item["path"] == path and (method is None or item["method"] == method)]
@@ -92,14 +97,18 @@ class Backend:
             "method": request.method, "path": path, "body": body, "params": dict(request.url.params),
             "origin": request.headers.get("origin"), "csrf": request.headers.get("x-csrf-token"),
         })
-        if "/api/music/play" in path or "/api/music/proxy" in path or request.url.host == "music.example":
+        if "/api/music/play" in path or "/api/music/proxy" in path:
             pytest.fail(f"the page reached for audio: {request.url}")
+        if request.url.host != "127.0.0.1":
+            pytest.fail(f"the page reached beyond the stack (a link, a track): {request.url}")
         if path == "/api/config/page_config":
             return httpx.Response(200, json={"lanlan_name": CHARACTER, "autostart_csrf_token": "token-2"})
         if self.stale_token_once and request.method == "POST":
             self.stale_token_once = False
             return httpx.Response(403, json={"ok": False, "error_code": "csrf_validation_failed"})
         if path == "/api/config/conversation-settings":
+            if self.settings_read_fails:
+                return httpx.Response(200, json={"success": False, "error": "Internal server error", "settings": {}})
             return httpx.Response(200, json={"success": True, "settings": dict(self.settings), "revision": 1})
         if path == ft.ICEBREAKER_SCRIPT_URL:
             return httpx.Response(200, json=SCRIPTS)
@@ -126,6 +135,8 @@ class Backend:
             return httpx.Response(200, json={"success": True, "outcome": self.answer_outcome})
         if path.startswith("/api/proactive/recommendations/") and path.endswith("/events"):
             recommendation_id = path.split("/")[4]
+            if recommendation_id in self.unavailable:
+                return httpx.Response(503, json={"success": False, "error": "feedback_store_unavailable"})
             if recommendation_id in self.expired:
                 return httpx.Response(409, json={"success": False, "error": "recommendation_expired"})
             return httpx.Response(200, json={"success": True, "applied": True, "state": body["kind"],
@@ -152,6 +163,10 @@ class Backend:
         if path == "/choice" and self.choice_failures:
             self.choice_failures -= 1
             return httpx.Response(200, json={"ok": False, "reason": "choice_write_failed"})
+        if path == "/context":
+            writes = len(self.sent("/api/icebreaker/context"))
+            if self.context_fails_from and writes >= self.context_fails_from:
+                return httpx.Response(200, json={"ok": False, "reason": "context_write_failed"})
         if path == "/free-text/interpret":
             if not self.interpretations:
                 return httpx.Response(200, json={"ok": False, "reason": "free_text_interpreter_failed"})
@@ -573,7 +588,8 @@ def test_a_song_card_left_alone_is_accepted_after_ten_seconds_without_a_manual_d
         return early, late
 
     early, late = _run(scenario())
-    assert early == [] and "自动开始放《晴天》" in late[0].text and late[0].at == DAY1_MORNING + 10
+    assert early == [] and "自动选了「听听看」：《晴天》" in late[0].text and late[0].at == DAY1_MORNING + 10
+    assert "没有放出来" in late[0].text and "开始放" not in late[0].text
     accepted = [item["body"] for item in backend.requests if item["path"] == "/api/proactive/recommendations/m-1/events"][-1]
     assert accepted["kind"] == "accepted" and accepted["reason"] == "countdown_elapsed"
     assert accepted["occurred_at"] == DAY1_MORNING + 10
@@ -626,7 +642,7 @@ def test_a_song_named_in_a_reply_is_searched_like_the_page_does_and_never_played
     backend.search_results = tracks
     features = _features(backend)
     text, shown = _run(features.on_reply('来一首[play_music: {"name": "晴天", "artist": "周杰伦"}]', DAY1_MORNING))
-    assert text == "来一首" and "播放器开始放《晴天》— 周杰伦（这台电脑一直静音" in shown[0].text
+    assert text == "来一首" and "它给你选了一首《晴天》— 周杰伦要放（这台电脑一直静音，歌其实没有放出来）" in shown[0].text
     assert backend.sent("/api/music/search")[0]["params"] == {"query": "晴天 周杰伦"}
     backend.search_results = []
     _text, missing = _run(features.on_reply('[play_music: {"name": "不存在的歌"}]', DAY1_MORNING))
@@ -679,3 +695,145 @@ def test_features_survive_a_resume_as_the_browser_storage_would():
     resumed.restore(kept)
     assert resumed.storage == features.storage and resumed.pressables.groups() == []
     assert resumed.pressables.offer("x", [("y", {})])[0].label != "b1"
+
+
+# ------------------------------------------------------------ after review
+
+
+def test_a_failed_settings_read_keeps_what_the_page_had():
+    backend = Backend()
+    features = _features(backend)
+    backend.settings = {"proactiveChatEnabled": False}
+    _run(features.read_settings(DAY1_MORNING))
+    assert not features.proactive_on
+    backend.settings_read_fails = True
+    _run(features.read_settings(DAY1_MORNING + 1))
+    assert not features.proactive_on, "a failed read is not a reset to the defaults"
+    backend.settings_read_fails = False
+    backend.settings = {}
+    _run(features.read_settings(DAY1_MORNING + 2))
+    assert features.proactive_on, "a read that succeeds with nothing in it is"
+
+
+def test_an_icebreaker_given_up_ends_its_route_now_or_when_the_window_closes():
+    backend = Backend()
+    backend.context_fails_from = 1  # the route starts, its first line is refused
+    features = _features(backend)
+    shown = _run(features.on_page_load(DAY1_MORNING))
+    assert not features.icebreaker_active and not any(item.source == "icebreaker" for item in shown)
+    ends = backend.sent("/api/icebreaker/route/end")
+    assert len(ends) == 1 and ends[0]["body"]["reason"] == "icebreaker_abandoned" and backend.route is None
+
+    # One that will not end at once is ended at the latest when the window closes.
+    backend2 = Backend()
+    backend2.context_fails_from = 1
+    features2 = _features(backend2)
+    original = backend2._icebreaker
+
+    def refuse_end_once(path, body, request, refused=[False]):
+        if path == "/route/end" and not refused[0]:
+            refused[0] = True
+            return httpx.Response(500, json={"ok": False})
+        return original(path, body, request)
+
+    backend2._icebreaker = refuse_end_once
+    _run(features2.on_page_load(DAY1_MORNING))
+    assert backend2.route is not None and features2._routes_to_end
+    _run(features2.on_page_closed(DAY1_MORNING + 30))
+    assert backend2.route is None and not features2._routes_to_end
+    assert [item["body"]["reason"] for item in backend2.sent("/api/icebreaker/route/end")] == [
+        "icebreaker_abandoned", "icebreaker_page_exit"
+    ]
+
+
+def test_typed_text_and_the_answer_to_it_carry_the_chat_boxes_request_id_as_on_the_page():
+    backend = Backend()
+    features = _features(backend)
+    backend.interpretations = [{"action": "respond_and_keep_options", "reply": "嗯嗯", "topic_state": "on_topic"}]
+
+    async def scenario():
+        await features.on_page_load(DAY1_MORNING)
+        await features.icebreaker_text("你好呀", DAY1_MORNING + 10)
+
+    _run(scenario())
+    free = [item["body"] for item in backend.sent("/api/icebreaker/context") if item["body"]["event"]["free_text"]]
+    # The page sends both with the chat box's id; that the server may then keep only one is the product's doing.
+    assert len(free) == 2 and free[0]["request_id"] == free[1]["request_id"] != ""
+    assert free[0]["request_id"].startswith("req-")
+    interpret = backend.sent("/api/icebreaker/free-text/interpret")[0]["body"]
+    assert interpret["request_id"] == free[0]["request_id"]
+
+
+def test_feedback_the_store_cannot_take_leaves_the_card_up_and_is_sent_again_the_same():
+    backend = Backend()
+    backend.unavailable = {"r-video", "m-1"}
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_proactive_answer(ANSWER, DAY1_MORNING)
+        labels = _labels(shown)
+        first = await features.press(labels["查看"], DAY1_MORNING + 3)
+        song = await features.press(labels["听听看"], DAY1_MORNING + 4)
+        backend.unavailable = set()
+        second = await features.press(labels["查看"], DAY1_MORNING + 5)
+        song_again = await features.press(labels["听听看"], DAY1_MORNING + 6)
+        return first, song, second, song_again
+
+    first, song, second, song_again = _run(scenario())
+    assert "保存失败" in first[0].text and "打开" not in first[0].text
+    assert "保存失败" in song[0].text
+    assert "浏览器打开了「猫猫合集」" in second[0].text and "选了《晴天》" in song_again[0].text
+    video = [item["body"] for item in backend.sent("/api/proactive/recommendations/r-video/events")
+             if item["body"]["kind"] == "accepted"]
+    assert len(video) == 2 and video[0]["event_id"] == video[1]["event_id"]
+    song_events = [item["body"] for item in backend.sent("/api/proactive/recommendations/m-1/events")
+                   if item["body"]["kind"] == "accepted"]
+    assert len(song_events) == 2 and song_events[0]["event_id"] == song_events[1]["event_id"]
+
+
+def test_a_link_is_opened_only_when_the_server_grants_it():
+    backend = Backend()
+    features = _features(backend)
+    original = backend.__call__
+
+    def no_grant(request):
+        response = original(request)
+        if request.url.path.endswith("/events") and json.loads(request.content)["kind"] == "accepted":
+            return httpx.Response(200, json={"success": True, "applied": False, "state": "skipped",
+                                             "playback_grant": False, "action_grant": False})
+        return response
+
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(no_grant))
+
+    async def scenario():
+        shown = await features.on_proactive_answer({**ANSWER, "music_recommendation": None}, DAY1_MORNING)
+        return await features.press(_labels(shown)["查看"], DAY1_MORNING + 2)
+
+    pressed = _run(scenario())
+    assert "打开" not in pressed[0].text and "收起" in pressed[0].text
+
+
+def test_a_countdown_the_store_cannot_take_is_said_and_not_tried_on_every_tick():
+    backend = Backend()
+    backend.unavailable = {"m-1"}
+    features = _features(backend)
+
+    async def scenario():
+        await features.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING)
+        failed = await features.tick(DAY1_MORNING + 20)
+        later = await features.tick(DAY1_MORNING + 40)
+        return failed, later
+
+    failed, later = _run(scenario())
+    assert "没保存上" in failed[0].text and later == []
+    assert features.pressables.has("music:m-1") and features.music_occupied
+
+
+def test_a_spoken_line_ending_while_a_reply_comes_in_does_not_end_the_reply():
+    page = HeadlessFrontend("http://127.0.0.1:1", CHARACTER)
+    page._on_message({"type": "gemini_response", "text": "我在", "isNewMessage": True, "request_id": "req-1"})
+    page._on_message({"type": "system", "data": "turn end", "request_id": "icebreaker-tts-9-xyz"})
+    page._on_message({"type": "gemini_response", "text": "这里", "isNewMessage": False, "request_id": "req-1"})
+    page._on_message({"type": "system", "data": "turn end", "request_id": "req-1"})
+    (turn,) = page.take_unsolicited()
+    assert turn.text == "我在这里" and turn.request_id == "req-1"

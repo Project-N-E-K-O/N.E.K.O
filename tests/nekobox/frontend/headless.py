@@ -380,8 +380,9 @@ class HeadlessFrontend:
         elif kind == "system":
             data = str(message.get("data") or "")
             if data.startswith(_TURN_END_MARKERS):
-                if self._assembling is None and str(message.get("request_id") or "").startswith(ICEBREAKER_SPEECH_PREFIX):
+                if str(message.get("request_id") or "").startswith(ICEBREAKER_SPEECH_PREFIX):
                     # The end of a spoken icebreaker line: its text was the page's own, not a reply.
+                    # Dropped also while a reply is coming in: it is not that reply's end.
                     self.message_counts["icebreaker_speech_end"] = self.message_counts.get("icebreaker_speech_end", 0) + 1
                     return
                 if self._assembling is None:
