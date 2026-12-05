@@ -1364,6 +1364,8 @@ class ForgetArchiveMixin:
             return [], mtime
         if clean_mtime is not None and mtime == clean_mtime:
             return [], mtime
+        # consistent_view_read refuses (LongTermMemoryRecoveryRequired) while a
+        # long-term snapshot commit or recovery owns the character's files.
         with consistent_view_read(archive_path):
             rows = read_fact_archive_sync(
                 char_dir,
@@ -1405,6 +1407,7 @@ class ForgetArchiveMixin:
         """
         from memory._embeddings.schema import is_cached_embedding_valid, stamp_embedding_fields
         from memory.archive_shards import rewrite_fact_archive_sync
+        from memory.long_term_sync import consistent_view_read
 
         touched = 0
 
@@ -1433,15 +1436,19 @@ class ForgetArchiveMixin:
                 target=f"memory/{name}/facts_archive.json",
             )
 
+        archive_path = self._facts_archive_path(name)
         with self._get_lock(name):
-            rewrite_fact_archive_sync(
-                self._character_dir(name),
-                _stamp,
-                assert_writable=_assert_writable,
-                strict=False,
-                legacy_path=self._facts_archive_path(name),
-                write_fn=_facts_facade.atomic_write_json,
-            )
+            # Like every other fact reader / writer: never rewrite the archive
+            # while a long-term snapshot commit or recovery owns these files.
+            with consistent_view_read(archive_path):
+                rewrite_fact_archive_sync(
+                    self._character_dir(name),
+                    _stamp,
+                    assert_writable=_assert_writable,
+                    strict=False,
+                    legacy_path=archive_path,
+                    write_fn=_facts_facade.atomic_write_json,
+                )
         return touched
 
     async def aapply_archived_embeddings(

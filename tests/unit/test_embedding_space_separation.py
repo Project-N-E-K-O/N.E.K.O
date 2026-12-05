@@ -240,3 +240,32 @@ class _EmptyOwner:
 
     async def _aload_reflections_full(self, _name):
         return []
+
+
+@pytest.mark.asyncio
+async def test_archived_embeddings_are_not_read_or_written_during_long_term_recovery(fact_store):
+    from memory.archive_shards import append_fact_archive_sync, read_fact_archive_sync
+    from memory.long_term_sync import JOURNAL, LongTermMemoryRecoveryRequired
+
+    name = "猫"
+    char_dir = fact_store._character_dir(name)
+    append_fact_archive_sync(char_dir, [
+        {"id": "a1", "entity": "master", "text": "旧事", "archived_at": "2026-01-01T00:00:00"},
+    ])
+    # An open journal: a long-term snapshot is being applied to these files.
+    (Path(char_dir) / JOURNAL).write_text(json.dumps({"phase": "applying"}), encoding="utf-8")
+
+    with pytest.raises(LongTermMemoryRecoveryRequired):
+        await fact_store.aarchived_embedding_backlog(name, NEW_ID, 10)
+    with pytest.raises(LongTermMemoryRecoveryRequired):
+        await fact_store.aapply_archived_embeddings(name, {"旧事": [0.5, 0.5, 0.5, 0.5]}, NEW_ID, 1)
+    assert "embedding" not in read_fact_archive_sync(char_dir, strict=True)[0]
+
+
+def test_nekobox_reads_the_product_prefix_marker():
+    """The evaluation cannot import the product; its copy of the marker must stay equal."""
+    from memory._embeddings.schema import MEMORY_PREFIX_MARKER, _PURPOSE_PREFIXES, EmbeddingPurpose
+    from tests.nekobox.evals import vectors
+
+    assert vectors.PREFIXED_MODEL_ID_SUFFIX == f"-{MEMORY_PREFIX_MARKER}"
+    assert vectors.DOCUMENT_PREFIX == _PURPOSE_PREFIXES[EmbeddingPurpose.DOCUMENT]
