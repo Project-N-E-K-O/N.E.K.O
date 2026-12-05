@@ -1076,8 +1076,12 @@ start_services() {
     # middle of, as the desktop launcher does before it starts the servers.
     # It runs in the foreground and must be done before the memory server
     # starts: once that server opens a character's database, the character's
-    # directories cannot be moved back. Same user as the servers, so it
-    # resolves the same data root. It never stops the start.
+    # directories cannot be moved back. Same user and environment as the
+    # servers, so it resolves the same data root. It never stops the start.
+    # No time limit: normally a few directory renames, but on a slow volume
+    # a `docker stop` meanwhile kills it after the grace period, and each run
+    # cut short counts as one of a journal's three recovery attempts. It logs
+    # how long it took, here and in the main server's log file.
     echo "   Recovering interrupted character renames / deletes..."
     runuser -u neko -- "$VENV_PYTHON" -m launcher_core.character_operation_recovery \
         || echo "⚠️ Character operation recovery did not finish; starting the services anyway"

@@ -3,7 +3,7 @@
 ``launcher_core.character_operation_recovery`` does for a start without the
 launcher what the launcher does before it starts the servers. The data root
 here is a hand-made one behind a ``SimpleNamespace`` config manager; no real
-``ConfigManager`` is built.
+``ConfigManager`` is built, and log files go to a temporary directory.
 """
 
 from __future__ import annotations
@@ -19,24 +19,39 @@ from types import SimpleNamespace
 import pytest
 
 import utils.config_manager as config_manager_module
+import utils.logger_config as logger_config
 from config import APP_NAME
 from launcher_core import character_operation_recovery as entry
 from services import character_operation_journal as journal_module
 from services.character_operation_journal import OPERATION_RENAME, CharacterOperationJournal
+from utils.logging_layout import log_filename
 
 ENTRY_MODULE = "launcher_core.character_operation_recovery"
 
 
 @pytest.fixture(autouse=True)
-def _restore_root_logger():
-    """The entry point puts a console handler on the root logger, as a one-shot process may."""
+def log_dir(tmp_path, monkeypatch):
+    """Log files under ``tmp_path``; the loggers the entry point configures are put back afterwards."""
+    directory = tmp_path / "logs"
+    monkeypatch.setattr(logger_config.RobustLoggerConfig, "_get_log_directory", lambda _self: directory)
+    project_loggers = [logging.getLogger(APP_NAME), logging.getLogger(f"{APP_NAME}.Main")]
+    levels = [project_logger.level for project_logger in project_loggers]
+    for project_logger in project_loggers:
+        # Fresh lists: setting up the logging closes the handlers it replaces.
+        monkeypatch.setattr(project_logger, "handlers", [])
+        monkeypatch.setattr(project_logger, "propagate", True)
     root = logging.getLogger()
-    handlers, level = list(root.handlers), root.level
-    yield
-    for handler in list(root.handlers):
-        if handler not in handlers:
-            root.removeHandler(handler)
-    root.setLevel(level)
+    root_handlers, root_level = list(root.handlers), root.level
+    yield directory
+    added = {id(handler): handler for project_logger in project_loggers for handler in project_logger.handlers}
+    added.update({id(handler): handler for handler in root.handlers if handler not in root_handlers})
+    for handler in added.values():
+        for configured in (*project_loggers, root):
+            configured.removeHandler(handler)
+        handler.close()
+    for project_logger, level in zip(project_loggers, levels):
+        project_logger.setLevel(level)
+    root.setLevel(root_level)
 
 
 def _data_root(tmp_path: Path):
@@ -86,8 +101,12 @@ def _serve_config_manager(monkeypatch, cm) -> list:
     return calls
 
 
+def _main_log(log_dir: Path) -> str:
+    return (log_dir / log_filename("Main", app_name=APP_NAME)).read_text(encoding="utf-8")
+
+
 @pytest.mark.unit
-def test_pending_rename_is_recovered_and_reported(tmp_path, monkeypatch, capsys):
+def test_pending_rename_is_recovered_and_reported(tmp_path, monkeypatch, capsys, log_dir):
     cm, journal, root = _interrupted_rename(tmp_path)
     calls = _serve_config_manager(monkeypatch, cm)
 
@@ -98,24 +117,27 @@ def test_pending_rename_is_recovered_and_reported(tmp_path, monkeypatch, capsys)
     assert (root / "memory" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
     assert not (root / "memory" / "New").exists()
     assert not journal.path.exists()
-    out = capsys.readouterr().out
-    assert "character operation recovery:" in out
-    assert "rolled_back" in out
+    # On the container's console and in the main server's log file, with the time it took.
+    for output in (capsys.readouterr().out, _main_log(log_dir)):
+        assert "character operation recovery:" in output
+        assert "rolled_back" in output
+        assert "character operation recovery handled 1 journal(s) in" in output
 
 
 @pytest.mark.unit
-def test_nothing_pending_still_says_the_recovery_ran(tmp_path, monkeypatch, capsys):
+def test_nothing_pending_still_says_the_recovery_ran(tmp_path, monkeypatch, capsys, log_dir):
     cm, _root = _data_root(tmp_path)
     _serve_config_manager(monkeypatch, cm)
 
     assert entry.main() == 0
 
-    assert "no interrupted character rename or delete to recover" in capsys.readouterr().out
+    for output in (capsys.readouterr().out, _main_log(log_dir)):
+        assert "no interrupted character rename or delete to recover (" in output
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("failing", ["recovery", "config_manager"])
-def test_failure_is_logged_and_the_exit_status_stays_zero(tmp_path, monkeypatch, capsys, failing):
+def test_failure_is_logged_and_the_exit_status_stays_zero(tmp_path, monkeypatch, capsys, log_dir, failing):
     cm, journal, root = _interrupted_rename(tmp_path)
 
     def boom(*_args, **_kwargs):
@@ -129,27 +151,29 @@ def test_failure_is_logged_and_the_exit_status_stays_zero(tmp_path, monkeypatch,
 
     assert entry.main() == 0
 
-    out = capsys.readouterr().out
-    assert "character operation recovery could not run" in out
-    assert "disk unplugged" in out
+    for output in (capsys.readouterr().out, _main_log(log_dir)):
+        assert "character operation recovery could not run" in output
+        assert "disk unplugged" in output
     # Nothing was touched: the journal is still there for the next start.
     assert journal.path.exists()
     assert (root / "memory" / "New" / "facts.json").exists()
 
 
 @pytest.mark.unit
-def test_console_logging_that_cannot_be_set_up_does_not_stop_the_recovery(tmp_path, monkeypatch, capsys):
+def test_logging_that_cannot_be_set_up_falls_back_to_stdout(tmp_path, monkeypatch, capsys, log_dir):
     cm, journal, root = _interrupted_rename(tmp_path)
     _serve_config_manager(monkeypatch, cm)
 
-    def no_console(*_args, **_kwargs):
-        raise OSError("no stdout")
+    def no_log_file(*_args, **_kwargs):
+        raise OSError("read-only volume")
 
-    monkeypatch.setattr(entry, "_attach_console_handler", no_console)
+    monkeypatch.setattr(logger_config, "setup_logging", no_log_file)
 
     assert entry.main() == 0
 
-    assert "console logging unavailable" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "log file unavailable, logging to stdout only" in captured.err
+    assert "rolled_back" in captured.out
     assert (root / "memory" / "Old" / "facts.json").exists()
     assert not journal.path.exists()
 
