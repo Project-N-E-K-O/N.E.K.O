@@ -301,6 +301,17 @@ def neko_line(moment: dt.datetime, seq: int | None, text: str, *, character_name
     return f"[{clock(moment)}{number}] {character_name}：{text}"
 
 
+#: The conversation number of a line of the window itself (a card, an option, a notice): not a message of NEKO's.
+WINDOW_LINE_SEQ = 0
+
+
+def window_line(moment: dt.datetime, seq: int | None, text: str, *, character_name: str) -> str:
+    """One line of the window as she sees it: a message of NEKO's, or a line of the window itself as it is."""
+    if seq == WINDOW_LINE_SEQ:
+        return text
+    return neko_line(moment, seq, text, character_name=character_name)
+
+
 def gap_text(seconds: float) -> str:
     """How long, the way a person says it: days and hours, hours and minutes, or minutes, in the block's language."""
     minutes = max(0, int(round(seconds / 60.0)))
@@ -354,6 +365,9 @@ def build_moment_block(
     weekday = WEEKDAYS[now.weekday()]
     kinds = SESSION_KIND_TEXT_AT_HOME if view.home_day else SESSION_KIND_TEXT
     lines = [f"———— 第{view.sim_day}天 {weekday} {clock(now)}，{kinds.get(view.session_kind, '')} ————"]
+    if view.last_left is None:
+        # Her first moment of the run: she installs it now (the persona's ``install``).
+        lines.append("你刚把这个软件装好，还没打开过。")
     if view.last_left is not None:
         how = LEFT_HOW_TEXT.get(view.last_how, "你离开了")
         lines.append(
@@ -361,12 +375,13 @@ def build_moment_block(
         )
     for kind in dict.fromkeys(view.closed):
         lines.append(f"这期间{CLOSED_TEXT.get(kind, CLOSED_TEXT.get(kind.split(':', 1)[0], '软件关过'))}。")
-    if view.unseen:
-        last = view.unseen[-1][0]
-        lines.append(
-            f"你走开之后它发来 {len(view.unseen)} 条（你现在才看到），最后一条是 {clock(last)}，之后它没有再发："
-        )
-        lines.extend(neko_line(moment, seq, text, character_name=view.character_name) for moment, seq, text in view.unseen)
+    said = [item for item in view.unseen if item[1] != WINDOW_LINE_SEQ]
+    if said:
+        last = said[-1][0]
+        lines.append(f"你走开之后它发来 {len(said)} 条（你现在才看到），最后一条是 {clock(last)}，之后它没有再发：")
+    elif view.unseen:
+        lines.append("你走开之后窗口里多了这些（你现在才看到）：")
+    lines.extend(window_line(moment, seq, text, character_name=view.character_name) for moment, seq, text in view.unseen)
     offered = facts_on_her_mind(persona, ledger, sim_day=view.sim_day, hour=now.hour, minute=now.minute, pictures=pictures)
     new = [(fact, note) for fact, note in offered if fact.id not in shown]
     known = [fact.id for fact, _note in offered if fact.id in shown]
@@ -617,6 +632,7 @@ __all__ = [
     "logical_day",
     "mood_now",
     "neko_line",
+    "window_line",
     "parse_reply",
     "prompt_digest",
     "read_say",

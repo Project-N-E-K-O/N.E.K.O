@@ -13,6 +13,7 @@ out and decides nothing for her beyond its safety net.
 | ``wait`` | do something else for a while, at the screen or away from it | move the simulated clock on, the proactive timer running |
 | ``leave`` | stop for now, and how: walk away from the window, close it, quit the application, shut the computer down, close the lid | leave the page open with nobody at it, close it, stop the stack, put it to sleep |
 | ``note`` | write down a judgement only she sees | keep it in ``record/simuser_notes.jsonl`` |
+| ``press`` | press what the window shows under a label: an icebreaker answer, a card's button, a preset | carry it out the way the page does (:mod:`tests.nekobox.frontend.features`) |
 
 The definitions are part of every request and of the cached prefix: any
 change to them is a change of how she is written (``WRITING_VERSION`` in
@@ -125,12 +126,9 @@ TOOLS: list[dict[str, Any]] = [
         ["item", "verdict", "message", "fact_id", "why"],
     ),
 ]
-TOOL_NAMES = tuple(tool["name"] for tool in TOOLS)
-
 #: Pressing something in the window: an option, a button of a card, a song, a recommendation. What can be
 #: pressed comes with a label in square brackets (``[b3]``) in what she sees; the engine knows what each
-#: label stands for (see :mod:`tests.nekobox.frontend.features`). Not among ``TOOLS`` until the engine
-#: carries it out.
+#: label stands for (see :mod:`tests.nekobox.frontend.features`).
 PRESS = _function(
     "press",
     "点窗口里的东西：开场的选项、确认卡片上的按钮、它给的歌、它推荐的内容。能点的东西前面有一个方括号里的编号，比如 [b3]。"
@@ -139,6 +137,8 @@ PRESS = _function(
     ["button"],
 )
 FEATURE_TOOLS: list[dict[str, Any]] = [PRESS]
+TOOLS.extend(FEATURE_TOOLS)
+TOOL_NAMES = tuple(tool["name"] for tool in TOOLS)
 
 
 @dataclass

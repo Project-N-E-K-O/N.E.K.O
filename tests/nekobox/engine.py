@@ -65,6 +65,7 @@ import httpx
 
 from tests.nekobox import filelock, keys, loops, paths, realroot, records, runctl, snapshots
 from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfig, parse_run_config
+from tests.nekobox.frontend.features import HER_LINE, NEKO_LINE, Features, Shown, music_commands, strip_music_commands
 from tests.nekobox.frontend.headless import FrontendError, HeadlessFrontend, Turn
 from tests.nekobox.frontend.proactive import MIN_SECONDS_AFTER_USER_INPUT, ProactiveTimer
 from tests.nekobox.llm import LlmCallRecord, LlmError
@@ -86,10 +87,10 @@ from tests.nekobox.simuser.simulated_user import (
     build_moment_block,
     clock,
     logical_day,
-    neko_line,
     prompt_digest,
+    window_line,
 )
-from tests.nekobox.simuser.tools import ToolCall, read_leave, read_note, read_wait
+from tests.nekobox.simuser.tools import ToolCall, read_leave, read_note, read_press, read_wait
 from tests.nekobox.stack import LOCAL_CALLS_PREFIX, LOCAL_FAILED_PREFIX
 from tests.nekobox.stack import process as stack_process
 from tests.nekobox.stack import provision
@@ -305,6 +306,9 @@ class _Moment:
     def end(self, *, ok: bool, how: str, why: str) -> None:
         self.over, self.ok, self.how, self.why = True, ok, how, why
 
+
+#: Seconds it takes her to press something in the window (simulated, drawn for each press).
+PRESS_SECONDS = (2.0, 6.0)
 
 #: Below this share of what the schedule planned for her (what she said before she decided for herself),
 #: the report says the run has too little material for its scores to be compared.
@@ -542,7 +546,14 @@ class Engine:
             "last_left": None, "last_left_day": 0, "last_how": "", "closed": [], "unseen": [], "window_left_open": False,
         }
         #: NEKO's messages recorded since she last looked: (simulated epoch, conversation seq, text, kind).
+        #: Seq 0 is a line of the window itself (a card, an option, a notice), shown as it is.
         self._fresh: list[tuple[float, int, str, str]] = []
+        #: The page's first batch of features (:mod:`tests.nekobox.frontend.features`): one for the run.
+        self.features: Features | None = None
+        #: What a resumed run puts back into it (the page's local storage), and replies naming a song
+        #: whose search the page has still to make.
+        self._resume_features: dict[str, Any] = {}
+        self._music_to_search: list[str] = []
         #: Her memory tests that counted, per simulated day. Kept by the checkpoint.
         self._her_checks: Counter[str] = Counter()
         #: Per day of the plan: how often she opened the window and how many messages she sent. The floor
@@ -1207,6 +1218,7 @@ class Engine:
         self.ledger = Ledger.load(self.persona, self.recorder.path("ledger.jsonl"))
         # Her context is read back once she exists (prepare); what the checkpoint kept of it is checked then.
         self._resume_simuser = checkpoint.get("simuser") or {}
+        self._resume_features = dict(self._resume_simuser.get("features") or {})
         for row in self.recorder.read_stream("wakes"):
             for number, origin in (row.get("new_origins") or {}).items():
                 while len(self._wake_origins) <= int(number):
@@ -1274,6 +1286,8 @@ class Engine:
             "last_prompt_tokens": self.simuser.last_prompt_tokens,
             "checks_by_day": dict(self._her_checks),
             "days": {day: dict(counts) for day, counts in self._her_days.items()},
+            # What the page keeps in the browser: the tour's rounds, the icebreaker's days, the labels used.
+            "features": self.features.to_dict() if self.features is not None else {},
         }
 
     def _checkpoint(self, day: int) -> dict[str, Any]:
@@ -1357,6 +1371,7 @@ class Engine:
         if not self.front.window_open:
             return
         if owner is None:
+            await self._page_goes()
             await self.front.close()
             return
         await self._close_page(owner, ok=True, ending=f"app_{kind}")
@@ -1387,6 +1402,7 @@ class Engine:
             owner = self._page_session or session
             if self.front.window_open:
                 # Killed under it: the socket dies with the application; what it held is filed as it was.
+                await self._page_goes(server_gone=True)
                 leftover = await self.front.close() or []
                 if owner is not None:
                     for turn in leftover:
@@ -1794,8 +1810,22 @@ class Engine:
         self._new_timer()
         self._event("page_opened", session_id=session.session_id, greet=greet)
         await self._show_screen(session, attended=attended, touch=attended)
+        if self.features is not None:
+            # What the page does as it loads, before any greeting: the tour, the icebreaker, cards still waiting.
+            self._show_features(await self.features.on_page_load(self.sim_epoch()), session)
         if not self.config.greeting or not greet:
             return
+        await self._greet(session)
+
+    async def _greet(self, session: PlannedSession) -> None:
+        """The page's greeting check, unless an icebreaker holds it back: then it goes once the icebreaker ends."""
+        assert self.front is not None and self.stack is not None
+        if self.features is not None:
+            self.features.greeting_due = False
+            if not self.features.greeting_allowed(self.sim_epoch()):
+                self._event("greeting_held", session_id=session.session_id)
+                self._counts["greetings_held"] += 1
+                return
         await self.front.greeting_check()
         await asyncio.sleep(0.5)
         await self.stack.wait_quiet(45.0)
@@ -1804,6 +1834,73 @@ class Engine:
             await asyncio.sleep(0.2)
         for turn in self.front.take_unsolicited():
             self._record_unsolicited(turn, session, kind="greeting")
+
+    def _show_features(self, shown: list[Shown], session: PlannedSession) -> None:
+        """What the page's features put in the window: NEKO's and her lines into the conversation, the rest as it is."""
+        for item in shown:
+            moment = dt.datetime.fromtimestamp(item.at)
+            if item.kind == NEKO_LINE:
+                self._say(role="assistant", kind=item.source or "feature", text=item.text, session=session, moment=moment)
+            elif item.kind == HER_LINE:
+                # An answer she pressed: the page sends its words as hers.
+                self._say(role="user", kind=f"{item.source or 'feature'}_choice", text=item.text, session=session, moment=moment)
+            else:
+                self._fresh.append((item.at, 0, item.text, "ui"))
+        self._log_features(session)
+
+    def _log_features(self, session: PlannedSession | None = None) -> None:
+        if self.features is None:
+            return
+        for entry in self.features.take_log():
+            what = str(entry.pop("what"))
+            self._counts[f"feature:{what}"] += 1
+            self._event(
+                "feature", what=what, **({"session_id": session.session_id} if session is not None else {}), **entry,
+            )
+
+    async def _feature_news(self, session: PlannedSession) -> None:
+        """What came for the page's features since the last look: shown with whatever she sees next.
+
+        Cards and notices over the websocket, a song card whose ten seconds
+        are up, the songs a reply named; a reload the server asked for; the
+        greeting an icebreaker held back, once it is over.
+        """
+        if self.features is None or self.front is None or not self.front.window_open:
+            return
+        now = self.sim_epoch()
+        shown = await self.features.take_frames(now)
+        named, self._music_to_search = self._music_to_search, []
+        for text in named:
+            shown.extend((await self.features.on_reply(text, now))[1])
+        shown.extend(await self.features.tick(now))
+        self._show_features(shown, session)
+        if self.features.reload_requested:
+            await self._reload_page(session)
+        if self.features.greeting_due and self.config.greeting and self.front.connected:
+            await self._greet(session)
+
+    async def _reload_page(self, session: PlannedSession) -> None:
+        """The server asked the page to reload (a persona chosen while a session was on): closed and opened again."""
+        assert self.features is not None
+        self.features.reload_requested = False
+        self._event("page_reload", session_id=session.session_id)
+        self._counts["page_reloads"] += 1
+        await self._close_page(session, ok=True, ending="reload")
+        self._page_session = session
+        await self._reopen_page(session, after="reload")
+
+    async def _page_goes(self, *, server_gone: bool = False) -> None:
+        """The window is about to close: the page's features finish with it (an icebreaker left unfinished)."""
+        if self.features is None or self.front is None or not self.front.window_open:
+            return
+        await self.features.on_page_closed(self.sim_epoch(), server_gone=server_gone)
+        self._log_features()
+
+    def _visible(self, text: str) -> str:
+        """A reply as the page shows it: a song it names is taken out of the text, and searched for later."""
+        if music_commands(text):
+            self._music_to_search.append(text)
+        return strip_music_commands(text) if "[play_music:" in text else text
 
     def _record_unsolicited(self, turn: Turn, session: PlannedSession, *, kind: str, **extra: Any) -> bool:
         """Record a turn nobody was waiting for. True when it was a message NEKO sent on its own."""
@@ -1821,17 +1918,23 @@ class Engine:
         if not turn.text:
             self._event("empty_unsolicited_turn", session_id=session.session_id, kind=kind, turn=turn.to_dict())
             return False
+        text = self._visible(turn.text)
+        if text != turn.text:
+            extra = {**extra, "raw_text": turn.text}
+        if not text:
+            self._event("empty_unsolicited_turn", session_id=session.session_id, kind=kind, turn=turn.to_dict())
+            return False
         if turn.request_id:
             # The answer to an earlier user message that had already been given
             # up on. It was said, and it is on the screen, so it belongs in the
             # conversation -- but as what it is, not as proactive chat.
             self._say(
-                role="assistant", kind="late_reply", text=turn.text, session=session, moment=self.sim_now(),
+                role="assistant", kind="late_reply", text=text, session=session, moment=self.sim_now(),
                 request_id=turn.request_id, statuses=turn.statuses, end_marker=turn.end_marker, **extra,
             )
             return False
         self._say(
-            role="assistant", kind=kind, text=turn.text, session=session, moment=self.sim_now(),
+            role="assistant", kind=kind, text=text, session=session, moment=self.sim_now(),
             real_seconds=round(turn.real_seconds, 2), statuses=turn.statuses, end_marker=turn.end_marker, **extra,
         )
         return True
@@ -1888,10 +1991,21 @@ class Engine:
             # ledger once more, and its picture -- the answer -- would go out with the question.
             message.revealed = [fact_id for fact_id in message.revealed if fact_id != message.checking.fact_id]
         probe, not_scored = self._check_her_checking(message, sim_day)
-        pictures = self._pictures_for(message)
-        limited_before = await self._rate_limited_total()
+        # While the icebreaker's answers are up, what she types goes to it, not to the conversation
+        # (``neko:icebreaker-free-text-submitted`` on the page): no picture goes with it.
+        icebreaker = self.features is not None and self.features.takes_text
+        if icebreaker and probe is not None:
+            # Answered by the icebreaker's own lines, not by what NEKO remembers: not scored.
+            not_scored = {"fact_id": probe["fact_id"], "her_expectation": probe["her_expectation"], "why": "icebreaker"}
+            probe = None
+        pictures = [] if icebreaker else self._pictures_for(message)
+        limited_before = None if icebreaker else await self._rate_limited_total()
+        request_id: str | None = None
         try:
-            if pictures:
+            if icebreaker:
+                pending = None
+                request_id = self.front._next_request_id()
+            elif pictures:
                 pending = await self.front.begin_text(message.text, images=[picture.read() for picture in pictures])
             else:
                 pending = await self.front.begin_text(message.text)
@@ -1948,7 +2062,8 @@ class Engine:
             turn_index=turn_index, revealed=message.revealed, improvised=message.improvised,
             ledger_entries=len(written), parse_error=message.parse_error,
             unknown_fact_ids=message.unknown_fact_ids, trigger=moment.trigger,
-            request_id=getattr(pending, "request_id", None), **image_fields,
+            request_id=request_id or getattr(pending, "request_id", None), **image_fields,
+            **({"to": "icebreaker"} if icebreaker else {}),
             **({"probe": probe} if probe is not None else {}),
             **({"probe_not_scored": not_scored} if not_scored is not None else {}),
             **({"floor": pulled} if pulled else {}),
@@ -1969,6 +2084,20 @@ class Engine:
         self._stay_cap_recorded = False
         # Only now anything that waits: an interruption during it finds the message on record.
         await self._set_desktop(self._screen_scene, attended=True, touch=True)
+        if icebreaker:
+            assert self.features is not None
+            shown = await self.features.icebreaker_text(message.text, self.sim_epoch(), request_id=request_id or "")
+            self._show_features(shown, session)
+            if self.features.greeting_due and self.config.greeting:
+                await self._greet(session)
+            if not any(item.kind == NEKO_LINE for item in shown):
+                self._event("reply_failed", session_id=session.session_id, turn_index=turn_index, limited=False,
+                            reason="the icebreaker gave no line", request_id=request_id)
+                self._counts["turn_failures"] += 1
+                self._counts["turns_without_reply"] += 1
+                return TurnOutcome(message=message, sent=True, reason="the icebreaker gave no line", ledger=written)
+            return TurnOutcome(message=message, sent=True, replied=True, ledger=written)
+        assert pending is not None
         reply = await self.front.wait_reply(pending, timeout=speed.turn_timeout_real_seconds)
         for turn in self.front.take_unsolicited():
             self._record_unsolicited(turn, session, kind="proactive")
@@ -1990,14 +2119,16 @@ class Engine:
             if limited:
                 self._counts["turns_rate_limited"] += 1
             return TurnOutcome(message=message, sent=True, limited=limited, reason=reason[:200], ledger=written)
+        shown_text = self._visible(reply.text)
         self._say(
-            role="assistant", kind="reply", text=reply.text, session=session, moment=self.sim_now(),
+            role="assistant", kind="reply", text=shown_text, session=session, moment=self.sim_now(),
             turn_index=turn_index, real_seconds=round(reply.real_seconds, 2),
             first_text_real_seconds=reply.first_text_real_seconds, bubbles=reply.bubbles,
             discarded=reply.discarded, statuses=reply.statuses,
+            **({"raw_text": reply.text} if shown_text != reply.text else {}),
         )
         # The page asks for an expression after every reply.
-        emotion = await self.front.analyze_emotion(reply.text)
+        emotion = await self.front.analyze_emotion(shown_text)
         if emotion.get("status") != 200:
             self._event("emotion_failed", session_id=session.session_id, result=emotion)
         return TurnOutcome(message=message, sent=True, replied=True, ledger=written)
@@ -2064,6 +2195,7 @@ class Engine:
 
     async def _reopen_after_drop(self, session: PlannedSession) -> bool:
         assert self.front is not None
+        await self._page_goes()
         leftover = await self.front.close() or []
         for turn in leftover:
             self._record_unsolicited(turn, session, kind="proactive", taken_at="drop")
@@ -2148,7 +2280,7 @@ class Engine:
         """What she sees now: ``head``, then NEKO's messages since she last looked; ``empty`` stands in for none."""
         fresh, self._fresh = self._fresh, []
         name = self.config.neko.character_name
-        lines = [neko_line(dt.datetime.fromtimestamp(epoch), seq, text, character_name=name) for epoch, seq, text, _kind in fresh]
+        lines = [window_line(dt.datetime.fromtimestamp(epoch), seq, text, character_name=name) for epoch, seq, text, _kind in fresh]
         if not lines:
             return f"{head}{empty}"
         return "\n".join(([head] if head else []) + lines)
@@ -2163,9 +2295,9 @@ class Engine:
         self._timer_due = None
         self._stay_requests = 0
         self._stay_cap_recorded = False
-        self._timer = ProactiveTimer(
-            proactive.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered
-        )
+        # The page's own interval: the run's configuration, or what the conversation settings say now.
+        base = self.features.base_interval_seconds if self.features is not None else proactive.base_interval_seconds
+        self._timer = ProactiveTimer(base, self.rng, stop_when_unanswered=proactive.stop_when_unanswered)
 
     def _found(self) -> str:
         """How things stand as she sits down: the window open, dropped by the server, closed; the application off."""
@@ -2329,12 +2461,49 @@ class Engine:
             return self._tool_note(call, moment)
         handlers = {
             "open_app": self._tool_open_app, "say": self._tool_say, "say_nothing": self._tool_say_nothing,
-            "wait": self._tool_wait, "leave": self._tool_leave,
+            "wait": self._tool_wait, "leave": self._tool_leave, "press": self._tool_press,
         }
         handler = handlers.get(call.name)
         if handler is None:
             return f"（没有 {call.name} 这个工具。）"
-        return await handler(call, moment)
+        # What reached the window's features in the meantime is on the screen by the time she acts.
+        await self._feature_news(moment.session)
+        result = await handler(call, moment)
+        if not moment.over and self.front is not None and self.front.window_open:
+            # And what came while she did it (a card after a reply, a song a reply named).
+            await self._feature_news(moment.session)
+            tail = self._seen("", empty="")
+            if tail:
+                result = f"{result}\n{tail}" if result else tail
+        return result
+
+    async def _tool_press(self, call: ToolCall, moment: "_Moment") -> str:
+        """She presses something the window shows under a label: an icebreaker answer, a card's button, a preset."""
+        assert self.front is not None
+        session = moment.session
+        label = read_press(call.args)
+        if not label:
+            return "（没点：没写要点哪个编号。）"
+        if self.features is None or not self.front.connected:
+            return f"[{clock(self.sim_now())}] 聊天窗口没开着，没有东西可点。要点先 open_app。"
+        # Reaching for it takes a few seconds, not the time of typing a message: long enough for a song
+        # card's ten seconds to run out when she took her time before.
+        rng = random.Random(f"{self.config.seed}:press:{session.session_id}:{moment.tools['press']}")
+        await self._advance(by=rng.uniform(*PRESS_SECONDS), why="press")
+        await self._feature_news(session)
+        button = self.features.pressables.get(label)
+        answers_a_card = button is not None and button.group.startswith("settings:")
+        self._show_features(await self.features.press(label, self.sim_epoch()), session)
+        if answers_a_card and self.stack is not None:
+            # An answered card is followed by a word of NEKO's own about it.
+            await asyncio.sleep(0.5)
+            await self.stack.wait_quiet(30.0)
+            deadline = time.monotonic() + 20.0
+            while self.front.turn_in_progress and time.monotonic() < deadline:
+                await asyncio.sleep(0.2)
+            self._take_what_came(session)
+        await self._feature_news(session)
+        return self._seen("", empty="")
 
     async def _tool_open_app(self, call: ToolCall, moment: "_Moment") -> str:
         assert self.front is not None
@@ -2688,10 +2857,38 @@ class Engine:
             if self.sim_epoch() >= end_epoch:
                 # Setting up the screen took the firing past the stretch's end.
                 break
+            page_fields: dict[str, Any] = {}
+            if self.features is not None:
+                await self._feature_news(session)
+                if not self.front.connected:
+                    return delivered_total
+                held_until = self.features.proactive_held_until(self.sim_epoch())
+                if held_until is not None:
+                    # The page sends nothing now (an icebreaker, or proactive chat turned off): the next firing
+                    # is looked at once that is over, or not in this stretch.
+                    self._counts["proactive_held"] += 1
+                    self._event(
+                        "proactive_held", session_id=session.session_id,
+                        until=None if held_until == float("inf") else dt.datetime.fromtimestamp(held_until).isoformat(timespec="seconds"),
+                    )
+                    self._timer_due = min(held_until, end_epoch)
+                    continue
+                if abs(timer.base - self.features.base_interval_seconds) > 1e-9:
+                    # The interval in the settings changed: the page schedules anew from it.
+                    self._event("proactive_interval_changed", session_id=session.session_id,
+                                seconds=self.features.base_interval_seconds)
+                    self._new_timer()
+                    assert self._timer is not None
+                    timer = self._timer
+                    continue
+                page_fields = self.features.proactive_request() or {}
             request_started = time.monotonic()
             result = await self.front.proactive_chat(
-                enabled_modes=list(proactive.enabled_modes), base_interval_seconds=proactive.base_interval_seconds,
+                enabled_modes=list(page_fields.get("enabled_modes", proactive.enabled_modes)),
+                base_interval_seconds=float(page_fields.get("base_interval_seconds", proactive.base_interval_seconds)),
                 now=self.sim_epoch(),
+                **{key: page_fields[key] for key in ("is_music_occupied", "mini_game_invite_enabled", "theater_invite_enabled")
+                   if key in page_fields},
             )
             request_seconds = time.monotonic() - request_started
             self._counts["proactive_real_ms"] += int(request_seconds * 1000)
@@ -2739,6 +2936,9 @@ class Engine:
                 )
                 for turn in turns
             ]
+            if self.features is not None:
+                # Cards that came with it: shown after its message, reported as shown.
+                self._show_features(await self.features.on_proactive_answer(body, self.sim_epoch()), session)
             if any(recorded):
                 delivered_total += 1
                 if until_it_speaks:
@@ -2747,6 +2947,8 @@ class Engine:
         if self.sim_epoch() < end_epoch:
             await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why="idle_attended" if attended else "idle_away")
         self._take_what_came(session)
+        if self.front.connected:
+            await self._feature_news(session)
         return delivered_total
 
     def _take_what_came(self, session: PlannedSession) -> None:
@@ -2914,6 +3116,7 @@ class Engine:
         """
         assert self.front is not None
         was_open = self.front.window_open
+        await self._page_goes()
         leftover = await self.front.close() or []
         # Non-empty when it was the server that closed the socket. Read after
         # the close: a server close that arrived together with ours is only
@@ -3094,6 +3297,15 @@ class Engine:
         self.front = HeadlessFrontend(
             self.stack.main_url, config.neko.character_name, language=config.neko.language, rng=self.rng
         )
+        # The page's features, with a random source of their own: ids they make move nothing else of the run.
+        self.features = Features(
+            self.front, enabled_modes=config.proactive.enabled_modes,
+            base_interval_seconds=config.proactive.base_interval_seconds, language=config.neko.language,
+            rng=random.Random(f"{config.seed}:features"),
+        )
+        if self._resume_features:
+            # The browser's storage outlives the application: the tour and the icebreaker days go on from it.
+            self.features.restore(self._resume_features)
         _quiet_closed_socket_noise(asyncio.get_running_loop())
         self._started_real = time.monotonic()
         failure = ""

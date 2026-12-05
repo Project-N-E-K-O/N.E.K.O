@@ -221,16 +221,20 @@ class PageStorage:
 
     def icebreaker_blocks(self, now: float) -> bool:
         """An unfinished icebreaker day touched in the last two hours (the page's ``isNewUserIcebreakerPeriodActive``)."""
+        return self.icebreaker_block_ends(now) is not None
+
+    def icebreaker_block_ends(self, now: float) -> float | None:
+        """When the hold of unfinished icebreaker days touched in the last two hours lapses; None when none holds now."""
         if self.day_completed(TOUR_ROUNDS):
-            return False
+            return None
+        ends = None
         for entry in self.icebreaker_days.values():
             if entry.get("completed") is True:
                 continue
-            stamps = [float(entry.get(key) or 0) for key in ("updated_at", "completed_at", "ended_at")]
-            latest = max(stamps)
+            latest = max(float(entry.get(key) or 0) for key in ("updated_at", "completed_at", "ended_at"))
             if latest > 0 and now - latest <= ICEBREAKER_BLOCKING_SECONDS:
-                return True
-        return False
+                ends = max(ends or 0.0, latest + ICEBREAKER_BLOCKING_SECONDS)
+        return ends
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -484,6 +488,17 @@ class Features:
     def proactive_allowed(self, now: float) -> bool:
         return self._icebreaker is None and not self.storage.icebreaker_blocks(now)
 
+    def proactive_held_until(self, now: float) -> float | None:
+        """Until when the page sends no proactive request: None for not held now, ``inf`` for until something changes.
+
+        Held while an icebreaker runs (until she finishes or leaves it) and
+        while proactive chat is off; for two hours after an icebreaker left
+        unfinished, from its last step.
+        """
+        if self._icebreaker is not None or self.proactive_request() is None:
+            return float("inf")
+        return self.storage.icebreaker_block_ends(now)
+
     def to_dict(self) -> dict[str, Any]:
         """What outlives the run's windows: kept by the engine's checkpoint."""
         return {"storage": self.storage.to_dict(), "pressables": self.pressables.to_dict()}
@@ -513,8 +528,19 @@ class Features:
         shown.extend(await self._read_waiting_cards(now))
         return shown
 
-    async def on_page_closed(self, now: float) -> None:
-        """The window is closing: an icebreaker still running ends with the page, unfinished."""
+    async def on_page_closed(self, now: float, *, server_gone: bool = False) -> None:
+        """The window is closing: an icebreaker still running ends with the page, unfinished.
+
+        ``server_gone``: the application went first (killed, crashed); there is
+        nobody to tell, and the routes it held went with it. The day stays
+        unfinished all the same.
+        """
+        if server_gone:
+            if self._icebreaker is not None:
+                self._note("icebreaker_left", now, day=self._icebreaker.day, node=self._icebreaker.node_id,
+                           status=None, ok=False, server_gone=True)
+            self._icebreaker = None
+            self._routes_to_end = []
         if self._icebreaker is not None:
             session = self._icebreaker
             self._icebreaker = None
@@ -674,7 +700,7 @@ class Features:
             # Gone already, or now another icebreaker's route: nothing of this one is left to end.
             if not answer.get("ok") and str(answer.get("reason")) not in ("session_id_mismatch",):
                 left.append(session_id)
-            self._note("icebreaker_route_end", now, session_id=session_id, reason=reason, ok=answer.get("ok") is True)
+            self._note("icebreaker_route_end", now, route=session_id, reason=reason, ok=answer.get("ok") is True)
         self._routes_to_end = left
 
     async def _start_icebreaker(self, day: int, now: float) -> list[Shown]:
@@ -693,7 +719,7 @@ class Features:
             self._note("icebreaker_refused", now, day=day, reason=str(answer.get("reason") or ""))
             return []
         self._icebreaker = _Icebreaker(day=day, session_id=session_id, script=script, node_id=str(script.get("root") or "1"))
-        self._note("icebreaker_started", now, day=day, session_id=session_id)
+        self._note("icebreaker_started", now, day=day, route=session_id)
         return await self._deliver(self._icebreaker.node_id, now)
 
     async def _deliver(self, node_id: str, now: float) -> list[Shown]:

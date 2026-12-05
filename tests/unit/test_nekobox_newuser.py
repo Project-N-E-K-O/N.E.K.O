@@ -110,12 +110,13 @@ def test_the_install_is_part_of_what_she_is_shown_before_anything_happens():
 # --------------------------------------------------------------------- press
 
 
-def test_press_names_what_she_presses_by_its_label_and_is_not_yet_one_of_her_tools():
+def test_press_names_what_she_presses_by_its_label_and_is_one_of_her_tools():
     assert tools.PRESS["name"] == "press" and tools.PRESS["parameters"]["required"] == ["button"]
     assert tools.PRESS["parameters"]["additionalProperties"] is False
     assert tools.FEATURE_TOOLS == [tools.PRESS]
-    # Until the engine carries it out, she is not offered it.
-    assert "press" not in tools.TOOL_NAMES
+    # The engine carries it out, so she is offered it, and told how to use it.
+    assert tools.TOOLS[-1] is tools.PRESS and "press" in tools.TOOL_NAMES
+    assert "用 press 点" in su.FEATURES_TEXT
     for written, label in (
         ({"button": "b3"}, "b3"), ({"button": "[b3]"}, "b3"), ({"button": " B3 "}, "b3"),
         ({"button": "【b12】"}, "b12"), ({"button": 3}, "b3"), ({"button": "3"}, "b3"),

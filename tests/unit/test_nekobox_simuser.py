@@ -427,7 +427,7 @@ def test_system_prompt_states_who_she_is_and_how_she_acts():
 
 
 def test_the_tools_are_the_six_she_acts_through_and_their_arguments_are_read_leniently():
-    assert tools.TOOL_NAMES == ("open_app", "say", "say_nothing", "wait", "leave", "note")
+    assert tools.TOOL_NAMES == ("open_app", "say", "say_nothing", "wait", "leave", "note", "press")
     assert all(tool["type"] == "function" and tool["parameters"]["additionalProperties"] is False for tool in tools.TOOLS)
     leave = next(tool for tool in tools.TOOLS if tool["name"] == "leave")
     # Leaving the window open is how she leaves as a rule; closing it is for going off to work (owner, 12-05).
