@@ -1738,6 +1738,15 @@ async def _generate_phase2_stream(
                 )
             )
         )
+    # The format-fix result never passes through _emit_safe, and decoding a
+    # JSON envelope can surface pipes (e.g. ``｜``) the stream never saw,
+    # so re-apply the stream's fence and length limit to the final text.
+    if response_text and (
+        sum(response_text.count(mark) for mark in ("|", "｜")) >= 2
+        or count_tokens(response_text) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
+    ):
+        print(f"[{lanlan_name}] Phase 2 清理后正文未通过竖线/长度检查，drop")
+        response_text = ""
     if not response_text:
         if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
@@ -3311,6 +3320,8 @@ _PROACTIVE_RESIDUAL_FRAMING_RE = re.compile(
     r"(?:\s*[/／：:]|\s*$)|[（(]\s*(?:屏幕感知|螢幕感知|观察到|觀察到))",
     re.I,
 )
+# ``[屏幕/设置](https://...)`` is a Markdown link label, not leftover source framing.
+_PROACTIVE_MARKDOWN_LINK_RE = re.compile(r"^\s*\[[^\[\]\r\n]+\]\([^()\s]+\)")
 _PROACTIVE_HISTORY_PREFIX_RE = re.compile(
     r"^(?:刚刚|剛剛|\d+\s*(?:分钟|分鐘|小时|小時)前)\s*[·・]\s*"
 )
@@ -3384,9 +3395,9 @@ def _clean_proactive_reply(text: str) -> str:
             if cleaned is None or cleaned == line:
                 break
             line = cleaned
-        if (
-            _strip_proactive_annotation(line) is not None
-            or _PROACTIVE_RESIDUAL_FRAMING_RE.match(line)
+        if _strip_proactive_annotation(line) is not None or (
+            _PROACTIVE_RESIDUAL_FRAMING_RE.match(line)
+            and not _PROACTIVE_MARKDOWN_LINK_RE.match(line)
         ):
             return ""
         if line.strip():

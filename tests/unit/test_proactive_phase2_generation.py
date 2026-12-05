@@ -274,6 +274,10 @@ def test_phase2_replays_model_parenthesized_source_label():
         ("（我猜）是调试卡住了吧？", "（我猜）是调试卡住了吧？"),
         ("（看到你回来真开心）今天过得怎么样？", "（看到你回来真开心）今天过得怎么样？"),
         ("（看到你在整理照片）要帮忙分类吗？", "要帮忙分类吗？"),
+        (
+            "这篇讲得挺清楚：\n[屏幕/设置](https://example.org) 里能改。",
+            "这篇讲得挺清楚：\n[屏幕/设置](https://example.org) 里能改。",
+        ),
         ("（屏幕）看起来有点亮。\n插件安装好了。", "（屏幕）看起来有点亮。\n插件安装好了。"),
         ('{"source":"插件"}', ""),
         ('{"text":', ""),
@@ -327,6 +331,31 @@ async def test_phase2_pass_revealed_by_unwrapping_is_not_delivered(monkeypatch, 
     mgr = _FakeManager()
     generated = await _generate(mgr, [raw])
     assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_MODEL_PASS
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
+async def test_phase2_pipe_fence_applies_after_envelope_decoding(monkeypatch):
+    _patch_runtime_guards(monkeypatch)
+    generated = await _generate(_FakeManager(), ['[CHAT]{"text":"a\\uff5cb\\uff5cc"}'])
+    assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
+async def test_phase2_format_fix_result_still_passes_pipe_fence(monkeypatch):
+    _patch_runtime_guards(monkeypatch)
+
+    async def truncated_stream(_self, _messages):
+        yield SimpleNamespace(content="[CHAT]想问一下你现在")
+        yield SimpleNamespace(content="", finish_reason="length")
+
+    retry = AsyncMock(return_value=SimpleNamespace(content="[CHAT]先喝水|再休息|慢慢来。"))
+    monkeypatch.setattr(_FakeStreamingLLM, "astream", truncated_stream)
+    monkeypatch.setattr(_FakeStreamingLLM, "ainvoke", retry, raising=False)
+    generated = await _generate(_FakeManager(), [])
+    retry.assert_awaited_once()
+    assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
     assert not generated.response_text
 
 
