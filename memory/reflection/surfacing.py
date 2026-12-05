@@ -597,6 +597,7 @@ class SurfacingMixin:
                 timeout=60, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so variable-length JSON isn't truncated
                 provider_type=api_config.get('provider_type'),
+                api_protocol=api_config.get('api_protocol'),
             )
             from utils.prompt_fence import fence_safe
 

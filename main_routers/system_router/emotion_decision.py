@@ -190,7 +190,7 @@ async def pick_emoji(text: str, *, chat_config) -> Optional[str]:
     try:
         llm = await get_warm_chat_llm(
             str(chat_config.get("model") or ""), str(chat_config.get("base_url") or ""),
-            str(chat_config.get("api_key") or ""), provider_type=chat_config.get("provider_type"),
+            str(chat_config.get("api_key") or ""), provider_type=chat_config.get("provider_type"), api_protocol=chat_config.get("api_protocol"),
             max_retries=0,
         )
         with llm_call_context("emotion"):
@@ -235,7 +235,7 @@ async def start_first_token_reading(messages: list[dict], *, chat_config) -> Opt
 
     llm = await get_warm_chat_llm(
         str(chat_config.get("model") or ""), str(chat_config.get("base_url") or ""),
-        str(chat_config.get("api_key") or ""), provider_type=chat_config.get("provider_type"),
+        str(chat_config.get("api_key") or ""), provider_type=chat_config.get("provider_type"), api_protocol=chat_config.get("api_protocol"),
         max_retries=0,
     )
     prefilled = list(messages) + [{"role": "assistant", "content": EMOTION_PREFILL}]

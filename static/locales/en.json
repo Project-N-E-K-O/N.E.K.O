@@ -1649,6 +1649,10 @@
         "customModelProviderFollowEmotion": "Follow Recognition Model",
         "customModelProviderFollowAgent": "Follow Familiar Model (general)",
         "customModelProviderCustom": "Custom API",
+        "apiProtocolLabel": "API protocol",
+        "apiProtocolOpenAI": "OpenAI-compatible (default, no rewriting)",
+        "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs)",
+        "apiProtocolHint": "If you use a provider's official URL, pick that provider in the provider list instead; \"Custom API\" is only for relays, self-hosted services and local inference engines",
         "keyAutoFilledFromModel": "Key follows the selected model configuration",
         "keyBook": {
             "qwen": "Alibaba Bailian (Qwen)",

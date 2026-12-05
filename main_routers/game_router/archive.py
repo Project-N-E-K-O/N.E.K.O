@@ -568,6 +568,7 @@ async def _select_game_archive_memory_highlights(archive: dict) -> dict:
             char_info["base_url"],
             char_info["api_key"],
             provider_type=char_info.get("provider_type"),
+            api_protocol=char_info.get("api_protocol"),
             max_completion_tokens=700,
             timeout=20,
         )

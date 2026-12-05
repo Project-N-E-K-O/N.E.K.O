@@ -39,9 +39,12 @@ function endpoint(value: string): string {
   catch { return value.trim().replace(/\/+$/, '') }
 }
 
+// The API a protocol is spoken over: chat_template is Chat Completions (as the server's wire_protocol).
+const wireProtocol = (protocol: string) => protocol === 'chat_template' ? 'openai_chat' : protocol
+
 export function needsModelKeyUpdate(form: ModelSlotForm, slot: ModelSlot | null): boolean {
   return Boolean(slot?.source !== 'host_follow' && form.source === 'manual' && slot?.api_key && !form.key_edited
-    && (form.protocol !== slot.protocol || endpoint(form.base_url) !== endpoint(slot.base_url)))
+    && (wireProtocol(form.protocol) !== wireProtocol(slot.protocol) || endpoint(form.base_url) !== endpoint(slot.base_url)))
 }
 
 export function modelSlotPayload(form: ModelSlotForm): ModelSlotInput {

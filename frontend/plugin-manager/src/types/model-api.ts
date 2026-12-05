@@ -1,5 +1,5 @@
 export type ModelCapability = 'text' | 'image_input' | 'tool_calling' | 'streaming'
-export type ModelProtocol = 'openai_chat' | 'anthropic_messages'
+export type ModelProtocol = 'openai_chat' | 'anthropic_messages' | 'chat_template'
 export type ModelSlotSource = 'manual' | 'host_follow'
 export type HostApiSource = 'agent_advanced' | 'agent' | 'agent_small'
 

@@ -1777,6 +1777,8 @@ class LifecycleMixin:
             vision_api_key=legacy_vision.get('api_key', ''),
             provider_type=conversation_config.get('provider_type'),
             vision_provider_type=legacy_vision.get('provider_type'),
+            api_protocol=conversation_config.get('api_protocol'),
+            vision_api_protocol=legacy_vision.get('api_protocol', '') if legacy_vision else None,
             image_choice=image_choice,
             on_text_delta=self.handle_text_data,
             on_input_transcript=self.handle_text_input_transcript,

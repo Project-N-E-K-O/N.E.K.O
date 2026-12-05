@@ -1942,6 +1942,7 @@ class LLMClientProvider:
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=config.provider_type,
             streaming=True,
+            **({"api_protocol": config.api_protocol} if config.api_protocol else {}),
             **extra,
         )
 

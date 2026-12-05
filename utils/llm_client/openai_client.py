@@ -169,6 +169,8 @@ class ChatOpenAI:
         tool_choice: str | dict | None = None,
         keepalive_expiry: float | None = None,
         use_shared_http_pool: bool = True,
+        api_protocol: str | None = None,
+        thinking_on: bool = False,
         **_kwargs: Any,
     ):
         """``keepalive_expiry`` keeps idle connections open that many seconds
@@ -184,6 +186,13 @@ class ChatOpenAI:
         # Project rule: this client never sends a temperature; every provider
         # uses its own default (scripts/check_no_temperature.py enforces it in CI).
         self.extra_body: dict = extra_body or {}
+        # Interface protocol of a custom API slot (config.providers.API_PROTOCOLS);
+        # "" sends exactly what was sent before the setting existed.
+        from config.providers import normalize_api_protocol
+        self.api_protocol = normalize_api_protocol(api_protocol)
+        # Whether calls on this client are Focus (thinking-on) turns unless a call
+        # says otherwise; read only by the chat_template protocol.
+        self.thinking_on = bool(thinking_on)
         self.max_completion_tokens = max_completion_tokens
         self.max_tokens = max_tokens
         # When True, _params() stamps body-level cache_control markers onto the
@@ -472,11 +481,17 @@ class ChatOpenAI:
             limit_value = int(token_limit)
             p[limit_field] = limit_value
         extra_body = overrides.pop("extra_body", self.extra_body)
+        # Focus (thinking-on) turn marker, set by the Focus callers next to their
+        # focus_extra_body override; only the chat_template protocol reads it.
+        thinking_on = bool(overrides.pop("thinking_on", getattr(self, "thinking_on", False)))
         # Router hosts that want a top-level reasoning_effort (Requesty, Opper;
         # see config.providers.ROUTER_REASONING). Applied at request time so
         # Focus overrides use the same wire dialect.
-        from config.providers import rewrite_router_reasoning
+        from config.providers import apply_api_protocol_thinking, rewrite_router_reasoning
         extra_body, router_effort = rewrite_router_reasoning(self.base_url, self.model, extra_body)
+        extra_body = apply_api_protocol_thinking(
+            getattr(self, "api_protocol", ""), extra_body, thinking_on=thinking_on,
+        )
         if router_effort is not None:
             p['reasoning_effort'] = router_effort
         if extra_body:

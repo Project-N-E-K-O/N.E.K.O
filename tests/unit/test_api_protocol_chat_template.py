@@ -1,0 +1,431 @@
+"""Interface protocol of custom API slots: the ``chat_template`` thinking switch.
+
+A custom slot may pick ``chat_template`` (llama.cpp / vLLM / SGLang). Those
+engines read the thinking switch only from
+``chat_template_kwargs.enable_thinking``; this writes it there: False on
+regular turns, True on Focus turns. Every other slot (the default protocol)
+must send exactly what it sent before the setting existed, so most tests here
+compare against the request the pre-existing code path builds.
+
+All data is synthetic; no network calls are made.
+"""
+
+from __future__ import annotations
+
+import copy
+import inspect
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../')))
+
+import config.providers as P
+from config.providers import (
+    API_PROTOCOL_CHAT_TEMPLATE,
+    API_PROTOCOL_SLOT_PREFIXES,
+    apply_api_protocol_thinking,
+    focus_extra_body,
+    get_extra_body,
+    normalize_api_protocol,
+    rewrite_router_reasoning,
+)
+
+REPO = Path(__file__).resolve().parents[2]
+LOCAL = 'http://127.0.0.1:8081/v1'
+MESSAGES = [{'role': 'user', 'content': 'Synthetic test'}]
+
+
+# ---------------------------------------------------------------------------
+# The rewrite itself
+# ---------------------------------------------------------------------------
+
+@pytest.mark.unit
+@pytest.mark.parametrize('protocol', ['', None, 'openai', 'CHAT-TEMPLATE', 'anthropic', 'gemini', 'dashscope'])
+def test_other_protocols_return_the_input_object(protocol):
+    """Only chat_template rewrites; anything else (PR1 values and unknown ones) is a no-op."""
+    for body in (None, {}, {'enable_thinking': False}, {'thinking': {'type': 'disabled'}}):
+        assert apply_api_protocol_thinking(protocol, body) is body
+        assert apply_api_protocol_thinking(protocol, body, thinking_on=True) is body
+
+
+@pytest.mark.unit
+def test_normalize_api_protocol():
+    assert normalize_api_protocol(' Chat_Template ') == API_PROTOCOL_CHAT_TEMPLATE
+    for value in (None, '', 'openai', 'anthropic', 'gemini', 'dashscope', 42):
+        assert normalize_api_protocol(value) == ''
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('thinking_on', [False, True])
+def test_chat_template_writes_the_turn_mode(thinking_on):
+    """Regular turn → False, Focus turn → True; nothing else is added."""
+    for body in (None, {}):
+        out = apply_api_protocol_thinking('chat_template', body, thinking_on=thinking_on)
+        assert out == {'chat_template_kwargs': {'enable_thinking': thinking_on}}
+
+
+@pytest.mark.unit
+def test_explicit_top_level_switch_wins_and_stays():
+    """A registered model's own ``enable_thinking`` is the explicit one and is kept at the top level."""
+    body = {'enable_thinking': True, 'top_k': 5}
+    out = apply_api_protocol_thinking('chat_template', body, thinking_on=False)
+    assert out == {'enable_thinking': True, 'top_k': 5, 'chat_template_kwargs': {'enable_thinking': True}}
+
+
+@pytest.mark.unit
+def test_existing_kwargs_are_not_overwritten():
+    """Caller kwargs survive; an ``enable_thinking`` already inside them beats everything."""
+    body = {'enable_thinking': False, 'chat_template_kwargs': {'enable_thinking': True, 'reasoning_effort': 'low'}}
+    out = apply_api_protocol_thinking('chat_template', body, thinking_on=False)
+    assert out['chat_template_kwargs'] == {'enable_thinking': True, 'reasoning_effort': 'low'}
+    assert out['enable_thinking'] is False
+
+    body = {'chat_template_kwargs': {'custom_flag': 1}}
+    out = apply_api_protocol_thinking('chat_template', body, thinking_on=True)
+    assert out['chat_template_kwargs'] == {'custom_flag': 1, 'enable_thinking': True}
+
+
+@pytest.mark.unit
+def test_input_is_never_mutated():
+    body = {'enable_thinking': False, 'chat_template_kwargs': {'custom_flag': 1}, 'nested': {'a': [1]}}
+    snapshot = copy.deepcopy(body)
+    out = apply_api_protocol_thinking('chat_template', body, thinking_on=True)
+    assert body == snapshot
+    assert out is not body and out['chat_template_kwargs'] is not body['chat_template_kwargs']
+
+
+@pytest.mark.unit
+def test_foreign_kwargs_shape_is_left_alone():
+    body = {'chat_template_kwargs': 'caller-owned'}
+    assert apply_api_protocol_thinking('chat_template', body) is body
+
+
+@pytest.mark.unit
+def test_protocol_never_comes_from_the_address_or_model():
+    """The decision takes no URL and no model name: it is the user's explicit pick only."""
+    params = set(inspect.signature(apply_api_protocol_thinking).parameters)
+    assert params == {'api_protocol', 'body', 'thinking_on'}
+    assert set(inspect.signature(normalize_api_protocol).parameters) == {'value'}
+    for fn in (apply_api_protocol_thinking, normalize_api_protocol):
+        names = set(fn.__code__.co_names) | set(fn.__code__.co_varnames)
+        assert not names & {'urlsplit', 'hostname', 'base_url', 'model', 'resolve_router_model',
+                            'router_reasoning_config', 'same_endpoint'}, fn.__name__
+        consts = {c for c in fn.__code__.co_consts if isinstance(c, str)}
+        assert not any(host in c for c in consts for host in ('localhost', '127.0.0.1', '://')), fn.__name__
+
+
+# ---------------------------------------------------------------------------
+# Hook point 1: ChatOpenAI._params (create_chat_llm)
+# ---------------------------------------------------------------------------
+
+def _params(model, base_url, *, api_protocol=None, thinking_on=False, **overrides):
+    from utils.llm_client import create_chat_llm
+
+    kwargs = {}
+    if api_protocol is not None:
+        kwargs['api_protocol'] = api_protocol
+    if thinking_on:
+        kwargs['thinking_on'] = True
+    client = create_chat_llm(model, base_url, 'test-key', max_completion_tokens=256, **kwargs)
+    try:
+        return client._params(MESSAGES, **overrides)
+    finally:
+        client.close()
+
+
+# Synthetic endpoints of each wire dialect family, including router hosts whose
+# reasoning rewrite runs before the protocol step.
+_ENDPOINTS = [
+    'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    'https://api.deepseek.com/v1',
+    'https://open.bigmodel.cn/api/paas/v4',
+    'https://api.siliconflow.cn/v1',
+    'https://api.moonshot.cn/v1',
+    'https://openrouter.ai/api/v1',
+    'https://api.opper.ai/v3/compat',
+    'https://router.requesty.ai/v1',
+    LOCAL,
+]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('base_url', _ENDPOINTS)
+@pytest.mark.parametrize('model', sorted(P.MODELS_EXTRA_BODY_MAP))
+def test_default_protocol_sends_what_it_sent_before(model, base_url):
+    """Without chat_template the body equals the pre-existing computation, regular and Focus turns alike.
+
+    The expected extra_body is built only from the registry and the router rewrite
+    (the code path that existed before), so any byte the protocol step added would
+    show up here. The full request is also identical to a client made without the
+    new arguments, and serialises to the same bytes.
+    """
+    regular_expected, regular_effort = rewrite_router_reasoning(base_url, model, get_extra_body(model, base_url) or {})
+    focus = focus_extra_body(model, base_url)
+    focus_expected, focus_effort = rewrite_router_reasoning(base_url, model, focus)
+    for protocol in (None, ''):
+        regular = _params(model, base_url, api_protocol=protocol)
+        assert regular.get('extra_body') == (regular_expected or None)
+        assert regular.get('reasoning_effort') == regular_effort
+        focused = _params(model, base_url, api_protocol=protocol, extra_body=focus)
+        assert focused.get('extra_body') == (focus_expected or None)
+        assert focused.get('reasoning_effort') == focus_effort
+        assert 'chat_template_kwargs' not in json.dumps(regular) + json.dumps(focused)
+    assert json.dumps(_params(model, base_url), sort_keys=True) == json.dumps(
+        _params(model, base_url, api_protocol=''), sort_keys=True)
+    # A Focus marker on a default-protocol client changes nothing either.
+    assert _params(model, base_url, extra_body=focus, thinking_on=True) == _params(model, base_url, extra_body=focus)
+
+
+@pytest.mark.unit
+def test_chat_template_regular_and_focus_turns():
+    """An unregistered local GGUF id: False on a regular turn, True when the call says Focus."""
+    regular = _params('qwen3.5-4b', LOCAL, api_protocol='chat_template')
+    assert regular['extra_body'] == {'chat_template_kwargs': {'enable_thinking': False}}
+    focused = _params('qwen3.5-4b', LOCAL, api_protocol='chat_template',
+                      extra_body=focus_extra_body('qwen3.5-4b', LOCAL), thinking_on=True)
+    assert focused['extra_body'] == {'chat_template_kwargs': {'enable_thinking': True}}
+    # A client made for a Focus turn (proactive chat) carries the mode itself.
+    made_for_focus = _params('qwen3.5-4b', LOCAL, api_protocol='chat_template', thinking_on=True)
+    assert made_for_focus['extra_body'] == {'chat_template_kwargs': {'enable_thinking': True}}
+    assert 'thinking_on' not in json.dumps(focused)
+
+
+@pytest.mark.unit
+def test_chat_template_keeps_a_registered_models_own_knob():
+    """qwen-flash is registered with enable_thinking False/True: the template switch mirrors it."""
+    regular = _params('qwen-flash', LOCAL, api_protocol='chat_template')
+    assert regular['extra_body'] == {'enable_thinking': False, 'chat_template_kwargs': {'enable_thinking': False}}
+    focused = _params('qwen-flash', LOCAL, api_protocol='chat_template',
+                      extra_body=focus_extra_body('qwen-flash', LOCAL), thinking_on=True)
+    assert focused['extra_body'] == {'enable_thinking': True, 'chat_template_kwargs': {'enable_thinking': True}}
+
+
+@pytest.mark.unit
+def test_chat_template_does_not_touch_the_callers_extra_body():
+    extra = {'chat_template_kwargs': {'enable_thinking': True}, 'top_k': 20}
+    snapshot = copy.deepcopy(extra)
+    params = _params('local-model', LOCAL, api_protocol='chat_template', extra_body=extra)
+    assert params['extra_body'] == {'chat_template_kwargs': {'enable_thinking': True}, 'top_k': 20}
+    assert extra == snapshot
+
+
+@pytest.mark.unit
+def test_anthropic_client_ignores_the_focus_marker():
+    """The marker is popped by every client so it never reaches an SDK as an unknown argument."""
+    from utils.llm_client import create_chat_llm
+
+    client = create_chat_llm('claude-sonnet-5-5', 'https://api.anthropic.com/v1', 'test-key',
+                             provider_type='anthropic', max_completion_tokens=256)
+    try:
+        payload = client._build_payload_for_call(MESSAGES, {'thinking_on': True})
+        assert 'thinking_on' not in json.dumps(payload)
+    finally:
+        client.close()
+
+
+# ---------------------------------------------------------------------------
+# Hook point 2: dsh forward
+# ---------------------------------------------------------------------------
+
+def _dsh_payload(**extra):
+    return {'model': 'slot-3', 'messages': [{'role': 'user', 'content': 'hi'}], 'stream': True,
+            'max_completion_tokens': 512, **extra}
+
+
+@pytest.mark.unit
+def test_dsh_default_protocol_body_is_unchanged():
+    from nekopower.dsh.forward import prepare_request
+    from nekopower.runtime.protocol import ModelConfig
+
+    for model in ('qwen-flash', 'deepseek-v4-flash', 'local-model'):
+        for base_url in _ENDPOINTS:
+            before = prepare_request(_dsh_payload(), ModelConfig(model=model, base_url=base_url))
+            after = prepare_request(_dsh_payload(), ModelConfig(model=model, base_url=base_url, api_protocol=''))
+            assert before == after
+            assert 'chat_template_kwargs' not in json.dumps(before[2])
+    # Unset stays out of the start command, so a session reads as it did before.
+    dumped = ModelConfig(model='m', base_url=LOCAL).model_dump()
+    assert 'api_protocol' not in dumped
+
+
+@pytest.mark.unit
+def test_dsh_chat_template():
+    from nekopower.dsh.forward import prepare_request
+    from nekopower.runtime.protocol import ModelConfig
+
+    model = ModelConfig(model='qwen3.5-4b', base_url=LOCAL, api_protocol='chat_template')
+    _url, _headers, body = prepare_request(_dsh_payload(), model)
+    assert body['chat_template_kwargs'] == {'enable_thinking': False}
+    # An explicit switch in the request wins; its other kwargs are kept.
+    _url, _headers, body = prepare_request(
+        _dsh_payload(chat_template_kwargs={'enable_thinking': True, 'x': 1}), model)
+    assert body['chat_template_kwargs'] == {'enable_thinking': True, 'x': 1}
+    # A registered model's top-level knob stays and is mirrored.
+    model = ModelConfig(model='qwen-flash', base_url=LOCAL, api_protocol='chat_template')
+    _url, _headers, body = prepare_request(_dsh_payload(), model)
+    assert body['enable_thinking'] is False and body['chat_template_kwargs'] == {'enable_thinking': False}
+
+
+# ---------------------------------------------------------------------------
+# Hook point 3: plugin model gateway
+# ---------------------------------------------------------------------------
+
+def _plugin_payload(slot, body):
+    from plugin.server.application.model_gateway_service import _prepare
+
+    _alias, encoded, _headers, _usage = _prepare(slot, body, streaming=False)
+    return json.loads(encoded)
+
+
+@pytest.mark.unit
+def test_plugin_gateway_chat_template_slot():
+    from plugin.server.application.model_gateway_service import _endpoint
+    from plugin.server.domain.model_config import ModelSlot
+
+    slot = ModelSlot(name='Local', protocol='chat_template', base_url=LOCAL, model='qwen3.5-4b')
+    body = {'model': 'local', 'messages': [{'role': 'user', 'content': 'Synthetic test'}]}
+    snapshot = copy.deepcopy(body)
+    payload = _plugin_payload(slot, body)
+    assert payload['chat_template_kwargs'] == {'enable_thinking': False}
+    assert body == snapshot
+    assert _endpoint(slot) == LOCAL + '/chat/completions'
+
+    plain = ModelSlot(name='Plain', protocol='openai_chat', base_url=LOCAL, model='qwen3.5-4b')
+    plain_payload = _plugin_payload(plain, body)
+    assert 'chat_template_kwargs' not in plain_payload
+    assert {k: v for k, v in payload.items() if k != 'chat_template_kwargs'} == plain_payload
+
+
+@pytest.mark.unit
+def test_plugin_usage_records_the_wire_protocol():
+    from plugin.server.domain.model_config import wire_protocol
+
+    assert wire_protocol('chat_template') == 'openai_chat'
+    assert wire_protocol('openai_chat') == 'openai_chat'
+    assert wire_protocol('anthropic_messages') == 'anthropic_messages'
+
+
+@pytest.mark.unit
+def test_host_follow_slot_takes_the_tiers_protocol():
+    from plugin.server.domain.model_config import ModelSlot
+    from plugin.server.infrastructure.host_model_slots import host_protocol, materialize_host_slot
+
+    tier = {'model': 'qwen3.5-4b', 'base_url': LOCAL, 'api_key': '', 'provider_type': 'openai_compatible'}
+    assert host_protocol(tier) == 'openai_chat'
+    assert host_protocol({**tier, 'api_protocol': 'chat_template'}) == 'chat_template'
+    slot = ModelSlot(name='Follow', source='host_follow', host_api='agent')
+    resolved = materialize_host_slot(slot, {**tier, 'api_protocol': 'chat_template'})
+    payload = _plugin_payload(resolved, {'model': 'x', 'messages': [{'role': 'user', 'content': 'Synthetic'}]})
+    assert payload['chat_template_kwargs'] == {'enable_thinking': False}
+
+
+@pytest.mark.unit
+def test_task_agent_manual_slot_carries_the_protocol():
+    from nekopower.host.role_models import _protocol_api_protocol, _protocol_provider, host_model_config
+
+    assert _protocol_provider('chat_template') == 'openai_compatible'
+    assert _protocol_api_protocol('chat_template') == {'api_protocol': 'chat_template'}
+    assert _protocol_api_protocol('openai_chat') == {}
+    tier = {'model': 'm', 'base_url': LOCAL, 'api_key': 'k', 'provider_type': 'openai_compatible'}
+    assert 'api_protocol' not in host_model_config(tier)
+    assert host_model_config({**tier, 'api_protocol': 'chat_template'})['api_protocol'] == 'chat_template'
+
+
+# ---------------------------------------------------------------------------
+# Slot configuration: only a custom slot has a protocol; old configs unchanged
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def config_manager(clean_user_data_dir):
+    from utils.config_manager import get_config_manager
+
+    cm = get_config_manager('N.E.K.O')
+    cm.config_dir.mkdir(parents=True, exist_ok=True)
+    yield cm
+
+
+def _write_core_config(cm, data: dict):
+    with open(str(cm.get_config_path('core_config.json')), 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    cm._core_config_cache = None
+
+
+def _base(**overrides):
+    data = {
+        'coreApi': 'qwen', 'assistApi': 'qwen', 'coreApiKey': 'sk-core', 'assistApiKeyQwen': 'sk-core',
+        'enableCustomApi': True,
+        'conversationModelProvider': 'custom', 'conversationModelUrl': LOCAL,
+        'conversationModelId': 'qwen3.5-4b', 'conversationModelApiKey': '',
+    }
+    data.update(overrides)
+    return data
+
+
+@pytest.mark.unit
+def test_custom_slot_resolves_its_protocol(config_manager):
+    _write_core_config(config_manager, _base(conversationModelApiProtocol='chat_template'))
+    cfg = config_manager.get_model_api_config('conversation')
+    assert cfg['api_protocol'] == 'chat_template'
+    assert cfg['provider_type'] == 'openai_compatible'
+
+
+@pytest.mark.unit
+def test_config_without_the_field_resolves_as_before(config_manager):
+    """An existing config never had the field: the resolved dict has no new key at all."""
+    _write_core_config(config_manager, _base())
+    cfg = config_manager.get_model_api_config('conversation')
+    assert 'api_protocol' not in cfg
+    _write_core_config(config_manager, _base(conversationModelApiProtocol='bogus'))
+    assert 'api_protocol' not in config_manager.get_model_api_config('conversation')
+
+
+@pytest.mark.unit
+def test_protocol_only_applies_while_the_slot_is_custom(config_manager):
+    # Leftover value under a named provider / follow option / custom API off: nothing.
+    for overrides in (
+        {'conversationModelProvider': 'follow_assist'},
+        {'conversationModelProvider': 'qwen'},
+        {'enableCustomApi': False},
+    ):
+        _write_core_config(config_manager, _base(conversationModelApiProtocol='chat_template', **overrides))
+        assert 'api_protocol' not in config_manager.get_model_api_config('conversation'), overrides
+
+
+@pytest.mark.unit
+def test_follow_slot_takes_the_followed_slots_protocol(config_manager):
+    """game_main follows the conversation slot along the same chain as provider_type."""
+    _write_core_config(config_manager, _base(
+        conversationModelApiProtocol='chat_template',
+        gameMainModelProvider='follow_conversation',
+        gameMainModelUrl=LOCAL, gameMainModelId='qwen3.5-4b',
+    ))
+    cfg = config_manager.get_model_api_config('game_main')
+    assert cfg.get('api_protocol') == 'chat_template'
+
+
+# ---------------------------------------------------------------------------
+# Frontend and backend list the same slots and values
+# ---------------------------------------------------------------------------
+
+@pytest.mark.unit
+def test_frontend_slot_list_matches_backend():
+    source = (REPO / 'static/js/api_key_settings.js').read_text(encoding='utf-8')
+    match = re.search(r'const API_PROTOCOL_MODEL_TYPES = \[([^\]]*)\]', source)
+    assert match
+    frontend = tuple(re.findall(r"'([A-Za-z]+)'", match.group(1)))
+    assert set(frontend) == set(API_PROTOCOL_SLOT_PREFIXES)
+    values = re.findall(r"\['([a-z_]*)', 'api\.apiProtocol", source)
+    assert tuple(values) == P.API_PROTOCOLS
+
+
+@pytest.mark.unit
+def test_all_locales_have_the_protocol_strings():
+    for path in sorted((REPO / 'static/locales').glob('*.json')):
+        api = json.loads(path.read_text(encoding='utf-8'))['api']
+        for key in ('apiProtocolLabel', 'apiProtocolOpenAI', 'apiProtocolChatTemplate', 'apiProtocolHint'):
+            assert api.get(key), (path.name, key)

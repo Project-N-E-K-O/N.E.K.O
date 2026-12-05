@@ -2413,6 +2413,7 @@ class UserProfileStore:
                 max_retries=0,
                 max_completion_tokens=USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS,
                 provider_type=api_config.get("provider_type"),
+                api_protocol=api_config.get("api_protocol"),
             )
             cancelled = False
             try:

@@ -1650,6 +1650,13 @@ class CoreConfigMixin:
                 if _model_provider_prefix == 'omni'
                 else _raw_provider
             )
+        # Interface protocol of each text slot ('' = OpenAI-compatible, no rewriting).
+        # Read only for a slot whose provider is 'custom' (get_model_api_config).
+        from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
+        for _protocol_prefix in API_PROTOCOL_SLOT_PREFIXES:
+            config[f'{_protocol_prefix}ModelApiProtocol'] = normalize_api_protocol(
+                core_cfg.get(f'{_protocol_prefix}ModelApiProtocol')
+            )
         # **Raw persisted** omniModelUrl, not resolved REALTIME_MODEL_URL: distinguishes
         # an actually hand-entered realtime endpoint from a provider-profile default.
         # Legacy configurations could hand-enter URLs before omniModelProvider existed; keep treating those as local.
@@ -2356,6 +2363,9 @@ class CoreConfigMixin:
                     'subscription': subscription['subscription'],
                 }
 
+        def _api_protocol_field(protocol: str) -> dict:
+            return {'api_protocol': protocol} if protocol else {}
+
         def _normalize_provider_type_value(value: object) -> str:
             provider_type = str(value or 'openai_compatible').strip().lower()
             if provider_type not in ('openai_compatible', 'anthropic', 'websocket', 'chatgpt'):
@@ -2374,27 +2384,28 @@ class CoreConfigMixin:
                 return _normalize_provider_type_value(profile.get('PROVIDER_TYPE'))
             return _provider_type_from_assist_key(provider_key)
 
+        _slot_prefix_by_type = {
+            'conversation': 'conversation',
+            'memory': 'memory',
+            'game_main': 'gameMain',
+            'game_summary': 'gameSummary',
+            'recognition': 'recognition',
+            'decision': 'decision',
+            'vision': 'vision',
+            'agent': 'agent',
+            'agent_small': 'agentSmall',
+            'agent_advanced': 'agentAdvanced',
+            'game_recognition': 'gameRecognition',
+            'realtime': 'omni',
+            'tts_default': 'tts',
+            'tts_custom': 'tts',
+        }
+
         def _resolved_provider_type_for_model(target_model_type: str, _seen: frozenset[str] = frozenset()) -> str:
             if target_model_type in _seen:
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
             seen = _seen | frozenset((target_model_type,))
-            prefix_by_type = {
-                'conversation': 'conversation',
-                'memory': 'memory',
-                'game_main': 'gameMain',
-                'game_summary': 'gameSummary',
-                'recognition': 'recognition',
-                'decision': 'decision',
-                'vision': 'vision',
-                'agent': 'agent',
-                'agent_small': 'agentSmall',
-                'agent_advanced': 'agentAdvanced',
-                'game_recognition': 'gameRecognition',
-                'realtime': 'omni',
-                'tts_default': 'tts',
-                'tts_custom': 'tts',
-            }
-            prefix = prefix_by_type.get(target_model_type, target_model_type)
+            prefix = _slot_prefix_by_type.get(target_model_type, target_model_type)
             provider = str(core_config.get(f'{prefix}ModelProvider') or '').strip()
             if provider == 'custom':
                 return 'openai_compatible'
@@ -2464,6 +2475,65 @@ class CoreConfigMixin:
                     return _resolved_provider_type_for_model('agent', seen)
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
             return _provider_type_from_assist_key(provider)
+
+        def _resolved_api_protocol_for_model(target_model_type: str, _seen: frozenset[str] = frozenset()) -> str:
+            """Interface protocol of the slot, resolved along the same chain as its provider type.
+
+            Only a slot whose provider is 'custom' has one of its own; follow_* slots and
+            empty slots take the protocol of the slot they fall back to, exactly where
+            _resolved_provider_type_for_model takes the provider type from. Named
+            providers (and follow_core / follow_assist) have none: '' rewrites nothing.
+            """
+            from config.providers import (
+                API_PROTOCOL_DEFAULT,
+                API_PROTOCOL_SLOT_PREFIXES,
+                normalize_api_protocol,
+            )
+
+            if target_model_type in _seen:
+                return API_PROTOCOL_DEFAULT
+            seen = _seen | frozenset((target_model_type,))
+            prefix = _slot_prefix_by_type.get(target_model_type, target_model_type)
+            provider = str(core_config.get(f'{prefix}ModelProvider') or '').strip()
+
+            def _from_fallback() -> str:
+                fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')
+                if fallback_type in ('conversation', 'memory', 'recognition', 'agent'):
+                    return _resolved_api_protocol_for_model(fallback_type, seen)
+                return API_PROTOCOL_DEFAULT
+
+            if provider == 'custom':
+                if prefix not in API_PROTOCOL_SLOT_PREFIXES:
+                    return API_PROTOCOL_DEFAULT
+                return normalize_api_protocol(core_config.get(f'{prefix}ModelApiProtocol'))
+            if provider == 'follow_conversation':
+                if target_model_type == 'conversation':
+                    return API_PROTOCOL_DEFAULT
+                return _resolved_api_protocol_for_model('conversation', seen)
+            if provider == 'follow_memory':
+                if target_model_type == 'memory':
+                    return API_PROTOCOL_DEFAULT
+                return _resolved_api_protocol_for_model('memory', seen)
+            if provider in ('follow_core', 'follow_assist'):
+                return API_PROTOCOL_DEFAULT
+            if not provider:
+                return _from_fallback()
+            # A named provider: its own protocol only while the slot URL belongs to it
+            # (the same check _resolved_provider_type_for_model makes); otherwise the
+            # slot is running on what it falls back to.
+            _slot_url = str(
+                core_config.get(model_type_mapping.get(target_model_type, {}).get('custom_url', '')) or ''
+            ).strip()
+            if _slot_url:
+                _profile = get_assist_api_profiles().get(provider)
+                _candidates = (
+                    self._provider_url_candidates(_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                    if isinstance(_profile, dict)
+                    else []
+                )
+                if not any(same_endpoint(_slot_url, c) for c in _candidates):
+                    return _from_fallback()
+            return API_PROTOCOL_DEFAULT
 
         def _resolved_realtime_api_type() -> str:
             """Wire dialect for a custom-configured realtime session.
@@ -2702,6 +2772,11 @@ class CoreConfigMixin:
                     # their identities; others (follow_core / legacy empty) follow core API.
                     'api_type': (
                         _resolved_realtime_api_type() if model_type == 'realtime' else None
+                    ),
+                    # Present only when a protocol is set, so a slot without one
+                    # resolves to exactly the dict it resolved to before.
+                    **_api_protocol_field(
+                        _resolved_api_protocol_for_model(model_type) if treat_as_custom else ''
                     ),
                 })
         

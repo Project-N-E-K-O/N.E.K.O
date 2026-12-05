@@ -107,6 +107,7 @@ class ExtractionMixin:
                         max_retries=0,
                         max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous for variable-length JSON.
                         provider_type=api_config.get('provider_type'),
+                        api_protocol=api_config.get('api_protocol'),
                     )
                     try:
                         if before_attempt is not None:

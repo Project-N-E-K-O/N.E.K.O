@@ -272,10 +272,12 @@ class _StreamingMixin:
                 base_url = self.vision_base_url
                 api_key = self.vision_api_key if self.vision_api_key and self.vision_api_key != '' else None
                 provider_type = getattr(self, "vision_provider_type", None)
+                api_protocol = getattr(self, "vision_api_protocol", "")
             else:
                 base_url = self.base_url
                 api_key = self.api_key
                 provider_type = getattr(self, "provider_type", None)
+                api_protocol = getattr(self, "api_protocol", "")
 
             # Matching model IDs alone cannot return early: vision and conversation may share an ID but use
             # different URL / key / protocol (e.g. a local Ollama multimodal host, or an Anthropic-style
@@ -284,7 +286,7 @@ class _StreamingMixin:
             if new_model == self.model and _same_route(
                 base_url, api_key, provider_type,
                 self.base_url, self.api_key, getattr(self, "provider_type", None),
-            ):
+            ) and (api_protocol or "") == (getattr(self, "api_protocol", "") or ""):
                 return True
 
             logger.info(f"Switching model from {self.model} to {new_model}")
@@ -323,6 +325,7 @@ class _StreamingMixin:
                 timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
                 keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                 provider_type=provider_type,
+                api_protocol=api_protocol,
                 explicit_cache=bool(getattr(self, "_explicit_cache", True)),
                 cache_conversation=bool(getattr(self, "_cache_conversation", True)),
             )
@@ -360,6 +363,7 @@ class _StreamingMixin:
             # Sync protocol with route too: next switch_model no-op check and conversation branch
             # both read it; stale values make an already-switched session appear unswitched.
             self.provider_type = provider_type
+            self.api_protocol = api_protocol
             if route_changed:
                 # Defensive getattr matches this file: test stubs using __new__ to bypass __init__
                 # lack this field, and the helper is also a no-op for None.
@@ -727,6 +731,7 @@ class _StreamingMixin:
                 max_completion_tokens=400,
                 timeout=30,
                 provider_type=emotion_provider_type,
+                api_protocol=emotion_config.get('api_protocol'),
             )
         except Exception as e:
             logger.warning("summary: 构造 emotion LLM 失败: %s", e)
@@ -777,7 +782,7 @@ class _StreamingMixin:
     @staticmethod
     def _focus_stream_overrides(
         thinking_on: bool, model: str, base_max_tokens: int | None = None,
-        base_url: str | None = None,
+        base_url: str | None = None, api_protocol: str | None = None,
     ) -> dict:
         """Per-call streaming overrides for a Focus turn.
 
@@ -815,6 +820,10 @@ class _StreamingMixin:
         from config.providers import focus_extra_body, get_extra_body
         fb = focus_extra_body(model, base_url)
         overrides: dict = {"extra_body": fb}
+        if api_protocol:
+            # Tells the slot's interface protocol (chat_template) that this is a
+            # thinking-on turn; absent for every other slot, whose calls stay as they were.
+            overrides["thinking_on"] = True
         # Headroom only when Focus actually enables thinking for this provider:
         # ``fb is None`` ⇒ no thinking-enable override at all (unknown model);
         # ``fb == get_extra_body(model)`` ⇒ focus form equals the regular
@@ -1895,6 +1904,7 @@ class _StreamingMixin:
                         # uncapped.
                         _focus_overrides = self._focus_stream_overrides(
                             thinking_on, self.model, base_url=getattr(self, "base_url", None),
+                            api_protocol=getattr(self, "api_protocol", None),
                             base_max_tokens=(
                                 getattr(getattr(self, "llm", None), "max_completion_tokens", None)
                             ),

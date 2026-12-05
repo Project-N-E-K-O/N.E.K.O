@@ -566,6 +566,7 @@ async def _arequest_cluster_labels(cm, prompt: str, clusters: list[dict[str, Any
         max_retries=0,
         max_completion_tokens=STAR_MAP_LABEL_MAX_TOKENS,
         provider_type=api_config.get("provider_type"),
+        api_protocol=api_config.get("api_protocol"),
     )
     try:
         resp = await llm.ainvoke(prompt)

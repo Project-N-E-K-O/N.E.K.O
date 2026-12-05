@@ -1284,6 +1284,7 @@ async def game_quick_lines(game_type: str, request: Request):
             char_info['base_url'],
             char_info['api_key'],
             provider_type=char_info.get('provider_type'),
+            api_protocol=char_info.get('api_protocol'),
             max_completion_tokens=800,
             timeout=20,
         )

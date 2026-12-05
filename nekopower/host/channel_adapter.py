@@ -660,6 +660,7 @@ async def default_group_prefilter(
             api_key=api_key,
             base_url=base_url or None,
             provider_type=provider_type,
+            api_protocol=api_cfg.get("api_protocol"),
             max_completion_tokens=settings.MESSENGER_PREFILTER_OUTPUT_MAX_TOKENS,
             timeout=settings.MESSENGER_PREFILTER_TIMEOUT_SECONDS,
             max_retries=0,

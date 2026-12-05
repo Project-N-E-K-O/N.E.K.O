@@ -132,6 +132,7 @@ async def _run_author_managed_game_chat(
         character_info["base_url"],
         character_info["api_key"],
         provider_type=character_info.get("provider_type"),
+        api_protocol=character_info.get("api_protocol"),
         max_completion_tokens=800,
         timeout=_AUTHOR_PROMPT_TIMEOUT_SECONDS,
     )

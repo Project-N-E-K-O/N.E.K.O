@@ -397,6 +397,7 @@ class ConfiguredDecisionLLM:
                 timeout=120.0,
                 keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                 provider_type=config.get("provider_type"),
+                api_protocol=config.get("api_protocol"),
             )
             self._clients[key] = client
         return client

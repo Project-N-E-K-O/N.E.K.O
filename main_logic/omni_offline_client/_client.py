@@ -102,6 +102,10 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         vision_api_key: str = "",   # Independent vision-model API key
         provider_type: str | None = None,
         vision_provider_type: str | None = None,
+        # Interface protocol of each slot (config.providers.API_PROTOCOLS); None
+        # for the vision route means "same as the conversation route".
+        api_protocol: str | None = None,
+        vision_api_protocol: str | None = None,
         voice: str = "",  # Unused for text mode but kept for compatibility
         turn_detection_mode = None,  # Unused for text mode
         on_text_delta: Optional[Callable[[str, bool], Awaitable[None]]] = None,
@@ -158,6 +162,10 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
             self.vision_api_key = vision_api_key or None
         self.provider_type = provider_type
         self.vision_provider_type = vision_provider_type or provider_type
+        self.api_protocol = api_protocol or ''
+        self.vision_api_protocol = (
+            self.api_protocol if vision_api_protocol is None else (vision_api_protocol or '')
+        )
         self._model_switch_lock = asyncio.Lock()
         self._multimodal_submit_lock = asyncio.Lock()
         self.on_text_delta = on_text_delta
@@ -238,6 +246,7 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
             timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=self.provider_type,
+            api_protocol=self.api_protocol,
             explicit_cache=self._explicit_cache,
             cache_conversation=self._cache_conversation,
         )

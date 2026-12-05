@@ -408,6 +408,7 @@ class NumericV2MetricEvaluator:
                 str(config["base_url"]),
                 config.get("api_key"),
                 provider_type=config.get("provider_type"),
+                api_protocol=config.get("api_protocol"),
                 timeout=NUMERIC_V2_EVALUATOR_TIMEOUT_SECONDS,
                 max_retries=0,
                 max_completion_tokens=output_budget,
@@ -702,7 +703,7 @@ class NumericV2MetricEvaluator:
         try:
             client = await create_chat_llm_async(
                 str(config["model"]), str(config["base_url"]), config.get("api_key"),
-                provider_type=config.get("provider_type"), timeout=timeout_seconds, max_retries=0,
+                provider_type=config.get("provider_type"), api_protocol=config.get("api_protocol"), timeout=timeout_seconds, max_retries=0,
                 max_completion_tokens=260 if review_progress or pending_offer else 128,
             )
             async with client:
@@ -949,10 +950,12 @@ class NumericV2MetricEvaluator:
                 str(config["base_url"]),
                 config.get("api_key"),
                 provider_type=config.get("provider_type"),
+                api_protocol=config.get("api_protocol"),
                 timeout=timeout,
                 max_retries=0,
                 max_completion_tokens=output_budget,
                 **({"extra_body": extra_body} if dispute_review else {}),
+                **({"thinking_on": True} if dispute_review and config.get("api_protocol") else {}),
             )
             async with client:
                 def output_schema(**kwargs):
@@ -1021,10 +1024,11 @@ class NumericV2MetricEvaluator:
         async def run_player_action_call():
             client = await create_chat_llm_async(
                 str(config["model"]), str(config["base_url"]), config.get("api_key"),
-                provider_type=config.get("provider_type"), timeout=timeout, max_retries=0,
+                provider_type=config.get("provider_type"), api_protocol=config.get("api_protocol"), timeout=timeout, max_retries=0,
                 max_completion_tokens=(NUMERIC_V2_DISPUTE_JUDGE_MAX_OUTPUT_TOKENS if dispute_review
                                        else NUMERIC_V2_TRANSITION_JUDGE_MAX_OUTPUT_TOKENS),
                 **({"extra_body": extra_body} if dispute_review else {}),
+                **({"thinking_on": True} if dispute_review and config.get("api_protocol") else {}),
             )
             schema = {"type": "object", "properties": {
                 "body_violations": {"type": "array", "maxItems": 1,
@@ -1143,7 +1147,7 @@ class NumericV2MetricEvaluator:
         try:
             client = await create_chat_llm_async(
                 str(config["model"]), str(config["base_url"]), config.get("api_key"),
-                provider_type=config.get("provider_type"), timeout=timeout_seconds,
+                provider_type=config.get("provider_type"), api_protocol=config.get("api_protocol"), timeout=timeout_seconds,
                 max_retries=0, max_completion_tokens=240,
             )
             async with client:

@@ -490,6 +490,7 @@ async def run_main_side_answer(
         conversation_base_url=conv_cfg.get("base_url"),
         conversation_api_key=str(conv_cfg.get("api_key") or ""),
         conversation_provider_type=conv_cfg.get("provider_type"),
+        conversation_api_protocol=conv_cfg.get("api_protocol"),
     )
 
     from utils.token_tracker import llm_call_context
