@@ -65,6 +65,7 @@ conversation/system/voice signals
 - 失败一律放行：本进程没先观察到“显示器亮、会话已解锁”之前不拦；会话断开后回到未启用状态；监听线程出错时标记失败并放行。
 - 调用方是 `main_routers/system_router/proactive_chat_flow.py`：仅当请求来自本机回环且不是远程部署时才查询，拦下时返回 `PASS_SYSTEM_INACTIVE`（定义在 `main_logic/proactive_chat/contracts.py`）。
 - 前端 `static/app/app-proactive.js` 另有一道唤醒判定：主动搭话定时器迟到超过一个基础间隔（且不少于 120 秒）时视为刚从睡眠恢复，丢弃这次触发并至少静默 60 秒后重新排期；收到 `PASS_SYSTEM_INACTIVE` 不计为一次尝试，不抬高退避级别。
+- 状态 `away`（键鼠空闲满 15 分钟）仍然不让后端自动跳过。人不在时让主动搭话停下来的是前端：同一个文件里的「没人回应时逐步停下」按后端真的说出、没人回的句数计，从第 5 句起拉长间隔，连续 8 句或满 30 分钟就不再请求，用户发消息或在 NEKO 窗口里有动静才恢复（测试 `tests/unit/test_proactive_unanswered_stop_frontend.py`）。
 
 相关测试：`tests/unit/test_system_presence.py`、`tests/unit/test_system_presence_windows.py`、`tests/unit/test_proactive_system_sleep_frontend.py`。
 
