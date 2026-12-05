@@ -28,7 +28,12 @@ class LogBus:
         with self._lock:
             self._lines.append(line)
             sink = self._sink
-        print(line, flush=True)
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            # The terminal may already be gone (SIGHUP on window close); logging must
+            # never stop the shutdown path. The line is still kept in the ring buffer.
+            pass
         if sink is not None:
             try:
                 sink(line)

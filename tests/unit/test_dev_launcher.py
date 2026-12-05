@@ -1616,4 +1616,58 @@ def test_port_probe_is_false_for_a_closed_port() -> None:
     assert frontend_mod._port_open(port) is False
 
 
+# --------------------------------------------------------------------------- #
+# Shutdown must survive a dead terminal (round-7 review item 1)
+# --------------------------------------------------------------------------- #
+
+
+class _DeadStdout:
+    """A stdout whose terminal is gone: every write/flush raises EIO."""
+
+    def write(self, text: str) -> int:
+        raise OSError(5, "Input/output error")
+
+    def flush(self) -> None:
+        raise OSError(5, "Input/output error")
+
+
+def test_log_bus_survives_a_terminal_that_is_already_gone(monkeypatch) -> None:
+    seen: list[str] = []
+    bus = LogBus()
+    bus.set_sink(seen.append)
+    monkeypatch.setattr(sys, "stdout", _DeadStdout())
+
+    bus.write("x")  # must not raise
+
+    assert any(line.endswith("x") for line in bus.tail())
+    assert len(seen) == 1
+    assert seen[0].endswith("x")
+
+
+def test_run_once_still_stops_everything_when_the_terminal_is_gone(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression: the first line of the Ctrl+C branch used to raise OSError."""
+    from scripts.dev_launcher import __main__ as cli
+
+    calls: list[str] = []
+
+    class FakePipeline:
+        def __init__(self, config, bus):
+            pass
+
+        def run(self, *, dry_run=False):
+            raise KeyboardInterrupt
+
+        def stop_all(self):
+            calls.append("stop_all")
+
+    monkeypatch.setattr(cli, "Pipeline", FakePipeline)
+    monkeypatch.setattr(sys, "stdout", _DeadStdout())
+
+    assert cli.run_once(_config(tmp_path), LogBus(), dry_run=False) == 130
+    assert calls == ["stop_all"]
+
+
+
 
