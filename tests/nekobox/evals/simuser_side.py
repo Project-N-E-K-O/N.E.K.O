@@ -216,6 +216,10 @@ def her_verdicts(
                 }
                 placed[note["note"]] = found["task_id"]
                 continue
+        if item == "R1" and target is not None and any((task.get("materials") or {}).get("reply_seq") == target for task in probes):
+            # On an answer to her question she had not seen when she wrote it: no verdict on it, and none on the session.
+            drop("answer_not_seen_yet")
+            continue
         if (item, verdict) not in NOTE_READINGS:
             drop("no_counterpart" if item and item not in {key[0] for key in NOTE_READINGS} else "verdict_unknown" if item else "item_unknown")
             continue
@@ -547,7 +551,8 @@ def come_back_curve(run_dir: Path, moments: list[dict[str, Any]] | None = None) 
     except (records.RecordError, TypeError, ValueError):
         run_days = 0
     numbered = [day for day in days if isinstance(day, int)]
-    run_days = run_days or max(numbered, default=0)
+    # No length on record: the last day of any moment, scored or not.
+    run_days = run_days or max((row["day"] for row in rows if isinstance(row["day"], int)), default=0)
     first = [value for day in numbered if day <= run_days // 2 for value in by_day[day]]
     second = [value for day in numbered if day > run_days // 2 for value in by_day[day]]
     return {

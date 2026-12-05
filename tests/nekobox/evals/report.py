@@ -1266,6 +1266,7 @@ UNPLACED_TEXT = {
     "no_counterpart": "这一项没有对应的裁判任务", "no_message": "没指明是奈奈哪条消息", "message_unknown": "指的消息编号对不上",
     "her_own_message": "指的是她自己的消息", "not_shown_to_her": "指的消息她没看到过", "no_task": "那个会话没有裁判任务",
     "verdict_unknown": "结论不是 pass、partial、fail", "item_unknown": "没写项目",
+    "answer_not_seen_yet": "她写的时候那条回答还没到或者没给她看过",
 }
 
 

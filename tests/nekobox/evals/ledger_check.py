@@ -364,7 +364,11 @@ async def spot_check(
                 row = queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
-            outcome = await _ask(run_dir, row, model, chat)
+            try:
+                outcome = await _ask(run_dir, row, model, chat)
+            except Exception as exc:  # noqa: BLE001 - one message that could not be asked or kept must not take the others with it
+                log(f"[nekobox ledger] message {row['item'].seq} left: {type(exc).__name__}: {exc}")
+                outcome = {"ok": False, "cost_usd": 0.0}
             results.append(outcome)
             spent += outcome["cost_usd"]
 
@@ -382,11 +386,13 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
     item: Said = row["item"]
     calls: list[LlmCallRecord] = []
     started = time.monotonic()
-    known_ids = {candidate["id"] for candidate in row["candidates"]}
+    # The model sees neutral names for the facts, not their ids: an id is a name someone chose, the text is cleaned.
+    alias = {f"f{index}": candidate["id"] for index, candidate in enumerate(row["candidates"], start=1)}
+    shown = [{"id": name, "text": candidate["text"]} for name, candidate in zip(alias, row["candidates"])]
     request = [
         {"role": "system", "content": _PROMPT},
         {"role": "user", "content": json.dumps(
-            {"before": row.get("before", ""), "message": row["text"], "facts": row["candidates"]}, ensure_ascii=False,
+            {"before": row.get("before", ""), "message": row["text"], "facts": shown}, ensure_ascii=False,
         )},
     ]
     error = ""
@@ -402,10 +408,10 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
         if not isinstance(listed, list):
             error = f"the answer has no 'said' list ({problem or 'wrong shape'})"[:300]
         else:
-            said = sorted({str(value) for value in listed if str(value) in known_ids})
+            said = sorted({alias[str(value)] for value in listed if str(value) in alias})
             halves = payload.get("partly") if isinstance(payload.get("partly"), list) else []
             # An id put in both lists counts as said; one the model made up is not a candidate and is dropped.
-            partly = sorted({str(value) for value in halves if str(value) in known_ids} - set(said))
+            partly = sorted({alias[str(value)] for value in halves if str(value) in alias} - set(said))
             rationale = scrub_text(str(payload.get("rationale") or ""))[:400]
     except LlmError as exc:
         error = f"model call failed: {scrub_text(str(exc))}"[:300]

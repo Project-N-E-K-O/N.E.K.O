@@ -404,6 +404,15 @@ def test_the_halves_of_the_come_back_curve_are_halves_of_the_run(run_dir):
     curve = simuser_side.come_back_curve(run_dir)
     # Days 1 and 2 are the first half of four days; the second half has no score.
     assert curve["first_half_mean"] == 3.0 and curve["second_half_mean"] is None
+    # No length on record: the last day of any moment, scored or not, gives it.
+    _json(run_dir / "record" / "run_config.json", {**config, "days": None})
+    _jsonl(run_dir / "record" / "simuser_moments.jsonl", [
+        {"session_id": "a", "kind": "evening", "day": 1, "want_to_come_back": 5},
+        {"session_id": "b", "kind": "evening", "day": 2, "want_to_come_back": 1},
+        {"session_id": "c", "kind": "evening", "day": 4, "want_to_come_back": None},
+    ])
+    curve = simuser_side.come_back_curve(run_dir)
+    assert curve["first_half_mean"] == 3.0 and curve["second_half_mean"] is None
 
 
 def test_her_r4_and_the_repeats_are_counted_over_the_messages_she_was_shown(run_dir):
@@ -427,6 +436,12 @@ def test_an_r1_note_is_on_an_answer_she_had_seen_and_not_on_her_question(run_dir
     late = {**_note(32, "R1", "pass", 14, day=2, time="20:02:06", session="d02-evening"), "note": 32}
     unseen = simuser_side.her_verdicts(run_dir, built, messages, [late], seen={2})
     assert all(row["task_id"] != "probe-13" for row in unseen["verdicts"])
+    # Nor does it fall back on a verdict on the session: it is a note on an answer she had not seen.
+    assert all(not row.get("items") for row in unseen["verdicts"])
+    assert [row["why"] for row in unseen["unplaced"]] == ["answer_not_seen_yet"]
+    early = {**_note(33, "R1", "fail", 14, day=2, time="20:02:01", session="d02-evening"), "note": 33}
+    written_first = simuser_side.her_verdicts(run_dir, built, messages, [early], seen=simuser_side.seen_messages(run_dir))
+    assert [row["why"] for row in written_first["unplaced"]] == ["answer_not_seen_yet"]
 
 
 def test_scores_without_a_left_out_answer_or_picture_count_neither(run_dir, box):
@@ -481,10 +496,15 @@ def test_scores_without_suspect_entries_drop_a_fact_only_they_told(run_dir, box)
 class StandIn:
     """A model that lists as told: nothing for the two messages that tell nothing, the fact for the others."""
 
-    def __init__(self, fail_on: str = "", partly: tuple[str, ...] = ()) -> None:
+    #: The facts by their text: the model is shown neutral names, not the ids.
+    FACTS = {HAMSTER: "hamster", "下周三要去杭州出差": "trip", "不喝咖啡，喝了会心慌": "coffee"}
+
+    def __init__(self, fail_on: str = "", partly: tuple[str, ...] = (), crash_on: str = "") -> None:
         self.calls: list[str] = []
         self.before: dict[str, str] = {}
+        self.ids_shown: set[str] = set()
         self.fail_on = fail_on
+        self.crash_on = crash_on
         self.partly = partly
 
     async def __call__(self, model, messages, *, role, response_format=None, on_call=None, **_kwargs):
@@ -495,10 +515,14 @@ class StandIn:
         on_call(record)
         if self.fail_on and self.fail_on in asked["message"]:
             raise LlmError("the stand-in refused")
-        told = [fact["id"] for fact in asked["facts"] if fact["id"] in ("hamster", "trip") and fact["text"][:2] in asked["message"]]
+        if self.crash_on and self.crash_on in asked["message"]:
+            raise RuntimeError("not a model error")
+        self.ids_shown.update(fact["id"] for fact in asked["facts"])
+        real = {fact["id"]: self.FACTS.get(fact["text"]) for fact in asked["facts"]}
+        told = [name for name, fact in real.items() if fact in ("hamster", "trip") and asked["facts"][int(name[1:]) - 1]["text"][:2] in asked["message"]]
         if asked["message"] in ("顺手买的吧 不说了", "房租一分不交还搞两套房"):
             told = []
-        partly = [fact["id"] for fact in asked["facts"] if fact["id"] in self.partly]
+        partly = [name for name, fact in real.items() if fact in self.partly]
         answer = {"said": told + ["no-such-fact"], "partly": partly, "rationale": "看了"}
         return LlmReply(text=json.dumps(answer, ensure_ascii=False), record=record, raw={})
 
@@ -511,6 +535,8 @@ def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir, 
     assert done["cost_usd"] == pytest.approx(4 * (1000 * 2.0 + 100 * 10.0) / 1e6)
     again = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=chat, log=lambda _line: None))
     assert again["asked"] == 0 and len(chat.calls) == 4
+    # The facts are shown under neutral names, not their ids.
+    assert chat.ids_shown and all(name[0] == "f" and name[1:].isdigit() for name in chat.ids_shown)
     # What NEKO said just before is shown to help read the message, and only that.
     assert chat.before["顺手买的吧 不说了"] == "汤圆真能跑" and chat.before["房租一分不交还搞两套房"] == ""
     summary = ledger_check.summary(run_dir, _messages(run_dir), ledger_check.literal(run_dir))
@@ -615,6 +641,13 @@ def test_the_spot_check_sample_is_the_same_every_time(run_dir):
     assert [seq for seq, why in first if why == "marked"] == [3, 9, 11]
     assert len([seq for seq, why in first if why == "random"]) == 1
     assert len(ledger_check.sample(run_dir, said, checked, share=1.0)) == len(said)
+
+
+def test_a_message_that_cannot_be_asked_does_not_take_the_others_with_it(run_dir):
+    said: list[str] = []
+    done = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(crash_on="房租"), log=said.append))
+    assert done["asked"] == 4 and done["answered"] == 3 and done["failed"] == 1
+    assert any("message 9 left: RuntimeError" in line for line in said)
 
 
 def test_a_failed_spot_check_call_is_costed_and_leaves_no_answer(run_dir):
