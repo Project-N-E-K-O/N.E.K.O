@@ -508,13 +508,15 @@ class StandIn:
     #: The facts by their text: the model is shown neutral names, not the ids.
     FACTS = {HAMSTER: "hamster", "下周三要去杭州出差": "trip", "不喝咖啡，喝了会心慌": "coffee"}
 
-    def __init__(self, fail_on: str = "", partly: tuple[str, ...] = (), crash_on: str = "") -> None:
+    def __init__(self, fail_on: str = "", partly: tuple[str, ...] = (), crash_on: str = "", rationale: str = "看了", wait: bool = False) -> None:
         self.calls: list[str] = []
         self.before: dict[str, str] = {}
         self.ids_shown: set[str] = set()
         self.fail_on = fail_on
         self.crash_on = crash_on
         self.partly = partly
+        self.rationale = rationale
+        self.wait = wait
 
     async def __call__(self, model, messages, *, role, response_format=None, on_call=None, **_kwargs):
         asked = json.loads(messages[1]["content"])
@@ -522,6 +524,8 @@ class StandIn:
         self.before[asked["message"]] = asked["before"]
         record = LlmCallRecord(role=role, model=model.model, ok=True, attempts=1, duration_ms=5, prompt_tokens=1000, completion_tokens=100)
         on_call(record)
+        if self.wait:
+            await asyncio.sleep(0)  # another request goes out meanwhile
         if self.fail_on and self.fail_on in asked["message"]:
             raise LlmError("the stand-in refused")
         if self.crash_on and self.crash_on in asked["message"]:
@@ -532,7 +536,7 @@ class StandIn:
         if asked["message"] in ("顺手买的吧 不说了", "房租一分不交还搞两套房"):
             told = []
         partly = [name for name, fact in real.items() if fact in self.partly]
-        answer = {"said": told + ["no-such-fact"], "partly": partly, "rationale": "看了"}
+        answer = {"said": told + ["no-such-fact"], "partly": partly, "rationale": self.rationale}
         return LlmReply(text=json.dumps(answer, ensure_ascii=False), record=record, raw={})
 
 
@@ -676,6 +680,29 @@ def test_answers_that_cannot_be_kept_are_costed_and_stop_the_check(run_dir, monk
     # The first answer was paid for and could not be kept: counted, and nothing more is asked, by either worker.
     assert done["answered"] == 0 and done["failed"] == 1 and done["left"] == 3
     assert done["cost_usd"] == pytest.approx(0.003) and done["stopped"].startswith("records could not be written")
+    # Two requests out at once: both are paid for and counted, and neither worker asks another.
+    both = asyncio.run(ledger_check.spot_check(
+        run_dir, ledger_check.SpotSettings(concurrency=2), model=MODEL, chat=StandIn(wait=True), log=lambda _line: None,
+    ))
+    assert both["answered"] == 0 and both["failed"] == 2 and both["left"] == 2 and both["cost_usd"] == pytest.approx(0.006)
+
+    # Text that cannot be written is the same: costed, and the check stops.
+    def unwritable(path, row):
+        if path.name == ledger_check.SPOT_FILE:
+            raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+        real(path, row)
+
+    monkeypatch.setattr(ledger_check, "_append", unwritable)
+    odd = asyncio.run(ledger_check.spot_check(
+        run_dir, ledger_check.SpotSettings(concurrency=1), model=MODEL, chat=StandIn(), log=lambda _line: None,
+    ))
+    assert odd["failed"] == 1 and odd["cost_usd"] == pytest.approx(0.003) and odd["stopped"].startswith("records could not be written")
+
+
+def test_an_answer_with_a_character_no_file_can_hold_is_kept(run_dir):
+    half = chr(0xD800)
+    done = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(rationale="看了" + half), log=lambda _line: None))
+    assert done["answered"] == 4 and done["failed"] == 0 and done["cost_usd"] == pytest.approx(0.012)
 
 
 def test_a_failed_spot_check_call_is_costed_and_leaves_no_answer(run_dir):

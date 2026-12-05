@@ -417,7 +417,8 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
             halves = payload.get("partly") if isinstance(payload.get("partly"), list) else []
             # An id put in both lists counts as said; one the model made up is not a candidate and is dropped.
             partly = sorted({alias[str(value)] for value in halves if str(value) in alias} - set(said))
-            rationale = scrub_text(str(payload.get("rationale") or ""))[:400]
+            # A character no file can hold (half of a surrogate pair) is replaced: the answer is kept all the same.
+            rationale = scrub_text(str(payload.get("rationale") or ""))[:400].encode("utf-8", "replace").decode("utf-8")
     except LlmError as exc:
         error = f"model call failed: {scrub_text(str(exc))}"[:300]
     except Exception as exc:  # noqa: BLE001 - whatever went wrong after the call, the call was made and is costed below
@@ -444,8 +445,9 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
                 "over_marked": row["over_marked"], "under_marked": row["under_marked"],
                 "rationale": rationale, "model": model.model,
             })
-    except OSError as exc:
-        # Paid for and not kept: the cost still counts against the budget, and asking more would only pay again.
+    except (OSError, ValueError) as exc:
+        # Paid for and not kept (no room, no access, text that cannot be written): the cost still counts against the
+        # budget, and asking more would only pay again.
         return {**call_row, "ok": False, "error": f"could not be kept: {exc}"[:300], "not_kept": True}
     return call_row
 
