@@ -620,6 +620,8 @@ async def test_the_simulated_users_own_judgements_are_read_as_she_wrote_them_and
     assert after["count"] == 1 and after["judge"] == "simuser:unknown"
     # Counted by item as the notes it gives: of that day only.
     assert after["by_item"] == {"R5": {"fail": 1}} and after["verdicts_from"].startswith("all her notes")
+    # No judge has handed anything in yet: nothing to set her against.
+    assert after["agreement"] == [] and after["agreement_scope"].startswith("the whole run")
     assert [(row["task_id"], [item["verdict"] for item in row["items"]]) for row in after["verdicts"]] == [
         ("conv-d01-evening", ["misread_image"]),
     ]
@@ -627,6 +629,13 @@ async def test_the_simulated_users_own_judgements_are_read_as_she_wrote_them_and
     assert second_day["verdicts"] == [] and [row["why"] for row in second_day["unplaced"]] == ["no_counterpart"]
     # Her notes are no judge's verdicts: the judges the report could pick from are still none.
     assert (await _ok("judge_progress", {"run": RUN}))["judges"] == {}
+    # Once a judge has spoken, she is set against it, with where they differ and why.
+    task = await _ok("read_judge_task", {"run": RUN, "task_id": "conv-d01-evening"})
+    await _ok("submit_verdict", {"run": RUN, "task_id": "conv-d01-evening", "judge": "claude", "judged_as": task["judged_as"], "items": []})
+    against = await _ok("read_simuser_notes", {"run": RUN})
+    row = against["agreement"][0]
+    assert row["judge"] == "mcp:claude" and row["conversation_audit"]["wrong_strict"]["only_her"] == 1
+    assert list(row["conversation_audit"]["only_her_why"]) == ["judge_not_listed"]
 
 
 async def test_what_a_judge_reads_is_cleaned_before_it_is_cut(run_dir, words_only):

@@ -354,7 +354,7 @@ async def spot_check(
     async def worker() -> None:
         nonlocal spent, stopped
         while True:
-            if queue.empty():
+            if queue.empty() or stopped:
                 return
             if spent >= settings.budget_usd:
                 # Only a budget that keeps a message from being asked has stopped anything.
@@ -366,11 +366,16 @@ async def spot_check(
                 return
             try:
                 outcome = await _ask(run_dir, row, model, chat)
-            except Exception as exc:  # noqa: BLE001 - one message that could not be asked or kept must not take the others with it
+            except Exception as exc:  # noqa: BLE001 - one message that could not be asked must not take the others with it
+                # Before any call was made (asking costs are counted inside _ask).
                 log(f"[nekobox ledger] message {row['item'].seq} left: {type(exc).__name__}: {exc}")
                 outcome = {"ok": False, "cost_usd": 0.0}
             results.append(outcome)
             spent += outcome["cost_usd"]
+            if outcome.get("not_kept"):
+                stopped = f"records could not be written: {outcome.get('error')}"
+                log(f"[nekobox ledger] spot check stopped: {outcome.get('error')}")
+                return
 
     await asyncio.gather(*(worker() for _index in range(max(1, settings.concurrency))))
     summary = {
@@ -415,6 +420,9 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
             rationale = scrub_text(str(payload.get("rationale") or ""))[:400]
     except LlmError as exc:
         error = f"model call failed: {scrub_text(str(exc))}"[:300]
+    except Exception as exc:  # noqa: BLE001 - whatever went wrong after the call, the call was made and is costed below
+        error = f"the answer could not be read ({type(exc).__name__}: {scrub_text(str(exc))})"[:300]
+        said = None
     prompt = sum(call.prompt_tokens for call in calls)
     cached = sum(call.cached_tokens for call in calls)
     written = sum(call.cache_write_tokens for call in calls)
@@ -426,15 +434,19 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
         "model_calls": len(calls), "prompt_tokens": prompt, "cached_tokens": cached, "cache_write_tokens": written,
         "completion_tokens": completion, "reasoning_tokens": sum(call.reasoning_tokens for call in calls), "cost_usd": round(cost, 6),
     }
-    _append(tasks_module.eval_dir(run_dir) / CALLS_FILE, call_row)
-    if said is not None:
-        _append(tasks_module.eval_dir(run_dir) / SPOT_FILE, {
-            "message_seq": item.seq, "digest": row["digest"], "why_sampled": row["why"], "sim_day": item.sim_day,
-            "message": row["text"], "before": row.get("before", ""), "reported": row["reported"], "said": said, "partly": partly,
-            "candidates": [candidate["id"] for candidate in row["candidates"]],
-            "over_marked": row["over_marked"], "under_marked": row["under_marked"],
-            "rationale": rationale, "model": model.model,
-        })
+    try:
+        _append(tasks_module.eval_dir(run_dir) / CALLS_FILE, call_row)
+        if said is not None:
+            _append(tasks_module.eval_dir(run_dir) / SPOT_FILE, {
+                "message_seq": item.seq, "digest": row["digest"], "why_sampled": row["why"], "sim_day": item.sim_day,
+                "message": row["text"], "before": row.get("before", ""), "reported": row["reported"], "said": said,
+                "partly": partly, "candidates": [candidate["id"] for candidate in row["candidates"]],
+                "over_marked": row["over_marked"], "under_marked": row["under_marked"],
+                "rationale": rationale, "model": model.model,
+            })
+    except OSError as exc:
+        # Paid for and not kept: the cost still counts against the budget, and asking more would only pay again.
+        return {**call_row, "ok": False, "error": f"could not be kept: {exc}"[:300], "not_kept": True}
     return call_row
 
 

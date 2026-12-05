@@ -546,9 +546,9 @@ def read_simuser_notes_impl(run: str, day: int | None, session_id: str | None, a
     except judge_tasks.TaskError:
         out["verdicts_note"] = "the run has no judge tasks yet; call evaluate_run first"
         return out
-    her = simuser_side.her_verdicts(
-        run_dir, tasks, blackbox.load_messages(run_dir), notes, seen=simuser_side.seen_messages(run_dir),
-    )
+    messages = blackbox.load_messages(run_dir)
+    seen = simuser_side.seen_messages(run_dir)
+    her = simuser_side.her_verdicts(run_dir, tasks, messages, notes, seen=seen)
     wanted = {note["note"] for note in shown}
     out.update({
         "judge": her["judge"],
@@ -559,6 +559,12 @@ def read_simuser_notes_impl(run: str, day: int | None, session_id: str | None, a
             if any(her["placed"].get(number) == row["task_id"] for number in wanted)
         ],
         "unplaced": [row for row in her["unplaced"] if row["note"] in wanted],
+        # Against every judge that has handed verdicts in, over the whole run: where they differ, and why.
+        "agreement": [
+            simuser_side.agreement_with(her, run_dir, tasks, messages, judge, notes, seen=seen)
+            for judge in sorted(judge_tasks.judges(run_dir)) if not judge.startswith(f"{simuser_side.JUDGE_PREFIX}:")
+        ],
+        "agreement_scope": "the whole run, whatever day or session the notes are narrowed to",
     })
     return out
 
@@ -886,7 +892,8 @@ def build_server() -> Any:
     ) -> dict[str, Any]:
         """The simulated user's own judgements (items R1 to R8), as she wrote them and as verdicts on the judge tasks.
 
-        They are kept out of every score (judge name simuser:<model>); the report compares them with the judges.
+        They are kept out of every score (judge name simuser:<model>). With as_verdicts, also how far they
+        agree with every judge that has handed verdicts in, and why they differ where they do.
         Also: how much she wanted to open the app again each time she left (1 to 5), by day and time of day.
         """
         return answer(read_simuser_notes_impl, run, day, session_id, as_verdicts)

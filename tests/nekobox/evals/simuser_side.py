@@ -272,6 +272,8 @@ def her_verdicts(
             "task_id": task_id, "kind": "conversation_audit", "judge": judge,
             "items": [items[seq] for seq in sorted(items) if items[seq]["reading"] != "nothing"],
             "readings": {str(seq): items[seq]["reading"] for seq in sorted(items)},
+            # Every note it rests on, those that found nothing wrong or right included.
+            "notes": [note["note"] for note in listed],
             "task_digest": task.get("digest"),
         })
     return {"judge": judge, "verdicts": rows, "placed": placed, "unplaced": unplaced}

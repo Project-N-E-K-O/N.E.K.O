@@ -443,7 +443,7 @@ schtasks /Create /TN "nekobox weekly patrol" /TR "D:\nekobox-data\nekobox_weekly
 | `add_finding`、`list_findings` | 往这次运行里写一条「发现的问题」，读已有的（会进报告的产品问题清单） |
 | `evaluate_run`、`read_report`、`compare_runs`、`list_scenarios` | 评测一次运行（不调模型，生成裁判任务和报告）；读报告（可以先按某个裁判的判词重出）；两次运行对比；列出场景 |
 | `list_judge_tasks`、`read_judge_task`、`submit_verdict`、`judge_progress`、`judge_agreement` | 当裁判：领任务、读材料和判定说明、交判决；看各裁判判了多少、两个裁判的一致率 |
-| `read_simuser_notes` | 读模拟用户自己记的判断：原样的，以及（评测过的运行）转成裁判任务上的判决、对不上的原因；还有「还想不想再打开」按天和时段。这些不进分数 |
+| `read_simuser_notes` | 读模拟用户自己记的判断：原样的，以及（评测过的运行）转成裁判任务上的判决、哪些判断对不上裁判任务和原因、和每个交过判决的裁判逐条比的一致情况和分歧原因（按整次运行）；还有「还想不想再打开」按天和时段。这些不进分数 |
 
 加到 Claude Code（把三处路径换成自己的；用绝对路径和 `PYTHONPATH`，不依赖它启动服务时的工作目录）：
 

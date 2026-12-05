@@ -209,6 +209,8 @@ def test_her_notes_become_verdicts_and_every_other_note_says_why_not(run_dir, bo
     # A session's notes as audit items; a picture read right is no item, it is not memory at work.
     assert [(item["seq"], item["verdict"]) for item in by_task["conv-d01-evening"]["items"]] == [(4, "contradiction_or_unsupported")]
     assert by_task["conv-d01-evening"]["readings"] == {"2": "nothing", "4": "wrong"}
+    # The verdict lists every note it rests on, the one that found the picture read right included.
+    assert by_task["conv-d01-evening"]["notes"] == [1, 2]
     # Every session she took part in has a verdict, empty where she wrote nothing down.
     assert set(by_task) == {"probe-13", "conv-d01-evening", "conv-d02-evening"}
     assert [(item["seq"], item["verdict"]) for item in by_task["conv-d02-evening"]["items"]] == [(12, "stale")]
@@ -651,10 +653,29 @@ def test_the_spot_check_sample_is_the_same_every_time(run_dir):
 
 
 def test_a_message_that_cannot_be_asked_does_not_take_the_others_with_it(run_dir):
-    said: list[str] = []
-    done = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(crash_on="房租"), log=said.append))
+    done = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(crash_on="房租"), log=lambda _line: None))
     assert done["asked"] == 4 and done["answered"] == 3 and done["failed"] == 1
-    assert any("message 9 left: RuntimeError" in line for line in said)
+    # The call was made before it went wrong: it is costed like the others.
+    assert done["cost_usd"] == pytest.approx(4 * 0.003)
+    calls = [json.loads(line) for line in (tasks_module.eval_dir(run_dir) / ledger_check.CALLS_FILE).read_bytes().decode("utf-8").splitlines()]
+    assert [row["error"].split(" (")[1].split(":")[0] for row in calls if row["message_seq"] == 9] == ["RuntimeError"]
+
+
+def test_answers_that_cannot_be_kept_are_costed_and_stop_the_check(run_dir, monkeypatch):
+    real = ledger_check._append
+
+    def full_disk(path, row):
+        if path.name == ledger_check.SPOT_FILE:
+            raise OSError("no space left")
+        real(path, row)
+
+    monkeypatch.setattr(ledger_check, "_append", full_disk)
+    done = asyncio.run(ledger_check.spot_check(
+        run_dir, ledger_check.SpotSettings(concurrency=1), model=MODEL, chat=StandIn(), log=lambda _line: None,
+    ))
+    # The first answer was paid for and could not be kept: counted, and nothing more is asked.
+    assert done["answered"] == 0 and done["failed"] == 1 and done["left"] == 3
+    assert done["cost_usd"] == pytest.approx(0.003) and done["stopped"].startswith("records could not be written")
 
 
 def test_a_failed_spot_check_call_is_costed_and_leaves_no_answer(run_dir):
