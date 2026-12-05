@@ -86,6 +86,8 @@ class Backend:
         self.settings_read_fails = False
         self.questions_unreadable = False
         self.refuse_user_context = False
+        #: Reads of the page's own locale file that fail before one is answered.
+        self.page_locale_failures = 0
 
     def sent(self, path: str, method: str | None = None) -> list[dict]:
         return [item for item in self.requests if item["path"] == path and (method is None or item["method"] == method)]
@@ -118,6 +120,9 @@ class Backend:
         if path == ft.ICEBREAKER_LOCALE_URL.format(locale="zh-CN"):
             return httpx.Response(200, json=LOCALE)
         if path == "/static/locales/zh-CN.json":
+            if self.page_locale_failures:
+                self.page_locale_failures -= 1
+                return httpx.Response(503, text="busy")
             return httpx.Response(200, json=PAGE_LOCALE)
         if path == "/api/characters/persona-onboarding-state":
             if request.method == "POST":
@@ -1139,3 +1144,23 @@ def test_with_music_the_only_mode_the_hold_ends_when_the_song_would_and_settings
     backend.settings = {"proactiveChatEnabled": False}
     _run(features.read_settings(DAY1_MORNING + 300))
     assert features.proactive_held_until(DAY1_MORNING + 300) == float("inf")
+
+
+def test_setting_names_that_could_not_be_read_are_read_again_for_the_next_card():
+    backend = Backend()
+    backend.page_locale_failures = 1
+    features = _features(backend)
+    assert _run(features._setting_name("proactiveMusicEnabled")) == "proactiveMusicEnabled"
+    assert _run(features._setting_name("proactiveMusicEnabled")) == "音乐推荐"
+    assert _run(features._setting_name("proactive.mode")) == "主动搭话模式"
+    assert len(backend.sent("/static/locales/zh-CN.json")) == 2
+
+
+def test_a_song_card_gone_by_the_time_its_countdown_ran_out_says_so():
+    backend = Backend()
+    features = _features(backend)
+    _run(features.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING))
+    backend.expired.add("m-1")
+    shown = _run(features.tick(DAY1_MORNING + ft.MUSIC_COUNTDOWN_SECONDS))
+    assert len(shown) == 1 and "这首推荐已经失效了，卡片收起了" in shown[0].text
+    assert not features.music_occupied and not features.pressables.groups()

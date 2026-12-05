@@ -1863,13 +1863,15 @@ class Engine:
             return
         self.front.vision_enabled = bool(self.config.proactive.vision and self.library is not None)
         await self.front.open()
-        # A new window has a timer of its own, from the shortest interval.
-        self._new_timer()
+        # Songs named in what an earlier window received were that window's to search for: it is gone.
+        self._music_to_search = []
         self._event("page_opened", session_id=session.session_id, greet=greet)
         await self._show_screen(session, attended=attended, touch=attended)
         if self.features is not None:
             # What the page does as it loads, before any greeting: the tour, the icebreaker, cards still waiting.
             self._show_features(await self.features.on_page_load(self.sim_epoch()), session)
+        # A new window has a timer of its own, from the shortest interval of the settings it has just read.
+        self._new_timer()
         if not self.config.greeting or not greet:
             return
         await self._greet(session)
@@ -2566,19 +2568,36 @@ class Engine:
                 await self._advance(to=dt.datetime.fromtimestamp(moment.deadline), why="press")
             self._time_is_up(moment, why="time", tell=False)
             return "（没点成：你得走了。）"
-        await self._advance(to=dt.datetime.fromtimestamp(pressed_at), why="press")
+        if pressed_at > self.sim_epoch():
+            await self._advance(to=dt.datetime.fromtimestamp(pressed_at), why="press")
+        # The clock goes on at real speed meanwhile: as for typing, what came due by then still comes first,
+        # if it came before her time was up; after that she is gone.
+        timed = self._next_timed(min(self.sim_epoch(), moment.deadline))
+        if timed is not None:
+            happened = await self._fire_timed(timed, present=True, moment=moment)
+            return happened.lstrip(NL_CHAR) + NL_CHAR + "（你正要点，没点成。）"
+        if self.sim_epoch() >= moment.deadline:
+            self._time_is_up(moment, why="time", tell=False)
+            return "（没点成：你得走了。）"
         return ""
 
-    async def _countdowns_until(self, epoch: float, session: PlannedSession) -> None:
-        """Song cards whose ten seconds are up by ``epoch``: the page accepts each at its own time, not later."""
+    async def _page_moments_until(self, epoch: float, session: PlannedSession) -> None:
+        """What the page does by itself by ``epoch``, each at its own time, not later.
+
+        A song card whose ten seconds are up is accepted; the greeting an
+        icebreaker held back goes once the hold is over.
+        """
         for _guard in range(32):
             if self.features is None or self.front is None or not self.front.connected:
                 return
-            due = self.features.countdown_due()
+            dues = [self.features.countdown_due()]
+            if self.config.greeting:
+                dues.append(self.features.greeting_goes_at(self.sim_epoch()))
+            due = min((value for value in dues if value is not None), default=None)
             if due is None or due > epoch:
                 return
             if due > self.sim_epoch():
-                await self._advance(to=dt.datetime.fromtimestamp(due), why="song_countdown")
+                await self._advance(to=dt.datetime.fromtimestamp(due), why="page_timer")
             await self._feature_news(session)
 
     async def _tool_press(self, call: ToolCall, moment: "_Moment") -> str:
@@ -2923,8 +2942,8 @@ class Engine:
                 self._timer_stop_recorded = True
                 if not already and when > self.sim_epoch():
                     # Stopped by the thirty minutes: that is when the request would have come, and when it is on record.
-                    # A song card's ten seconds up before then are carried out at their time first.
-                    await self._countdowns_until(when, session)
+                    # A song card's ten seconds, or a held greeting, due before then come at their time first.
+                    await self._page_moments_until(when, session)
                     if when > self.sim_epoch():
                         await self._advance(to=dt.datetime.fromtimestamp(when), why="proactive_timer")
                 self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
@@ -2954,8 +2973,8 @@ class Engine:
             if not proactive.enabled:
                 break
             await self._control_point(f"idle in {session.session_id}")
-            # A song card's ten seconds that are up first; a window lost meanwhile is seen to just below.
-            await self._countdowns_until(fire_at, session)
+            # A song card's ten seconds, or a held greeting, due first; a window lost meanwhile is seen to just below.
+            await self._page_moments_until(fire_at, session)
             if self.sim_epoch() < fire_at:
                 await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if self.sim_epoch() >= end_epoch:
@@ -2999,8 +3018,7 @@ class Engine:
                     retimed = ProactiveTimer(
                         self.features.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered,
                     )
-                    for name in ("level", "fixed_mode", "unanswered", "unanswered_since", "stopped"):
-                        setattr(retimed, name, getattr(timer, name))
+                    retimed.restore(timer.state())
                     self._timer = timer = retimed
                     self._timer_due = None
                     continue
@@ -3068,7 +3086,7 @@ class Engine:
                 if until_it_speaks:
                     self._take_what_came(session)
                     return delivered_total
-        await self._countdowns_until(end_epoch, session)
+        await self._page_moments_until(end_epoch, session)
         if self.sim_epoch() < end_epoch:
             await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why="idle_attended" if attended else "idle_away")
         self._take_what_came(session)

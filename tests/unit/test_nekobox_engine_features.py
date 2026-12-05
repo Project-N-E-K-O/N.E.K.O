@@ -291,10 +291,16 @@ async def test_a_greeting_held_back_goes_once_the_hold_is_over_with_the_window_s
     engine, page, _ = _with_features(tmp_path, [OPEN, wait(30), leave("walk_away")], backend=backend,
                                      max_requests=None, greeting="早呀")
     _icebreaker_left_unfinished(engine, hold_left_seconds=600)
+    hold_ends = engine.sim_epoch() + 600
     await engine._run_session(_session(hours=0.0))
     assert len(_events(engine, "greeting_held")) == 1, "held once, not at every look"
     checks = _events(engine, "greeting_check")
     assert len(checks) == 1 and ("assistant", "greeting", "早呀") in _conversation(engine)
+    # With proactive chat off, it goes as the hold lapses, not when her half hour of waiting is over.
+    import datetime as dt
+
+    greeted = dt.datetime.fromisoformat(checks[0]["sim_time"]).timestamp()
+    assert hold_ends <= greeted <= hold_ends + 60
 
 
 async def test_what_she_typed_that_the_icebreaker_did_not_take_is_not_on_record(tmp_path):
@@ -352,7 +358,9 @@ async def test_a_request_after_a_reload_is_counted_on_the_new_windows_timer(tmp_
     assert engine._timer.level == 1, "the request went on the timer of the window that sent it"
 
 
-async def test_a_changed_interval_keeps_the_stays_requests_and_its_cap(tmp_path):
+async def test_a_changed_interval_keeps_the_stays_requests_and_its_cap(tmp_path, monkeypatch):
+    from tests.nekobox.frontend import proactive as proactive_module
+
     backend = Backend()
     backend.onboarding = "completed"
     engine, page, _ = _with_features(tmp_path, [OPEN, wait(60), leave("walk_away")], backend=backend, max_requests=2)
@@ -362,6 +370,8 @@ async def test_a_changed_interval_keeps_the_stays_requests_and_its_cap(tmp_path)
     async def change_after_the_first(**kwargs):
         answer = await original(**kwargs)
         if len(page.proactive_bodies) == 1:
+            # The extra wait of a window's first firing is behind it: one more of it would put the next past the stay.
+            monkeypatch.setattr(proactive_module, "FIRST_FIRE_EXTRA_SECONDS", 10.0**6)
             backend.settings = {"proactiveChatInterval": 20}
             page._ui_frames.append({"type": "conversation_settings_changed", "revision": 2,
                                     "changed_keys": ["proactiveChatInterval"]})
@@ -409,3 +419,43 @@ async def test_a_song_cards_countdown_is_carried_out_before_the_timer_stop_moves
     stopped = dt.datetime.fromisoformat(_events(engine, "proactive_stopped")[0]["sim_time"])
     assert features["song_decision"]["by"] == "countdown"
     assert abs((decided - offered).total_seconds() - 10) <= 1 and stopped > decided
+
+
+async def test_a_press_whose_seconds_ran_on_past_her_time_presses_nothing(tmp_path):
+    import datetime as dt
+
+    engine, page, backend = _with_features(tmp_path, [OPEN, press("b5")])
+    original = engine._advance
+
+    async def overshoot(*, to=None, by=None, why, at_once=False):
+        if why == "press":
+            # The clock goes on at real speed while it is moved: here, well past her time.
+            to = to + dt.timedelta(hours=12)
+        return await original(to=to, by=by, why=why, at_once=at_once)
+
+    engine._advance = overshoot
+    await engine._run_session(_session())
+    assert "没点成" in results(engine)[1]
+    assert not backend.sent("/api/icebreaker/choice")
+
+
+async def test_songs_named_in_what_a_closed_window_got_are_not_searched_for_in_the_next(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(3), leave("walk_away")], backend=backend, max_requests=None)
+    _done_with_the_icebreaker(engine)
+    # A reply the last window got as it closed named a song.
+    engine._visible('好呀 [play_music: {"name": "晴天", "artist": "周杰伦"}]')
+    await engine._run_session(_session())
+    assert not backend.sent("/api/music/search")
+
+
+async def test_a_new_windows_timer_starts_from_the_interval_the_page_has_just_read(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    backend.settings = {"proactiveChatInterval": 20}
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(5), leave("walk_away")], backend=backend, max_requests=1)
+    _done_with_the_icebreaker(engine)
+    await engine._run_session(_session())
+    assert page.proactive_bodies and page.proactive_bodies[0]["base"] == 20.0
+    assert not _events(engine, "proactive_interval_changed")

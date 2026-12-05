@@ -546,6 +546,14 @@ class Features:
             return min(bounds) if bounds else float("inf")
         return self.storage.icebreaker_block_ends(now)
 
+    def greeting_goes_at(self, now: float) -> float | None:
+        """When the greeting the page held back can go (simulated epoch); None when none waits or an icebreaker runs."""
+        if not self.greeting_due or self._icebreaker is not None:
+            return None
+        ends = self.storage.icebreaker_block_ends(now)
+        # The hold's last instant still holds (``<=`` on the page): a second past it.
+        return now if ends is None else ends + 1.0
+
     def to_dict(self) -> dict[str, Any]:
         """What outlives the run's windows: kept by the engine's checkpoint."""
         return {"storage": self.storage.to_dict(), "pressables": self.pressables.to_dict()}
@@ -963,11 +971,11 @@ class Features:
     async def _setting_name(self, key: str) -> str:
         if self._setting_names is None:
             status, body = await self.page.call("GET", f"/static/locales/{self.language}.json")
-            names: Any = {}
+            # Kept only once read: a failed read leaves the key as it is this time and is tried again next time.
             if status == 200 and isinstance(body, dict):
                 names = ((body.get("agent") or {}).get("ask") or {}).get("settings", {}).get("settingKeys") or {}
-            self._setting_names = names if isinstance(names, dict) else {}
-        node: Any = self._setting_names
+                self._setting_names = names if isinstance(names, dict) else {}
+        node: Any = self._setting_names or {}
         for part in key.split("."):
             node = node.get(part) if isinstance(node, dict) else None
         return node if isinstance(node, str) and node else key
@@ -1291,6 +1299,8 @@ class Features:
                 shown.append(Shown(UI, f"{stamp}，但自动选择没保存上（出错了），卡片还在。", due, "music"))
             elif result == "saved_other":
                 shown.append(Shown(UI, f"{stamp}，但这张卡片之前已经定成「这次不听」了，卡片收起了。", due, "music"))
+            elif result == "gone":
+                shown.append(Shown(UI, f"{stamp}，但这首推荐已经失效了，卡片收起了。", due, "music"))
         return shown
 
     # ---------------------------------------------------------- music in replies
