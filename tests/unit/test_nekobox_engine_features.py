@@ -654,3 +654,33 @@ async def test_a_late_greeting_that_cannot_go_is_tried_once_a_look_not_over_and_
     page.greeting_check = socket_going
     await engine._run_session(_session(hours=0.0))
     assert _events(engine, "greeting_failed") and 1 <= len(tries) <= 6, "once a look, a handful of looks"
+
+
+async def test_a_look_at_the_page_that_ran_past_the_stretch_sends_no_request_in_it(tmp_path):
+    import datetime as dt
+
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(1), leave("walk_away")], backend=backend, max_requests=3)
+    _done_with_the_icebreaker(engine)
+    original_idle, original_look = engine._idle, engine._feature_news
+    inside = {"stretch": False}
+
+    async def idle(session, seconds, **kwargs):
+        inside["stretch"] = True
+        try:
+            return await original_idle(session, seconds, **kwargs)
+        finally:
+            inside["stretch"] = False
+
+    async def slow_look(session):
+        spoke = await original_look(session)
+        if inside["stretch"]:
+            # A reload and its greeting, say: the clock went on past the end of her minute.
+            inside["stretch"] = False
+            await engine._advance(to=dt.datetime.fromtimestamp(engine.sim_epoch() + 3600), why="test")
+        return spoke
+
+    engine._idle, engine._feature_news = idle, slow_look
+    await engine._run_session(_session())
+    assert page.proactive_bodies == [], "the firing that was due belongs to no stretch any more"

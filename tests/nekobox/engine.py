@@ -3058,6 +3058,9 @@ class Engine:
                     if until_it_speaks:
                         self._take_what_came(session)
                         return delivered_total
+                if self.sim_epoch() >= end_epoch:
+                    # A reload or a greeting that went with the look took the firing past the stretch's end.
+                    break
                 if not self.front.connected:
                     return delivered_total
                 # A reload just now gave the window a timer of its own: from here on it is that one.
